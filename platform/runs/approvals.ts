@@ -5,13 +5,14 @@
 
 import { z } from "zod"
 
-import type {
-  Agent,
-  ApprovalView,
-  ApprovedCall,
-  ToolContext,
-  ToolName,
-  ToolSandbox,
+import {
+  KnownResult,
+  type Agent,
+  type ApprovalView,
+  type ApprovedCall,
+  type ToolContext,
+  type ToolName,
+  type ToolSandbox,
 } from "../define"
 import {
   listApprovals,
@@ -79,13 +80,16 @@ export type CallScope = {
 export function callContext(
   db: Db,
   agent: Agent,
-  call: { runId: string; toolUseId: string },
+  call: { runId: string; toolUseId: string; attempt?: number },
   scope: CallScope
 ): ToolContext {
   return {
     run: { id: call.runId, number: scope.runNumber },
     agent: { id: agent.id },
-    toolCall: { id: call.toolUseId },
+    toolCall: {
+      id: call.toolUseId,
+      ...(call.attempt === undefined ? {} : { attempt: call.attempt }),
+    },
     store: createAgentStore(db, agent.id),
     ...(scope.sandbox === undefined ? {} : { sandbox: scope.sandbox }),
     ...(scope.signal === undefined ? {} : { signal: scope.signal }),
@@ -129,6 +133,7 @@ export async function approvalView(
     fields: view.fields.map((field) => ({ ...field })),
     body: view.body,
     ...(view.commit === undefined ? {} : { commit: view.commit }),
+    ...(view.target === undefined ? {} : { target: view.target }),
   }
 }
 
@@ -162,6 +167,7 @@ export function newApprovals(
       fields: [...view.fields],
       body: view.body ?? null,
       commit: view.commit ?? null,
+      target: (view.target ?? null) as JsonObject | null,
       calls: (known?.calls ?? 0) + 1,
     })
   }
@@ -231,6 +237,10 @@ export function approvalDecider(
       // defers with no view, and the executor ends the stream as a stop, so
       // the owner never gets a deny that no person gave.
       if (scope.signal?.aborted) return { decision: "defer" }
+      // The call needs no card: its result is known, and it writes nothing.
+      if (error instanceof KnownResult) {
+        return { decision: "deny", reason: shortMessage(error) }
+      }
       return {
         decision: "deny",
         reason: `The approval card of ${call.toolName} could not be made, so the call did not run: ${shortMessage(error)}`,
@@ -246,6 +256,7 @@ export function approvedOf(answer: ApprovalRecord): ApprovedCall {
     toolUseId: answer.toolUseId,
     input: answer.input,
     commit: answer.commit,
+    target: answer.target,
   }
 }
 
@@ -360,7 +371,11 @@ export function resumePrompt(
       )
       .map(budgetLine)
       .filter((line) => line !== null),
-    ...lateNotes.map((note) => `Note from the owner: ${note}`),
+    // A note with attachments only has no text. Its `Attached:` lines and
+    // images come with the message (interactive session spec 5.5).
+    ...lateNotes
+      .filter((note) => note !== "")
+      .map((note) => `Note from the owner: ${note}`),
   ]
   return lines.join("\n\n")
 }
@@ -380,6 +395,57 @@ export async function answeredPrompt(db: Db, runId: string): Promise<string> {
   )
 }
 
+// A tool_use id of the API. The stream comes from the sandbox, so an id
+// with another shape goes into no prompt.
+const toolUseIdPattern = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * The part of the first message of a resume or a fork about the background
+ * subagents that the stop ended (spec M4 4.4). The session still shows their
+ * Agent calls with no report, and no report comes. Empty with no such
+ * subagent. A stream saves the list when it ends, so it is sure. A list
+ * that a recovery rebuilt from the log is not (`backgroundAgentsUnsure`), so
+ * the message says only that a report that did not come will not come.
+ */
+export function stoppedSubagentsPrompt(state: MapperState): string {
+  const sure = state.backgroundAgentsUnsure !== true
+  const ids = state.backgroundAgents ?? []
+  if (ids.length === 0) return ""
+  const named = ids.filter((id) => toolUseIdPattern.test(id))
+  const unnamed = ids.length - named.length
+  const lines = named.map((id) =>
+    sure
+      ? `The run stopped the background subagent of your Agent call ${id}. It sent no report, and it will send none.`
+      : `The run stopped the background subagent of your Agent call ${id} if it still ran. If you got no report from it, none will come.`
+  )
+  if (unnamed > 0) {
+    const count =
+      unnamed === 1
+        ? "one more background subagent"
+        : `${unnamed} more background subagents`
+    lines.push(
+      sure
+        ? `The run stopped ${count}. ${unnamed === 1 ? "It" : "They"} sent no report.`
+        : `The run stopped ${count} if ${unnamed === 1 ? "it" : "they"} still ran.`
+    )
+  }
+  lines.push(
+    "Do not wait for a report from a stopped subagent. If you still need its work, start it again."
+  )
+  return lines.join("\n")
+}
+
+/**
+ * The mapper state for a resume. The stop ended each background subagent,
+ * so no frame of the next stream belongs to one, and the list starts empty.
+ */
+export function resumedMapperState(state: MapperState): MapperState {
+  const rest = { ...state }
+  delete rest.backgroundAgents
+  delete rest.backgroundAgentsUnsure
+  return rest
+}
+
 const mapperStateSchema = z.object({
   nextSeq: z.number().int().min(1),
   nextStep: z.number().int().min(1),
@@ -389,8 +455,11 @@ const mapperStateSchema = z.object({
       step: z.number().int(),
       toolName: z.string(),
       toolUseId: z.string(),
+      parentToolUseId: z.string().optional(),
     })
   ),
+  backgroundAgents: z.array(z.string()).optional(),
+  backgroundAgentsUnsure: z.boolean().optional(),
 })
 
 /** The saved mapper state of a run, or null when it is not a valid one. */

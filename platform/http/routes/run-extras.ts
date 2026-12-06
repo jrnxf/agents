@@ -1,19 +1,30 @@
-// The field of a run that its row does not hold (M4 8): what is left of its
-// workspace. The lists and the detail of the runs fill it, with one query for
-// a page of runs. Only a failed run gets a Podman measure of its volume.
+// The fields of a run that its row does not hold (M4 8): what is left of its
+// workspace, the attachments of its first message (interactive session spec
+// 5.5), and the start form that it offers (M4 6.14). The lists and the detail
+// of the runs fill them, with one query each for a page of runs. Only a failed
+// run gets a Podman measure of its volume.
 
 import pLimit from "p-limit"
 
 import type { Registry } from "../../registry"
 
 import { overDiskLimit } from "../../controls/retry"
+import { firstMessageAttachments } from "../../db/attachments"
 import type { Db } from "../../db/pool"
-import type { RunRecord } from "../../db/runs"
+import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { MEASURE_LIMIT_MS, SandboxError, type Sandbox } from "../../sandbox"
-import type { ApiRun, ApiRunWorkspace } from "../api-types"
+import type {
+  ApiPullRequest,
+  ApiRun,
+  ApiRunHandoff,
+  ApiRunWorkspace,
+} from "../api-types"
 import { remember } from "../../remember"
-import { toApiRun } from "./runs"
+import type { Executor } from "../../runs/executor"
+import { isTerminalState } from "../../runs/lifecycle"
+import { toApiAttachment } from "./attachments"
+import { toApiCause, toApiRun } from "./runs"
 
 // The volume of an ended run does not change, so its size is read once in
 // this time, and not at each load of a list.
@@ -26,16 +37,65 @@ const MEASURES_AT_ONCE = 4
 const LIST_WAIT_MS = 5_000
 
 export type RunExtrasDeps = {
-  registry: Pick<Registry, "getAgent">
+  registry: Pick<Registry, "getAgent" | "missingEnv">
   db: Db
+  /** The hold of a queued or waiting run. With none, a run has no hold. */
+  executor?: Pick<Executor, "hold">
   /** With none, the size of a volume is not checked. */
   sandbox?: Sandbox
   /** Default: `LIST_WAIT_MS`. */
   listWaitMs?: number
 }
 
-/** Turns run rows into API runs with their workspace. */
+/**
+ * The start form that a passed run offers, filled in (M4 6.14), or null.
+ * The definition of the run's agent names the target, so the model can only
+ * give the task and the repository. The form shows only when the target can
+ * take the run now: it is a loaded agent, it is not broken, its manual
+ * trigger takes text, and a target with a workspace works on the repository
+ * that the result names. The registry is read at each load, so an agent file
+ * that changes moves the button with it.
+ */
+export function handoffOf(
+  run: RunRecord,
+  registry: Pick<Registry, "getAgent" | "missingEnv">
+): ApiRunHandoff | null {
+  if (run.state !== "succeeded" || run.handoff === null) return null
+  const offer = registry.getAgent(run.agentId)?.handoff
+  if (offer === undefined) return null
+  const target = registry.getAgent(offer.agent)
+  if (target === undefined) return null
+  if ((registry.missingEnv?.(target.id) ?? []).length > 0) return null
+  // The start route reads the first manual trigger, so the check does too.
+  const manual = target.triggers.find((trigger) => trigger.kind === "manual")
+  if (manual?.kind !== "manual" || manual.input === undefined) return null
+  const repository = target.workspace?.repository ?? null
+  if (
+    repository !== null &&
+    run.handoff.repository?.toLowerCase() !== repository.toLowerCase()
+  ) {
+    return null
+  }
+  return {
+    agentId: target.id,
+    label: offer.label,
+    repository,
+    task: run.handoff.task,
+  }
+}
+
+/** Turns run rows into API runs with their workspace and their hand-off. */
 export type RunExtras = (runs: readonly RunRecord[]) => Promise<ApiRun[]>
+
+/** The pull request of the chat that the workspace row records. */
+function pullRequestOf(row: RunWorkspace): ApiPullRequest | null {
+  if (row.pullRequest === null || row.repository === null) return null
+  return {
+    number: row.pullRequest,
+    url: `https://github.com/${row.repository}/pull/${row.pullRequest}`,
+    branch: row.branch,
+  }
+}
 
 export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   const { registry, db, sandbox } = deps
@@ -98,9 +158,16 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   }
 
   return async (runs) => {
-    const rows = await getWorkspaces(
+    const ids = runs.map((run) => run.id)
+    const rows = await getWorkspaces(db, ids)
+    const attached = await firstMessageAttachments(db, ids)
+    // The container of a run goes at its end, so only a live workspace has
+    // one to show.
+    const containers = await lastSandboxStates(
       db,
-      runs.map((run) => run.id)
+      [...rows.values()]
+        .filter((row) => row.state === "live")
+        .map((row) => row.runId)
     )
     // One wait for the whole list, so the measures that queue do not add up.
     const late = Promise.withResolvers<null>()
@@ -113,12 +180,27 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         const row = rows.get(run.id)
         return {
           ...toApiRun(run),
+          handoff: handoffOf(run, registry),
+          attachments: (attached.get(run.id) ?? []).map(toApiAttachment),
+          // A resume waits for sandbox memory in the state waiting.
+          hold:
+            run.state === "queued" || run.state === "waiting"
+              ? toApiCause(deps.executor?.hold(run.id))
+              : null,
+          pullRequest: row === undefined ? null : pullRequestOf(row),
           workspace:
             row === undefined
               ? null
               : {
                   state: row.state,
                   keepUntil: row.keepUntil?.toISOString() ?? null,
+                  removedReason: row.removedReason,
+                  // An ended run removes its container before it keeps the
+                  // row.
+                  container:
+                    row.state === "live" && !isTerminalState(run.state)
+                      ? (containers.get(run.id) ?? null)
+                      : null,
                   copy: await copyOf(run, row, late.promise),
                 },
         }

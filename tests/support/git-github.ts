@@ -1,7 +1,8 @@
 // A local bare repository in the place of GitHub. The mirror fetches from it
 // as a file path, and the fake GitHub API (fake-github.ts) writes the blobs,
-// trees, commits, branches and pull requests of pr.open into it with git. So
-// a test reads the pull request back as real commits.
+// trees, commits, branches and pull requests of pr.open into it with git, and
+// moves a branch with `updateRefs`. So a test reads the pull request back as
+// real commits.
 
 import { spawnSync } from "node:child_process"
 
@@ -12,22 +13,36 @@ export type GitPullRequest = {
   body: string
   head: string
   base: string
+  /** A test sets it to close or merge the pull request. */
+  state: "open" | "closed" | "merged"
 }
 
 export type GitGitHub = {
-  /** The pull requests that pr.open opened, in order. */
+  /** The pull requests that pr.open opened, in order. Number n is n - 1. */
   pulls: GitPullRequest[]
   /** git in the bare repository. Throws when git fails. */
-  git: (args: string[], input?: string | Uint8Array) => string
+  git: (
+    args: string[],
+    input?: string | Uint8Array,
+    env?: Record<string, string>
+  ) => string
 }
+
+// The node id of the repository, as the REST answer and `updateRefs` name it.
+const NODE_ID = "R_fake_repository"
 
 const created = (sha: string) => Response.json({ sha }, { status: 201 })
 
 /**
  * Adds the git routes of pr.open to `github` for one repository, on the bare
- * repository `bare`. The default branch is `main`.
+ * repository `bare`. The default branch is `main`. A pull request URL names
+ * `repository`.
  */
-export function addGitRoutes(github: FakeGitHub, bare: string): GitGitHub {
+export function addGitRoutes(
+  github: FakeGitHub,
+  bare: string,
+  repository: string
+): GitGitHub {
   const pulls: GitPullRequest[] = []
 
   function git(
@@ -156,31 +171,110 @@ export function addGitRoutes(github: FakeGitHub, bare: string): GitGitHub {
     return Response.json({ sha, tree: { sha: tree }, parents })
   })
 
-  github.route("", () => Response.json({ default_branch: "main" }))
+  github.route("", () =>
+    Response.json({ default_branch: "main", node_id: NODE_ID })
+  )
+
+  const pullOf = (pull: GitPullRequest, index: number) => ({
+    number: index + 1,
+    html_url: `https://github.com/${repository}/pull/${index + 1}`,
+    state: pull.state === "open" ? "open" : "closed",
+    merged: pull.state === "merged",
+    head: { ref: pull.head },
+  })
 
   github.route("pulls", ({ query }) => {
     const head = query.get("head")?.split(":")[1]
+    const open = query.get("state") !== "all"
     const found = pulls
-      .map((pull, index) => ({ pull, index }))
-      .filter(({ pull }) => head === undefined || pull.head === head)
-      .map(({ index }) => ({
-        html_url: `https://github.com/example/live/pull/${index + 1}`,
-      }))
+      .map(pullOf)
+      .filter(
+        (pull) =>
+          (head === undefined || pull.head.ref === head) &&
+          (!open || pull.state === "open")
+      )
+      .toReversed()
     return Response.json(found)
+  })
+
+  github.route("pulls/:number", ({ params }) => {
+    const index = Number(params.number) - 1
+    const pull = pulls[index]
+    return pull === undefined
+      ? Response.json({ message: "Not Found" }, { status: 404 })
+      : Response.json(pullOf(pull, index))
   })
 
   github.route(
     "pulls",
     ({ body }) => {
-      const pull = body as GitPullRequest
+      const pull = { ...(body as GitPullRequest), state: "open" as const }
+      // GitHub opens one pull request of a branch at a time.
+      if (pulls.some((p) => p.head === pull.head && p.state === "open")) {
+        return Response.json(
+          { message: "Validation Failed", errors: ["A pull request exists"] },
+          { status: 422 }
+        )
+      }
       pulls.push(pull)
-      return Response.json(
-        { html_url: `https://github.com/example/live/pull/${pulls.length}` },
-        { status: 201 }
-      )
+      return Response.json(pullOf(pull, pulls.length - 1), { status: 201 })
     },
     "POST"
   )
+
+  // `updateRefs` as GitHub runs it: each ref moves only from its `beforeOid`,
+  // and with `force: false` only as a fast-forward.
+  github.graphql(({ body, permissions }) => {
+    const { query, variables } = body as {
+      query: string
+      variables: {
+        input: {
+          repositoryId: string
+          refUpdates: {
+            name: string
+            beforeOid: string
+            afterOid: string
+            force: boolean
+          }[]
+        }
+      }
+    }
+    const refused = (message: string) =>
+      Response.json({ data: { updateRefs: null }, errors: [{ message }] })
+    if (!query.includes("updateRefs")) return refused("Not a fake query.")
+    if (permissions.contents !== "write") {
+      return refused("Resource not accessible by integration")
+    }
+    const { repositoryId, refUpdates } = variables.input
+    if (repositoryId !== NODE_ID) return refused("Could not resolve to a node.")
+    for (const update of refUpdates) {
+      let head: string | null
+      try {
+        head = git(["rev-parse", "--verify", "--quiet", update.name])
+      } catch {
+        head = null
+      }
+      if (head !== update.beforeOid) {
+        return refused(`The ref ${update.name} is not at ${update.beforeOid}.`)
+      }
+      try {
+        if (!update.force) {
+          git([
+            "merge-base",
+            "--is-ancestor",
+            update.beforeOid,
+            update.afterOid,
+          ])
+        }
+      } catch {
+        return refused("Update is not a fast forward.")
+      }
+    }
+    for (const update of refUpdates) {
+      git(["update-ref", update.name, update.afterOid, update.beforeOid])
+    }
+    return Response.json({ data: { updateRefs: { clientMutationId: null } } })
+  })
 
   return { pulls, git }
 }

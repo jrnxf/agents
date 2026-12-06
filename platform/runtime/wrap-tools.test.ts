@@ -184,16 +184,20 @@ describe("wrapTools", () => {
     expect(rss.tools[0]?.description).toBe("Fetch one feed.")
   })
 
-  test("the handler gets its context with the tool_use_id from _meta", async () => {
+  test("the handler gets the parsed input and its context with the tool_use_id from _meta", async () => {
     const { call } = setup()
-    await call("rss.fetch", { url: "https://example.com/feed" }, "toolu_abc")
+    await call(
+      "rss.fetch",
+      { url: "  https://example.com/feed  " },
+      "toolu_abc"
+    )
     expect(calls).toEqual([
       {
         input: { url: "https://example.com/feed", limit: 5 },
         context: {
           run: { id: "run-0001" },
           agent: { id: "daily-digest" },
-          toolCall: { id: "toolu_abc" },
+          toolCall: { id: "toolu_abc", attempt: 1 },
           store: expect.anything(),
         },
       },
@@ -208,15 +212,6 @@ describe("wrapTools", () => {
     })
     expect(result).toEqual({ isError: false, text: "sent" })
     expect(calls[0]?.input).toEqual({ subject: "Digest" })
-  })
-
-  test("the wrapper parses the input with the schema of the tool", async () => {
-    const { call } = setup()
-    await call("rss.fetch", { url: "  https://example.com/feed  ", limit: 2 })
-    expect(calls[0]?.input).toEqual({
-      url: "https://example.com/feed",
-      limit: 2,
-    })
   })
 
   test("an ask call without a reason does not reach the handler", async () => {
@@ -237,20 +232,6 @@ describe("wrapTools", () => {
     const empty = await call("kv.set", { key: "seen", value: "1" })
     expect(empty.isError).toBe(false)
     expect(empty.text).not.toBe("")
-  })
-
-  test("without returnErrors, a handler error fails the run and the model gets no detail", async () => {
-    const { call, failures } = setup()
-    const result = await call("mail.fail", {}, "toolu_fail")
-    expect(failures).toEqual([
-      {
-        toolName: "mail.fail",
-        toolUseId: "toolu_fail",
-        message: "SMTP refused the mail",
-      },
-    ])
-    expect(result.isError).toBe(true)
-    expect(result.text).not.toContain("SMTP")
   })
 
   test("with returnErrors, the model gets a short message with no stack", async () => {

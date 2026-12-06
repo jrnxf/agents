@@ -21,7 +21,7 @@ import { resolveModel } from "../budget/prices"
 import { buildChildEnv, type Credentials } from "./env"
 import type { JsonObject } from "./events"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
-import type { ToolCall, ToolDecider } from "./runner"
+import type { StreamRun, ToolCall, ToolDecider } from "./runner"
 import type { CallApprovals, ToolLedger } from "./ledger"
 import {
   BUILTIN_TOOLS,
@@ -30,6 +30,7 @@ import {
   fixedContainerEnv,
   isBuiltinCall,
   REPO_DIR,
+  runKindLines,
   sandboxPromptLines,
   type RunContainer,
 } from "./sandboxed"
@@ -60,7 +61,7 @@ export function prepareRunDirs(dataDir: string, agentId: string): RunDirs {
 
 export type QueryOptionsInput = {
   agent: Agent
-  run: { id: string; number?: number }
+  run: StreamRun
   context: PromptContext
   dirs: RunDirs
   credentials: Credentials
@@ -79,6 +80,8 @@ export type QueryOptionsInput = {
   onToolFailure: (failure: ToolFailure) => void
   /** Replaces the default policy hook, for example on resume (T26). */
   hooks?: Options["hooks"]
+  /** True for a run that a person started (interactive session 5.1). */
+  interactive?: boolean
 }
 
 function decision(
@@ -135,6 +138,15 @@ export function policyHooks(
     if (control.builtins === true && isBuiltinCall(input.tool_name)) {
       return decision("allow")
     }
+    // A call of an agent tool can wait for the owner or for the budget. The
+    // wait ends the stream, and a resume cannot go back into a subagent, so
+    // its Agent call would get no result. Only the main agent calls them.
+    if (typeof input.agent_id === "string" && input.agent_id !== "") {
+      return decision(
+        "deny",
+        `${input.tool_name} is a tool of the main agent. A subagent cannot call it.`
+      )
+    }
     const toolName = agentToolName(agent, input.tool_name)
     if (toolName === null) {
       return decision(
@@ -165,12 +177,19 @@ export function policyHooks(
 }
 
 // No line limits the calls of a turn (spec 5.7).
-export function systemPrompt(agent: Agent): string {
+export function systemPrompt(agent: Agent, interactive = false): string {
   return [
     `You are the agent "${agent.id}": ${agent.description.replace(/\.+$/, "")}.`,
-    "You run unattended. No person reads your replies while you work.",
+    ...runKindLines(interactive),
     "Use only the tools you have. Some tools ask the owner first, so a call can wait for an answer.",
   ].join("\n")
+}
+
+// The effort goes on every query: a resume, a recovery and a follow-up too.
+// It does not stay in the session, and with no effort `claude` 2.1.332 sends
+// "medium" (interactive session spec 3.1, spike 3).
+function effortOption(run: StreamRun): Pick<Options, "effort"> {
+  return run.effort == null ? {} : { effort: run.effort }
 }
 
 // A pure builder: it reads no env and touches no file. `prepareRunDirs`
@@ -184,7 +203,8 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     source: input.sourceEnv,
   })
   return {
-    model: agent.model,
+    model: input.run.model ?? agent.model,
+    ...effortOption(input.run),
     maxTurns: agent.limits.maxTurns,
     cwd: dirs.cwd,
     env,
@@ -205,7 +225,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     }),
     hooks: input.hooks ?? policyHooks(agent),
     abortController: input.abortController,
-    systemPrompt: systemPrompt(agent),
+    systemPrompt: systemPrompt(agent, input.interactive),
     title: agent.title(input.context),
     // The store needs the local transcript, so persistence stays on.
     persistSession: true,
@@ -247,10 +267,11 @@ export function buildSandboxQueryOptions(
   }
   // The model id, not an alias: `claude` and the model proxy each have an
   // alias map, and the proxy allows the ids of its own (M4 6.11).
-  const model = resolveModel(agent.model)
+  const model = resolveModel(input.run.model ?? agent.model)
   const fixed = fixedContainerEnv(workspace.limits.commandSec, model)
   return {
     model,
+    ...effortOption(input.run),
     maxTurns: agent.limits.maxTurns,
     cwd: REPO_DIR,
     env: { ...fixed, ...container.proxyEnv },
@@ -276,7 +297,12 @@ export function buildSandboxQueryOptions(
     systemPrompt: {
       type: "preset",
       preset: "claude_code",
-      append: sandboxPromptLines(agent, container.branch),
+      append: sandboxPromptLines(
+        agent,
+        container.branch,
+        input.interactive,
+        container.pullRequest ?? null
+      ),
     },
     title: agent.title(input.context),
     persistSession: true,

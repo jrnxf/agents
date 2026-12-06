@@ -5,13 +5,18 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 ## Before the merge
 
 1. Run `bun run check`. It must pass with no warning (criteria 28 and 68). It runs typecheck, lint, format check, `bun test` (with the tests of `relay/`), the pack check (`bun run pack:check`) and the Playwright tests. The pack check packs the app, installs the tarball into a copy of each example project, and runs the type check, the tests and `agents check` of each copy. It needs the network for `bun install`, or a warm Bun cache, and Postgres 17. It takes about 3 to 4 minutes.
-2. Run `bun run test:live`. It calls the real model and costs tokens. It needs these credentials in the environment:
+2. Run `bun run test:sandbox` on a Linux machine with rootless Podman (criterion 49 of the [coding agent spec](specs/m4-coding-agent.md)). `bun run check` does not run it. It needs the sandbox image and the proxy image, as steps 5 to 7 of "The sandbox" in `docs/host.md` show, and HTTPS to `registry.npmjs.org`. It pulls nothing. Its sweeper test starts a Postgres, and skips when `initdb` is not on `PATH`. Each test that runs must pass with no warning.
+3. Run `bun run test:live`. It calls the real model and costs tokens. It needs these credentials in the environment:
    - `CLAUDE_CODE_OAUTH_TOKEN` for the plan-pool tests. With none, those tests use the stored login of the machine.
-   - `AGENTS_LIVE_PLAN_TOKEN_FILE` for the sandbox tests (`bun run test:live sandbox`): the path of a file that holds the plan token. The test reads the file itself, so the token is not on the command line. With no such file, these tests use `CLAUDE_CODE_OAUTH_TOKEN`, and with neither they skip.
+   - `AGENTS_LIVE_PLAN_TOKEN_FILE` for the sandbox tests (`bun run test:live sandbox`) and the coding test (`bun run test:live coding`): the path of a file that holds the plan token. The test reads the file itself, so the token is not on the command line. With no such file, these tests use `CLAUDE_CODE_OAUTH_TOKEN`, and with neither they skip.
    - `ANTHROPIC_API_KEY` for the API-pool tests.
 
    Run one file with `bun run test:live <part of the name>`, for example `bun run test:live steer`. Run all files before a release. Also run it before a change of the Agent SDK version.
-3. Do the phone check (criterion 22). Use an iPhone with iOS 16.4 or later, and the UI on its Home Screen.
+
+   The two checks of the coding agent need rootless Podman and the sandbox image, as step 2 does:
+   - `bun run test:live sandbox` runs `claude` in a real sandbox, with a local bare repository in place of GitHub. Its memory check also needs the volume `agents-run-bench-golden-babel`, and skips without it.
+   - `bun run test:live coding` clones a real repository through the GitHub App and opens a real pull request. It needs `AGENTS_LIVE_GITHUB_APP_ID` (the id of the App), `AGENTS_LIVE_GITHUB_APP_KEY_FILE` (the path of the PEM file of its key) and `AGENTS_LIVE_REPOSITORY` (a scratch repository with the App, as `owner/name`). It skips without one of them. At its end it closes the pull request and deletes its branch.
+4. Do the phone check (criterion 22). Use an iPhone with iOS 16.4 or later, and the UI on its Home Screen.
    1. Open `PUBLIC_ORIGIN` on the phone over the private network. Check that the browser trusts the certificate.
    2. Add the UI to the Home Screen. Open it from there.
    3. Turn on notifications with the button in the UI.
@@ -21,12 +26,22 @@ Run these steps in order before each release of the app. A merge to `main` deplo
    7. Tap Approve. Check that the run continues.
 
    If step 5 fails, the fallback is Pushover (spec 5.12 and risk R12). Stop the release and tell the owner.
-4. Merge the pull request into `main`.
+5. Merge the pull request into `main`.
 
 ## After the merge
 
-5. Wait for the Check workflow on the merge commit. It must pass. If the release changes `relay/`, check that the Cloudflare build of `agents-relay` passed.
-6. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. If the release changes the version of the Agent SDK or `sandbox/Containerfile`, build the sandbox image again on the host first (step 5 of "Install" in `docs/host.md`). Once the service has a model proxy, a run of an agent with a workspace fails at its start when the label `agents.claude` of the image differs from the `claude` version that the SDK ships. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
+6. Wait for the Check workflow on the merge commit. It must pass. If the release changes `relay/`, check that the Cloudflare build of `agents-relay` passed.
+7. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. The deploy must run `agents sandbox ensure` as the account of the service after the install and before the restart (step 5 of "The sandbox" in `docs/host.md`). It builds the sandbox image when the version of the Agent SDK or a file of `sandbox/` changed, and pulls a new proxy image, and does nothing otherwise. A run of an agent with a workspace fails at its start when the image does not fit the service. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
+
+## A change of the Agent SDK or of Bun
+
+The sandbox image holds its own `claude` and its own Bun. Do these steps in the pull request that changes either version.
+
+1. After a bump of `@anthropic-ai/claude-agent-sdk`, read the `version` in the `manifest.json` of the new SDK. That is the version of its bundled `claude`. When it changed, the service refuses each image that holds the old `claude`.
+2. Build the image again and check it. In this repository, run `bun platform/cli.ts sandbox ensure` as the account that runs the sandbox tests. It builds a new image when the `claude` version changed, and checks its labels.
+3. Read the label `agents.claude` of the new image, as step 6 of "The sandbox" in `docs/host.md` shows. It must equal the version of step 1.
+4. Run `bun run test:sandbox` and the two live checks of the coding agent (steps 2 and 3 of "Before the merge").
+5. After a bump of Bun in `package.json`, also change `BUN_VERSION` and `BUN_SHA256` in `sandbox/Containerfile`. `BUN_VERSION` is in two stages of that file. Take the checksum from the release page of that Bun version. No check finds a Bun version in the image that differs from `package.json`.
 
 ## The 7-day digest check
 
@@ -79,4 +94,45 @@ Run the GitHub credential check of the event watcher spec (section 2.1), a one-t
 
 ## Version and tag
 
-A fix that needs a release bumps the version in its own pull request. The tag waits for the owner.
+A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file, and the same file on npm as `@jrnxf/agents`. Each project installs the app from npm. The Release workflow (`.github/workflows/release.yml`) makes the release and publishes it when a version tag is pushed.
+
+1. Bump `version` in `package.json` and in `examples/*/package.json` in its own pull request. Before 0.1.0, the version is `0.1.0-pre.<n>`, one more than the last release.
+2. Merge it. The tag waits for the owner. Wait for the Check workflow on the merge commit. It must pass.
+3. Tag the merge commit and push the tag:
+
+   ```sh
+   git tag -a v0.1.0-pre.7 -m 0.1.0-pre.7 <merge commit>
+   git push origin v0.1.0-pre.7
+   ```
+
+4. The push starts the Release workflow. It does these steps, and stops at the first that fails:
+   1. It refuses a tag that is not on `main`, or whose `package.json` version is not the tag without its `v`.
+   2. It packs the tag with `bun install --frozen-lockfile` and `bun pm pack`. The pack builds the console and the type declarations.
+   3. It makes the GitHub release with the `.tgz` file. A version with a `-`, such as `0.1.0-pre.7`, is marked as a pre-release.
+   4. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version.
+
+   The publish uses npm trusted publishing, so no npm token is stored. When the run packed the file, npm adds a provenance statement that links the version to the run. Watch the run with `gh run watch`, or in the Actions tab.
+
+5. Edit the notes of the release to say what changed for a user.
+6. Check npm. `npm view @jrnxf/agents dist-tags` must show the new version for `latest` and `next`.
+7. In each project, run `bun add --exact @jrnxf/agents@0.1.0-pre.7`, run its checks, and commit `package.json` and `bun.lock`.
+
+Never replace the file of a release. npm never takes a version number twice, and a project keeps the hash of the file in `bun.lock`. A fix is a new version.
+
+### Run a release again
+
+Run the workflow by hand for a tag that exists, for example after a failed publish. If the release already has the `.tgz` file, the run publishes that file with no provenance, because this run did not build it. If npm already has the version with the same bytes, it skips the publish and only sets the dist-tags. Do a dry run first. It makes no release and runs `npm publish --dry-run`:
+
+```sh
+gh workflow run release.yml -f tag=v0.1.0-pre.7 -f dry_run=true
+gh workflow run release.yml -f tag=v0.1.0-pre.7
+```
+
+### The npm trusted publisher
+
+The package settings on npmjs.com name this repository, the workflow file `release.yml` and the environment `npm`. They allow `npm publish` and `npm dist-tag`. The `npm` environment of the repository (Settings, then Environments) lets in only a run from `main` or from a `v*` tag, so a workflow changed on another branch cannot publish. Releases are immutable (Settings, then General, then Releases), so GitHub never lets a release file change. A new trusted publisher expires if it does not publish within 2 days, so add it shortly before a release. If the trusted publisher fails, the owner can publish the file of the release with their own npm login:
+
+```sh
+npm publish https://github.com/jrnxf/agents/releases/download/v0.1.0-pre.7/jrnxf-agents-0.1.0-pre.7.tgz --access public --tag next
+npm dist-tag add @jrnxf/agents@0.1.0-pre.7 latest
+```

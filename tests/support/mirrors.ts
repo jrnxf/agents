@@ -10,9 +10,12 @@ export function fakeMirrors(
     fetching?: (signal: AbortSignal | undefined) => Promise<void>
     /** What happens during a clone, such as a wait or a failure. */
     cloning?: (signal: AbortSignal | undefined) => Promise<void>
+    /** The skill names of the repository at every commit. Default: none. */
+    skills?: string[]
   } = {}
 ) {
   const prepared: CloneRun[] = []
+  const pinned: CloneRun[] = []
   const mirrors: Mirrors = {
     async prepare(run, signal) {
       prepared.push(run)
@@ -30,13 +33,19 @@ export function fakeMirrors(
         },
       }
     },
+    async pin(run) {
+      pinned.push(run)
+    },
     receive: () => Promise.reject(new Error("The fake mirror takes no work.")),
     imported: () =>
       Promise.reject(new Error("The fake mirror has imported nothing.")),
     blob: () => Promise.reject(new Error("The fake mirror has no blob.")),
     forget: async () => 0,
+    head: async () => "f".repeat(40),
+    skills: async () =>
+      (options.skills ?? []).map((name) => ({ name, description: "" })),
   }
-  return { mirrors, prepared }
+  return { mirrors, prepared, pinned }
 }
 
 /** A fetch or a clone that goes on until its signal stops it. */

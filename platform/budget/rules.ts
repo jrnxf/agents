@@ -40,14 +40,6 @@ export function poolCapReason(pool: Pool): "agent-share" | "api-cap" {
   return pool === "plan" ? "agent-share" : "api-cap"
 }
 
-/**
- * USD for each million input tokens. An unknown model takes the highest
- * price of the table, so the estimate errs high.
- */
-export function inputPriceUsdPerMTok(model: string): number {
-  return priceOf(model)?.input ?? highestPrice
-}
-
 /** The prompt of a model call: the input tokens and the cache tokens. */
 export function promptTokens(tokens: TokenCounts): number {
   return (
@@ -69,7 +61,8 @@ export function isLongPrompt(model: string, tokens: TokenCounts): boolean {
  * 1-hour write, the dearer kind. Cache reads count at 0.1 times input, which
  * is high for the models that bill them lower. Only the first step of a
  * model call has the prompt tokens, so the caller can pass `longPrompt` from
- * that step for the later steps of the same call.
+ * that step for the later steps of the same call. An unknown model takes
+ * the highest price of the table, so the estimate errs high.
  */
 export function estimateCostUsd(
   model: string,
@@ -224,14 +217,21 @@ function atPoolCap(view: BudgetView): boolean {
 }
 
 /** The check of a new run before it takes a slot. */
-export function startDecision(view: BudgetView): StartDecision {
+export function startDecision(
+  view: BudgetView,
+  /** The reasons that the owner let this run start past, once. */
+  overridden: ReadonlySet<BudgetReason> = new Set()
+): StartDecision {
   // Criterion 21: at the ceiling no plan-pool run starts, ask or queue.
-  if (atCeiling(view)) return { kind: "hold", reason: "ceiling" }
-  // Spec 5.10: at a pool cap no run of the pool starts, ask or queue.
-  if (atPoolCap(view)) {
-    return { kind: "hold", reason: poolCapReason(view.pool) }
+  if (atCeiling(view) && !overridden.has("ceiling")) {
+    return { kind: "hold", reason: "ceiling" }
   }
-  if (!atLimit(view)) return { kind: "start" }
+  // Spec 5.10: at a pool cap no run of the pool starts, ask or queue.
+  const capReason = poolCapReason(view.pool)
+  if (atPoolCap(view) && !overridden.has(capReason)) {
+    return { kind: "hold", reason: capReason }
+  }
+  if (!atLimit(view) || overridden.has("agent")) return { kind: "start" }
   return view.atBudget === "queue"
     ? { kind: "hold", reason: "agent" }
     : { kind: "ask", reason: "agent" }

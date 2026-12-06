@@ -4,6 +4,7 @@ import type {
   ApiAgent,
   ApiAgentEntry,
   ApiRun,
+  ApiRunHandoff,
   ApiRunState,
 } from "@platform/http/api-types"
 
@@ -45,10 +46,12 @@ export type Run = {
   n: number
   status: RunStatus
   title: string
-  trigger: "Manual" | "Schedule" | "Webhook" | "Retry" | "Ticket"
+  trigger: "Manual" | "Schedule" | "Webhook" | "Retry" | "Ticket" | "Follow-up"
   started: string
   dur: string
   cost: string
+  /** The cost in US dollars, for a sum over several runs. */
+  costUsd: number
   tokens: string
   /** The result sentence. */
   summary: string
@@ -61,8 +64,8 @@ export type Run = {
   liveSince: number | null
   /** What the agent found, or null when it gave no level. */
   level: ApiRun["resultLevel"]
-  /** Runs with the same fold label fold into one line in the feed. */
-  fold?: string
+  /** The label of the result, a short tag in front of the sentence. */
+  label?: string
   /**
    * Why a failed run failed. The step is null when it failed before step 1.
    * `copy` says if a retry from the step can copy the workspace of the run.
@@ -72,9 +75,13 @@ export type Run = {
     message: string
     kind: ApiRun["failureKind"]
     copy?: WorkspaceCopy
+    /** The typed cause, so a row can name the layer at a failed step. */
+    cause?: NonNullable<ApiRun["failureCause"]>
   }
   /** The link of the result, such as a pull request. */
   link?: ResultLink
+  /** The start form of another agent that the run offers, filled in. */
+  handoff?: ApiRunHandoff
   transcript: string
 }
 
@@ -201,15 +208,7 @@ const TRIGGER_WORD: Record<ApiRun["trigger"]["kind"], Run["trigger"]> = {
   webhook: "Webhook",
   retry: "Retry",
   ticket: "Ticket",
-}
-
-/** How a run began, in the words of the second line of a feed entry. */
-export const startedBy: Record<Run["trigger"], string> = {
-  Manual: "Started by hand",
-  Schedule: "Started on schedule",
-  Webhook: "Started by webhook",
-  Retry: "Started by a retry",
-  Ticket: "Started for a ticket",
+  followup: "Follow-up",
 }
 
 export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
@@ -238,6 +237,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
     started: startedLabel(day, time, localDay(new Date(nowMs))),
     dur: run.startedAt ? fmtDur(secs) : "",
     cost: formatCost(run.costUsd),
+    costUsd: run.costUsd,
     tokens: String(tokens),
     summary: run.resultSentence ?? (message || run.title),
     day,
@@ -248,7 +248,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
         ? Date.parse(run.startedAt)
         : null,
     level: run.resultLevel,
-    ...(run.foldLabel ? { fold: run.foldLabel } : {}),
+    ...(run.label ? { label: run.label } : {}),
     ...(run.state === "failed"
       ? {
           fail: {
@@ -256,10 +256,12 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
             message,
             kind: run.failureKind,
             ...(run.workspace ? { copy: run.workspace.copy } : {}),
+            ...(run.failureCause ? { cause: run.failureCause } : {}),
           },
         }
       : {}),
     ...(link ? { link } : {}),
+    ...(run.handoff ? { handoff: run.handoff } : {}),
     transcript: "",
   }
 }

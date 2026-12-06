@@ -3,6 +3,8 @@
 // hooks and the in-process tools are the real ones. Only the model is not.
 
 import { afterAll, describe, expect, test } from "bun:test"
+import { spawn } from "node:child_process"
+import { EventEmitter } from "node:events"
 import {
   chmodSync,
   existsSync,
@@ -14,6 +16,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { PassThrough, Readable } from "node:stream"
 import type { SDKMessage, SessionStore } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
@@ -28,7 +31,6 @@ import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 import { until } from "@/tests/support/service-process"
 import { recordedSteps } from "@/tests/support/fake-claude-steps"
 
-import { bundledCliVersion } from "./child-detail"
 import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import { createEventMapper, type MapperState } from "./map-events"
 import {
@@ -39,6 +41,8 @@ import {
   type Runner,
 } from "./runner"
 import { runnerContract, type Scenario } from "./runner-contract"
+import type { AttachedProcess } from "../sandbox/types"
+import { CLAUDE_PATH, type RunContainer } from "./sandboxed"
 import { createSdkRunner, type SdkRunnerDeps } from "./sdk-runner"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
@@ -426,6 +430,23 @@ describe("SdkRunner and the CLI", () => {
     expect(userTexts(log)).toEqual([""])
   }, 10_000)
 
+  // A retry resumes the session of the failed run. With no fork, the new run
+  // writes into the session of the old one.
+  test("a resume that asks for a fork tells the CLI to fork the session", async () => {
+    const { runner, input, resumed } = contractRun("defer")
+    const first = await drain(runner.start(input))
+    await drain(
+      runner.resume({
+        ...input,
+        decide: () => ({ decision: "allow" }),
+        sessionId: first.outcome.sessionId ?? "",
+        mapperState: first.outcome.mapperState,
+        forkSession: true,
+      })
+    )
+    expect(resumed?.log()[0]?.argv).toContain("--fork-session")
+  }, 10_000)
+
   test("a steer goes to the CLI as a user message with the priority next", async () => {
     const { runner, input, claude } = contractRun("tool-steered")
     const handle = runner.start(input)
@@ -522,7 +543,7 @@ describe("SdkRunner", () => {
         context: {
           run: { id: "run-0002" },
           agent: { id: "demo-agent" },
-          toolCall: { id: "toolu_fixture_01" },
+          toolCall: { id: "toolu_fixture_01", attempt: 1 },
           store: expect.anything(),
         },
       },
@@ -638,6 +659,232 @@ describe("SdkRunner", () => {
     expect(outcome.failure.kind).toBe("process")
   })
 
+  // Bug: `claude` keeps a background subagent after the last result of the
+  // main turn. A child that died while the subagent worked ended the run as
+  // succeeded, with the word of the main turn as its result.
+  test("a child that dies while a background subagent works fails the run as a process", async () => {
+    const result = load("text").at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 28 },
+      {
+        type: "emit",
+        message: {
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: "a1", task_type: "local_agent" }],
+          session_id: result.session_id,
+          uuid: "00000000-0000-4000-8000-0000000000b1",
+        },
+      },
+      { type: "emit", message: result },
+      { type: "exit", code: 137 },
+    ])
+    const { outcome } = await drain(
+      runner(claude).start({
+        agent: plainAgent,
+        run: { id: "run-0036" },
+        context,
+      })
+    )
+    expect(outcome.status).toBe("failed")
+    if (outcome.status !== "failed") return
+    expect(outcome.failure.kind).toBe("process")
+  })
+
+  // Bug: after the last result, a stop for a deploy waited for a background
+  // subagent to end by itself, so the deploy waited as long as it worked.
+  // The list of background tasks can also come after the result and the
+  // stop.
+  test.each([
+    ["before", false],
+    ["after", true],
+  ])(
+    "a stop for a deploy kills a child whose background subagent works after the last result (list %s the result)",
+    async (_, late) => {
+      const result = load("text").at(-1)
+      if (result?.type !== "result") throw new Error("no result")
+      const list: FakeStep = {
+        type: "emit",
+        message: {
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: "a1", task_type: "local_agent" }],
+          session_id: result.session_id,
+          uuid: "00000000-0000-4000-8000-0000000000b2",
+        },
+      }
+      const last: FakeStep = { type: "emit", message: result }
+      const claude = fake([
+        { type: "wait_user" },
+        { type: "fixture", file: "text.jsonl", to: 28 },
+        ...(late
+          ? [
+              { type: "outlive_input" } as const,
+              last,
+              { type: "sleep", ms: 300 } as const,
+              list,
+            ]
+          : [list, last]),
+        { type: "hang" },
+      ])
+      const handle = runner(claude, { interruptGraceMs: 60_000 }).start({
+        agent: plainAgent,
+        run: { id: "run-0038" },
+        context,
+      })
+      const { outcome } = await drain(handle, (event) => {
+        if (event.type === "result") void handle.interrupt({ now: true })
+      })
+      // The run goes on at the next start.
+      expect(outcome.status).toBe("interrupted")
+      await claude.gone()
+    },
+    10_000
+  )
+
+  // Bug: a defer while a background subagent worked did not pause the run.
+  // `claude` ran one more turn on the report of the subagent, and its result
+  // ended the run with the call of the owner still open.
+  // The list of background tasks can come before or after the result.
+  test.each([
+    ["before", false],
+    ["after", true],
+  ])(
+    "a defer pauses the run while a background subagent works (list %s the result)",
+    async (_, late) => {
+      const pause = load("defer-allow.start").at(-1)
+      const report = load("text").at(-1)
+      if (pause?.type !== "result" || report?.type !== "result") {
+        throw new Error("no result")
+      }
+      const list: FakeStep = {
+        type: "emit",
+        message: {
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: "a1", task_type: "local_agent" }],
+          session_id: pause.session_id,
+          uuid: "00000000-0000-4000-8000-0000000000b3",
+        },
+      }
+      const result: FakeStep = { type: "emit", message: pause }
+      const claude = fake([
+        { type: "wait_user" },
+        ...recordedSteps(fixtureDir, "defer-allow.start.jsonl", { to: 18 }),
+        { type: "outlive_input" },
+        ...(late ? [result, list] : [list, result]),
+        { type: "emit", message: { ...report, session_id: pause.session_id } },
+        { type: "exit", code: 0 },
+      ])
+      const { outcome } = await drain(
+        runner(claude, { interruptGraceMs: 60_000 }).start({
+          agent: demoAgent,
+          run: { id: "run-0039" },
+          context,
+        })
+      )
+      expect(outcome.status).toBe("deferred")
+    }
+  )
+
+  // Bug: the start result of a background Agent call ended the live output
+  // of the open calls of its subagent, so a Bash call of the subagent that
+  // started first showed no output while it ran.
+  test("the start result of a background Agent call keeps the live output of its subagent", async () => {
+    const recording = load("sandbox-builtins")
+    const line = (at: number) => {
+      const message = recording[at]
+      if (message === undefined) throw new Error(`no line ${at}`)
+      // Only the first block of each line changes.
+      return structuredClone(message) as unknown as {
+        message: { content: [Record<string, unknown>] }
+      }
+    }
+    const block = (frame: ReturnType<typeof line>) => frame.message.content[0]
+    // The Agent call of the recording, in the background, and the Bash call
+    // of its subagent before the start result of the Agent call.
+    const agentCall = line(143)
+    block(agentCall).input = {
+      ...Object(block(agentCall).input),
+      run_in_background: true,
+    }
+    const subagentBash = line(153)
+    block(subagentBash).input = {
+      ...Object(block(subagentBash).input),
+      command: "make",
+    }
+    const started = line(157)
+    block(started).content = "Async agent launched."
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "sandbox-builtins.jsonl", to: 3 },
+      { type: "emit", message: agentCall },
+      { type: "emit", message: subagentBash },
+      { type: "emit", message: started },
+      { type: "sleep", ms: 2500 },
+      { type: "emit", message: recording[230] },
+    ])
+    // The file of the Bash call, as the command prefix writes it.
+    const file = `1000000000-42`
+    const shell = "eval 'make' < /dev/null && pwd -P >| /tmp/claude-1-cwd"
+    const listing = [
+      `C ${file} ${Buffer.from(shell).toString("base64")}`,
+      `O ${file} 0 ${Buffer.from("building\n").toString("base64")}`,
+    ]
+    const container: RunContainer = {
+      attach: (command, options) => {
+        if (command[0] === CLAUDE_PATH) {
+          return spawn(claude.executable, command.slice(1), {
+            env: { ...options.env, PATH: process.env.PATH },
+            stdio: ["pipe", "pipe", "pipe"],
+          }) as unknown as AttachedProcess
+        }
+        const stdout = Readable.from([Buffer.from(listing.join("\n") + "\n")])
+        return Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout,
+          killed: false,
+          exitCode: null,
+          kill: () => true,
+        }) as unknown as AttachedProcess
+      },
+      proxyEnv: {},
+      branch: "agents/run-0037",
+    }
+    const agent = defineAgent({
+      ...base,
+      tools: [],
+      workspace: {
+        repository: "example/repo",
+        egress: [],
+        limits: { commandSec: 90 },
+      },
+    })
+    const { events, outcome } = await drain(
+      runner(claude).start({
+        agent,
+        run: { id: "run-0037" },
+        context,
+        container,
+      })
+    )
+    expect(outcome.status).toBe("finished")
+    const step = events.find(
+      (event) =>
+        event.type === "step.start" && event.toolUseId === "toolu_fixture_09"
+    )
+    expect(step).toBeDefined()
+    expect(
+      events.filter(
+        (event) =>
+          event.type === "tool.output" &&
+          event.step === (step as { step: number }).step
+      )
+    ).not.toEqual([])
+  })
+
   test("an error result fails the run, and the throw of the iterator after it keeps the result", async () => {
     const claude = fake([
       { type: "wait_user" },
@@ -707,8 +954,28 @@ describe("SdkRunner", () => {
     expect(outcome.failure.message).not.toContain("see line 2")
     expect(outcome.failure.detail).toContain("see line 2")
     expect(outcome.failure.detail).toContain(`Model: ${plainAgent.model}`)
-    // A startup exit sends no system:init, so the version comes from the SDK.
-    expect(bundledCliVersion()).toMatch(/^\d+\.\d+\.\d+$/)
+  })
+
+  // A startup exit sends no system:init, so the version comes from the SDK.
+  test("the detail of a failed child of the bundled CLI names the version that ships with the SDK", async () => {
+    const exits = (() => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.reject(new Error("The process exited with code 1")),
+      }),
+    })) as unknown as NonNullable<SdkRunnerDeps["query"]>
+    const { outcome } = await drain(
+      runner(fake([]), { executable: undefined, query: exits }).start({
+        agent: plainAgent,
+        run: { id: "run-0048" },
+        context,
+      })
+    )
+    if (outcome.status !== "failed" || outcome.failure.kind !== "process") {
+      throw new Error(`expected a process failure, got ${outcome.status}`)
+    }
+    expect(outcome.failure.detail).toMatch(
+      /^Claude Code: \d+\.\d+\.\d+, bundled with the Agent SDK$/m
+    )
   })
 
   test("a tool handler that fails stops the run with a tool failure, interrupts the turn and maps no later step", async () => {
@@ -757,6 +1024,7 @@ describe("SdkRunner", () => {
       toolName: "demo.read_note",
       toolUseId: "toolu_fixture_01",
       message: "the note store is down",
+      facts: { layer: "tool", status: null },
     })
     const steps = events.flatMap((event) =>
       "step" in event && typeof event.step === "number" ? [event.step] : []
@@ -822,6 +1090,150 @@ describe("SdkRunner", () => {
     expect(types.indexOf("steer.read")).toBeLessThan(
       types.indexOf("step.start")
     )
+  })
+
+  // Bug: "a plain steer after a /skill steer reaches the model before the
+  // skill". `claude` 2.1.332 takes a plain message into the turn in flight,
+  // but starts a `/` message only after the result of that turn, and that
+  // result counts no queued turn (tests/live/steer-order.live.ts). The fake
+  // plays that order.
+  test("a steer after a / steer reaches the CLI only when the CLI starts the / steer", async () => {
+    const text = load("text")
+    const result = text.at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const end = text.length - 1
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_queued" },
+      // Time for a second message that the runner pushes at once.
+      { type: "sleep", ms: 300 },
+      { type: "fixture", file: "text.jsonl", from: 2, to: end },
+      { type: "emit", message: { ...result, queued_turn_count: 0 } },
+      { type: "mark", label: "start the / steer" },
+      { type: "wait_user" },
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0049" },
+      context,
+    })
+    const { events, outcome } = await drain(handle, (event) => {
+      if (event.type !== "run.start") return
+      handle.steer("/marker Say the word.")
+      handle.steer("Also the sea.")
+    })
+    expect(outcome.status).toBe("finished")
+    expect(outcome.undeliveredSteers).toEqual([])
+    const order = claude
+      .log()
+      .flatMap((entry) =>
+        entry.kind === "mark"
+          ? [entry.label]
+          : entry.kind === "user"
+            ? userTexts([entry])
+            : []
+      )
+    expect(order).toEqual([
+      "Read the note groceries.",
+      "/marker Say the word.",
+      "start the / steer",
+      "Also the sea.",
+    ])
+    expect(events.filter((event) => event.type === "steer.read")).toHaveLength(
+      2
+    )
+  })
+
+  // Bug: "a /skill steer with an image does not start the skill". `claude`
+  // 2.1.332 takes a message as a skill call only when its last block is a
+  // `/` text, so the image block must go before the text
+  // (tests/live/skills.live.ts). The steer after it then waits, as after a
+  // `/` steer with no image.
+  test("a / steer with an image goes with its text last, and the steer after it waits for its start", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_queued" },
+      // Time for a second message that the runner pushes at once.
+      { type: "sleep", ms: 300 },
+      { type: "mark", label: "the next model call" },
+      { type: "wait_user" },
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0051" },
+      context,
+    })
+    const image = {
+      type: "image" as const,
+      source: {
+        type: "base64" as const,
+        media_type: "image/png" as const,
+        data: "aGk=",
+      },
+    }
+    await drain(handle, (event) => {
+      if (event.type !== "run.start") return
+      handle.steer("/marker Say the word.", {
+        id: crypto.randomUUID(),
+        refs: [],
+        images: [image],
+        lines: [],
+      })
+      handle.steer("Also the sea.")
+    })
+    const order = claude
+      .log()
+      .flatMap((entry) =>
+        entry.kind === "mark"
+          ? [entry.label]
+          : entry.kind === "user"
+            ? userTexts([entry])
+            : []
+      )
+    expect(order).toEqual([
+      "Read the note groceries.",
+      "/marker Say the word.",
+      "the next model call",
+      "Also the sea.",
+    ])
+    const slash = claude.log().filter((entry) => entry.kind === "user")[1]
+    const blocks = (
+      slash?.message as { message: { content: { type: string }[] } }
+    ).message.content.map((block) => block.type)
+    expect(blocks).toEqual(["image", "text"])
+  })
+
+  // Bug: "a run never ends when `claude` starts no turn for a queued /
+  // steer", as the result before it counts no queued turn.
+  test("a result with a / steer that the CLI never starts ends the run after the queued wait, and the steer is undelivered", async () => {
+    const text = load("text")
+    const result = text.at(-1)
+    if (result?.type !== "result") throw new Error("no result")
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_queued" },
+      { type: "fixture", file: "text.jsonl", from: 2, to: text.length - 1 },
+      { type: "emit", message: { ...result, queued_turn_count: 0 } },
+      { type: "wait_cancel" },
+    ])
+    const handle = runner(claude, { steerWaits: { queuedMs: 100 } }).start({
+      agent: plainAgent,
+      run: { id: "run-0050" },
+      context,
+    })
+    let id = ""
+    const { outcome } = await drain(handle, (event) => {
+      if (event.type === "run.start") id = handle.steer("/marker Hi.").id
+    })
+    expect(outcome.status).toBe("finished")
+    expect(outcome.undeliveredSteers).toEqual([{ id, text: "/marker Hi." }])
   })
 
   test.each([
@@ -1045,5 +1457,90 @@ describe("SdkRunner steer waits", () => {
     await draining
     expect(await removal).toBe("dropped")
     expect(closed).toBe(true)
+  })
+})
+
+describe("SdkRunner model and effort", () => {
+  // The bug: "a follow-up runs at medium after the owner picked high"
+  // (interactive session spec 3.1, spike 3). `claude` keeps no effort in the
+  // session, so each query of a run must send it: the start, a resume after
+  // a wait or a recovery, and the fork of a follow-up or a retry.
+  test("the start, a resume and a fork of a sandbox run send the model and the effort of the run", async () => {
+    const seen: NonNullable<
+      Parameters<NonNullable<SdkRunnerDeps["query"]>>[0]["options"]
+    >[] = []
+    const query: NonNullable<SdkRunnerDeps["query"]> = (args) => {
+      seen.push(args.options ?? {})
+      const script = scriptedQuery()
+      script.end()
+      return script.query(args)
+    }
+    const agent = defineAgent({
+      ...base,
+      tools: [],
+      workspace: {
+        repository: "example/repo",
+        models: ["claude-sonnet-5-5"],
+      },
+    })
+    const container: RunContainer = {
+      attach: () => {
+        throw new Error("The fake query starts no claude.")
+      },
+      proxyEnv: {},
+      branch: "agents/run-0041",
+    }
+    const input = {
+      agent,
+      run: {
+        id: "run-0041",
+        model: "claude-sonnet-5-5",
+        effort: "high" as const,
+      },
+      context,
+      container,
+    }
+    const sdk = runner(fake([]), { query })
+    const mapperState = createEventMapper({ now }).state()
+    await drain(sdk.start(input))
+    await drain(
+      sdk.resume({ ...input, sessionId: fixtureSession, mapperState })
+    )
+    await drain(
+      sdk.resume({
+        ...input,
+        sessionId: fixtureSession,
+        mapperState,
+        forkSession: true,
+        prompt: "Now add a test.",
+      })
+    )
+    expect(
+      seen.map((options) => ({
+        model: options.model,
+        effort: options.effort,
+        small: options.env?.ANTHROPIC_SMALL_FAST_MODEL,
+        fork: options.forkSession === true,
+      }))
+    ).toEqual([
+      {
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        small: "claude-sonnet-5-5",
+        fork: false,
+      },
+      {
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        small: "claude-sonnet-5-5",
+        fork: false,
+      },
+      {
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        small: "claude-sonnet-5-5",
+        fork: true,
+      },
+    ])
   })
 })

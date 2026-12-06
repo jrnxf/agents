@@ -26,7 +26,7 @@ import {
 } from "../db/workspaces"
 import type { RunState } from "../runs/lifecycle"
 import { createFakeSandbox, type FakeSandbox } from "./fake"
-import { startSweeper, sweep, type SweeperDeps } from "./sweeper"
+import { freeDisk, startSweeper, sweep, type SweeperDeps } from "./sweeper"
 import { sandboxName, type SandboxSpec } from "./types"
 import type { Egress } from "./egress"
 
@@ -127,26 +127,90 @@ function setup(egressIds: string[] = [], extra: Partial<SweeperDeps> = {}) {
 
 describe("the sweeper", () => {
   // The volume of a failed run fills the disk for ever, or it goes before the
-  // owner can retry from it (criterion 45).
+  // owner can retry from it (criterion 45). The disk fills with the
+  // workspaces of succeeded runs, which a follow-up keeps.
   test("removes a kept volume after its keep time, and keeps it before", async () => {
     const old = await newRun("failed")
+    const done = await newRun("succeeded")
     const young = await newRun("cancelled")
-    const { sandbox, proxies, deps } = setup([old, young])
-    for (const runId of [old, young]) {
+    const { sandbox, proxies, deps } = setup([old, done, young])
+    for (const runId of [old, done, young]) {
       await sandbox.create(runId, spec)
       await sandbox.removeContainer(runId)
       await row(runId)
     }
     await keepWorkspace(db, old, daysFromNow(-1))
+    await keepWorkspace(db, done, daysFromNow(-1))
     await keepWorkspace(db, young, daysFromNow(1))
 
     await sweep(deps)
 
-    expect(left(sandbox, old)).toBe("nothing")
-    expect((await getWorkspace(db, old))?.state).toBe("removed")
+    for (const runId of [old, done]) {
+      expect(left(sandbox, runId)).toBe("nothing")
+      expect(await getWorkspace(db, runId)).toMatchObject({
+        state: "removed",
+        removedReason: "keep_time",
+      })
+    }
     expect(left(sandbox, young)).toBe("volume")
     expect((await getWorkspace(db, young))?.state).toBe("kept")
     expect([...proxies.left]).toEqual([])
+  })
+
+  // A full disk holds every new run for days, or early removal takes a
+  // volume that a run works in or that a follow-up is about to copy.
+  test("at low disk, removes the oldest kept volume of a succeeded run first, until the disk has room, and never a live or a held one", async () => {
+    const GIB = 1024 ** 3
+    const failedOldest = await newRun("failed")
+    const doneOld = await newRun("succeeded")
+    const doneNew = await newRun("succeeded")
+    const doneLast = await newRun("succeeded")
+    const held = await newRun("succeeded")
+    const live = await newRun("running")
+    const holder = await newRun("queued")
+    const runIds = [failedOldest, doneOld, doneNew, doneLast, held, live]
+    const { sandbox, deps } = setup([], { minFreeDiskGb: 4 })
+    // Each removal frees 2 GB.
+    let free = 1 * GIB
+    sandbox.setFreeDisk(free)
+    const removed: string[] = []
+    const freeing = {
+      ...sandbox,
+      async remove(runId: string) {
+        removed.push(runId)
+        await sandbox.remove(runId)
+        free += 2 * GIB
+        sandbox.setFreeDisk(free)
+      },
+    }
+    for (const runId of runIds) {
+      await sandbox.create(runId, spec)
+      await row(runId)
+    }
+    await keepWorkspace(db, failedOldest, daysFromNow(-3))
+    await keepWorkspace(db, held, daysFromNow(-2))
+    await keepWorkspace(db, doneOld, daysFromNow(1))
+    await keepWorkspace(db, doneNew, daysFromNow(2))
+    await keepWorkspace(db, doneLast, daysFromNow(3))
+    await db.query("UPDATE workspaces SET held_by = $1 WHERE run_id = $2", [
+      holder,
+      held,
+    ])
+
+    await freeDisk({ ...deps, sandbox: freeing })
+
+    // 1 GB, then 3 GB, then 5 GB: two removals give the disk its room.
+    expect(removed).toEqual([doneOld, doneNew])
+    for (const runId of [doneOld, doneNew]) {
+      expect(await getWorkspace(db, runId)).toMatchObject({
+        state: "removed",
+        removedReason: "disk",
+      })
+    }
+    for (const runId of [failedOldest, doneLast, held]) {
+      expect((await getWorkspace(db, runId))?.state).toBe("kept")
+    }
+    expect((await getWorkspace(db, live))?.state).toBe("live")
   })
 
   // A container or a proxy that nothing knows holds memory and disk until an
@@ -202,12 +266,13 @@ describe("the sweeper", () => {
 
     await sweep(deps)
 
-    expect(left(sandbox, done)).toBe("nothing")
-    expect((await getWorkspace(db, done))?.state).toBe("removed")
-    expect(left(sandbox, broken)).toBe("volume")
-    const kept = await getWorkspace(db, broken)
-    expect(kept?.state).toBe("kept")
-    expect(kept?.keepUntil).toEqual(daysFromNow(7))
+    // A succeeded run keeps its volume too, for a follow-up.
+    for (const runId of [done, broken]) {
+      expect(left(sandbox, runId)).toBe("volume")
+      const kept = await getWorkspace(db, runId)
+      expect(kept?.state).toBe("kept")
+      expect(kept?.keepUntil).toEqual(daysFromNow(7))
+    }
     expect([...proxies.left]).toEqual([])
   })
 

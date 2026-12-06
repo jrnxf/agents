@@ -61,7 +61,7 @@ describe("agent mail", () => {
         children: "The body",
       })
     )
-    expect(bare).not.toContain("open run")
+    expect(bare).not.toMatch(/<a[\s>]/)
   })
 
   test("a run link matches the route of the run view", () => {

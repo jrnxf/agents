@@ -87,14 +87,14 @@ export function averageSeconds(runs: ApiRun[]): number | null {
 }
 
 const STRIP_WORDS: [StripState, string][] = [
-  ["ok", "passed"],
-  ["fail", "failed"],
+  ["ok", "success"],
+  ["fail", "fail"],
   ["cancel", "cancelled"],
   ["run", "running"],
   ["wait", "waiting"],
 ]
 
-/** The strip in words: "9 passed, 1 failed". */
+/** The strip in words: "9 success, 1 fail". */
 export function stripNote(strip: StripState[]): string {
   return STRIP_WORDS.map(([state, word]) => {
     const count = strip.filter((s) => s === state).length

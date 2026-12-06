@@ -1,0 +1,378 @@
+import * as React from "react"
+
+import { cn } from "@/lib/utils"
+import type { StreamStep } from "@/api/sse"
+import { agentCall } from "@/api/builtin-steps"
+import { commandLine, commandOf } from "@/api/steps"
+import { formatStepDuration } from "@/api/transcript"
+import {
+  callArgument,
+  callSummary,
+  toolResultLine,
+  type CallGroup,
+  type SubagentEntry,
+} from "@/api/turns"
+import {
+  Tool,
+  ToolContent,
+  ToolHeader,
+  type ToolState,
+} from "@/components/ai/tool"
+import { useIsPhone } from "@/hooks/use-media-query"
+import { CallDetail, callDiff, callTerminal, inTerminal } from "./call-detail"
+import { useOpenCall } from "./call-sheet"
+import { CodeSpans } from "./code-spans"
+import { DiffCounts } from "./diff-block"
+import {
+  CallError,
+  IoBlock,
+  inputText,
+  showsError,
+  stepIcon,
+  toolIcon,
+} from "./steps"
+import { TerminalEndNote } from "./terminal-block"
+
+/** The state of one call, in the words of AI Elements. */
+export function stepState(step: StreamStep): ToolState {
+  if (step.approval?.state === "denied") return "output-denied"
+  if (step.approval?.state === "cancelled") return "output-cancelled"
+  if (step.status === "running") return "input-available"
+  if (showsError(step)) return "output-error"
+  if (step.status === "stopped" || step.status === "dropped") {
+    return "output-stopped"
+  }
+  return "output-available"
+}
+
+/** The state of the calls of one tool in a turn. */
+export function groupState(group: CallGroup): ToolState {
+  const [only] = group.steps
+  if (group.steps.length === 1 && only !== undefined) return stepState(only)
+  if (group.running > 0) return "input-available"
+  if (group.errors > 0) return "output-error"
+  if (group.ok === 0 && group.stopped > 0) return "output-stopped"
+  return "output-available"
+}
+
+/** The icon of a call in the timeline: its tool, or a cross when it failed. */
+export function groupIcon(group: CallGroup) {
+  const [only] = group.steps
+  return group.steps.length === 1 && only !== undefined
+    ? stepIcon(only)
+    : toolIcon(group.toolName)
+}
+
+const PILL: Partial<Record<StreamStep["status"], string>> = {
+  // The SDK keeps one deferred call of a turn. The model calls the others
+  // again after the resume.
+  dropped: "Dropped",
+  stopped: "Stopped",
+}
+
+function pillOf(step: StreamStep): string | undefined {
+  if (step.approval?.state === "denied") return undefined
+  if (step.approval?.state === "cancelled") return undefined
+  if (showsError(step)) return "Failed"
+  return PILL[step.status] ?? (step.reused ? "reused" : undefined)
+}
+
+const VERB: Partial<Record<ToolState, string>> = {
+  "output-denied": "Denied",
+  "output-cancelled": "Not run",
+}
+
+const NOTE: Partial<Record<ToolState, string>> = {
+  "output-denied": "you denied this call",
+  "output-cancelled": "the run ended before your answer",
+}
+
+/** The calls of a subagent, as its Agent line counts them. */
+function subagentCount(group: CallGroup, running: boolean): string {
+  const count = group.subagent.filter((e) => e.kind === "call").length
+  if (count === 0) return running ? "starting" : ""
+  if (running) return `call ${count}`
+  return count === 1 ? "1 call" : `${count} calls`
+}
+
+/** A step of a subagent that is not a call: what it wrote or thought. */
+function SubagentWords({ step }: { step: StreamStep }) {
+  const text = step.text.trim()
+  const running = step.status === "running"
+  if (text === "" && !running) return null
+  return (
+    <p
+      data-slot="subagent-step"
+      data-step={step.step}
+      className={cn(
+        "py-0.5 text-[0.8125rem] leading-5 wrap-break-word whitespace-pre-wrap",
+        step.kind === "thinking"
+          ? "text-muted-foreground italic"
+          : "text-foreground/90"
+      )}
+    >
+      <CodeSpans text={text} />
+      {running && <span className="caret" />}
+    </p>
+  )
+}
+
+/**
+ * The steps of a subagent, on the rail of its Agent call. Each call opens
+ * as a call of the main model does. A subagent of a subagent is one more
+ * rail.
+ */
+function SubagentRail({ entries }: { entries: SubagentEntry[] }) {
+  if (entries.length === 0) return null
+  return (
+    <div
+      data-slot="subagent-rail"
+      className="ml-[calc(0.4375rem-0.5px)] flex flex-col gap-0.5 border-l pl-[calc(0.9375rem-0.5px)]"
+    >
+      {entries.map((entry) =>
+        entry.kind === "call" ? (
+          <div
+            key={entry.group.id}
+            data-slot="subagent-step"
+            data-step={entry.group.steps[0]?.step}
+          >
+            <ChatTool group={entry.group} failureMessage={null} icon />
+          </div>
+        ) : (
+          <SubagentWords key={entry.step.step} step={entry.step} />
+        )
+      )}
+    </div>
+  )
+}
+
+/** What the line of a single call shows after its name. */
+function Summary({ step }: { step: StreamStep }) {
+  if (step.toolName === "Agent") {
+    const agent = agentCall(step.input)
+    return (
+      <>
+        {agent.name !== null && `${agent.name} `}
+        {agent.task !== null && (
+          <span className="font-sans text-[0.8125rem]">{agent.task}</span>
+        )}
+      </>
+    )
+  }
+  const argument =
+    step.format === "terminal"
+      ? commandLine(commandOf(step.input))
+      : callArgument(step)
+  // A result that is not a diff or a terminal, such as "Saved the note
+  // trip.", shows on a wide line. The result of an Agent call starts with
+  // the hand-back frame of `claude`, so it shows none.
+  const result =
+    stepState(step) === "output-available" &&
+    step.format !== "terminal" &&
+    step.format !== "diff"
+      ? toolResultLine(step.output)
+      : ""
+  return (
+    <>
+      {argument}
+      {result !== "" && (
+        <span className="hidden font-sans @md/tr:inline">
+          {argument !== "" && " · "}
+          {result}
+        </span>
+      )}
+    </>
+  )
+}
+
+/** What the line says after the call: its count, note or result, then its time. */
+function callMeta(group: CallGroup, state: ToolState): React.ReactNode {
+  const what = metaOf(group, state)
+  const ms = group.durationMs
+  // A call under 1s gets no time, so the quick calls stay quiet.
+  const time = ms !== null && ms >= 1000 ? formatStepDuration(ms) : null
+  if (time === null) return what
+  if (what === null) return time
+  return (
+    <>
+      {what} · {time}
+    </>
+  )
+}
+
+function metaOf(group: CallGroup, state: ToolState): React.ReactNode {
+  const [only] = group.steps
+  if (group.steps.length > 1) return `×${group.steps.length}`
+  if (only === undefined) return null
+  const note = NOTE[state]
+  if (note !== undefined) return note
+  if (only.toolName === "Agent") {
+    return subagentCount(group, group.running > 0) || null
+  }
+  const diff = callDiff(only)
+  if (diff !== null) return <DiffCounts view={diff.view} />
+  if (inTerminal(only) && only.output !== null) {
+    const { end } = callTerminal(only)
+    // A live, stopped or unknown end has no note.
+    if (end.kind === "running" || end.kind === "stopped") return null
+    if (end.kind === "unknown") return null
+    return <TerminalEndNote end={end} />
+  }
+  return null
+}
+
+/** What a single call opens to. */
+function Detail({
+  group,
+  step,
+  state,
+  failureMessage,
+}: {
+  group: CallGroup
+  step: StreamStep
+  state: ToolState
+  failureMessage: string | null
+}) {
+  const input = inputText(step)
+  if (state === "output-denied") {
+    const note = step.approval?.note
+    return (
+      <>
+        {input && <IoBlock label="Input" value={input} />}
+        {step.output !== null ? (
+          <IoBlock label="Output" value={step.output} />
+        ) : (
+          // A dropped call gets no result. The model reads the denial when
+          // it makes the call again.
+          note && <IoBlock label="Your note" value={note} />
+        )}
+      </>
+    )
+  }
+  if (state === "output-cancelled") {
+    return input && <IoBlock label="Input" value={input} />
+  }
+  if (step.toolName === "Agent" && group.subagent.length > 0) {
+    return (
+      <>
+        {showsError(step) && (
+          <CallError failureMessage={failureMessage} output={step.output} />
+        )}
+        <SubagentRail entries={group.subagent} />
+      </>
+    )
+  }
+  if (state === "output-error") {
+    return (
+      <>
+        <CallError failureMessage={failureMessage} output={step.output} />
+        {input && <IoBlock label="Input" value={input} />}
+      </>
+    )
+  }
+  // Any tool can send output while it runs.
+  if (state === "input-available" && !inTerminal(step)) {
+    return step.liveOutput !== null ? (
+      <IoBlock label="Output so far" value={step.liveOutput} />
+    ) : (
+      input && <IoBlock label="Input" value={input} />
+    )
+  }
+  return <CallDetail step={step} />
+}
+
+/** True when a running call has something to show as it comes. */
+function showsLive(step: StreamStep): boolean {
+  if (step.status !== "running") return false
+  return (
+    step.toolName === "Agent" || inTerminal(step) || step.liveOutput !== null
+  )
+}
+
+/**
+ * One call, or the calls of one tool in a turn, as a quiet line that opens
+ * in place. A running call is open, so its output shows as it comes, and a
+ * failed call is open on its error. On a phone, a call that the sheet holds
+ * opens there.
+ */
+export function ChatTool({
+  group,
+  failureMessage,
+  icon = false,
+  inSheet = false,
+}: {
+  group: CallGroup
+  /** Why the run failed, when it failed at this call. */
+  failureMessage: string | null
+  /** Draw the icon in the line. The timeline draws it otherwise. */
+  icon?: boolean
+  /** The sheet of a phone holds the calls of the group (`sheetCalls`). */
+  inSheet?: boolean
+}) {
+  const [only] = group.steps
+  const many = group.steps.length > 1
+  const state = groupState(group)
+  const phone = useIsPhone()
+  const openSheet = useOpenCall()
+  const [open, setOpen] = React.useState<boolean>()
+  const auto =
+    only !== undefined && !many && (state === "output-error" || showsLive(only))
+  if (only === undefined) return null
+  const sheet = inSheet && !many && phone
+  const verb = many ? undefined : VERB[state]
+  const pill = many
+    ? state === "output-error"
+      ? `${group.errors} failed`
+      : undefined
+    : pillOf(only)
+  return (
+    <Tool
+      data-call={group.toolName}
+      open={open ?? auto}
+      onOpenChange={(next) => {
+        // The sheet holds this call on a phone, with the calls around it.
+        if (next && sheet) {
+          openSheet(only.step)
+          return
+        }
+        setOpen(next)
+      }}
+    >
+      <ToolHeader
+        state={state}
+        icon={icon ? groupIcon(group) : null}
+        title={
+          <>
+            {verb && `${verb} `}
+            <span className="font-mono text-[0.8125rem]">{group.toolName}</span>
+          </>
+        }
+        summary={many ? callSummary(group).text : <Summary step={only} />}
+        meta={callMeta(group, state)}
+        pill={pill}
+      />
+      <ToolContent>
+        {many ? (
+          <div className="flex flex-col gap-0.5 pl-3">
+            {group.each.map((one) => (
+              <ChatTool
+                key={one.id}
+                group={one}
+                failureMessage={null}
+                icon
+                inSheet={inSheet}
+              />
+            ))}
+          </div>
+        ) : (
+          <Detail
+            group={group}
+            step={only}
+            state={state}
+            failureMessage={failureMessage}
+          />
+        )}
+      </ToolContent>
+    </Tool>
+  )
+}

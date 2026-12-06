@@ -14,6 +14,7 @@
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 
+import { sandboxBuildHash } from "./image-fit"
 import { inVolume } from "./paths"
 import {
   badPath,
@@ -138,7 +139,7 @@ export type FakeSandbox = Sandbox & {
 
 type FakeRun = {
   spec: SandboxSpec
-  /** The label `claudeVersion` of the image that the container was made from. */
+  /** The `claude` label of the image that the container was made from. */
   claude: string | null
   createdAt: Date
   container: "running" | "stopped" | "removed"
@@ -300,8 +301,13 @@ export function createFakeSandbox(
       return process
     },
 
-    async claudeVersion(runId) {
-      return container(runId).claude
+    async imageLabels(runId) {
+      // The fake image is built from the build files of this checkout.
+      return {
+        claude: container(runId).claude,
+        liveOutput: true,
+        build: sandboxBuildHash(),
+      }
     },
 
     attaches(runId) {
@@ -333,6 +339,30 @@ export function createFakeSandbox(
         }
       }
       run.files.set(absolute, new Uint8Array(bytes))
+    },
+
+    async writeNewFile(runId, dir, name, bytes) {
+      const folder = inVolume(dir)
+      const path = `${folder}/${name}`
+      if (folder !== dir || name.includes("/")) throw badPath(path)
+      const run = running(runId)
+      for (const file of run.files.keys()) {
+        // The folder is a file, or goes through one.
+        if (file === folder || folder.startsWith(`${file}/`)) {
+          throw badPath(path)
+        }
+        // A file or a folder has the name.
+        if (file === path || file.startsWith(`${path}/`)) return false
+      }
+      run.files.set(path, new Uint8Array(bytes))
+      return true
+    },
+
+    async removeFile(runId, dir, name) {
+      const folder = inVolume(dir)
+      const path = `${folder}/${name}`
+      if (folder !== dir || name.includes("/")) throw badPath(path)
+      return running(runId).files.delete(path)
     },
 
     async copyVolume(fromRunId, toRunId, image) {

@@ -32,6 +32,11 @@
 // a pause after a rejection by the plan is a budget approval, on the path
 // of the call approvals.
 //
+// A follow-up (interactive session 5.2) is here too: it starts as a retry
+// from the step does, on a copy of the workspace of the run that it continues
+// and on a fork of its session. Its first step after `run.start` is its
+// checkpoint: then the volume of that run goes (source-lease.ts).
+//
 // A group key (M2 5.3) holds a queued run the same way while another run of its
 // agent with that key has started and not ended. The index
 // `runs_group_key_idx` refuses the second start, also for two workers.
@@ -47,31 +52,43 @@
 
 import { randomUUID } from "node:crypto"
 
+import type { PoolClient } from "pg"
+
 import {
   budgetDenied,
   createEnforcer,
   type BudgetNotice,
   type BudgetStream,
 } from "../budget/enforce"
+import { budgetHoldSentence } from "../budget/hold"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
 import {
+  assertRunModel,
   fromSdkName,
+  pickRunModel,
+  RunModelError,
   type Agent,
   type ApprovalView,
   type ApprovedCall,
+  type Effort,
   type ToolSandbox,
 } from "../define"
+import type { Attachments } from "../attachments/service"
 import {
   claimResume,
   endRun,
   listResumableRuns,
   openApprovals,
 } from "../db/approvals"
+import { releaseAttachments } from "../db/attachments"
+import { readSteerIds } from "../db/steers"
 import {
   addStepMetrics,
   appendCancelMarker,
   appendServiceEvents,
   createRun,
+  createRunIn,
+  inTransaction,
   addRunningMs,
   markRunningSince,
   getRun,
@@ -85,13 +102,16 @@ import {
   addRunCost,
   storeRunResult,
   upsertStep,
-  appendEvents,
+  appendEvent,
+  nextEventSeq,
+  loggedAt,
   type NewRun,
   type RunFork,
   type RunTicket,
   type RunRecord,
   type RunTrigger,
 } from "../db/runs"
+import { insertBudgetOverride } from "../db/budget-overrides"
 import { openedPullRequest } from "../db/ledger"
 import type { TicketClaim } from "../db/tickets"
 import type { Db } from "../db/pool"
@@ -99,11 +119,15 @@ import type { GitHubClient } from "../github/app"
 import { createAgentStore } from "../db/store"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
+import { setRunInput } from "../db/run-input"
+import { createSkillLists, type SkillLists } from "./skills"
+import { escapedInput, slashRule } from "./slash"
 import { createLedger } from "../runtime/ledger"
 import type { Egress, Sandbox } from "../sandbox"
 import { sandboxDefaults } from "../sandbox/defaults"
 import {
   isStored,
+  type AttachmentRef,
   type Json,
   type ServiceLineEvent,
   type NoteEvent,
@@ -117,15 +141,27 @@ import type {
   RunHandle,
   RunOutcome,
   Runner,
+  SteerMessage,
+  SendNowAnswer,
+  HeldSteer,
   SteerRemoval,
 } from "../runtime/runner"
-import { createAdmission } from "./admission"
+import { createAdmission, type AdmissionAnswer } from "./admission"
+import {
+  copySourceOf,
+  isFollowUpKind,
+  isInteractive,
+  isStepRetry,
+} from "./chain"
+import { createSourceLeases } from "./source-lease"
 import {
   answeredPrompt,
   approvalDecider,
   callApprovals,
   newApprovals,
+  resumedMapperState,
   savedMapperState,
+  stoppedSubagentsPrompt,
 } from "./approvals"
 import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
 import {
@@ -133,10 +169,21 @@ import {
   runReruns,
   settleInterruptedCalls,
 } from "./interrupted"
+import {
+  readFailureCause,
+  runFailureFacts,
+  runLimitFacts,
+  type CauseFacts,
+  type FailureCause,
+} from "./failure-cause"
 import type { FailureKind } from "./lifecycle"
 import { lostWorkspaceLine, recoverRun, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
-import type { ModelProxy, ModelProxyEnd } from "../model-proxy"
+import {
+  TOO_LARGE_MESSAGE,
+  type ModelProxy,
+  type ModelProxyEnd,
+} from "../model-proxy"
 import {
   sandboxRecoveryPrompt,
   sandboxSessionLostMessage,
@@ -200,7 +247,17 @@ function missingEnvMessage(
  * that replays the log and then follows has no gap.
  */
 export type ExecutorNotice =
-  | { type: "event"; runId: string; agentId: string; event: PlatformEvent }
+  /**
+   * `at`: the time that the log took a stored event, so a live client gets
+   * the same time as a replay. Only an event with no seq has none.
+   */
+  | {
+      type: "event"
+      runId: string
+      agentId: string
+      event: PlatformEvent
+      at?: Date
+    }
   /**
    * `notify`: the result of a passed run asks for a notification. `ticket`:
    * the claim of a ticket run that moved with the end of the run (ticket
@@ -213,7 +270,14 @@ export type ExecutorNotice =
       ticket?: TicketClaim
     }
   /** A hold, an ask or a pause of the budget (spec 5.10), for T36. */
-  | { type: "budget"; runId: string; agentId: string; budget: BudgetNotice }
+  | {
+      type: "budget"
+      runId: string
+      agentId: string
+      /** The number of the run. Absent when the sender did not know it. */
+      runNumber?: number
+      budget: BudgetNotice
+    }
 
 export type SubmitInput = {
   agentId: string
@@ -230,6 +294,35 @@ export type SubmitInput = {
    * so no route and no model can choose it.
    */
   ticket?: RunTicket
+  /**
+   * The issue that the pull request of the run closes. Only the issue label
+   * trigger, a retry and a follow-up set it (M4 6.13).
+   */
+  issue?: number
+  /**
+   * The model of the run, as the route picked it (`pickRunModel`). With
+   * none, the run stores no model, and each stream uses the model that its
+   * agent has then. The executor checks it again.
+   */
+  model?: string
+  /** The effort of the run. The default is none. */
+  effort?: Effort
+  /** The ended run that a follow-up goes on from (interactive session 5.2). */
+  continues?: string
+  /** The first run of the chat. With none, the run starts a chat. */
+  chain?: string
+}
+
+/**
+ * Work in the transaction that stores a submitted run, so a check and the
+ * insert see one state (interactive session 5.2). A throw of `before` or of
+ * `after` stores no run, and the submit throws it.
+ */
+export type SubmitLock = {
+  /** Before the insert: the locks and the checks. */
+  before(client: PoolClient): Promise<void>
+  /** After the insert, in the same transaction. */
+  after?(client: PoolClient, run: RunRecord): Promise<void>
 }
 
 /**
@@ -288,8 +381,11 @@ export type RecoverReport = {
 export type NewSubmittedRun = Omit<NewRun, "trigger" | "retryOf" | "fork">
 
 export type Executor = {
-  /** Creates a queued run and starts it when a slot is free. */
-  submit(input: SubmitInput): Promise<RunRecord>
+  /**
+   * Creates a queued run and starts it when a slot is free. With a lock, the
+   * insert runs in one transaction with its work.
+   */
+  submit(input: SubmitInput, lock?: SubmitLock): Promise<RunRecord>
   /**
    * As submit, but `create` stores the run, so a caller can write it with
    * other rows in one transaction (ticket loop spec 5.3). The executor checks
@@ -297,7 +393,7 @@ export type Executor = {
    * was stored and nothing queues.
    */
   submitWith(
-    input: Pick<SubmitInput, "agentId" | "input">,
+    input: Pick<SubmitInput, "agentId" | "input" | "model" | "effort">,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>
   ): Promise<RunRecord | null>
   /**
@@ -339,6 +435,25 @@ export type Executor = {
    */
   holdReason(runId: string): string | undefined
   /**
+   * The typed cause of the hold of a queued run: a budget limit, the
+   * sandbox memory or the free disk (docs/specs/run-failure.md). Null for a
+   * run that waits for none. In memory only, as the hold is.
+   */
+  hold(runId: string): FailureCause | null
+  /**
+   * "Start past the limit": lets a queued run that a budget limit holds
+   * pass that limit, once, and checks it again at once. The override row is
+   * the record of who passed which limit.
+   */
+  overrideBudget(
+    runId: string,
+    by: string
+  ): Promise<
+    | { kind: "overridden"; run: RunRecord }
+    | { kind: "not_found" }
+    | { kind: "not_held" }
+  >
+  /**
    * The sandboxes that run now, each with the memory that it takes from the
    * memory total (M4 6.9). A run that waits for an answer has none.
    */
@@ -354,9 +469,15 @@ export type Executor = {
   /**
    * Gives a live run of this executor a steer. Null when it has no such run.
    * A run that the pump took and that has no handle yet makes it wait.
-   * Throws RunNotLiveError when the stream takes no more input.
+   * Throws RunNotLiveError when the stream takes no more input. `prepare`
+   * writes the files of a steer with attachments into the sandbox, which can
+   * still be opening at the call, and gives its message.
    */
-  steer(runId: string, text: string): Promise<{ id: string } | null>
+  steer(
+    runId: string,
+    text: string,
+    prepare?: () => Promise<SteerMessage>
+  ): Promise<{ id: string } | null>
   /**
    * Writes one line from the model proxy into the transcript of a live run
    * (M4 6.11, section 8): a refused request, the cost from the records, or a
@@ -368,10 +489,25 @@ export type Executor = {
   /** Takes a steer back. Null when this executor has no such live run. */
   removeSteer(runId: string, steerId: string): Promise<SteerRemoval | null>
   /**
-   * Writes a note for the coming answer of a waiting run, and tells the
-   * listeners. Throws RunNotInStateError when the run is not waiting.
+   * Stops the turn in flight and runs the queued steers next (interactive
+   * session spec 5.3). `held` is a held steer of an earlier stream (see
+   * RunHandle.sendNow). Null when this executor has no such live run.
    */
-  addNote(runId: string, text: string): Promise<NoteEvent & { seq: number }>
+  sendNow(
+    runId: string,
+    steerId: string,
+    held?: HeldSteer
+  ): Promise<SendNowAnswer | null>
+  /**
+   * Writes a note for the coming answer of a waiting run, and tells the
+   * listeners. Throws RunNotInStateError when the run is not waiting. A note
+   * with attachments has the id under which the service claimed them.
+   */
+  addNote(
+    runId: string,
+    text: string,
+    message?: { id: string; attachments: AttachmentRef[] }
+  ): Promise<NoteEvent & { seq: number }>
   /** The runs that hold a slot and the runs that wait for one. */
   slots(): { live: number; queued: number }
   /** The estimated spend of the live streams. Zero with no budget. */
@@ -423,11 +559,22 @@ export type ExecutorDeps = {
    */
   mirrors?: Mirrors
   /**
+   * The uploads of the owner (interactive session spec 5.5), for the first
+   * message of each stream, and for the files of a steer that drops. With
+   * none, a stream carries no attachment.
+   */
+  attachments?: Pick<Attachments, "forStream" | "removeSteerFiles">
+  /**
+   * The skill lists of the runs, for the slash rule (interactive session spec
+   * 5.4). The routes share them. Default: lists from `mirrors`.
+   */
+  skills?: SkillLists
+  /**
    * The GitHub App (M4 6.7). A run of an agent with a workspace starts only
    * when the App is installed on its repository, and `pr.open` creates its
    * branch and pull request with it. With none, no run checks it.
    */
-  github?: Pick<GitHubClient, "installed" | "create" | "request">
+  github?: Pick<GitHubClient, "installed" | "create" | "request" | "moveBranch">
   /** `config.sandbox` (M4 6.9). A value that is not here has its default. */
   sandboxLimits?: {
     memoryTotalMb?: number
@@ -438,6 +585,12 @@ export type ExecutorDeps = {
     /** The wait before a run that waits for disk is checked again. Default 1 minute. */
     diskRecheckMs?: number
   }
+  /**
+   * The free disk held a new run: the sweeper removes kept volumes before
+   * their keep time (interactive session 5.2). Resolves with the count of
+   * removed volumes.
+   */
+  onDiskHold?: () => Promise<number>
   now?: () => Date
   log?: (message: string) => void
 }
@@ -499,7 +652,13 @@ function platformToolName(sdkName: string): string {
 type StreamState = {
   /** The step of each tool call, to find the failed step of a tool error. */
   stepOfTool: Map<string, number>
+  /**
+   * The last step of the main loop. A step of a subagent counts as its
+   * Agent call, so a failure inside a subagent fails the Agent call.
+   */
   lastStep: number | null
+  /** The steps of subagents in this stream. */
+  subagentSteps: Set<number>
   /**
    * The last text of the model in this stream. A run with no valid result
    * shows it as its reason, as the model often says there why it stopped.
@@ -513,6 +672,11 @@ type StreamState = {
    * model proxy of the run (M4 6.11).
    */
   proxied: boolean
+  /**
+   * The settle of the source lease at the checkpoint of a follow-up, after
+   * its first step. The end of the stream waits for it.
+   */
+  checkpoint?: Promise<void>
 }
 
 /** The longest last text of the model that a failed run keeps as its reason. */
@@ -544,6 +708,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // waits for it.
   const starting = new Map<string, () => void>()
   const startGate = new Map<string, Promise<void>>()
+  // The last steer of each run, so the steers of one run reach the model in
+  // the order they came, also when a `/` steer waits for the skill list.
+  const steerTails = new Map<string, Promise<unknown>>()
   // A cancel that came before the runner had a handle, as for a run that the
   // pump just took out of the queue.
   const stopRequested = new Set<string>()
@@ -562,6 +729,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // wait, and the command goes on (M4 6.5).
   const suspended = new AbortController()
   const limits = { ...sandboxDefaults, ...deps.sandboxLimits }
+  const skillLists =
+    deps.skills ??
+    createSkillLists({ db, registry, mirrors: deps.mirrors, log })
   const workspaces = createWorkspaces({
     db,
     sandbox: deps.sandbox,
@@ -572,20 +742,61 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     log,
     keepDays: limits.keepDays,
     modelProxy: deps.modelProxy,
+    onEvent: (run, event) => notifyEvent(run, event),
+    streamLine: (runId, line) => {
+      const handle = handles.get(runId)
+      if (handle !== undefined) {
+        handle.serviceLine?.(line)
+        return
+      }
+      // `claude` attaches while the runner makes the handle.
+      void startGate
+        .get(runId)
+        ?.then(() => handles.get(runId)?.serviceLine?.(line))
+    },
   })
   // Counts the times that room or a group key became free. A claim that held its
   // run while this changed checks the run again.
   let freed = 0
   const diskRecheck = limits.diskRecheckMs ?? diskRecheckMs
+  // Shorter than the wait for a recheck, so each recheck reads again.
+  const diskKeep = Math.min(freeDiskKeepMs, diskRecheck / 2)
+  const { onDiskHold } = deps
   const admission = createAdmission({
     sandbox: deps.sandbox,
     memoryTotalMb: limits.memoryTotalMb,
     minFreeDiskGb: limits.minFreeDiskGb,
-    // Shorter than the wait for a recheck, so each recheck reads again.
-    freeDiskKeepMs: Math.min(freeDiskKeepMs, diskRecheck / 2),
+    freeDiskKeepMs: diskKeep,
     onRoom: wake,
+    ...(onDiskHold === undefined
+      ? {}
+      : {
+          onDiskHold: () => {
+            void onDiskHold().then(
+              (removed) => {
+                // The admission keeps its read of the free disk for
+                // `diskKeep`, so the check after that sees the room.
+                if (removed === 0) return
+                scheduleRecheck(new Date(clock().getTime() + diskKeep))
+              },
+              () => undefined
+            )
+          },
+        }),
     log,
   })
+  const leases = createSourceLeases({
+    db,
+    sandbox: deps.sandbox,
+    egress: deps.egress,
+    now: clock,
+    log,
+  })
+  // The end of the workspace of a run, and of the lease that the run holds.
+  async function endWorkspace(runId: string): Promise<void> {
+    await workspaces.end(runId)
+    await leases.settle(runId)
+  }
   // The live runs whose sandbox runs, for the kill of a cancel.
   const sandboxed = new Set<string>()
   // The live runs whose workspace opens, for the stop of a cancel: a fetch
@@ -594,6 +805,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // The runs that passed their time limit or their disk limit, with the
   // message of their failure. Their interrupt is a failure.
   const breached = new Map<string, string>()
+  // The limit record of each breach, for the failure cause.
+  const breachedFacts = new Map<string, CauseFacts>()
+  // The start of the stream of each live run, in the time of the database
+  // records: the failure cause reads only the model requests of the stream.
+  const streamStarts = new Map<string, Date>()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
@@ -655,20 +871,29 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
   function notifyEvent(
     run: { id: string; agentId: string },
-    event: PlatformEvent
+    event: PlatformEvent,
+    at?: Date
   ): void {
+    // A service event has the time of its row from the write that made it.
+    if (at === undefined && "seq" in event) at = loggedAt(event)
     for (const listener of runListeners.get(run.id) ?? []) {
       guarded(() => listener(event))
     }
     for (const listener of allListeners) {
       guarded(() =>
-        listener({ type: "event", runId: run.id, agentId: run.agentId, event })
+        listener({
+          type: "event",
+          runId: run.id,
+          agentId: run.agentId,
+          event,
+          ...(at === undefined ? {} : { at }),
+        })
       )
     }
   }
 
   function notifyBudget(
-    run: { id: string; agentId: string },
+    run: { id: string; agentId: string; number?: number },
     budget: BudgetNotice
   ): void {
     for (const listener of allListeners) {
@@ -677,6 +902,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           type: "budget",
           runId: run.id,
           agentId: run.agentId,
+          ...(run.number === undefined ? {} : { runNumber: run.number }),
           budget,
         })
       )
@@ -700,6 +926,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
     // A run that waited for memory can have blocked the ones behind it.
     admission.release(runId)
+    enforcer?.forget(runId)
     settleIdle()
     return true
   }
@@ -811,18 +1038,36 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   // Writes what one event changes. The event is in the log first, then the
-  // rows of the steps.
+  // rows of the steps. Returns the time that the log took the event.
   async function record(
     run: RunRecord,
     event: StoredEvent,
     stream: StreamState
-  ): Promise<void> {
-    await appendEvents(db, run.id, [event])
+  ): Promise<Date | undefined> {
+    const at = await appendEvent(db, run.id, event)
     switch (event.type) {
       case "step.start":
-        stream.lastStep = event.step
-        if (event.kind === "tool") {
-          stream.stepOfTool.set(event.toolUseId, event.step)
+        // The first own step after `run.start` is the checkpoint of a
+        // follow-up. The settle checks the store, and it is safe to repeat.
+        if (
+          event.reused === undefined &&
+          stream.checkpoint === undefined &&
+          isFollowUpKind(run)
+        ) {
+          stream.checkpoint = leases.settle(run.id)
+        }
+        if (event.parentToolUseId === undefined) {
+          stream.lastStep = event.step
+          if (event.kind === "tool") {
+            stream.stepOfTool.set(event.toolUseId, event.step)
+          }
+        } else {
+          stream.subagentSteps.add(event.step)
+          // A call of a subagent fails as the main step above it.
+          const root = stream.stepOfTool.get(event.parentToolUseId)
+          if (event.kind === "tool" && root !== undefined) {
+            stream.stepOfTool.set(event.toolUseId, root)
+          }
         }
         await upsertStep(db, run.id, {
           step: event.step,
@@ -830,10 +1075,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           status: "running",
           toolName: event.toolName && platformToolName(event.toolName),
           toolUseId: event.toolUseId,
+          parentToolUseId: event.parentToolUseId,
         })
         break
       case "step.end":
-        if (event.kind === "text" && event.text?.trim()) {
+        // The text of a subagent is not the reason of the main model.
+        if (
+          event.kind === "text" &&
+          event.text?.trim() &&
+          !stream.subagentSteps.has(event.step)
+        ) {
           stream.lastText = event.text.trim()
         }
         await upsertStep(db, run.id, {
@@ -864,6 +1115,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       default:
         break
     }
+    return at
   }
 
   async function consume(
@@ -873,9 +1125,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   ): Promise<string | null> {
     try {
       for await (const event of handle.events) {
+        let at: Date | undefined
         if (isStored(event)) {
           try {
-            await record(run, event, stream)
+            at = await record(run, event, stream)
           } catch (error) {
             // A listener must never see an event that the log lacks: a live
             // client would move its lastSeq past the hole. So the run stops
@@ -887,7 +1140,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           }
           stream.budget?.observe(event)
         }
-        notifyEvent(run, event)
+        notifyEvent(run, event, at)
       }
       return null
     } catch (error) {
@@ -909,6 +1162,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             : stream.stepOfTool.get(failure.toolUseId)) ?? stream.lastStep
         )
       case "result":
+      case "model_api":
       case "process":
         return stream.lastStep
     }
@@ -918,16 +1172,34 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     run: RunRecord,
     message: string,
     step: number | null,
-    source: { kind: FailureKind; detail?: string | null } = {
+    source: {
+      kind: FailureKind
+      detail?: string | null
+      facts?: CauseFacts
+    } = {
       kind: "platform",
     }
   ): Promise<void> {
+    const { facts, ...kept } = source
+    // A limit of the run that it breached is the cause, unless the site
+    // knows better.
+    const cause = await readFailureCause(
+      db,
+      run.id,
+      {
+        kind: source.kind,
+        facts: facts ?? breachedFacts.get(run.id) ?? {},
+        sandboxed: sandboxed.has(run.id),
+        since: streamStarts.get(run.id) ?? null,
+      },
+      log
+    )
     const ended = await endRun(db, run.id, "failed", {
-      failure: { message, step, ...source },
+      failure: { message, step, ...kept, cause },
     })
     for (const event of ended.events) notifyEvent(ended.run, event)
     notifyState(ended.run, undefined, ended.ticket)
-    await workspaces.end(run.id, "failed")
+    await endWorkspace(run.id)
   }
 
   // Closes the model proxy of a sandbox run: it cuts the replies that are
@@ -1018,41 +1290,84 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       !stopRequested.has(run.id)
     // The model proxy refused a model request for the spend cap of the run,
     // let no later one through, and the run failed on its result: the
-    // refusal ended it. The run fails with the reason of the proxy, as the
-    // result of the stream comes from the sandbox (M4 6.11). Any other
-    // failure keeps its own reason, and a run that ended by itself is a
-    // success, also past its cap. The cap wins over a pause for the plan.
-    const capFails =
-      proxyEnd?.capRefused === true &&
+    // refusal ended it. `claude` 2.1.332 ends on the refusal with a
+    // model_api failure, and an older CLI with an error result. The run
+    // fails with the reason of the proxy, as the result of the stream comes
+    // from the sandbox (M4 6.11). Any other failure keeps its own reason,
+    // and a run that ended by itself is a success, also past its cap. The
+    // cap wins over a pause for the plan.
+    const proxyFails = (refused: boolean | undefined) =>
+      refused === true &&
       outcome.status === "failed" &&
-      outcome.failure.kind === "result" &&
+      (outcome.failure.kind === "model_api" ||
+        outcome.failure.kind === "result") &&
       !stopRequested.has(run.id) &&
       !breached.has(run.id)
+    const capFails = proxyFails(proxyEnd?.capRefused)
+    // The same for a request over the body cap of the proxy (interactive
+    // session spec 5.5).
+    const sizeFails = !capFails && proxyFails(proxyEnd?.tooLarge)
     // A pause for the plan limit resumes on the same session, so its steers
     // stay as notes for that resume too.
     const pauses =
-      outcome.status === "failed" && budgetStop !== null && !capFails
+      outcome.status === "failed" &&
+      budgetStop !== null &&
+      !capFails &&
+      !sizeFails
     if (outcome.undeliveredSteers.length > 0) {
+      // A note keeps the attachments of its steer for the resume, and a
+      // dropped steer gives them back and deletes its files (spec 5.5). A
+      // steer that Send now pushed again does neither: the session holds its
+      // first message.
+      const asNotes = outcome.status === "deferred" || staysRunning || pauses
+      const read = await readSteerIds(
+        db,
+        run.id,
+        outcome.undeliveredSteers.map((steer) => steer.id)
+      )
       const ended = await appendServiceEvents(
         db,
         run.id,
-        outcome.undeliveredSteers.map((steer) =>
-          outcome.status === "deferred" || staysRunning || pauses
-            ? { type: "note" as const, id: steer.id, text: steer.text }
-            : { type: "steer.drop" as const, id: steer.id }
+        outcome.undeliveredSteers.map(({ id, text, attachments }) =>
+          asNotes
+            ? {
+                type: "note" as const,
+                id,
+                text,
+                ...(attachments && !read.has(id) && { attachments }),
+              }
+            : { type: "steer.drop" as const, id }
         )
       )
       for (const event of ended) notifyEvent(run, event)
+      if (!asNotes) {
+        const ids = outcome.undeliveredSteers
+          .map((steer) => steer.id)
+          .filter((id) => !read.has(id))
+        // Before the release, so a failed release cannot keep the files,
+        // and before the end or the pause of the workspace, so the container
+        // still runs. A failed delete goes to the log and never throws.
+        await Promise.all(
+          ids.map((id) => deps.attachments?.removeSteerFiles(run.id, id))
+        )
+        await releaseAttachments(db, run.id, ids)
+      }
     }
-    if (capFails) {
+    if ((capFails || sizeFails) && outcome.status === "failed") {
       const { maxUsd } = agent.limits
       await fail(
         run,
-        maxUsd === undefined
-          ? "The run reached its model spend limit."
-          : modelSpendLimitMessage(maxUsd),
+        sizeFails
+          ? TOO_LARGE_MESSAGE
+          : maxUsd === undefined
+            ? "The run reached its model spend limit."
+            : modelSpendLimitMessage(maxUsd),
         stream.lastStep,
-        { kind: "result", detail: outcome.failure.message }
+        {
+          kind: "model_api",
+          detail: outcome.failure.message,
+          facts: runLimitFacts("run_spend", maxUsd ?? null, null),
+        }
       )
       return
     }
@@ -1091,7 +1406,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
         for (const event of ended.events) notifyEvent(ended.run, event)
         notifyState(ended.run, result.notify, ended.ticket)
-        await workspaces.end(run.id, "succeeded")
+        await endWorkspace(run.id)
         return
       }
       case "failed": {
@@ -1129,7 +1444,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         // A run with no valid result shows the last words of the model, and
         // the error of the SDK moves to the detail (decision D). A failed
         // child keeps its full error and start facts in the detail.
-        const said = failure.kind === "result" ? stream.lastText : null
+        const said =
+          failure.kind === "result" && failure.subtype !== "success"
+            ? stream.lastText
+            : null
         const detail =
           said !== null
             ? failure.message
@@ -1141,7 +1459,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run,
           said === null ? failure.message : clip(said, maxSaidLength),
           failedStep(failure, stream),
-          { kind: failure.kind, detail }
+          { kind: failure.kind, detail, facts: runFailureFacts(failure) }
         )
         return
       }
@@ -1232,7 +1550,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (!active.has(runId)) drop(runId)
     // A cancel of a waiting run ends it with no stream, and frees its key.
     wake()
-    await workspaces.end(runId, "cancelled")
+    await endWorkspace(runId)
     return cancelled
   }
 
@@ -1251,16 +1569,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   // A run that has a session before its first start is a retry from the
-  // failed step (spec 5.8): createRun stored the failed session and the
-  // mapper state to go on from.
+  // failed step (spec 5.8), or a follow-up (interactive session 5.2):
+  // createRun stored the session and the mapper state to go on from. The
+  // first message of a follow-up is the text of the owner.
   function forkOf(run: RunRecord): Resume | string {
     if (run.sessionId === null) return "The run has no session to fork."
     const mapperState = savedMapperState(run.mapperState)
     if (mapperState === null) return "The run has no valid saved stream state."
+    // The failed stream stopped its background subagents, as a pause does.
     return {
       sessionId: run.sessionId,
-      mapperState,
-      prompt: retryPrompt,
+      mapperState: resumedMapperState(mapperState),
+      prompt: isFollowUpKind(run)
+        ? followUpText(run.input)
+        : [retryPrompt, stoppedSubagentsPrompt(mapperState)]
+            .filter((part) => part !== "")
+            .join("\n\n"),
       forkSession: true,
     }
   }
@@ -1270,15 +1594,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // session, so it has no base.
   // The totals of the session that the fork goes on from. A fork stores only
   // its own part, so the totals of the session are the sum along the chain
-  // of step retries, back to the first run of the session.
+  // of step retries and follow-ups, back to the first run of the session.
   async function usageBaseOf(run: RunRecord): Promise<Usage | null> {
     let base: Usage | null = null
     let current = run
     const seen = new Set<string>()
-    while (current.retryOf !== null && isStepRetry(current)) {
+    for (
+      let source = copySourceOf(current);
+      source !== null;
+      source = copySourceOf(current)
+    ) {
       if (seen.has(current.id)) break
       seen.add(current.id)
-      const failed = await getRun(db, current.retryOf)
+      const failed = await getRun(db, source)
       if (failed === null) break
       const part: Usage = { costUsd: failed.costUsd, tokens: failed.tokens }
       base = base === null ? part : addUsage(base, part)
@@ -1293,10 +1621,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (run.sessionId === null) return "The run has no session to resume."
     const mapperState = savedMapperState(run.mapperState)
     if (mapperState === null) return "The run has no valid saved stream state."
+    const prompt = [
+      await answeredPrompt(db, run.id),
+      stoppedSubagentsPrompt(mapperState),
+    ]
+      .filter((part) => part !== "")
+      .join("\n\n")
     return {
       sessionId: run.sessionId,
-      mapperState,
-      prompt: await answeredPrompt(db, run.id),
+      mapperState: resumedMapperState(mapperState),
+      prompt,
     }
   }
 
@@ -1362,6 +1696,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         }
         return { run, entry, resume, usageBase }
       }
+      case "refork": {
+        // A follow-up before its checkpoint: a new copy, and the same
+        // message, with the steers that no stream read after it.
+        const resume = forkOf(plan.run)
+        if (typeof resume === "string") {
+          await fail(plan.run, `The run could not resume: ${resume}`, null)
+          return null
+        }
+        const prompt = [resume.prompt ?? "", plan.carried]
+          .filter((part) => part !== "")
+          .join("\n\n")
+        return {
+          run: plan.run,
+          entry,
+          resume: { ...resume, prompt },
+          usageBase,
+        }
+      }
       case "resume":
         return {
           run: plan.run,
@@ -1386,7 +1738,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function roomFor(
     runId: string,
     expected: "queued" | "running" | "waiting"
-  ): Promise<"go" | "held" | { fail: string }> {
+  ): Promise<"go" | "held" | Extract<AdmissionAnswer, object>> {
     const run = await getRun(db, runId)
     const agent =
       run?.state === expected ? registry.getAgent(run.agentId) : undefined
@@ -1425,7 +1777,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         if (room !== "go") {
           const run = await getRun(db, runId)
           if (run?.state === "running") {
-            await fail(run, room.fail, null, { kind: "start" })
+            await fail(run, room.fail, null, {
+              kind: "start",
+              facts: room.facts,
+            })
           }
           return null
         }
@@ -1500,7 +1855,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // A run can only end from running, so a run that can never fit fails
       // after its claim.
       if (room !== "go") {
-        await fail(run, room.fail, null, { kind: "start" })
+        await fail(run, room.fail, null, { kind: "start", facts: room.facts })
         return null
       }
       if (await failBroken(run)) return null
@@ -1553,9 +1908,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // The end of this execute waits for that work, so a late interrupt
     // cannot reach the next stream of the run.
     let breachWork: Promise<void> | null = null
-    const breach = (message: string) => {
+    let streamState: StreamState | null = null
+    const breach = (message: string, facts: CauseFacts) => {
       if (breached.has(runId)) return
       breached.set(runId, message)
+      breachedFacts.set(runId, facts)
       limitStop.abort()
       breachWork = (async () => {
         await workspaces.kill(runId)
@@ -1577,7 +1934,25 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const limitMs = entry.limits.maxMinutes * 60_000
       const usedMs = await getRunningMs(db, runId)
       if (usedMs >= limitMs) {
-        await fail(run, timeLimitMessage(entry.limits.maxMinutes), null)
+        await fail(run, timeLimitMessage(entry.limits.maxMinutes), null, {
+          kind: "platform",
+          facts: runLimitFacts(
+            "run_time",
+            entry.limits.maxMinutes,
+            usedMs / 60_000
+          ),
+        })
+        return
+      }
+      // A run that picked a model keeps it while it is queued or waits, and
+      // the agent can drop it in that time. Before the workspace opens, so
+      // the run fails with the model message and starts no proxy.
+      let model: string
+      try {
+        model = assertRunModel(entry, run.model)
+      } catch (error) {
+        if (!(error instanceof RunModelError)) throw error
+        await fail(run, error.message, null)
         return
       }
       // Before the calls settle: the reconcile and the rerun of a call of a
@@ -1591,13 +1966,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       opening.set(runId, cancel)
       try {
         // A retry from the failed step starts on a copy of the failed
-        // workspace (M4 6.5).
-        const opened = await workspaces.open(run, entry, {
-          ...(run.retryOf !== null && isStepRetry(run)
-            ? { copyFrom: run.retryOf }
-            : {}),
+        // workspace (M4 6.5), and a follow-up on a copy of the workspace of
+        // the run that it continues (interactive session 5.2).
+        const copyFrom = copySourceOf(run)
+        const opened = await workspaces.open({ ...run, model }, entry, {
+          ...(copyFrom === null ? {} : { copyFrom }),
           signal: AbortSignal.any([cancel.signal, suspended.signal]),
         })
+        // The copy and its pins are done, so a retry from the step lets the
+        // workspace of the failed run go at its own keep time.
+        if (copyFrom !== null && isStepRetry(run)) {
+          await leases.settle(run.id)
+        }
         sandbox = opened?.sandbox
         container = opened?.container
         fresh = opened?.fresh ?? false
@@ -1621,7 +2001,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run,
           `The workspace could not start: ${describeError(error)}`,
           null,
-          { kind: "start" }
+          { kind: "start", facts: { layer: "sandbox" } }
         )
         return
       } finally {
@@ -1638,7 +2018,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // The timer starts before the settle and the reruns of a resume, so a
       // command that the recovery waits for cannot pass the limit.
       timeLimit = setTimeout(
-        () => breach(timeLimitMessage(entry.limits.maxMinutes)),
+        () =>
+          breach(
+            timeLimitMessage(entry.limits.maxMinutes),
+            runLimitFacts(
+              "run_time",
+              entry.limits.maxMinutes,
+              entry.limits.maxMinutes
+            )
+          ),
         Math.max(0, limitMs - usedMs - (performance.now() - began))
       )
       timeLimit.unref?.()
@@ -1650,7 +2038,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           limitBytes: diskGb * GIB,
           intervalMs: limits.diskCheckMs ?? DISK_CHECK_MS,
           log,
-          onOver: () => breach(diskLimitMessage(diskGb)),
+          onOver: () =>
+            breach(
+              diskLimitMessage(diskGb),
+              runLimitFacts("sandbox_disk", diskGb, null)
+            ),
         })
       }
       // What the code of a tool gets for a reconcile, a rerun or an approval
@@ -1734,6 +2126,45 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, early, null)
         return
       }
+      // The slash rule (interactive session spec 5.4). The list of the run
+      // is known after the open. A first message that `claude` must not run
+      // as a command is stored as text before the first query.
+      const skillNames = await skillLists.open(runId, entry)
+      const now = clock()
+      let firstInput = run.input
+      if (resume === null && typeof firstInput === "string") {
+        const escaped = escapedInput(
+          entry,
+          { now, input: firstInput, runNumber: run.number },
+          skillNames ?? new Set()
+        )
+        if (escaped !== firstInput) {
+          // A list that could not be read escapes every `/`. The stored
+          // input stays as the owner wrote it, so a retry checks it again.
+          if (skillNames !== null) await setRunInput(db, runId, escaped)
+          firstInput = escaped
+        }
+      }
+      // The first message of a follow-up is the text of the owner, at the
+      // start of the prompt of its fork. A note of a recovery before it
+      // keeps the text from the start, so no `/` there can call a command.
+      const followUp = resume?.prompt ?? ""
+      if (
+        resume?.forkSession === true &&
+        isFollowUpKind(run) &&
+        typeof run.input === "string" &&
+        followUp.startsWith(run.input)
+      ) {
+        const escaped = slashRule(run.input, skillNames ?? new Set())
+        if (escaped !== run.input) {
+          if (skillNames !== null) await setRunInput(db, runId, escaped)
+          resume = {
+            ...resume,
+            prompt: escaped + followUp.slice(run.input.length),
+          }
+        }
+      }
+      if (suspending) return
       const views = new Map<string, ApprovalView>()
       const approvedCalls = new Map<string, ApprovedCall>()
       const decide = approvalDecider(
@@ -1747,34 +2178,68 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const proxy = container === undefined ? undefined : deps.modelProxy
       const proxied = proxy !== undefined
       proxiedStream = proxied
+      streamStarts.set(runId, new Date())
       budget =
         enforcer?.openStream(run, entry, decide, { costFromProxy: proxied }) ??
         null
       const stream: StreamState = {
         stepOfTool: new Map(),
         lastStep: null,
+        subagentSteps: new Set(),
         lastText: null,
         budget,
         views,
         proxied,
       }
+      streamState = stream
+      const interactive = await isInteractive(run, (id) => getRun(db, id))
+      // After the events that the service wrote since the saved state, as
+      // the `sandbox` event of the open.
+      const firstSeq = await nextEventSeq(db, runId)
       let handle: RunHandle
       try {
+        // Images as blocks, and files in the sandbox (spec 5.5).
+        const attached = await deps.attachments?.forStream(
+          run,
+          resume === null
+            ? "start"
+            : resume.forkSession !== true
+              ? "resume"
+              : isFollowUpKind(run)
+                ? "follow-up"
+                : "fork"
+        )
         const input = {
           agent: entry,
-          run: { id: run.id, number: run.number },
-          context: { now: clock(), input: run.input, runNumber: run.number },
+          run: {
+            id: run.id,
+            number: run.number,
+            model,
+            effort: run.effort,
+          },
+          context: { now, input: firstInput, runNumber: run.number },
           decide: budget?.decide ?? decide,
           approvals: callApprovals(db, entry, run.id, approvedCalls),
           ledger,
           store: createAgentStore(db, entry.id),
+          interactive,
+          firstSeq,
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(container === undefined ? {} : { container }),
+          ...(attached === undefined ? {} : { attachments: attached }),
         }
         handle =
           resume === null
             ? runner.start(input)
-            : runner.resume({ ...input, ...resume })
+            : runner.resume({
+                ...input,
+                ...resume,
+                // The saved state was read before the open wrote its events.
+                mapperState: {
+                  ...resume.mapperState,
+                  nextSeq: Math.max(resume.mapperState.nextSeq, firstSeq),
+                },
+              })
       } catch (error) {
         if (proxiedStream) await closeModelProxy(run.id)
         await fail(
@@ -1825,6 +2290,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
     } finally {
       budget?.close()
+      // The removal at the checkpoint ends before the run lets go of its
+      // slot, so a close of the service waits for it.
+      await streamState?.checkpoint
       // No new limit can pass after this. The work of one that passed ends
       // before its handle and its message go.
       if (timeLimit !== null) clearTimeout(timeLimit)
@@ -1832,7 +2300,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       await breachWork
       handles.delete(runId)
       breached.delete(runId)
+      breachedFacts.delete(runId)
+      streamStarts.delete(runId)
       sandboxed.delete(runId)
+      skillLists.close(runId)
       if (began !== null) {
         const ms = performance.now() - began
         await addRunningMs(db, runId, ms).catch((error: unknown) => {
@@ -1870,7 +2341,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // The checks and the queue of submit and submitWith. `create` stores the
   // run, or stores none and returns null. `queued` runs before the start.
   async function submitThrough(
-    input: Pick<SubmitInput, "agentId" | "input" | "groupKey">,
+    input: Pick<
+      SubmitInput,
+      "agentId" | "input" | "groupKey" | "model" | "effort"
+    >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
     queued?: (run: RunRecord) => void
   ): Promise<RunRecord | null> {
@@ -1904,6 +2378,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         throw new RunRejectedError("not_installed", entry.id, [repository])
       }
     }
+    // The route checked it already. The agent may have changed since: the
+    // RunModelError then goes to the route.
+    const model = pickRunModel(entry, input.model)
     const title = safeTitle(entry, input.input ?? null)
     return serial(async () => {
       // close() may have run while this call waited its turn.
@@ -1914,6 +2391,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         groupKey: input.groupKey,
         title,
         pool: entry.pool,
+        ...(model === null ? {} : { model }),
+        ...(input.effort === undefined ? {} : { effort: input.effort }),
       })
       if (run === null) return null
       queue.push(run.id)
@@ -1925,11 +2404,29 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   return {
-    async steer(runId, text) {
-      // A run that the pump took, whose runner has no handle yet.
-      if (!handles.has(runId)) await startGate.get(runId)
-      const handle = handles.get(runId)
-      return handle === undefined ? null : handle.steer(text)
+    steer(runId, text, prepare) {
+      const result = (steerTails.get(runId) ?? Promise.resolve()).then(
+        async () => {
+          // A run that the pump took, whose runner has no handle yet.
+          if (!handles.has(runId)) await startGate.get(runId)
+          if (!handles.has(runId)) return null
+          const message = await prepare?.()
+          // Only a text that starts with `/` needs the list.
+          const names = text.startsWith("/")
+            ? await skillLists.names(runId)
+            : new Set<string>()
+          const handle = handles.get(runId)
+          return handle === undefined
+            ? null
+            : handle.steer(slashRule(text, names), message)
+        }
+      )
+      const tail = result.catch(() => undefined)
+      steerTails.set(runId, tail)
+      void tail.then(() => {
+        if (steerTails.get(runId) === tail) steerTails.delete(runId)
+      })
+      return result
     },
     serviceLine(runId, line) {
       handles.get(runId)?.serviceLine?.(line)
@@ -1938,11 +2435,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const handle = handles.get(runId)
       return handle === undefined ? null : handle.removeSteer(steerId)
     },
-    async addNote(runId, text) {
+    async sendNow(runId, steerId, held) {
+      const handle = handles.get(runId)
+      if (handle === undefined) return null
+      // A runner with no turns of its own takes no Send now.
+      return handle.sendNow === undefined
+        ? "not_live"
+        : handle.sendNow(steerId, held)
+    },
+    async addNote(runId, text, message) {
       const [note] = await appendServiceEvents(
         db,
         runId,
-        [{ type: "note", id: randomUUID(), text }],
+        [{ type: "note", id: message?.id ?? randomUUID(), text, ...message }],
         { inState: "waiting" }
       )
       if (note?.type !== "note") throw new Error("The note was not written.")
@@ -1950,17 +2455,29 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       if (run !== null) notifyEvent(run, note)
       return note
     },
-    async submit(input) {
+    async submit(input, lock) {
       const run = await submitThrough(
         input,
-        (prepared) =>
-          createRun(db, {
+        (prepared) => {
+          const newRun: NewRun = {
             ...prepared,
             trigger: input.trigger,
             retryOf: input.retryOf,
             fork: input.fork,
             ticket: input.ticket,
-          }),
+            issue: input.issue,
+            continues: input.continues,
+            chain: input.chain,
+          }
+          if (lock === undefined) return createRun(db, newRun)
+          // The locks of the check come before the lock of the run counter.
+          return inTransaction(db, async (client) => {
+            await lock.before(client)
+            const created = await createRunIn(client, newRun)
+            await lock.after?.(client, created)
+            return created
+          })
+        },
         // The copied steps of a fork are in the log before the run starts.
         (created) => {
           for (const event of input.fork?.events ?? []) {
@@ -2063,7 +2580,25 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
     dequeue: drop,
 
-    holdReason: (runId) => admission.reason(runId),
+    holdReason: (runId) =>
+      admission.reason(runId) ?? budgetHoldSentence(enforcer?.hold(runId)),
+
+    hold: (runId) => admission.hold(runId) ?? enforcer?.hold(runId) ?? null,
+
+    async overrideBudget(runId, by) {
+      const run = await getRun(db, runId)
+      if (run === null) return { kind: "not_found" }
+      const reason =
+        run.state === "queued" ? enforcer?.heldReason(runId) : undefined
+      if (reason === undefined) return { kind: "not_held" }
+      await insertBudgetOverride(db, { runId, reason, by })
+      // The run list and the page read the hold again. A queued run has no
+      // event log yet (its first stream takes seq 1), so this is a state
+      // notice, and the override row is the record.
+      notifyState(run)
+      wake()
+      return { kind: "overridden", run }
+    },
 
     liveSandboxes: () => admission.reserved(),
 
@@ -2106,14 +2641,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 }
 
-/** A retry from the failed step, by the detail that the retry stored. */
-function isStepRetry(run: RunRecord): boolean {
-  const detail = run.trigger.detail
-  return (
-    run.trigger.kind === "retry" &&
-    detail !== null &&
-    typeof detail === "object" &&
-    !Array.isArray(detail) &&
-    detail.from === "step"
-  )
+/** The first message of a follow-up: the text of the owner, as stored. */
+function followUpText(input: Json | null): string {
+  return typeof input === "string" ? input : ""
 }

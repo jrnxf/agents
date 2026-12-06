@@ -14,6 +14,7 @@ import {
   test,
 } from "bun:test"
 
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { toSdkName } from "@/platform/define/names"
 import askAgent from "@/tests/fixtures/agents/ask-agent"
 import writeAgent, {
@@ -51,8 +52,10 @@ import {
 } from "../db/runs"
 import type { Registry } from "../registry"
 import type {
+  AttachmentRef,
   JsonObject,
   ResultEvent,
+  RunStartEvent,
   StoredEvent,
   StoredEventBody,
 } from "../runtime/events"
@@ -61,7 +64,7 @@ import {
   createToolCaller,
   forgetRunningCalls,
 } from "../runtime/ledger"
-import type { MapperState } from "../runtime/map-events"
+import { createEventMapper, type MapperState } from "../runtime/map-events"
 import type {
   ResumeRunInput,
   RunHandle,
@@ -335,7 +338,12 @@ function scriptedRunner(
         starts.push(input)
         return handle(
           "00000000-0000-4000-8000-0000000000f1",
-          { nextSeq: 1, nextStep: 1, costBaselineUsd: 0, waitingTools: [] },
+          {
+            nextSeq: input.firstSeq ?? 1,
+            nextStep: 1,
+            costBaselineUsd: 0,
+            waitingTools: [],
+          },
           false
         )
       },
@@ -368,6 +376,12 @@ async function recovered(runner: Runner) {
 }
 
 const at = (ms: number) => new Date(Date.UTC(2026, 10, 28, 12, 0, 0, ms))
+const map: AttachmentRef = {
+  id: "00000000-0000-4000-8000-0000000000aa",
+  name: "map.png",
+  kind: "image",
+  bytes: 2048,
+}
 
 describe("the rebuild of a stream from its log", () => {
   test("gives the session, the next seq and step, the cost, and the open tool steps", () => {
@@ -418,7 +432,13 @@ describe("the rebuild of a stream from its log", () => {
         seq: 10,
       },
       { type: "step.start", step: 5, kind: "thinking", seq: 11 },
-      { type: "steer", id: "steer-a", text: "Also read the map.", seq: 12 },
+      {
+        type: "steer",
+        id: "steer-a",
+        text: "Also read the map.",
+        attachments: [map],
+        seq: 12,
+      },
       { type: "steer", id: "steer-b", text: "Hurry.", seq: 13 },
       { type: "steer.read", id: "steer-b", seq: 14 },
     ]
@@ -440,8 +460,91 @@ describe("the rebuild of a stream from its log", () => {
       { step: 4, kind: "tool", status: "error", durationMs: 100 },
       { step: 5, kind: "thinking", status: "stopped", durationMs: 300 },
     ])
+    // Bug: a message of the owner lost its image at a deploy. The open steer
+    // keeps it, so its note gives it to the resume.
     expect(rebuilt.openSteers).toEqual([
-      { id: "steer-a", text: "Also read the map." },
+      { id: "steer-a", text: "Also read the map.", attachments: [map] },
+    ])
+  })
+
+  // Bug: a restart after a Send now ran a cut tool turn two times, or lost a
+  // message that the runner had pushed again (interactive session spec 5.3).
+  test("after a Send now, a steer pushed again is open until its next read, and a held steer stays read", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 } as StoredEvent,
+      { type: "steer", id: "steer-a", text: "Read the map.", seq: 2 },
+      { type: "steer.read", id: "steer-a", seq: 3 },
+      { type: "steer", id: "steer-b", text: "Hurry.", seq: 4 },
+      { type: "steer.read", id: "steer-b", seq: 5 },
+      { type: "steer", id: "steer-c", text: "Go on.", seq: 6 },
+      {
+        type: "steer.now",
+        id: "steer-c",
+        cut: "steer",
+        resent: ["steer-a"],
+        held: [],
+        seq: 7,
+      },
+      {
+        type: "steer.now",
+        id: "steer-c",
+        cut: "steer",
+        resent: ["steer-b"],
+        held: [],
+        seq: 8,
+      },
+      { type: "steer.read", id: "steer-b", seq: 9 },
+      { type: "steer", id: "steer-d", text: "Stop.", seq: 10 },
+      { type: "steer.read", id: "steer-d", seq: 11 },
+      {
+        type: "steer.now",
+        id: "steer-c",
+        cut: "steer",
+        resent: [],
+        held: ["steer-d"],
+        seq: 12,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+
+    const rebuilt = rebuildStream(log, null)
+
+    expect(rebuilt.openSteers).toEqual([
+      { id: "steer-a", text: "Read the map." },
+      { id: "steer-c", text: "Go on." },
+    ])
+  })
+
+  // Bug: a restart after a Send now gave the model the image of a steer that
+  // its session already held.
+  test("a steer that Send now pushed again stays open without its attachments", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 } as StoredEvent,
+      {
+        type: "steer",
+        id: "steer-a",
+        text: "Read the map.",
+        attachments: [map],
+        seq: 2,
+      },
+      { type: "steer.read", id: "steer-a", seq: 3 },
+      { type: "steer", id: "steer-b", text: "Go on.", seq: 4 },
+      {
+        type: "steer.now",
+        id: "steer-b",
+        cut: "steer",
+        resent: ["steer-a"],
+        held: [],
+        seq: 5,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+
+    const rebuilt = rebuildStream(log, null)
+
+    expect(rebuilt.openSteers).toEqual([
+      { id: "steer-a", text: "Read the map." },
+      { id: "steer-b", text: "Go on." },
     ])
   })
 
@@ -465,30 +568,189 @@ describe("the rebuild of a stream from its log", () => {
     expect(rebuilt.openSteers).toEqual([])
   })
 
-  test("keeps a newer cost baseline of the saved state, and has no session with no run.start", () => {
+  // Bug: after a restart, the resumed `claude` went on with a background
+  // subagent, and none of its calls showed on the run page.
+  test("keeps a background Agent call as a parent for the frames of the next stream", () => {
     const events: StoredEvent[] = [
-      { type: "step.start", step: 1, kind: "text", reused: true, seq: 1 },
+      { ...runStart(), seq: 1 },
+      {
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "Agent",
+        toolUseId: "toolu_agent",
+        turn: 1,
+        seq: 2,
+      },
+      {
+        type: "tool.input",
+        step: 1,
+        toolName: "Agent",
+        toolUseId: "toolu_agent",
+        input: { prompt: "go", run_in_background: true },
+        seq: 3,
+      },
+      {
+        type: "tool.result",
+        step: 1,
+        toolUseId: "toolu_agent",
+        isError: false,
+        output: "Async agent launched successfully.",
+        seq: 4,
+      },
       {
         type: "step.end",
         step: 1,
-        kind: "text",
+        kind: "tool",
         status: "done",
-        durationMs: 5,
-        seq: 2,
+        durationMs: 600,
+        seq: 5,
       },
     ]
-    const log = events.map((event) => ({ event, at: at(event.seq) }))
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+    const { mapperState } = rebuildStream(log, null)
+    const mapper = createEventMapper({
+      now: () => 0,
+      state: mapperState,
+      trusted: false,
+    })
+
+    const mapped = mapper.map({
+      type: "assistant",
+      message: {
+        id: "msg_sub",
+        type: "message",
+        role: "assistant",
+        model: "claude-sonnet-5-5",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_sub_bash",
+            name: "Bash",
+            input: { command: "ls" },
+          },
+        ],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      parent_tool_use_id: "toolu_agent",
+      uuid: "00000000-0000-4000-8000-0000000000b1",
+      session_id: sessionId,
+    } as unknown as SDKMessage)
+
+    expect(mapped.filter((event) => event.type === "step.start")).toEqual([
+      expect.objectContaining({
+        toolUseId: "toolu_sub_bash",
+        parentToolUseId: "toolu_agent",
+      }),
+    ])
+
+    // A saved state after the call knows that its subagent ended, so the
+    // log does not bring the call back.
+    const ended = rebuildStream(log, {
+      nextSeq: 6,
+      nextStep: 2,
+      costBaselineUsd: 0,
+      waitingTools: [],
+    })
+    expect(ended.mapperState.backgroundAgents).toBeUndefined()
+  })
+
+  // Bug: the log gave a background Agent call of a subagent to the
+  // recovery, which named it to the main model as its own call.
+  test("names no background Agent call of a subagent", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 },
+      {
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "Agent",
+        toolUseId: "toolu_sub_agent",
+        parentToolUseId: "toolu_agent",
+        seq: 2,
+      },
+      {
+        type: "tool.input",
+        step: 1,
+        toolName: "Agent",
+        toolUseId: "toolu_sub_agent",
+        input: { prompt: "go", run_in_background: true },
+        seq: 3,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+
+    expect(
+      rebuildStream(log, null).mapperState.backgroundAgents
+    ).toBeUndefined()
+  })
+
+  // Bug: the saved row keeps the list after a resume names it. A crash in
+  // the resumed stream named the same subagent a second time, and the model
+  // ran its work again.
+  test("names a saved background subagent at one stream start only", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 },
+      { ...result(0.01), status: "deferred", seq: 2 },
+      // The resumed stream, which named toolu_agent in its first message.
+      { ...(runStart() as RunStartEvent), resumed: true, seq: 3 },
+      {
+        type: "tool.input",
+        step: 1,
+        toolName: "Agent",
+        toolUseId: "toolu_again",
+        input: { prompt: "go", run_in_background: true },
+        seq: 4,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+    const saved: MapperState = {
+      nextSeq: 3,
+      nextStep: 1,
+      costBaselineUsd: 0,
+      waitingTools: [],
+      backgroundAgents: ["toolu_agent"],
+    }
+
+    expect(rebuildStream(log, saved).mapperState.backgroundAgents).toEqual([
+      "toolu_again",
+    ])
+    // Before the resumed stream began, the model has not seen the name.
+    expect(
+      rebuildStream(log.slice(0, 2), saved).mapperState.backgroundAgents
+    ).toEqual(["toolu_agent"])
+  })
+
+  test("takes the cost baseline of the log only from a cost that the saved state does not count, and has no session with no run.start", () => {
     const saved: MapperState = {
       nextSeq: 3,
       nextStep: 2,
       costBaselineUsd: 0.4,
       waitingTools: [],
     }
+    const costLog = (totalCostUsd: number, seq: number) => {
+      const event: StoredEvent = {
+        type: "cost",
+        queryCostUsd: 0.02,
+        totalCostUsd,
+        steps: [],
+        estimate: true,
+        seq,
+      }
+      return [{ event, at: at(seq) }]
+    }
 
-    const rebuilt = rebuildStream(log, saved)
-
-    expect(rebuilt.sessionId).toBeNull()
-    expect(rebuilt.mapperState).toEqual(saved)
+    // The saved state counts each event below its next seq.
+    const counted = rebuildStream(costLog(0.3, 2), saved)
+    expect(counted.sessionId).toBeNull()
+    expect(counted.mapperState).toEqual(saved)
+    expect(rebuildStream(costLog(0.7, 3), saved).mapperState).toEqual({
+      ...saved,
+      nextSeq: 4,
+      costBaselineUsd: 0.7,
+    })
   })
 })
 
@@ -552,6 +814,32 @@ describe("recovery at start", () => {
     expect(events.map((event) => event.seq)).toEqual(
       events.map((_, index) => index + 1)
     )
+  })
+
+  // Bug: a restart fails a run that never started its stream, because the
+  // open of its sandbox wrote an event, or the new stream takes the seq of
+  // that event and its own events are lost.
+  test("a run whose only events are sandbox events starts again after them", async () => {
+    await freshDb()
+    const runId = await runningRun()
+    await logged(runId, [
+      { type: "sandbox", state: "starting" },
+      { type: "sandbox", state: "running" },
+    ])
+    const script = scriptedRunner()
+
+    const { report } = await recovered(script.runner)
+
+    expect(report.recovered).toEqual([runId])
+    expect(script.starts).toHaveLength(1)
+    expect((await getRun(db, runId))?.state).toBe("succeeded")
+    const events = await readEventsAfter(db, runId, 0)
+    expect(events.map((event) => event.type)).toEqual([
+      "sandbox",
+      "sandbox",
+      "run.start",
+      "result",
+    ])
   })
 
   test("a recorded failure of a tool that returns no errors fails the recovered run", async () => {
@@ -780,18 +1068,6 @@ describe("recovery at start", () => {
     expect(heard.slice(0, 3)).toEqual(["step.end", "step.end", "note"])
   })
 
-  test("starts a run again that died before its first event", async () => {
-    await freshDb()
-    const runId = await runningRun()
-    const script = scriptedRunner()
-
-    const { report } = await recovered(script.runner)
-
-    expect(report.recovered).toEqual([runId])
-    expect(script.starts.map((input) => input.run.id)).toEqual([runId])
-    expect((await getRun(db, runId))?.state).toBe("succeeded")
-  })
-
   test("fails a run whose tools ran before it stored its session, and runs no tool", async () => {
     await freshDb()
     const runId = await runningRun()
@@ -811,57 +1087,7 @@ describe("recovery at start", () => {
 
   test("a resume that the kill cut off before its stream began keeps the notes of the owner", async () => {
     await freshDb()
-    const runId = await runningRun(askAgent.id)
-    const call = {
-      toolName: "demo.send_mail",
-      toolUseId: "toolu_mail",
-      input: { to: "crew@example.com", subject: "trip" },
-    }
-    await logged(runId, [
-      runStart(),
-      toolStart(1, call.toolName, call.toolUseId),
-      {
-        type: "approval.request",
-        step: 1,
-        ...call,
-        toolName: toSdkName(call.toolName),
-      },
-      { ...result(0.01), status: "deferred" },
-    ])
-    await setRunSession(db, runId, {
-      sessionId,
-      mapperState: {
-        nextSeq: 5,
-        nextStep: 2,
-        costBaselineUsd: 0.01,
-        waitingTools: [
-          {
-            step: 1,
-            toolName: toSdkName(call.toolName),
-            toolUseId: call.toolUseId,
-          },
-        ],
-      },
-    })
-    await openApprovals(db, runId, [
-      {
-        kind: "call",
-        ...call,
-        matchKey: matchKey(call.input),
-        reason: null,
-        question: "Send a mail?",
-        effect: "Sends a mail.",
-        fields: [],
-        body: null,
-        calls: 1,
-      },
-    ])
-    const [approval] = await listApprovals(db, runId)
-    if (approval === undefined) throw new Error("No approval.")
-    await answerApproval(db, approval.id, {
-      state: "approved",
-      note: "Keep it short.",
-    })
+    const runId = await answeredRun({}, "Keep it short.")
     // The claim of the resume moved the run to running, and the service
     // died before the stream began.
     expect(await claimResume(db, runId)).not.toBeNull()
@@ -873,7 +1099,168 @@ describe("recovery at start", () => {
     expect(script.resumes[0]?.prompt).toContain("Keep it short.")
     expect(script.resumes[0]?.mapperState.waitingTools).toHaveLength(1)
   })
+
+  // Bug: a defer stops `claude` with its background subagent, and the
+  // session still shows the Agent call with no report. At the resume, the
+  // model waited for a report that never came.
+  test.each(["the answer", "a recovery"])(
+    "a resume after %s names the background subagent that the stop ended",
+    async (path) => {
+      await freshDb()
+      const runId = await answeredRun({ backgroundAgents: ["toolu_agent"] })
+      const script = scriptedRunner()
+
+      if (path === "the answer") {
+        const executor = executorWith(script.runner)
+        executor.resume(runId)
+        await executor.idle()
+        await executor.close()
+      } else {
+        expect(await claimResume(db, runId)).not.toBeNull()
+        await recovered(script.runner)
+      }
+
+      expect(script.resumes).toHaveLength(1)
+      const resume = script.resumes[0]
+      expect(resume?.prompt).toContain(
+        "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+      )
+      expect(resume?.prompt).toContain("start it again")
+      // The new stream starts with no live subagent, so the end of its
+      // main turn ends the run.
+      expect(resume?.mapperState.backgroundAgents).toBeUndefined()
+      expect((await getRun(db, runId))?.state).toBe("succeeded")
+    }
+  )
 })
+
+// Bug: a recovery stored the list that it rebuilt from the log, which can
+// hold a subagent whose report came. A later resume read it as sure and told
+// the model that no report came, so the model did the work again.
+test("a resume of a list that a recovery rebuilt says only that a report that did not come will not come", async () => {
+  await freshDb()
+  const log = [
+    { ...runStart(), seq: 1 },
+    {
+      type: "tool.input",
+      step: 1,
+      toolName: "Agent",
+      toolUseId: "toolu_agent",
+      input: { prompt: "go", run_in_background: true },
+      seq: 2,
+    },
+  ].map((event) => ({ event: event as StoredEvent, at: at(event.seq * 100) }))
+  const rebuilt = rebuildStream(log, null).mapperState
+  const runId = await answeredRun({
+    backgroundAgents: rebuilt.backgroundAgents,
+    backgroundAgentsUnsure: rebuilt.backgroundAgentsUnsure,
+  })
+  const script = scriptedRunner()
+  const executor = executorWith(script.runner)
+  executor.resume(runId)
+  await executor.idle()
+  await executor.close()
+
+  expect(script.resumes[0]?.prompt).toContain(
+    "The run stopped the background subagent of your Agent call toolu_agent if it still ran. If you got no report from it, none will come."
+  )
+  expect(script.resumes[0]?.mapperState.backgroundAgentsUnsure).toBeUndefined()
+})
+
+// Bug: a retry from the failed step forked the session with the Agent call
+// of a background subagent that the failure stopped. The model waited for a
+// report that never came, and the mapper kept the call live.
+test("a retry from the failed step names the background subagent that the failure ended", async () => {
+  await freshDb()
+  const script = scriptedRunner()
+  const executor = executorWith(script.runner)
+  const run = await executor.submit({
+    agentId: askAgent.id,
+    trigger: { kind: "retry", detail: { from: "step" } },
+    fork: {
+      sessionId,
+      mapperState: {
+        nextSeq: 1,
+        nextStep: 1,
+        costBaselineUsd: 0,
+        waitingTools: [],
+        backgroundAgents: ["toolu_agent"],
+      },
+      events: [],
+      steps: [],
+    },
+  })
+  await executor.idle()
+  await executor.close()
+
+  expect(script.resumes).toHaveLength(1)
+  const resume = script.resumes[0]
+  expect(resume?.forkSession).toBe(true)
+  expect(resume?.prompt).toContain("This is a retry")
+  expect(resume?.prompt).toContain(
+    "The run stopped the background subagent of your Agent call toolu_agent. It sent no report, and it will send none."
+  )
+  expect(resume?.mapperState.backgroundAgents).toBeUndefined()
+  expect((await getRun(db, run.id))?.state).toBe("succeeded")
+})
+
+// A run that deferred a mail call, with the answer of the owner. The run
+// waits for its resume. `saved` adds to the mapper state that it saved.
+async function answeredRun(
+  saved: Partial<MapperState>,
+  note: string | null = null
+): Promise<string> {
+  const runId = await runningRun(askAgent.id)
+  const call = {
+    toolName: "demo.send_mail",
+    toolUseId: "toolu_mail",
+    input: { to: "crew@example.com", subject: "trip" },
+  }
+  await logged(runId, [
+    runStart(),
+    toolStart(1, call.toolName, call.toolUseId),
+    {
+      type: "approval.request",
+      step: 1,
+      ...call,
+      toolName: toSdkName(call.toolName),
+    },
+    { ...result(0.01), status: "deferred" },
+  ])
+  await setRunSession(db, runId, {
+    sessionId,
+    mapperState: {
+      nextSeq: 5,
+      nextStep: 2,
+      costBaselineUsd: 0.01,
+      waitingTools: [
+        {
+          step: 1,
+          toolName: toSdkName(call.toolName),
+          toolUseId: call.toolUseId,
+        },
+      ],
+      ...saved,
+    },
+  })
+  await openApprovals(db, runId, [
+    {
+      kind: "call",
+      ...call,
+      matchKey: matchKey(call.input),
+      reason: null,
+      question: "Send a mail?",
+      effect: "Sends a mail.",
+      fields: [],
+      body: null,
+      calls: 1,
+    },
+  ])
+  const [approval] = await listApprovals(db, runId)
+  if (approval === undefined) throw new Error("No approval.")
+  await answerApproval(db, approval.id, { state: "approved", note })
+  return runId
+}
 
 describe("the stop for a deploy", () => {
   test("interrupts a live run at once, keeps it running, and the next start resumes it", async () => {

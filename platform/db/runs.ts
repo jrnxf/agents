@@ -2,6 +2,8 @@
 // machine is in platform/runs/lifecycle.ts. The functions here call it, so no
 // caller moves a run in a way that spec 5.3 forbids.
 
+import { randomUUID } from "node:crypto"
+
 import {
   and,
   count,
@@ -10,7 +12,9 @@ import {
   gt,
   isNotNull,
   lt,
+  max,
   ne,
+  notExists,
   sql,
   type SQL,
 } from "drizzle-orm"
@@ -23,7 +27,7 @@ import {
 import type { PoolClient } from "pg"
 import type { z } from "zod"
 
-import type { AgentResult, ResultLevel } from "../define"
+import type { AgentResult, Effort, ResultLevel } from "../define"
 import {
   deriveResult,
   isRunState,
@@ -33,6 +37,7 @@ import {
   type FailureKind,
   type MoveDetail,
   type RunState,
+  type StoredHandoff,
 } from "../runs/lifecycle"
 import type {
   ApprovalEvent,
@@ -41,17 +46,26 @@ import type {
   ModelSpendEvent,
   NoteEvent,
   RunCancelEvent,
+  SandboxEvent,
   StepKind,
+  StepEndEvent,
   StepStatus,
   SteerDropEvent,
   StoredEvent,
   TokenCounts,
 } from "../runtime/events"
+import {
+  factsOf,
+  type FailureCause,
+  type FailureFacts,
+  type FailureLayer,
+} from "../runs/failure-cause"
 import { run, type Db, type Orm } from "./pool"
 import * as schema from "./schema"
 import { agentRunCounters, runEvents, runs, runSteps } from "./schema"
 
-export type TriggerKind = "schedule" | "webhook" | "manual" | "retry" | "ticket"
+export type TriggerKind =
+  "schedule" | "webhook" | "manual" | "retry" | "ticket" | "followup"
 export type RunTrigger = { kind: TriggerKind; detail?: Json }
 export type RunPool = "plan" | "api"
 
@@ -69,6 +83,19 @@ export type NewRun = {
   fork?: RunFork
   /** The ticket of a ticket run. Only the claim code of the service sets it. */
   ticket?: RunTicket
+  /**
+   * The issue that the pull request of the run closes (M4 6.13). Only the
+   * issue label trigger sets it, and a retry or a follow-up keeps it.
+   */
+  issue?: number
+  /** The model of the run, from the allowed list of its agent (interactive session spec 5.6). */
+  model?: string
+  /** The effort of the run. None: `claude` picks its default. */
+  effort?: Effort
+  /** The ended run that a follow-up goes on from (interactive session 5.2). */
+  continues?: string
+  /** The first run of the chat. With none, the new run starts a chat. */
+  chain?: string
 }
 
 /**
@@ -103,22 +130,35 @@ export type RunRecord = {
   state: RunState
   trigger: { kind: TriggerKind; detail: Json | null }
   retryOf: string | null
+  /** The ended run that this follow-up goes on from. */
+  continues: string | null
+  /** The first run of the chat of this run. The first run names itself. */
+  chain: string
   input: Json | null
   title: string
   pool: RunPool
   groupKey: string | null
   ticket: RunTicket | null
+  /** The issue that the pull request of the run closes (M4 6.13). */
+  issue: number | null
   resultSentence: string | null
-  foldLabel: string | null
+  label: string | null
+  /** Null when the run picked no model: it uses the model of its agent. */
+  model: string | null
+  effort: Effort | null
   /** As stored. The API checks it again before it sends it. */
   resultUrl: string | null
   resultLevel: ResultLevel | null
+  /** What the run gives to the start form of another agent (M4 6.14). */
+  handoff: StoredHandoff | null
   failedStep: number | null
   failureMessage: string | null
   /** Null for a run that is not failed, or that failed before the kind was kept. */
   failureKind: FailureKind | null
   /** The error of the SDK when the message is the last text of the model. */
   failureDetail: string | null
+  /** Null for a run that is not failed, or that failed before it was kept. */
+  failureCause: FailureCause | null
   sessionId: string | null
   /** The saved MapperState of the runner. This module does not read it. */
   mapperState: Json | null
@@ -135,6 +175,8 @@ export type StepWrite = {
   status: StepStatus | "running"
   toolName?: string
   toolUseId?: string
+  /** The Agent call of a step of a subagent (M4 8, E6). */
+  parentToolUseId?: string
   durationMs?: number
   tokens?: TokenCounts
   costUsd?: number
@@ -146,6 +188,8 @@ export type StepRecord = {
   status: StepStatus | "running"
   toolName: string | null
   toolUseId: string | null
+  /** The Agent call of a step of a subagent (M4 8, E6). */
+  parentToolUseId: string | null
   durationMs: number | null
   tokens: TokenCounts | null
   costUsd: number | null
@@ -184,6 +228,8 @@ function toRun(row: RunRow): RunRecord {
       detail: row.triggerDetail as Json | null,
     },
     retryOf: row.retryOf,
+    continues: row.continues,
+    chain: row.chain,
     input: row.input as Json | null,
     title: row.title,
     pool: row.pool as RunPool,
@@ -192,14 +238,29 @@ function toRun(row: RunRow): RunRecord {
       row.ticketIssue === null || row.ticketAttempt === null
         ? null
         : { issue: row.ticketIssue, attempt: row.ticketAttempt },
+    issue: row.issueNumber,
     resultSentence: row.resultSentence,
-    foldLabel: row.foldLabel,
+    label: row.label,
+    model: row.model,
+    effort: row.effort as Effort | null,
     resultUrl: row.resultUrl,
     resultLevel: row.resultLevel as ResultLevel | null,
+    handoff:
+      row.handoffTask === null
+        ? null
+        : { task: row.handoffTask, repository: row.handoffRepository },
     failedStep: row.failedStep,
     failureMessage: row.failureMessage,
     failureKind: row.failureKind as FailureKind | null,
     failureDetail: row.failureDetail,
+    failureCause:
+      row.failureLayer === null
+        ? null
+        : {
+            ...(row.failureFacts as FailureFacts),
+            layer: row.failureLayer as FailureLayer,
+            requestId: row.failureRequest,
+          },
     sessionId: row.sessionId,
     mapperState: row.mapperState as Json | null,
     costUsd: row.costUsd,
@@ -225,6 +286,7 @@ function toStep(row: StepRow): StepRecord {
     status: row.status as StepStatus | "running",
     toolName: row.toolName,
     toolUseId: row.toolUseId,
+    parentToolUseId: row.parentToolUseId,
     durationMs: row.durationMs,
     tokens:
       row.inputTokens === null
@@ -310,10 +372,15 @@ export async function createRunIn(
       .returning({ lastNumber: agentRunCounters.lastNumber })
   )
   if (!counter) throw new Error("The run counter returned no row.")
+  // The id is made here, so the first run of a chat can name itself.
+  const id = randomUUID()
   const [row] = await run(
     tx
       .insert(runs)
       .values({
+        id,
+        chain: newRun.chain ?? id,
+        continues: newRun.continues ?? null,
         agentId: newRun.agentId,
         number: counter.lastNumber,
         triggerKind: newRun.trigger.kind,
@@ -327,6 +394,9 @@ export async function createRunIn(
         groupKey: newRun.groupKey ?? null,
         ticketIssue: newRun.ticket?.issue ?? null,
         ticketAttempt: newRun.ticket?.attempt ?? null,
+        issueNumber: newRun.issue ?? null,
+        model: newRun.model ?? null,
+        effort: newRun.effort ?? null,
       })
       .returning()
   )
@@ -468,6 +538,12 @@ export async function moveRunIn(
         failureKind:
           next.failure === null ? null : (next.failure.kind ?? "platform"),
         failureDetail: next.failure?.detail ?? null,
+        failureLayer: next.failure?.cause?.layer ?? null,
+        failureRequest: next.failure?.cause?.requestId ?? null,
+        failureFacts:
+          next.failure?.cause === undefined
+            ? null
+            : factsOf(next.failure.cause),
         // A failed run shows its failure when no result sentence came first.
         resultSentence: sql`COALESCE(${runs.resultSentence}, ${message}::text)`,
       })
@@ -479,7 +555,7 @@ export async function moveRunIn(
 }
 
 /**
- * Stores the result sentence, the fold label and the link when the result arrives
+ * Stores the result sentence, the label and the link when the result arrives
  * (spec 5.3). A later call replaces an earlier one, as a resumed run ends with
  * a new result.
  */
@@ -504,9 +580,11 @@ export async function storeRunResult(
   }
   await updateRun(db, runId, {
     resultSentence: derived.sentence,
-    foldLabel: derived.foldLabel,
+    label: derived.label,
     resultUrl: derived.url,
     resultLevel: derived.level,
+    handoffTask: derived.handoff?.task ?? null,
+    handoffRepository: derived.handoff?.repository ?? null,
   })
   return derived
 }
@@ -653,6 +731,7 @@ async function upsertStepWith(
         status: step.status,
         toolName: step.toolName ?? null,
         toolUseId: step.toolUseId ?? null,
+        parentToolUseId: step.parentToolUseId ?? null,
         durationMs: step.durationMs ?? null,
         inputTokens: tokens?.inputTokens ?? null,
         outputTokens: tokens?.outputTokens ?? null,
@@ -668,6 +747,7 @@ async function upsertStepWith(
           status: sql`excluded.status`,
           toolName: newOrKept(runSteps.toolName),
           toolUseId: newOrKept(runSteps.toolUseId),
+          parentToolUseId: newOrKept(runSteps.parentToolUseId),
           durationMs: newOrKept(runSteps.durationMs),
           inputTokens: newOrKept(runSteps.inputTokens),
           outputTokens: newOrKept(runSteps.outputTokens),
@@ -701,6 +781,91 @@ export async function appendStepEnd(
     })
   })
 }
+
+/**
+ * Ends each open step of a run as `stopped`, in the log and in its row, in
+ * the transaction of `client`. A run that ends gets no more events, so a
+ * step that its end cut off would look live for good: the call of a child
+ * that died, or a call that waited for an answer. The log is the truth, as
+ * in recovery: a step is open when it has a start and no end there, and it
+ * counts from its start, or from the last start of the stream, to the last
+ * event. So a wait for the owner or a stop of the service is not part of it.
+ */
+export async function stopOpenStepsIn(
+  client: PoolClient,
+  runId: string
+): Promise<StoredEvent[]> {
+  const tx = ormOf(client)
+  const ended = alias(runEvents, "ended")
+  const starts = await run(
+    tx
+      .select({
+        step: sql<number>`(${runEvents.event}->>'step')::int`,
+        kind: sql<StepKind>`${runEvents.event}->>'kind'`,
+        at: runEvents.createdAt,
+      })
+      .from(runEvents)
+      .where(
+        and(
+          eq(runEvents.runId, runId),
+          eq(runEvents.type, "step.start"),
+          notExists(
+            tx
+              .select({ one: sql`1` })
+              .from(ended)
+              .where(
+                and(
+                  eq(ended.runId, runId),
+                  eq(ended.type, "step.end"),
+                  sql`${ended.event}->>'step' = ${runEvents.event}->>'step'`
+                )
+              )
+          )
+        )
+      )
+      .orderBy(runEvents.seq)
+  )
+  if (starts.length === 0) return []
+  const [bounds] = await run(
+    tx
+      .select({
+        lastAt: max(runEvents.createdAt),
+        streamAt:
+          sql`max(${runEvents.createdAt}) FILTER (WHERE ${runEvents.type} = 'run.start')`.mapWith(
+            runEvents.createdAt
+          ),
+      })
+      .from(runEvents)
+      .where(eq(runEvents.runId, runId))
+  )
+  const lastMs = bounds?.lastAt?.getTime() ?? 0
+  const streamMs = bounds?.streamAt?.getTime() ?? 0
+  // A fork copies the start of a step, so one step can have two.
+  const open = new Map(starts.map((start) => [start.step, start]))
+  const ends: StepEndEvent[] = [...open.values()].map(({ step, kind, at }) => ({
+    type: "step.end",
+    step,
+    kind,
+    status: "stopped",
+    durationMs: Math.min(
+      MAX_INTEGER,
+      Math.max(0, lastMs - Math.max(at.getTime(), streamMs))
+    ),
+  }))
+  const events = await appendServiceEventsIn(client, runId, ends)
+  for (const end of ends) {
+    await upsertStepWith(tx, runId, {
+      step: end.step,
+      kind: end.kind,
+      status: end.status,
+      durationMs: end.durationMs,
+    })
+  }
+  return events
+}
+
+// The largest value of a Postgres integer column.
+const MAX_INTEGER = 2 ** 31 - 1
 
 // The given value, or the stored one when the value is null.
 function givenOrKept(value: number | undefined, column: PgColumn): SQL {
@@ -784,15 +949,112 @@ export async function appendEvents(
   runId: string,
   events: readonly StoredEvent[]
 ): Promise<number> {
-  return appendEventsWith(db.orm, runId, events)
+  return (await appendEventsWith(db.orm, runId, events)).size
 }
 
+// The time that the log took each event object that this module wrote: the
+// `created_at` of its row, which a replay of the event gives too. A live
+// notice of the event reads it here, so a live client and a replay show one
+// time. A WeakMap, so an event that nobody holds any more is not kept.
+const loggedTimes = new WeakMap<StoredEvent, Date>()
+
+// The time of an event row: the time of the insert. The column default
+// now() is the start of the transaction, and a service write can wait on
+// the run lock first. Then its event would have a time before an event with
+// a lower seq, and a duration between them would read too short.
+const loggedNow = sql`clock_timestamp()`
+
+/**
+ * The time that the log took an event that this module wrote or found in the
+ * log. Undefined for any other event object.
+ */
+export function loggedAt(event: StoredEvent): Date | undefined {
+  return loggedTimes.get(event)
+}
+
+/**
+ * Appends one stored event and returns the time that the log took it: the
+ * time that a replay of the event gives too. When the log had the event
+ * already, this is the time of that row. Undefined when the row of the seq
+ * holds another type of event, or is gone: then no time is known.
+ */
+export async function appendEvent(
+  db: Db,
+  runId: string,
+  event: StoredEvent
+): Promise<Date | undefined> {
+  const logged = await appendEventsWith(db.orm, runId, [event])
+  const at = logged.get(event.seq)
+  if (at !== undefined) return at
+  const [row] = await run(
+    db.orm
+      .select({ type: runEvents.type, at: runEvents.createdAt })
+      .from(runEvents)
+      .where(and(eq(runEvents.runId, runId), eq(runEvents.seq, event.seq)))
+  )
+  if (row === undefined || row.type !== event.type) return undefined
+  loggedTimes.set(event, row.at)
+  return row.at
+}
+
+/**
+ * One past the last seq in the log of the run: 1 for a run with no event.
+ * A stream starts there, after the events that the service wrote before it.
+ */
+export async function nextEventSeq(db: Db, runId: string): Promise<number> {
+  const [last] = await run(
+    db.orm
+      .select({ seq: sql<number>`COALESCE(MAX(${runEvents.seq}), 0)` })
+      .from(runEvents)
+      .where(eq(runEvents.runId, runId))
+  )
+  return Number(last?.seq ?? 0) + 1
+}
+
+/**
+ * The state of the last `sandbox` event of each run (interactive session
+ * 5.7). A run with no such event is not in the map. One query per run: the
+ * primary key reads the log back from its end to the last `sandbox` event.
+ * The `running` event comes at the attach, so the read covers about the
+ * current stream, not the whole log. The callers pass the live runs only.
+ */
+export async function lastSandboxStates(
+  db: Db,
+  runIds: readonly string[]
+): Promise<Map<string, SandboxEvent["state"]>> {
+  const states = await Promise.all(
+    runIds.map((runId) => lastSandboxState(db, runId))
+  )
+  const found = new Map<string, SandboxEvent["state"]>()
+  runIds.forEach((runId, index) => {
+    const state = states[index]
+    if (state !== undefined) found.set(runId, state)
+  })
+  return found
+}
+
+async function lastSandboxState(
+  db: Db,
+  runId: string
+): Promise<SandboxEvent["state"] | undefined> {
+  const [row] = await run(
+    db.orm
+      .select({ event: runEvents.event })
+      .from(runEvents)
+      .where(and(eq(runEvents.runId, runId), eq(runEvents.type, "sandbox")))
+      .orderBy(desc(runEvents.seq))
+      .limit(1)
+  )
+  return (row?.event as SandboxEvent | undefined)?.state
+}
+
+// The time of each new row by its seq.
 async function appendEventsWith(
   orm: Orm,
   runId: string,
   events: readonly StoredEvent[]
-): Promise<number> {
-  if (events.length === 0) return 0
+): Promise<Map<number, Date>> {
+  if (events.length === 0) return new Map()
   const sorted = [...events].sort((a, b) => a.seq - b.seq)
   for (const [index, event] of sorted.entries()) {
     if (!Number.isInteger(event.seq) || event.seq < 1) {
@@ -810,17 +1072,24 @@ async function appendEventsWith(
   const types = sql.param(sorted.map((event) => event.type))
   const bodies = sql.param(sorted.map((event) => JSON.stringify(event)))
   const inserted = await run(
-    orm.execute<{ seq: number }>(
-      sql`INSERT INTO ${runEvents} (run_id, seq, type, event)
-        SELECT ${runId}, t.seq, t.type, t.event::json
+    orm.execute<{ seq: number; created_at: Date | string }>(
+      sql`INSERT INTO ${runEvents} (run_id, seq, type, event, created_at)
+        SELECT ${runId}, t.seq, t.type, t.event::json, ${loggedNow}
         FROM unnest(${seqs}::int[], ${types}::text[], ${bodies}::text[])
           AS t(seq, type, event)
         ORDER BY t.seq
         ON CONFLICT (run_id, seq) DO NOTHING
-        RETURNING seq`
+        RETURNING seq, created_at`
     )
   )
-  return inserted.rows.length
+  const logged = new Map(
+    inserted.rows.map((row) => [Number(row.seq), new Date(row.created_at)])
+  )
+  for (const event of sorted) {
+    const at = logged.get(event.seq)
+    if (at !== undefined) loggedTimes.set(event, at)
+  }
+  return logged
 }
 
 /**
@@ -862,9 +1131,13 @@ export async function appendCancelMarker(
       step: last?.step ?? null,
       seq,
     }
-    await run(
-      tx.insert(runEvents).values({ runId, seq, type: event.type, event })
+    const [row] = await run(
+      tx
+        .insert(runEvents)
+        .values({ runId, seq, type: event.type, event, createdAt: loggedNow })
+        .returning({ at: runEvents.createdAt })
     )
+    if (row !== undefined) loggedTimes.set(event, row.at)
     return event
   })
 }
@@ -876,6 +1149,8 @@ export type ServiceEventBody =
   | ApprovalEvent
   | ApprovalUpdateEvent
   | ModelSpendEvent
+  | SandboxEvent
+  | StepEndEvent
 
 /**
  * Appends events of the service after the last event of the run. The seq
@@ -940,11 +1215,19 @@ export async function appendServiceEventsIn(
     seq: first + index,
   }))
   for (const event of events) {
-    await run(
+    const [row] = await run(
       tx
         .insert(runEvents)
-        .values({ runId, seq: event.seq, type: event.type, event })
+        .values({
+          runId,
+          seq: event.seq,
+          type: event.type,
+          event,
+          createdAt: loggedNow,
+        })
+        .returning({ at: runEvents.createdAt })
     )
+    if (row !== undefined) loggedTimes.set(event, row.at)
   }
   if (
     typeof mapperState === "object" &&
@@ -1039,7 +1322,11 @@ export async function readEventLog(
   const rows = await run(
     options.limit === undefined ? query : query.limit(options.limit)
   )
-  return rows.map((row) => ({ event: row.event as StoredEvent, at: row.at }))
+  return rows.map((row) => {
+    const event = row.event as StoredEvent
+    loggedTimes.set(event, row.at)
+    return { event, at: row.at }
+  })
 }
 
 const defaultPageSize = 50

@@ -48,7 +48,21 @@ export type RelayState =
       lastError: { at: string; text: string } | null
       /** The start of the oldest refusal of the API that goes on now. */
       refusedSince: string | null
+      /** The pull alone: the one call that brings the events in. */
+      pull: RelayPullState
     }
+
+/**
+ * `waiting` before the first pull ends. `failing` from the first failed pull
+ * until a pull works again, with the HTTP status of the last refused pull.
+ * A refused pull is any answer that is not a successful queue API envelope,
+ * so a 2xx page of a proxy counts too. The status is null when no answer
+ * came, or when a successful answer held no list of messages.
+ */
+export type RelayPullState =
+  | { state: "waiting" }
+  | { state: "working" }
+  | { state: "failing"; since: string; httpStatus: number | null }
 
 export const relayOff: RelayState = { status: "off" }
 
@@ -118,6 +132,16 @@ type PulledMessage = {
 }
 
 type Lease = { lease_id: string; delay_seconds?: number }
+
+/** A call that the queue API answered with a failure. */
+class RefusedError extends Error {
+  constructor(
+    message: string,
+    readonly httpStatus: number
+  ) {
+    super(message)
+  }
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -301,6 +325,8 @@ export function startRelayPuller(options: {
     pull: null,
     ack: null,
   }
+  // The pull alone, for the Relay card: a failed pull since `since`.
+  let pullFailure: { since: number; httpStatus: number | null } | null = null
   let rejectedInARow = 0
   let rejectedNoticeSent = false
   // The messages that already had the notice of their last attempt.
@@ -358,8 +384,9 @@ export function startRelayPuller(options: {
       const detail = isRecord(first)
         ? ` (code ${String(first.code)}: ${String(first.message)})`
         : ""
-      throw new Error(
-        `${callTexts[action].refused}: HTTP ${response.status}${detail}.`
+      throw new RefusedError(
+        `${callTexts[action].refused}: HTTP ${response.status}${detail}.`,
+        response.status
       )
     }
     return data.result
@@ -400,7 +427,7 @@ export function startRelayPuller(options: {
         rejectedNoticeSent = true
         notify({
           title: "Relay messages rejected",
-          body: `The service rejected ${rejectedInARow} relay messages in a row (the last reason: ${reason}). Check that WEBHOOK_SECRET_<AGENT_ID> is the same on the host and at the relay.`,
+          body: `The service rejected ${rejectedInARow} relay messages in a row (the last reason: ${reason}). Check that the webhook secret (WEBHOOK_SECRET_<SOURCE> for an agent with a source, else WEBHOOK_SECRET_<AGENT_ID>) is the same on the host and at the relay.`,
         })
       }
       return
@@ -518,11 +545,16 @@ export function startRelayPuller(options: {
         batch = await pull()
       } catch (error) {
         if (stopping.signal.aborted) break
+        pullFailure = {
+          since: pullFailure?.since ?? clock.now(),
+          httpStatus: error instanceof RefusedError ? error.httpStatus : null,
+        }
         callRefused("pull", error)
         backOff()
         continue
       }
       lastGoodPullAt = clock.now()
+      pullFailure = null
       callWorks("pull")
 
       // Each message of the batch is handled, also when a stop comes: the
@@ -582,6 +614,16 @@ export function startRelayPuller(options: {
                 text: lastError.text,
               },
         refusedSince: iso(refused.length === 0 ? null : Math.min(...refused)),
+        pull:
+          pullFailure !== null
+            ? {
+                state: "failing",
+                since: new Date(pullFailure.since).toISOString(),
+                httpStatus: pullFailure.httpStatus,
+              }
+            : lastGoodPullAt === null
+              ? { state: "waiting" }
+              : { state: "working" },
       }
     },
     async stop() {

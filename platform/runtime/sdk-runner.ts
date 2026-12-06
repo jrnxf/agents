@@ -15,6 +15,14 @@
 // read. cancelAsyncMessage is a method of the Query of the pinned SDK that
 // its types leave out, while the request it sends is in them.
 //
+// `claude` 2.1.332 starts a queued message whose last block is text that
+// starts with `/`, after white space, only after the turn in flight. It
+// reads the last block only. It takes a plain message into
+// the next model call of that turn. So a plain steer after a `/` steer would
+// reach the model first (tests/live/steer-order.live.ts). The runner keeps a
+// steer back while an earlier `/` steer is open, and pushes it when the CLI
+// starts that steer or the steer ends.
+//
 // The order of the init check: every tool call passes the PreToolUse hook,
 // which fails closed (onFailure "block"), and the hook waits for the verdict
 // of the check on system:init. The CLI writes system:init before its first
@@ -23,7 +31,7 @@
 // system:init is the deferred call of a resume, which the owner answered,
 // so the gate lets the waiting tools of the saved state pass.
 
-import { randomUUID } from "node:crypto"
+import { randomUUID, type UUID } from "node:crypto"
 import {
   query,
   type Options,
@@ -34,9 +42,11 @@ import {
 } from "@anthropic-ai/claude-agent-sdk"
 
 import type { Credentials } from "./env"
-import type { PlatformEvent, ResultEvent } from "./events"
+import type { AttachmentRef, PlatformEvent, ResultEvent } from "./events"
 import { bundledCliVersion, childFailureDetail } from "./child-detail"
 import { checkInitTools } from "./init-check"
+import { createLiveOutputFollower } from "./live-output"
+import { messageContent, type UserContent } from "./message"
 import { memoryLedger } from "./ledger"
 import { createEventMapper } from "./map-events"
 import {
@@ -48,14 +58,17 @@ import {
 import { CLAUDE_PATH, isSessionId } from "./sandboxed"
 import type { ToolFailure } from "./wrap-tools"
 import { policyDecision } from "./policy"
+import { abortReason, cutTurn, type AbortReason } from "./send-now"
 import {
   createEventChannel,
+  type ImageBlock,
   RunNotLiveError,
   type ResumeRunInput,
   type RunFailure,
   type RunHandle,
   type RunOutcome,
   type Runner,
+  type SendNowAnswer,
   type SteerRemoval,
   streamOutcome,
   type StartRunInput,
@@ -108,23 +121,53 @@ const defaultCancelWaitMs = 2_000
 const defaultRemoveWaitMs = 60_000
 
 /**
- * Where a steer is. sent: pushed, with no queued frame yet. queued: in the
- * queue of the CLI. removing: a remove of the owner is in flight. withdrawing:
+ * Where a steer is. waiting: not pushed yet, behind an open `/` steer. sent:
+ * pushed, with no queued frame yet. queued: in the queue of the CLI.
+ * removing: a remove of the owner is in flight. withdrawing:
  * the runner takes it back at the end of the stream. taken: a take-back
- * found it out of the queue, so the CLI runs it. read, removed, dropped: the
- * end states.
+ * found it out of the queue, so the CLI runs it. held: a Send now cut the
+ * turn that it started, during a tool call, so the runner did not push it
+ * again (interactive session spec 5.3). A Send now of the owner pushes it
+ * again. read, removed, dropped: the end states.
  */
 type SteerState =
+  | "waiting"
   | "sent"
   | "queued"
   | "removing"
   | "withdrawing"
   | "taken"
+  | "held"
   | "read"
   | "removed"
   | "dropped"
 
-type Steer = { id: string; text: string; state: SteerState }
+/**
+ * `uuid` is the uuid of the last push. A push again gets a new one, so a
+ * late frame of the cut turn does not change the steer.
+ */
+type Steer = {
+  id: string
+  text: string
+  state: SteerState
+  uuid: string
+  /** The CLI starts the last push of the steer only after the turn. */
+  afterTurn: boolean
+  /** The files of the steer. */
+  attachments?: AttachmentRef[]
+  /** The `Attached:` lines of its files in the sandbox. */
+  lines?: string[]
+  /**
+   * The full content of a waiting steer, with all its images. The runner
+   * drops it at the first push, or when the steer ends before that push.
+   */
+  content?: UserContent
+  /**
+   * The image blocks of a steer with no text and no files. A push again
+   * sends them, because the model API refuses an empty message.
+   */
+  images?: ImageBlock[]
+}
 
 // The steers that the CLI may still take into a model call.
 const openStates: ReadonlySet<SteerState> = new Set([
@@ -134,6 +177,15 @@ const openStates: ReadonlySet<SteerState> = new Set([
   "withdrawing",
   "taken",
 ])
+
+// `claude` 2.1.332 starts a message only after the turn in flight when its
+// last block is text that starts with `/` after white space: a skill call,
+// or a text that the slash rule escaped with one space. The CLI reads the
+// last block only. messageContent always puts the text last.
+function startsAfterTurn(content: UserContent): boolean {
+  const last = content.at(-1)
+  return last?.type === "text" && last.text.trim().startsWith("/")
+}
 
 // The SDK passes frames through that its message types leave out, such as
 // command_lifecycle, so the runner reads the fields by name.
@@ -168,13 +220,33 @@ function isLastResult(result: SDKResultMessage): boolean {
   return (result.queued_turn_count ?? 0) === 0
 }
 
+// The frame lists every live background task. A background Bash command
+// does not keep `claude` running, so only the subagents count. Gives their
+// task ids.
+function backgroundAgentTasks(message: object): Set<string> {
+  const tasks = frameField(message, "tasks")
+  if (!Array.isArray(tasks)) return new Set()
+  const ids = new Set<string>()
+  tasks.forEach((task: unknown, index) => {
+    if (
+      typeof task === "object" &&
+      task !== null &&
+      Reflect.get(task, "task_type") === "local_agent"
+    ) {
+      const id: unknown = Reflect.get(task, "task_id")
+      ids.add(typeof id === "string" ? id : `#${index}`)
+    }
+  })
+  return ids
+}
+
 function userMessage(
-  text: string,
+  content: UserContent,
   extra: Partial<SDKUserMessage> = {}
 ): SDKUserMessage {
   return {
     type: "user",
-    message: { role: "user", content: [{ type: "text", text }] },
+    message: { role: "user", content },
     parent_tool_use_id: null,
     ...extra,
   }
@@ -201,6 +273,7 @@ function launch(
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
     trusted: input.container === undefined,
+    ...(input.firstSeq === undefined ? {} : { firstSeq: input.firstSeq }),
   })
 
   let inputOpen = true
@@ -212,6 +285,19 @@ function launch(
   // dies before it, after the result of a turn with queued turns, did not
   // end its work.
   let lastSeen = false
+  // The task ids of the subagents that run in the background now, from the
+  // last background_tasks_changed frame. A task_notification ends one too,
+  // so the count does not hang on the order of the two frames.
+  let backgroundAgents = new Set<string>()
+  // True from a last result that came while a background subagent ran,
+  // until a later last result with none. The input is closed, but `claude`
+  // still works, so a stop must still reach it.
+  let backgroundWork = false
+  // True from the first last result of the stream.
+  let afterLast = false
+  // True after a call of interrupt(). A stop that came before the list of
+  // background tasks found no work to stop, so a late list still stops it.
+  let stopAsked = false
   const deferred: ToolCall[] = []
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   // Set when the pump ends. Nothing starts a timer after it.
@@ -219,6 +305,25 @@ function launch(
   let interrupting: Promise<void> | null = null
   // Every steer of the stream, by id, in the order of steer().
   const steers = new Map<string, Steer>()
+  // Every steer by the uuid of each of its pushes.
+  const byUuid = new Map<string, Steer>()
+  // Send now (interactive session spec 5.3). The id of the last Send now
+  // that sent an interrupt. An aborted result that no stop asked for ends
+  // its turn, not the stream.
+  let sendNowId: string | null = null
+  // The grace timer of the Send now that waits for its interrupt result.
+  // One at a time.
+  let sendNowTimer: ReturnType<typeof setTimeout> | null = null
+  // The steers that the turn in flight started with: read by a frame
+  // after the last result and before the first reply of the model. A steer
+  // that the CLI takes into a later call of the same turn is not one.
+  let turnMembers: Steer[] = []
+  let turnStarting = true
+  // Every steer read by a frame since the last result.
+  let turnReads = new Set<Steer>()
+  // True while `claude` works on a turn: from a frame of a turn to its
+  // result.
+  let turnActive = true
   const removals = new Map<string, Promise<SteerRemoval>>()
   // Called at each change of a steer and at the end of the stream.
   const watchers = new Set<() => void>()
@@ -239,6 +344,23 @@ function launch(
   const changed = () => {
     for (const watcher of [...watchers]) watcher()
   }
+
+  // True from the end of a cut turn, or of a turn with an open `/` steer,
+  // until the next turn starts. A remove that takes the last queued steer
+  // then leaves nothing to run.
+  let idleAfterTurn = false
+  // After a result with an open `/` steer: ends the stream as a last result
+  // does when `claude` starts no turn in the time, for example a `/` text
+  // that it answers with no turn. The live run saw the start 3 ms after
+  // the result.
+  let slashWaitTimer: ReturnType<typeof setTimeout> | null = null
+  const clearSlashWait = () => {
+    if (slashWaitTimer !== null) clearTimeout(slashWaitTimer)
+    slashWaitTimer = null
+  }
+  watchers.add(() => {
+    if (idleAfterTurn && !turnActive && !hasOpenSteer()) endIdle()
+  })
 
   // Resolves when the check passes, at the end of the stream, or after the
   // time. The caller reads the state again.
@@ -264,28 +386,66 @@ function launch(
     steer: Steer,
     state: "read" | "removed" | "dropped"
   ): boolean => {
-    if (ended || !openStates.has(steer.state)) return false
+    if (ended) return false
+    if (!openStates.has(steer.state) && steer.state !== "waiting") return false
     steer.state = state
+    // A waiting steer that ends here is never pushed, so its images go.
+    delete steer.content
     if (state === "read") {
       channel.push(mapper.record({ type: "steer.read", id: steer.id }))
     }
     if (state === "removed") {
       channel.push(mapper.record({ type: "steer.remove", id: steer.id }))
     }
+    pushWaiting()
     changed()
     return true
   }
 
+  // Pushes the waiting steers in their order, up to the first open `/`
+  // steer. So `claude` gets a steer only when no `/` steer before it waits
+  // in its queue.
+  function pushWaiting() {
+    if (ended || !inputOpen || afterLast || stopAsked || interrupted) return
+    if (failure !== null) return
+    for (const steer of steers.values()) {
+      if (steer.state === "waiting") {
+        steer.state = "sent"
+        // The first push uses the id of the steer.
+        const uuid = steer.uuid as UUID
+        const content = steer.content ?? messageContent(steer.text)
+        delete steer.content
+        prompt.push(userMessage(content, { priority: "next", uuid }))
+      }
+      if (openStates.has(steer.state) && steer.afterTurn) return
+    }
+  }
+
+  // A frame for an old push of a steer is about a cut turn, and does not
+  // change the steer.
+  const steerOf = (uuid: string): Steer | undefined => {
+    const steer = byUuid.get(uuid)
+    return steer?.uuid === uuid ? steer : undefined
+  }
+
+  // A read at the start of a turn makes the steer a member of the turn.
+  const readByFrame = (steer: Steer) => {
+    if (!settle(steer, "read")) return
+    turnReads.add(steer)
+    if (turnStarting) turnMembers.push(steer)
+  }
+
   const onFrame = (message: object) => {
     if (frameField(message, "type") === "command_lifecycle") {
-      const steer = steers.get(String(frameField(message, "command_uuid")))
+      const steer = steerOf(String(frameField(message, "command_uuid")))
       const state = frameField(message, "state")
+      if (state === "started") turnActive = true
       if (steer === undefined) return
       if (state === "queued" && steer.state === "sent") {
         steer.state = "queued"
         changed()
       }
-      if (state === "started") settle(steer, "read")
+      if (state === "started") readByFrame(steer)
       // A cancel that answered false can still plant a mark that the CLI
       // honours later. The frame is the proof.
       if (state === "cancelled") {
@@ -294,8 +454,8 @@ function launch(
       return
     }
     for (const id of stampedIds(message)) {
-      const steer = steers.get(id)
-      if (steer !== undefined) settle(steer, "read")
+      const steer = steerOf(id)
+      if (steer !== undefined) readByFrame(steer)
     }
   }
 
@@ -321,16 +481,57 @@ function launch(
     return verdict
   }
 
+  // A held steer is in the session history, so it is not undelivered.
   const undelivered = (): UndeliveredSteer[] =>
     [...steers.values()]
-      .filter((steer) => steer.state !== "read" && steer.state !== "removed")
-      .map(({ id, text }) => ({ id, text }))
+      .filter(
+        (steer) =>
+          steer.state !== "read" &&
+          steer.state !== "removed" &&
+          steer.state !== "held"
+      )
+      .map(({ id, text, attachments }) => ({
+        id,
+        text,
+        ...(attachments === undefined ? {} : { attachments }),
+      }))
 
   const outcomeBase = () => ({
     sessionId,
     mapperState: mapper.state(),
     undeliveredSteers: undelivered(),
   })
+
+  // `claude` 2.1.332 leaves a queued `/` message out of the queued_turn_count
+  // of a result, and starts it a few ms after that result. A pause or a
+  // failure ends the stream all the same.
+  const slashTurnNext = (result: SDKResultMessage) =>
+    result.subtype === "success" &&
+    lastResult?.status !== "deferred" &&
+    [...steers.values()].some(
+      (steer) =>
+        (steer.state === "sent" ||
+          steer.state === "queued" ||
+          steer.state === "removing") &&
+        steer.afterTurn
+    )
+
+  const hasOpenSteer = () =>
+    [...steers.values()].some((steer) => openStates.has(steer.state))
+
+  // A Send now that leaves nothing to run ends the stream as a last result
+  // does (the owner's pick of 2026-12-05). The outcome is the result of the
+  // turn before the cut. With none, the run ends as cancelled.
+  function endIdle() {
+    idleAfterTurn = false
+    if (ended || afterLast || !inputOpen) return
+    afterLast = true
+    lastSeen = backgroundAgents.size === 0
+    backgroundWork = !lastSeen
+    if (lastResult === null && lastSeen) interrupted = true
+    inputOpen = false
+    void withdrawOpen().then(() => prompt.close())
+  }
 
   const { container } = input
   let run: Query
@@ -350,6 +551,7 @@ function launch(
       store: input.store,
       sandbox: input.sandbox,
       approvals: input.approvals,
+      interactive: input.interactive,
       onToolFailure: (toolFailure: ToolFailure) => {
         // The input stays open until stop() sends the interrupt.
         failure ??= { kind: "tool", ...toolFailure }
@@ -392,7 +594,12 @@ function launch(
     // A resume sends what a string prompt of "" sends, as in the
     // recordings of scripts/record-sdk.ts.
     prompt.push(
-      userMessage(resume ? (resume.prompt ?? "") : agent.prompt(input.context))
+      userMessage(
+        messageContent(
+          resume ? (resume.prompt ?? "") : agent.prompt(input.context),
+          input.attachments
+        )
+      )
     )
     run = (deps.query ?? query)({ prompt: prompt.iterable, options })
   } catch (error) {
@@ -415,6 +622,36 @@ function launch(
       serviceLine: () => {},
     }
   }
+
+  // The output of a running Bash call of `claude` in the sandbox (M4 8,
+  // E2). The step of the call takes it as a delta, as the output of a tool
+  // of the agent.
+  const live =
+    container === undefined
+      ? null
+      : createLiveOutputFollower({
+          attach: (command, attachOptions) =>
+            container.attach(command, attachOptions),
+          onOutput: (toolUseId, text, cut) => {
+            if (ended) return
+            const event = mapper.toolOutput(toolUseId, text, cut)
+            if (event !== null) channel.push(event)
+          },
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+        })
+
+  // The call of each open tool step of this stream. The follower ends a
+  // call at the end of its step, so it keeps the rule of the mapper: a
+  // subagent that its Agent call cut gives no result for its own calls, and
+  // their steps stop with the Agent call, or for a background Agent call at
+  // the end of its subagent.
+  // A tool that waited before a resume has no step.start in this stream.
+  const callOfStep = new Map<number, string>(
+    resume?.mapperState.waitingTools.map((tool) => [
+      tool.step,
+      tool.toolUseId,
+    ]) ?? []
+  )
 
   const pump = async (): Promise<unknown> => {
     try {
@@ -464,29 +701,130 @@ function launch(
             abortController.abort()
           }
         }
+        // The interrupt of a Send now ends the turn, not the stream.
+        const cut = message.type === "result" ? sendNowCut(message) : null
+        // A frame of a turn ends the idle time after a cut before its read
+        // of a steer can tell the watchers that nothing is open.
+        if (
+          message.type === "assistant" ||
+          message.type === "stream_event" ||
+          (message.type === "system" && message.subtype === "init")
+        ) {
+          turnActive = true
+          idleAfterTurn = false
+          clearSlashWait()
+        }
         // A steer.read comes before the events of the frame that proves
         // it, so it sits before the step.start of the model call.
         onFrame(message)
+        if (message.type === "assistant") turnStarting = false
         for (const event of mapper.map(message)) {
-          if (event.type === "result") lastResult = event
+          // The aborted result of a Send now has is_error, and is not the
+          // outcome of the run. The next result replaces it.
+          if (event.type === "result" && cut === null) lastResult = event
           channel.push(event)
+          if (live === null) continue
+          if (event.type === "step.start" && event.kind === "tool") {
+            callOfStep.set(event.step, event.toolUseId)
+          } else if (event.type === "tool.input" && event.toolName === "Bash") {
+            const command = event.input.command
+            live.start(
+              event.toolUseId,
+              typeof command === "string" ? command : ""
+            )
+          } else if (event.type === "step.end") {
+            const toolUseId = callOfStep.get(event.step)
+            callOfStep.delete(event.step)
+            if (toolUseId !== undefined) live.end(toolUseId)
+          }
         }
-        if (message.type === "result" && isLastResult(message)) {
-          lastSeen = true
+        let settle = false
+        if (message.type === "system") {
+          const subtype = frameField(message, "subtype")
+          if (subtype === "background_tasks_changed") {
+            backgroundAgents = backgroundAgentTasks(message)
+            // A list that names a subagent after the last result keeps the
+            // stream open as well. The rule must not hang on the order of
+            // the two frames.
+            settle = afterLast && backgroundAgents.size > 0
+          } else if (subtype === "task_notification") {
+            backgroundAgents.delete(String(frameField(message, "task_id")))
+          }
+        }
+        if (message.type === "result") {
+          turnActive = false
+          clearSlashWait()
+          // The child is alive and the turn is over: the grace timer of a
+          // Send now has nothing more to watch.
+          clearSendNowTimer()
+        }
+        if (cut !== null) {
+          endCutTurn(cut)
+        } else if (
+          message.type === "result" &&
+          isLastResult(message) &&
+          slashTurnNext(message)
+        ) {
+          // The result counts no queued turn, but the CLI starts the `/`
+          // steer next. A Send now has nothing to cut, as at a last result.
+          clearSendNow()
+          idleAfterTurn = true
+          slashWaitTimer = setTimeout(() => {
+            slashWaitTimer = null
+            if (idleAfterTurn && !turnActive) endIdle()
+          }, queuedWaitMs)
+          changed()
+        } else if (message.type === "result" && isLastResult(message)) {
+          // A Send now that found the turn at its end has nothing to cut.
+          clearSendNow()
+          afterLast = true
+          settle = true
           // No new steer from here. A steer in the queue would start an
           // extra turn after the end, so the runner takes it back first.
           inputOpen = false
           void withdrawOpen().then(() => prompt.close())
+        }
+        if (message.type === "result") {
+          turnMembers = []
+          turnReads = new Set()
+          turnStarting = true
+        }
+        if (settle) {
+          // `claude` 2.1.332 keeps a background subagent running after the
+          // input closes, and then runs one more turn on its report, which
+          // writes the last result (tests/live/background-subagent.live.ts).
+          // A child that dies before that did not end its work.
+          // A defer pauses the run, and a resume goes on from the session.
+          // A background subagent must not run one more turn after the
+          // defer, as that turn would replace the result of the pause. The
+          // runner stops `claude` here, and the subagent ends with it.
+          const pause = lastResult?.status === "deferred"
+          lastSeen = backgroundAgents.size === 0 || pause
+          backgroundWork = !lastSeen
+          if (pause && backgroundAgents.size > 0) {
+            abortController.abort()
+            break
+          }
+          if (backgroundWork && stopAsked) {
+            interrupted = true
+            abortController.abort()
+            break
+          }
         }
       }
       return null
     } catch (error) {
       return error
     } finally {
+      // The calls of a background subagent that the end of `claude` cut.
+      for (const event of mapper.endBackground()) channel.push(event)
       ended = true
+      live?.close()
       settleInit(false)
       closeInput()
       clearTimeout(graceTimer)
+      clearSendNow()
+      clearSlashWait()
       settleEnded()
       changed()
       channel.close()
@@ -537,14 +875,50 @@ function launch(
       if (ended) return
       channel.push(mapper.record(body))
     },
-    steer(text) {
+    steer(text, message) {
       if (!inputOpen) throw new RunNotLiveError(input.run.id)
-      const id = randomUUID()
+      const id = message?.id ?? randomUUID()
+      // The event keeps the references of the files, never their bytes.
+      const attachments =
+        message !== undefined && message.refs.length > 0
+          ? { attachments: message.refs }
+          : {}
+      const lines =
+        message !== undefined && message.lines.length > 0
+          ? { lines: message.lines }
+          : {}
+      const images =
+        message !== undefined && text === "" && message.lines.length === 0
+          ? { images: message.images }
+          : {}
+      const content = messageContent(text, message)
+      const steer: Steer = {
+        id,
+        text,
+        state: "waiting",
+        uuid: id,
+        afterTurn: startsAfterTurn(content),
+        content,
+        ...attachments,
+        ...lines,
+        ...images,
+      }
+      steers.set(id, steer)
+      byUuid.set(id, steer)
+      channel.push(
+        mapper.record({
+          type: "steer",
+          id,
+          text,
+          ...(attachments.attachments === undefined
+            ? {}
+            : { attachments: attachments.attachments }),
+          ...lines,
+        })
+      )
       // "next" lets the current tool calls end, and the message starts the
-      // next model call (spec 5.8).
-      prompt.push(userMessage(text, { priority: "next", uuid: id }))
-      steers.set(id, { id, text, state: "sent" })
-      channel.push(mapper.record({ type: "steer", id, text }))
+      // next model call (spec 5.8). Behind an open `/` steer, it waits.
+      pushWaiting()
       // A steer that reaches the CLI after it wrote its last result, and
       // before the pump reads that result, would start an extra turn. The
       // pump takes it back at that result (withdrawOpen), so it ends as
@@ -558,10 +932,61 @@ function launch(
       removals.set(id, removal)
       return removal
     },
+    async sendNow(id, held): Promise<SendNowAnswer> {
+      // A held steer of an earlier stream is in the session history, as
+      // one of this stream.
+      if (!steers.has(id) && held !== undefined && inputOpen) {
+        const steer: Steer = {
+          id,
+          text: held.text,
+          state: "held",
+          uuid: id,
+          afterTurn: false,
+          ...(held.lines.length > 0 ? { lines: held.lines } : {}),
+          ...(held.images.length > 0 ? { images: held.images } : {}),
+        }
+        steers.set(id, steer)
+        byUuid.set(id, steer)
+      }
+      const steer = steers.get(id)
+      if (steer === undefined) return "not_found"
+      // A remove in flight decides first.
+      await removals.get(id)?.catch(() => undefined)
+      switch (steer.state) {
+        case "read":
+        case "removed":
+        case "dropped":
+          return steer.state
+        default:
+          break
+      }
+      if (ended || !inputOpen || stopAsked || interrupted || failure !== null) {
+        return "not_live"
+      }
+      // A held steer goes to the queue again, with no interrupt (spec 5.3).
+      if (steer.state === "held") {
+        pushAgain(steer)
+        changed()
+        return "sending"
+      }
+      // A waiting steer is behind a `/` steer in the queue of the CLI. The
+      // cut starts that steer, and the runner then pushes this one.
+      if (
+        steer.state !== "sent" &&
+        steer.state !== "queued" &&
+        steer.state !== "waiting"
+      ) {
+        return "not_live"
+      }
+      if (sendNowTimer !== null) return "in_flight"
+      interruptForSendNow(id)
+      return "sending"
+    },
     interrupt(options = {}) {
+      stopAsked = true
       if (options.now === true) return stopNow()
       if (interrupting) return interrupting
-      if (!inputOpen) return Promise.resolve()
+      if (!inputOpen && !backgroundWork) return Promise.resolve()
       interrupting = stop()
       return interrupting
     },
@@ -571,10 +996,13 @@ function launch(
   // transcript (aborted_streaming), and the model could then call a write
   // again under a new id. The abort keeps the transcript as a crash leaves
   // it. A stream with its input closed has its last result or a failure
-  // already, so it ends on its own and keeps that outcome.
+  // already, so it ends on its own and keeps that outcome. Only a
+  // background subagent that still works after the last result keeps it
+  // open, so the abort ends that one too, and the run goes on at the next
+  // start.
   async function stopNow(): Promise<void> {
     if (ended) return
-    if (inputOpen) {
+    if (inputOpen || backgroundWork) {
       interrupted = true
       settleInit(false)
       closeInput()
@@ -607,6 +1035,118 @@ function launch(
       .catch(() => abortController.abort())
     await Promise.race([answered, graceOver, endedSignal])
     closeInput()
+  }
+
+  // The aborted result that ends the turn of a Send now. An aborted result
+  // of a stop, a cancel or a tool failure is the end of the stream.
+  function sendNowCut(result: SDKResultMessage): AbortReason | null {
+    if (sendNowId === null || stopAsked || interrupted || failure !== null) {
+      return null
+    }
+    return abortReason(result)
+  }
+
+  function clearSendNowTimer() {
+    if (sendNowTimer !== null) clearTimeout(sendNowTimer)
+    sendNowTimer = null
+  }
+
+  function clearSendNow() {
+    clearSendNowTimer()
+    sendNowId = null
+  }
+
+  // Pushes the text of the steer again, with a new uuid. The session holds
+  // the user message of the cut turn already, with its image blocks, so the
+  // push carries the text and its `Attached:` lines only. A steer with images
+  // only has neither, so its push carries its image blocks (spec 5.3, 5.5).
+  function pushAgain(steer: Steer) {
+    const uuid = randomUUID()
+    steer.uuid = uuid
+    steer.state = "sent"
+    byUuid.set(uuid, steer)
+    const content = messageContent(steer.text, {
+      images: steer.images ?? [],
+      lines: steer.lines ?? [],
+    })
+    steer.afterTurn = startsAfterTurn(content)
+    prompt.push(userMessage(content, { priority: "next", uuid }))
+  }
+
+  // The interrupt result of a Send now came. The steers that the cut turn
+  // started with go to the queue again or wait for the owner.
+  function endCutTurn(reason: AbortReason) {
+    const id = sendNowId ?? ""
+    clearSendNow()
+    const members = turnMembers.filter((steer) => steer.state === "read")
+    // The CLI can take the steer of the Send now into a later call of the
+    // turn just before the interrupt cuts it. The model then gave it no
+    // answer, so it counts as a member, at the end.
+    const target = steers.get(id)
+    if (
+      target !== undefined &&
+      target.state === "read" &&
+      turnReads.has(target) &&
+      !members.includes(target)
+    ) {
+      members.push(target)
+    }
+    const turn = cutTurn(
+      reason,
+      members.map((steer) => steer.id)
+    )
+    channel.push(mapper.record({ type: "steer.now", id, ...turn }))
+    for (const steer of members) {
+      if (turn.held.includes(steer.id)) steer.state = "held"
+      else pushAgain(steer)
+    }
+    pushWaiting()
+    idleAfterTurn = true
+    changed()
+  }
+
+  // A Send now asks `claude` to end the turn in flight. The steer is in the
+  // queue of the CLI, so the CLI runs it after the interrupt result. The
+  // grace timer starts before the request, as in stop(). A CLI that does
+  // not answer in the time, or that answers and still writes no result for
+  // a turn in flight, takes the cancel path. A CLI with no turn in flight
+  // answers and writes no result (a probe of claude 2.1.332): the interrupt
+  // cut nothing, and the run goes on.
+  function interruptForSendNow(id: string) {
+    sendNowId = id
+    let answered = false
+    // A result clears the timer. So a turn active now and at the timer is
+    // the same turn, which the interrupt did not end. A turn that starts
+    // after the send is a queued turn after an interrupt that cut nothing.
+    const activeAtSend = turnActive
+    const timer = setTimeout(() => {
+      if (sendNowTimer !== timer) return
+      sendNowTimer = null
+      if (answered && !(activeAtSend && turnActive)) return
+      cancelForSendNow()
+    }, deps.interruptGraceMs ?? defaultInterruptGraceMs)
+    sendNowTimer = timer
+    run.interrupt().then(
+      () => {
+        answered = true
+      },
+      () => {
+        if (sendNowTimer !== timer) return
+        clearTimeout(timer)
+        sendNowTimer = null
+        cancelForSendNow()
+      }
+    )
+  }
+
+  // The cancel path: the run ends as cancelled, as for a stop that the
+  // child did not answer.
+  function cancelForSendNow() {
+    if (ended || stopAsked || interrupted || failure !== null) return
+    interrupted = true
+    settleInit(false)
+    closeInput()
+    abortController.abort()
   }
 
   // Asks the CLI to drop the message from its queue. True when it did.
@@ -665,7 +1205,7 @@ function launch(
       removing,
       ...open.map(async (steer) => {
         steer.state = "withdrawing"
-        const cancelled = !ended && (await cancelInTime(steer.id))
+        const cancelled = !ended && (await cancelInTime(steer.uuid))
         if (steer.state !== "withdrawing") return
         // A steer that the CLI holds out of its queue may still run. Its
         // stamped turn marks it read.
@@ -694,6 +1234,13 @@ function launch(
           return "removed"
         case "dropped":
           return "dropped"
+        case "held":
+          // The cut turn holds it in the session history.
+          return "read"
+        case "waiting":
+          // The CLI never got it.
+          if (settle(steer, "removed")) return "removed"
+          return "dropped"
         case "withdrawing":
           await waitUntil(() => steer.state !== "withdrawing", cancelWaitMs * 2)
           if (steer.state === "withdrawing") return "dropped"
@@ -707,7 +1254,7 @@ function launch(
       steer.state = "removing"
       let cancelled: boolean
       try {
-        cancelled = await cancelQueued(id)
+        cancelled = await cancelQueued(steer.uuid)
       } catch (error) {
         if (ended) {
           settle(steer, "dropped")

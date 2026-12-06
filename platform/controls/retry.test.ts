@@ -57,6 +57,7 @@ import { fakeMirrors } from "@/tests/support/mirrors"
 import { writeHungPodman } from "@/tests/support/hung-podman"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { createCanceller } from "./cancel"
+import { ChatRefusedError } from "./follow-up"
 import { createRetrier, RetryError, type Retrier } from "./retry"
 
 const origin = "https://agents.example.com"
@@ -167,6 +168,17 @@ async function failedRun(executor: Executor): Promise<RunRecord> {
   expect(failed.failedStep).toBe(4)
   expect(failed.sessionId).not.toBeNull()
   return failed
+}
+
+/** The refusal of a retry that a rule of a chat stops. */
+async function refusalOf(work: Promise<unknown>): Promise<ChatRefusedError> {
+  try {
+    await work
+  } catch (error) {
+    if (error instanceof ChatRefusedError) return error
+    throw error
+  }
+  throw new Error("The retry did not fail.")
 }
 
 /** The stored rows of a run as text, for a compare byte for byte. */
@@ -284,7 +296,11 @@ describe("retry from the failed step", () => {
 
   test("counts the spend of the fork alone when the totals of the session go on", async () => {
     const { executor, retrier } = setup()
+    // A retry that made a step is the newest run of its chat, so each part
+    // retries its own failed run.
     const failed = await failedRun(executor)
+    const withTotals = await failedRun(executor)
+    const overTotals = await failedRun(executor)
     failOn.note = null
     // The failed run saved no result, so there is nothing to take off: the
     // retry has the totals that the recording reports.
@@ -302,8 +318,8 @@ describe("retry from the failed step", () => {
       cacheCreationTokens: 50,
       thinkingTokens: 0,
     }
-    await setRunUsage(db, failed.id, { costUsd: 0.0001, tokens: base })
-    const queued = await retrier.retry(failed.id, "step")
+    await setRunUsage(db, withTotals.id, { costUsd: 0.0001, tokens: base })
+    const queued = await retrier.retry(withTotals.id, "step")
     await executor.idle()
     const retry = await mustGet(queued.id)
     // cost_usd keeps six places.
@@ -318,8 +334,8 @@ describe("retry from the failed step", () => {
     })
 
     // A total below the base is a new count, and it stays as it is.
-    await setRunUsage(db, failed.id, { costUsd: 1, tokens: base })
-    const again = await retrier.retry(failed.id, "step")
+    await setRunUsage(db, overTotals.id, { costUsd: 1, tokens: base })
+    const again = await retrier.retry(overTotals.id, "step")
     await executor.idle()
     expect((await mustGet(again.id)).costUsd).toBe(reported.costUsd)
     await executor.close()
@@ -328,9 +344,10 @@ describe("retry from the failed step", () => {
   test("a retry of a retry takes off the totals of the whole session chain", async () => {
     const { executor, retrier } = setup()
     const failed = await failedRun(executor)
+    const probe = await failedRun(executor)
     failOn.note = null
     // The totals that every resume of the fake runner reports.
-    const plain = await retrier.retry(failed.id, "step")
+    const plain = await retrier.retry(probe.id, "step")
     await executor.idle()
     const reported = await mustGet(plain.id)
 
@@ -372,24 +389,31 @@ describe("retry from the failed step", () => {
     await executor.close()
   })
 
-  test("a retry twice gives two runs with their own sessions", async () => {
+  // Bug: a second retry of a run goes on from the same session as the first,
+  // so the chat splits and the work of one retry is lost.
+  test("a second retry of a run is refused once its first retry is the newest run of the chat", async () => {
     const { executor, retrier } = setup()
     const failed = await failedRun(executor)
     const before = await snapshot(failed.id)
     failOn.note = null
     const first = await retrier.retry(failed.id, "step")
-    const second = await retrier.retry(failed.id, "step")
+    // A queued retry is the newest run, from the step and from the start.
+    for (const from of ["step", "start"] as const) {
+      expect((await refusalOf(retrier.retry(failed.id, from))).code).toBe(
+        "not_newest"
+      )
+    }
     await executor.idle()
-    const runs = await Promise.all([mustGet(first.id), mustGet(second.id)])
-    expect(runs.map((run) => run.state)).toEqual(["succeeded", "succeeded"])
-    expect(second.number).toBe(first.number + 1)
-    const sessions = new Set(runs.map((run) => run.sessionId))
-    expect(sessions.size).toBe(2)
-    expect(sessions.has(failed.sessionId)).toBe(false)
+    const done = await mustGet(first.id)
+    expect(done.state).toBe("succeeded")
+    expect(done.sessionId).not.toBe(failed.sessionId)
+    // It made a step, so it stays the newest run after its end.
+    expect((await refusalOf(retrier.retry(failed.id, "step"))).code).toBe(
+      "not_newest"
+    )
     expect(await snapshot(failed.id)).toEqual(before)
     expect(await listRetries(db, failed.id)).toEqual([
       { id: first.id, number: first.number, state: "succeeded" },
-      { id: second.id, number: second.number, state: "succeeded" },
     ])
     await executor.close()
   })
@@ -558,14 +582,22 @@ describe("what cannot be retried", () => {
 
   test("a retry from the step needs a failed step and a session", async () => {
     const { executor, retrier } = setup()
-    const failed = await failedRun(executor)
-    await db.query("UPDATE runs SET failed_step = NULL WHERE id = $1", [
-      failed.id,
-    ])
-    expect(await reasonOf(retrier.retry(failed.id, "step"))).toBe("conflict")
-    // From the start needs neither.
+    // Each of the three makes the step retry impossible on its own.
+    for (const column of ["failed_step", "session_id", "mapper_state"]) {
+      const failed = await failedRun(executor)
+      await db.query(`UPDATE runs SET ${column} = NULL WHERE id = $1`, [
+        failed.id,
+      ])
+      expect(await reasonOf(retrier.retry(failed.id, "step"))).toBe("conflict")
+    }
+    // From the start needs none of them.
+    const bare = await failedRun(executor)
+    await db.query(
+      "UPDATE runs SET failed_step = NULL, session_id = NULL, mapper_state = NULL WHERE id = $1",
+      [bare.id]
+    )
     failOn.note = null
-    expect((await retrier.retry(failed.id, "start")).retryOf).toBe(failed.id)
+    expect((await retrier.retry(bare.id, "start")).retryOf).toBe(bare.id)
     await executor.idle()
     await executor.close()
   })
@@ -672,7 +704,7 @@ describe("retry of a run with a workspace", () => {
 
   // The fake sandbox. A new volume gets a file that names its run, so a test
   // can tell a copy from a new volume. `seen` keeps that file of each run at
-  // the start of its container, as the volume of a run that succeeds goes.
+  // the start of its container.
   function workspaceSetup(
     options: {
       duringCopy?: (sandbox: Sandbox, egress: Egress) => Promise<void>
@@ -778,10 +810,10 @@ describe("retry of a run with a workspace", () => {
     ])
     expect(proxies.filter((runId) => runId === queued.id)).toHaveLength(1)
     expect(await getWorkspace(db, queued.id)).toMatchObject({
-      state: "removed",
-      branch: `agent/ws-failing-tool/${queued.number}`,
-      // The copy holds the clone of the failed run, so its diff needs the
-      // same base commit.
+      state: "kept",
+      // The copy holds the clone of the failed run, from its base commit,
+      // and pushes to the branch of the failed run (interactive session 5.2).
+      branch: `agent/ws-failing-tool/${failed.number}`,
       baseCommit: kept?.baseCommit,
     })
     expect(kept?.baseCommit).toEqual(expect.any(String))
@@ -898,13 +930,15 @@ describe("retry of a run with a workspace", () => {
     // A volume that is gone while its row still says kept, then the row of
     // the sweeper.
     await fake.remove(failed.id)
-    expect(await conflictOf(retrier.retry(failed.id, "step"))).toContain(
-      "from the start"
-    )
-    await markWorkspaceRemoved(db, failed.id)
-    expect(await conflictOf(retrier.retry(failed.id, "step"))).toContain(
-      "from the start"
-    )
+    for (const remove of [
+      async () => undefined,
+      () => markWorkspaceRemoved(db, failed.id),
+    ]) {
+      await remove()
+      const gone = await refusalOf(retrier.retry(failed.id, "step"))
+      expect(gone.code).toBe("workspace_gone")
+      expect(gone.message).toContain("from the start")
+    }
     expect(await listRetries(db, failed.id)).toEqual([])
 
     failOn.note = null

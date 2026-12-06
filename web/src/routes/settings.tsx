@@ -1,0 +1,73 @@
+import { Radio } from "@base-ui/react/radio"
+import { RadioGroup } from "@base-ui/react/radio-group"
+import { MonitorIcon, MoonIcon, SunIcon } from "lucide-react"
+
+import { NotificationsSetting } from "@/components/notifications-setting"
+import { PageHeader, SectionLabel } from "@/components/page"
+import { SettingRow } from "@/components/settings-row"
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control"
+import { setTheme, useTheme, type Theme } from "@/lib/theme"
+
+const themes = [
+  { value: "system", label: "System", icon: MonitorIcon },
+  { value: "light", label: "Light", icon: SunIcon },
+  { value: "dark", label: "Dark", icon: MoonIcon },
+] as const
+
+function ThemeSetting() {
+  const theme = useTheme()
+  return (
+    <SettingRow
+      data-slot="theme-setting"
+      title="Theme"
+      description="System follows the setting of this device."
+    >
+      <RadioGroup
+        aria-label="Theme"
+        value={theme}
+        onValueChange={(value) => setTheme(value as Theme)}
+        render={<SegmentedControl size="sm" />}
+      >
+        {themes.map((t) => (
+          <Radio.Root
+            key={t.value}
+            value={t.value}
+            data-theme-option={t.value}
+            render={<SegmentedControlItem />}
+          >
+            <t.icon />
+            {t.label}
+          </Radio.Root>
+        ))}
+      </RadioGroup>
+    </SettingRow>
+  )
+}
+
+/** The settings of this browser: the theme and the notifications. */
+export function SettingsScreen() {
+  return (
+    <div data-screen="settings" className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Settings" />
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
+        <div className="flex max-w-xl flex-col gap-6">
+          <section>
+            <SectionLabel>Appearance</SectionLabel>
+            <div className="mt-2 rounded-xl border bg-card">
+              <ThemeSetting />
+            </div>
+          </section>
+          <section>
+            <SectionLabel>Notifications</SectionLabel>
+            <div className="mt-2 rounded-xl border bg-card">
+              <NotificationsSetting />
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  )
+}

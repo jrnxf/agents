@@ -9,6 +9,7 @@ import type {
 } from "@platform/http/api-types"
 
 import {
+  LIVE_OUTPUT_CHARS,
   initialLiveRuns,
   initialRunView,
   parseLiveFrame,
@@ -21,6 +22,7 @@ import {
   type RunStreamFrame,
   type RunView,
 } from "./sse"
+import { buildTurns } from "./turns"
 
 // A stored event goes in with its seq as the frame id, as the server sends it.
 function stored(event: StoredEvent): RunStreamFrame {
@@ -265,7 +267,11 @@ describe("reduceRunView stored events", () => {
   // Bug: a long command shows no output until it ends, or a reload during
   // the command shows its output two times.
   test("a tool call shows its output while it runs", () => {
-    const output = (text: string, snapshot?: true): RunStreamFrame => ({
+    const output = (
+      text: string,
+      snapshot?: true,
+      cut?: true
+    ): RunStreamFrame => ({
       event: "tool.output",
       data: {
         type: "tool.output",
@@ -273,6 +279,7 @@ describe("reduceRunView stored events", () => {
         toolUseId: "toolu_1",
         text,
         ...(snapshot ? { snapshot } : {}),
+        ...(cut ? { cut } : {}),
       },
     })
     const start: RunStreamFrame[] = [
@@ -314,6 +321,23 @@ describe("reduceRunView stored events", () => {
     // A client that connects during the call gets the output so far.
     const again = reduceRunView(live, output("ok 1\nok 2\nok 3\n", true))
     expect(again.steps[0]?.liveOutput).toBe("ok 1\nok 2\nok 3\n")
+
+    // Bug: an output of exactly the cap shows the cut line and hides its
+    // first line, though nothing is gone.
+    const line = `${"x".repeat(99)}\n`
+    const full = play([...start, output(line.repeat(LIVE_OUTPUT_CHARS / 100))])
+    expect(full.steps[0]?.liveCut).toBe(false)
+    const over = reduceRunView(full, output("y\n"))
+    expect(over.steps[0]?.liveCut).toBe(true)
+    // A client that connects later learns the cut from the snapshot.
+    const late = play([...start, output(line.repeat(300), true, true)])
+    expect(late.steps[0]?.liveCut).toBe(true)
+    // A delta after a skip of the service replaces the output, with a cut.
+    const skipped = reduceRunView(live, output("ok 9\n", undefined, true))
+    expect(skipped.steps[0]).toMatchObject({
+      liveOutput: "ok 9\n",
+      liveCut: true,
+    })
 
     // The result holds the output, and a late chunk does not come back.
     const done = [
@@ -631,6 +655,50 @@ describe("reduceRunView stored events", () => {
     expect(view.lastSeq).toBe(6)
   })
 
+  // Bug: after a Send now, the run page shows the live run as ended, or
+  // shows a message that the runner pushed again as read.
+  test("a Send now takes back the end of the cut turn, and marks the steers pushed again or held", () => {
+    const aborted: StoredEvent = {
+      seq: 7,
+      type: "result",
+      status: "error",
+      subtype: "error_during_execution",
+      stopReason: null,
+      terminalReason: "aborted_streaming",
+      totalCostUsd: null,
+      costIsEstimate: true,
+      usage: zeroTokens,
+      text: null,
+      structuredOutput: null,
+      errors: [],
+    }
+    const view = play([
+      stored(runStart),
+      stored(textStart),
+      stored({ seq: 3, type: "steer", id: "s1", text: "Use the map." }),
+      stored({ seq: 4, type: "steer", id: "s2", text: "And the key." }),
+      stored({ seq: 5, type: "steer.read", id: "s1" }),
+      stored({ seq: 6, type: "steer", id: "s3", text: "Stop that." }),
+      { ...stored(aborted), data: { ...aborted, loggedAt: 7_000 } },
+      stored({
+        seq: 8,
+        type: "steer.now",
+        id: "s3",
+        cut: "steer",
+        resent: ["s1"],
+        held: ["s2"],
+      }),
+    ])
+    expect(view.resultEnded).toBe(false)
+    expect(view.endedAt).toBeNull()
+    expect(view.result).toBeNull()
+    expect(view.steers.map((s) => [s.id, s.status, s.cut])).toEqual([
+      ["s1", "queued", undefined],
+      ["s2", "held", undefined],
+      ["s3", "queued", "steer"],
+    ])
+  })
+
   test("a note waits for the answer, and the next result takes it", () => {
     const result: StoredEvent = {
       seq: 3,
@@ -684,12 +752,12 @@ describe("reduceRunView stored events", () => {
 })
 
 describe("reduceRunView step clock", () => {
-  // The events hold no time. The hook stamps each frame with the browser
-  // clock, and the view counts the live duration of a step from that.
-  const at = (frame: RunStreamFrame, ms: number): RunStreamFrame => ({
-    ...frame,
-    at: ms,
-  })
+  // The service sends each stored event with the time that the log took it,
+  // and the view counts the duration of a step from that.
+  const at = (frame: RunStreamFrame, ms: number): RunStreamFrame =>
+    "seq" in frame.data
+      ? { ...frame, data: { ...frame.data, loggedAt: ms } }
+      : frame
   const toolStart: StoredEvent = {
     seq: 2,
     type: "step.start",
@@ -723,13 +791,198 @@ describe("reduceRunView step clock", () => {
     expect(input.steps[0]?.startedAt).toBe(2_000)
   })
 
-  // Bug: after a reload during a command, its clock and its time bar start
-  // again at zero.
-  test("a replayed step counts from its start, not from the reload", () => {
-    const replayed = (event: StoredEvent, ageMs: number) =>
-      at({ ...stored(event), data: { ...event, ageMs } }, 100_000)
-    const view = play([replayed(runStart, 95_000), replayed(toolStart, 90_000)])
-    expect(view.steps[0]?.startedAt).toBe(10_000)
+  // Bug: a step time read 1.6s before a restart of the service and 1.5s
+  // after it, because each event got its time from the moment its frame
+  // came, which differs on each load by the delay of the network.
+  test("the same events give the same step and turn times on every load", () => {
+    const events: [StoredEvent, number][] = [
+      [runStart, 10_000],
+      [{ ...toolStart, turn: 1 }, 10_000],
+      [
+        {
+          seq: 3,
+          type: "tool.input",
+          step: 1,
+          toolName: "demo.send_mail",
+          toolUseId: "toolu_1",
+          input: { to: "owner@example.com" },
+        },
+        10_200,
+      ],
+      [
+        {
+          seq: 4,
+          type: "tool.result",
+          step: 1,
+          toolUseId: "toolu_1",
+          output: "sent",
+          isError: false,
+        },
+        11_750,
+      ],
+      [
+        {
+          seq: 5,
+          type: "step.end",
+          step: 1,
+          kind: "tool",
+          status: "done",
+          durationMs: 1_750,
+        },
+        11_750,
+      ],
+      [{ seq: 6, type: "step.start", step: 2, kind: "text", turn: 2 }, 11_800],
+      [
+        {
+          seq: 7,
+          type: "step.end",
+          step: 2,
+          kind: "text",
+          status: "done",
+          durationMs: 1_550,
+          text: "Done.",
+        },
+        13_350,
+      ],
+    ]
+    // Two loads: each frame comes a few milliseconds after the service sent
+    // it, and not by the same delay on both.
+    const load = (delays: number[]) => {
+      const view = play(
+        events.map(([event, ms], i) => ({
+          ...at(stored(event), ms),
+          at: 1_000 + (delays[i] ?? 0),
+        }))
+      )
+      return buildTurns({ view, live: false, now: 60_000, finished: null })
+    }
+    const first = load([0, 1, 3, 2, 9, 4, 1])
+    const second = load([7, 2, 0, 8, 1, 0, 12])
+    expect(first.map((t) => t.durationMs)).toEqual([1_800, 1_550])
+    expect(first[0]?.calls[0]?.durationMs).toBe(1_550)
+    expect(second.map((t) => [t.durationMs, t.calls[0]?.durationMs])).toEqual(
+      first.map((t) => [t.durationMs, t.calls[0]?.durationMs])
+    )
+  })
+
+  // Bug: the run clock stopped at the result of the main turn while a
+  // background subagent still worked, and caught up only at the last result.
+  test("the run clock runs on while a background subagent works", () => {
+    const result = (seq: number): StoredEvent => ({
+      seq,
+      type: "result",
+      status: "success",
+      subtype: "success",
+      stopReason: "end_turn",
+      terminalReason: null,
+      totalCostUsd: null,
+      costIsEstimate: true,
+      usage: zeroTokens,
+      text: null,
+      structuredOutput: null,
+      errors: [],
+    })
+    const agents = (seq: number, count: number): StoredEvent => ({
+      seq,
+      type: "background.agents",
+      count,
+    })
+    const turn = play([
+      at(stored(runStart), 1_000),
+      at(stored(agents(2, 1)), 2_000),
+      at(stored(result(3)), 3_000),
+    ])
+    // The subagent works, so the clock runs to now.
+    expect(turn.endedAt).toBeNull()
+    // It ended, and the main loop did not answer: the clock stops there.
+    const ended = play([at(stored(agents(4, 0)), 5_000)], turn)
+    expect(ended.endedAt).toBe(5_000)
+    // The main loop answers the end of the subagent: the clock runs again
+    // from the same time, so it does not jump back.
+    const answer = play(
+      [at(stored({ ...textStart, seq: 5, step: 2 }), 5_100)],
+      ended
+    )
+    expect(answer.endedAt).toBeNull()
+    expect(play([at(stored(result(6)), 7_000)], answer).endedAt).toBe(7_000)
+    // A run from before the event stops its clock at the result, as before.
+    const old = play([
+      at(stored(runStart), 1_000),
+      at(stored(result(2)), 3_000),
+    ])
+    expect(old.endedAt).toBe(3_000)
+
+    // Bug: a service restart cut the stream before its count-0 event, so
+    // the run resumed by recovery kept a live subagent and never stopped.
+    const resumed = play(
+      [
+        at(stored({ ...runStart, seq: 8, resumed: true }), 8_000),
+        at(stored(result(9)), 9_000),
+      ],
+      play([at(stored(agents(7, 1)), 7_500)], answer)
+    )
+    expect(resumed.endedAt).toBe(9_000)
+  })
+
+  // Bug: a step that runs counts from the time of the browser, which need
+  // not match the clock of the service.
+  test("a clock frame sets one offset for the clocks that run now", () => {
+    const view = play([
+      { event: "clock", data: { type: "clock", now: 95_000 }, at: 5_000 },
+      at(stored(runStart), 80_000),
+    ])
+    expect(view.clockOffsetMs).toBe(90_000)
+    expect(view.startedAt).toBe(80_000)
+  })
+
+  // Bug: the time bar of a command counts the seconds that the model takes
+  // to write the input, so it shows the limit as reached while the command
+  // still runs.
+  test("the call of a tool step starts at its input, waits through an approval, and starts again at a resume", () => {
+    const input = at(
+      stored({
+        seq: 3,
+        type: "tool.input",
+        step: 1,
+        toolName: "demo.send_mail",
+        toolUseId: "toolu_1",
+        input: { to: "owner@example.com" },
+      }),
+      6_500
+    )
+    const view = play([
+      at(stored(runStart), 1_000),
+      at(stored(toolStart), 1_500),
+      input,
+    ])
+    expect(view.steps[0]).toMatchObject({
+      startedAt: 1_500,
+      callStartedAt: 6_500,
+    })
+    // An approval holds the call, so its bar does not count to the limit
+    // while the owner decides.
+    const held = play(
+      [
+        at(
+          stored({
+            seq: 4,
+            type: "approval.request",
+            step: 1,
+            toolName: "demo.send_mail",
+            toolUseId: "toolu_1",
+            input: { to: "owner@example.com" },
+          }),
+          7_000
+        ),
+      ],
+      view
+    )
+    expect(held.steps[0]?.callStartedAt).toBeNull()
+    const resumed = play(
+      [at(stored({ ...runStart, seq: 5, resumed: true }), 90_000)],
+      held
+    )
+    expect(resumed.steps[0]?.callStartedAt).toBe(90_000)
   })
 
   test("a resumed run starts the clock of its open step again", () => {
@@ -929,14 +1182,17 @@ describe("reduceRunView cancel", () => {
 })
 
 describe("reduceRunView end", () => {
-  test("end sets the final state and closes the open block", () => {
+  // Bug: a run that failed before the service stopped its open steps showed
+  // the cut step as live for good.
+  test("end sets the final state and stops the open step", () => {
     const view = play(
-      [end("succeeded")],
+      [end("failed")],
       play([stored(runStart), stored(textStart)])
     )
-    expect(view.state).toBe("succeeded")
+    expect(view.state).toBe("failed")
     expect(view.ended).toBe(true)
     expect(view.openStep).toBeNull()
+    expect(view.steps.map((s) => s.status)).toEqual(["stopped"])
   })
 })
 

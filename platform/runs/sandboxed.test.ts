@@ -24,6 +24,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
   appendEvents,
+  nextEventSeq,
   createRun,
   getRun,
   moveRun,
@@ -59,6 +60,7 @@ import {
   createFakeModelProxy,
   type FakeModelProxy as ModelProxy,
 } from "../model-proxy/fake"
+import { createRunExtras } from "../http/routes/run-extras"
 import { createExecutor } from "./executor"
 import { createWorkspaces } from "./workspace"
 
@@ -298,6 +300,46 @@ describe("a run whose claude runs in its sandbox", () => {
     ])
   })
 
+  // Bug: the chip says running while the container is stopped, or the
+  // event of the sandbox takes the seq of a stream event, and the stream
+  // event is lost.
+  test("writes the state of the container at the open, the attach, a wait and the start after it", async () => {
+    const { executor } = setup()
+    const extras = createRunExtras({ registry, db })
+    const submitted = await executor.submit({ agentId: coder.id, trigger })
+    await executor.idle()
+    const runId = submitted.id
+    const container = async () => {
+      const run = await getRun(db, runId)
+      if (run === null) throw new Error("The run is gone.")
+      const [api] = await extras([run])
+      return api?.workspace?.container
+    }
+
+    expect(await container()).toBe("stopped")
+    const [approval] = await listApprovals(db, runId)
+    if (approval === undefined) throw new Error("The run has no approval.")
+    await createApprovals({ db, executor }).answer(approval.id, {
+      decision: "approve",
+    })
+    await waitFor(
+      async () => (await getRun(db, runId))?.state === "succeeded",
+      "the resumed run to succeed"
+    )
+    await executor.idle()
+
+    const events = await readEventsAfter(db, runId, 0)
+    expect(
+      events.flatMap((event) => (event.type === "sandbox" ? [event.state] : []))
+    ).toEqual(["starting", "running", "stopped", "starting", "running"])
+    expect(events.filter((event) => event.type === "run.start")).toHaveLength(2)
+    expect(events.map((event) => event.seq)).toEqual(
+      events.map((_, index) => index + 1)
+    )
+    // The end removed the container.
+    expect(await container()).toBeNull()
+  })
+
   // A record of the model proxy, as the real proxy writes it.
   function proxyRecord(runId: string, costUsd: number) {
     return {
@@ -456,7 +498,7 @@ describe("a run whose claude runs in its sandbox", () => {
 
     const run = await getRun(db, submitted.id)
     expect(run?.state).toBe("failed")
-    expect(run?.failureMessage).toContain("agents sandbox build")
+    expect(run?.failureMessage).toContain("agents sandbox ensure")
     expect(attaches(submitted.id)).toEqual([])
     expect(proxy.openRuns()).toEqual([])
   })
@@ -584,12 +626,12 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(order).toEqual(["attach"])
     const failed = await getRun(db, run.id)
     expect(failed?.state).toBe("failed")
-    expect(failed?.failureMessage).toContain("agents sandbox build")
+    expect(failed?.failureMessage).toContain("agents sandbox ensure")
   })
 
   // Bug: a run whose container was made before the model proxy, or from an
-  // image of an older SDK, fails with "Build it with: agents sandbox build"
-  // at each resume, and a build cannot fix it.
+  // image of an older SDK, failed with "Build it with: agents sandbox build"
+  // (now "agents sandbox ensure") at each resume, and a build cannot fix it.
   test.each([
     ["was made with no model mount", "host"],
     ["holds the claude of an older SDK", "older"],
@@ -653,6 +695,41 @@ describe("a run whose claude runs in its sandbox", () => {
   })
 })
 
+// Bug: a deploy replaced the SDK in place, ensure built the image for its
+// claude, and the old service, not yet restarted, told each run to run
+// `agents sandbox ensure`, which reports that the image is up to date.
+test("a service started with an older SDK than the image says to restart", async () => {
+  const { sandbox } = spySandbox()
+  const run = await createRun(db, {
+    agentId: coder.id,
+    trigger,
+    title: "Sandbox run",
+    pool: "plan",
+  })
+  await moveRun(db, run.id, "running")
+  const workspaces = createWorkspaces({
+    db,
+    sandbox,
+    mirrors: fakeMirrors().mirrors,
+    modelProxy: createFakeModelProxy(),
+    claudeVersion: "0.0.1",
+    now: () => new Date(),
+    log: () => undefined,
+    keepDays: 7,
+  })
+  try {
+    await expect(workspaces.open(run, coder)).rejects.toThrow(
+      "Restart the service"
+    )
+  } finally {
+    // A later recovery in this file must not pick up this run, even when
+    // the check above fails.
+    await moveRun(db, run.id, "failed", {
+      failure: { step: null, message: "The image did not fit.", kind: "start" },
+    })
+  }
+})
+
 // An executor that recovers a crashed run, and what its resume sees in the
 // sandbox, before the end of the run removes the volume.
 function recoverer(
@@ -684,7 +761,7 @@ function recoverer(
             limits: { memoryMb: 1, cpus: 1, pids: 1, diskMb: 1 },
             model: { socketDir: `/fake/model/${runId}` },
           }),
-          claude: await fake.claudeVersion(runId),
+          claude: (await fake.imageLabels(runId)).claude,
         }))()
         return runner.resume(input)
       },
@@ -737,7 +814,8 @@ async function crashedRun(
       tools: [],
       sessionId,
       resumed: false,
-      seq: 1,
+      // After the sandbox event of the open.
+      seq: await nextEventSeq(db, run.id),
     },
   ])
   return { run, old }

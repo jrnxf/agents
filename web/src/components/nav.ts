@@ -4,6 +4,7 @@ import {
   HouseIcon,
   ListIcon,
   ServerIcon,
+  Settings2Icon,
   type LucideIcon,
 } from "lucide-react"
 
@@ -23,6 +24,17 @@ export const screens: {
   { id: "machine", to: "/machine", label: "Machine", icon: ServerIcon },
   { id: "usage", to: "/usage", label: "Usage", icon: ChartNoAxesColumnIcon },
 ]
+
+/**
+ * The settings page. It sits at the foot of the sidebar and not in the list
+ * of screens, as the owner opens it rarely. The command menu lists it too.
+ */
+export const settingsScreen = {
+  id: "settings",
+  to: "/settings",
+  label: "Settings",
+  icon: Settings2Icon,
+} as const
 
 const isMac =
   typeof navigator !== "undefined" &&

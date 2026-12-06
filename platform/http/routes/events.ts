@@ -18,9 +18,10 @@ import {
   type TicketChangeKind,
 } from "../../tickets/changes"
 import type {
+  ApiClock,
   ApiLiveFrame,
   ApiLiveRun,
-  ApiReplayed,
+  ApiLogged,
   ApiRunDelta,
   ApiRunEnd,
   ApiStepStart,
@@ -123,17 +124,17 @@ function streamRun(
     return event
   }
 
-  // `loggedAt` is set for an event of the replay.
+  // `loggedAt`: the time that the log took a stored event. The notice of a
+  // live event carries it. The time of the send is only a fallback.
   function sendEvent(event: PlatformEvent, loggedAt?: Date): void {
     if ("seq" in event) {
       if (event.seq <= lastSent) return
       lastSent = event.seq
       if (event.type === "step.end") ended.add(event.step)
-      const age: ApiReplayed =
-        loggedAt === undefined
-          ? {}
-          : { ageMs: Math.max(0, Date.now() - loggedAt.getTime()) }
-      const data = { ...withFormat(event), ...age }
+      const logged: ApiLogged = {
+        loggedAt: (loggedAt ?? new Date()).getTime(),
+      }
+      const data = { ...withFormat(event), ...logged }
       stream.send({ event: event.type, data, id: event.seq })
     } else if (ended.has(event.step)) {
       return
@@ -143,6 +144,7 @@ function streamRun(
         step: event.step,
         toolUseId: event.toolUseId,
         text: event.text,
+        ...(event.cut ? { cut: true as const } : {}),
       }
       stream.send({ event: event.type, data })
     } else {
@@ -163,7 +165,7 @@ function streamRun(
 
   function handle(notice: ExecutorNotice): void {
     if (notice.type === "event") {
-      if (notice.runId === runId) sendEvent(notice.event)
+      if (notice.runId === runId) sendEvent(notice.event, notice.at)
     } else if (notice.type === "state" && notice.run.id === runId) {
       const state = endState(notice.run.state)
       if (state !== null) end(state)
@@ -183,6 +185,9 @@ function streamRun(
   // Read now, in the same turn as the subscribe: no notice can come between.
   const open: OpenBlock | null = liveBuffer.block(runId)
   const outputs: OpenToolOutput[] = liveBuffer.toolOutputs(runId)
+
+  const clock: ApiClock = { type: "clock", now: Date.now() }
+  stream.send({ event: clock.type, data: clock })
 
   return (async () => {
     const run = await getRun(db, runId)
@@ -220,6 +225,7 @@ function streamRun(
         toolUseId: output.toolUseId,
         text: output.text,
         snapshot: true,
+        ...(output.cut ? { cut: true as const } : {}),
       }
       stream.send({ event: data.type, data })
     }
@@ -245,7 +251,12 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
   function handle(notice: ExecutorNotice): void {
     if (notice.type === "state") {
       send({ type: "run", run: toApiLiveRun(notice.run, liveBuffer) })
-    } else if (notice.type === "event" && notice.event.type === "step.start") {
+    } else if (
+      notice.type === "event" &&
+      notice.event.type === "step.start" &&
+      // A step of a subagent is not the step of the run, as in the buffer.
+      notice.event.parentToolUseId === undefined
+    ) {
       send({ type: "step", runId: notice.runId, step: notice.event.step })
     }
   }

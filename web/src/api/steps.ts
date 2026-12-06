@@ -3,8 +3,20 @@
 // of a diff with the line numbers of the new file. The run view picks a
 // block from the output format of the tool, never from its name. No React
 // and no DOM, so `bun test` covers it.
-import { LIVE_OUTPUT_CHARS, type ApiJsonObject, type StreamStep } from "./sse"
-import { toolArgument } from "./transcript"
+import type { ApiJson } from "@platform/http/api-types"
+
+import type { ApiJsonObject, StreamStep } from "./sse"
+
+function isPlain(value: ApiJson | undefined): value is string | number {
+  return typeof value === "string" || typeof value === "number"
+}
+
+/** What a tool line shows after the tool name: the first plain input value. */
+export function toolArgument(input: ApiJsonObject | null): string {
+  if (input === null) return ""
+  const value = Object.values(input).find(isPlain)
+  return value === undefined ? "" : String(value)
+}
 
 const pad = (n: number) => String(n).padStart(2, "0")
 
@@ -26,6 +38,12 @@ export type TerminalEnd =
   | { kind: "exit"; code: number }
   /** Killed at its time limit. It has no exit code. */
   | { kind: "timeout"; limitSec: number }
+  /**
+   * `claude` moved the command to the background: at its time limit
+   * (`limitSec`), or at its start. It goes on there, and writes its output
+   * to `log` in the container.
+   */
+  | { kind: "background"; limitSec: number | null; log: string }
   /** Killed when the host or its container stopped. It has no exit code. */
   | { kind: "interrupted" }
   /** The run ended before the command did, so the call has no result. */
@@ -42,6 +60,11 @@ export type TerminalCut =
    * got before and after the cut.
    */
   | { at: "middle"; log: string; headChars: number; tailChars: number }
+  /**
+   * A result that `claude` kept only the start of: its end is gone. `log`
+   * is the file with the full output.
+   */
+  | { at: "end"; log: string; headChars: number }
 
 export type TerminalView = {
   command: string
@@ -109,7 +132,7 @@ export function terminalView(step: StreamStep): TerminalView {
   const command = commandOf(step.input)
   if (step.output === null) {
     const live = step.liveOutput ?? ""
-    const capped = live.length >= LIVE_OUTPUT_CHARS
+    const capped = step.liveCut
     // The cap can fall in the middle of a line. That line is left out.
     const text = capped ? live.slice(live.indexOf("\n") + 1) : live
     return {

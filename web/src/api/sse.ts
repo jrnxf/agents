@@ -8,11 +8,12 @@ import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
 import type {
+  ApiClock,
   ApiJson,
   ApiLiveFrame,
   ApiLiveRun,
+  ApiLogged,
   ApiOutputFormat,
-  ApiReplayed,
   ApiRunDelta,
   ApiRunEnd,
   ApiRunState,
@@ -22,6 +23,7 @@ import type {
   ApiToolInput,
   ApiToolOutput,
   ApprovalState,
+  AttachmentRef,
   StoredEvent,
 } from "@platform/http/api-types"
 // This file has no import of its own, so the browser bundle gets no server
@@ -45,6 +47,11 @@ export type StreamStep = {
   /** Set on a tool step. */
   toolName: string | null
   toolUseId: string | null
+  /**
+   * The tool use id of the Agent call whose subagent made this step (M4 8,
+   * E6). Null for a step of the main loop.
+   */
+  parentToolUseId: string | null
   /** The text of a text or thinking step. It grows with the deltas. */
   text: string
   /** The input of a tool call. Null until `tool.input` arrives. */
@@ -63,13 +70,16 @@ export type StreamStep = {
    * after the result, which holds the output.
    */
   liveOutput: string | null
+  /** True once the live output went over the cap: its start is gone. */
+  liveCut: boolean
   /** The time limit of the call in seconds. Null when its tool states none. */
   limitSec: number | null
   isError: boolean
   /**
-   * The start of the step on the browser clock, for the duration of a step
-   * that runs now: the time its frame came, less the age that the replay
-   * gives. Null when the frame had no time. A resume after a wait moves it.
+   * The start of the step, for the duration of a step that runs now. Each
+   * time of a step is the time that the log took its event, on the clock of
+   * the service (see `RunView.clockOffsetMs`). Null when the frame had no
+   * time. A resume after a wait moves it.
    */
   startedAt: number | null
   /**
@@ -81,6 +91,13 @@ export type StreamStep = {
   openedAt: number | null
   /** When the input of a tool call was complete, so the tool could start. */
   inputAt: number | null
+  /**
+   * When the call can start to run: `inputAt`, or a resume after it. The
+   * model writes the input after the step starts, and an approval holds the
+   * call, so the time bar of a command counts from here. Null while an
+   * approval holds the call.
+   */
+  callStartedAt: number | null
   /** When the tool returned. */
   resultAt: number | null
   /** When the usage of the step came: about the end of its model call. */
@@ -142,8 +159,18 @@ export type RunSteer = {
   /**
    * `queued` until the model reads it (`read`). The owner can take back a
    * queued steer (`removed`). `dropped`: the run gave its last answer first.
+   * `held`: a Send now cut the turn that the message started, during a tool
+   * call, so the runner did not send it again. The owner can send it again.
    */
-  status: "queued" | "read" | "removed" | "dropped"
+  status: "queued" | "read" | "removed" | "dropped" | "held"
+  /**
+   * What the Send now of this message stopped: a reply in flight, a tool
+   * call or a turn of earlier messages. Unset for a message that the owner
+   * did not send now, or before the interrupt result came.
+   */
+  cut?: "text" | "tool" | "steer"
+  /** The files that the message sent, in order. Unset for none. */
+  attachments?: AttachmentRef[]
 }
 
 /**
@@ -157,7 +184,12 @@ export type RunRefusal = {
 }
 
 /** A message for a waiting run. It goes with the coming answer of the owner. */
-export type RunNote = { id: string; text: string }
+export type RunNote = {
+  id: string
+  text: string
+  /** The files that the note sent, in order. Unset for none. */
+  attachments?: AttachmentRef[]
+}
 
 /** Everything the run view needs, built from the frames of one stream. */
 export type RunView = {
@@ -181,17 +213,50 @@ export type RunView = {
   notes: RunNote[]
   /** The step the owner cancelled the run at. Null for none, or no step yet. */
   cancelledAtStep: number | null
+  /**
+   * The state of the container from the last `sandbox` event (interactive
+   * session 5.7). Null before the first one. After the end of the run,
+   * `ApiRun.workspace` gives the state.
+   */
+  container: "starting" | "running" | "stopped" | null
   /** True after the `end` frame. The stream is closed and stays closed. */
   ended: boolean
-  /** When the first query began, on the browser clock. */
+  /** When the first query began, on the clock of the service. */
   startedAt: number | null
-  /** When the last query gave its final result. Null while the run goes on. */
+  /**
+   * When the run stopped work: the final result of a query, or the end of
+   * the last background subagent after it. Null while the run goes on, so a
+   * clock runs while a background subagent works after the result.
+   */
   endedAt: number | null
+  /**
+   * The background subagents that run now, from the `background.agents`
+   * events. A run from before the event has none, so its clock stops at the
+   * result as before.
+   */
+  backgroundAgents: number
+  /** True from a final result to the next step of the main loop. */
+  resultEnded: boolean
   /**
    * The waits for the owner: from a deferred result to the resume. `to` is
    * null while the run waits.
    */
   waits: { from: number; to: number | null }[]
+  /**
+   * The clock of the service less the clock of the browser, from the clock
+   * frame of the newest connection. A clock that runs now counts to
+   * `Date.now() + clockOffsetMs`. A time between two events needs none: both
+   * are times of the service. 0 before the first clock frame.
+   */
+  clockOffsetMs: number
+}
+
+/**
+ * The last step of the main loop. A steer, note or refusal sits after it, as
+ * the steps of a subagent show only under their Agent call.
+ */
+function lastMainStep(view: RunView): number | null {
+  return view.steps.findLast((s) => s.parentToolUseId === null)?.step ?? null
 }
 
 export function initialRunView(): RunView {
@@ -207,10 +272,14 @@ export function initialRunView(): RunView {
     refusals: [],
     notes: [],
     cancelledAtStep: null,
+    container: null,
     ended: false,
     startedAt: null,
     endedAt: null,
+    backgroundAgents: 0,
+    resultEnded: false,
     waits: [],
+    clockOffsetMs: 0,
   }
 }
 
@@ -221,12 +290,13 @@ export function initialRunView(): RunView {
 /**
  * A stored event as the stream sends it. The service adds the output format
  * to the step.start frame of a tool call, the time limit to a tool.input
- * frame, and its age to a frame of the replay.
+ * frame, and the time that the log took it to each.
  */
-type StoredFrame = (StoredEvent | ApiStepStart | ApiToolInput) & ApiReplayed
+type StoredFrame = (StoredEvent | ApiStepStart | ApiToolInput) &
+  Partial<ApiLogged>
 
 export type RunStreamData =
-  StoredFrame | ApiRunDelta | ApiToolOutput | ApiRunEnd
+  StoredFrame | ApiRunDelta | ApiToolOutput | ApiRunEnd | ApiClock
 
 /**
  * One SSE frame of the run stream. `id` is the `id:` line: set for a stored
@@ -236,7 +306,7 @@ export type RunStreamFrame = {
   event: string
   id?: number
   data: RunStreamData
-  /** The browser clock when the frame came, in milliseconds. */
+  /** The browser clock when the frame came, in milliseconds. Only the clock frame uses it. */
   at?: number
 }
 
@@ -254,6 +324,7 @@ function parseObject(raw: string): Record<string, unknown> | null {
 }
 
 const unstoredTypes = new Set([
+  "clock",
   "text.delta",
   "thinking.delta",
   "tool.output",
@@ -303,17 +374,20 @@ function newStep(
     status: "running",
     toolName,
     toolUseId,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,
     format: null,
     liveOutput: null,
+    liveCut: false,
     limitSec: null,
     isError: false,
     startedAt,
     turn,
     openedAt: startedAt,
     inputAt: null,
+    callStartedAt: null,
     resultAt: null,
     usageAt: null,
     durationMs: null,
@@ -362,6 +436,15 @@ function patchStep(
   return { ...view, steps }
 }
 
+/** The files of a message, as a field to spread. None gives no field. */
+function filesOf(attachments: AttachmentRef[] | undefined): {
+  attachments?: AttachmentRef[]
+} {
+  return attachments !== undefined && attachments.length > 0
+    ? { attachments }
+    : {}
+}
+
 function patchSteer(
   view: RunView,
   id: string,
@@ -381,10 +464,18 @@ function applyStored(
   switch (event.type) {
     case "run.start": {
       // step.end counts a step that waited for the owner from the resume, so
-      // the clock of a step that is still open starts again here.
+      // the clock of a step that is still open starts again here. A call
+      // with its input runs from the resume too, also one that an approval
+      // held.
       const steps = event.resumed
         ? view.steps.map((s) =>
-            s.status === "running" ? { ...s, startedAt: at } : s
+            s.status === "running"
+              ? {
+                  ...s,
+                  startedAt: at,
+                  callStartedAt: s.inputAt === null ? null : at,
+                }
+              : s
           )
         : view.steps
       const open = view.waits.at(-1)
@@ -399,6 +490,9 @@ function applyStored(
         state: "running",
         model: event.model,
         startedAt: view.startedAt ?? at,
+        // A new `claude` has no subagent of the last one. A stream that the
+        // end of the service cut gave no count of 0.
+        backgroundAgents: 0,
       }
     }
     case "step.start": {
@@ -416,11 +510,19 @@ function applyStored(
           event.turn ?? null
         ),
         format: ("output" in event ? event.output : undefined) ?? null,
+        parentToolUseId: event.parentToolUseId ?? null,
       }
+      const main = step.parentToolUseId === null
       return {
         ...view,
         steps: [...view.steps, step],
-        openStep: event.step,
+        // The deltas are of the main loop: a step of a subagent gets none.
+        openStep: main ? event.step : view.openStep,
+        // A new turn of the main loop, as the answer to the end of a
+        // background subagent, works again after a result.
+        ...(main && view.resultEnded && !step.reused
+          ? { endedAt: null, resultEnded: false }
+          : {}),
       }
     }
     case "step.end": {
@@ -447,6 +549,7 @@ function applyStored(
           input: event.input,
           inputAt: at,
           limitSec,
+          callStartedAt: at,
         }
         return { ...view, steps: [...view.steps, step] }
       }
@@ -456,6 +559,7 @@ function applyStored(
         toolName,
         toolUseId: event.toolUseId,
         limitSec,
+        callStartedAt: at,
       })
     }
     case "tool.result":
@@ -474,7 +578,9 @@ function applyStored(
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       // The stored approval can come first after a reload. Keep it.
       if (view.steps[index]?.approval?.id) return { ...view, state: "waiting" }
+      // The approval holds the call, so its time bar waits for the resume.
       const patched = patchStep(view, index, {
+        callStartedAt: null,
         approval: {
           id: null,
           toolName: definitionToolName(event.toolName),
@@ -495,6 +601,7 @@ function applyStored(
     case "approval": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       const patched = patchStep(view, index, {
+        callStartedAt: null,
         approval: {
           id: event.id,
           toolName: event.toolName,
@@ -565,17 +672,33 @@ function applyStored(
           ? {}
           : event.status === "deferred"
             ? { waits: [...view.waits, { from: at, to: null }] }
-            : { endedAt: at }),
+            : {
+                // A background subagent that still runs works on.
+                endedAt: view.backgroundAgents > 0 ? null : at,
+                resultEnded: true,
+              }),
         // The notes before a result went with an earlier answer. The server
         // reads the pending notes in the same way.
         notes: [],
       }
+    case "background.agents": {
+      const count = Math.max(0, event.count)
+      // The last subagent ended after the result, and no new turn started.
+      const ends =
+        count === 0 && view.resultEnded && view.endedAt === null && at !== null
+      return {
+        ...view,
+        backgroundAgents: count,
+        ...(ends ? { endedAt: at } : {}),
+      }
+    }
     case "steer": {
       const steer: RunSteer = {
         id: event.id,
         text: event.text,
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
         status: "queued",
+        ...filesOf(event.attachments),
       }
       return { ...view, steers: [...view.steers, steer] }
     }
@@ -584,25 +707,45 @@ function applyStored(
       // after the steps that came before that call.
       return patchSteer(view, event.id, {
         status: "read",
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
       })
     case "steer.remove":
       return patchSteer(view, event.id, { status: "removed" })
     case "steer.drop":
       return patchSteer(view, event.id, { status: "dropped" })
+    case "steer.now": {
+      // The interrupt result ended a turn, not the run. The queued
+      // messages run next.
+      let next: RunView = {
+        ...patchSteer(view, event.id, { cut: event.cut }),
+        result: null,
+        endedAt: null,
+        resultEnded: false,
+      }
+      for (const id of event.resent) {
+        next = patchSteer(next, id, { status: "queued" })
+      }
+      for (const id of event.held) {
+        next = patchSteer(next, id, { status: "held" })
+      }
+      return next
+    }
     case "note":
       // After a defer, a steer that the model never read becomes a note
       // with the same id.
       return {
         ...view,
         steers: view.steers.filter((s) => s.id !== event.id),
-        notes: [...view.notes, { id: event.id, text: event.text }],
+        notes: [
+          ...view.notes,
+          { id: event.id, text: event.text, ...filesOf(event.attachments) },
+        ],
       }
     case "model.refusal": {
       const refusal: RunRefusal = {
         reason: event.reason,
         message: event.message,
-        afterStep: view.steps.at(-1)?.step ?? null,
+        afterStep: lastMainStep(view),
       }
       return { ...view, refusals: [...view.refusals, refusal] }
     }
@@ -612,6 +755,8 @@ function applyStored(
       return { ...view, totalCostUsd: event.usd }
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
+    case "sandbox":
+      return { ...view, container: event.state }
     case "rate_limit.sample":
     case "mirror_error":
       // Not part of the transcript. Only the seq moves.
@@ -645,11 +790,18 @@ function applyToolOutput(view: RunView, frame: ApiToolOutput): RunView {
   // Output of a call that ended is late. The result of the call holds it.
   if (step.status !== "running" || step.output !== null) return view
   // A snapshot is the output so far, for a client that connects during the
-  // call. It replaces what the step has.
-  const text = frame.snapshot
-    ? frame.text
-    : (step.liveOutput ?? "") + frame.text
-  return patchStep(view, index, { liveOutput: text.slice(-LIVE_OUTPUT_CHARS) })
+  // call. It replaces what the step has. So does a delta after a skip of the
+  // service: the output between the two is gone.
+  const replaces = frame.snapshot === true || frame.cut === true
+  const text = replaces ? frame.text : (step.liveOutput ?? "") + frame.text
+  const cut =
+    frame.cut === true ||
+    (!replaces && step.liveCut) ||
+    text.length > LIVE_OUTPUT_CHARS
+  return patchStep(view, index, {
+    liveOutput: text.slice(-LIVE_OUTPUT_CHARS),
+    liveCut: cut,
+  })
 }
 
 // A delta has no seq. The type check narrows by literal, which a union of two
@@ -664,15 +816,32 @@ function isDelta(data: StoredFrame | ApiRunDelta): data is ApiRunDelta {
  */
 export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
   const { data } = frame
+  if (data.type === "clock") {
+    // One offset for the connection. Each frame that came later has its own
+    // delay, so an offset per frame would move each clock a little.
+    return frame.at === undefined
+      ? view
+      : { ...view, clockOffsetMs: data.now - frame.at }
+  }
   if (data.type === "end") {
-    return { ...view, state: data.state, ended: true, openStep: null }
+    // An ended run has no live step. The service stops each open step at the
+    // end, but the log of a run that ended before that rule has none.
+    const steps = view.steps.some((s) => s.status === "running")
+      ? view.steps.map((s) =>
+          s.status === "running" ? { ...s, status: "stopped" as const } : s
+        )
+      : view.steps
+    return { ...view, steps, state: data.state, ended: true, openStep: null }
   }
   if (data.type === "tool.output") return applyToolOutput(view, data)
   if (isDelta(data)) return applyDelta(view, data)
   if (data.seq <= view.lastSeq) return view
-  // When the event happened, on the browser clock.
-  const at = frame.at === undefined ? null : frame.at - (data.ageMs ?? 0)
-  return { ...applyStored(view, data, at), lastSeq: data.seq }
+  // When the event happened, on the clock of the service. The time the frame
+  // came is not used: it differs on each load by the delay of the network.
+  return {
+    ...applyStored(view, data, data.loggedAt ?? null),
+    lastSeq: data.seq,
+  }
 }
 
 /* ------------------------------------------------------------------
@@ -731,6 +900,7 @@ export function parseLiveFrame(
 ------------------------------------------------------------------ */
 
 const runEventNames = [
+  "clock",
   "run.start",
   "step.start",
   "step.end",
@@ -743,15 +913,18 @@ const runEventNames = [
   "cost",
   "rate_limit.sample",
   "result",
+  "background.agents",
   "mirror_error",
   "steer",
   "steer.read",
   "steer.remove",
   "steer.drop",
+  "steer.now",
   "note",
   "model.refusal",
   "model.spend",
   "run.cancel",
+  "sandbox",
   "text.delta",
   "thinking.delta",
   "tool.output",
@@ -912,6 +1085,70 @@ export function useRunStream(runId: string): {
   )
 
   return { view, connection }
+}
+
+/** The stream state of one earlier run of a chat. */
+export type ChainStream = { view: RunView; connection: Connection }
+
+type ChainAction =
+  | { runId: string; frame: RunStreamFrame }
+  | { runId: string; connection: Connection }
+
+function reduceChainStreams(
+  streams: ReadonlyMap<string, ChainStream>,
+  action: ChainAction
+): ReadonlyMap<string, ChainStream> {
+  const old = streams.get(action.runId) ?? {
+    view: initialRunView(),
+    connection: "connecting" as const,
+  }
+  const next = new Map(streams)
+  next.set(
+    action.runId,
+    "frame" in action
+      ? { ...old, view: reduceRunView(old.view, action.frame) }
+      : { ...old, connection: action.connection }
+  )
+  return next
+}
+
+/**
+ * The states of the earlier runs of a chat, by run id (interactive session
+ * spec 5.1). Each earlier run has ended, so each stream sends its stored
+ * events, then `end`, and closes. A run whose stream has not ended is not in
+ * the map yet, so the caller can wait for all of them.
+ */
+export function useChainStreams(
+  runIds: readonly string[]
+): ReadonlyMap<string, ChainStream> {
+  const [streams, dispatch] = React.useReducer(
+    reduceChainStreams,
+    new Map<string, ChainStream>()
+  )
+  const ids = runIds.join(",")
+  React.useEffect(() => {
+    if (ids === "") return
+    const stops = ids.split(",").map((runId) => {
+      // An ended run sends all its events at once, so a reconnect starts
+      // from the last one that came.
+      let lastSeq = 0
+      return openStream({
+        url: () => runStreamUrl(runId, lastSeq),
+        names: runEventNames,
+        probe: () => runProbeUrl(runId),
+        onFrame: (name, event) => {
+          const frame = parseRunFrame(name, event.data)
+          if (frame === null) return "continue"
+          if (frame.id !== undefined) lastSeq = Math.max(lastSeq, frame.id)
+          dispatch({ runId, frame: { ...frame, at: Date.now() } })
+          return frame.data.type === "end" ? "stop" : "continue"
+        },
+        onConnection: (connection) => dispatch({ runId, connection }),
+      })
+    })
+    return () => stops.forEach((stop) => stop())
+  }, [ids])
+  return streams
 }
 
 /**

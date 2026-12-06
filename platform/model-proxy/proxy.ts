@@ -16,7 +16,10 @@
 // - reads each reply to its end, also when the sandbox stops reading, and
 //   prices its token counts with platform/budget/prices.ts,
 // - refuses a new model request when the run is at its spend cap, and more
-//   than MAX_IN_FLIGHT requests at one time,
+//   than MAX_IN_FLIGHT requests at one time. A request that would pass the
+//   cap with the open requests of the run waits for them to end,
+// - refuses a body over MAX_BODY_BYTES with 413 `request_too_large`, as the
+//   Messages API does over its own cap,
 // - writes one record in `model_requests`, once, by a request id that it
 //   makes before the send,
 // - reads the rate limit headers of a plan-pool reply, as `claude` does, for
@@ -55,7 +58,8 @@ import {
   type ModelRequestRecord,
 } from "../db/model-requests"
 import type { Db } from "../db/pool"
-import type { Agent, Pool } from "../define"
+import { MODEL_API_HOST } from "../sandbox/hosts"
+import { runModels, type Agent, type Pool } from "../define"
 import { MissingCredentialError, type Credentials } from "../runtime/env"
 import type { RateLimitSampleEvent, ServiceLineEvent } from "../runtime/events"
 
@@ -77,7 +81,7 @@ export const MAX_IN_FLIGHT = 4
 /** The beta header that a plan token needs (M4 3.1). */
 export const OAUTH_BETA = "oauth-2025-04-20"
 
-const UPSTREAM = "https://api.anthropic.com"
+const UPSTREAM = `https://${MODEL_API_HOST}`
 
 /** The folder of a run in `dir`, as the egress proxy names it. */
 const SOCKET_DIR = "socket"
@@ -89,6 +93,14 @@ const PATHS = new Set(["/v1/messages", "/v1/messages/count_tokens"])
 // A request body holds the whole prompt, with images. The model API takes
 // 32 MB for a messages request.
 const MAX_BODY_BYTES = 32 * 1024 * 1024
+
+/**
+ * Why a run failed when the proxy refused a request over its body cap
+ * (interactive session spec 5.5). The next request of the session would
+ * carry the same history, so the chat cannot go on.
+ */
+export const TOO_LARGE_MESSAGE =
+  "The chat is too large for one model request (over 32 MiB). Start a new chat."
 
 // A reply that is not streamed is parsed whole for its usage.
 const MAX_PLAIN_REPLY_BYTES = 16 * 1024 * 1024
@@ -104,6 +116,13 @@ const MAX_SOCKET_PATH_BYTES = 107
 // at this count, but the first refusal of each kind is always recorded, so
 // a refusal for the cap is never lost.
 const MAX_REFUSAL_RECORDS = 100
+
+/**
+ * The longest wait of a request for the open requests of its run to end
+ * (waitForRoom). `claude` cuts a request after 10m with no answer
+ * (API_TIMEOUT_MS), so the wait ends well before that.
+ */
+export const HOLD_WAIT_MS = 5 * 60 * 1000
 
 // The error text of the model API in a record.
 const MAX_ERROR_CHARS = 2000
@@ -272,6 +291,11 @@ export type ModelProxyOptions = {
    * when it changes. It never holds the credential.
    */
   onLine?: (runId: string, line: ServiceLineEvent) => void
+  /**
+   * The longest wait of a request for room under the spend cap of its run,
+   * before a 429. Default HOLD_WAIT_MS.
+   */
+  holdWaitMs?: number
 }
 
 export type ModelProxyRun = {
@@ -280,8 +304,8 @@ export type ModelProxyRun = {
   /** The pool of the agent. It picks the credential (M4 6.11, "Sign-in"). */
   pool: Pool
   /**
-   * The model of the agent and the models of `workspace.models`, as ids or
-   * aliases. Each must have a price.
+   * The model of the run first, then the model of the agent and the models
+   * of `workspace.models`, as ids or aliases. Each must have a price.
    */
   models: readonly string[]
   /** The spend cap of the run, in USD at API prices (`limits.maxUsd`). */
@@ -289,17 +313,22 @@ export type ModelProxyRun = {
 }
 
 /**
- * What the proxy of a run of `agent` allows: the model of the agent and the
- * models of its workspace, its pool and its spend cap. Undefined for an
- * agent with no workspace, which has no sandbox and no proxy.
+ * What the proxy of a run of `agent` allows: the model of the run, the model
+ * of the agent and the models of its workspace, its pool and its spend cap.
+ * `model` is the stored model of the run, checked with `assertRunModel`.
+ * Undefined for an agent with no workspace, which has no sandbox and no
+ * proxy.
  */
-export function modelProxyRun(agent: Agent): ModelProxyRun | undefined {
+export function modelProxyRun(
+  agent: Agent,
+  model: string
+): ModelProxyRun | undefined {
   const { workspace, limits } = agent
   if (workspace === undefined || limits.maxUsd === undefined) return undefined
   return {
     agentId: agent.id,
     pool: agent.pool,
-    models: [agent.model, ...workspace.models],
+    models: [...new Set([model, ...runModels(agent)])],
     maxUsd: limits.maxUsd,
   }
 }
@@ -318,6 +347,11 @@ export type ModelProxyEnd = {
    * cap of the run, and let no later model request through.
    */
   capRefused: boolean
+  /**
+   * True when the proxy refused a request of this open for its body cap,
+   * and let no later model request through. Absent means false.
+   */
+  tooLarge?: boolean
   /**
    * The spend of the run after its requests ended, as the last `model.spend`
    * line would give it: no request holds its worst cost now. Null when the
@@ -375,6 +409,8 @@ type Ledger = {
   unwrittenUsd: number
   /** See ModelProxyEnd. Each open starts it again. */
   capRefused: boolean
+  /** See ModelProxyEnd. Each open starts it again. */
+  tooLarge: boolean
   /** True while the socket is open. */
   open: boolean
   /** The figure of the last `model.spend` line. */
@@ -474,6 +510,8 @@ class UsageMeter {
   started = false
   /** True when the reply gave its final usage. */
   ended = false
+  /** The `error.type` of an error event of the stream, or null. */
+  errorType: string | null = null
   /**
    * The bytes of output that passed: the text of the deltas of a stream, or
    * the whole of a plain reply.
@@ -529,13 +567,19 @@ class UsageMeter {
       message?: { usage?: unknown }
       usage?: unknown
       delta?: Record<string, unknown>
+      error?: { type?: unknown }
     }
     try {
       event = JSON.parse(line.slice(5))
     } catch {
       return
     }
-    if (event.type === "message_start") {
+    if (event.type === "error") {
+      // The model API can end a stream with an error event after its
+      // status 200, such as overloaded_error.
+      const type = event.error?.type
+      if (typeof type === "string") this.errorType = type
+    } else if (event.type === "message_start") {
       takeUsage(this.tokens, this.writes, event.message?.usage)
       this.found = true
       this.started = true
@@ -657,6 +701,38 @@ function remoteSource(roots: unknown[]): string | null {
   return null
 }
 
+// The body of a request, or null when it passes MAX_BODY_BYTES. A body with
+// no Content-Length is read until it passes the cap.
+async function readCapped(request: Request): Promise<ArrayBuffer | null> {
+  const declared = Number(request.headers.get("content-length") ?? 0)
+  if (declared > MAX_BODY_BYTES) return null
+  if (request.body === null) return new ArrayBuffer(0)
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for await (const chunk of request.body) {
+    size += chunk.byteLength
+    if (size > MAX_BODY_BYTES) return null
+    chunks.push(chunk)
+  }
+  return Bun.concatArrayBuffers(chunks)
+}
+
+// The `error.type` of a JSON error body of the model API: a field, not the
+// text. Null for a body that is not one.
+export function errorTypeOf(body: string): string | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return null
+  }
+  if (typeof parsed !== "object" || parsed === null) return null
+  const error = (parsed as { error?: unknown }).error
+  if (typeof error !== "object" || error === null) return null
+  const type = (error as { type?: unknown }).type
+  return typeof type === "string" ? type.slice(0, MAX_NAME_CHARS) : null
+}
+
 function apiError(status: number, type: string, message: string): Response {
   return Response.json(
     { type: "error", error: { type, message } },
@@ -682,6 +758,7 @@ function describe(error: unknown): string {
 
 export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   const { db, credentials, log, onLine } = options
+  const holdWaitMs = options.holdWaitMs ?? HOLD_WAIT_MS
   const upstream = (options.upstream ?? UPSTREAM).replace(/\/+$/, "")
   const live = new Map<string, Live>()
   // The spend of each run with an open socket, or with a record that waits.
@@ -759,6 +836,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const { ledger } = run
     const record: ModelRequestRecord = {
       runId: run.runId,
+      pool: run.pool,
       model: null,
       refusal: null,
       inputTokens: 0,
@@ -943,6 +1021,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         model: note.model?.slice(0, MAX_NAME_CHARS) ?? null,
         status: note.status,
         refusal: note.reason,
+        errorType: note.type,
         durationMs: performance.now() - started,
       })
       line(run.runId, {
@@ -1068,15 +1147,69 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           holding = true
           ledger.holders += 1
           ledger.heldUsd += usd
-          // A model request goes through, so a cap refusal before it is not
-          // the end of the run.
+          // A model request goes through, so a cap or size refusal before
+          // it is not the end of the run.
           ledger.capRefused = false
+          ledger.tooLarge = false
           report(ledger)
         }
       )
     } catch (error) {
       release()
       throw error
+    }
+  }
+
+  /**
+   * Waits until the cap of the run has room for a request of `worstUsd`
+   * next to the open requests, and checks the cap again after each reply
+   * that ends. The open replies end by themselves, as the proxy reads each
+   * one to its end. A 429 here instead made `claude` back off: after a Send
+   * now cut a reply, the next turn waited up to twice as long as the cut
+   * reply, and `claude` failed the run when the reply took longer than its
+   * 10 tries (about 3m). On "room" it calls `take` in the same step as the
+   * check, with no await between, so two requests that wake on the end of
+   * one reply cannot both pass the cap. "busy" after `holdWaitMs`, or when
+   * the proxy of the run closes. "gone" when the sandbox drops the request.
+   */
+  async function waitForRoom(
+    run: Live,
+    worstUsd: number,
+    signal: AbortSignal,
+    take: () => void
+  ): Promise<"room" | "cap" | "busy" | "full" | "gone"> {
+    const { ledger } = run
+    const cut = AbortSignal.any([signal, run.abort.signal])
+    const deadline = performance.now() + holdWaitMs
+    for (;;) {
+      if (signal.aborted) return "gone"
+      if (ledger.spentUsd >= run.maxUsd) return "cap"
+      if (
+        ledger.holders === 0 ||
+        ledger.spentUsd + ledger.heldUsd + worstUsd <= run.maxUsd
+      ) {
+        // The memory of the records that wait has a bound. A request that
+        // could add one waits until the database takes them.
+        if (queue.length >= MAX_UNWRITTEN_RECORDS) return "full"
+        take()
+        return "room"
+      }
+      const left = deadline - performance.now()
+      if (left <= 0 || cut.aborted) return "busy"
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let onCut: () => void = () => undefined
+      // run.replies holds the promise of this request too. It ends only
+      // after this wait, so only the others can make room.
+      await Promise.race([
+        ...run.replies,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, left)
+          onCut = resolve
+          cut.addEventListener("abort", onCut, { once: true })
+        }),
+      ])
+      clearTimeout(timer)
+      cut.removeEventListener("abort", onCut)
     }
   }
 
@@ -1110,7 +1243,18 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       return response
     }
 
-    const body = await request.arrayBuffer()
+    const body = await readCapped(request)
+    if (body === null) {
+      // No refusal reason fits a size, and the CHECK of the records allows
+      // no new one. The run fails with the reason at its close.
+      ledger.tooLarge = true
+      release()
+      return apiError(
+        413,
+        "request_too_large",
+        `The request is larger than the ${MAX_BODY_BYTES / 1024 ** 2} MiB cap of the model proxy.`
+      )
+    }
     let model: string | null = null
     let maxTokens = 0
     let fields: Record<string, unknown> = {}
@@ -1167,18 +1311,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
 
     const messages = path === "/v1/messages"
-    if (messages && ledger.spentUsd >= run.maxUsd) {
-      return refused(
-        { reason: "cap", status: 402, type: "invalid_request_error", model },
-        `The run reached its model spend limit of ${run.maxUsd} USD.`
-      )
-    }
     // The worst cost of this request: the whole body read as input, and
     // all of max_tokens as output. The open requests hold their worst cost
     // against the cap, so parallel requests cannot pass it together. A
-    // request that would pass it with the others waits (429) for them to
-    // end. A request alone always goes, and the cap refusal (402) comes
-    // only when the spend that ended reaches the cap.
+    // request that would pass it with the others waits in the proxy for
+    // them to end (waitForRoom). A request alone always goes, and the cap
+    // refusal (402) comes only when the spend that ended reaches the cap.
     const worstUsd = messages
       ? replyCostUsd(model as string, {
           ...zeroTokens(),
@@ -1186,25 +1324,33 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           outputTokens: maxTokens,
         })
       : 0
-    if (
-      messages &&
-      ledger.holders > 0 &&
-      ledger.spentUsd + ledger.heldUsd + worstUsd > run.maxUsd
-    ) {
+    const room = messages
+      ? await waitForRoom(run, worstUsd, request.signal, () => hold(worstUsd))
+      : "room"
+    if (room === "gone") {
+      // The sandbox dropped the request while it waited: nobody reads a
+      // refusal, so none is recorded.
+      release()
+      return new Response(null, { status: 499 })
+    }
+    if (room === "cap") {
+      return refused(
+        { reason: "cap", status: 402, type: "invalid_request_error", model },
+        `The run reached its model spend limit of ${run.maxUsd} USD.`
+      )
+    }
+    if (room === "busy") {
       return refused(
         { reason: "busy", status: 429, type: "rate_limit_error", model },
         "The open model requests of the run may reach its spend limit. Try again when one ends."
       )
     }
-    // The memory of the records that wait has a bound. A request that
-    // could add one waits until the database takes them.
-    if (messages && queue.length >= MAX_UNWRITTEN_RECORDS) {
+    if (room === "full") {
       return refused(
         { reason: "busy", status: 429, type: "rate_limit_error", model },
         "The service cannot store the cost of model requests now. Try again later."
       )
     }
-    if (messages) hold(worstUsd)
 
     if (run.credential.header === "authorization") {
       if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA)
@@ -1252,6 +1398,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         status: 502,
         inputTokens,
         costUsd,
+        errorType: "api_error",
         durationMs: performance.now() - started,
         error: message.slice(0, MAX_ERROR_CHARS),
       })
@@ -1264,6 +1411,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
 
     sample(run, reply.headers)
+    const upstreamRequestId =
+      reply.headers.get("request-id")?.slice(0, MAX_NAME_CHARS) ?? null
     const out = new Headers(reply.headers)
     for (const name of DROPPED_REPLY_HEADERS) out.delete(name)
 
@@ -1279,6 +1428,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         path,
         model,
         status: reply.status,
+        errorType: reply.status >= 400 ? errorTypeOf(text) : null,
+        upstreamRequestId,
         durationMs: performance.now() - started,
         error: reply.status >= 400 ? text.slice(0, MAX_ERROR_CHARS) : null,
       })
@@ -1327,6 +1478,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         cacheReadTokens: tokens.cacheReadTokens,
         cacheWriteTokens: tokens.cacheWrite5mTokens + tokens.cacheWrite1hTokens,
         costUsd,
+        errorType: meter.errorType,
+        upstreamRequestId,
         durationMs: performance.now() - started,
         error:
           error === null ? note : note === null ? error : `${error} ${note}`,
@@ -1398,7 +1551,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const run = live.get(runId)
     if (run === undefined) {
       await settled(runId)
-      return { capRefused: false, spendUsd: null }
+      return { capRefused: false, tooLarge: false, spendUsd: null }
     }
     live.delete(runId)
     const { ledger } = run
@@ -1413,7 +1566,11 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       ledger.open = false
       forget(ledger)
     }
-    return { capRefused: ledger.capRefused, spendUsd: spendOf(ledger) }
+    return {
+      capRefused: ledger.capRefused,
+      tooLarge: ledger.tooLarge,
+      spendUsd: spendOf(ledger),
+    }
   }
 
   // The open and close calls of one run, in order. So two calls cannot
@@ -1500,6 +1657,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       unwritten: 0,
       unwrittenUsd: 0,
       capRefused: false,
+      tooLarge: false,
       open: false,
       reportedUsd: null,
       samples: new Map(),
@@ -1508,6 +1666,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     ledger.pool = input.pool
     ledger.spentUsd = usd + waitingUsd
     ledger.capRefused = false
+    ledger.tooLarge = false
     ledger.reportedUsd = null
     ledger.samples.clear()
 
@@ -1544,7 +1703,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const noIdleTimeout = { idleTimeout: 0 } as object
     run.server = Bun.serve({
       unix: socket,
-      maxRequestBodySize: MAX_BODY_BYTES,
+      // Bun answers a body over its own cap with an empty 413 before the
+      // handler runs. The handler reads the body with MAX_BODY_BYTES, so
+      // the sandbox gets the error of the Messages API. Bun reads no byte
+      // ahead of the handler: on Bun 1.4.4 a 200 MiB body that the handler
+      // stopped at 32 MiB raised the memory of the server by 8 MiB.
+      maxRequestBodySize: Number.MAX_SAFE_INTEGER,
       ...noIdleTimeout,
       fetch: (request) => handle(run, request),
       error: (error) => {

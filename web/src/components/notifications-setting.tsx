@@ -1,15 +1,18 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { BellIcon, BellOffIcon, BellRingIcon } from "lucide-react"
+import { TriangleAlertIcon } from "lucide-react"
 import type {
+  PushDevicesResponse,
   PushKeyResponse,
   PushSubscribeResponse,
   PushUnsubscribeResponse,
 } from "@platform/http/api-types"
 
 import { api } from "@/api/client"
-import { Toggle } from "@/components/ui/toggle"
-import { cn } from "@/lib/utils"
+import { refresh } from "@/api/refresh"
+import { SettingRow } from "@/components/settings-row"
+import { Switch } from "@/components/ui/switch"
+import { toast } from "@/components/ui/toast"
 
 /** The VAPID key is base64url text. `subscribe` wants its bytes. */
 export function keyBytes(text: string): Uint8Array<ArrayBuffer> {
@@ -36,6 +39,8 @@ const keyQuery = {
     api.get<PushKeyResponse>("/api/push/key", signal),
   staleTime: Infinity,
 }
+
+const devicesKey = ["push", "devices"] as const
 
 // How long the page waits for the service worker. `ready` never settles when
 // the registration failed, so the wait has a bound.
@@ -105,27 +110,12 @@ async function readState(publicKey: string): Promise<SubscriptionState> {
   return { kind: "ready", on: true }
 }
 
-// The foot of the sidebar. It renders only with a row in it, so a service
-// with push off shows no empty bordered strip.
-function Foot({ children }: { children: React.ReactNode }) {
-  return (
-    <div data-slot="sidebar-foot" className="shrink-0 border-t p-2">
-      {children}
-    </div>
-  )
-}
-
-const rowClass =
-  "flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-
 /**
- * The switch for the notifications of spec 5.12. It asks for the permission,
- * subscribes with the public key of the service, and posts the subscription.
- * With no key (push is off) it shows nothing. With no browser support, or a
- * refused permission, it says why in one line.
+ * The push key and the state of this browser. The shell calls it too, so the
+ * subscription is posted again on each page load, and not only when the
+ * settings page opens.
  */
-export function NotificationsButton({ className }: { className?: string }) {
-  const client = useQueryClient()
+export function usePushState() {
   const key = useQuery(keyQuery)
   const supported = pushSupported()
   const subscription = useQuery({
@@ -133,6 +123,41 @@ export function NotificationsButton({ className }: { className?: string }) {
     queryFn: () => readState(key.data?.publicKey ?? ""),
     enabled: supported && key.data?.publicKey != null,
     staleTime: Infinity,
+    retry: false,
+  })
+  return { key, supported, subscription }
+}
+
+function failed(title: string) {
+  toast.add({ title, description: "Try again.", timeout: 8_000 })
+}
+
+const title = "Push notifications"
+const what = "An alert on this device when a run waits for you."
+const noDeviceText =
+  "No device gets alerts. Turn them on here or on your phone."
+
+/**
+ * The switch for the notifications of spec 5.12, a row of the settings page.
+ * It asks for the permission, subscribes with the public key of the service,
+ * and posts the subscription. When the switch cannot act, the row says why.
+ */
+export function NotificationsSetting() {
+  const client = useQueryClient()
+  const { key, supported, subscription } = usePushState()
+  // How many devices take a push. At 0 every alert is lost, and nothing
+  // else shows it (host test, 2026-12-04).
+  const devices = useQuery({
+    queryKey: devicesKey,
+    queryFn: ({ signal }) =>
+      api.get<PushDevicesResponse>("/api/push/devices", signal),
+    // readState posts the subscription that this browser holds again, so
+    // the count waits for it. Else a first count of 0 shows the warning for
+    // a device that the post adds a moment later.
+    enabled:
+      key.data?.publicKey != null && (!supported || !subscription.isPending),
+    // A push service can drop a device at any send.
+    refetchInterval: 60_000,
     retry: false,
   })
   const [denied, setDenied] = React.useState(
@@ -162,8 +187,11 @@ export function NotificationsButton({ className }: { className?: string }) {
       })
       await postSubscription(made)
     },
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: ["push", "subscription"] }),
+    onError: () => failed("Notifications did not turn on"),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: ["push", "subscription"] })
+      await refresh(client, devicesKey)
+    },
   })
 
   const turnOff = useMutation({
@@ -176,101 +204,82 @@ export function NotificationsButton({ className }: { className?: string }) {
       })
       await current.unsubscribe()
     },
-    onSettled: () =>
-      client.invalidateQueries({ queryKey: ["push", "subscription"] }),
+    onError: () => failed("Notifications did not turn off"),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: ["push", "subscription"] })
+      await refresh(client, devicesKey)
+    },
   })
 
-  // Push is off at the service, or the answer is not here yet: no row, so
-  // nothing shifts when it comes.
   const publicKey = key.data?.publicKey
-  if (publicKey === undefined || publicKey === null) return null
+  // Why the switch cannot act, if it cannot.
+  const blocked =
+    publicKey === null
+      ? "Push is off on this service."
+      : !supported
+        ? "This browser cannot take them. On an iPhone, add the app to the Home Screen first."
+        : denied
+          ? "Blocked. Allow them in the settings of the browser."
+          : subscription.data?.kind === "unavailable"
+            ? "They could not start. Reload the page to try again."
+            : null
 
-  if (!supported) {
-    return (
-      <Foot>
-        <p
-          data-slot="notifications-note"
-          className={cn(rowClass, "text-xs text-muted-foreground", className)}
-        >
-          <BellOffIcon className="size-4 shrink-0" />
-          <span>
-            This browser cannot take notifications. On an iPhone, add the app to
-            the Home Screen first.
-          </span>
-        </p>
-      </Foot>
-    )
-  }
-
-  if (denied) {
-    return (
-      <Foot>
-        <p
-          data-slot="notifications-note"
-          className={cn(rowClass, "text-xs text-muted-foreground", className)}
-        >
-          <BellOffIcon className="size-4 shrink-0" />
-          <span>
-            Notifications are blocked. Allow them in the settings of the
-            browser.
-          </span>
-        </p>
-      </Foot>
-    )
-  }
+  // A failed count, or a failed refetch that keeps the old data, shows no
+  // warning: the warning must not be a guess.
+  const noDevice =
+    publicKey != null && !devices.isError && devices.data?.count === 0
+  const warning = noDevice ? (
+    <span
+      role="status"
+      data-slot="notifications-no-device"
+      className="flex items-start gap-1.5 text-attn"
+    >
+      <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+      {noDeviceText}
+    </span>
+  ) : null
 
   // A failed read is "off": the owner can turn it on, which tries again.
   const on = subscription.data?.kind === "ready" && subscription.data.on
-  const busy = turnOn.isPending || turnOff.isPending
-  // The first read of the subscription is quick and local. The row waits
-  // for it, so the label never flips from "on" to "off".
-  if (subscription.isPending) return null
-  if (subscription.data?.kind === "unavailable") {
-    return (
-      <Foot>
-        <p
-          data-slot="notifications-note"
-          className={cn(rowClass, "text-xs text-muted-foreground", className)}
-        >
-          <BellOffIcon className="size-4 shrink-0" />
-          <span>
-            Notifications could not start. Reload the page to try again.
-          </span>
-        </p>
-      </Foot>
-    )
-  }
-  const failed = turnOn.isError || turnOff.isError || subscription.isError
+  // While the key or the state loads, the row keeps its shape with a
+  // disabled switch, so nothing shifts when the answer comes.
+  const loading = key.isPending || (blocked === null && subscription.isPending)
   return (
-    <Foot>
-      <div className={cn("flex flex-col gap-0.5", className)}>
-        <Toggle
-          data-slot="notifications-button"
-          pressed={on}
-          disabled={busy}
-          onPressedChange={(next) =>
-            next ? turnOn.mutate(publicKey) : turnOff.mutate()
-          }
-          className={cn(
-            rowClass,
-            "h-8 justify-start gap-2 font-normal hover:bg-sidebar-accent aria-pressed:bg-transparent"
-          )}
-        >
-          {on ? (
-            <BellRingIcon className="size-4 text-muted-foreground" />
-          ) : (
-            <BellIcon className="size-4 text-muted-foreground" />
-          )}
-          {on ? "Notifications on" : "Turn on notifications"}
-        </Toggle>
-        {failed && (
-          <p role="alert" className="px-2 text-xs text-destructive">
-            {subscription.isError && !turnOn.isError && !turnOff.isError
-              ? "The service did not take the subscription. Try again."
-              : "The change did not work. Try again."}
-          </p>
-        )}
-      </div>
-    </Foot>
+    <SettingRow
+      data-slot="notifications-setting"
+      title={title}
+      description={
+        blocked !== null ? (
+          // Why this browser cannot act, and the warning under it: the
+          // phone may still be the device that should take the alerts.
+          <>
+            {blocked}
+            {warning}
+          </>
+        ) : subscription.isError ? (
+          <span role="alert" className="text-destructive">
+            The service did not take the subscription. Turn them on to try
+            again.
+          </span>
+        ) : (
+          // The warning takes the place of the line of what the switch
+          // does, so the row keeps its height when the count comes.
+          (warning ?? what)
+        )
+      }
+    >
+      <Switch
+        aria-label={title}
+        checked={blocked === null && on}
+        disabled={
+          loading || blocked !== null || turnOn.isPending || turnOff.isPending
+        }
+        onCheckedChange={(next) => {
+          if (publicKey == null) return
+          if (next) turnOn.mutate(publicKey)
+          else turnOff.mutate()
+        }}
+      />
+    </SettingRow>
   )
 }

@@ -87,6 +87,7 @@ export const approvals = pgTable("approvals", {
   kind: text("kind").default("call").notNull(),
   resumeAt: timestamp("resume_at", { withTimezone: true, mode: "date" }),
   commitSha: text("commit_sha"),
+  target: json("target"),
   takenBy: text("taken_by")
     .array()
     .default(sql`'{}'`)
@@ -136,6 +137,12 @@ export const workspaces = pgTable("workspaces", {
   keepUntil: timestamp("keep_until", { withTimezone: true, mode: "date" }),
   copyPending: boolean("copy_pending").default(false).notNull(),
   sessionId: text("session_id"),
+  removedReason: text("removed_reason"),
+  heldBy: uuid("held_by"),
+  repository: text("repository"),
+  pullRequest: integer("pull_request"),
+  branchHead: text("branch_head"),
+  pushedCommit: text("pushed_commit"),
 })
 
 export const ticketLists = pgTable("ticket_lists", {
@@ -181,7 +188,7 @@ export const runs = pgTable("runs", {
   title: text("title").notNull(),
   pool: text("pool").notNull(),
   resultSentence: text("result_sentence"),
-  foldLabel: text("fold_label"),
+  label: text("label"),
   failedStep: integer("failed_step"),
   failureMessage: text("failure_message"),
   sessionId: text("session_id"),
@@ -217,8 +224,18 @@ export const runs = pgTable("runs", {
   groupKey: text("group_key"),
   ticketIssue: integer("ticket_issue"),
   ticketAttempt: integer("ticket_attempt"),
+  issueNumber: integer("issue_number"),
   resultUrl: text("result_url"),
   resultLevel: text("result_level"),
+  handoffTask: text("handoff_task"),
+  handoffRepository: text("handoff_repository"),
+  model: text("model"),
+  effort: text("effort"),
+  continues: uuid("continues"),
+  chain: uuid("chain").notNull(),
+  failureLayer: text("failure_layer"),
+  failureRequest: uuid("failure_request"),
+  failureFacts: jsonb("failure_facts"),
 })
 
 export const modelRequests = pgTable("model_requests", {
@@ -247,7 +264,23 @@ export const modelRequests = pgTable("model_requests", {
     .notNull(),
   durationMs: integer("duration_ms").default(0).notNull(),
   error: text("error"),
+  pool: text("pool"),
+  errorType: text("error_type"),
+  upstreamRequestId: text("upstream_request_id"),
 })
+
+export const budgetOverrides = pgTable(
+  "budget_overrides",
+  {
+    runId: uuid("run_id").notNull(),
+    reason: text("reason").notNull(),
+    by: text("by").notNull(),
+    at: timestamp("at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.runId, table.reason] })]
+)
 
 export const scheduleControls = pgTable(
   "schedule_controls",
@@ -388,6 +421,7 @@ export const runSteps = pgTable(
     status: text("status").notNull(),
     toolName: text("tool_name"),
     toolUseId: text("tool_use_id"),
+    parentToolUseId: text("parent_tool_use_id"),
     durationMs: integer("duration_ms"),
     inputTokens: bigint("input_tokens", { mode: "number" }),
     outputTokens: bigint("output_tokens", { mode: "number" }),
@@ -421,3 +455,46 @@ export const toolCalls = pgTable(
   },
   (table) => [primaryKey({ columns: [table.runId, table.toolUseId] })]
 )
+
+/** One move of a branch on GitHub by pr.open (interactive session 6.3). */
+export const githubWrites = pgTable(
+  "github_writes",
+  {
+    runId: uuid("run_id").notNull(),
+    toolUseId: text("tool_use_id").notNull(),
+    attempt: integer("attempt").notNull(),
+    repository: text("repository").notNull(),
+    branch: text("branch").notNull(),
+    importCommit: text("import_commit").notNull(),
+    beforeOid: text("before_oid"),
+    afterOid: text("after_oid").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+    doneAt: timestamp("done_at", { withTimezone: true, mode: "date" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.runId, table.toolUseId, table.attempt] }),
+  ]
+)
+
+export const attachments = pgTable("attachments", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  runId: uuid("run_id"),
+  steerId: text("steer_id"),
+  name: text("name").notNull(),
+  kind: text("kind").notNull(),
+  mediaType: text("media_type"),
+  bytes: integer("bytes").notNull(),
+  width: integer("width"),
+  height: integer("height"),
+  sha256: text("sha256").notNull(),
+  position: integer("position"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  unsentSince: timestamp("unsent_since", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  removedAt: timestamp("removed_at", { withTimezone: true, mode: "date" }),
+})

@@ -1,13 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import type { StreamStep } from "./sse"
-import {
-  activeMs,
-  buildTurns,
-  callSummary,
-  groupTurns,
-  runSplit,
-} from "./turns"
+import { activeMs, buildTurns, callSummary, groupTurns } from "./turns"
 
 function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
   return {
@@ -16,17 +10,20 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     status: "done",
     toolName: null,
     toolUseId: null,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,
     format: null,
     liveOutput: null,
+    liveCut: false,
     limitSec: null,
     isError: false,
     startedAt: null,
     turn: null,
     openedAt: null,
     inputAt: null,
+    callStartedAt: null,
     resultAt: null,
     usageAt: null,
     durationMs: null,
@@ -176,8 +173,6 @@ describe("buildTurns", () => {
 
   test("the turns add up to the run, waits left out", () => {
     expect(turns.map((t) => t.durationMs)).toEqual([14_000, 37_000, 9000])
-    const split = runSplit(turns)
-    expect(split.modelMs + split.toolMs).toBe(60_000)
     for (const t of turns) {
       expect((t.modelMs ?? 0) + (t.toolMs ?? 0)).toBe(t.durationMs ?? 0)
     }

@@ -1,11 +1,16 @@
 // Plain types only. The web app imports this file with `import type`, so
 // nothing here may pull in server code.
 
+import type { Effort } from "../define/run-model"
 import type {
   ApprovalState,
   StepStartEvent,
   ToolInputEvent,
 } from "../runtime/events"
+
+// The effort of a run (interactive session spec 5.6). None: `claude` picks
+// its default, "medium" in 2.1.332.
+export type { Effort }
 
 // The one shape of every error body (spec 5.14).
 export type ApiErrorCode =
@@ -19,6 +24,32 @@ export type ApiErrorCode =
   | "unsupported_media_type"
   | "unavailable"
   | "internal"
+  // An upload with no Content-Length (interactive session spec 4.3).
+  | "length_required"
+  // An image over 8000 px on a side (spec 8).
+  | "unprocessable_entity"
+  // The pending uploads or the free disk of the service (spec 4.3).
+  | "insufficient_storage"
+  // A send names an attachment that is gone or that another send took.
+  | "attachment_taken"
+  // A send would pass a limit of a message or of a chat (spec 8).
+  | "attachment_limit"
+  // The conflicts of Send now (interactive session spec 6.1).
+  | "not_live"
+  | "read"
+  | "removed"
+  | "dropped"
+  | "in_flight"
+  | "files_gone"
+  // The refusals of a follow-up, and of a retry of a run of a chat
+  // (interactive session 5.2). Each is a 409.
+  | "not_ended"
+  | "ticket_run"
+  | "workspace_gone"
+  | "not_newest"
+  | "repository_changed"
+  | "no_session"
+  | "too_large"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -40,6 +71,9 @@ export type ApiTrigger =
       // The body schema stays on the server. The UI only needs to know that
       // the webhook checks one.
       checksInput: boolean
+      // The label and the repository of an issue label trigger (M4 6.13),
+      // or null for another webhook.
+      issueLabel: { label: string; repository: string } | null
     }
   | {
       kind: "manual"
@@ -72,6 +106,11 @@ type ApiAgentBase = {
   // The definition file, from the working folder of the service.
   file: string
   model: string
+  // The models that a run may use, the default first (interactive session
+  // spec 5.6). The start, follow-up and retry bodies name one of them.
+  models: string[]
+  // The efforts that a run may use.
+  efforts: Effort[]
   triggers: ApiTrigger[]
   tools: ApiTool[]
   // The rule of each tool by name, after the defaults of spec 5.7.
@@ -96,18 +135,17 @@ export type ApiWorkspace = {
   pullRequest: "auto" | "ask" | null
   // The hosts that the sandbox can reach. Empty: no outbound connection.
   egress: string[]
-  // The tools in the image, from the label that the image build writes.
-  // Null when the image is not on the machine, has no label, or Podman does
-  // not answer.
-  tools: string[] | null
   limits: {
     memoryMb: number
     cpus: number
     diskGb: number
     // The longest time of one command.
     commandSec: number
+    // The spend cap of a run, in USD at API prices (`limits.maxUsd` of the
+    // definition). A run that reaches it fails.
+    maxUsd: number
   }
-  // The days that a failed or cancelled run keeps its workspace.
+  // The days that an ended run keeps its workspace (`SANDBOX_KEEP_DAYS`).
   keepDays: number
 }
 
@@ -135,6 +173,18 @@ export type AgentListResponse = {
   folder: string | null
 }
 export type AgentResponse = ApiAgentEntry
+// GET /api/agents/:id/workspace-tools: the tools in the image of the
+// workspace, from the label that the image build writes. A Podman read, so
+// the agent list and the agent do not wait for it. Null when the image is
+// not on the machine, has no label, or Podman does not answer.
+export type WorkspaceToolsResponse = { tools: string[] | null }
+
+// GET /api/agents/:id/skills: the skills at the head of the default branch
+// in the mirror. GET /api/runs/:id/skills: at the base commit of the chat
+// (interactive session spec 5.4). A skill that `claude` cannot run from a
+// slash, or that has the name of a built-in command, is not in the list.
+export type ApiSkill = { name: string; description: string }
+export type SkillsResponse = { commit: string; skills: ApiSkill[] }
 export type AgentSourceResponse = {
   path: string
   language: "typescript"
@@ -162,15 +212,24 @@ export type ApiRun = {
   number: number
   state: ApiRunState
   trigger: {
-    kind: "schedule" | "webhook" | "manual" | "retry" | "ticket"
+    kind: ApiTriggerKind
     detail: ApiJson | null
   }
   retryOf: string | null
+  // The run that this follow-up continues. Null for the first run of a chat.
+  continues: string | null
+  // The first run of the chat. The first run names itself.
+  chain: string
   input: ApiJson | null
   title: string
   pool: "plan" | "api"
   resultSentence: string | null
-  foldLabel: string | null
+  label: string | null
+  // The model and the effort of the run (interactive session spec 5.6). The
+  // model is null when the run picked none: each stream of it uses the model
+  // that its agent has then. The effort is null when the run sends none.
+  model: string | null
+  effort: Effort | null
   // What the agent found: "ok", "warn" or "alert". Null when the agent gave
   // no level. The feed icon of a passed run shows it.
   resultLevel: "ok" | "warn" | "alert" | null
@@ -178,18 +237,49 @@ export type ApiRun = {
   // or null. A list and a detail of runs give it. The answer of a control
   // has null.
   resultUrl: string | null
+  // The pull request of the chat, from the workspace row of the run
+  // (interactive session spec 5.8). A follow-up and a retry copy it, so each
+  // run of a chat names the same one, also a run that failed. Null before the
+  // first pull request of the chat, for a run with no workspace, and for a row
+  // from before migration 0043, which has no repository.
+  pullRequest: ApiPullRequest | null
+  // The start form of another agent that a passed run offers, filled in
+  // (M4 6.14). Null when the agent has no handoff, the result gave none,
+  // or the target agent cannot take it. A list and a detail of runs give it.
+  // The answer of a control has null.
+  handoff: ApiRunHandoff | null
   // What is left of the workspace of the run. Null for a run with none, and
   // in the answer of a control.
   workspace: ApiRunWorkspace | null
+  // The attachments of the first message (interactive session spec 5.5). A
+  // retry from the start has those of the run that it retries. A list and a
+  // detail of runs give them. The answer of a control has an empty list.
+  attachments: ApiAttachment[]
   // The failed step of a failed run, or null when it failed before step 1.
   failedStep: number | null
   failureMessage: string | null
   // Where the failure came from. Null for a run that is not failed, or that
   // failed before the kind was kept. "result" means no valid result: then the
   // message is the last text of the model and the detail is the SDK error.
+  // "model_api" means the model API refused a request: the message is its
+  // error text.
   failureKind:
-    "start" | "init_tools" | "tool" | "result" | "process" | "platform" | null
+    | "start"
+    | "init_tools"
+    | "tool"
+    | "result"
+    | "model_api"
+    | "process"
+    | "platform"
+    | null
   failureDetail: string | null
+  // The typed cause of a failed run (docs/specs/run-failure.md). Null for a
+  // run that is not failed, or that failed before the cause was kept.
+  failureCause: ApiFailureCause | null
+  // Why a queued run waits: a budget limit, the sandbox memory or the free
+  // disk. A waiting run that resumes can wait for the sandbox memory. Null for a run that does not wait for one, and in a read that
+  // does not know.
+  hold: ApiFailureCause | null
   // The cost is an estimate (spec risk R8).
   costUsd: number
   tokens: ApiTokens
@@ -199,12 +289,136 @@ export type ApiRun = {
   endedAt: string | null
 }
 
+export type ApiTriggerKind =
+  "schedule" | "webhook" | "manual" | "retry" | "ticket" | "followup"
+
+// Where in the call chain a failure was made.
+export type ApiFailureLayer =
+  | "model_api"
+  | "model_proxy"
+  | "sandbox"
+  | "tool"
+  | "github"
+  | "budget"
+  | "schema"
+  | "platform"
+
+// The status class picks the next action. "limit": wait for the reset, go
+// on past the limit, or change the setting. "credential": fix the
+// credential of the layer, then retry. "unreachable": retry now. "input":
+// read the raw error and the last message of the agent, then fix the input.
+export type ApiFailureClass = "credential" | "limit" | "unreachable" | "input"
+
+export type ApiLimitRecord = {
+  limit:
+    | "agent_budget"
+    | "agent_share"
+    | "api_cap"
+    | "plan_ceiling"
+    | "plan_window"
+    | "run_spend"
+    | "run_time"
+    | "sandbox_disk"
+    | "sandbox_memory"
+    | "free_disk"
+  scope: "run" | "agent" | "pool" | "account" | "host"
+  // True for the limit that holds or failed the run. Else context, such as
+  // the budget of the agent while the account ceiling holds it.
+  held: boolean
+  used: number | null
+  max: number | null
+  // "fraction" is 0 to 1. For free_disk, used is the free disk and max is
+  // the free disk that a start needs.
+  unit: "usd" | "fraction" | "mb" | "gb" | "minutes"
+  // The room that the run needs, for sandbox_memory.
+  need: number | null
+  // A plan window ("five_hour", "seven_day") or a period ("week", "month").
+  window: string | null
+  // ISO 8601. When the limit frees up by itself.
+  resetsAt: string | null
+  // The settings that change the limit: in the agent file, or in the env of
+  // the host.
+  settings: {
+    key: string
+    where: "agent" | "host"
+    change: "raise" | "lower"
+  }[]
+  // True when POST /api/runs/:id/budget-override can pass it.
+  overridable: boolean
+  // Set when the owner started this run past this limit.
+  override: { by: string; at: string } | null
+  // For a hold: the other agents whose runs this limit holds now.
+  holds: string[]
+}
+
+export type ApiFailureCause = {
+  layer: ApiFailureLayer
+  class: ApiFailureClass
+  // The HTTP status of the layer, "refused" for a start that the service
+  // refused, or null.
+  status: number | "refused" | null
+  // The error.type of the JSON error body, or the subtype of an error
+  // result.
+  errorType: string | null
+  // The request_id of the failed model request record.
+  requestId: string | null
+  // The request-id reply header of the model API.
+  upstreamRequestId: string | null
+  limits: ApiLimitRecord[]
+}
+
+// POST /api/runs/:id/budget-override: the queued run, which the executor
+// checks again at once.
+export type BudgetOverrideResponse = { run: ApiRun }
+
+// The model request that failed the run, with its raw error text.
+export type ApiFailedRequest = {
+  requestId: string
+  at: string
+  path: string
+  model: string | null
+  status: number
+  refusal: "endpoint" | "model" | "feature" | "cap" | "busy" | null
+  pool: "plan" | "api" | null
+  errorType: string | null
+  upstreamRequestId: string | null
+  error: string | null
+}
+
+export type ApiPullRequest = {
+  number: number
+  // https://github.com/<repository>/pull/<number>
+  url: string
+  branch: string
+}
+
+export type ApiRunHandoff = {
+  // The agent whose start form opens. The definition of the run's agent
+  // names it, never the model.
+  agentId: string
+  // The text of the button, such as "Fix it".
+  label: string
+  // The workspace repository of the target agent, or null when it has none.
+  repository: string | null
+  // The task, as the start form gets it. The owner can edit it there.
+  task: string
+}
+
 export type ApiRunWorkspace = {
-  // `live` while the run can still use it, `kept` after a failure or a
-  // cancel, `removed` when the volume is gone.
+  // `live` while the run can still use it, `kept` after its end, `removed`
+  // when the volume is gone.
   state: "live" | "kept" | "removed"
   // The time that a kept volume may go. ISO 8601.
   keepUntil: string | null
+  // Why a removed volume went: its keep time, low disk, or a follow-up that
+  // went on in a copy of it. Null for a volume that is there, and for one
+  // that went before the service kept the reason.
+  removedReason: "keep_time" | "disk" | "follow_up" | null
+  // The container of a `live` workspace, from the last `sandbox` event of
+  // the run (interactive session 5.7). Null for a workspace that is not
+  // live, as the end of a run removes its container, and for a run with no
+  // such event.
+  container: "starting" | "running" | "stopped" | null
   // If a retry from the failed step can copy the volume (M4 6.5). `gone`: no
   // volume is left. `over_limit`: the volume is over the disk limit of the
   // agent, so its copy would fail at once. With both, only a retry from the
@@ -218,6 +432,9 @@ export type ApiStep = {
   status: "running" | "done" | "error" | "dropped" | "stopped"
   toolName: string | null
   toolUseId: string | null
+  // The Agent call of a step of a subagent (M4 8, E6). Null for a step of
+  // the main loop.
+  parentToolUseId: string | null
   // The format of a tool step, from the current definition of its tool.
   // "text" for a tool that the agent no longer has. Null for a text or
   // thinking step.
@@ -228,7 +445,16 @@ export type ApiStep = {
 }
 
 // POST /api/runs. `input` is the text of the input of the manual trigger.
-export type StartRunRequest = { agentId: string; input?: string }
+// `model` is one of `ApiAgent.models`, the first by default. `effort` is one
+// of `ApiAgent.efforts`, none by default. A 400 names a model that the agent
+// does not allow. `attachments` names uploads for the first message (spec 5.5).
+export type StartRunRequest = {
+  agentId: string
+  input?: string
+  model?: string
+  effort?: Effort
+  attachments?: string[]
+}
 export type RunResponse = { run: ApiRun }
 // POST /hooks/:agent answers with a RunResponse, or with this when the filter
 // of the agent has no interest in the event. Then no run starts.
@@ -238,16 +464,45 @@ export type CancelRunResponse = { run: ApiRun }
 // POST /api/runs/:id/steer. A running run gets a steer for the running query.
 // A waiting run gets a note for the coming answer of the owner. `id` is the id
 // of the steer or note event in the event stream.
-export type SteerRunRequest = { text: string }
+// `attachments` names uploads for the message. The text can be empty when
+// it names one.
+export type SteerRunRequest = { text: string; attachments?: string[] }
 export type SteerRunResponse = { id: string; kind: "steer" | "note" }
 // DELETE /api/runs/:id/steer/:steerId. Takes a steer back before the model
 // reads it. A 409 after the read, or after the run gave its last answer.
 export type RemoveSteerResponse = { id: string; state: "removed" }
+// POST /api/runs/:id/steer/:steerId/now (interactive session spec 5.3). No
+// body. 404: no run or no steer. 409 with the code "not_live", "read",
+// "removed", "dropped" or "in_flight". A held steer takes the route too: the
+// runner sends it again with no interrupt. A held steer with images only
+// whose files are gone gets 409 "files_gone", and nothing goes.
+export type SendNowResponse = { id: string; state: "sending" }
 // POST /api/runs/:id/retry (spec 5.8). Only a failed run. "step" forks the
 // failed session and reuses the steps before the failed step. "start" is a
 // new session with the same input. The new run is in the answer, queued.
-export type RetryRunRequest = { from: "step" | "start" }
+// `model` and `effort` default to those of the failed run. A 400 names a
+// model that the agent does not allow, and a 409 a model of the failed run
+// that the agent no longer allows when the body names none.
+export type RetryRunRequest = {
+  from: "step" | "start"
+  model?: string
+  effort?: Effort
+}
 export type RetryRunResponse = { run: ApiRun }
+// POST /api/runs/:id/follow-up (interactive session 5.2). A new run goes on
+// with the session and a copy of the workspace of an ended run. `text` is 1
+// to 10 000 characters, as a steer. 201 with the new run, queued. A 409 has
+// the code of the check that refused it. `model` and `effort` default to
+// those of that run, with the 400 and the 409 of a retry. `attachments`
+// names uploads for the first message (spec 5.5). The text can be empty when
+// it names one.
+export type FollowUpRequest = {
+  text: string
+  model?: string
+  effort?: Effort
+  attachments?: string[]
+}
+export type FollowUpResponse = { run: ApiRun }
 // The trigger detail of a run with the trigger `retry`.
 export type ApiRetryDetail = {
   from: "step" | "start"
@@ -259,11 +514,27 @@ export type ApiRetryDetail = {
 }
 // A retry of a run: the other end of `retryOf`.
 export type ApiRetryLink = { id: string; number: number; state: ApiRunState }
-// `retries` lists the retries of this run, oldest first.
+// A run of a chat, for the list of its runs.
+export type ApiChainRun = {
+  id: string
+  number: number
+  state: ApiRunState
+  trigger: ApiTriggerKind
+  // ISO 8601, in UTC.
+  createdAt: string
+}
+// `retries` lists the retries of this run, oldest first. `chain` lists the
+// runs of its chat, in the order of creation.
 export type RunDetailResponse = {
   run: ApiRun
   steps: ApiStep[]
   retries: ApiRetryLink[]
+  chain: ApiChainRun[]
+  // The run of the chain that takes the next follow-up. It skips a later run
+  // that ended with no step of its own, as the follow-up route does.
+  tip: string | null
+  // The record of run.failureCause.requestId, or null.
+  failedRequest: ApiFailedRequest | null
 }
 
 // An approval of an `ask` call (spec 5.7). The transcript gets the same
@@ -327,7 +598,7 @@ export type ApiMissedSlots = {
 export type ApiFeedFilter = "all" | ApiRunState | "missed"
 
 // Counts over the whole feed of the agent, not over the filtered part. Each
-// run counts once, also inside a fold. `missed` counts missed entries (one for
+// run counts once. `missed` counts missed entries (one for
 // each stop), not slots. `all` is the number of runs.
 export type ApiFeedCounts = Record<ApiFeedFilter, number>
 
@@ -335,13 +606,10 @@ export type ApiFeedCounts = Record<ApiFeedFilter, number>
 // - `run`: one run. A failed or waiting run is open in the UI.
 // - `queued`: a queued run. It looks like a scheduled entry with its reason
 //   (assumption A9).
-// - `fold`: three or more passed runs in a row with the same fold label.
-//   `runs` are newest first. The newest entry of the feed never starts a fold.
 // - `missed`: slots that the service did not run, with the reason.
 export type ApiFeedEntry =
   | { kind: "run"; run: ApiRun }
   | { kind: "queued"; run: ApiRun; reason: string }
-  | { kind: "fold"; label: string; runs: ApiRun[] }
   | { kind: "missed"; missed: ApiMissedSlots; reason: string }
 
 // `nextCursor` is the `before` value of the next page, null on the last page.
@@ -361,7 +629,7 @@ export type RunListResponse = {
 // cursor of its own. The query holds `limit`, `before` (the cursor), `filter`
 // (as above), `agent` (one agent id) and `trigger` (schedule, webhook, manual
 // or retry). The counts cover the runs of the agent and the trigger, with
-// every filter. The runs of two agents never fold together. The missed slots
+// every filter. The missed slots
 // are those of all agents, or of the one `agent`. They show on the first
 // page only, and a `trigger` other than `schedule` hides them.
 export type AllRunsResponse = Omit<RunListResponse, "nextCursor"> & {
@@ -484,6 +752,7 @@ export type UsageResponse = {
 export type {
   ApprovalEvent,
   ApprovalRequestEvent,
+  AttachmentRef,
   ApprovalState,
   ApprovalUpdateEvent,
   CostEvent,
@@ -509,7 +778,9 @@ export type {
 //   A `step.start` of a tool step also has `output` (see ApiStepStart), and
 //   a `tool.input` can have `limitSec` (see ApiToolInput). The event log
 //   stores neither.
-//   A stored event of the replay also has `ageMs` (see ApiReplayed).
+//   Each stored event also has `loggedAt` (see ApiLogged).
+// - `clock`: the first frame of each connection, with the time of the
+//   service (see ApiClock). No `id:`.
 // - `text.delta` and `thinking.delta`: a delta, with no `id:`.
 // - `tool.output`: the output of a running tool call, with no `id:` (see
 //   ApiToolOutput).
@@ -526,11 +797,15 @@ export type ApiRunDelta = {
   snapshot?: true
 }
 
-// How long ago the log took a stored event, on the clock of the service. Only
-// a frame of the replay has it. The UI counts the clock of an open step from
-// this age, so a reload does not start the clock again, and the clock of the
-// browser does not have to match the clock of the service.
-export type ApiReplayed = { ageMs?: number }
+// When the log took a stored event, in milliseconds on the clock of the
+// service. A replay and a live frame of one event give the same time, so a
+// duration between two events is the same on every load.
+export type ApiLogged = { loggedAt: number }
+
+// The first frame of each connection: the time of the service when it sent
+// the frame. The UI takes one offset from it, to count the clock of a step
+// that runs now on the clock of the browser, which does not have to match.
+export type ApiClock = { type: "clock"; now: number }
 
 // The step.start frame. A tool step has the format of its tool, from the
 // current definition, so the UI can open the right block before the result.
@@ -560,6 +835,11 @@ export type ApiToolOutput = {
   // during the call. Its text is the output so far (at most the last 30 000
   // characters), so the client replaces what it has for this step.
   snapshot?: true
+  // True when the start of the output is gone. On a snapshot: the output
+  // went over the cap. Without it, an output of exactly 30 000 characters
+  // cannot be told from one that lost its start. On a delta: the service
+  // skipped output to catch up, so the text replaces what the client has.
+  cut?: true
 }
 
 export type ApiRunEnd = {
@@ -646,6 +926,13 @@ export type ApiRelay =
       lastError: { at: string; text: string } | null
       // The start of a refusal of the queue API that goes on now.
       refusedSince: string | null
+      // The pull alone. `failing` holds the HTTP status of the last failed
+      // pull, or null when no answer came or the answer held no list of
+      // messages.
+      pull:
+        | { state: "waiting" }
+        | { state: "working" }
+        | { state: "failing"; since: string; httpStatus: number | null }
     }
 
 export type MachineResponse = {
@@ -784,6 +1071,10 @@ export type PushSubscribeResponse = { subscribed: true }
 
 // DELETE /api/push/subscriptions. `removed` is false for an unknown endpoint.
 export type PushUnsubscribeResponse = { removed: boolean }
+
+// GET /api/push/devices: how many devices have notifications on. At 0, every
+// push reaches nobody, so the console warns.
+export type PushDevicesResponse = { count: number }
 
 // The ticket loop (ticket loop spec 8). A list holds no body text: the card
 // shows the title and the blockers of each ticket.
@@ -930,3 +1221,22 @@ export type AnswerTicketCardRequest = {
   note?: string
 }
 export type AnswerTicketCardResponse = { card: ApiTicketCard }
+
+// POST /api/attachments?name=<file name>, with the bytes of the file as the
+// body and a Content-Length (interactive session spec 4.3). GET
+// /api/attachments/:id gives the bytes back: an image with its type, every
+// other file as a download. 404 when removed.
+export type ApiAttachment = {
+  id: string
+  // The name from the browser. Show it as text only.
+  name: string
+  kind: "image" | "file"
+  // The type that the service found in the first bytes. Null for a file.
+  mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null
+  bytes: number
+  width: number | null
+  height: number | null
+  // The sweep removed the bytes (spec 8).
+  removed: boolean
+}
+export type UploadAttachmentResponse = { attachment: ApiAttachment }

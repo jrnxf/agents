@@ -10,24 +10,68 @@ import { fileURLToPath } from "node:url"
 
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 
-let cachedVersion: string | null | undefined
+/** The CLI version in the manifest of the SDK, or why it cannot be read. */
+export type CliVersion = { version: string } | { error: string }
+
+let cachedVersion: CliVersion | undefined
+
+/**
+ * The CLI version that ships with the SDK, or why it cannot be read. The
+ * first call fixes the answer for the life of the process.
+ */
+export function bundledCli(): CliVersion {
+  if (cachedVersion === undefined) cachedVersion = readCliVersion()
+  return cachedVersion
+}
 
 /** The version of the CLI that ships with the SDK, or null if not known. */
 export function bundledCliVersion(): string | null {
-  if (cachedVersion !== undefined) return cachedVersion
+  const cli = bundledCli()
+  return "version" in cli ? cli.version : null
+}
+
+/**
+ * The version of the CLI in the manifest of the SDK on disk now, or null if
+ * not known. A deploy can replace the SDK after this process loaded it.
+ */
+export function cliVersionOnDisk(): string | null {
+  const cli = readCliVersion()
+  return "version" in cli ? cli.version : null
+}
+
+/** The CLI version in the manifest of the SDK on disk now, or why not. */
+export function readCliVersion(): CliVersion {
+  let manifest: string
   try {
     const entry = fileURLToPath(
       import.meta.resolve("@anthropic-ai/claude-agent-sdk")
     )
-    const manifest = JSON.parse(
-      readFileSync(join(dirname(entry), "manifest.json"), "utf8")
-    ) as { version?: unknown }
-    cachedVersion =
-      typeof manifest.version === "string" ? manifest.version : null
-  } catch {
-    cachedVersion = null
+    manifest = join(dirname(entry), "manifest.json")
+  } catch (error) {
+    return { error: `the SDK package cannot be found (${firstLine(error)})` }
   }
-  return cachedVersion
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(manifest, "utf8"))
+  } catch (error) {
+    return { error: `${manifest} cannot be read (${errorCode(error)})` }
+  }
+  const version = (parsed as { version?: unknown } | null)?.version
+  return typeof version === "string"
+    ? { version }
+    : { error: `${manifest} names no version` }
+}
+
+// The code of a file error (ENOENT) names the cause in a word. Its message
+// repeats the path.
+function errorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === "string" ? code : firstLine(error)
+}
+
+function firstLine(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  return text.split("\n")[0] ?? text
 }
 
 /**

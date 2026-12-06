@@ -4,13 +4,13 @@ import type { ApiRun, ApiTokens } from "@platform/http/api-types"
 
 import { formatCost } from "./view"
 import { initialRunView, type RunView, type StreamStep } from "./sse"
+import type { SubagentEntry } from "./turns"
 import {
   approvalCards,
   buildTranscript,
   contextTokens,
   effectLines,
   formatAmount,
-  formatStepCost,
   formatStepDuration,
   headLine,
   liveTotals,
@@ -34,17 +34,20 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     status: "done",
     toolName: null,
     toolUseId: null,
+    parentToolUseId: null,
     text: "",
     input: null,
     output: null,
     format: null,
     liveOutput: null,
+    liveCut: false,
     limitSec: null,
     isError: false,
     startedAt: null,
     turn: null,
     openedAt: null,
     inputAt: null,
+    callStartedAt: null,
     resultAt: null,
     usageAt: null,
     durationMs: 1_000,
@@ -78,18 +81,27 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     state: "running",
     trigger: { kind: "manual", detail: null },
     retryOf: null,
+    continues: null,
+    chain: "chain-1",
     input: "alpha",
     title: "Echo alpha",
     pool: "api",
     resultSentence: null,
-    foldLabel: null,
+    label: null,
+    model: null,
+    effort: null,
     resultLevel: null,
     resultUrl: null,
+    pullRequest: null,
+    handoff: null,
     workspace: null,
+    attachments: [],
     failedStep: null,
     failureMessage: null,
     failureKind: null,
     failureDetail: null,
+    failureCause: null,
+    hold: null,
     costUsd: 0,
     tokens: zeroTokens,
     createdAt: new Date(2026, 10, 27, 14, 0, 0).toISOString(),
@@ -442,14 +454,6 @@ describe("buildTranscript", () => {
       text: "Retry of run #211 from step 3 · steps 1 to 2 reused · Fri 14:00",
       link: { runId: failedId, number: 211 },
     })
-    const reused = items.flatMap((item) =>
-      item.type === "turn" ? item.turn.steps.map((s) => [s.step, s.reused]) : []
-    )
-    expect(reused).toEqual([
-      [1, true],
-      [2, true],
-      [3, false],
-    ])
     // A retry that waits for a slot still links the failed run.
     const queued = build(
       apiRun({
@@ -492,6 +496,76 @@ describe("buildTranscript", () => {
   })
 })
 
+describe("the steps of a subagent", () => {
+  const callsOf = (items: TranscriptItem[]) =>
+    items.flatMap((item) => (item.type === "turn" ? item.turn.calls : []))
+  const tree = (entries: SubagentEntry[]): unknown[] =>
+    entries.map((e) =>
+      e.kind !== "call"
+        ? e.step.step
+        : e.group.subagent.length === 0
+          ? e.group.steps[0]?.step
+          : [e.group.steps[0]?.step, tree(e.group.subagent)]
+    )
+
+  // Bug: the steps of a subagent showed in the main list, between the turns
+  // of the main model (M4 8, E6).
+  test("show on the rail of their Agent call, and make no turn of their own", () => {
+    const child = (n: number) => tool(n, "Glob", { parentToolUseId: "toolu_3" })
+    const all = [
+      ...steps(2),
+      tool(3, "Agent", { turn: 3 }),
+      child(4),
+      child(5),
+      child(6),
+      child(7),
+      step(8, { turn: 8 }),
+    ]
+    const items = build(apiRun(), view({ steps: all }))
+    expect(kinds(items).filter((k) => k.startsWith("turn"))).toEqual([
+      "turn 1",
+      "turn 2",
+      "turn 3",
+      "turn 8",
+    ])
+    const agent = callsOf(items).find((c) => c.toolName === "Agent")
+    expect(tree(agent?.subagent ?? [])).toEqual([4, 5, 6, 7])
+  })
+
+  // Bug: the steps of a subagent that a subagent started showed nowhere.
+  test("a subagent of a subagent is one more rail", () => {
+    const all = [
+      tool(1, "Agent", { turn: 1 }),
+      tool(2, "Glob", { parentToolUseId: "toolu_1" }),
+      tool(3, "Agent", { parentToolUseId: "toolu_1" }),
+      tool(4, "Write", { parentToolUseId: "toolu_3" }),
+      tool(5, "Read", { parentToolUseId: "toolu_1" }),
+    ]
+    const items = build(apiRun(), view({ steps: all }))
+    const agent = callsOf(items).find((c) => c.toolName === "Agent")
+    expect(tree(agent?.subagent ?? [])).toEqual([2, [3, [4]], 5])
+  })
+
+  // Bug: a call of a subagent that waited for the owner hid its approval
+  // card in the list of the subagent, so the owner could not answer it.
+  test("a call of a subagent that asks the owner shows in a turn", () => {
+    const waits = {
+      ...asked(5, "pending", "running"),
+      parentToolUseId: "toolu_3",
+    }
+    const all = [
+      ...steps(2),
+      tool(3, "Agent", { turn: 3 }),
+      tool(4, "Glob", { parentToolUseId: "toolu_3" }),
+      waits,
+    ]
+    const shown = build(apiRun(), view({ steps: all })).flatMap((item) =>
+      item.type === "turn" ? item.turn.steps.map((s) => s.step) : []
+    )
+    expect(shown).toEqual([1, 2, 3, 5])
+  })
+})
+
 describe("formats", () => {
   test("a step duration has one decimal below a minute", () => {
     expect(formatStepDuration(0)).toBe("0.0s")
@@ -502,19 +576,15 @@ describe("formats", () => {
     expect(formatStepDuration(1_289_000)).toBe("21m 29s")
   })
 
-  test("a cost below a tenth of a cent does not read as zero, in all three formatters", () => {
-    // Edge cases only: zero, the sub-cent step to three decimals, a tenth of
-    // a cent, and the step cost with no value.
+  test("a cost below a tenth of a cent does not read as zero", () => {
+    // Edge cases only: zero, the sub-cent step to three decimals and a tenth
+    // of a cent.
     expect(formatCost(0)).toBe("$0.00")
     expect(formatCost(0.0042)).toBe("$0.004")
     expect(formatCost(0.0231)).toBe("$0.02")
     expect(formatAmount(0)).toBe("$0.00")
     expect(formatAmount(0.0003)).toBe("<$0.001")
     expect(formatAmount(0.004)).toBe("$0.004")
-    expect(formatStepCost(null)).toBe("")
-    expect(formatStepCost(0)).toBe("no cost")
-    expect(formatStepCost(0.00021)).toBe("<$0.001")
-    expect(formatStepCost(0.0034)).toBe("$0.003")
   })
 
   test("the token line of a model call has input and output", () => {

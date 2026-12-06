@@ -41,6 +41,7 @@ import {
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
 import { MachineScreen } from "@/routes/machine"
+import { SettingsScreen } from "@/routes/settings"
 import { RunPage } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
@@ -178,6 +179,8 @@ const runRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/runs/$runId",
   loader: async ({ params: { runId } }) => {
+    // The page loads the earlier runs of the chat itself, and waits for them
+    // 3s at most, so a slow or failed one never holds the loader.
     await Promise.all([
       queryClient.ensureQueryData(runQuery(runId)),
       queryClient.ensureQueryData(agentsQuery),
@@ -271,6 +274,13 @@ const machineRoute = createRoute({
   component: MachineScreen,
 })
 
+// The settings live in this browser, so the page has nothing to load.
+const settingsRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/settings",
+  component: SettingsScreen,
+})
+
 const approveRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/approve/$runId",
@@ -289,6 +299,7 @@ const routeTree = rootRoute.addChildren([
     scheduleRoute,
     machineRoute,
     usageRoute,
+    settingsRoute,
   ]),
   approveRoute,
 ])

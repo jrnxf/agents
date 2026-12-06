@@ -53,7 +53,7 @@ afterEach(async () => {
 })
 
 describe("the default GitHub tools", () => {
-  // Bug: the event watcher, which reads text from outside, can get a token that
+  // Bug: the CI triage, which reads text from outside, can get a token that
   // writes, as its tools hold the whole client of the shared App. A new call
   // here must be a read.
   test("hold a client that can only read", () => {

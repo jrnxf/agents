@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useSuspenseQuery } from "@tanstack/react-query"
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query"
 import { FileCode2Icon } from "lucide-react"
 import type {
   ApiAgent,
@@ -22,7 +22,9 @@ import {
 import {
   recentQuery,
   useAgents,
+  workspaceToolsQuery,
   useSuspenseAgent,
+  useSuspenseWorkspaceTools,
   useSuspenseAgentFeed,
   useSuspenseAgentStore,
   useSuspenseSchedule,
@@ -37,6 +39,8 @@ import {
   StoreSkeleton,
   ToolsPanel,
   TriggerPanel,
+  InstalledTools,
+  InstalledToolsSkeleton,
   WorkspacePanel,
 } from "@/components/agent-settings"
 import { AgentSource, SourceSkeleton } from "@/components/agent-source"
@@ -212,6 +216,40 @@ function BudgetCardLoaded({ entry }: { entry: ApiAgent }) {
   )
 }
 
+function WorkspaceToolsLoaded({ agentId }: { agentId: string }) {
+  const { data: tools } = useSuspenseWorkspaceTools(agentId)
+  return <InstalledTools tools={tools} />
+}
+
+/**
+ * The tool list is extra: when its read fails after the retries, the row
+ * says "Not known", and the rest of the agent page stays. The boundary drops
+ * the failed query, because a suspense query keeps its error on a remount and
+ * does not read again: the next visit to the tab reads the list once more.
+ */
+class WorkspaceToolsBoundary extends React.Component<
+  { children: React.ReactNode; onError: () => void },
+  { failed: boolean }
+> {
+  override state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  override componentDidCatch() {
+    this.props.onError()
+  }
+
+  override render() {
+    return this.state.failed ? (
+      <InstalledTools tools={null} />
+    ) : (
+      this.props.children
+    )
+  }
+}
+
 function SettingsTab({ entry }: { entry: ApiAgent }) {
   // What the cards show before their data is here: all that the agent gives.
   const pendingTrigger = triggerCard(entry, {
@@ -221,6 +259,7 @@ function SettingsTab({ entry }: { entry: ApiAgent }) {
     nowMs: 0,
   })
   const workspace = workspaceCard(entry)
+  const client = useQueryClient()
   return (
     <div data-slot="agent-settings" className="grid gap-3">
       <React.Suspense fallback={<TriggerPanel card={pendingTrigger} pending />}>
@@ -232,7 +271,25 @@ function SettingsTab({ entry }: { entry: ApiAgent }) {
       >
         <BudgetCardLoaded entry={entry} />
       </React.Suspense>
-      {workspace !== null && <WorkspacePanel card={workspace} />}
+      {workspace !== null && (
+        <WorkspacePanel
+          card={workspace}
+          tools={
+            <WorkspaceToolsBoundary
+              onError={() =>
+                client.removeQueries({
+                  queryKey: workspaceToolsQuery(entry.id).queryKey,
+                  exact: true,
+                })
+              }
+            >
+              <React.Suspense fallback={<InstalledToolsSkeleton />}>
+                <WorkspaceToolsLoaded agentId={entry.id} />
+              </React.Suspense>
+            </WorkspaceToolsBoundary>
+          }
+        />
+      )}
       <ToolsPanel servers={toolServers(entry)} />
     </div>
   )

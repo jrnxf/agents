@@ -21,6 +21,11 @@ import { createDb, type Db } from "../db/pool"
 import * as schema from "../db/schema"
 import { addRunCost, createRun, getRun } from "../db/runs"
 import { sumCostByAgent } from "../db/usage"
+import {
+  failureClass,
+  readFailureCause,
+  runLimitFacts,
+} from "../runs/failure-cause"
 import type { ModelRefusalEvent, ServiceLineEvent } from "../runtime/events"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -144,7 +149,12 @@ async function newRun(pool: "plan" | "api" = "plan") {
 
 async function openProxy(
   run: Partial<ModelProxyRun> & { pool?: "plan" | "api" } = {},
-  extra: { logs?: string[]; lines?: ServiceLineEvent[]; db?: Db } = {}
+  extra: {
+    logs?: string[]
+    lines?: ServiceLineEvent[]
+    db?: Db
+    holdWaitMs?: number
+  } = {}
 ) {
   const pool = run.pool ?? "plan"
   const { id, agentId } = await newRun(pool)
@@ -155,6 +165,7 @@ async function openProxy(
     upstream: upstream.url.origin,
     log: (line) => extra.logs?.push(line),
     onLine: (_, line) => extra.lines?.push(line),
+    holdWaitMs: extra.holdWaitMs,
   })
   const opened = await proxy.open(id, {
     agentId,
@@ -171,6 +182,7 @@ async function openProxy(
       path?: string
       method?: string
       headers?: Record<string, string>
+      signal?: AbortSignal
     } = {}
   ) =>
     fetch(`http://localhost${init.path ?? "/v1/messages?beta=true"}`, {
@@ -184,6 +196,7 @@ async function openProxy(
         }),
         ...init.headers,
       },
+      signal: init.signal,
       ...(init.method === "GET"
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
@@ -474,7 +487,10 @@ describe("the rules", () => {
 
   // Bug: parallel requests all pass the cap check before the first reply
   // ends, so the run spends the cap several times over.
-  test("an open request holds its worst cost against the cap", async () => {
+  // Bug: after Send now cut a reply, the next request got 429 until the cut
+  // reply ended. `claude` backed off, so the next turn waited up to twice as
+  // long as the cut reply, and the run failed after 10 tries.
+  test("a request waits for a cut reply that holds the cap, then goes", async () => {
     // Each request alone fits the cap, two together do not.
     const big = { ...message(), max_tokens: 64_000 }
     const worst = replyCostUsd("claude-sonnet-5-5", {
@@ -493,20 +509,95 @@ describe("the rules", () => {
       await held
       return streamed()
     }
+    const cut = new AbortController()
+    const first = send(big, { signal: cut.signal }).catch(() => null)
+    while (seen.length === 0) await Bun.sleep(5)
+    cut.abort()
+    await first
+    const second = send(big)
+    await Bun.sleep(100)
+    // The cut reply still holds its worst cost: the second request waits,
+    // and the weekly budget sees the open request too (M4 6.11).
+    expect(seen).toHaveLength(1)
+    expect(proxy.pending.agent(agentId)).toBeGreaterThanOrEqual(worst)
+    expect(proxy.pending.pool("plan")).toBeGreaterThanOrEqual(worst)
+    answer = streamed
+    release()
+    const next = await second
+    expect(next.status).toBe(200)
+    await next.text()
+    expect(seen).toHaveLength(2)
+    // At the end the run row holds the cost, and nothing is counted twice.
+    await proxy.close(runId)
+    expect((await getRun(db, runId))?.costUsd).toBeCloseTo(usageCost * 2, 6)
+    expect(proxy.pending.agent(agentId)).toBe(0)
+  })
+
+  // Bug: two requests that wait wake on the end of one reply, and both pass
+  // the cap check before either holds its worst cost.
+  test("two requests that wait for one reply go one at a time", async () => {
+    const big = { ...message(), max_tokens: 64_000 }
+    const worst = replyCostUsd("claude-sonnet-5-5", {
+      inputTokens: 0,
+      outputTokens: 64_000,
+      cacheReadTokens: 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 0,
+    })
+    const { send } = await openProxy({ maxUsd: worst * 1.5 })
+    const gates: (() => void)[] = []
+    answer = async () => {
+      await new Promise<void>((resolve) => gates.push(resolve))
+      return streamed()
+    }
+    const first = send(big)
+    while (seen.length === 0) await Bun.sleep(5)
+    const second = send(big)
+    const third = send(big)
+    await Bun.sleep(100)
+    expect(seen).toHaveLength(1)
+    gates[0]!()
+    await (await first).text()
+    await Bun.sleep(100)
+    // One of the two goes, and the other waits for it.
+    expect(seen).toHaveLength(2)
+    gates[1]!()
+    while (gates.length < 3) await Bun.sleep(5)
+    expect(seen).toHaveLength(3)
+    gates[2]!()
+    const replies = await Promise.all([second, third])
+    expect(replies.map((reply) => reply.status)).toEqual([200, 200])
+    await Promise.all(replies.map((reply) => reply.text()))
+  })
+
+  // Bug: a request that waits for room under the cap never gets an answer,
+  // so `claude` hangs until its own 10m timeout.
+  test("a request that waits past the hold wait gets 429", async () => {
+    const big = { ...message(), max_tokens: 64_000 }
+    const worst = replyCostUsd("claude-sonnet-5-5", {
+      inputTokens: 0,
+      outputTokens: 64_000,
+      cacheReadTokens: 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 0,
+    })
+    const { send } = await openProxy(
+      { maxUsd: worst * 1.5 },
+      { holdWaitMs: 50 }
+    )
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    answer = async () => {
+      await held
+      return streamed()
+    }
     const first = send(big)
     while (seen.length === 0) await Bun.sleep(5)
     const second = await send(big)
     expect(second.status).toBe(429)
-    // The weekly budget sees the open request too (M4 6.11).
-    expect(proxy.pending.agent(agentId)).toBeGreaterThanOrEqual(worst)
-    expect(proxy.pending.pool("plan")).toBeGreaterThanOrEqual(worst)
+    expect(seen).toHaveLength(1)
     release()
     await (await first).text()
-    expect(seen).toHaveLength(1)
-    // At the end the run row holds the cost, and nothing is counted twice.
-    await proxy.close(runId)
-    expect((await getRun(db, runId))?.costUsd).toBeCloseTo(usageCost, 6)
-    expect(proxy.pending.agent(agentId)).toBe(0)
   })
 
   // Bug: a database error at the write of a record loses the cost of the
@@ -922,3 +1013,144 @@ function failingRecords(fail: () => Error | null): Db {
   })
   return { ...db, pool, orm: drizzle({ client: pool, schema }) }
 }
+
+// The typed cause of a failed run (docs/specs/run-failure.md), from a real
+// error reply of the model API through the proxy record.
+describe("the failure cause", () => {
+  // Bug: the run page cannot pick the next action without a guess at the
+  // error text, as the run keeps no status and no error type of its call.
+  test.each([
+    {
+      status: 401,
+      type: "authentication_error",
+      text: "invalid x-api-key",
+      class: "credential",
+    },
+    {
+      status: 402,
+      type: "billing_error",
+      text: "Your credit balance is too low",
+      class: "credential",
+    },
+    {
+      status: 429,
+      type: "rate_limit_error",
+      text: "Number of request tokens has exceeded your per-minute rate limit",
+      class: "unreachable",
+    },
+    {
+      status: 529,
+      type: "overloaded_error",
+      text: "Overloaded",
+      class: "unreachable",
+    },
+    {
+      status: 400,
+      type: "invalid_request_error",
+      text: "prompt is too long: 210000 tokens > 200000 maximum",
+      class: "input",
+    },
+  ] as const)(
+    "a $status $type of the model API gives the class $class",
+    async (frame) => {
+      const { send, proxy, runId } = await openProxy()
+      answer = () =>
+        Response.json(
+          {
+            type: "error",
+            error: { type: frame.type, message: frame.text },
+            request_id: "req_011CVfake",
+          },
+          { status: frame.status, headers: { "request-id": "req_011CVfake" } }
+        )
+      const reply = await send(message())
+      expect(reply.status).toBe(frame.status)
+      await reply.text()
+      await proxy.close(runId)
+      const cause = await readFailureCause(
+        db,
+        runId,
+        { kind: "model_api", facts: {}, sandboxed: true, since: null },
+        () => undefined
+      )
+      expect(cause).toMatchObject({
+        layer: "model_api",
+        status: frame.status,
+        errorType: frame.type,
+        upstreamRequestId: "req_011CVfake",
+        limits: [],
+      })
+      expect(cause.requestId).not.toBeNull()
+      expect(failureClass(cause)).toBe(frame.class)
+    }
+  )
+
+  // Bug: an overloaded_error event after the status 200 of a stream gave
+  // the class input, a later 200 of a side model hid the failed call, and a
+  // failed call of an earlier stream counted for the next one.
+  test("an error event in a stream gives its class, and only its own stream counts", async () => {
+    const { send, proxy, runId } = await openProxy({
+      models: ["sonnet", "haiku"],
+    })
+    answer = () =>
+      new Response(
+        `event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } })}\n\n`,
+        { headers: { "content-type": "text/event-stream" } }
+      )
+    await (await send(message())).text()
+    answer = () => streamed()
+    await (await send(message("claude-haiku-5-5"))).text()
+    await proxy.close(runId)
+    const input = { kind: "model_api", facts: {}, sandboxed: true } as const
+    const cause = await readFailureCause(
+      db,
+      runId,
+      { ...input, since: null },
+      () => undefined
+    )
+    expect(cause).toMatchObject({
+      layer: "model_api",
+      status: 200,
+      errorType: "overloaded_error",
+    })
+    expect(failureClass(cause)).toBe("unreachable")
+    const next = await readFailureCause(
+      db,
+      runId,
+      { ...input, since: new Date(Date.now() + 60_000) },
+      () => undefined
+    )
+    expect(next).toMatchObject({ layer: "model_api", status: null })
+  })
+
+  test("a run that the proxy refused at its spend cap gives the class limit", async () => {
+    const maxUsd = usageCost / 2
+    const { send, proxy, runId } = await openProxy({ maxUsd })
+    answer = streamed
+    await (await send(message())).text()
+    const capped = await send(message())
+    expect(capped.status).toBe(402)
+    await capped.text()
+    await proxy.close(runId)
+    const cause = await readFailureCause(
+      db,
+      runId,
+      {
+        kind: "model_api",
+        facts: runLimitFacts("run_spend", maxUsd, null),
+        sandboxed: true,
+        since: null,
+      },
+      () => undefined
+    )
+    expect(cause).toMatchObject({
+      layer: "model_proxy",
+      status: 402,
+      errorType: "invalid_request_error",
+    })
+    expect(cause.limits.map((limit) => [limit.limit, limit.held])).toEqual([
+      ["run_spend", true],
+    ])
+    expect(failureClass(cause)).toBe("limit")
+  })
+})

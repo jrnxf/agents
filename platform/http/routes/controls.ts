@@ -1,7 +1,13 @@
 import { z } from "zod"
 
+import { AttachmentError, type Attachments } from "../../attachments/service"
 import { ApprovalError, createApprovals } from "../../controls/approvals"
 import { createCanceller, CancelError } from "../../controls/cancel"
+import {
+  ChatRefusedError,
+  createFollowUps,
+  FollowUpError,
+} from "../../controls/follow-up"
 import { createRetrier, RetryError } from "../../controls/retry"
 import { createSteerer, SteerError } from "../../controls/steer"
 import type { ApprovalRecord } from "../../db/approvals"
@@ -12,16 +18,39 @@ import type { Sandbox } from "../../sandbox"
 import type {
   AnswerApprovalResponse,
   ApiApproval,
+  BudgetOverrideResponse,
   CancelRunResponse,
+  FollowUpResponse,
   RemoveSteerResponse,
   RetryRunResponse,
+  SendNowResponse,
   SteerRunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
-import { parseBody, readBody, toApiRun, uuidPattern } from "./runs"
+import { attachmentHttpError } from "./attachments"
+import {
+  parseBody,
+  readBody,
+  runModelFields,
+  toApiRun,
+  uuidPattern,
+} from "./runs"
 
-const steerBody = z.strictObject({ text: z.string() })
-const retryBody = z.strictObject({ from: z.enum(["step", "start"]) })
+const steerBody = z.strictObject({
+  text: z.string(),
+  // Uploads for the message (interactive session spec 5.5).
+  attachments: z.array(z.uuid()).optional(),
+})
+const followUpBody = z.strictObject({
+  text: z.string(),
+  // Uploads for the first message of the follow-up (spec 5.5).
+  attachments: z.array(z.uuid()).optional(),
+  ...runModelFields,
+})
+const retryBody = z.strictObject({
+  from: z.enum(["step", "start"]),
+  ...runModelFields,
+})
 const answerBody = z.strictObject({
   decision: z.enum(["approve", "deny"]),
   note: z.string().optional(),
@@ -66,13 +95,47 @@ function steerHttpError(error: SteerError): HttpError {
       return new HttpError(404, "not_found", error.message)
     case "not_live":
     case "read":
+    case "removed":
     case "dropped":
+    case "in_flight":
+    case "files_gone":
       return new HttpError(409, "conflict", error.message)
   }
 }
 
-// The controls of a run (spec 5.7, 5.8, 5.14): approve, cancel, steer and
-// retry.
+// Send now names the conflict, so the composer can tell the owner why
+// (interactive session spec 6.1).
+function sendNowHttpError(error: SteerError): HttpError {
+  switch (error.reason) {
+    case "not_live":
+    case "read":
+    case "removed":
+    case "dropped":
+    case "in_flight":
+    case "files_gone":
+      return new HttpError(409, error.reason, error.message)
+    case "bad_request":
+    case "not_found":
+      return steerHttpError(error)
+  }
+}
+
+function steerIdOf(params: Record<string, string>): string {
+  const steerId = params.steerId ?? ""
+  if (!uuidPattern.test(steerId)) {
+    throw new HttpError(404, "not_found", `No steer with id "${steerId}".`)
+  }
+  return steerId
+}
+
+// A refusal of a follow-up or of a retry of a run of a chat names its check
+// (interactive session 6.1).
+function chatHttpError(error: ChatRefusedError): HttpError {
+  return new HttpError(409, error.code, error.message)
+}
+
+// The controls of a run (spec 5.7, 5.8, 5.14): approve, cancel, steer,
+// retry and follow-up.
 // The Origin and Content-Type checks of every POST and DELETE are in
 // guards.ts.
 export function controlRoutes(deps: {
@@ -80,11 +143,13 @@ export function controlRoutes(deps: {
   executor: Executor
   registry: Registry
   sandbox?: Sandbox
+  attachments?: Attachments
 }): Route[] {
   const canceller = createCanceller(deps)
   const steerer = createSteerer(deps)
   const approvals = createApprovals(deps)
   const retrier = createRetrier(deps)
+  const followUps = createFollowUps(deps)
   return [
     {
       method: "POST",
@@ -132,19 +197,48 @@ export function controlRoutes(deps: {
       },
     },
     {
+      // "Start past the limit" (docs/specs/run-failure.md 4.3). The service
+      // has no user identity, so the owner made it.
+      method: "POST",
+      path: "/api/runs/:id/budget-override",
+      handler: async ({ params }) => {
+        const id = runId(params)
+        const answer = await deps.executor.overrideBudget(id, "owner")
+        if (answer.kind === "not_found") {
+          throw new HttpError(404, "not_found", `No run with id "${id}".`)
+        }
+        if (answer.kind === "not_held") {
+          throw new HttpError(
+            409,
+            "conflict",
+            "The run is not queued, or no budget limit holds it now."
+          )
+        }
+        const body: BudgetOverrideResponse = { run: toApiRun(answer.run) }
+        return json(body)
+      },
+    },
+    {
       method: "POST",
       path: "/api/runs/:id/retry",
       handler: async ({ params, request }) => {
         const id = runId(params)
-        const { from } = parseBody(retryBody, await readBody(request))
+        const { from, ...choice } = parseBody(
+          retryBody,
+          await readBody(request)
+        )
         try {
-          const run = await retrier.retry(id, from)
+          const run = await retrier.retry(id, from, choice)
           const body: RetryRunResponse = { run: toApiRun(run) }
           return json(body, { status: 201 })
         } catch (error) {
+          if (error instanceof ChatRefusedError) throw chatHttpError(error)
           if (error instanceof RetryError) {
             if (error.reason === "unavailable") {
               throw new HttpError(503, "unavailable", error.message)
+            }
+            if (error.reason === "bad_request") {
+              throw new HttpError(400, "bad_request", error.message)
             }
             throw error.reason === "not_found"
               ? new HttpError(404, "not_found", error.message)
@@ -159,15 +253,65 @@ export function controlRoutes(deps: {
     },
     {
       method: "POST",
+      path: "/api/runs/:id/follow-up",
+      handler: async ({ params, request }) => {
+        const id = runId(params)
+        const { text, attachments, ...choice } = parseBody(
+          followUpBody,
+          await readBody(request)
+        )
+        try {
+          const run = await followUps.followUp(
+            id,
+            text,
+            choice,
+            attachments ?? []
+          )
+          const body: FollowUpResponse = { run: toApiRun(run) }
+          return json(body, { status: 201 })
+        } catch (error) {
+          if (error instanceof ChatRefusedError) throw chatHttpError(error)
+          if (error instanceof AttachmentError) {
+            throw attachmentHttpError(error)
+          }
+          if (error instanceof FollowUpError) {
+            switch (error.reason) {
+              case "not_found":
+                throw new HttpError(404, "not_found", error.message)
+              case "bad_request":
+                throw new HttpError(400, "bad_request", error.message)
+              case "conflict":
+                throw new HttpError(409, "conflict", error.message)
+              case "unavailable":
+                throw new HttpError(503, "unavailable", error.message)
+            }
+          }
+          if (error instanceof RunRejectedError) {
+            throw new HttpError(503, "unavailable", error.message)
+          }
+          throw error
+        }
+      },
+    },
+    {
+      method: "POST",
       path: "/api/runs/:id/steer",
       handler: async ({ params, request }) => {
         const id = runId(params)
-        const { text } = parseBody(steerBody, await readBody(request))
+        const { text, attachments } = parseBody(
+          steerBody,
+          await readBody(request)
+        )
         try {
-          const body: SteerRunResponse = await steerer.steer(id, text)
+          const body: SteerRunResponse = await steerer.steer(
+            id,
+            text,
+            attachments
+          )
           return json(body)
         } catch (error) {
           if (error instanceof SteerError) throw steerHttpError(error)
+          if (error instanceof AttachmentError) throw attachmentHttpError(error)
           throw error
         }
       },
@@ -179,20 +323,30 @@ export function controlRoutes(deps: {
       path: "/api/runs/:id/steer/:steerId",
       handler: async ({ params }) => {
         const id = runId(params)
-        const steerId = params.steerId ?? ""
-        if (!uuidPattern.test(steerId)) {
-          throw new HttpError(
-            404,
-            "not_found",
-            `No steer with id "${steerId}".`
-          )
-        }
+        const steerId = steerIdOf(params)
         try {
           await steerer.remove(id, steerId)
           const body: RemoveSteerResponse = { id: steerId, state: "removed" }
           return json(body)
         } catch (error) {
           if (error instanceof SteerError) throw steerHttpError(error)
+          throw error
+        }
+      },
+    },
+    {
+      // Send now (interactive session spec 5.3). No body.
+      method: "POST",
+      path: "/api/runs/:id/steer/:steerId/now",
+      handler: async ({ params }) => {
+        const id = runId(params)
+        const steerId = steerIdOf(params)
+        try {
+          await steerer.sendNow(id, steerId)
+          const body: SendNowResponse = { id: steerId, state: "sending" }
+          return json(body)
+        } catch (error) {
+          if (error instanceof SteerError) throw sendNowHttpError(error)
           throw error
         }
       },

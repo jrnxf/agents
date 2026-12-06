@@ -3,14 +3,18 @@
 // file imports no SDK type. The SDK runner in sdk-runner.ts is the one that
 // talks to the Agent SDK.
 
+import type { UUID } from "node:crypto"
+
 import type {
   Agent,
+  Effort,
   PromptContext,
   ToolName,
   ToolSandbox,
   ToolStore,
 } from "../define"
 import type {
+  AttachmentRef,
   JsonObject,
   ServiceLineEvent,
   PlatformEvent,
@@ -19,6 +23,7 @@ import type {
 import type { CallApprovals, ToolLedger } from "./ledger"
 import type { MapperState } from "./map-events"
 import type { RunContainer } from "./sandboxed"
+import type { ToolFailureFacts } from "./tool-failure"
 
 /** One call of an agent tool, as the policy hook sees it. */
 export type ToolCall = {
@@ -42,9 +47,54 @@ export type ToolDecider = (
   call: ToolCall
 ) => ToolDecision | Promise<ToolDecision>
 
+/**
+ * An image of the owner, as a base64 block of the Messages API (interactive
+ * session spec 5.5). The block goes before the text block of its message.
+ */
+export type ImageBlock = {
+  type: "image"
+  source: {
+    type: "base64"
+    media_type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    data: string
+  }
+}
+
+/**
+ * What a message of the owner sends besides its text: its images, and one
+ * `Attached:` line for each file that the service wrote into the sandbox.
+ */
+export type MessageAttachments = { images: ImageBlock[]; lines: string[] }
+
+/**
+ * A held steer of an earlier stream, as the log keeps it (spec 5.3). `lines`
+ * are the `Attached:` lines of its files in the sandbox. `images` are the
+ * image blocks of a steer with no text and no files: its push again sends
+ * them (5.5).
+ */
+export type HeldSteer = { text: string; lines: string[]; images: ImageBlock[] }
+
+/** A steer with its attachments. The service claimed them under `id`. */
+export type SteerMessage = MessageAttachments & {
+  id: UUID
+  refs: AttachmentRef[]
+}
+
+/**
+ * The run of a stream. `model` and `effort` are the stored ones of the run
+ * (interactive session spec 5.6). With no model, the stream takes the model
+ * of the agent. With no effort, it sends none.
+ */
+export type StreamRun = {
+  id: string
+  number?: number
+  model?: string
+  effort?: Effort | null
+}
+
 export type StartRunInput = {
   agent: Agent
-  run: { id: string; number?: number }
+  run: StreamRun
   context: PromptContext
   decide?: ToolDecider
   /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
@@ -67,6 +117,23 @@ export type StartRunInput = {
    * With it, the child runs there with its built-in tools.
    */
   container?: RunContainer
+  /**
+   * The attachments of the first user message of the stream: of the first
+   * message of the run, or of the notes that a resume carries.
+   */
+  attachments?: MessageAttachments
+  /**
+   * True for a run that a person started, or a follow-up or a retry of one
+   * (interactive session 5.1). Its system prompt says that a person reads it.
+   */
+  interactive?: boolean
+  /**
+   * The lowest seq of the stream: one past the last event in the log of the
+   * run. The service writes events before a stream, as the `sandbox` event
+   * at the open (interactive session 5.7), and the stream must not reuse
+   * their seq. The default is 1.
+   */
+  firstSeq?: number
 }
 
 /** A new stream of a run after a defer, from the state that the last one saved. */
@@ -91,9 +158,39 @@ export type RunFailure =
       message: string
       toolName: string
       toolUseId: string | null
+      /** The layer and the status of the service that failed, when known. */
+      facts?: ToolFailureFacts
     }
   /** The last result is an error, for example error_max_turns. */
-  | { kind: "result"; message: string; subtype: string }
+  | {
+      kind: "result"
+      message: string
+      subtype: string
+      /**
+       * The terminal reason of an error result of subtype "success", such
+       * as prompt_too_long. Absent for another result.
+       */
+      terminalReason?: string | null
+      /** The api_error_status of that result, as for model_api. */
+      status?: number | null
+    }
+  /**
+   * The model API answered with an error, for example a 401 for a revoked
+   * plan token, a 402 from the spend cap of the model proxy, a 429 for the
+   * plan limit or a 529. `claude` 2.1.332 ends such a run with a result of
+   * subtype "success", is_error true and terminal reason api_error. The
+   * message is the text of that result.
+   */
+  | {
+      kind: "model_api"
+      message: string
+      /**
+       * The api_error_status of the result. Null for a stream from the
+       * sandbox, as code there can forge it: the record of the model proxy
+       * gives the status of such a run.
+       */
+      status?: number | null
+    }
   /**
    * The child failed or ended with no result. The detail holds the full
    * error and the facts of the start, null when the child threw nothing.
@@ -101,7 +198,11 @@ export type RunFailure =
   | { kind: "process"; message: string; detail?: string | null }
 
 /** A steer that got an id and never entered the context of the model. */
-export type UndeliveredSteer = { id: string; text: string }
+export type UndeliveredSteer = {
+  id: string
+  text: string
+  attachments?: AttachmentRef[]
+}
 
 /**
  * The answer of removeSteer. "removed": the CLI dropped it from its queue,
@@ -110,6 +211,21 @@ export type UndeliveredSteer = { id: string; text: string }
  * of this stream has the id.
  */
 export type SteerRemoval = "removed" | "read" | "dropped" | "not_found"
+
+/**
+ * The answer of sendNow (interactive session spec 5.3). "sending": the
+ * runner interrupts the turn in flight, or pushes a held steer again.
+ * "in_flight": another Send now waits for its interrupt result. "not_live":
+ * the stream takes no more input. The rest as for SteerRemoval.
+ */
+export type SendNowAnswer =
+  | "sending"
+  | "read"
+  | "removed"
+  | "dropped"
+  | "in_flight"
+  | "not_live"
+  | "not_found"
 
 type OutcomeBase = {
   /** The session of the stream, null when the child never reported one. */
@@ -155,14 +271,25 @@ export type RunHandle = {
    * RunNotLiveError when the run takes no more input. The steer event comes
    * at once, and steer.read comes when the model gets the message, before
    * the step.start of that call. A steer that the model never reads is in
-   * the undeliveredSteers of the outcome.
+   * the undeliveredSteers of the outcome. A steer with attachments has the
+   * id under which the service claimed them.
    */
-  steer(text: string): { id: string }
+  steer(text: string, message?: SteerMessage): { id: string }
   /**
    * Takes a steer back before the model reads it. A removed steer gets a
    * steer.remove event.
    */
   removeSteer(id: string): Promise<SteerRemoval>
+  /**
+   * Stops the turn in flight and runs the queued steers next, in the same
+   * session, as a turn of their own (interactive session spec 5.3). It is
+   * not a stop: the run goes on. A held steer is pushed again with no
+   * interrupt. `held` is a held steer of an earlier stream of the run, from
+   * the log: the stream does not know it, and pushes its text again. A
+   * runner with no turns of its own, as a test double, may leave it out,
+   * and the executor then answers not_live.
+   */
+  sendNow?(id: string, held?: HeldSteer): Promise<SendNowAnswer>
   /**
    * Stops the run. The outcome is interrupted. With `now`, the stop for a
    * deploy: the child dies at once, with no SDK interrupt, so the CLI writes
@@ -236,6 +363,31 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
       deferred: end.deferred,
     }
   }
+  // A result of subtype "success" that is an error is no schema failure.
+  // With terminal reason api_error, the model API answered with an error,
+  // and the text of the result is the cause. Another reason, such as
+  // prompt_too_long, fails again on the same input, so it stays a result
+  // failure, with the text of the result as its message.
+  const errorText =
+    lastResult.status === "error" && lastResult.subtype === "success"
+      ? (lastResult.text ?? "")
+      : ""
+  if (
+    lastResult.status === "error" &&
+    lastResult.subtype === "success" &&
+    lastResult.terminalReason === "api_error"
+  ) {
+    return {
+      ...base,
+      status: "failed",
+      failure: {
+        kind: "model_api",
+        message: errorText || "The model API returned an error.",
+        status: lastResult.apiErrorStatus ?? null,
+      },
+      result: lastResult,
+    }
+  }
   if (lastResult.status === "error") {
     const errors = lastResult.errors.join("; ")
     return {
@@ -244,7 +396,16 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
       failure: {
         kind: "result",
         subtype: lastResult.subtype,
-        message: `The run ended with ${lastResult.subtype}${errors ? `: ${errors}` : "."}`,
+        message:
+          errorText !== ""
+            ? `The run ended with an error: ${errorText}`
+            : `The run ended with ${lastResult.subtype}${errors ? `: ${errors}` : "."}`,
+        ...(lastResult.subtype === "success"
+          ? {
+              terminalReason: lastResult.terminalReason,
+              status: lastResult.apiErrorStatus ?? null,
+            }
+          : {}),
       },
       result: lastResult,
     }

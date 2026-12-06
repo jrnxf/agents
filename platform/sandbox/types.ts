@@ -53,6 +53,27 @@ export const MODEL_PORT = 3129
  * (M4 6.12). The service compares it with the version of its SDK.
  */
 export const CLAUDE_LABEL = "agents.claude"
+/**
+ * The label of an image that holds the command prefix of the Bash tool
+ * (sandbox/live-output). The service sets the prefix, so an image without it
+ * fails every Bash call.
+ */
+export const LIVE_OUTPUT_LABEL = "agents.live-output"
+/**
+ * The label of an image that holds the hash of its build files: the
+ * Containerfile and each file that it copies (image-fit.ts). The service
+ * refuses an image whose hash is not the hash of its own build files.
+ */
+export const BUILD_LABEL = "agents.build"
+
+/** The labels of an image that the fit check (image-fit.ts) reads. */
+export type ImageLabels = {
+  /** The `claude` version, or null when the image has no such label. */
+  claude: string | null
+  liveOutput: boolean
+  /** The hash of the build files, or null when the image has none. */
+  build: string | null
+}
 
 /**
  * One process in the container, with its standard input and output open to
@@ -143,7 +164,7 @@ export interface Sandbox {
   /**
    * True when the container of a run has the mount and the relay of the
    * model proxy of `spec`, or none when `spec` has no model. False when the
-   * run has no container. The image of the container is for `claudeVersion`
+   * run has no container. The image of the container is for `imageLabels`
    * to check.
    */
   fits(runId: string, spec: SandboxSpec): Promise<boolean>
@@ -175,10 +196,10 @@ export interface Sandbox {
     options: AttachOptions
   ): AttachedProcess
   /**
-   * The value of the `CLAUDE_LABEL` of the image of the container of a run,
-   * or null when the image has none (M4 6.12). The container need not run.
+   * The labels of the image of the container of a run that the fit check
+   * reads (M4 6.12, image-fit.ts). The container need not run.
    */
-  claudeVersion(runId: string): Promise<string | null>
+  imageLabels(runId: string): Promise<ImageLabels>
   /**
    * The bytes of a file in the volume, or undefined when it does not exist. A
    * file over `maxBytes` is a `too_large` error, and the service takes no more
@@ -195,6 +216,26 @@ export interface Sandbox {
    * that cannot hold a file is a `bad_path` error.
    */
   writeFile(runId: string, path: string, bytes: Uint8Array): Promise<void>
+  /**
+   * Creates a new file in `dir`, for a file that the owner attached
+   * (interactive session spec 4.3). Unlike writeFile, it follows no symbolic
+   * link and never replaces an entry: it returns false when an entry has the
+   * name, and the caller takes the next name. A `dir` that is a link or not a
+   * folder is a `bad_path` error. `dir` is absolute and in /work.
+   */
+  writeNewFile(
+    runId: string,
+    dir: string,
+    name: string,
+    bytes: Uint8Array
+  ): Promise<boolean>
+  /**
+   * Removes the plain file `name` in `dir`, for the file of a steer that the
+   * owner took back (interactive session spec 5.5). It follows no symbolic
+   * link: it returns false when the entry is gone, is a link or is not a
+   * plain file. A `dir` that is a link or not a folder is a `bad_path` error.
+   */
+  removeFile(runId: string, dir: string, name: string): Promise<boolean>
   /**
    * Copies the volume of one run into a new volume for another run, for a
    * retry from the failed step (M4 6.5). The copy runs on `image`, the image

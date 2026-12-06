@@ -28,7 +28,7 @@ M4 gives the platform one new capability: a sandbox with a workspace for each ru
 | Milestone | What M4 needs from it | Without it |
 |---|---|---|
 | V1 | Everything: the runner, the ledger, approvals, recovery, the budget, the UI | M4 cannot start. V1 is built, and checkpoint E (the 7-day digest run) is still open |
-| M2 | The public path for webhooks. A GitHub event (an issue with a label, a review comment) can then start a run | M4 starts runs by hand and on a schedule. The task text comes from the owner |
+| M2 | The public path for webhooks. A GitHub event (an issue with a label, a review comment) can then start a run. The issue label trigger (6.13) uses it | M4 starts runs by hand and on a schedule. The task text comes from the owner |
 | M3 | Nothing that M4 must have. The Plan part of the transcript would show the plan of the agent | The plan of the agent is plain text in the transcript |
 
 M4 does not spec M2 or M3. Two points of this spec are written so that M2 can join with no change: the task text is treated as not trusted (section 4), and the branch name comes from the run, not from the trigger (6.7).
@@ -158,7 +158,7 @@ Read on 2026-11-30. The SDK types are those of the pinned package, `node_modules
 | F26 | A pull request that a personal token or an App token opens starts workflow runs. One that `GITHUB_TOKEN` opens does not | https://docs.github.com/en/actions/using-workflows/triggering-a-workflow |
 | F27 | "Create a reference" (`POST /repos/{owner}/{repo}/git/refs`) makes a new reference. A move of a reference is a separate endpoint, "Update a reference" (`PATCH`). The page lists 201, 409 and 422 and does not say which one a reference that exists gets. Blobs, trees and commits have create endpoints of their own, so a branch can be made with no `git push` | https://docs.github.com/en/rest/git/refs#create-a-reference, https://docs.github.com/en/rest/git/trees |
 | F28 | `spawnClaudeCodeProcess` returns a process with a standard input and a standard output, and the SDK speaks to `claude` only through them. In-process servers (`createSdkMcpServer`) "are not affected" by how the other MCP servers reach `claude` | `sdk.d.ts`, `SpawnedProcess`, `mcpServers` |
-| F29 | The stream message `tool_progress` of a running tool call holds the call id, the tool name and `elapsed_time_seconds`. It holds no output | `sdk.d.ts`, `SDKToolProgressMessage` |
+| F29 | The stream message `tool_progress` of a running tool call holds the call id, the tool name and `elapsed_time_seconds`. It holds no output. A live run of `claude` 2.1.332 with a 12 s foreground Bash call sent no `tool_progress` at all | `sdk.d.ts`, `SDKToolProgressMessage`; `tests/fixtures/sdk/sandbox-builtins.jsonl` |
 | F30 | SDK 0.3.332 ships `claude` 2.1.332 as a binary in a package for each platform. Its `manifest.json` gives the version and a checksum for each platform | `node_modules/@anthropic-ai/claude-agent-sdk/manifest.json`, `package.json` (`claudeCodeVersion`, `optionalDependencies`) |
 | F31 | Docker Sandboxes keep the model credential on the host: "The real credential stays on the host when proxy management is active". A proxy on the host "overwrites the auth header on HTTPS requests before forwarding", and "the agent sees only a sentinel like `proxy-managed`". The page lists the OAuth sign-in of Claude Code as supported, and says "the token never enters the sandbox" | https://docs.docker.com/ai/sandboxes/configuration/credentials/, read on 2026-12-04 |
 | F32 | The vendor's legal page says that developers "may not collect, store, or intermediate Claude.ai credentials or session tokens", and that the plan limits assume "ordinary, individual usage of Claude Code and the Agent SDK". The vendor documents a plan token in an env variable for scripts. The author of this change did not open these two pages: the quotes come from the note of the sign-in question of 2026-12-04 | https://code.claude.com/docs/en/legal-and-compliance, https://code.claude.com/docs/en/authentication |
@@ -225,7 +225,7 @@ Each one must hold when the model obeys X1 and when X2 runs. With design B the `
 | G1 | No process in the sandbox reads A1 or A2 | Nothing of the host is mounted but the workspace volume and the folder with the two proxy sockets. The container has no network. The service stays outside. The `claude` child is inside, and its env holds no secret: the model credential there is a placeholder (6.11) |
 | G2 | No process in the sandbox reaches A3 | `--network none`. The only ways out are the egress proxy, which refuses private, loopback and link-local addresses (6.8), and the model proxy, which sends only to the model API (6.11) |
 | G3 | A4, each token made from it, and the model credential never enter the sandbox | The service clones and pushes from its own bare repository. Commits cross as a bundle file (6.7, C7). The model proxy on the host adds the model credential to each request (6.11) |
-| G4 | A run can change one thing on GitHub: it can create one new branch under `agent/` in the one repository of the run, and open one pull request from it. It cannot update or delete a branch that exists | The token of each call names that one repository, lives one hour and has no Workflows and no Administration permission. The service makes the branch with "Create a reference" and never calls "Update a reference" (F27). The service has no code that updates or deletes a reference, and a test holds that. `pr.open` is the only tool that uses a write token, and the service makes the branch name (6.7) |
+| G4 | A run can change one thing on GitHub: the branch of its chat, under `agent/`, in the one repository of the run. A run whose chat has no branch yet can create that branch and open one pull request from it. A run whose chat has a pull request can move that branch forward by one commit whose parent is the head that the service last wrote, while the pull request is open. No run can update or delete another branch, move the branch of its chat backward, or replace a commit on it. Changed by the [interactive session spec](interactive-session.md) (its 4.2). Before, a run could only create a branch | The token of each call names that one repository, lives one hour and has no Workflows and no Administration permission. The service makes the branch name, and each later run of a chat copies it and the repository from the workspace row. The GitHub client has one update path: the GraphQL mutation `updateRefs`, with a branch under `agent/`, the head that the service recorded after its last write as `beforeOid`, and `force: false`. GitHub moves the branch only from that head, and only as a fast-forward, in one step. The service has no code that deletes a reference. Tests hold each rule. `pr.open` is the only tool that uses a write token (6.7) |
 | G5 | No process in the sandbox can make the service act on GitHub without the owner's approval of the exact commit | The service takes each message of the `claude` child as a request, never as a decision. The handler of `pr.open` runs in the service. The service imports the commits itself, and the handler runs only with an approval that names the imported commit SHA (6.4, 6.7). The built-in tools pass no policy and no ledger: their effects end at the border |
 | G6 | A run cannot take more than its share of A7 | cgroup limits on memory, processors and processes, a disk limit, and a time limit for the run (6.9). The `claude` process counts in them |
 | G7 | Nothing in the sandbox outlives its run by more than the keep time | The sweeper (6.6) |
@@ -428,6 +428,10 @@ Hooks:
 - The platform has one hook, `PreToolUse`, and it runs in the service. It carries the wait of an `ask` tool and denies a tool that is not listed. No guarantee of 4.4 depends on it.
 - A hook in the settings of the repository runs in the container, as part of `claude`. It is code of X2, and the container holds it.
 - The calls of a subagent pass the same hook, and its model requests pass the same model proxy and the same cap.
+- Current rule: a subagent can call no host tool. The hook denies the call when it carries an `agent_id`. A host tool call can wait for the owner or for the budget. The wait ends the stream, and a resume cannot go back into a subagent, so its Agent call would get no result.
+- Target rule, for the day an agent has a host tool that runs with no question: a subagent may call such a tool. A call that can wait is denied, and the denial tells the subagent to hand the request to the main agent. The hook decides whether a call can wait, before the handler runs, so a call never starts a wait inside a subagent.
+- A subagent that runs in the background (`run_in_background`) keeps the run open. With `claude` 2.1.332, the stream stays open after the input closes, until the subagent ends and one more turn reads its report. Its calls and model requests pass the same hook, proxy and cap, and the run time limit ends it as any other work (S29). The result of the main turn does not stop its open calls: they stop at their own end, at the task notification of its Agent call, or at the end of the stream. A stop for a deploy kills `claude` with the subagent, and the run goes on at the next start. A defer also stops `claude` with the subagent, so no later turn replaces the pause. The subagent does not come back at the resume. The first message of the resume, or of a retry from the failed step, names the Agent call of each stopped subagent by its tool_use id, says that it sent no report, and tells the model to start the work again if it still needs it. The log does not show the end of a subagent, so a recovery adds each background Agent call of the main model since the last saved state, and marks the list as not sure. For a list with that mark, the message says only that a report that did not come will not come. Each subagent is named at one stream start only. The resume starts with no live subagent.
+- The stream says how many background subagents run now. The mapper writes a `background.agents` event with the count each time it changes: a background Agent call adds one, its task notification takes it away, and the end of the stream sets 0. The event goes into the event log, so a reload and a reconnect give the same clock as a live view. It carries no id, and the count stops at 64, as code in the sandbox can forge calls. The count of the mapper is the source, as it also keeps the steps of the subagent open. The run page keeps the clock of the run running after the result of the main turn while the count is above 0 (E6). A run from before the event has none, so its clock stops at that result as before.
 
 Changes to the platform:
 
@@ -498,7 +502,7 @@ Retry (V1 5.8):
 | The run starts | The service fetches the repository into its mirror (6.7), makes the volume and the container, and clones the base commit into `/work/repo` from a bundle. A failure here fails the run with kind `start` |
 | The run waits (approval, budget) | The container stops. The volume stays. A wait has no time limit and uses no memory. Background processes of the agent do not survive a wait |
 | The run goes on | The container starts again |
-| The run succeeds | The container and the volume go at once. The branch on GitHub holds the work |
+| The run succeeds | The container goes at once. The volume stays for the keep time, for a follow-up (interactive session spec 5.2). The branch on GitHub holds the work. Before that spec, the volume went at once |
 | The run fails or is cancelled | The container goes at once. The volume stays for the keep time, for a retry from the failed step and for a look by the owner |
 | The keep time passes | The sweeper removes the volume |
 
@@ -508,7 +512,7 @@ The sweeper runs at the start of the service and once each hour. It removes:
 - The volume of a run that ended and is past the keep time.
 - Every container and volume with the prefix `agents-run-` and the `agents.instance` label of this service that has no run row, or whose run ended. These are orphans of a crash. An object with another label or with no label belongs to another service, and the sweeper leaves it.
 
-The keep time is a config value, `SANDBOX_KEEP_DAYS`, default 7. No data supports 7.
+The keep time is a config value, `SANDBOX_KEEP_DAYS`, default 7. No data supports 7. It applies to succeeded runs too. When a run waits for disk, the sweeper removes kept volumes before their keep time: those of succeeded runs first, the oldest first (interactive session spec 5.2). A follow-up removes the volume of the run that it continues after the follow-up passes its checkpoint: its `run.start` event and its first step are stored. Until then, a source lease keeps that volume and its mirror refs from every removal path (interactive session spec 5.2).
 
 The sweeper also stops the start of a new run with a workspace when the free disk of the container storage is below a config value. The run stays `queued` with that reason (V1 5.3).
 
@@ -538,8 +542,8 @@ Push and pull request, inside `pr.open`:
 1. In the container: `git bundle create` of `<base>..HEAD`. The handler reads the bytes. The limits of "The intake of a bundle" below apply.
 2. In the mirror: fetch from the bundle with `transfer.fsckObjects`, into a ref that only the service uses.
 3. The service checks: the new head descends from the base commit that it cloned, and the list of changed files comes from its own `git diff` in the mirror.
-4. The service makes the branch `agent/<agent id>/<run number>` with the GitHub API. A ticket run (ticket loop spec) gets the branch `agent/<agent id>/issue-<n>-<attempt>`. The issue number and the attempt come from the run, as a service-side input that the claim code sets. They are never a tool input. The service never uses `git push` (F27). It creates a blob for each changed file, one tree on the base tree, and one commit whose parent is the base commit. The commit names no author and no committer, so GitHub writes the bot user of the App for both and signs the commit. No name or email comes from the workspace, so an agent cannot put the name of the owner on a commit. A retry makes a commit with a new date, so it takes a branch whose head has the same tree and the same one parent as its own. Then it creates the reference. The pull request holds one commit. A change to a submodule fails the call with that reason. The model does not choose the branch name.
-5. The service opens the pull request with the title and the body of the model. The pull request holds no run number and no link to the run, for every run: the repository can be public, and the run URL is a private address. The run page links to the pull request. For a ticket run, the service writes `Closes #<n>` as the first line of the body. The model does not. Before step 4, the service refuses a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL in the title or the body, because a keyword would close an unrelated issue. The commit messages of the workspace never reach GitHub: the one commit of step 4 has the title as its message. The model gets the error, and can reword and try again.
+4. The service makes the branch `agent/<agent id>/<run number>` with the GitHub API. A ticket run (ticket loop spec) gets the branch `agent/<agent id>/issue-<n>-<attempt>`. The issue number and the attempt come from the run, as a service-side input that the claim code sets. They are never a tool input. The service never uses `git push` (F27). It creates a blob for each changed file, one tree on the base tree, and one commit whose parent is the base commit. The commit names no author and no committer, so GitHub writes the bot user of the App for both and signs the commit. No name or email comes from the workspace, so an agent cannot put the name of the owner on a commit. A retry makes a commit with a new date, so it takes a branch whose head has the same tree and the same one parent as its own. Then it creates the reference. The pull request holds one commit when it opens. A later run of the same chat adds one commit for each update (interactive session spec 5.8). A change to a submodule fails the call with that reason. The model does not choose the branch name.
+5. The service opens the pull request with the title and the body of the model. The pull request holds no run number and no link to the run, for every run: the repository can be public, and the run URL is a private address. The run page links to the pull request. For a ticket run and for a run of the issue label trigger (6.13), the service writes `Closes #<n>` as the first line of the body. The model does not. Before step 4, the service refuses a closing keyword (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) before `#` or an issue URL in the title or the body, because a keyword would close an unrelated issue. The commit messages of the workspace never reach GitHub: the one commit of step 4 has the title as its message. The model gets the error, and can reword and try again.
 6. The result is the URL of the pull request.
 
 Evidence: C7 ran steps 1 to 4 against a hostile workspace, and showed that a git command of the service in the workspace would run a program of the workspace (F22 says the same).
@@ -563,16 +567,16 @@ A bundle over a limit fails the call with a message for the model, and the model
 A stop during the GitHub writes. Step 4 and step 5 make several writes: the blobs, the tree, the commit, the reference, then the pull request. The rules:
 
 - A stop for a deploy and a cancel act before the first write and after the last. Between them the handler finishes: the writes take no stop signal, and each request has its own time limit. Reason: a cut between the reference and the pull request leaves a branch with no pull request, and the service has no code that deletes a branch (G4).
-- A hard kill or a GitHub error can still cut the writes. Then the call has a start record and no result. The recovery of 6.5 runs the `reconcile`: a pull request of the branch means done. With none and a branch, the owner gets a rerun card. The rerun reads the commit of the first approval in the mirror, never the workspace, takes the branch that it made (the same tree and the same one parent), and opens the pull request. A branch on another tree stays as it is, and the rerun fails with that reason. So a cut between the two writes ends with one branch and one pull request.
+- A hard kill or a GitHub error can still cut the writes. Then the call has a start record and no result. The recovery of 6.5 runs the `reconcile`: a pull request of the branch means done. With none and a branch, the owner gets a rerun card. The rerun reads the commit of the first approval in the mirror, never the workspace, takes the branch that it made (the same tree and the same one parent), and opens the pull request. A branch on another tree stays as it is, and the rerun fails with that reason. So a cut between the two writes ends with one branch and one pull request. The create also stores a write record with the exact commit before it creates the reference, and records the head in the workspace row after it (interactive session spec 5.8). A rerun takes the branch as its own, and records it, only when its head is the exact commit of the record. Else the rule of the same tree and the same one parent only opens the pull request, and records nothing.
 - If the owner cancels the run after such a cut, the branch stays with no pull request. The service does not delete it, and the end card of the run names the branch. The owner approved that exact commit for this repository, so the branch holds nothing that was not approved. A workflow that runs on a push of any branch has already run for it.
-- A retry of a failed run is a new run with a new number, so it gets a new branch. The branch of the failed run stays.
+- A retry of a failed run is a new run with a new number. A retry from the start of the first run of a chat gets a new branch, and the branch of the failed run stays. A retry from the step keeps the branch of its chat (interactive session spec 5.2).
 
-Retry and the attempt of a ticket run. The generic retry of a run refuses a ticket run, from the start and from the failed step, and names the retry of the ticket as the way. Design B keeps that. Reasons: the branch of a ticket run holds its attempt (`issue-<n>-<attempt>`), and the service cannot move a branch. A retry with the same attempt would meet the branch of the failed attempt with another tree, and fail. A retry that raised the attempt by itself would make a run outside the claim of the ticket (ticket loop spec 5.3). Only the claim code sets the attempt. A test holds the refusal.
+Retry and the attempt of a ticket run. The generic retry of a run refuses a ticket run, from the start and from the failed step, and names the retry of the ticket as the way. Design B keeps that. Reasons: the branch of a ticket run holds its attempt (`issue-<n>-<attempt>`), and the service moves a branch only for a later run of the same chat (interactive session spec 4.2). A ticket run has no follow-up. A retry with the same attempt would meet the branch of the failed attempt with another tree, and fail. A retry that raised the attempt by itself would make a run outside the claim of the ticket (ticket loop spec 5.3). Only the claim code sets the attempt. A test holds the refusal.
 What the App must be:
 
 - Repository permissions: Contents read and write, Pull requests read and write, Issues read, Checks read, Metadata read. Nothing else. No Workflows permission, so GitHub refuses a commit that changes a workflow file (F23). C9 tests it.
 - Installed on the repositories that agents use. The ticket loop spec asks for the repositories of a trigger only. A coding agent run also needs the repository that the owner types at the start (D19). The owner installed the App on all repositories on 2026-12-02, which covers both.
-- No ruleset is needed. The service only creates references (F27), so a bug of the service cannot move a branch that exists. C9 records the error that GitHub gives for a create of a branch that exists. A ruleset on a public repository, such as the one of this repository (`docs/host.md`, Update), is one more guard where it is free.
+- No ruleset is needed for the default branch. The service creates references (F27), and updates only the branch of a chat under `agent/`, by a fast-forward from the head that it recorded (G4, changed by the interactive session spec). So a bug of the service cannot move the default branch. C9 records the error that GitHub gives for a create of a branch that exists. A ruleset on a public repository, such as the one of this repository (`docs/host.md`, Update), is one more guard where it is free.
 
 `docs/host.md` gets these steps. The owner makes the App and puts its key in the host vault. The service checks at start that the App settings are there when an agent has a workspace, as it checks the Claude credential.
 
@@ -654,7 +658,7 @@ What it does with each request:
 | Endpoint | It allows `POST /v1/messages` and `POST /v1/messages/count_tokens`. It refuses every other path and method |
 | Model | It allows the model of the agent definition, and the models of `workspace.models` if the definition names any, for subagents. It refuses another model. An alias such as `sonnet` maps to model ids through one table in the platform, which also holds the price of each id. An id with no price is refused |
 | Credential | It removes every credential header that comes from the sandbox, then adds the credential of the host. See "Sign-in" below |
-| Spend | It reads the token counts of each reply, also of a streamed one, and prices them with the table. It refuses a new request when the run is at its cap (`limits.maxUsd`, 6.9). It allows at most 4 requests of a run at one time. No data supports 4 |
+| Spend | It reads the token counts of each reply, also of a streamed one, and prices them with the table. It refuses a new request when the run is at its cap (`limits.maxUsd`, 6.9). Each open request holds its worst cost (its input and all of `max_tokens`) against the cap. A request that would pass the cap with the open requests waits in the proxy until one ends, then the proxy checks the cap again. After 5m it gets 429. The wait replaced an instant 429: `claude` backs off on a 429, so after Send now cut a reply, the next turn waited up to twice as long as the cut reply, and a cut reply over about 3m failed the run. It allows at most 4 requests of a run at one time. No data supports 4 |
 | Log | One record for each request, in the database: the run, the model, the tokens, the cost, the status. A refused request also writes one line into the transcript, as the egress proxy does. The line names the reason, and never holds a credential or a request body |
 | Secrets | It never returns, logs or stores the credential |
 
@@ -708,6 +712,95 @@ The `claude` binary is part of the `agents-sandbox` image.
 - **The size.** The binary of one platform is 384 MB in the manifest (F30). The image is 645 MB today (3.1), so it grows to about 1 GB. Not measured.
 
 The home folder of `claude` (`/work/.home`) and its config folder (`/work/.claude-config`) are on the volume of the run, not in the image. They count in the disk limit of the workspace.
+
+### 6.13 The issue label trigger
+
+Added on 2026-12-05, after M2 gave the platform its public webhook path. The owner adds a label to an open issue, and a run of the coding agent starts with the issue as its task. The pull request of the run closes the issue when the owner merges it. On 2026-12-06 the owner picked the label `ready-for-builder`, after `ready-for-agent` of the ticket loop, and renamed the agent `builder-agent`.
+
+```ts
+triggers: [
+  manual({ input: { label: "Task", required: true } }),
+  issueLabel({ label: "ready-for-builder", repository: "jrnxf/agents" }),
+],
+```
+
+`issueLabel` makes a webhook trigger of the source `github` (M2 5.3). So the one webhook of the GitHub App reaches it, beside the CI triage and the Dependabot triage, and the receive steps, the relay, the delivery claim and the group key work as for them. Nothing new listens on the network.
+
+The event. A run starts only when all of these hold. Any other delivery gets the outcome `ignored`: no run, no delivery row, and nothing on GitHub.
+
+| Rule | Reason |
+|---|---|
+| The event is `issues` and the action is `labeled` | A label on a pull request comes as a `pull_request` event, so it never starts a run |
+| The name of the added label is the label of the trigger, with no regard to case | The event names the one label that was added, so a later label on an issue that already has the label of the trigger starts nothing |
+| The repository of the issue is the repository of the trigger, with no regard to case | See "Which repositories" below |
+| The login of the sender is `GITHUB_OWNER_LOGIN` | See "Who can start a run" below |
+| The issue is open | A closed issue is done work |
+
+Which repositories. A run clones the one repository of `workspace.repository`, so the trigger names that one repository, and `defineAgent` refuses another name, as for the tickets trigger. As built, the repository of a run comes from the agent file, not from a field at the start. The decision log picked a repository field at the start, but it is not built. The App is installed on all repositories of the owner, so the issue events of every repository reach the service, and the trigger drops the ones of other repositories. When the repository field is built, the trigger can take a list, and the run can take the repository of the event.
+
+Who can start a run. Only a label that the owner adds. GitHub lets anyone with triage access add a label, and an issue form can add a label when anyone opens an issue (`labels` in the form). Then the sender is the author of the issue. Without the login check, a stranger could start a run with text of their own on a public repository. The login comes from `GITHUB_OWNER_LOGIN`, as for the ticket loop. An agent with the trigger needs that variable: without it the agent is broken (M2 5.7), and no run of it starts, by hand or by label, until the owner sets it.
+
+The task. The input of the run is the text `<title>\n\n<body>` of the issue, as the event holds it. It has the shape of the text of a manual start, so the title and the prompt of the agent take both. The run reads the text of the moment of the label. A later edit of the issue does not reach the run: the label is the owner's approval of that text. Comments and other labels are not input. The task text is not trusted (section 4): the owner approved it, but an issue can quote text from outside.
+
+The pull request. The run keeps the issue number in a field of the run that only the trigger sets, never a tool. `pr.open` writes `Closes #<n>` as the first line of the body, as for a ticket run (6.7 step 5), and still refuses a closing keyword from the model. The branch is `agent/<agent id>/<run number>`, as for a manual run. A retry and a follow-up keep the issue number of their run.
+
+The size of the event. The relay and the `/hooks` route refuse a body over 64 KiB with a 413, and GitHub then shows a failed delivery. An `issues` event holds the issue body and also the issue, label, repository, sender and installation objects. GitHub lets an issue body hold 65,536 characters, so an issue with a very long body (a pasted log) starts no run. Put a long log in a comment or a file, not in the body. No data on how big the objects around the body are.
+
+One webhook trigger per agent. The route gives a delivery to the first webhook trigger of an agent only, so `defineAgent` refuses an agent with two, such as an `issueLabel` and a `webhook`, or two labels.
+
+A repeat label. A redelivery of one event keeps its delivery id, so it starts nothing (M2 5.6). A remove and a new add of the label is a new event, and it starts a new run: it is the way to ask again after a run that failed or a pull request that was closed. The group key `issue:<owner/name>#<n>` makes two runs of one issue run one after the other, never at one time. The second run does not know about the first. If the first opened a pull request, the second opens another one. No data on how often a label is added again.
+
+What the owner sets up, once:
+
+1. The App subscribes to the `Issues` event. It has Issues: read already (6.7). The trigger uses the shared webhook source `github`, so the App URL ends in `/agents/github`, with the key `WEBHOOK_SECRET_GITHUB`, as for the CI triage agent.
+2. The label exists on the repository.
+3. `GITHUB_OWNER_LOGIN` is in the env of the service.
+4. The agent file has the trigger, from a release of the platform that has it.
+
+It works when:
+
+- A label from the owner on an open issue of the repository starts one run, with the title and the body as its task.
+- The same label from another login, on a closed issue, on an issue of another repository, or another label, starts nothing.
+- The pull request of the run starts with `Closes #<n>`.
+
+### 6.14 The handoff button
+
+Added on 2026-12-06. The CI triage agent reads a failed check and writes what to fix. The owner then starts the coding agent by hand and copies that text. A handoff button does it in one tap: a passed run of one agent shows a button that opens the start form of another agent, with the task filled in.
+
+```ts
+// The CI triage agent
+handoff: { agent: "builder-agent", label: "Fix it" },
+result: z.object({
+  sentence: z.string(),
+  handoff: z
+    .object({ task: z.string(), repository: z.string().optional() })
+    .optional(),
+}),
+```
+
+Who names what. The definition names the target agent and the label of the button. The model gives only the task and the repository, in `result.handoff`, for each run. So a run cannot start an agent that its file does not name. `defineAgent` refuses a `handoff` that names the agent itself, a label over 24 characters, or a result schema with no `handoff` field.
+
+Where it shows. On the run page (the header on a desktop, the dock on a phone) and as a chip on the row of the run in the run lists. Not on the push notification: Safari on an iPhone has no notification actions, and the notification already opens the run page. The button opens a short form with the title "<label> with <agent id>". The form shows the source run, how the target pays, and the task in a text field that the owner can edit. It starts the run through `POST /api/runs`, as the start form does, so nothing starts without the owner's tap.
+
+When it shows. All of these must hold, when the API reads the run. Else the run has no button.
+
+| Rule | Reason |
+|---|---|
+| The run succeeded and gave a non-empty `handoff.task` | A failed run has no finished task |
+| The agent of the run still has `handoff` | The owner can remove the button from the file |
+| The target agent is loaded and not broken (M2 5.7) | Its start would fail |
+| The target has a manual trigger that takes text | The task goes in that text |
+| The target has no workspace, or `handoff.repository` is its workspace repository, with no regard to case | A coding agent clones one repository (6.13), so a failure of another repository must not start a fix there |
+
+The check runs at read time, not at load. A missing or broken target then hides the button and does not stop the source agent from loading.
+
+The store. The run row keeps the task and the repository (migration 0050, `runs.handoff_task` and `runs.handoff_repository`), so a run list shows the chip with no read of the run events. The task is cut to the length of a manual input. A repository that is not `owner/name` is dropped. The task text is not trusted (section 4): it can quote text from the failed check. The owner reads it in the form before the start.
+
+It works when:
+
+- A passed CI triage run of the repository of the coding agent shows the button, and the form starts a coding run with the task.
+- A passed CI triage run of another repository shows no button.
+- After a rename of the target, the title names the new id, from the file of the CI triage agent.
 
 ## 7. Agent definition
 
@@ -777,36 +870,40 @@ The exceptions to "no UI change". Each is generic:
 |---|---|---|---|
 | E1 | A terminal block and a diff block for a tool result | For a defined tool: the optional field `output: "text" \| "terminal" \| "diff"` of its definition. For a built-in tool: one table in the platform, from the name of the built-in tool to the block. Never an agent id | Plain text in the generic block. A diff with no colour |
 | E2 | Live state of a running tool call | The `tool_progress` messages of the stream, and for output the wrapper below. One SSE event | A long command shows nothing until it ends |
-| E3 | A Workspace card in the Settings tab of an agent: image, egress list, installed tools, limits. The run page shows the repository of the run | The `workspace` field of the definition, through `GET /api/agents/:id`. The installed tools come from the image (see below) | The settings do not show in the UI |
+| E3 | A Workspace card in the Settings tab of an agent: image, egress list, installed tools, limits. The run page shows the repository of the run | The `workspace` field of the definition, through `GET /api/agents/:id`. The installed tools come from the image (see below), through `GET /api/agents/:id/workspace-tools`, so no agent screen waits for Podman | The settings do not show in the UI |
 | E4 | The result link: the end card of a run and its feed entry show `url` as a link | The `url` field of the result, when it equals the pull request of the run (6.4) | The URL is plain text in the sentence |
 | E5 | A Sandboxes card on the Machine screen: live sandboxes against the memory total, and the disk of the container storage | `GET /api/machine` | The owner reads it with `podman ps` on the host |
 | E6 | The steps of a subagent, under the Agent call that started it | The id of the parent call on each frame of a subagent. The mapper of V1 drops these frames today | The subagent shows as one call with its last message |
 
 How the built-in tools reach E1. The event mapper of the runner turns a built-in call into the event shape that the blocks already read, so the web app has one shape for a defined tool and a built-in tool:
 
-- Bash gives the terminal block. The header is the `command` of the input. The pill says how the command ended: passed, failed, or killed at its time limit. The exit code shows where the result holds one.
-- Edit and Write give the diff block. The diff comes from the input of the call: the old and the new string of an Edit, the whole text of a Write. The line numbers of the new file show only when the result of the call holds them. The task reads the recorded stream of the scratch test for that.
+- Bash gives the terminal block. The header is the `command` of the input. The pill says how the command ended: passed, failed, or killed at its time limit. The exit code shows where the result holds one. `claude` 2.1.332 does not kill a command at its time limit: it moves the command to the background and says so in the result. The pill then says "background at" and the limit, and the footer gives the file of its output.
+- Edit and Write give the diff block. The diff comes from the input of the call: the old and the new string of an Edit, the whole text of a Write. The line numbers of the new file show only when the result of the call holds them. The recording `tests/fixtures/sdk/sandbox-builtins.jsonl` shows that the result holds no diff and no line numbers, so an Edit shows its lines with no number, and a Write shows each line as added.
 - Read, Grep, Glob and Skill give the text block.
+
+How the blocks sit in the turns of the run page. The run page shows one row for each model call (a turn), with its tool calls in groups. A built-in call is one line of its group. The line shows the command, the path, the pattern or the name of the skill, in mono. An Edit or Write line also shows the lines added and removed, and a Bash line shows how the command ended. The line opens to its block. On a phone, a call is a chip that opens a sheet, and the sheet shows the same block. A running call, a call that waits for the owner and the failed call stay apart from their group, as for a defined tool.
 
 E2 has two parts:
 
-1. The running state. The stream sends `tool_progress` for a running call, with the time used (F29). The pill says running, and the bar shows the time against the limit of the command. This part needs nothing new in the sandbox.
-2. The output as it comes. The stream holds no output before a command ends (F29). So the image sets a wrapper for the commands of the Bash tool, through the env variable for a command prefix (`CLAUDE_CODE_SHELL_PREFIX`). The wrapper copies the output of the command to a file under `/work/logs/live/`, with the command text beside it. The service follows these files with a command of its own, matches a file to a running Bash call by the command text, and sends the new text as the SSE event of E2. Like a text delta, it goes to live clients and not into the event log. No check has tried the prefix variable: the task tests it first. If it fails, E2 shows the time only, and the owner decides on another way.
+1. The running state. The pill says running, and the bar shows the time against the limit of the command. The limit of a Bash call comes from its input and the workspace limits: its `timeout`, the default of 120 s, or no limit with `run_in_background`. The clock counts from the `tool.input` event, so the stream needs no `tool_progress` (F29), and no SSE event comes from it. This part needs nothing new in the sandbox.
+2. The output as it comes. The stream holds no output before a command ends (F29). So the image sets a wrapper for the commands of the Bash tool, through the env variable for a command prefix (`CLAUDE_CODE_SHELL_PREFIX`). `claude` writes the output of the command to a file of its own, and the wrapper puts a link to that file under `/work/logs/live/`, with the command text beside it. So the wrapper copies no byte, and the exit code, the signals, standard input and a command in the background stay as they are. The service follows these files with a command of its own, matches a file to a running Bash call by the command text, and sends the new text as the SSE event of E2. Like a text delta, it goes to live clients and not into the event log. A live run on 2026-12-05 with `claude` 2.1.332 in the image showed that the prefix works (S28). `claude` gives the prefix its whole shell string as one argument, with the command quoted in it, so the service takes the quotes out before it looks for the command. `claude` ends each command with `pwd -P`, so the service matches only the word after `eval`. While a Bash call is open, the service reads the new bytes of the files about once a second, with a short `/bin/sh` process in the container (`platform/runtime/live-output.ts`). The agent can write to the folder, so the read runs as the agent, under a time limit in the container, and the service takes a bounded number of files and bytes from it. A call that ends removes its files. A file that started before its call, or that belongs to a call that ended, goes to no call.
 
-E1, E3, E4 and E5 changed the look, and the owner picked each from a mock on 2026-11-30 (T19). The picks stay as they are. Two points are new and need a pick from a mock before the build: the nested steps of E6, and a sixth tile in E3 for the spend cap of a run.
+E1, E3, E4 and E5 changed the look, and the owner picked each from a mock on 2026-11-30 (T19). The picks stay as they are. Two points came later, and the owner picked each from a mock on 2026-12-05: the nested steps of E6, and a sixth tile in E3 for the spend cap of a run.
 
 The picks of 2026-11-30:
 
 - E1, terminal block. The header is the command on one line, and an arrow opens a command that does not fit. A pill says how the command ended. A kill with no exit code says so in words. A footer shows only a cut or a kill. The duration stays in the column of the step. The cut line sits where the cut is, between the first and the last part.
 - E1, long lines. They scroll sideways. A wrap toggle sits next to the copy button, with the icon, tooltip and pressed state of the toggle in the Sources tab.
 - E1, diff block. It uses the added and removed lines of the code block of the app. The line numbers are those of the new file.
-- E2, live output. The pill says running. The footer is a bar of the time used against the limit of the command. The word "running" sits beside the time in the column of the step. This moves it for every live step, not only for a command.
+- E2, live output. The pill says running. The footer is a bar of the time used against the limit of the command. The running call stays apart from its group, open, with its clock in the live colour.
 - E3, the card has three parts:
   - Repository, and branch. "One PR per run" and its approval badge sit at the right of the branch row, and wrap under the branch when the card is narrow.
   - Network: "Closed: no outbound connection" with no host, else "Outbound to N hosts" and a chip for each host. Installed tools: a chip for each tool, `claude` among them. Above 3 items, each row shows the count as dotted text instead of chips. Hover, click, touch or keyboard focus on it opens a popover with a plain list. The list scrolls, with the scroll fade of the app. The name of the image does not show.
-  - The limits as five tiles: one row when the card is wide, three and two when it is narrow. A footnote gives the keep time of a failed run.
+  - The limits as six tiles: memory, processors, disk, one command, one run, and the spend cap of a run (`limits.maxUsd`, as `$5`, through the `workspace` field of `GET /api/agents/:id`). One row when the card is wide, three and three when it is narrow. A narrow tile shows no icon, so no label is cut. A footnote gives the keep time of a failed run, and says that a run that reaches its spend cap fails. For an agent on the plan pool, it also says that the value is plan usage at API prices, not a charge. Picked on 2026-12-05.
 - E4. The end card of a run has an "Open PR #N" button. The feed entry has a small "PR #N" chip, so a row stays one line high. The word is "PR".
 - E5. One Sandboxes card, two columns wide, on the Machine screen. One half: live sandboxes against the number that fits under the memory total, with the memory of each. The other half: the disk of the container storage. A failed run keeps its disk for 7 days but no memory, so the two halves differ.
+- E6. The steps of a subagent sit on the left rail of their Agent call, inside the turn that holds the call. No card of their own, and no turn of their own: the model calls of a subagent are not turns of the main model. The line of the Agent call names the subagent and its task, and the number of calls ("call N" while it works). Each step of the subagent shows its time only, at its right, and no step number. A step of the subagent opens as a call of a turn does: the terminal block, the diff block, the text. While the subagent works, the Agent call stays apart and open, with a live clock, and the turn clock runs. After it ends, it is a closed line of its group. A failed Agent call opens to its error, then the rail. A subagent that starts a subagent is one more rail. On a phone, the Agent call is a line that opens in place, not a chip, so the rail shows. Picked on 2026-12-05.
+- E6, time and cost. The time of a turn is its wall time minus the waits for the owner, so the work of a subagent counts once, as the time of its Agent call. The steps of a subagent carry no usage, so the cost of a turn is that of the main model. The cost of a subagent is in the total of the run: from the query in a trusted run, from the model proxy in a sandbox run. A steer, a refusal or a note that comes while a subagent works sits after the turn that holds the Agent call, as the main model reads it only after the call returns. The run clock, the turn clock and the phone clocks run on after the result of the main turn while a background subagent works. They stop when it ends with no new turn, or at the next result, so no clock jumps back.
 
 The installed tools are not a field of the definition. The service reads them from the label `agents.tools` that the image build writes, and the version of `claude` from the label `agents.claude` (6.12).
 
@@ -855,7 +952,7 @@ Rules:
 
 - The fake runner plays a recorded stream. A built-in call in a recording has no handler in the service, so the fake plays its recorded result. A host tool still runs its real handler through the ledger (K10).
 - New recordings of SDK streams with built-in calls join `tests/fixtures/sdk/`. The removal task deleted the recordings of `shell.run` and the `fs` tools.
-- The removal task also deleted the fixture agent of design A, `tests/fixtures/agents/workspace-agent.ts`. No fixture agent has a workspace until the browser flow above adds one. Adding it changes no file in `platform/` or `web/` (V1 criterion 1). Until then, the agents of `tests/live/sandbox-agents.ts` and the test agents of the recovery tests cover the workspace.
+- The removal task also deleted the fixture agent of design A, `tests/fixtures/agents/workspace-agent.ts`. The fixture agent of design B is `tests/fixtures/workspace-agents/coding-fixture.ts`, in a folder of its own, because the startup tests load all of `tests/fixtures/agents` and an agent with a workspace there turns on the Podman calls of the sweeper. It changed no file in `platform/` or `web/` (criterion 47). `tests/coding-run.test.ts` plays one whole run of it: the clone, the built-in calls, the card of `pr.open`, the approval and the pull request in a local bare repository. The agents of `tests/live/sandbox-agents.ts` and the test agents of the recovery tests cover the rest of the workspace.
 - `test:sandbox` is not part of `bun run check`, because the development machine and the CI runner may have no Podman. It is a step before a release in `docs/release.md`, like `test:live`.
 - Each test meets `docs/testing.md`. The bug that the sandbox tests catch: "a command of an agent reads a secret of the service". The bug that the approval tests catch: "a process in the sandbox opens a pull request that the owner did not approve".
 
@@ -886,8 +983,8 @@ Restart:
 Credentials and GitHub:
 
 40. The App key, each GitHub token and the model credential are in no env and in no file of the sandbox, and in no event of the run.
-41. A run ends with one branch under `agent/` and one pull request. A second `pr.open` for the same run opens no second pull request.
-42. The service only creates references: no code path updates or deletes one, and a test holds that. A write token names one repository and cannot commit a workflow file.
+41. A chat ends with one branch under `agent/` and one pull request. A second `pr.open` in the same run or in a follow-up opens no second pull request: it adds a commit to the first one (interactive session spec 5.8). In a ticket run, a second call with another tree fails, as before.
+42. The service creates references, and updates one only by a fast-forward of the branch of a chat under `agent/`, from the head that it recorded. No code path deletes one. Tests hold both. A write token names one repository and cannot commit a workflow file.
 43. No git command of the service runs in a workspace. A hostile git config in the workspace runs no program outside the sandbox.
 43a. A run on a repository where the App is not installed does not start, and says why.
 43b. A pull request holds no run number and no run link. A ticket run's pull request starts with `Closes #<n>`, on the branch `agent/<agent id>/issue-<n>-<attempt>`.
@@ -896,7 +993,7 @@ Credentials and GitHub:
 Lifecycle:
 
 44. A waiting run has no running container and no open socket of the model proxy.
-45. After a succeeded run, no container and no volume of it is left. After the keep time, none of a failed run is left. A container with the prefix and no run row is gone one hour after the start of the service at the latest.
+45. After a run ends, no container of it is left. After the keep time, no volume of it is left, for a succeeded run and for a failed run. A container with the prefix and no run row is gone one hour after the start of the service at the latest.
 46. A run whose sandbox does not fit under the memory total stays `queued` with that reason.
 
 Agent:
@@ -958,7 +1055,7 @@ On 2026-12-04 the owner changed D1 to design B, and picked the sign-in of 6.11: 
 | D1 | Which design? | A: tools in a container. B: `claude` in the container | Picked A on 2026-11-30, then B on 2026-12-04. The first recommendation was A (K9, C5). The reasons for B are in section 5: the owner wants the `CLAUDE.md`, the subagents and the skills of the target repository and no second copy of the built-in tools, the tool bench found no gain for the defined tools, and two reads favored B. Record: `docs/decisions/0003-claude-in-the-sandbox.md` |
 | D2 | How strong is the border? | 1: a rootless container. 2: the same under gVisor. 3: a small VM for each run | 1, with the `Sandbox` interface so that 2 or 3 can replace it. 2: no source says it works rootless (F20), and the vendor gives up to 10-200x for file-heavy work (F11). 3: libkrun is not in Debian 13 (F16), and nobody knows if the host has KVM (C8 records it). No data gives the chance of a kernel escape from dependency code (S5) |
 | D3 | The policy of the tools | 1: `shell.run`, `fs.write`, `fs.edit` are `auto`, `pr.open` is `ask`. 2: all `auto`. 3: `shell.run` is `ask` too | Picked 1. With design B it reads: the built-in tools run with no question, and `pr.open` is `ask`. The built-in tools end at the border of the sandbox (G1 to G3). `pr.open` leaves it: it starts workflows that run code of the pull request (F26, S12). Option 3 is no longer possible: a question before a built-in call would be asked by a process in the sandbox |
-| D4 | The GitHub credential | 1: a fine-grained personal token for the one repository. 2: a GitHub App, and the service makes a token for each call | Picked 2 on 2026-12-02. Option 1 names fixed repositories (F23), and the owner wants any repository. A ruleset to close the default branch needs a paid plan on a private repository, and the owner chose no paid plan. With 2, each token names one repository and lives one hour (F24), and the service only creates branches (F27) |
+| D4 | The GitHub credential | 1: a fine-grained personal token for the one repository. 2: a GitHub App, and the service makes a token for each call | Picked 2 on 2026-12-02. Option 1 names fixed repositories (F23), and the owner wants any repository. A ruleset to close the default branch needs a paid plan on a private repository, and the owner chose no paid plan. With 2, each token names one repository and lives one hour (F24), and the service only creates branches (F27). The interactive session spec (4.2) adds one update: the service moves the branch of a chat under `agent/` by a fast-forward from the head that it recorded |
 | D5 | A command that still runs when the service comes back | 1: wait for it, to its time limit. 2: kill it and tell the model. 3, new: the stop for a deploy waits for the current call, 600 s at most. 4, new: a detached `claude` that the service attaches to again | Picked 1 on 2026-11-30. Design B cannot keep 1 as built: the command belongs to the `claude` process, and that process ends with its channel to the service (6.5). Picked 2 on 2026-12-04, and criterion 39 goes. The cost is a test suite that a deploy cuts (S24). 3 adds to 2 with no rework, and 6.5 gives the time of 3 and 4 |
 | D6 | The file tools | 1: build `fs.read`, `fs.search`, `fs.write`, `fs.edit`. 2: `shell.run` only | Picked 1 on 2026-11-30, and built. Design B removes them: the built-in Read, Grep, Glob, Edit and Write take their place (16.1, the removal task) |
 | D7 | The UI exceptions | 1: all of E1 to E5. 2: E1 and E2 only. 3: none in M4 | 1. With 3 the run works and shows plain text (K13). The mock review kept each of E1 to E5 (section 8) |
@@ -975,8 +1072,8 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | B2 | The coding agent uses the plan pool with a mid-size model. The tool bench ran on Sonnet 5.5 and gives no pick between models |
 | B3 | Its budget is in dollars for each 7-day window, with `ask` at the budget |
 | B4 | The first repository for the live tests is a scratch repository. The host checks of criterion 48 use this repository |
-| B5 | One run makes one pull request and ends. A later run does not go on with an open pull request |
-| B6 | The task is plain text from the manual start. No issue is read in M4 |
+| B5 | One chat makes one pull request. A follow-up goes on with the open pull request of its chat (interactive session spec). Before that spec, a later run did not go on with an open pull request |
+| B6 | The task is plain text from the manual start, or the title and the body of an issue from its label event (6.13). The service reads no issue from GitHub for it |
 | B7 | The pull request is opened ready for review, not as a draft |
 | B8 | The agent commits with a fixed name and address from the config, not with the name of the owner |
 | B9 | One image serves all agents with a workspace. An agent can name another one |
@@ -1014,13 +1111,14 @@ Correct any of these. Each one is a guess of the author, not a decision.
 | S25 | The vendor could read the host proxy as an app that "intermediates" a plan token (F32), and its terms let it act without notice. No vendor page shows the proxy with a plan token | The owner is the only user, which is the case that the plan limits assume. Docker Sandboxes do the same with the sign-in of Claude Code (F31). The switch to an API key is one word in the agent file (6.11) |
 | S26 | The settings of the target repository now steer the run: its `CLAUDE.md`, its hooks, its subagents and its skills. A hostile repository, or a hostile change inside the run, gets a hostile session | All of it runs in the container. It can reach the pull request, the model quota up to the cap, and the hosts of the egress list, and nothing else (4.4). The owner types the repository of each run (D19) |
 | S27 | `claude` now counts in the limits of the sandbox. The scratch test had no memory kill in 10 runs at 2 GiB, and one JavaScript test suite used 1.68 GiB of process memory (3.1). The scratch test ran with 2048 processes and counted 128 at most. The live checks of the build (2026-12-05, 3.1) ran at 512 processes and 2 processors with `claude` inside: 38 processes and 400 MiB at most, with no OOM kill, on jest over three babel packages. A session of an hour and a build step at 2 processors are not measured | The defaults of 6.9 hold for the measured tasks. Measure a long session and a build step at 2 processors before the defaults change |
-| S28 | Live output depends on an env variable for a command prefix that no check has tried. The steps of a subagent are dropped by the mapper today | The transcript task tests the prefix first. Without it, a running command shows its time only (section 8) |
+| S28 | Live output depends on an env variable for a command prefix. The steps of a subagent were dropped by the mapper | Closed on 2026-12-05. A live run in the image showed that `CLAUDE_CODE_SHELL_PREFIX` works for the Bash tool of `claude` 2.1.332, also for the Bash of a subagent: the output file of a 12 s command grew about once a second, and the exit code and the split of stdout and stderr stayed. The steps of a subagent now keep the id of their Agent call, through the event log, `run_steps` and the API, and the run page shows them on the rail of that call in its turn (E6). A step of a subagent has no turn. A change of the `claude` version checks the prefix again (S13) |
+| S29 | Agent SDK issues 376 and 438 report that a subagent in the background stops, or loses its hooks, when the main turn ends | Checked live on 2026-12-05 with `claude` 2.1.332 (`tests/live/background-subagent.live.ts`, two runs, 0.09 USD in all). The runner closed the input at the first result, 3.8 s in. The subagent worked on for about 65 s: its PreToolUse and PostToolUse hooks ran, it wrote its marker file 61 s after its first call, and the model proxy recorded its requests and counted them toward the cap. Then a task notification came, one more turn read the report, and the stream ended with a second result. So the run does not end while the subagent works, and the time limit and the cap bound it. A child that dies before that last result now fails the run as a process: the runner counts the live subagents from the `background_tasks_changed` frame. A change of the `claude` version runs the check again (S13) |
 
 ## 15. Out of scope
 
 - M2 and M3.
-- A run that starts from a GitHub issue or a review comment. It needs M2.
-- A second run that goes on with an open pull request, reads its review, or reads its CI log.
+- A run that starts from a review comment. A run from a label on an issue is in scope since 2026-12-05 (6.13).
+- A run that reads the review or the CI log of a pull request. A second run that goes on with an open pull request is now in scope, in the [interactive session spec](interactive-session.md).
 - Merge of a pull request by the agent. The owner merges.
 - Work across repositories in one run.
 - A second runner. `claude` in the sandbox uses the SDK runner (section 5).

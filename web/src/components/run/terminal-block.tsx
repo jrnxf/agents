@@ -28,7 +28,7 @@ function EndPill({ end }: { end: TerminalEnd }) {
     case "running":
       return (
         <span className={cn(pill, "bg-live-soft text-live")}>
-          <span className="size-1.5 animate-pulse rounded-full bg-live-dot" />
+          <span className="live-dot" />
           running
         </span>
       )
@@ -53,6 +53,13 @@ function EndPill({ end }: { end: TerminalEnd }) {
           killed at {formatLimit(end.limitSec)}
         </span>
       )
+    case "background":
+      return (
+        <span className={cn(pill, "border text-muted-foreground")}>
+          {end.limitSec !== null && <TimerIcon className="size-3" />}
+          {backgroundWords(end.limitSec)}
+        </span>
+      )
     case "interrupted":
       return (
         <span className={cn(pill, "bg-attn-soft text-attn")}>host stopped</span>
@@ -68,6 +75,13 @@ function EndPill({ end }: { end: TerminalEnd }) {
   }
 }
 
+/** "background at 2m", or "background" for a command that started there. */
+function backgroundWords(limitSec: number | null): string {
+  return limitSec === null
+    ? "background"
+    : `background at ${formatLimit(limitSec)}`
+}
+
 /** The same words for the line of the step, which shows when it is closed. */
 export function TerminalEndNote({ end }: { end: TerminalEnd }) {
   switch (end.kind) {
@@ -81,6 +95,8 @@ export function TerminalEndNote({ end }: { end: TerminalEnd }) {
       return (
         <span className="text-attn">killed at {formatLimit(end.limitSec)}</span>
       )
+    case "background":
+      return <span>{backgroundWords(end.limitSec)}</span>
     case "interrupted":
       return <span className="text-attn">host stopped</span>
     case "running":
@@ -203,7 +219,7 @@ export function TerminalBlock({
   limitSec,
 }: {
   view: TerminalView
-  /** The browser clock at the start of the step, for the time bar. */
+  /** When the call could start, on the clock of the service, for the time bar. */
   startedAt: number | null
   /** The time limit of the command in seconds, when the stream gave it. */
   limitSec: number | null
@@ -279,6 +295,11 @@ export function TerminalBlock({
         ) : (
           <CodeBlockLine>{head}</CodeBlockLine>
         )}
+        {cut?.at === "end" && (
+          <CutLine className="mt-1.5">
+            The rest of the output is cut here.
+          </CutLine>
+        )}
         {tail !== null && (
           <>
             <CutLine className="my-1.5">
@@ -304,9 +325,35 @@ export function TerminalBlock({
           </span>
         </CodeBlockFooter>
       )}
+      {!live && cut?.at === "end" && (
+        <CodeBlockFooter
+          className={cn(footerClass, "flex-wrap gap-x-4 gap-y-0.5")}
+        >
+          <span className="num">
+            The agent got the first {formatCount(cut.headChars)} characters.
+          </span>
+          <span className="ml-auto min-w-0 font-mono wrap-anywhere">
+            {cut.log}
+          </span>
+        </CodeBlockFooter>
+      )}
       {end.kind === "timeout" && (
         <CodeBlockFooter className={footerClass}>
           The command passed its time limit and was killed. It has no exit code.
+        </CodeBlockFooter>
+      )}
+      {end.kind === "background" && (
+        <CodeBlockFooter
+          className={cn(footerClass, "flex-wrap gap-x-4 gap-y-0.5")}
+        >
+          <span>
+            {end.limitSec === null
+              ? "The command runs in the background."
+              : "The command passed its time limit and goes on in the background."}
+          </span>
+          <span className="ml-auto min-w-0 font-mono wrap-anywhere">
+            {end.log}
+          </span>
         </CodeBlockFooter>
       )}
       {end.kind === "interrupted" && (

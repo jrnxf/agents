@@ -17,18 +17,24 @@ import type {
   AnswerApprovalRequest,
   ApiFeedFilter,
   AnswerApprovalResponse,
+  BudgetOverrideResponse,
   MachineResponse,
   ScheduleControlResponse,
   UnskipRequest,
   ScheduleRunResponse,
   CancelRunResponse,
+  FollowUpRequest,
+  FollowUpResponse,
+  SendNowResponse,
   AgentResponse,
+  WorkspaceToolsResponse,
   RemoveSteerResponse,
   RetryRunRequest,
   RetryRunResponse,
   RunDetailResponse,
   RunListResponse,
   RunResponse,
+  SkillsResponse,
   ScheduleResponse,
   StartRunRequest,
   StoreDeleteRequest,
@@ -97,6 +103,56 @@ export const agentQuery = (id: string) =>
       api.get<AgentResponse>(`/api/agents/${encodeURIComponent(id)}`, signal),
   })
 
+// Where a skill list comes from. The list of an agent is at the head of its
+// default branch, for the start of a run. The list of a run is at the base
+// commit of its chat, for the composer of the run.
+export type SkillSource = { agentId: string } | { runId: string }
+
+// The service keeps the list of an agent for 60s, and the list of a run does
+// not change, so the menu does not read it again on each open.
+export const skillsQuery = (source: SkillSource) =>
+  queryOptions({
+    queryKey:
+      "runId" in source
+        ? keys.runSkills(source.runId)
+        : keys.agentSkills(source.agentId),
+    queryFn: ({ signal }) =>
+      api.get<SkillsResponse>(
+        "runId" in source
+          ? `/api/runs/${encodeURIComponent(source.runId)}/skills`
+          : `/api/agents/${encodeURIComponent(source.agentId)}/skills`,
+        signal
+      ),
+    staleTime: "runId" in source ? Infinity : 60_000,
+  })
+
+// The tools in the image of the workspace of an agent. A Podman read, so it
+// loads apart from the agent, and only the Workspace card waits for it. A
+// 4xx answer (the agent has no workspace now) will not change on a second
+// try, so it is "Not known" at once. Other errors take the usual retries.
+export const workspaceToolsQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.workspaceTools(id),
+    queryFn: async ({ signal }): Promise<WorkspaceToolsResponse> => {
+      try {
+        return await api.get<WorkspaceToolsResponse>(
+          `/api/agents/${encodeURIComponent(id)}/workspace-tools`,
+          signal
+        )
+      } catch (error) {
+        if (
+          error instanceof ApiRequestError &&
+          error.status >= 400 &&
+          error.status < 500
+        ) {
+          return { tools: null }
+        }
+        throw error
+      }
+    },
+    select: (data) => data.tools,
+  })
+
 export const sourceQuery = (id: string) =>
   queryOptions({
     queryKey: keys.source(id),
@@ -135,9 +191,9 @@ function runsPath(
 }
 
 /**
- * The feed of one agent, newest first. The service folds the runs, adds the
- * missed slots and cuts the entries to the filter. Its counts cover all runs
- * of the agent with every filter.
+ * The feed of one agent, newest first. The service adds the missed slots and
+ * cuts the entries to the filter. Its counts cover all runs of the agent with
+ * every filter.
  */
 export const feedQuery = (agentId: string, filter: ApiFeedFilter = "all") =>
   infiniteQueryOptions({
@@ -155,9 +211,9 @@ export const feedQuery = (agentId: string, filter: ApiFeedFilter = "all") =>
 export type AllFeedCut = { agent: string; trigger: string }
 
 /**
- * The feed of all agents, newest first. The service folds the runs of one
- * agent, adds the missed slots and cuts the entries to the filter. Its counts
- * cover all runs of the agent and the trigger, with every filter.
+ * The feed of all agents, newest first. The service adds the missed slots and
+ * cuts the entries to the filter. Its counts cover all runs of the agent and
+ * the trigger, with every filter.
  */
 export const allFeedQuery = (
   filter: ApiFeedFilter = "all",
@@ -224,6 +280,16 @@ export function useSuspenseUsage() {
 
 export function useSuspenseAgent(id: string) {
   return useSuspenseQuery(agentQuery(id))
+}
+
+/** The skills of a repository, for the skill menu. */
+export function useSuspenseSkills(source: SkillSource) {
+  return useSuspenseQuery(skillsQuery(source))
+}
+
+/** A Suspense boundary shows the skeleton of the tool row. */
+export function useSuspenseWorkspaceTools(id: string) {
+  return useSuspenseQuery(workspaceToolsQuery(id))
 }
 
 /** The definition file of one agent. A Suspense boundary shows its skeleton. */
@@ -403,6 +469,23 @@ export function useCancelRun(runId: string) {
 }
 
 /**
+ * "Start past the limit" (docs/specs/run-failure.md 4.3): a queued run that
+ * a budget limit holds passes that limit, once. A 409 means that no budget
+ * limit holds the run now, so a failure refreshes too.
+ */
+export function useBudgetOverride(runId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      api.post<BudgetOverrideResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/budget-override`
+      ),
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
+  })
+}
+
+/**
  * Sends a message into a run: a steer for a running run, a note for a
  * waiting run. The run stream brings the stored event, so no query loads
  * again.
@@ -428,6 +511,40 @@ export function useRemoveSteer(runId: string) {
       api.delete<RemoveSteerResponse>(
         `/api/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(steerId)}`
       ),
+  })
+}
+
+/**
+ * Sends a queued steer now: the turn in flight stops, and the queue runs as
+ * the next turn (interactive session spec 5.3). A held steer goes again with
+ * no stop. The run stream brings the result.
+ */
+export function useSendNow(runId: string) {
+  return useMutation({
+    mutationFn: (steerId: string) =>
+      api.post<SendNowResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(steerId)}/now`
+      ),
+  })
+}
+
+/**
+ * Sends a message to an ended run. It starts a follow-up run in the session
+ * and a copy of the workspace of that run (spec 5.2). The answer is the new
+ * run, queued.
+ */
+export function useFollowUp(runId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: FollowUpRequest) =>
+      api.post<FollowUpResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/follow-up`,
+        request
+      ),
+    // A refused follow-up (409) means the screen is out of date, so a
+    // failure refreshes too.
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
   })
 }
 

@@ -9,9 +9,13 @@
 // sandbox of the run starts again, because the reconcile of a sandbox tool
 // reads the record of its call there and can wait for a command (M4 6.5).
 //
+// A follow-up that stopped before its checkpoint starts again from a new copy
+// (interactive session 5.2): its stream made no step, so nothing is lost.
+//
 // Each write here is safe to do two times, so a second crash during the
 // recovery leaves a run that the next start recovers.
 
+import { passedCheckpoint } from "../db/chains"
 import { listToolCalls } from "../db/ledger"
 import type { Db } from "../db/pool"
 import {
@@ -25,9 +29,22 @@ import {
   type LoggedEvent,
   type RunRecord,
 } from "../db/runs"
-import type { StepEndEvent, StepKind, StoredEvent } from "../runtime/events"
-import type { MapperState } from "../runtime/map-events"
-import { answeredPrompt, resumePrompt, savedMapperState } from "./approvals"
+import type {
+  AttachmentRef,
+  StepEndEvent,
+  StepKind,
+  StoredEvent,
+} from "../runtime/events"
+import { isAgentTool, type MapperState } from "../runtime/map-events"
+import { markWorkspaceCopyPending } from "../db/workspaces"
+import {
+  answeredPrompt,
+  resumedMapperState,
+  resumePrompt,
+  savedMapperState,
+  stoppedSubagentsPrompt,
+} from "./approvals"
+import { followUpMapperState, isFollowUpKind } from "./chain"
 
 /**
  * The first message of a recovered stream, after the notes of the
@@ -67,7 +84,7 @@ export type RebuiltStream = {
    */
   stepEnds: CutStep[]
   /** The steers that the model never read, in order. */
-  openSteers: { id: string; text: string }[]
+  openSteers: { id: string; text: string; attachments?: AttachmentRef[] }[]
   /**
    * The notes after the last run.start: steers that an earlier stop or
    * recovery carried over, and that no stream has read since.
@@ -85,6 +102,8 @@ type OpenStep = {
   kind: StepKind
   toolName?: string
   toolUseId?: string
+  /** The step is a step of a subagent. */
+  sub: boolean
   at: Date
   result?: { isError: boolean; at: Date }
 }
@@ -112,7 +131,18 @@ export function rebuildStream(
   let cost: { totalUsd: number; seq: number } | null = null
   const open = new Map<number, OpenStep>()
   const stepOfTool = new Map<string, number>()
-  const steers: { id: string; text: string }[] = []
+  // The background Agent calls whose subagent ran at the stop. The saved
+  // state knows which of its calls ended. The log does not show the end of
+  // a subagent, so each background Agent call after the saved state counts
+  // as one that ran. The stop killed it with `claude`, and a resume does not
+  // bring it back (spec M4 4.4), so the first message of the resume names it.
+  const savedNextSeq = saved?.nextSeq ?? 1
+  const backgroundAgents = new Set(saved?.backgroundAgents ?? [])
+  let unsure = saved?.backgroundAgentsUnsure === true
+  // The calls of subagents. The main model never saw their ids.
+  const subagentCalls = new Set<string>()
+  const steers: RebuiltStream["openSteers"] = []
+  const readSteers = new Set<string>()
   const notes: { seq: number; text: string }[] = []
   const endedSteers = new Set<string>()
 
@@ -120,6 +150,13 @@ export function rebuildStream(
     maxSeq = Math.max(maxSeq, event.seq)
     switch (event.type) {
       case "run.start":
+        // A stream after the saved state is a resume or a fork, and its
+        // first message named the subagents that the stop before it ended.
+        // Its own background calls come after it in the log.
+        if (event.seq >= savedNextSeq) {
+          backgroundAgents.clear()
+          unsure = false
+        }
         sessionId = event.sessionId
         lastRunStart = at
         lastRunStartSeq = event.seq
@@ -132,12 +169,29 @@ export function rebuildStream(
           kind: event.kind,
           toolName: event.toolName,
           toolUseId: event.toolUseId,
+          sub: event.parentToolUseId !== undefined,
           at,
         })
-        if (event.kind === "tool") stepOfTool.set(event.toolUseId, event.step)
+        if (event.kind === "tool") {
+          stepOfTool.set(event.toolUseId, event.step)
+          if (event.parentToolUseId !== undefined) {
+            subagentCalls.add(event.toolUseId)
+          }
+        }
         break
       case "step.end":
         open.delete(event.step)
+        break
+      case "tool.input":
+        if (
+          isAgentTool(event.toolName) &&
+          event.input.run_in_background === true &&
+          event.seq >= savedNextSeq &&
+          !subagentCalls.has(event.toolUseId)
+        ) {
+          backgroundAgents.add(event.toolUseId)
+          unsure = true
+        }
         break
       case "tool.result": {
         const step = event.step ?? stepOfTool.get(event.toolUseId)
@@ -161,16 +215,29 @@ export function rebuildStream(
         lastAnswerSeq = event.seq
         break
       case "steer":
-        steers.push({ id: event.id, text: event.text })
+        steers.push({
+          id: event.id,
+          text: event.text,
+          ...(event.attachments && { attachments: event.attachments }),
+        })
         break
       case "note":
         notes.push({ seq: event.seq, text: event.text })
         endedSteers.add(event.id)
         break
       case "steer.read":
+        readSteers.add(event.id)
+        endedSteers.add(event.id)
+        break
       case "steer.remove":
       case "steer.drop":
         endedSteers.add(event.id)
+        break
+      case "steer.now":
+        // A steer that the runner pushed again is open until its next
+        // read. A held steer is in the session history, and stays read
+        // (interactive session spec 5.3).
+        for (const id of event.resent) endedSteers.delete(id)
         break
       default:
         break
@@ -186,7 +253,9 @@ export function rebuildStream(
   const stepEnds: CutStep[] = []
   const waitingTools: MapperState["waitingTools"] = []
   for (const step of [...open.values()].sort((a, b) => a.step - b.step)) {
-    if (step.kind !== "tool") {
+    // The subagent of a call that a stop cut is gone, and no result comes
+    // for its calls. The Agent call above it waits as a call of the model.
+    if (step.kind !== "tool" || (step.sub && step.result === undefined)) {
       stepEnds.push({
         step: step.step,
         kind: step.kind,
@@ -209,7 +278,6 @@ export function rebuildStream(
     }
   }
 
-  const savedNextSeq = saved?.nextSeq ?? 1
   const costIsNewer = cost !== null && cost.seq >= savedNextSeq
   return {
     sessionId,
@@ -221,9 +289,21 @@ export function rebuildStream(
           ? cost.totalUsd
           : (saved?.costBaselineUsd ?? 0),
       waitingTools,
+      ...(backgroundAgents.size === 0
+        ? {}
+        : {
+            backgroundAgents: [...backgroundAgents],
+            ...(unsure ? { backgroundAgentsUnsure: true } : {}),
+          }),
     },
     stepEnds,
-    openSteers: steers.filter((steer) => !endedSteers.has(steer.id)),
+    openSteers: steers
+      .filter((steer) => !endedSteers.has(steer.id))
+      .map(({ attachments, ...steer }) =>
+        attachments && !readSteers.has(steer.id)
+          ? { ...steer, attachments }
+          : steer
+      ),
     carriedNotes: notes
       .filter((note) => note.seq > lastRunStartSeq)
       .map((note) => note.text),
@@ -237,6 +317,17 @@ export type RecoveryPlan =
   | { kind: "start" }
   /** A retry from the failed step died before its fork began: it forks again. */
   | { kind: "fork" }
+  /**
+   * A follow-up died before its checkpoint: it copies the workspace that it
+   * continues again, and forks that session again with the same message.
+   */
+  | {
+      kind: "refork"
+      run: RunRecord
+      /** The lines after the message: the steers of the owner, in order. */
+      carried: string
+      events: StoredEvent[]
+    }
   | {
       kind: "resume"
       run: RunRecord
@@ -262,12 +353,36 @@ export async function recoverRun(
   const saved = savedMapperState(run.mapperState)
   const rebuilt = rebuildStream(log, saved)
   const maxSeq = log.at(-1)?.event.seq ?? 0
+  // The last event of a stream. The service writes a `sandbox` event at the
+  // open of the workspace (interactive session 5.7), before any stream, so
+  // a run whose only events are `sandbox` events never started its stream.
+  const streamSeq =
+    log.findLast(({ event }) => event.type !== "sandbox")?.event.seq ?? 0
+
+  if (
+    run.continues !== null &&
+    isFollowUpKind(run) &&
+    !(await passedCheckpoint(db, run.id))
+  ) {
+    // A platform tool can write its call before the stream stores its step.
+    // That call took effect, so the same message must not run again by
+    // itself, as for a start (below).
+    if ((await listToolCalls(db, run.id)).length > 0) {
+      return {
+        kind: "fail",
+        message:
+          "The service stopped in the first turn of the follow-up, after a tool call took effect, so the follow-up cannot start again by itself. Retry it from the start.",
+        events: [],
+      }
+    }
+    return await refork(db, run, run.continues, log, maxSeq)
+  }
 
   if (rebuilt.sessionId === null) {
     // No run.start, so the session of the stream is not known. With no
     // tool call, nothing took effect, and the run can start again.
     const calls = await listToolCalls(db, run.id)
-    if (calls.length === 0 && run.sessionId === null && maxSeq === 0) {
+    if (calls.length === 0 && run.sessionId === null && streamSeq === 0) {
       return { kind: "start" }
     }
     // A fork has the copied steps in its log, below the saved nextSeq.
@@ -275,7 +390,7 @@ export async function recoverRun(
       calls.length === 0 &&
       run.sessionId !== null &&
       saved !== null &&
-      maxSeq < saved.nextSeq
+      streamSeq < saved.nextSeq
     ) {
       return { kind: "fork" }
     }
@@ -298,16 +413,18 @@ export async function recoverRun(
   })
   // The run goes on, so a steer that the model never read is not lost: it
   // becomes a note with the same id, and the first message of the resume
-  // carries it. The note closes the steer, so no later recovery reads it as
-  // open, and the model gets each steer one time.
+  // carries it, with its attachments (interactive session spec 5.5). The
+  // note closes the steer, so no later recovery reads it as open, and the
+  // model gets each steer one time.
   if (rebuilt.openSteers.length > 0) {
     await appendServiceEvents(
       db,
       run.id,
-      rebuilt.openSteers.map((steer) => ({
+      rebuilt.openSteers.map(({ id, text, attachments }) => ({
         type: "note" as const,
-        id: steer.id,
-        text: steer.text,
+        id,
+        text,
+        ...(attachments && { attachments }),
       }))
     )
   }
@@ -322,8 +439,8 @@ export async function recoverRun(
     kind: "resume",
     run: current,
     sessionId: rebuilt.sessionId,
-    mapperState,
-    prompt: await promptOf(db, run.id, rebuilt),
+    mapperState: resumedMapperState(mapperState),
+    prompt: await promptOf(db, run.id, rebuilt, mapperState),
     events,
   }
 }
@@ -331,19 +448,109 @@ export async function recoverRun(
 // A stream that began has the notes of the owner in its transcript, so the
 // model gets the line about the restart, and the steers that no stream read.
 // A resume whose stream never began gets the first message that it would
-// have had: the answered approvals and every note after the answer.
+// have had: the answered approvals and every note after the answer. Both
+// name the background subagents that the stop ended.
 async function promptOf(
   db: Db,
   runId: string,
-  rebuilt: RebuiltStream
+  rebuilt: RebuiltStream,
+  mapperState: MapperState
 ): Promise<string> {
-  if (!rebuilt.streamedAfterAnswer) {
-    const answered = await answeredPrompt(db, runId)
-    return [answered, recoveryPrompt].filter((part) => part !== "").join("\n\n")
+  const notes = rebuilt.streamedAfterAnswer
+    ? resumePrompt(
+        [],
+        [
+          ...rebuilt.carriedNotes,
+          ...rebuilt.openSteers.map((steer) => steer.text),
+        ]
+      )
+    : await answeredPrompt(db, runId)
+  return [notes, stoppedSubagentsPrompt(mapperState), recoveryPrompt]
+    .filter((part) => part !== "")
+    .join("\n\n")
+}
+
+// A follow-up before its checkpoint (interactive session 5.2). A command of
+// `claude` in the sandbox can run before the service stores its step, so the
+// volume goes and the copy starts again. The new fork of the session reads no
+// steer of the cut stream, so every steer that the owner did not remove goes
+// after the message, also one that the cut stream read.
+async function refork(
+  db: Db,
+  run: RunRecord,
+  continues: string,
+  log: readonly LoggedEvent[],
+  maxSeq: number
+): Promise<RecoveryPlan> {
+  const source = await getRun(db, continues)
+  if (source?.sessionId == null) {
+    return {
+      kind: "fail",
+      message:
+        "The service stopped before the follow-up passed its first step, and the run that it continues has no session now. Send the message again.",
+      events: [],
+    }
   }
-  const carried = resumePrompt(
-    [],
-    [...rebuilt.carriedNotes, ...rebuilt.openSteers.map((steer) => steer.text)]
-  )
-  return [carried, recoveryPrompt].filter((part) => part !== "").join("\n\n")
+  const texts = new Map<string, string>()
+  const refs = new Map<string, AttachmentRef[]>()
+  const closed = new Set<string>()
+  const gone = new Set<string>()
+  for (const { event } of log) {
+    switch (event.type) {
+      case "steer":
+        texts.set(event.id, event.text)
+        if (event.attachments) refs.set(event.id, event.attachments)
+        break
+      case "note":
+        texts.set(event.id, event.text)
+        closed.add(event.id)
+        break
+      case "steer.read":
+        closed.add(event.id)
+        break
+      case "steer.remove":
+      case "steer.drop":
+        gone.add(event.id)
+        break
+      default:
+        break
+    }
+  }
+  const kept = [...texts].filter(([id]) => !gone.has(id))
+  // A steer that no stream read becomes a note with the same id, as at a
+  // resume, so no later recovery reads it as open.
+  const open = kept.filter(([id]) => !closed.has(id))
+  if (open.length > 0) {
+    await appendServiceEvents(
+      db,
+      run.id,
+      open.map(([id, text]) => {
+        const attachments = refs.get(id)
+        return {
+          type: "note" as const,
+          id,
+          text,
+          ...(attachments && { attachments }),
+        }
+      })
+    )
+  }
+  const events = await readEventsAfter(db, run.id, maxSeq)
+  const lastSeq = events.at(-1)?.seq ?? maxSeq
+  await setRunSession(db, run.id, {
+    sessionId: source.sessionId,
+    mapperState: { ...followUpMapperState(source), nextSeq: lastSeq + 1 },
+  })
+  await markWorkspaceCopyPending(db, run.id)
+  const current = await getRun(db, run.id)
+  if (current === null) throw new Error(`The run ${run.id} is gone.`)
+  return {
+    kind: "refork",
+    run: current,
+    carried: resumePrompt(
+      [],
+      kept.map(([, text]) => text)
+    ),
+    events,
+  }
 }

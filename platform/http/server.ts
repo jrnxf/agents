@@ -7,14 +7,18 @@ import type { Registry } from "../registry"
 import type { Db } from "../db/pool"
 import type { NotificationChannel } from "../notify/channel"
 import type { Executor } from "../runs/executor"
+import { createSkillLists, type SkillLists } from "../runs/skills"
 import type { Sandbox } from "../sandbox"
 import type { TicketReader } from "../tickets/github"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 
+import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
+import type { Attachments } from "../attachments/service"
 import type { ApiRelay } from "./api-types"
 import { checkRequest, guardPolicy } from "./guards"
 import { remember } from "../remember"
 import { agentRoutes } from "./routes/agents"
+import { attachmentRoutes } from "./routes/attachments"
 import { controlRoutes } from "./routes/controls"
 import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
@@ -23,6 +27,7 @@ import { pushRoutes } from "./routes/push"
 import { createRunExtras } from "./routes/run-extras"
 import { runRoutes } from "./routes/runs"
 import { scheduleRoutes } from "./routes/schedule"
+import { skillRoutes } from "./routes/skills"
 import { ticketRoutes } from "./routes/tickets"
 import { usageRoutes } from "./routes/usage"
 import {
@@ -54,6 +59,14 @@ export type ServerDeps = {
   ticketReader?: TicketReader
   // The push of a proposed ticket list. With none, push is off.
   channel?: NotificationChannel
+  // The uploads of the owner and their claim by a send (interactive session
+  // spec 5.5). The service passes the one that its executor and its sweep
+  // use. With none, the upload and read routes are off, and a send that
+  // names an upload is refused.
+  attachments?: Attachments
+  // The skill lists, shared with the executor for the lists of live runs.
+  // With none, the routes have no mirror and answer 503.
+  skills?: SkillLists
 }
 
 export type ServerOptions = {
@@ -88,6 +101,7 @@ export function defaultRoutes(
   config: Pick<
     Config,
     | "webhookSecrets"
+    | "githubOwnerLogin"
     | "planCeiling"
     | "agentPlanUsdPerWeek"
     | "apiCreditMonthlyUsd"
@@ -108,6 +122,7 @@ export function defaultRoutes(
     if (sandbox === undefined) throw new Error("The service has no sandbox.")
     return sandbox.storage()
   }, PODMAN_READ_MS)
+  const { attachments } = deps
   return [
     ...agentRoutes({
       ...deps,
@@ -119,7 +134,19 @@ export function defaultRoutes(
     }),
     ...runRoutes({ ...deps, runExtras: createRunExtras(deps) }),
     ...controlRoutes(deps),
-    ...hookRoutes({ ...deps, webhookSecrets: config.webhookSecrets }),
+    ...(attachments === undefined
+      ? []
+      : attachmentRoutes({ db: deps.db, store: attachments.store })),
+    ...skillRoutes({
+      skills:
+        deps.skills ??
+        createSkillLists({ db: deps.db, registry: deps.registry }),
+    }),
+    ...hookRoutes({
+      ...deps,
+      webhookSecrets: config.webhookSecrets,
+      ownerLogin: config.githubOwnerLogin,
+    }),
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
     ...pushRoutes({ db: deps.db, push: config.push }),
@@ -168,14 +195,16 @@ const defaultKeepaliveMs = 15_000
 // origin. `style-src 'unsafe-inline'` is for the style attributes that Base
 // UI and the positioning code set at run time. Scripts stay strict.
 // `worker-src` and `manifest-src` are for the push service worker and the
-// web app manifest. HSTS is left out on purpose: the private network may serve
+// web app manifest. `img-src blob:` is for the preview of an image that the
+// composer is about to upload: only a script of this origin can make a blob
+// URL. HSTS is left out on purpose: the private network may serve
 // plain http, and a pinned wrong choice would lock the browser out.
 const securityHeaders: Record<string, string> = {
   "Content-Security-Policy": [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    "img-src 'self' data: blob:",
     "font-src 'self'",
     "connect-src 'self'",
     "worker-src 'self'",
@@ -196,6 +225,9 @@ function withSecurityHeaders(response: Response): Response {
   // A response from Bun.file can have immutable headers, so build a new one.
   const headers = new Headers(response.headers)
   for (const [name, value] of Object.entries(securityHeaders)) {
+    // A route may set a stricter policy of its own, as the read of an upload
+    // does (interactive session spec 4.3).
+    if (name === "Content-Security-Policy" && headers.has(name)) continue
     headers.set(name, value)
   }
   return new Response(response.body, {
@@ -327,9 +359,11 @@ export function startServer(options: ServerOptions): HttpServer {
   const server = Bun.serve<undefined>({
     port: options.port ?? config.listenPort,
     hostname: options.hostname ?? config.listenHost,
-    // A hard cap for every route, before a handler reads the body. The run
-    // routes and the webhook route set 64 KiB inside.
-    maxRequestBodySize: 1024 * 1024,
+    // A hard cap for every route, before a handler reads the body: the upload
+    // route takes a file of 25 MiB and its headers. Every other route keeps
+    // its own cap inside: 64 KiB through readBody, and 68 KiB for the set
+    // route of the agent store (interactive session spec 8).
+    maxRequestBodySize: MAX_UPLOAD_REQUEST_BYTES,
     // The seconds that a quiet request stays open. A route can wait 15 s for
     // Podman (the storage read of the Machine screen), and the default of 10 s
     // cuts that request before its answer.

@@ -23,7 +23,6 @@ import {
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { addPushSubscription, listPushSubscriptions } from "../db/push"
-import { combineChannels, type NotificationChannel } from "./channel"
 import { buildPayload, createWebPushChannel, maxPayloadBytes } from "./web-push"
 
 // A local HTTPS push service. web-push sends only to https endpoints, so the
@@ -168,11 +167,37 @@ describe("the Web Push channel", () => {
     expect(maxPayloadBytes).toBeLessThanOrEqual(4096)
   })
 
-  test.each([404, 410])("deletes a subscription on %i", async (status) => {
-    await subscribe(status, "gone")
-    const keep = await subscribe(201, "keep")
-    await channel().send({ title: "t", body: "b", url: "/" })
-    expect(await listPushSubscriptions(db)).toEqual([keep])
+  // The host test (2026-12-04): a removed subscription and a send to no
+  // subscription left no line, so every alert was lost with no trace.
+  test.each([404, 410])(
+    "deletes a subscription on %i, with one log line and no endpoint path or key",
+    async (status) => {
+      const gone = await subscribe(status, "gone")
+      const keep = await subscribe(201, "keep")
+      const lines: string[] = []
+      await channel((line) => lines.push(line)).send({
+        title: "t",
+        body: "b",
+        url: "/",
+      })
+      expect(await listPushSubscriptions(db)).toEqual([keep])
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain(String(status))
+      expect(lines[0]).not.toContain("/push/gone")
+      expect(lines[0]).not.toContain(gone.keys.auth)
+    }
+  )
+
+  test("a send with no subscription logs the lost notification", async () => {
+    const lines: string[] = []
+    await channel((line) => lines.push(line)).send({
+      title: "Run failed: CI",
+      body: "b",
+      url: "/",
+    })
+    expect(seen).toHaveLength(0)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain("Run failed: CI")
   })
 
   test("keeps a subscription on another failure and logs no key", async () => {
@@ -186,6 +211,8 @@ describe("the Web Push channel", () => {
     expect(await listPushSubscriptions(db)).toEqual([failing])
     expect(lines).toHaveLength(1)
     expect(lines[0]).not.toContain(failing.keys.auth)
+    expect(lines[0]).not.toContain(failing.keys.p256dh)
+    expect(lines[0]).not.toContain(failing.endpoint)
   })
 })
 
@@ -195,6 +222,7 @@ describe("buildPayload", () => {
   test.each([
     ["newlines", "\n"],
     ["emoji", "😀"],
+    ["two-byte letters", "é"],
   ])("a long body of %s fits, and the URL stays whole", (_name, unit) => {
     const url = "/approve/run-1"
     const payload = buildPayload({
@@ -229,39 +257,5 @@ describe("buildPayload", () => {
     expect(() =>
       buildPayload({ title: "t", body: "b", url: `/${"u".repeat(5000)}` })
     ).toThrow("URL")
-  })
-
-  test("a 200 KB mixed question is cut to the bound", () => {
-    const payload = buildPayload({
-      title: "Approval needed: digest",
-      body: "wörd 😀 \n".repeat(25_000),
-      url: "/approve/run-1",
-    })
-    expect(bytes(payload)).toBeLessThanOrEqual(maxPayloadBytes)
-  })
-})
-
-describe("combineChannels", () => {
-  test("a failing channel does not stop the other", async () => {
-    const sent: string[] = []
-    const good: NotificationChannel = {
-      name: "good",
-      send: (n) => {
-        sent.push(n.title)
-        return Promise.resolve()
-      },
-    }
-    const bad: NotificationChannel = {
-      name: "bad",
-      send: () => Promise.reject(new Error("down")),
-    }
-    const lines: string[] = []
-    await combineChannels([bad, good], (line) => lines.push(line)).send({
-      title: "t",
-      body: "b",
-      url: "/",
-    })
-    expect(sent).toEqual(["t"])
-    expect(lines).toEqual(["The bad channel failed: down"])
   })
 })

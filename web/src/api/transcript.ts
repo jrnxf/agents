@@ -11,10 +11,11 @@ import type {
 } from "@platform/http/api-types"
 
 import type { RunView, StreamStep } from "./sse"
-import { activeMs, buildTurns, type Turn } from "./turns"
+import { activeMs, buildTurns, placeSteps, type Turn } from "./turns"
 import { formatCost } from "./view"
 
 export { toolArgument, toolResultLine } from "./turns"
+export { placeSteps, type SubagentStep } from "./turns"
 
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
@@ -98,10 +99,37 @@ export type TranscriptItem =
    * says why the model did not get the message.
    */
   | { type: "user"; id: string; text: string; note?: string }
-  /** One model call and its tool calls. `failedStep` is in the turn. */
-  | { type: "turn"; id: string; turn: Turn; failedStep: number | null }
+  /**
+   * One model call and its tool calls. `failedStep` is in the turn. `past`
+   * marks a turn of an earlier run of the chat: it shows no live card.
+   */
+  | {
+      type: "turn"
+      id: string
+      turn: Turn
+      failedStep: number | null
+      past?: true
+    }
   /** The run failed and no step holds the failure. */
   | { type: "failure"; id: string; message: string }
+  /** The pull request of the chat, after the run that opened it. */
+  | { type: "pr"; id: string; pr: ChatPullRequest }
+
+/**
+ * The pull request of a chat (interactive session spec 5.8). A follow-up adds
+ * a commit to it, so the chat shows one card, and the card names each run
+ * that updated it.
+ */
+export type ChatPullRequest = {
+  number: number
+  url: string
+  /** Null when only the result link names the pull request. */
+  branch: string | null
+  /** The title that `pr.open` gave it, or null when no step holds one. */
+  title: string | null
+  openedIn: RunLink
+  updatedIn: RunLink[]
+}
 
 export type RunLink = { runId: string; number: number }
 
@@ -223,7 +251,8 @@ export function minutesLabel(ms: number): string {
 
 /**
  * The time that the run worked, waits for the owner left out, so it is the
- * sum of its turns. Null before the run started.
+ * sum of its turns. Null before the run started. `now` is on the clock of the
+ * service, as the times of the view and the run row are.
  */
 export function workedMs(
   run: ApiRun,
@@ -249,6 +278,7 @@ const TRIGGER_NAMES: Record<ApiRun["trigger"]["kind"], string> = {
   webhook: "webhook",
   retry: "retry",
   ticket: "ticket",
+  followup: "follow-up",
 }
 
 function leadWords(state: ApiRunState, cancelledAtStep: number | null): string {
@@ -311,22 +341,6 @@ export function headLine(input: {
   return { lead: leadWords(state, view.cancelledAtStep), parts }
 }
 
-/** The short line under the result on a phone: "Fri 07:00 · schedule · Haiku". */
-export function metaLine(input: {
-  run: ApiRun
-  model: string | null
-  now: number
-}): string[] {
-  const { run, model, now } = input
-  const slot = scheduleSlot(run)
-  const parts = [
-    timeLabel(slot?.slotAt ?? run.startedAt ?? run.createdAt, now),
-    TRIGGER_NAMES[run.trigger.kind],
-  ]
-  if (model !== null) parts.push(modelName(model))
-  return parts
-}
-
 export type TranscriptInput = {
   run: ApiRun
   view: RunView
@@ -339,8 +353,12 @@ export function runTurns(input: TranscriptInput): Turn[] {
   const { run, view, now } = input
   const state = runStateOf(run, view)
   const failedStep = state === "failed" ? run.failedStep : null
+  // The turns are the model calls of the main model. A step of a subagent
+  // shows on the rail of its Agent call (M4 8, E6).
+  const { main, subagentOf } = placeSteps(view.steps)
   return buildTurns({
-    view,
+    view: { ...view, steps: main },
+    subagentOf,
     live: state === "running" || state === "waiting",
     now,
     finished:
@@ -378,9 +396,10 @@ export function buildTranscript(
 
   // A queued steer shows in the composer until the model reads it, and a
   // removed steer is gone. A dropped steer stays, so the owner sees that
-  // the model never got it.
+  // the model never got it. A held steer is in the session history, with
+  // no answer: a Send now cut its turn during a tool call.
   const shown = view.steers.filter(
-    (s) => s.status === "read" || s.status === "dropped"
+    (s) => s.status === "read" || s.status === "dropped" || s.status === "held"
   )
   const steersWhere = (at: (afterStep: number | null) => boolean) =>
     shown
@@ -391,7 +410,9 @@ export function buildTranscript(
         text: s.text,
         ...(s.status === "dropped"
           ? { note: "Not delivered. The run ended first." }
-          : {}),
+          : s.status === "held"
+            ? { note: "Held. Send now stopped its turn during a tool call." }
+            : {}),
       }))
   // A refused model request shows as one line after the turn of its step.
   const refusalsWhere = (at: (afterStep: number | null) => boolean) =>
@@ -462,12 +483,6 @@ export function formatStepDuration(ms: number): string {
  */
 export function formatAmount(usd: number): string {
   return usd > 0 && usd < 0.0005 ? "<$0.001" : formatCost(usd)
-}
-
-/** The cost of one step. Empty while no cost event named the step. */
-export function formatStepCost(usd: number | null): string {
-  if (usd === null) return ""
-  return usd === 0 ? "no cost" : formatAmount(usd)
 }
 
 export function formatCount(n: number): string {
