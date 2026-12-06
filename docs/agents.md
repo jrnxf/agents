@@ -86,7 +86,7 @@ With a `workspace`, each run gets its own rootless Podman sandbox with a clone o
 |---|---|---|
 | `repository` | yes | The repository of each run, as `"owner/name"`. The GitHub App must be installed on it. If it is not, a run does not start, and the start says why. |
 | `image` | no | The sandbox image. The default is `agents-sandbox:2`, which `./node_modules/.bin/agents sandbox ensure` makes. Build a custom image from that image. |
-| `egress` | no | The host names that the sandbox can reach, on port 443, through an egress proxy. Each entry is a plain host name, with no IP address, pattern or port. The default is an empty list: the sandbox then has no network. |
+| `egress` | no | The host names that the sandbox can reach, on port 443, through an egress proxy. Each entry is a plain host name, with no IP address, pattern or port. The default is an empty list: the sandbox then has no network. The model API host, `api.anthropic.com`, is refused: an agent file that lists it fails to load, because model requests pass the model proxy, which holds the spend cap of the run. |
 | `limits` | no | The limits of the sandbox, in the table below. |
 | `models` | no | More models that the model proxy allows beside `model`, for the subagents of the repository. Ids or aliases. |
 

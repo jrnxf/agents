@@ -701,6 +701,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // waits for it.
   const starting = new Map<string, () => void>()
   const startGate = new Map<string, Promise<void>>()
+  // The last steer of each run, so the steers of one run reach the model in
+  // the order they came, also when a `/` steer waits for the skill list.
+  const steerTails = new Map<string, Promise<unknown>>()
   // A cancel that came before the runner had a handle, as for a run that the
   // pump just took out of the queue.
   const stopRequested = new Set<string>()
@@ -2116,6 +2119,25 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           firstInput = escaped
         }
       }
+      // The first message of a follow-up is the text of the owner, at the
+      // start of the prompt of its fork. A note of a recovery before it
+      // keeps the text from the start, so no `/` there can call a command.
+      const followUp = resume?.prompt ?? ""
+      if (
+        resume?.forkSession === true &&
+        isFollowUpKind(run) &&
+        typeof run.input === "string" &&
+        followUp.startsWith(run.input)
+      ) {
+        const escaped = slashRule(run.input, skillNames ?? new Set())
+        if (escaped !== run.input) {
+          if (skillNames !== null) await setRunInput(db, runId, escaped)
+          resume = {
+            ...resume,
+            prompt: escaped + followUp.slice(run.input.length),
+          }
+        }
+      }
       if (suspending) return
       const views = new Map<string, ApprovalView>()
       const approvedCalls = new Map<string, ApprovedCall>()
@@ -2344,15 +2366,29 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   return {
-    async steer(runId, text, prepare) {
-      // A run that the pump took, whose runner has no handle yet.
-      if (!handles.has(runId)) await startGate.get(runId)
-      if (!handles.has(runId)) return null
-      const message = await prepare?.()
-      const handle = handles.get(runId)
-      return handle === undefined
-        ? null
-        : handle.steer(slashRule(text, skillLists.names(runId)), message)
+    steer(runId, text, prepare) {
+      const result = (steerTails.get(runId) ?? Promise.resolve()).then(
+        async () => {
+          // A run that the pump took, whose runner has no handle yet.
+          if (!handles.has(runId)) await startGate.get(runId)
+          if (!handles.has(runId)) return null
+          const message = await prepare?.()
+          // Only a text that starts with `/` needs the list.
+          const names = text.startsWith("/")
+            ? await skillLists.names(runId)
+            : new Set<string>()
+          const handle = handles.get(runId)
+          return handle === undefined
+            ? null
+            : handle.steer(slashRule(text, names), message)
+        }
+      )
+      const tail = result.catch(() => undefined)
+      steerTails.set(runId, tail)
+      void tail.then(() => {
+        if (steerTails.get(runId) === tail) steerTails.delete(runId)
+      })
+      return result
     },
     serviceLine(runId, line) {
       handles.get(runId)?.serviceLine?.(line)
