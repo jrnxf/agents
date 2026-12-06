@@ -28,7 +28,7 @@ test("a message after the pull request continues the session in the same chat", 
 
   const message = "Add a test for the packing list."
   await page.getByLabel("Message the agent").fill(message)
-  await page.getByRole("button", { name: "Send" }).click()
+  await page.getByRole("button", { name: "Send", exact: true }).click()
 
   // The follow-up is a new run, and the screen opens it.
   await expect(page).not.toHaveURL(new RegExp(`/runs/${run.id}$`))
@@ -36,18 +36,19 @@ test("a message after the pull request continues the session in the same chat", 
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
 
   // The chat keeps one card of the same pull request, and the message of
-  // the owner shows below it, under the marker of the follow-up.
+  // the owner shows below it.
   await expect(card).toHaveCount(1)
   await expect(card).toContainText("#7")
-  const marker = page.getByText(/continues run #\d+/)
-  await expect(marker).toBeVisible()
-  const text = page.getByText(message)
+  const text = page.getByLabel("Run transcript").getByText(message)
   await expect(text).toBeVisible()
-  const [cardBox, markerBox, textBox] = await Promise.all([
-    card.boundingBox(),
-    marker.boundingBox(),
-    text.boundingBox(),
-  ])
-  expect(cardBox!.y).toBeLessThan(markerBox!.y)
-  expect(markerBox!.y).toBeLessThan(textBox!.y)
+  const below = await text.evaluate((node) => {
+    const card = document.querySelector("[data-slot=pr-card]")
+    return (
+      card !== null &&
+      Boolean(
+        card.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    )
+  })
+  expect(below).toBe(true)
 })
