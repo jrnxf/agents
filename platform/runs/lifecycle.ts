@@ -4,7 +4,9 @@
 
 import { z } from "zod"
 
-import type { AgentResult, ResultLevel } from "../define"
+import type { AgentResult, ResultHandoff, ResultLevel } from "../define"
+import { maxManualInputLength } from "../triggers/manual"
+import type { FailureCause } from "./failure-cause"
 import { safeResultUrl } from "./result-url"
 
 export const runStates = [
@@ -62,6 +64,8 @@ export type RunFailureRecord = {
    * for a run with no valid result. Null otherwise.
    */
   detail?: string | null
+  /** The typed cause (docs/specs/run-failure.md). */
+  cause?: FailureCause
 }
 
 /**
@@ -73,6 +77,7 @@ export const failureKinds = [
   "init_tools",
   "tool",
   "result",
+  "model_api",
   "process",
   "platform",
 ] as const
@@ -137,15 +142,18 @@ export function transition(
 
 const defaultResultSchema: z.ZodType<AgentResult> = z.object({
   sentence: z.string().trim().min(1),
-  foldLabel: z.string().trim().min(1).optional(),
+  label: z.string().trim().min(1).optional(),
   level: z.enum(["ok", "warn", "alert"]).optional(),
   notify: z.boolean().optional(),
   url: z.string().optional(),
+  handoff: z
+    .object({ task: z.string(), repository: z.string().optional() })
+    .optional(),
 })
 
 export type DerivedResult = {
   sentence: string | null
-  foldLabel: string | null
+  label: string | null
   /** What the agent found. Null when it gave no level. */
   level: ResultLevel | null
   /** The result asks for a notification (M2 spec 5.5). Not stored. */
@@ -157,11 +165,45 @@ export type DerivedResult = {
    * 5.3).
    */
   url: string | null
+  /**
+   * What the run gives to the start form of another agent (M4 6.14).
+   * Only a valid structured result has one, with a task that is not empty.
+   */
+  handoff: StoredHandoff | null
   /** Where the sentence came from. The UI can mark a run with no structured output. */
   source: "structured" | "text" | "failure" | "none"
 }
 
 const sentenceLimit = 200
+
+export type StoredHandoff = { task: string; repository: string | null }
+
+const repositoryPattern = /^[\w.-]+\/[\w.-]+$/
+
+/**
+ * The hand-off of a result, as the run stores it. The task is cut to the
+ * longest manual input, so the start form can send it as it is. A repository
+ * that is not "owner/name" is dropped, so it never matches a workspace.
+ */
+function storedHandoff(
+  handoff: ResultHandoff | undefined
+): StoredHandoff | null {
+  if (handoff === undefined) return null
+  // The manual start counts UTF-16 units, so the cut does too, and it never
+  // splits a surrogate pair.
+  let task = ""
+  for (const point of handoff.task.trim()) {
+    if (task.length + point.length > maxManualInputLength) break
+    task += point
+  }
+  task = task.trim()
+  if (task === "") return null
+  const repository = handoff.repository?.trim() ?? ""
+  return {
+    task,
+    repository: repositoryPattern.test(repository) ? repository : null,
+  }
+}
 
 // The limit counts code points, so a cut never splits a surrogate pair.
 function clipSentence(text: string): string {
@@ -181,11 +223,11 @@ function firstLine(text: string | null): string | null {
 }
 
 /**
- * The result sentence and the fold label of a run (spec 5.3). The agent
+ * The result sentence and the label of a run (spec 5.3). The agent
  * gives them as structured output. Spec 5.3 does not say what a run shows
  * without them, so this is the rule: the failure message of a failed run,
  * else the first line of the final text, else nothing. A run that shows a
- * fallback has no fold label, so it never folds with other runs, and it
+ * fallback has no label, and it
  * never asks for a notification. The sentence of the agent and of the text
  * is cut to 200 characters, as a notification can carry it.
  */
@@ -203,16 +245,23 @@ export function deriveResult(input: {
     if (parsed.success) {
       return {
         sentence: clipSentence(parsed.data.sentence.trim()),
-        foldLabel: parsed.data.foldLabel?.trim() || null,
+        label: parsed.data.label?.trim() || null,
         level: parsed.data.level ?? null,
         notify: parsed.data.notify === true,
         url: safeResultUrl(parsed.data.url),
+        handoff: storedHandoff(parsed.data.handoff),
         source: "structured",
       }
     }
   }
   const failure = input.failureMessage?.trim()
-  const fallback = { foldLabel: null, level: null, notify: false, url: null }
+  const fallback = {
+    label: null,
+    level: null,
+    notify: false,
+    url: null,
+    handoff: null,
+  }
   if (failure) return { ...fallback, sentence: failure, source: "failure" }
   const line = firstLine(input.text)
   if (line !== null) return { ...fallback, sentence: line, source: "text" }

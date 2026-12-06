@@ -9,11 +9,11 @@ import type {
 } from "@tanstack/react-query"
 import {
   ChevronDownIcon,
-  ChevronUpIcon,
   ExternalLinkIcon,
   PowerOffIcon,
   RotateCcwIcon,
   SkipForwardIcon,
+  WrenchIcon,
 } from "lucide-react"
 import type {
   ApiFeedCounts,
@@ -25,7 +25,7 @@ import type {
 import { cn } from "@/lib/utils"
 import {
   feedChips,
-  feedHead,
+  feedDays,
   feedSummary,
   toFeedItems,
   type FeedItem,
@@ -36,11 +36,11 @@ import { useRetryRun } from "@/api/queries"
 import {
   liveDur,
   localDay,
-  startedBy,
   type ResultLink,
   type Run,
   type RunStatus,
 } from "@/api/view"
+import { useOptionalHandoffDialog } from "@/app/handoff-dialog-state"
 import { levelLabel, ResultIcon, StatusIcon } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -70,21 +70,14 @@ export type RunsFeedProps = {
   className?: string
 }
 
+/** The state of a run in words, for a screen reader. */
 const stateWord: Record<RunStatus, string> = {
   running: "Running",
   waiting: "Waiting for approval",
-  failed: "Failed",
-  succeeded: "Passed",
+  failed: "Fail",
+  succeeded: "Success",
   cancelled: "Cancelled",
   scheduled: "Queued",
-}
-const stateTone: Record<RunStatus, string> = {
-  running: "text-live",
-  waiting: "text-attn",
-  failed: "text-destructive",
-  succeeded: "",
-  cancelled: "",
-  scheduled: "",
 }
 
 /** The icon of a count. The count of all runs has none. */
@@ -111,15 +104,16 @@ const countsRow = "flex min-h-7 flex-wrap items-center gap-1.5"
 const countsGroup = "flex flex-wrap items-center gap-1.5"
 const countsRowOf = (controls: React.ReactNode) =>
   cn(countsRow, controls && "gap-x-5")
-// The counts themselves. A narrow feed scrolls them sideways in one line.
+// A narrow feed keeps the counts in one row that scrolls sideways, so they do
+// not wrap into two short lines.
 const chipsGroup =
-  "no-scrollbar flex min-w-0 basis-full scroll-fade-x items-center gap-1.5 overflow-x-auto @lg/feed:basis-auto @lg/feed:flex-wrap @lg/feed:overflow-visible"
+  "flex items-center gap-1.5 @max-lg/feed:no-scrollbar @max-lg/feed:min-w-0 @max-lg/feed:basis-full @max-lg/feed:scroll-fade-x @max-lg/feed:overflow-x-auto @lg/feed:flex-wrap"
 // The summary stands at the right of the counts. With controls the row is
 // too full for it in a feed under 74rem, so it has its own line there. The
 // line does not depend on the counts, so the skeleton can hold its place.
 const summaryLook =
   "text-xs leading-5 whitespace-nowrap text-muted-foreground num"
-const summaryBeside = "ml-auto"
+const summaryBeside = "@lg/feed:ml-auto @max-lg/feed:basis-full"
 const summaryUnder =
   "min-h-5 basis-full text-right @[74rem]/feed:ml-auto @[74rem]/feed:basis-auto"
 
@@ -188,147 +182,40 @@ function Counts({
 }
 
 /* ------------------------------------------------------------------
-   The feed: the entries by day. A failed run and a waiting run are open.
-   A wide feed has a time column. A narrow feed (a phone) puts the time in
-   the line under the title, and each row is one tap target of 44px.
+   The feed: one card for each day, one line for each run. A failed run
+   and a waiting run say under their line what to do next.
 ------------------------------------------------------------------ */
 
-// Time, icon, (agent,) text, numbers. A narrow feed: icon, text, cost.
-const rowBase =
-  "relative grid min-h-11 grid-cols-[1rem_minmax(0,1fr)_auto] items-start gap-x-2.5 px-4 py-2.5 hover:bg-muted/60 @lg/feed:min-h-0 @lg/feed:gap-x-3 @lg/feed:rounded-lg @lg/feed:px-2 @lg/feed:py-[0.5625rem]"
-const rowCols = "@lg/feed:grid-cols-[3.25rem_1.375rem_minmax(0,1fr)_auto]"
+// Time, mark, then the line. A wide feed adds the duration and the cost, and
+// the agent for a feed of several agents. A narrow feed stacks the time over
+// the mark in one thin column, puts the tag over the text, and the rest in a
+// last line under the text.
+const rowCols =
+  "grid grid-cols-[2.375rem_minmax(0,1fr)] gap-x-2.5 @lg/feed:grid-cols-[2.75rem_1rem_minmax(0,1fr)_4.5rem_3.25rem]"
 const rowColsAgent =
-  "@lg/feed:grid-cols-[3.25rem_1.375rem_6.5rem_minmax(0,1fr)_auto]"
-const rowClass = (agentColumn: boolean | undefined) =>
-  cn(rowBase, agentColumn ? rowColsAgent : rowCols)
-// An entry and the box under it. A narrow feed rules a line under each.
-const entryWrap = "border-b last:border-b-0 @lg/feed:border-b-0"
+  "@lg/feed:grid-cols-[2.75rem_1rem_6.5rem_minmax(0,1fr)_4.5rem_3.25rem]"
+const rowBase = "items-start px-3 py-2 text-[0.8125rem] leading-5"
+// The time and the mark: one column in a narrow feed, two in a wide one.
+const leftCell = "flex flex-col items-center @lg/feed:contents"
 const timeCell =
-  "hidden pt-px text-right text-[0.8125rem] leading-5 text-muted-foreground num @lg/feed:block"
-const titleLine =
-  "line-clamp-2 text-sm leading-[1.3] font-medium @lg/feed:block @lg/feed:truncate @lg/feed:leading-5"
-const metaLine =
-  "mt-[3px] block truncate text-[0.78125rem] leading-4 text-muted-foreground num @lg/feed:mt-0 @lg/feed:text-[0.8125rem] @lg/feed:leading-5"
-// The duration and the cost, in two columns so the numbers line up.
-const numberCols =
-  "grid grid-cols-[4.5rem_3.25rem] text-right text-[0.8125rem] leading-5 text-muted-foreground num"
-const phoneRight =
-  "text-[0.78125rem] leading-[1.3] whitespace-nowrap text-muted-foreground num @lg/feed:hidden"
-// The link to the run covers its row. The controls in the row sit above it.
-const cover =
-  "absolute inset-0 rounded-[inherit] outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
-const above = "relative z-10"
-// A narrow feed runs its rows to the edges of the card.
-const feedList = "pb-1 @lg/feed:p-3"
+  "text-xs leading-5 text-muted-foreground num @lg/feed:text-right"
+const markCell = "flex h-5 items-center justify-center"
+const numberCell =
+  "hidden text-right text-xs leading-5 text-muted-foreground num @lg/feed:block"
+// What a failed or a waiting run says under its line starts under the text:
+// the padding, the time, the mark and their two gaps.
+const underIndent =
+  "pr-3 pb-2.5 pl-[calc(0.75rem+2.375rem+0.625rem)] @lg/feed:pl-[calc(0.75rem+2.75rem+1rem+1.25rem)]"
 
-/** The ring of a run in a narrow feed. */
-function Ring({ run }: { run: Run }) {
-  const found = run.status === "succeeded" ? run.level : null
-  return (
-    <span
-      aria-hidden
-      data-ring={found ?? run.status}
-      className={cn(
-        "mt-[3px] size-3 rounded-full border-2 @lg/feed:hidden",
-        found === "warn" || run.status === "waiting"
-          ? "border-attn-dot bg-attn-dot/25"
-          : found === "alert" || run.status === "failed"
-            ? "border-destructive bg-destructive/25"
-            : run.status === "succeeded"
-              ? "border-pass"
-              : run.status === "running"
-                ? "border-live-dot bg-live-dot/25"
-                : run.status === "scheduled"
-                  ? "border-dashed border-muted-foreground/50"
-                  : "border-muted-foreground/60"
-      )}
-    />
-  )
+function rowClass(agentColumn: boolean | undefined) {
+  return cn(rowCols, agentColumn && rowColsAgent, rowBase)
 }
 
-/** The icon of a run: the ring in a narrow feed, the result icon in a wide one. */
-function RunIcon({ run }: { run: Run }) {
-  return (
-    <>
-      <Ring run={run} />
-      <ResultIcon
-        status={run.status}
-        level={run.level}
-        className="mt-0.5 hidden @lg/feed:flex"
-      />
-    </>
-  )
-}
-
-/** One dot for each run of a stack, in the color of its result. */
-function Dot({ run }: { run: Run }) {
-  const found = run.status === "succeeded" ? run.level : null
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "inline-block size-2 shrink-0 rounded-full",
-        found === "warn"
-          ? "bg-attn-dot"
-          : found === "alert" || run.status === "failed"
-            ? "bg-destructive"
-            : run.status === "succeeded"
-              ? "bg-pass"
-              : "bg-muted-foreground/60"
-      )}
-    />
-  )
-}
-
-/** The words of a result, for a screen reader: "Passed, worth a look". */
-function resultWords(run: Run): string {
-  const found = run.status === "succeeded" ? run.level : null
-  return found === "warn" || found === "alert"
-    ? `${stateWord[run.status]}, ${levelLabel[found].toLowerCase()}`
-    : stateWord[run.status]
-}
-
-/** "15s", "1m 06s": the short duration of a narrow feed. */
-function ShortDuration({ run }: { run: Run }) {
-  if (run.liveSince !== null) return <LiveDuration since={run.liveSince} />
-  return run.secs < 60 ? `${run.secs}s` : run.dur
-}
-
-/** The agent of an entry, as a column of a wide feed. */
+/** The agent of an entry, as a column. A narrow feed shows it in the text. */
 function AgentCell({ agent }: { agent: string }) {
   return (
-    <span className="hidden truncate font-mono text-[0.8125rem] leading-5 font-medium @lg/feed:block">
+    <span className="hidden truncate font-mono text-xs leading-5 font-medium @lg/feed:block">
       {agent}
-    </span>
-  )
-}
-
-/** The agent in the line under the title, in a narrow feed. */
-function AgentInline({ agent }: { agent: string }) {
-  return (
-    <span className="@lg/feed:hidden">
-      <span className="font-mono">{agent}</span>
-      <Sep />
-    </span>
-  )
-}
-
-/** Words that only a narrow feed shows in the line under the title. */
-function Narrow({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="@lg/feed:hidden">
-      <Sep />
-      {children}
-    </span>
-  )
-}
-
-/** Words that only a wide feed shows in the line under the title. */
-function Wide({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="hidden @lg/feed:inline">
-      <Sep />
-      {children}
     </span>
   )
 }
@@ -349,6 +236,153 @@ function LiveDuration({ since }: { since: number }) {
   return liveDur(since, useNow())
 }
 
+/** The state of a run that is not done, as the tag of its line. */
+const stateTag: Partial<Record<RunStatus, string>> = {
+  running: "running",
+  waiting: "waiting",
+  cancelled: "cancelled",
+  scheduled: "queued",
+}
+const tagTone: Partial<Record<RunStatus, string>> = {
+  running: "border-live/40 text-live",
+  waiting: "border-attn/40 text-attn",
+  failed: "border-destructive/40 text-destructive",
+}
+
+/**
+ * A short word in front of the text. The label of the result for a done run,
+ * the state for a run that is not done. The labels are the words of each
+ * agent, so they all have one grey look.
+ */
+function Tag({
+  children,
+  status,
+}: {
+  children: React.ReactNode
+  status?: RunStatus
+}) {
+  return (
+    <span
+      data-feed-tag
+      className={cn(
+        "mt-px shrink-0 rounded-md border px-1.5 text-[0.6875rem] leading-[1.125rem] whitespace-nowrap text-muted-foreground",
+        status && tagTone[status]
+      )}
+    >
+      {children}
+    </span>
+  )
+}
+
+/** The words of a result, for a screen reader: "Success, worth a look". */
+function resultWords(run: Run): string {
+  const found = run.status === "succeeded" ? run.level : null
+  return found === "warn" || found === "alert"
+    ? `${stateWord[run.status]}, ${levelLabel[found].toLowerCase()}`
+    : stateWord[run.status]
+}
+
+/** The tag of a run: its label, its state, or why a retry cannot help. */
+function runTag(run: Run): { text: string; status?: RunStatus } | null {
+  if (run.status === "failed") {
+    // The kind of a failure that a retry from the step cannot fix, so the
+    // line says why the run offers only a new start.
+    const failure =
+      run.fail?.kind == null ? null : failureView({ ...run.fail, detail: null })
+    return failure !== null && !failure.fromStep
+      ? { text: failure.label, status: "failed" }
+      : null
+  }
+  if (run.status === "succeeded") return run.label ? { text: run.label } : null
+  const text = stateTag[run.status]
+  return text ? { text, status: run.status } : null
+}
+
+/**
+ * The text of an entry. A wide feed has one line: the tag, the text, then
+ * the aside and the number in grey. A narrow feed puts the tag over the text,
+ * and the aside, the number and the rest in a last line.
+ */
+function EntryText({
+  tag,
+  text,
+  tone,
+  aside,
+  n,
+  agent,
+  more,
+}: {
+  tag?: React.ReactNode
+  text: React.ReactNode
+  tone?: string
+  /** The title of the run, or the reason of a queued or a missed entry. */
+  aside?: string
+  n?: number
+  /** The agent, for a feed of several agents. A narrow feed shows it by the tag. */
+  agent?: string
+  /** The parts of the second line of a narrow feed, after the aside. */
+  more?: React.ReactNode[]
+}) {
+  const under = [
+    ...(n === undefined ? [] : [<span className="font-mono">#{n}</span>]),
+    ...(more ?? []),
+  ]
+  return (
+    <span className="block min-w-0">
+      <span className="flex min-w-0 items-start gap-1.5 @max-lg/feed:flex-col @max-lg/feed:gap-0.5">
+        {/* A narrow feed puts the agent by the tag, where the line has room. */}
+        <span className="contents @max-lg/feed:flex @max-lg/feed:min-w-0 @max-lg/feed:items-center @max-lg/feed:gap-1.5 @max-lg/feed:empty:hidden">
+          {tag}
+          {agent && (
+            <span className="min-w-0 truncate font-mono text-xs leading-5 text-muted-foreground @lg/feed:hidden">
+              {agent}
+            </span>
+          )}
+        </span>
+        {/* A narrow feed gives the text up to three lines, as it matters most. */}
+        <span
+          className={cn(
+            "min-w-0 truncate @max-lg/feed:line-clamp-3 @max-lg/feed:wrap-anywhere @max-lg/feed:whitespace-normal",
+            tone
+          )}
+        >
+          {text}
+        </span>
+        {aside && (
+          <span className="hidden min-w-0 shrink-[4] truncate text-muted-foreground @lg/feed:inline">
+            {aside}
+          </span>
+        )}
+        {n !== undefined && (
+          <span className="hidden shrink-0 font-mono text-xs leading-5 text-muted-foreground/70 @lg/feed:inline">
+            #{n}
+          </span>
+        )}
+      </span>
+      {(aside || under.length > 0) && (
+        // The aside gives way first, so the number and the duration always show.
+        <span className="flex min-w-0 text-xs leading-5 text-muted-foreground num @lg/feed:hidden">
+          {aside && <span className="min-w-0 truncate">{aside}</span>}
+          <span className="shrink-0 whitespace-nowrap">
+            {under.map((part, index) => (
+              <React.Fragment key={index}>
+                {(index > 0 || aside) && <Sep />}
+                {part}
+              </React.Fragment>
+            ))}
+          </span>
+        </span>
+      )}
+    </span>
+  )
+}
+
+// An entry is a box, and the link to the run covers it. So the chip of a
+// result can sit above the cover as a second link, and a failed run can hold
+// its retry button under the line.
+const coverLink =
+  "block min-w-0 flex-1 outline-none after:absolute after:inset-0 focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
+
 /** The link of a result as a small chip, so the entry stays one line high. */
 function ResultChip({ link }: { link: ResultLink }) {
   return (
@@ -358,24 +392,59 @@ function ResultChip({ link }: { link: ResultLink }) {
       rel="noreferrer"
       data-result-link
       className={cn(
-        above,
-        "-my-0.5 hidden h-6 shrink-0 items-center gap-2 rounded-full border bg-background px-2.5 text-xs font-medium whitespace-nowrap hover:bg-muted @lg/feed:inline-flex",
+        "relative z-10 inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-muted @max-lg/feed:-my-0.5 @max-lg/feed:size-6 @max-lg/feed:justify-center @max-lg/feed:rounded-md @max-lg/feed:border-0 @max-lg/feed:bg-transparent @max-lg/feed:px-0",
         focusRing
       )}
     >
-      {link.chip}
-      <ExternalLinkIcon aria-hidden className="size-3 text-muted-foreground" />
+      <span className="@max-lg/feed:sr-only">{link.chip}</span>
+      <ExternalLinkIcon
+        aria-hidden
+        className="size-3 text-muted-foreground @max-lg/feed:size-3.5"
+      />
       <span className="sr-only">, opens in a new tab</span>
     </a>
   )
 }
 
-/** The row of one run: the result first, then the number and the title. */
+/**
+ * The hand-off of a passed run as a small chip, beside the chip of its result
+ * (M4 6.14). It opens the start form of the other agent, filled in.
+ */
+function HandoffChip({ run }: { run: Run }) {
+  const dialog = useOptionalHandoffDialog()
+  if (dialog === null || run.handoff === undefined) return null
+  const { handoff } = run
+  return (
+    <button
+      type="button"
+      data-handoff={handoff.agentId}
+      onClick={() =>
+        dialog.open({
+          from: { runId: run.id, agentId: run.agent, number: run.n },
+          handoff,
+        })
+      }
+      className={cn(
+        "relative z-10 inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-muted @max-lg/feed:-my-0.5 @max-lg/feed:size-6 @max-lg/feed:justify-center @max-lg/feed:rounded-md @max-lg/feed:border-0 @max-lg/feed:bg-transparent @max-lg/feed:px-0",
+        focusRing
+      )}
+    >
+      <WrenchIcon
+        aria-hidden
+        className="size-3 text-muted-foreground @max-lg/feed:size-3.5"
+      />
+      <span className="@max-lg/feed:sr-only">{handoff.label}</span>
+    </button>
+  )
+}
+
 function RunRow({
+  time,
   run,
   agentColumn,
   note,
 }: {
+  time: string
   run: Run
   agentColumn?: boolean
   /** Replaces the title, for example the reason of a queued run. */
@@ -384,82 +453,52 @@ function RunRow({
   // A queued run has no duration and no cost yet.
   const started = run.status !== "scheduled"
   // A run with no result sentence shows its title as the result.
-  const last = note ?? (run.title === run.summary ? "" : run.title)
-  // The kind of a failure that a retry from the step cannot fix, so the row
-  // says why it offers only a new start.
-  const failure =
-    run.fail?.kind == null ? null : failureView({ ...run.fail, detail: null })
-  const kindLabel = failure !== null && !failure.fromStep ? failure.label : null
+  const aside = note ?? (run.title === run.summary ? undefined : run.title)
+  const tag = runTag(run)
   return (
-    <div className={rowClass(agentColumn)}>
-      <span className={timeCell}>{run.time}</span>
-      <RunIcon run={run} />
+    <div className={cn(rowClass(agentColumn), "relative hover:bg-muted/60")}>
+      <span className={leftCell}>
+        <span className={timeCell}>{time}</span>
+        {/* A warn or an alert result shows its own mark, else the state. */}
+        <span className={markCell}>
+          <ResultIcon
+            status={run.status}
+            level={run.level}
+            className="size-3.5"
+          />
+        </span>
+      </span>
       {agentColumn && <AgentCell agent={run.agent} />}
-      <span className="min-w-0">
+      <span className="flex min-w-0 items-start gap-2">
         <Link
           to="/runs/$runId"
           params={{ runId: run.id }}
           data-run={run.id}
-          className={cover}
+          className={coverLink}
         >
           <span className="sr-only">
             {resultWords(run)}, run #{run.n}:
           </span>
+          <EntryText
+            tag={tag && <Tag status={tag.status}>{tag.text}</Tag>}
+            text={<CodeSpans text={run.summary} />}
+            tone={run.status === "failed" ? "text-destructive" : undefined}
+            aside={aside}
+            n={run.n}
+            {...(agentColumn ? { agent: run.agent } : {})}
+            more={started ? [<Duration run={run} />, run.cost] : []}
+          />
         </Link>
-        <span className="flex min-w-0 items-start gap-2">
-          <span
-            className={cn(
-              titleLine,
-              "min-w-0",
-              run.status === "failed" && "text-destructive",
-              run.status === "scheduled" && "text-muted-foreground"
-            )}
-          >
-            <CodeSpans text={run.summary} />
-          </span>
-          {run.link && <ResultChip link={run.link} />}
-        </span>
-        <span className={metaLine}>
-          {run.status !== "succeeded" && (
-            <>
-              <span className={stateTone[run.status]}>
-                {stateWord[run.status]}
-              </span>
-              <Sep />
-            </>
-          )}
-          {kindLabel && (
-            <>
-              {kindLabel}
-              <Sep />
-            </>
-          )}
-          {agentColumn && <AgentInline agent={run.agent} />}
-          <span className="font-mono">#{run.n}</span>
-          <Narrow>{run.time}</Narrow>
-          {started && (
-            <Narrow>
-              <ShortDuration run={run} />
-            </Narrow>
-          )}
-          {agentColumn && <Wide>{startedBy[run.trigger]}</Wide>}
-          {/* A narrow feed has room only for the reason of a queued run. */}
-          {note && <Narrow>{note}</Narrow>}
-          {last && <Wide>{last}</Wide>}
-        </span>
+        <HandoffChip run={run} />
+        {run.link && <ResultChip link={run.link} />}
       </span>
-      <span className={phoneRight}>{started ? run.cost : ""}</span>
-      <span className={cn(numberCols, "hidden @lg/feed:grid")}>
-        <span>{started ? <Duration run={run} /> : ""}</span>
-        <span>{started ? run.cost : ""}</span>
+      <span className={numberCell}>
+        {started ? <Duration run={run} /> : ""}
       </span>
+      <span className={numberCell}>{started ? run.cost : ""}</span>
     </div>
   )
 }
-
-// The box under an open entry starts under the text of the row.
-const openBox =
-  "mx-4 mb-2.5 ml-[2.625rem] flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-card px-3 py-2.5 text-[0.8125rem] leading-5 @lg/feed:mt-0 @lg/feed:mr-2 @lg/feed:mb-2 @lg/feed:ml-[6.625rem]"
 
 /** The failed step of a failed run, with the one retry that can pass. */
 function FailedBox({ run }: { run: Run }) {
@@ -475,7 +514,7 @@ function FailedBox({ run }: { run: Run }) {
     ...(run.fail?.copy ? { copy: run.fail.copy } : {}),
   })
   const from = view.fromStep && step !== null ? "step" : "start"
-  // The first line of the entry shows the message when the run has no result
+  // The line of the entry shows the message when the run has no result
   // sentence, or when the message is the text of the model. The box then says
   // what a retry does.
   const repeats = message === "" || message === run.summary || !!view.said
@@ -497,12 +536,18 @@ function FailedBox({ run }: { run: Run }) {
     text = view.short
   }
   return (
-    <div data-feed-open="failed" className={openBox}>
+    <div
+      data-feed-open="failed"
+      className={cn(
+        underIndent,
+        "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs leading-5"
+      )}
+    >
       <span className="min-w-0 flex-1 basis-56 text-muted-foreground">
         {text}
       </span>
       <Button
-        size="sm"
+        size="xs"
         variant="outline"
         disabled={retry.isPending}
         onClick={() =>
@@ -522,10 +567,7 @@ function FailedBox({ run }: { run: Run }) {
         {from === "start" ? "Retry from the start" : `Retry from step ${step}`}
       </Button>
       {retry.isError && (
-        <p
-          role="alert"
-          className="basis-full text-xs leading-5 text-destructive"
-        >
+        <p role="alert" className="basis-full text-destructive">
           {retry.error.message}
         </p>
       )}
@@ -535,224 +577,24 @@ function FailedBox({ run }: { run: Run }) {
 
 function WaitingBox({ run }: { run: Run }) {
   return (
-    <div data-feed-open="waiting" className={openBox}>
+    <div
+      data-feed-open="waiting"
+      className={cn(
+        underIndent,
+        "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs leading-5"
+      )}
+    >
       <span className="min-w-0 flex-1 basis-56 text-muted-foreground">
         The run waits for your answer. It uses no tokens while it waits.
       </span>
       <Link
         to="/runs/$runId"
         params={{ runId: run.id }}
-        className={buttonVariants({ size: "sm" })}
+        className={buttonVariants({ size: "xs" })}
       >
         Review
       </Link>
     </div>
-  )
-}
-
-/** At most this many dots show for a stack, in a wide and a narrow feed. */
-const MAX_DOTS = 8
-const MAX_DOTS_NARROW = 4
-
-/**
- * A stack of runs with the same result. The newest run leads it: a wide feed
- * shows that run, with a chip that opens the earlier runs under it. A narrow
- * feed shows the stack as one row, and a tap opens all its runs.
- */
-function FoldRow({
-  item,
-  agentColumn,
-}: {
-  item: Extract<FeedItem, { kind: "fold" }>
-  agentColumn?: boolean
-}) {
-  const [open, setOpen] = React.useState(false)
-  const kidsId = React.useId()
-  const newest = item.runs[0]
-  const older = item.runs.slice(1)
-  const oldest = older[older.length - 1]
-  if (!newest || !oldest) return null
-  const count = item.runs.length
-  const last = newest.title === newest.summary ? "" : newest.title
-  const dots = (max: number) => (
-    <span className="inline-flex items-center gap-[3px] align-[-1px]">
-      {item.runs.slice(0, max).map((run) => (
-        <Dot key={run.id} run={run} />
-      ))}
-    </span>
-  )
-  const toggle = () => setOpen(!open)
-  return (
-    <div
-      data-feed-fold={item.key}
-      data-open={open || undefined}
-      className={entryWrap}
-    >
-      <div
-        className={cn(
-          rowClass(agentColumn),
-          open && "bg-muted/40 @lg/feed:bg-transparent"
-        )}
-      >
-        <span className={timeCell}>{newest.time}</span>
-        <RunIcon run={newest} />
-        {agentColumn && <AgentCell agent={item.agent} />}
-        <span className="min-w-0">
-          <Link
-            to="/runs/$runId"
-            params={{ runId: newest.id }}
-            data-run={newest.id}
-            className={cn(cover, "hidden @lg/feed:block")}
-          >
-            <span className="sr-only">
-              {resultWords(newest)}, run #{newest.n}:
-            </span>
-          </Link>
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls={kidsId}
-            onClick={toggle}
-            className={cn(cover, "@lg/feed:hidden")}
-          >
-            <span className="sr-only">
-              {count} runs, {item.label}:
-            </span>
-          </button>
-          <span className="flex min-w-0 items-start gap-2">
-            <span className={cn(titleLine, "min-w-0")}>
-              <CodeSpans text={newest.summary} />
-            </span>
-            <button
-              type="button"
-              aria-expanded={open}
-              aria-controls={kidsId}
-              onClick={toggle}
-              className={cn(
-                above,
-                "hidden h-5 shrink-0 items-center gap-1 rounded-full border px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground @lg/feed:inline-flex",
-                focusRing
-              )}
-            >
-              {dots(MAX_DOTS)}
-              <span className="ml-0.5 num">×{count}</span>
-              <span className="sr-only">runs, {item.label}</span>
-              <ChevronDownIcon
-                aria-hidden
-                className={cn(
-                  "size-3 transition-transform",
-                  open && "rotate-180"
-                )}
-              />
-            </button>
-          </span>
-          <span className={metaLine}>
-            <span className="hidden @lg/feed:inline">
-              {agentColumn && <AgentInline agent={item.agent} />}
-              <span className="font-mono">#{newest.n}</span>
-              {last && (
-                <>
-                  <Sep />
-                  {last}
-                </>
-              )}
-              <Sep />
-              also <span className="font-mono">#{oldest.n}</span>
-              {older.length === 1 ? (
-                <> at {item.since}</>
-              ) : (
-                <>
-                  {" "}
-                  to <span className="font-mono">
-                    #{older[0]?.n}
-                  </span> since {item.since}
-                </>
-              )}
-            </span>
-            <span className="@lg/feed:hidden">
-              {agentColumn && <AgentInline agent={item.agent} />}
-              {open ? (
-                <>
-                  {count} runs
-                  <Sep />
-                  {item.label}
-                </>
-              ) : (
-                <>
-                  {dots(MAX_DOTS_NARROW)}
-                  <span className="ml-1.5 num">×{count}</span>
-                </>
-              )}
-              <Sep />
-              {item.span}
-            </span>
-          </span>
-        </span>
-        <span className={phoneRight}>
-          {open ? <ChevronUpIcon aria-hidden className="size-4" /> : item.cost}
-        </span>
-        <span className="hidden @lg/feed:block">
-          <span className={numberCols}>
-            <span className="text-foreground">
-              <Duration run={newest} />
-            </span>
-            <span className="text-foreground">{newest.cost}</span>
-          </span>
-          <span className={numberCols}>
-            <span>{count} runs</span>
-            <span>{item.cost}</span>
-          </span>
-        </span>
-      </div>
-      {open && (
-        <div
-          id={kidsId}
-          className="border-t @lg/feed:mb-1 @lg/feed:ml-[5.875rem] @lg/feed:border-t-0 @lg/feed:border-l @lg/feed:pl-3"
-        >
-          {item.runs.map((run, index) => (
-            <KidRow key={run.id} run={run} newest={index === 0} />
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** A run of an open stack: only what differs from the stack. */
-function KidRow({ run, newest }: { run: Run; newest: boolean }) {
-  return (
-    <Link
-      to="/runs/$runId"
-      params={{ runId: run.id }}
-      data-run={run.id}
-      className={cn(
-        "flex h-11 items-center gap-1.5 border-b bg-muted/25 pr-4 pl-[2.625rem] text-[0.8125rem] last:border-b-0 hover:bg-muted/60 @lg/feed:grid @lg/feed:h-auto @lg/feed:grid-cols-[1.375rem_minmax(0,1fr)_auto] @lg/feed:gap-x-3 @lg/feed:rounded-md @lg/feed:border-b-0 @lg/feed:bg-transparent @lg/feed:py-[0.3125rem] @lg/feed:pr-2 @lg/feed:pl-0 @lg/feed:leading-5",
-        newest && "@lg/feed:hidden",
-        focusRing,
-        "focus-visible:ring-inset"
-      )}
-    >
-      <Dot run={run} />
-      <span className="min-w-0 truncate">
-        <span className="sr-only">{resultWords(run)}, run </span>
-        <span className="font-mono">#{run.n}</span>
-        <Sep />
-        <span className="text-muted-foreground @lg/feed:text-muted-foreground">
-          {run.time}
-        </span>
-      </span>
-      <span className="ml-auto text-[0.78125rem] whitespace-nowrap text-muted-foreground num @lg/feed:hidden">
-        <ShortDuration run={run} />
-        <Sep />
-        {run.cost}
-      </span>
-      <span className={cn(numberCols, "hidden @lg/feed:grid")}>
-        <span>
-          <Duration run={run} />
-        </span>
-        <span>{run.cost}</span>
-      </span>
-    </Link>
   )
 }
 
@@ -766,68 +608,60 @@ function Entry({
   switch (item.kind) {
     case "run":
       return (
-        <div
+        <li
           data-feed-entry={item.run.id}
           data-state={item.run.status}
-          className={entryWrap}
+          className={cn(item.run.status === "failed" && "bg-destructive/5")}
         >
-          <RunRow run={item.run} agentColumn={agentColumn} />
+          <RunRow time={item.time} run={item.run} agentColumn={agentColumn} />
           {item.run.status === "failed" && <FailedBox run={item.run} />}
           {item.run.status === "waiting" && <WaitingBox run={item.run} />}
-        </div>
+        </li>
       )
     case "queued":
       return (
-        <div data-feed-queued={item.run.id} className={entryWrap}>
-          <RunRow run={item.run} agentColumn={agentColumn} note={item.reason} />
-        </div>
+        <li data-feed-queued={item.run.id}>
+          <RunRow
+            time={item.time}
+            run={item.run}
+            agentColumn={agentColumn}
+            note={item.reason}
+          />
+        </li>
       )
-    case "fold":
-      return <FoldRow item={item} agentColumn={agentColumn} />
     case "missed": {
       const Icon = item.cause === "skipped" ? SkipForwardIcon : PowerOffIcon
       return (
-        <div
+        <li
           data-feed-missed={item.key}
           data-cause={item.cause}
-          className={entryWrap}
+          className={rowClass(agentColumn)}
         >
-          <div className={cn(rowClass(agentColumn), "hover:bg-transparent")}>
+          <span className={leftCell}>
             <span className={timeCell}>{item.time}</span>
-            <Icon
-              aria-hidden
-              className="mt-px size-4 text-muted-foreground @lg/feed:mt-0.5"
-            />
-            {agentColumn && <AgentCell agent={item.agent} />}
-            <span className="min-w-0">
-              <span className={titleLine}>{item.title}</span>
-              <span className={cn(metaLine, "whitespace-normal")}>
-                {agentColumn && <AgentInline agent={item.agent} />}
-                <span className="@lg/feed:hidden">
-                  {item.time}
-                  <Sep />
-                </span>
-                {item.reason}
-              </span>
+            <span className={markCell}>
+              <Icon aria-hidden className="size-3.5 text-muted-foreground" />
             </span>
-          </div>
-        </div>
+          </span>
+          {agentColumn && <AgentCell agent={item.agent} />}
+          <EntryText
+            text={item.title}
+            aside={item.reason}
+            {...(agentColumn ? { agent: item.agent } : {})}
+          />
+        </li>
       )
     }
   }
 }
 
-function DayHead({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="px-4 pt-2.5 pb-1 text-xs leading-5 tracking-[0.04em] text-muted-foreground uppercase @lg/feed:pt-3 @lg/feed:pb-0.5 @lg/feed:pl-[4.5rem] @lg/feed:text-[0.8125rem] @lg/feed:tracking-normal @lg/feed:normal-case @lg/feed:first:pt-0">
-      {children}
-    </div>
-  )
-}
+const dayHead =
+  "flex items-baseline gap-3 px-3 pb-1.5 text-xs leading-5 text-muted-foreground"
+const dayCard = "divide-y overflow-hidden rounded-xl border bg-card"
 
 /**
- * The counts, then the feed. The card of the feed is as tall as its entries.
- * In a parent with a fixed height it scrolls when the entries are taller.
+ * The counts, then the feed. The feed is as tall as its days. In a parent
+ * with a fixed height it scrolls when the days are taller.
  */
 export function RunsFeed({
   items,
@@ -844,6 +678,7 @@ export function RunsFeed({
 }: RunsFeedProps) {
   // The day heads move on when the day does.
   const today = localDay(new Date(useMinute()))
+  const days = React.useMemo(() => feedDays(items, today), [items, today])
   const none = counts.all === 0 && counts.missed === 0
   return (
     <div
@@ -865,40 +700,42 @@ export function RunsFeed({
       <div
         data-slot="runs-feed-card"
         aria-busy={pending || undefined}
-        className="mt-3 min-h-0 overflow-y-auto rounded-xl border"
+        className="mt-3 min-h-0 overflow-y-auto"
       >
         {items.length === 0 ? (
           <p
             data-slot="runs-feed-empty"
-            className="px-3.5 py-5 text-[0.8125rem] leading-5 text-muted-foreground"
+            className="rounded-xl border px-3.5 py-5 text-[0.8125rem] leading-5 text-muted-foreground"
           >
-            {none ? empty : pending ? " " : "No run matches this filter."}
+            {none ? empty : pending ? " " : "No run matches this filter."}
           </p>
         ) : (
           <div
             className={cn(
-              feedList,
-              "transition-opacity",
+              "flex flex-col gap-4 transition-opacity",
               pending && "opacity-60"
             )}
           >
-            {items.map((item, index) => {
-              const head = feedHead(item, today)
-              const before = items[index - 1]
-              return (
-                <React.Fragment key={item.key}>
-                  {(!before || head !== feedHead(before, today)) && (
-                    <DayHead>{head}</DayHead>
-                  )}
-                  <Entry item={item} agentColumn={agentColumn} />
-                </React.Fragment>
-              )
-            })}
+            {days.map((day) => (
+              <section key={day.day} aria-label={day.head}>
+                <h3 className={dayHead}>
+                  <span className="font-medium">{day.head}</span>
+                  {day.sum && <span className="ml-auto num">{day.sum}</span>}
+                </h3>
+                <ul className={dayCard}>
+                  {day.items.map((item) => (
+                    <Entry
+                      key={item.key}
+                      item={item}
+                      agentColumn={agentColumn}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))}
           </div>
         )}
-        {footer && (
-          <div className="flex justify-center px-3 pb-3">{footer}</div>
-        )}
+        {footer && <div className="flex justify-center pt-3">{footer}</div>}
       </div>
     </div>
   )
@@ -992,12 +829,12 @@ export function FeedPanel<Page extends FeedPage>({
 }
 
 const SKELETON_ROWS = [
-  ["w-3/5", "w-2/5", "w-24"],
-  ["w-2/5", "w-1/3", "w-20"],
-  ["w-1/2", "w-2/5", "w-24"],
-  ["w-2/5", "w-1/4", "w-16"],
-  ["w-3/5", "w-1/3", "w-20"],
-  ["w-1/3", "w-1/4", "w-24"],
+  ["w-3/5", "w-24"],
+  ["w-2/5", "w-20"],
+  ["w-1/2", "w-24"],
+  ["w-2/5", "w-16"],
+  ["w-3/5", "w-20"],
+  ["w-1/3", "w-24"],
 ]
 
 /**
@@ -1021,10 +858,7 @@ export function RunsFeedSkeleton({
       <div className={cn(countsRowOf(controls), "shrink-0")}>
         <div className={chipsGroup}>
           {["w-16", "w-22", "w-20"].map((width) => (
-            <Skeleton
-              key={width}
-              className={cn("h-7 shrink-0 rounded-full", width)}
-            />
+            <Skeleton key={width} className={cn("h-7 rounded-full", width)} />
           ))}
         </div>
         {controls && <div className={countsGroup}>{controls}</div>}
@@ -1039,50 +873,49 @@ export function RunsFeedSkeleton({
       </div>
       <div
         data-slot="runs-feed-skeleton-card"
-        className="mt-3 min-h-0 overflow-hidden rounded-xl border"
+        className="mt-3 min-h-0 overflow-hidden"
       >
-        <div className={feedList}>
-          <DayHead>
-            <span className="flex h-5 items-center">
-              <Skeleton className="h-3 w-28" />
-            </span>
-          </DayHead>
-          {SKELETON_ROWS.map(([title, line, agent], row) => (
-            <div key={row} className={entryWrap}>
-              <div
-                className={cn(rowClass(agentColumn), "hover:bg-transparent")}
-              >
-                <span className="hidden h-5 items-center justify-end @lg/feed:flex">
-                  <Skeleton className="h-3 w-9" />
+        <div className={dayHead}>
+          <span className="flex h-5 items-center">
+            <Skeleton className="h-3 w-28" />
+          </span>
+          <span className="ml-auto flex h-5 items-center">
+            <Skeleton className="h-3 w-20" />
+          </span>
+        </div>
+        <div className={dayCard}>
+          {SKELETON_ROWS.map(([text, agent], row) => (
+            <div key={row} className={rowClass(agentColumn)}>
+              <span className={leftCell}>
+                <span className="flex h-5 items-center @lg/feed:justify-end">
+                  <Skeleton className="h-3 w-8" />
                 </span>
-                <Skeleton className="mt-[3px] size-3 rounded-full @lg/feed:hidden" />
-                <Skeleton className="mt-0.5 hidden size-4 rounded-full @lg/feed:block" />
-                {agentColumn && (
-                  <span className="hidden h-5 items-center @lg/feed:flex">
-                    <Skeleton className={cn("h-3.5", agent)} />
-                  </span>
-                )}
-                <span className="grid min-w-0">
-                  <span className="flex h-[1.1375rem] items-center @lg/feed:h-5">
-                    <Skeleton className={cn("h-3.5", title)} />
-                  </span>
-                  <span className="mt-[3px] flex h-4 items-center @lg/feed:mt-0 @lg/feed:h-5">
-                    <Skeleton className={cn("h-3", line)} />
-                  </span>
+                <span className={markCell}>
+                  <Skeleton className="size-2 rounded-full" />
                 </span>
-                <span className="flex h-[1.1375rem] items-center @lg/feed:hidden">
-                  <Skeleton className="h-3 w-10" />
+              </span>
+              {agentColumn && (
+                <span className="hidden h-5 items-center @lg/feed:flex">
+                  <Skeleton className={cn("h-3", agent)} />
                 </span>
-                <span
-                  className={cn(
-                    numberCols,
-                    "hidden h-5 items-center @lg/feed:grid"
-                  )}
-                >
-                  <Skeleton className="ml-auto h-3.5 w-11" />
-                  <Skeleton className="ml-auto h-3.5 w-9" />
+              )}
+              <span className="grid">
+                <span className="flex h-5 items-center @lg/feed:hidden">
+                  <Skeleton className="h-3.5 w-16 rounded-md" />
                 </span>
-              </div>
+                <span className="flex h-5 items-center">
+                  <Skeleton className={cn("h-3.5", text)} />
+                </span>
+                <span className="flex h-5 items-center @lg/feed:hidden">
+                  <Skeleton className="h-3 w-2/5" />
+                </span>
+              </span>
+              <span className={cn(numberCell, "h-5")}>
+                <Skeleton className="mt-1 ml-auto h-3 w-10" />
+              </span>
+              <span className={cn(numberCell, "h-5")}>
+                <Skeleton className="mt-1 ml-auto h-3 w-9" />
+              </span>
             </div>
           ))}
         </div>

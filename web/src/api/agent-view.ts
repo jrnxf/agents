@@ -71,6 +71,15 @@ export function triggerRows(
           .join(" "),
       }
     }
+    if (trigger.kind === "webhook" && trigger.issueLabel !== null) {
+      const { label, repository } = trigger.issueLabel
+      return {
+        key,
+        kind: "event",
+        label: "Issue label",
+        detail: `Your label "${label}" on an open issue of ${repository} starts a run. Its pull request closes the issue.`,
+      }
+    }
     if (trigger.kind === "webhook") {
       return {
         key,
@@ -318,7 +327,7 @@ export function storeRows(
 ------------------------------------------------------------------ */
 
 export type WorkspaceLimit = {
-  key: "memory" | "cpus" | "disk" | "command" | "run"
+  key: "memory" | "cpus" | "disk" | "command" | "run" | "spend"
   value: string
   label: string
 }
@@ -329,11 +338,16 @@ export type WorkspaceCard = {
   /** The rule of the call that opens the PR of a run. Null: the agent opens none. */
   pullRequest: "auto" | "ask" | null
   hosts: string[]
-  /** Null when the image is not on the machine. */
-  tools: string[] | null
   limits: WorkspaceLimit[]
   /** "7 days" */
   keep: string
+  /** On the plan pool, the spend cap counts plan usage at API prices. */
+  pool: "plan" | "api"
+}
+
+/** "$5" for whole dollars, else "$2.50". */
+function dollarWords(usd: number): string {
+  return Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`
 }
 
 /** "10m" for whole minutes, else "90s". */
@@ -353,7 +367,6 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
     pullRequest: workspace.pullRequest,
     // A host that the agent file names twice shows once.
     hosts: [...new Set(workspace.egress)],
-    tools: workspace.tools,
     limits: [
       { key: "memory", value: memoryWords(limits.memoryMb), label: "Memory" },
       {
@@ -368,7 +381,9 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
         label: "One command",
       },
       { key: "run", value: `${entry.limits.maxMinutes}m`, label: "One run" },
+      { key: "spend", value: dollarWords(limits.maxUsd), label: "Spend cap" },
     ],
     keep: `${workspace.keepDays} ${workspace.keepDays === 1 ? "day" : "days"}`,
+    pool: entry.pool,
   }
 }

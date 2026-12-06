@@ -1,0 +1,396 @@
+import * as React from "react"
+import {
+  CircleXIcon,
+  HistoryIcon,
+  LoaderCircleIcon,
+  RotateCcwIcon,
+} from "lucide-react"
+
+import { cn } from "@/lib/utils"
+import type { ApprovalCardState } from "@/api/transcript"
+import { formatStepDuration } from "@/api/transcript"
+import type { CallGroup, Turn } from "@/api/turns"
+import { failureView } from "@/api/failure"
+import {
+  ChainOfThought,
+  ChainOfThoughtContent,
+  ChainOfThoughtHeader,
+  ChainOfThoughtStep,
+  ChainOfThoughtSteps,
+} from "@/components/ai/chain-of-thought"
+import {
+  Message,
+  MessageActions,
+  MessageContent,
+  MessageResponse,
+} from "@/components/ai/message"
+import {
+  Reasoning,
+  ReasoningContent,
+  ReasoningTrigger,
+} from "@/components/ai/reasoning"
+import { Shimmer } from "@/components/ai/shimmer"
+import { MessageScrollerItem } from "@/components/ui/message-scroller"
+import { ApprovalCard, AnswerError } from "./approval-card"
+import { opensInSheet } from "./call-sheet"
+import { ChatTool, groupIcon } from "./chat-tool"
+import { CodeSpans } from "./code-spans"
+import { CopyAction } from "./copy-action"
+import { useAnchorRef } from "./pinned-bar"
+import { CauseSteps, ToolCause, toolIsFailedCall } from "./failure-view"
+import { RetryCard, type FailureContext } from "./retry-card"
+import { showsError } from "./steps"
+
+/** Receives the buttons of one card, by a key of its own, for the pinned bar. */
+type RegisterAnchor = (key: string, el: HTMLElement | null) => void
+
+/** One turn of a reply, with the step where the run failed in it. */
+export type ReplyTurn = { turn: Turn; failedStep: number | null }
+
+/**
+ * The turn of the model as an item of the scroller, so the pinned bar can
+ * jump to it. It carries the number and the steps of the turn.
+ */
+function TurnItem({
+  turn,
+  className,
+  children,
+}: {
+  turn: Turn
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <MessageScrollerItem
+      messageId={turn.id}
+      className={cn("[content-visibility:visible]", className)}
+    >
+      <div
+        data-turn={turn.index}
+        data-first-step={turn.steps[0]?.step}
+        data-last-step={turn.steps.at(-1)?.step}
+        aria-label={`Turn ${turn.index}`}
+        className="flex flex-col"
+      >
+        {children}
+      </div>
+    </MessageScrollerItem>
+  )
+}
+
+/** True while the model writes the text of the turn. */
+function writes(turn: Turn): boolean {
+  return turn.steps.some((s) => s.kind === "text" && s.status === "running")
+}
+
+/** What the model wrote, as it writes it. */
+function TurnText({ turn, className }: { turn: Turn; className?: string }) {
+  const streaming = writes(turn)
+  return (
+    <MessageResponse data-slot="turn-text" className={className}>
+      <CodeSpans text={turn.text} />
+      {streaming && <span className="caret" />}
+    </MessageResponse>
+  )
+}
+
+/** A call of the turn, as a step of the timeline. */
+function CallStep({
+  turn,
+  group,
+  cards,
+  failedStep,
+  failure,
+  registerAnchor,
+}: {
+  turn: Turn
+  group: CallGroup
+  cards: ReadonlyMap<number, ApprovalCardState>
+  failedStep: number | null
+  failure: FailureContext | null
+  registerAnchor?: RegisterAnchor
+}) {
+  const [step] = group.steps
+  const single = group.steps.length === 1 ? step : undefined
+  const anchorRef = useAnchorRef(
+    registerAnchor,
+    `${turn.id}#${single?.step ?? "calls"}`
+  )
+  if (step === undefined) return null
+  const failed = single !== undefined && single.step === failedStep
+  // With a typed cause, the call shows the error only when the call is the
+  // failed call: a model request can fail after a call that passed.
+  const causeAtCall =
+    failed && failure?.failure.cause !== undefined
+      ? toolIsFailedCall(failure, single.kind)
+      : null
+  const failureMessage =
+    failed && failure !== null && causeAtCall !== false
+      ? failureView(failure.failure).stepError
+      : null
+  const card = single !== undefined && cards.has(single.step)
+  const errored = group.errors > 0
+  if (single !== undefined && card) {
+    // The card takes the full width of the reply, so a phone keeps room
+    // for its fields and buttons.
+    return (
+      <div data-slot="step" data-step={single.step} className="pb-2.5">
+        <ApprovalCard step={single} anchorRef={anchorRef} />
+        {single.approval?.id != null && (
+          <AnswerError approvalId={single.approval.id} />
+        )}
+      </div>
+    )
+  }
+  return (
+    <ChainOfThoughtStep
+      status={group.running > 0 ? "active" : "complete"}
+      icon={
+        errored ? (
+          <CircleXIcon className="text-destructive" />
+        ) : (
+          groupIcon(group)
+        )
+      }
+    >
+      {single === undefined ? (
+        <ChatTool
+          group={group}
+          failureMessage={null}
+          inSheet={opensInSheet(group)}
+        />
+      ) : (
+        <div data-slot="step" data-step={single.step}>
+          <ChatTool
+            group={group}
+            failureMessage={failureMessage}
+            inSheet={opensInSheet(group)}
+          />
+          {causeAtCall === true && failure !== null && (
+            <ToolCause failure={failure} step={single.step} />
+          )}
+          {single.approval?.id != null && (
+            <AnswerError approvalId={single.approval.id} />
+          )}
+        </div>
+      )}
+    </ChainOfThoughtStep>
+  )
+}
+
+/** One turn in the timeline: its thinking, its text, then its calls. */
+function TimelineTurn({
+  item,
+  cards,
+  failure,
+  registerAnchor,
+}: {
+  item: ReplyTurn
+  cards: ReadonlyMap<number, ApprovalCardState>
+  failure: FailureContext | null
+  registerAnchor?: RegisterAnchor
+}) {
+  const { turn, failedStep } = item
+  const reused = turn.steps.length > 0 && turn.steps.every((s) => s.reused)
+  const thinks = turn.steps.some(
+    (s) => s.kind === "thinking" && s.status === "running"
+  )
+  const empty = turn.text === "" && turn.calls.length === 0
+  const failedAt =
+    failedStep === null
+      ? undefined
+      : turn.steps.find((s) => s.step === failedStep)
+  const retryRef = useAnchorRef(registerAnchor, `${turn.id}#retry`)
+  return (
+    <TurnItem turn={turn} className="group/steps">
+      {reused && (
+        <ChainOfThoughtStep icon={<HistoryIcon />}>
+          <h4 className="text-sm leading-6 font-normal text-muted-foreground">
+            {turn.title}
+          </h4>
+        </ChainOfThoughtStep>
+      )}
+      {(turn.thinking !== "" || thinks) && (
+        <ChainOfThoughtStep status={thinks ? "active" : "complete"}>
+          <Reasoning isStreaming={thinks}>
+            <ReasoningTrigger />
+            <ReasoningContent>{turn.thinking}</ReasoningContent>
+          </Reasoning>
+        </ChainOfThoughtStep>
+      )}
+      {turn.text !== "" || writes(turn) ? (
+        <ChainOfThoughtStep status="active">
+          <TurnText
+            turn={turn}
+            className="text-sm leading-6 wrap-break-word text-foreground/90"
+          />
+        </ChainOfThoughtStep>
+      ) : (
+        empty &&
+        turn.live &&
+        !thinks && (
+          <ChainOfThoughtStep
+            status="active"
+            icon={<LoaderCircleIcon className="animate-spin" />}
+          >
+            <Shimmer duration={1.5}>Thinking</Shimmer>
+          </ChainOfThoughtStep>
+        )
+      )}
+      {turn.calls.map((group) => (
+        <CallStep
+          key={group.id}
+          turn={turn}
+          group={group}
+          cards={cards}
+          failedStep={failedStep}
+          failure={failedStep === null ? null : failure}
+          registerAnchor={registerAnchor}
+        />
+      ))}
+      {failure !== null &&
+        failedAt !== undefined &&
+        failure.failure.cause !== undefined && (
+          <CauseSteps
+            failure={failure}
+            step={failedAt.step}
+            callRow={!toolIsFailedCall(failure, failedAt.kind)}
+            anchorRef={retryRef}
+          />
+        )}
+      {failure !== null &&
+        failedAt !== undefined &&
+        failure.failure.cause === undefined && (
+          <ChainOfThoughtStep icon={<RotateCcwIcon />}>
+            <RetryCard
+              failure={{ ...failure.failure, step: failedAt.step }}
+              // A failed tool call shows its own error above the card.
+              showMessage={!showsError(failedAt)}
+              saidAt={failure.saidAt}
+              agentId={failure.agentId}
+              anchorRef={retryRef}
+            />
+          </ChainOfThoughtStep>
+        )}
+    </TurnItem>
+  )
+}
+
+/**
+ * The last turn shows as the reply, outside the timeline: a turn with text
+ * and no calls, with no next turn on its way.
+ */
+function replyOf(turns: readonly ReplyTurn[], thinking: boolean) {
+  const last = turns.at(-1)
+  if (last === undefined || thinking) return null
+  const { turn, failedStep } = last
+  const reused = turn.steps.every((s) => s.reused)
+  if (turn.calls.length > 0 || turn.text === "" || reused) return null
+  if (failedStep !== null) return null
+  return last
+}
+
+/** "Worked for 1m 12s": the sum of the turns, waits left out. */
+function workedFor(turns: readonly ReplyTurn[]): string {
+  const ms = turns.reduce((sum, t) => sum + (t.turn.durationMs ?? 0), 0)
+  return ms > 0 ? `Worked for ${formatStepDuration(ms)}` : "Worked"
+}
+
+function callCount(turns: readonly ReplyTurn[]): string | null {
+  const count = turns.reduce(
+    (sum, t) => sum + t.turn.calls.reduce((n, g) => n + g.steps.length, 0),
+    0
+  )
+  if (count === 0) return null
+  return count === 1 ? "1 call" : `${count} calls`
+}
+
+/**
+ * The reply of the agent to one message: the work as a line that opens to a
+ * timeline, then the text of the reply. The timeline is open while the
+ * agent works, and when it holds a card or the failure, so the owner sees
+ * the step that needs them. A finished reply shows its one line.
+ */
+export function AgentMessage({
+  turns,
+  cards,
+  failure,
+  thinking,
+  registerAnchor,
+}: {
+  turns: readonly ReplyTurn[]
+  /** The calls of a waiting run that show an approval card, by step. */
+  cards: ReadonlyMap<number, ApprovalCardState>
+  failure: FailureContext | null
+  /** The model works on its next turn, after the last one here. */
+  thinking: boolean
+  /** Receives the buttons of each card and of the retry, for the pinned bar. */
+  registerAnchor?: RegisterAnchor
+}) {
+  const reply = replyOf(turns, thinking)
+  const work = reply === null ? turns : turns.slice(0, -1)
+  const failed = turns.some((t) => t.failedStep !== null)
+  const live = thinking || turns.some((t) => t.turn.live)
+  const holdsCard = work.some((t) =>
+    t.turn.steps.some((s) => cards.get(s.step) === "open")
+  )
+  const [toggled, setToggled] = React.useState<boolean>()
+  const open = toggled ?? (live || holdsCard || failed)
+  const calls = callCount(work)
+  return (
+    <Message from="assistant" data-slot="agent-message">
+      {(work.length > 0 || thinking) && (
+        <ChainOfThought open={open} onOpenChange={setToggled}>
+          <ChainOfThoughtHeader meta={calls}>
+            {holdsCard ? (
+              "Waiting for your answer"
+            ) : live ? (
+              <Shimmer duration={1.5}>Working</Shimmer>
+            ) : (
+              workedFor(turns)
+            )}
+          </ChainOfThoughtHeader>
+          <ChainOfThoughtContent>
+            {work.map((item) => (
+              <TimelineTurn
+                key={item.turn.id}
+                item={item}
+                cards={cards}
+                failure={failure}
+                registerAnchor={registerAnchor}
+              />
+            ))}
+            {thinking && (
+              <ChainOfThoughtSteps>
+                <ChainOfThoughtStep
+                  status="active"
+                  icon={<LoaderCircleIcon className="animate-spin" />}
+                >
+                  <Shimmer duration={1.5}>Thinking</Shimmer>
+                </ChainOfThoughtStep>
+              </ChainOfThoughtSteps>
+            )}
+          </ChainOfThoughtContent>
+        </ChainOfThought>
+      )}
+      {reply !== null && (
+        <TurnItem turn={reply.turn}>
+          {reply.turn.thinking !== "" && (
+            <Reasoning isStreaming={false} className="mb-2">
+              <ReasoningTrigger />
+              <ReasoningContent>{reply.turn.thinking}</ReasoningContent>
+            </Reasoning>
+          )}
+          <MessageContent>
+            <TurnText turn={reply.turn} />
+          </MessageContent>
+        </TurnItem>
+      )}
+      {reply !== null && !live && (
+        <MessageActions>
+          <CopyAction text={reply.turn.text} label="Copy the reply" />
+        </MessageActions>
+      )}
+    </Message>
+  )
+}

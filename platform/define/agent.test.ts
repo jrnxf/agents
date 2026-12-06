@@ -6,6 +6,7 @@ import {
   definePlaceholder,
   defineTool,
   effectiveInputSchema,
+  issueLabel,
   manual,
   schedule,
   tickets,
@@ -112,6 +113,16 @@ describe("defineAgent", () => {
           },
         },
       ],
+      // A process in the sandbox would reach the model API past the cap.
+      [
+        "workspace.egress",
+        {
+          workspace: {
+            repository: "example/project",
+            egress: ["API.anthropic.com"],
+          },
+        },
+      ],
       ["usdPerMonth", { budget: { usdPerMonth: 0, atBudget: "queue" } }],
       ["atBudget", { budget: { usdPerMonth: 10, atBudget: "stop" } }],
     ]
@@ -150,6 +161,47 @@ describe("defineAgent", () => {
     expect(
       failure(() => defineAgent({ ...base, triggers, workspace }))
     ).toContain("result.url")
+  })
+
+  // Bug: a label on an issue of one repository starts a run in a clone of
+  // another, and its pull request closes an issue of that other one.
+  test("an issueLabel trigger names only the repository of the workspace", () => {
+    const triggers = [
+      issueLabel({ label: "ready-for-builder", repository: "Example/Project" }),
+    ]
+    expect(
+      defineAgent({
+        ...base,
+        triggers,
+        workspace: { repository: "example/project" },
+      }).id
+    ).toBe("daily-digest")
+    expect(failure(() => defineAgent({ ...base, triggers }))).toContain(
+      "workspace"
+    )
+    expect(
+      failure(() =>
+        defineAgent({
+          ...base,
+          triggers,
+          workspace: { repository: "example/other" },
+        })
+      )
+    ).toContain("triggers")
+    // Bug: a second webhook trigger loads, shows in the console, and never
+    // gets a delivery.
+    expect(
+      failure(() =>
+        defineAgent({
+          ...base,
+          triggers: [
+            ...triggers,
+            issueLabel({ label: "agent", repository: "example/project" }),
+          ],
+          workspace: { repository: "example/project" },
+        })
+      )
+    ).toContain("one webhook trigger")
   })
 
   test("the budget field must fit the pool", () => {

@@ -3,26 +3,47 @@
 // It is platform/main.ts with a local bare repository in the place of
 // GitHub: the mirror fetches from it, and the fake GitHub API writes the
 // pull request of pr.open into it (tests/support/git-github.ts).
+// startGitHubHarness is the same service with the real GitHub App, for
+// tests/live/coding.live.ts.
 //
 // The plan token comes from the file whose path is in
 // AGENTS_LIVE_PLAN_TOKEN_FILE, so the token never goes on a command line,
 // or else from CLAUDE_CODE_OAUTH_TOKEN. Only the model proxy reads it, on
-// the host. No log line, recording or container gets it.
+// the host. No log line, recording or container gets it. A check on a fake
+// model API (modelUpstream) needs no token.
 
 import { generateKeyPairSync } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { dirname, join } from "node:path"
 
+import {
+  createAttachments,
+  type Attachments,
+} from "@/platform/attachments/service"
+import { createAttachmentStore } from "@/platform/attachments/store"
 import type { Agent } from "@/platform/define"
-import { createGitHubClient } from "@/platform/github/app"
+import {
+  createGitHubClient,
+  type GitHubApp,
+  type GitHubClient,
+} from "@/platform/github/app"
 import { createModelProxy, type ModelProxy } from "@/platform/model-proxy"
 import type { Db } from "@/platform/db/pool"
 import type { Registry } from "@/platform/registry"
-import { createMirrors } from "@/platform/repo/mirror"
+import { createMirrors, type MirrorOptions } from "@/platform/repo/mirror"
 import { createExecutor, type Executor } from "@/platform/runs/executor"
 import type { Runner } from "@/platform/runtime/runner"
-import { createSdkRunner } from "@/platform/runtime/sdk-runner"
+import {
+  createSdkRunner,
+  type SdkRunnerDeps,
+} from "@/platform/runtime/sdk-runner"
 import { PostgresSessionStore } from "@/platform/runtime/session-store"
 import {
   createEgress,
@@ -87,39 +108,92 @@ export function makeBareRepository(
   return bare
 }
 
-export type Harness = {
+export type ServiceHarness = {
   executor: Executor
+  /**
+   * The uploads of the owner, as platform/main.ts makes them, but with no
+   * free disk floor and no sweeper of old uploads.
+   */
+  attachments: Attachments
   runner: Runner
   sandbox: Sandbox
   modelProxy: ModelProxy
-  github: FakeGitHub
-  repo: GitGitHub
   /** Each call of the sandbox that the checks watch, in order. */
   order: string[]
   /** What the hooks of the checks saw, by name. */
   logs: string[]
 }
 
-export type HarnessOptions = {
+export type Harness = ServiceHarness & {
+  github: FakeGitHub
+  repo: GitGitHub
+}
+
+export type ServiceOptions = {
   db: Db
   agents: Agent[]
   dataDir: string
-  bare: string
   instance: string
   /** Runs before a kill, a stop or a remove of the sandbox of a run. */
   before?: (step: SandboxStep, runId: string) => Promise<void>
   /** Hears each step of `order` as it happens. */
   onOrder?: (step: string) => void
+  /** The query function of the SDK, to record the raw messages. */
+  query?: SdkRunnerDeps["query"]
+  /**
+   * The URL of a fake Messages API (tests/live/fake-model-api.ts). The model
+   * proxy sends the calls of the run there, with a fake token.
+   */
+  modelUpstream?: string
 }
+
+export type HarnessOptions = ServiceOptions & { bare: string }
 
 export type SandboxStep = "kill" | "stop" | "remove" | "removeContainer"
 
+/** The service with the fake GitHub API on the bare repository `bare`. */
 export function startHarness(options: HarnessOptions): Harness {
-  const token = planToken()
+  const github = startFakeGitHub({ installed: [REPOSITORY] })
+  const repo = addGitRoutes(github, options.bare, REPOSITORY)
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  const client = createGitHubClient(
+    { appId: 1, privateKey },
+    { apiUrl: github.url }
+  )
+  const service = startService(options, client, {
+    remoteUrl: () => options.bare,
+  })
+  return { ...service, github, repo }
+}
+
+/**
+ * The service with the real GitHub App, as platform/main.ts makes it: the
+ * mirror fetches from github.com with a read token of the App.
+ */
+export function startGitHubHarness(
+  options: ServiceOptions & { app: GitHubApp }
+): ServiceHarness & { client: GitHubClient } {
+  const client = createGitHubClient(options.app)
+  const service = startService(options, client, {
+    token: (repository, signal) =>
+      client.token(repository, { read: "contents" }, signal),
+    refused: (repository, token) =>
+      client.forget(repository, { read: "contents" }, token),
+  })
+  return { ...service, client }
+}
+
+function startService(
+  options: ServiceOptions,
+  client: GitHubClient,
+  fetch: Pick<MirrorOptions, "token" | "refused" | "remoteUrl">
+): ServiceHarness {
+  const token =
+    options.modelUpstream === undefined ? planToken() : "fake-plan-token"
   if (token === undefined) {
     throw new Error(`Neither ${planFileVariable} nor ${planVariable} is set.`)
   }
-  const { db, agents, dataDir, bare, instance } = options
+  const { db, agents, dataDir, instance } = options
   const logs: string[] = []
   const log = (line: string) => {
     // A last guard: a line with the token never reaches the output.
@@ -165,16 +239,12 @@ export function startHarness(options: HarnessOptions): Harness {
     dir: egressDir,
     db,
     credentials: { planToken: token, apiKey: undefined },
+    ...(options.modelUpstream === undefined
+      ? {}
+      : { upstream: options.modelUpstream }),
     log,
     onLine: (runId, line) => executor.serviceLine(runId, line),
   })
-  const github = startFakeGitHub({ installed: [REPOSITORY] })
-  const repo = addGitRoutes(github, bare)
-  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
-  const client = createGitHubClient(
-    { appId: 1, privateKey },
-    { apiUrl: github.url }
-  )
   const runner = createSdkRunner({
     sessionStore: new PostgresSessionStore(db),
     dataDir,
@@ -182,6 +252,14 @@ export function startHarness(options: HarnessOptions): Harness {
     // The env of the service, with no credential: the runner of the
     // sandbox path passes none of it to `claude`.
     sourceEnv: { PATH: process.env.PATH, HOME: process.env.HOME },
+    ...(options.query === undefined ? {} : { query: options.query }),
+  })
+  const attachments = createAttachments({
+    db,
+    registry,
+    sandbox,
+    log,
+    store: createAttachmentStore({ db, dataDir, minFreeDiskGb: 0 }),
   })
   const executor: Executor = createExecutor({
     db,
@@ -189,19 +267,42 @@ export function startHarness(options: HarnessOptions): Harness {
     liveRunLimit: 4,
     log,
     sandbox,
+    attachments,
     egress,
     modelProxy,
     github: client,
     mirrors: createMirrors({
       dir: join(dataDir, "mirrors"),
-      remoteUrl: () => bare,
+      ...fetch,
       log,
     }),
     sandboxLimits: { keepDays: 0 },
     budget: { planCeiling: 1, apiCreditMonthlyUsd: 0 },
     runner,
   })
-  return { executor, runner, sandbox, modelProxy, github, repo, order, logs }
+  return { executor, attachments, runner, sandbox, modelProxy, order, logs }
+}
+
+/**
+ * The tree of a commit in a git dir under the mirrors folder of `dataDir`.
+ * The approved commit of pr.open is there, not on GitHub.
+ */
+export function mirrorTree(dataDir: string, commit: string): string {
+  const dirs = readdirSync(join(dataDir, "mirrors"), { recursive: true })
+    .map(String)
+    .filter((path) => path === "HEAD" || path.endsWith("/HEAD"))
+    .map((path) => join(dataDir, "mirrors", dirname(path)))
+  for (const dir of dirs) {
+    const found = spawnSync("git", [
+      `--git-dir=${dir}`,
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `${commit}^{tree}`,
+    ])
+    if (found.status === 0) return String(found.stdout).trim()
+  }
+  throw new Error(`No mirror holds the commit ${commit}.`)
 }
 
 /**

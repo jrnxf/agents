@@ -7,7 +7,6 @@ import type {
 } from "@platform/http/api-types"
 
 import { feedChips, feedHead, feedSummary, toFeedItems } from "./feed-view"
-import { localDay, localTime } from "./view"
 
 // The labels are in the zone of the browser, so the tests build each time
 // from local fields. They pass in every zone.
@@ -34,18 +33,27 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     state: "succeeded",
     trigger: { kind: "manual", detail: null },
     retryOf: null,
+    continues: null,
+    chain: "chain-1",
     input: null,
     title: "Echo",
     pool: "api",
     resultSentence: "Read the note",
-    foldLabel: null,
+    label: null,
+    model: null,
+    effort: null,
     resultLevel: null,
     resultUrl: null,
+    pullRequest: null,
+    handoff: null,
     workspace: null,
+    attachments: [],
     failedStep: null,
     failureMessage: null,
     failureKind: null,
     failureDetail: null,
+    failureCause: null,
+    hold: null,
     costUsd: 0.1,
     tokens: zeroTokens,
     createdAt: iso(at(27, 14, 0)),
@@ -81,59 +89,6 @@ function counts(over: Partial<ApiFeedCounts> = {}): ApiFeedCounts {
 }
 
 describe("toFeedItems", () => {
-  test("a fold sums the cost of its runs", () => {
-    const runs = [3, 2, 1].map((number) =>
-      apiRun({
-        number,
-        foldLabel: "nothing new",
-        costUsd: 0.05,
-        createdAt: iso(at(24 + number, 7, 0)),
-        startedAt: iso(at(24 + number, 7, 0)),
-        endedAt: iso(at(24 + number, 7, 2)),
-      })
-    )
-    const [item] = toFeedItems(
-      [{ kind: "fold", label: "nothing new", runs }],
-      now
-    )
-    expect(item?.kind).toBe("fold")
-    if (item?.kind !== "fold") return
-    expect(item.key).toBe("fold-run-3")
-    expect(item.runs.map((run) => run.n)).toEqual([3, 2, 1])
-    expect(item.day).toBe("2026-11-27")
-    expect(item.cost).toBe("$0.15")
-    // A fold with no run gives no entry.
-    expect(toFeedItems([{ kind: "fold", label: "x", runs: [] }], now)).toEqual(
-      []
-    )
-  })
-
-  test("a fold says when its runs were", () => {
-    const fold = (starts: number[]) => {
-      const runs = starts.map((start, index) =>
-        apiRun({
-          number: starts.length - index,
-          createdAt: iso(start),
-          startedAt: iso(start),
-          endedAt: iso(start + 60_000),
-        })
-      )
-      const [item] = toFeedItems([{ kind: "fold", label: "x", runs }], now)
-      if (item?.kind !== "fold") throw new Error("not a fold")
-      return [item.span, item.since]
-    }
-    // All on one day: the hours of the oldest and of the newest run.
-    expect(fold([at(27, 9), at(27, 8, 30), at(27, 8)])).toEqual([
-      "08:00–09:00",
-      "08:00",
-    ])
-    // Over several days, each end has its date.
-    expect(fold([at(27, 9), at(27, 8), at(26, 8)])).toEqual([
-      "26 Nov 08:00–27 Nov 09:00",
-      "26 Nov 08:00",
-    ])
-  })
-
   test("the entries of several pages are in one order", () => {
     // The missed entry comes with the first page. It is older than the first
     // run of the second page.
@@ -198,10 +153,10 @@ describe("toFeedItems", () => {
       now
     )
     expect(items.map((item) => item.key)).toEqual(["run-3", "run-2", "run-1"])
-    expect(items.map((item) => feedHead(item, "2026-11-27"))).toEqual([
-      "Today, Fri 27 Nov",
-      "Yesterday, Thu 26 Nov",
-      "Yesterday, Thu 26 Nov",
+    expect(items.map((item) => item.day)).toEqual([
+      "2026-11-27",
+      "2026-11-26",
+      "2026-11-26",
     ])
     expect(items[2]?.time).toBe("00:03")
     if (items[2]?.kind !== "run") throw new Error("not a run")
@@ -216,9 +171,8 @@ describe("toFeedItems", () => {
     )
     expect(item?.kind).toBe("missed")
     if (item?.kind !== "missed") return
-    const found = new Date(missed.to)
-    expect(item.day).toBe(localDay(found))
-    expect(item.time).toBe(localTime(found))
+    expect(item.day).toBe("2026-11-26")
+    expect(item.time).toBe("09:02")
     expect(item.title).toBe("No run. The schedule was missed")
     expect(item.reason).toBe("The service was down.")
     // Several slots give a plural title.
@@ -253,18 +207,6 @@ describe("feedHead", () => {
     expect(feedHead(a, today)).toBe("Today, Fri 27 Nov")
     expect(feedHead(b, today)).toBe("Yesterday, Thu 26 Nov")
     expect(feedHead(c, today)).toBe("Wed 25 Nov")
-    // A fold over several days sits on the day of its newest run.
-    const runs = [26, 25, 24].map((day, index) =>
-      apiRun({
-        number: 3 - index,
-        createdAt: iso(at(day, 7)),
-        startedAt: iso(at(day, 7)),
-        endedAt: iso(at(day, 7, 1)),
-      })
-    )
-    const [fold] = toFeedItems([{ kind: "fold", label: "x", runs }], now)
-    if (!fold) throw new Error("no fold")
-    expect(feedHead(fold, today)).toBe("Yesterday, Thu 26 Nov")
   })
 })
 
@@ -282,8 +224,8 @@ describe("feedChips", () => {
     ])
     expect(chips.map((chip) => `${chip.count} ${chip.label}`)).toEqual([
       "5 runs",
-      "3 passed",
-      "1 failed",
+      "3 success",
+      "1 fail",
       "1 queued",
     ])
   })

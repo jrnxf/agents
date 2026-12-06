@@ -1,4 +1,5 @@
-// The build of the sandbox image (M4 6.2, 6.12), for `agents sandbox build`.
+// The build of the sandbox image (M4 6.2, 6.12), for `agents sandbox build`
+// and `agents sandbox ensure`.
 // The files of the image ship with the app, so the paths resolve from this
 // file, not from the working folder.
 
@@ -8,9 +9,7 @@ import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
 
 import { defaultImage } from "../define/agent"
-
-/** The folder that holds the Containerfile and the files that it copies. */
-export const sandboxContextDir = resolve(import.meta.dir, "../../sandbox")
+import { sandboxBuildHash, sandboxContextDir } from "./image-fit"
 
 /** The `claude` binary that the image gets, from the installed Agent SDK. */
 export type ClaudeBinary = {
@@ -72,10 +71,13 @@ export async function findClaudeBinary(): Promise<ClaudeBinary> {
 /**
  * Builds the image that a workspace agent uses by default, with the output
  * of Podman on the terminal. Extra flags (such as `--no-cache`) go to
- * `podman build` as they are. Returns the exit code of the build.
+ * `podman build` as they are. Returns the exit code of the build, also
+ * after a SIGTERM or a SIGINT, which stops the build. `tag` is for a check
+ * that must not touch the image of the service.
  */
 export async function buildSandboxImage(
-  flags: readonly string[] = []
+  flags: readonly string[] = [],
+  tag: string = defaultImage
 ): Promise<number> {
   let claude: ClaudeBinary
   try {
@@ -91,12 +93,13 @@ export async function buildSandboxImage(
       "--network",
       "host",
       "--tag",
-      defaultImage,
+      tag,
       "--file",
       resolve(sandboxContextDir, "Containerfile"),
       `--build-context=claude=${claude.dir}`,
       `--build-arg=CLAUDE_VERSION=${claude.version}`,
       `--build-arg=CLAUDE_SHA256=${claude.sha256}`,
+      `--build-arg=AGENTS_BUILD=${sandboxBuildHash()}`,
       ...flags,
       sandboxContextDir,
     ],
@@ -104,5 +107,16 @@ export async function buildSandboxImage(
     // temporary folder keeps the folder of the user clean in any case.
     { cwd: tmpdir(), stdin: "inherit", stdout: "inherit", stderr: "inherit" }
   )
-  return build.exited
+  // A stop of this command stops the build too. Without it, the build goes
+  // on for minutes after the kill, and then tags its image. The build exits
+  // non-zero, so the caller goes on to its failure path.
+  const stop = () => build.kill("SIGTERM")
+  process.on("SIGTERM", stop)
+  process.on("SIGINT", stop)
+  try {
+    return await build.exited
+  } finally {
+    process.off("SIGTERM", stop)
+    process.off("SIGINT", stop)
+  }
 }

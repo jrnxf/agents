@@ -108,7 +108,9 @@ test("Approve at the card runs the call, and the run goes on", async ({
 
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   await expect(cards).toHaveCount(0)
-  // The call ran, and the model wrote its answer.
+  // The call ran, and the model wrote its answer. A finished reply shows
+  // its work closed.
+  await transcript.locator("[data-slot=chain-of-thought-header]").click()
   await expect(transcript.getByText("Saved the note trip.")).toBeVisible()
   const answerText = transcript.locator("[data-slot=turn-text]")
   await expect(answerText.getByText(/^I saved the note "trip"/)).toBeVisible()
@@ -142,7 +144,9 @@ test("Deny sends the note of the composer with the answer", async ({
   expect(answer).toMatchObject({ state: "denied", note: denyNote })
 
   // The step says that the owner denied the call, and it opens to what the
-  // model got: the denial with the note.
+  // model got: the denial with the note. A finished reply shows its work
+  // closed.
+  await transcript.locator("[data-slot=chain-of-thought-header]").click()
   const step = transcript.locator("[data-slot=step][data-step='1']")
   await expect(step).toContainText("Denied demo.save_note")
   await expect(step.getByText("you denied this call")).toBeVisible()
@@ -215,15 +219,13 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
   const { view, transcript } = await openRun(page, run.id)
   await expect(view).toHaveAttribute("data-run-state", "failed")
 
-  const retry = page.locator("[data-slot=retry-actions]")
-  await expect(retry.getByText("Tool failed", { exact: true })).toBeVisible()
-  await expect(retry.getByText("A tool call failed at step 4")).toBeVisible()
+  const fix = page.locator("[data-slot=fix-card]")
+  await expect(fix.getByText("The tool rejected the call")).toBeVisible()
   await expect(
-    retry.getByText(
-      "Steps 1 to 3 are kept. A retry from this step reuses them."
-    )
+    fix.getByText("Tool call failed at step 4. Steps 1 to 3 are kept.")
   ).toBeVisible()
-  await retry.getByRole("button", { name: "Retry from step 4" }).click()
+  await expect(fix.getByText("Retry from step 4.")).toBeVisible()
+  await fix.getByRole("button", { name: "Retry after the fix" }).click()
 
   const retryId = await nextRunId(page, run.id)
   await expect(
@@ -233,10 +235,24 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
       )
     )
   ).toBeVisible()
-  // The reused steps are one turn of their own.
-  await expect(
-    transcript.getByRole("heading", { name: "Steps 1 to 3, reused" })
-  ).toBeVisible()
+  // The chat shows the failed run above the retry, so the reused steps show
+  // once, as its history, above the marker.
+  const earlier = transcript.getByRole("button", {
+    name: /^Worked for .* 2 calls$/,
+  })
+  await expect(earlier).toBeVisible()
+  const marker = transcript.getByRole("link", {
+    name: new RegExp(`^Retry of run #${run.number} from step 4`),
+  })
+  expect(
+    await earlier.evaluate(
+      (turn, after) =>
+        (turn.compareDocumentPosition(after!) &
+          Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+      await marker.elementHandle()
+    )
+  ).toBe(true)
   const response = await request.get(`/api/runs/${retryId}`)
   const detail = (await response.json()) as { run: { retryOf: string } }
   expect(detail.run.retryOf).toBe(run.id)

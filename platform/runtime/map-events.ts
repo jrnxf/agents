@@ -22,12 +22,14 @@ import type {
   SteerEvent,
   SteerReadEvent,
   SteerRemoveEvent,
+  SteerNowEvent,
   ServiceLineEvent,
   StepKind,
   StepStatus,
   StoredEvent,
   StoredEventBody,
   TokenCounts,
+  ToolOutputEvent,
 } from "./events"
 import { costWeight } from "../budget/prices"
 import { toJsonObject } from "./policy"
@@ -38,7 +40,28 @@ export type MapperState = {
   /** The totalCostUsd of the last result, to find the cost of a query. */
   costBaselineUsd: number
   /** Tool steps that wait for the owner, to end at the resume. */
-  waitingTools: { step: number; toolName: string; toolUseId: string }[]
+  waitingTools: {
+    step: number
+    toolName: string
+    toolUseId: string
+    /** The Agent call of a call of a subagent. */
+    parentToolUseId?: string
+  }[]
+  /**
+   * The background Agent calls of the main model whose subagent still ran
+   * when the stream ended. The end of the stream stopped each one, and a
+   * resume does not bring it back, so the first message of the next stream
+   * names them (spec M4 4.4). A background Agent call of a subagent is not
+   * in the list, as the main model never saw it. Absent in a state saved
+   * before the field.
+   */
+  backgroundAgents?: string[]
+  /**
+   * True when a recovery rebuilt `backgroundAgents` from the log. The log
+   * does not show the end of a subagent, so the list can hold one that
+   * ended. A mapper never sets it.
+   */
+  backgroundAgentsUnsure?: boolean
 }
 
 export type EventMapper = {
@@ -51,7 +74,12 @@ export type EventMapper = {
    * the same way.
    */
   record(
-    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
+    body:
+      | SteerEvent
+      | SteerReadEvent
+      | SteerRemoveEvent
+      | SteerNowEvent
+      | ServiceLineEvent
   ): StoredEvent
   state(): MapperState
   /**
@@ -60,6 +88,22 @@ export type EventMapper = {
    * nothing, so a run that stops on a failure holds no step after it.
    */
   seal(): void
+  /**
+   * The live output of a Bash call as a delta of its step (M4 8, E2). Null
+   * when no step of the call is open: the call has its result, or the
+   * stream never started its step. Its result then holds the output.
+   */
+  toolOutput(
+    toolUseId: string,
+    text: string,
+    cut?: boolean
+  ): ToolOutputEvent | null
+  /**
+   * Stops the open calls of the background subagents that still run, at the
+   * end of the stream. Their `claude` is gone, so no result comes for them,
+   * as recovery stops the calls of a subagent with no result.
+   */
+  endBackground(): PlatformEvent[]
 }
 
 export { costWeight, type WeightedTokens } from "../budget/prices"
@@ -73,6 +117,8 @@ type Step = {
   size: number
   toolName?: string
   toolUseId?: string
+  /** The Agent call of a step of a subagent. */
+  parentToolUseId?: string
 }
 
 type StreamEvent = SDKPartialAssistantMessage["event"]
@@ -101,12 +147,17 @@ export function createEventMapper(options: {
    * the tokens and the plan windows of the run from the host.
    */
   trusted?: boolean
+  /**
+   * The lowest seq of the stream, over the saved one: the service can write
+   * events after the saved state, as at the open of the sandbox.
+   */
+  firstSeq?: number
 }): EventMapper {
   const { now } = options
   const trusted = options.trusted ?? true
   const resumed = options.state !== undefined
   const saved = options.state ?? initialMapperState
-  let nextSeq = saved.nextSeq
+  let nextSeq = Math.max(saved.nextSeq, options.firstSeq ?? 1)
   let nextStep = saved.nextStep
   let costBaseline = saved.costBaselineUsd
   let started = false
@@ -123,12 +174,52 @@ export function createEventMapper(options: {
     ])
   )
 
+  // A waiting tool of a resume gets its result before the first model call
+  // of the stream, as the call that the owner answered runs first. A call
+  // that a stop of the service cut off gets no result, so it stops at that
+  // model call.
+  const waitsForResult = new Set(tools.keys())
+
+  // The ids of the tool calls of this mapper, open or ended. Only a frame
+  // whose parent is one of them maps to a step of a subagent.
+  const savedBackground = saved.backgroundAgents ?? []
+  const seen = new Set([...tools.keys(), ...savedBackground])
+  // The messages of subagents that this mapper mapped, by uuid.
+  const subagentMessages = new Set<string>()
+  // The calls with run_in_background. A background Agent call gives its
+  // result at the start, while its subagent still runs. Its subagent ends
+  // at the task_notification of the call.
+  const background = new Set<string>(savedBackground)
+  // The background Agent calls whose subagent has not ended.
+  const backgroundAgents = new Set<string>(savedBackground)
+  // The background Agent calls that this stream started and whose subagent
+  // runs now. The run page keeps its clock running while one runs, so each
+  // change of the count gives a `background.agents` event. A saved call is
+  // not in it: its `claude` ended, so its subagent is gone until a frame
+  // names it again.
+  const liveAgents = new Set<string>()
+  // The Agent call of each call of a subagent, open or ended, so a call of
+  // a nested subagent finds the background Agent call above it.
+  const parentOf = new Map<string, string>()
+  for (const tool of saved.waitingTools) {
+    if (tool.parentToolUseId !== undefined) {
+      parentOf.set(tool.toolUseId, tool.parentToolUseId)
+    }
+  }
+
   let out: PlatformEvent[] = []
   const emit = (body: StoredEventBody): void => {
     out.push({ ...body, seq: nextSeq++ })
   }
 
-  function openStep(kind: StepKind, toolName = "", toolUseId = ""): Step {
+  // A step of a subagent has the id of its Agent call. Its model calls are
+  // not the calls of the main loop, so it takes no share of their tokens.
+  function openStep(
+    kind: StepKind,
+    toolName = "",
+    toolUseId = "",
+    parentToolUseId?: string
+  ): Step {
     const step: Step = {
       step: nextStep++,
       kind,
@@ -137,24 +228,33 @@ export function createEventMapper(options: {
       size: 1,
     }
     // A block with no open call, as without stream events, is a turn of
-    // its own.
-    const turn = call?.steps[0]?.step ?? step.step
+    // its own. A step of a subagent is in no turn of the main loop: the
+    // run page shows it under its Agent call.
+    const parent =
+      parentToolUseId === undefined
+        ? { turn: call?.steps[0]?.step ?? step.step }
+        : { parentToolUseId }
     if (kind === "tool") {
       step.toolName = toolName
       step.toolUseId = toolUseId
+      if (parentToolUseId !== undefined) {
+        step.parentToolUseId = parentToolUseId
+        parentOf.set(toolUseId, parentToolUseId)
+      }
       tools.set(toolUseId, step)
+      seen.add(toolUseId)
       emit({
         type: "step.start",
         step: step.step,
         kind,
         toolName,
         toolUseId,
-        turn,
+        ...parent,
       })
     } else {
-      emit({ type: "step.start", step: step.step, kind, turn })
+      emit({ type: "step.start", step: step.step, kind, ...parent })
     }
-    call?.steps.push(step)
+    if (parentToolUseId === undefined) call?.steps.push(step)
     return step
   }
 
@@ -179,6 +279,11 @@ export function createEventMapper(options: {
           return
         }
         call = { start: event.message.usage, steps: [] }
+        for (const id of waitsForResult) {
+          const step = tools.get(id)
+          if (step) endStep(step, "stopped")
+        }
+        waitsForResult.clear()
         return
       case "content_block_start": {
         if (sealed) return
@@ -249,6 +354,49 @@ export function createEventMapper(options: {
         const step = known ?? openStep("tool", content.name, content.id)
         const input = toJsonObject(content.input)
         step.size = Math.max(1, JSON.stringify(input).length)
+        if (input.run_in_background === true) {
+          background.add(content.id)
+          if (isAgentTool(content.name)) addBackgroundAgent(content.id)
+        }
+        emit({
+          type: "tool.input",
+          step: step.step,
+          toolName: content.name,
+          toolUseId: content.id,
+          input,
+        })
+      }
+    }
+  }
+
+  // A message of a subagent (M4 8, E6). It comes whole, with no stream
+  // events, so each block opens its step here. A text or thinking block
+  // also ends its step here.
+  function onSubagentAssistant(
+    message: SDKAssistantMessage,
+    parentToolUseId: string
+  ): void {
+    if (sealed) return
+    // A message that comes again, as in a replay, maps to no second step.
+    const id: unknown = message.uuid
+    if (typeof id === "string" && id !== "") {
+      if (subagentMessages.has(id)) return
+      subagentMessages.add(id)
+    }
+    for (const content of message.message.content) {
+      if (content.type === "text" || content.type === "thinking") {
+        const step = openStep(content.type, "", "", parentToolUseId)
+        step.text = content.type === "text" ? content.text : content.thinking
+        endStep(step, "done")
+      } else if (content.type === "tool_use") {
+        // A frame that comes again opens no second step for its call.
+        if (seen.has(content.id)) continue
+        const step = openStep("tool", content.name, content.id, parentToolUseId)
+        const input = toJsonObject(content.input)
+        if (input.run_in_background === true) {
+          background.add(content.id)
+          if (isAgentTool(content.name)) addBackgroundAgent(content.id)
+        }
         emit({
           type: "tool.input",
           step: step.step,
@@ -275,6 +423,63 @@ export function createEventMapper(options: {
         output: resultText(part.content),
       })
       if (step) endStep(step, isError ? "error" : "done")
+      if (!background.has(part.tool_use_id)) endSubagentCalls(part.tool_use_id)
+      // A background Agent call that fails starts no subagent, so no
+      // task_notification ends it.
+      else if (isError) endBackgroundAgent(part.tool_use_id)
+    }
+  }
+
+  // The end of a background task. For a background Agent call, its subagent
+  // ended, so its open calls stop as at the end of a foreground Agent call.
+  function onTaskNotification(message: SDKMessage): void {
+    const toolUseId = field(message, "tool_use_id")
+    if (typeof toolUseId === "string") endBackgroundAgent(toolUseId)
+  }
+
+  function endBackgroundAgent(toolUseId: string): void {
+    if (!backgroundAgents.has(toolUseId)) return
+    backgroundAgents.delete(toolUseId)
+    endSubagentCalls(toolUseId)
+    if (liveAgents.delete(toolUseId)) emitBackgroundAgents()
+  }
+
+  function addBackgroundAgent(toolUseId: string): void {
+    backgroundAgents.add(toolUseId)
+    // Code in the sandbox can forge any number of calls. The count only
+    // needs to say that one runs, so the set stops at a cap.
+    if (liveAgents.has(toolUseId) || liveAgents.size >= MAX_LIVE_AGENTS) return
+    liveAgents.add(toolUseId)
+    emitBackgroundAgents()
+  }
+
+  function emitBackgroundAgents(): void {
+    emit({ type: "background.agents", count: liveAgents.size })
+  }
+
+  // True for a call of a background subagent that still runs, or of a
+  // subagent under it. The end of a main turn does not end such a call.
+  function underLiveBackground(step: Step): boolean {
+    const passed = new Set<string>()
+    let parent = step.parentToolUseId
+    while (parent !== undefined && !passed.has(parent)) {
+      if (backgroundAgents.has(parent)) return true
+      passed.add(parent)
+      parent = parentOf.get(parent)
+    }
+    return false
+  }
+
+  // A subagent that its Agent call cut gives no result for its open calls.
+  // They stop with the Agent call, as recovery stops them, so no call runs
+  // on under an Agent call that ended or waits at the next pause.
+  function endSubagentCalls(toolUseId: string): void {
+    for (const child of [...tools.values()]) {
+      if (child.parentToolUseId !== toolUseId || child.toolUseId === undefined)
+        continue
+      if (!tools.has(child.toolUseId)) continue
+      endStep(child, "stopped")
+      endSubagentCalls(child.toolUseId)
     }
   }
 
@@ -405,7 +610,12 @@ export function createEventMapper(options: {
       }
     } else {
       if (block && block.kind !== "tool") endStep(block, "stopped")
-      for (const open of [...tools.values()]) endStep(open, "stopped")
+      // `claude` 2.1.332 keeps a background subagent running after the
+      // result of the main turn, so its calls stay open until they end or
+      // until its task_notification.
+      for (const open of [...tools.values()]) {
+        if (!underLiveBackground(open)) endStep(open, "stopped")
+      }
     }
     block = null
 
@@ -420,6 +630,12 @@ export function createEventMapper(options: {
       subtype: result.subtype,
       stopReason: result.stop_reason,
       terminalReason: result.terminal_reason ?? null,
+      // Only when known, so the events of a clean end stay as they were.
+      ...(trusted &&
+      result.subtype === "success" &&
+      typeof result.api_error_status === "number"
+        ? { apiErrorStatus: result.api_error_status }
+        : {}),
       totalCostUsd: trusted ? result.total_cost_usd : null,
       costIsEstimate: true,
       usage: trusted ? runUsage(result) : noTokens(),
@@ -471,9 +687,18 @@ export function createEventMapper(options: {
 
   function map(message: SDKMessage): PlatformEvent[] {
     out = []
-    // Subagent frames carry parent_tool_use_id. V1 agents have no Task
-    // tool, so the mapper keeps to the main loop.
+    // The frames of a subagent carry the id of its Agent call. Its calls
+    // and results map to steps with that id (M4 8, E6). Its other frames,
+    // as the prompt of the subagent, map to nothing. A frame whose parent is
+    // no tool call of this run maps to nothing too, so each step of a
+    // subagent hangs under a step that exists.
     if ("parent_tool_use_id" in message && message.parent_tool_use_id) {
+      if (!seen.has(message.parent_tool_use_id)) return out
+      if (message.type === "assistant") {
+        onSubagentAssistant(message, message.parent_tool_use_id)
+      } else if (message.type === "user") {
+        onUser(message)
+      }
       return out
     }
     switch (message.type) {
@@ -487,6 +712,8 @@ export function createEventMapper(options: {
             sessionId: message.session_id,
             resumed,
           })
+        } else if (message.subtype === "task_notification") {
+          onTaskNotification(message)
         } else if (message.subtype === "mirror_error") {
           emit({
             type: "mirror_error",
@@ -515,7 +742,12 @@ export function createEventMapper(options: {
   }
 
   function record(
-    body: SteerEvent | SteerReadEvent | SteerRemoveEvent | ServiceLineEvent
+    body:
+      | SteerEvent
+      | SteerReadEvent
+      | SteerRemoveEvent
+      | SteerNowEvent
+      | ServiceLineEvent
   ): StoredEvent {
     return { ...body, seq: nextSeq++ }
   }
@@ -524,7 +756,25 @@ export function createEventMapper(options: {
     sealed = true
   }
 
+  function endBackground(): PlatformEvent[] {
+    out = []
+    for (const open of [...tools.values()]) {
+      if (underLiveBackground(open)) endStep(open, "stopped")
+    }
+    // The end of `claude` ends its subagents.
+    if (liveAgents.size > 0) {
+      liveAgents.clear()
+      emitBackgroundAgents()
+    }
+    const ended = out
+    out = []
+    return ended
+  }
+
   function state(): MapperState {
+    const mainBackgroundAgents = [...backgroundAgents].filter(
+      (id) => !parentOf.has(id)
+    )
     return {
       nextSeq,
       nextStep,
@@ -533,11 +783,43 @@ export function createEventMapper(options: {
         step: tool.step,
         toolName: tool.toolName ?? "",
         toolUseId: tool.toolUseId ?? "",
+        ...(tool.parentToolUseId === undefined
+          ? {}
+          : { parentToolUseId: tool.parentToolUseId }),
       })),
+      ...(mainBackgroundAgents.length === 0
+        ? {}
+        : { backgroundAgents: mainBackgroundAgents }),
     }
   }
 
-  return { map, record, state, seal }
+  function toolOutput(
+    toolUseId: string,
+    text: string,
+    cut = false
+  ): ToolOutputEvent | null {
+    const step = tools.get(toolUseId)
+    if (step === undefined || text === "") return null
+    return {
+      type: "tool.output",
+      step: step.step,
+      toolUseId,
+      text,
+      ...(cut ? { cut: true as const } : {}),
+      stored: false,
+    }
+  }
+
+  return { map, record, state, seal, toolOutput, endBackground }
+}
+
+/** The most background subagents that the count of the run page counts. */
+export const MAX_LIVE_AGENTS = 64
+
+// The tool that starts a subagent. `claude` 2.1.332 names it Agent, and an
+// older one Task.
+export function isAgentTool(name: string): boolean {
+  return name === "Agent" || name === "Task"
 }
 
 function noTokens(): TokenCounts {

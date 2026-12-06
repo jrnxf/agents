@@ -68,7 +68,7 @@ describe("ringOf", () => {
   })
 
   // Bug it guards: a stale week sample, or a cap of zero, showing a number
-  // that no longer holds (usage.spec "no cap, ring against the safety stop").
+  // that no longer holds.
   test("an expired sample gives no ring, and a cap of zero uses the account week", () => {
     const stale = usage(null, 5, 0.45)
     stale.plan.windows[0]!.expired = true

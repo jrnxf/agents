@@ -1,13 +1,4 @@
-import {
-  BanIcon,
-  CheckIcon,
-  CircleAlertIcon,
-  CircleXIcon,
-  ClockIcon,
-  PlayIcon,
-  WebhookIcon,
-  XIcon,
-} from "lucide-react"
+import { BanIcon, ClockIcon, PlayIcon, WebhookIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import type { RunStatus, StripState, TriggerKind } from "@/api/view"
@@ -15,13 +6,13 @@ import type { RunStatus, StripState, TriggerKind } from "@/api/view"
 const label: Record<RunStatus, string> = {
   running: "Running",
   waiting: "Waiting for approval",
-  failed: "Failed",
-  succeeded: "Passed",
+  failed: "Fail",
+  succeeded: "Success",
   cancelled: "Cancelled",
   scheduled: "Scheduled",
 }
 
-/** The colour of the word. Passed stays grey, so a long list stays calm. */
+/** The colour of the word. Success stays grey, so a long list stays calm. */
 const tone: Record<RunStatus, string> = {
   running: "text-live",
   waiting: "text-attn",
@@ -31,17 +22,48 @@ const tone: Record<RunStatus, string> = {
   scheduled: "text-muted-foreground",
 }
 
-/** The colour of the icon. Each state has its own: green, red, amber or grey. */
-const iconTone: Record<RunStatus, string> = {
-  running: "text-live",
-  waiting: "text-attn",
-  failed: "text-destructive",
-  succeeded: "text-pass",
-  cancelled: "text-muted-foreground",
-  scheduled: "text-muted-foreground",
+/**
+ * The colour of a state dot, one meaning across the app: green is success,
+ * red is fail, yellow is a state in between (waiting, or a warn result), and
+ * blue is running.
+ */
+const dotTone = {
+  succeeded: "bg-pass-fill",
+  failed: "bg-destructive",
+  waiting: "bg-attn-dot",
+} as const
+
+/** A small round mark in the colour of a state. */
+function Dot({
+  tone,
+  state,
+  level,
+  className,
+}: {
+  tone: string
+  state: RunStatus
+  level?: "warn" | "alert"
+  className?: string
+}) {
+  return (
+    <span
+      aria-hidden
+      data-state-icon={state}
+      data-level={level}
+      className={cn(
+        "flex size-4 shrink-0 items-center justify-center",
+        className
+      )}
+    >
+      <span className={cn("size-2 rounded-full", tone)} />
+    </span>
+  )
 }
 
-/** The icon alone. Running is a live pulse. Passed is a green check mark. */
+/**
+ * The icon alone. Running is a blue pulse. Success, fail and waiting are
+ * dots: green, red and yellow. Cancelled and queued keep a grey icon.
+ */
 export function StatusIcon({
   status,
   className,
@@ -61,18 +83,15 @@ export function StatusIcon({
       </span>
     )
   }
-  const Icon = {
-    waiting: CircleAlertIcon,
-    failed: XIcon,
-    succeeded: CheckIcon,
-    cancelled: BanIcon,
-    scheduled: ClockIcon,
-  }[status]
+  if (status === "succeeded" || status === "failed" || status === "waiting") {
+    return <Dot tone={dotTone[status]} state={status} className={className} />
+  }
+  const Icon = { cancelled: BanIcon, scheduled: ClockIcon }[status]
   return (
     <Icon
       aria-hidden
       data-state-icon={status}
-      className={cn("size-4 shrink-0", iconTone[status], className)}
+      className={cn("size-4 shrink-0 text-muted-foreground", className)}
     />
   )
 }
@@ -82,8 +101,8 @@ export type ResultLevel = "ok" | "warn" | "alert" | null
 
 /**
  * The icon of a run with its result. A passed run with a level shows what the
- * agent found: an amber "!" for warn, a red cross for alert. A run that
- * failed has the red cross too. Else it is the icon of the state.
+ * agent found: a yellow dot for warn, a red dot for alert. Else it is the
+ * icon of the state.
  */
 export function ResultIcon({
   status,
@@ -95,18 +114,13 @@ export function ResultIcon({
   className?: string
 }) {
   const found = status === "succeeded" ? level : null
-  if (found === "warn" || found === "alert" || status === "failed") {
-    const Icon = found === "warn" ? CircleAlertIcon : CircleXIcon
+  if (found === "warn" || found === "alert") {
     return (
-      <Icon
-        aria-hidden
-        data-state-icon={status}
-        data-level={found ?? undefined}
-        className={cn(
-          "size-4 shrink-0",
-          found === "warn" ? "text-attn-dot" : "text-destructive",
-          className
-        )}
+      <Dot
+        tone={found === "warn" ? dotTone.waiting : dotTone.failed}
+        state={status}
+        level={found}
+        className={className}
       />
     )
   }
@@ -178,8 +192,8 @@ export function StatusBadge({
 }
 
 const stripLabel: Record<StripState, string> = {
-  ok: "Passed",
-  fail: "Failed",
+  ok: "Success",
+  fail: "Fail",
   cancel: "Cancelled",
   run: "Running",
   wait: "Waiting for approval",

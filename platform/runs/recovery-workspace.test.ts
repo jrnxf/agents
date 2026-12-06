@@ -29,6 +29,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
   appendEvents,
+  nextEventSeq,
   createRun,
   getRun,
   getRunningMs,
@@ -187,6 +188,8 @@ async function crashedRun(
   const opened = await workspaces.open(run, coder)
   if (opened === undefined) throw new Error("The agent has no workspace.")
   const bound = opened.sandbox
+  // After the sandbox event of the open.
+  const first = await nextEventSeq(db, run.id)
   const events: StoredEvent[] = [
     {
       type: "run.start",
@@ -194,7 +197,7 @@ async function crashedRun(
       tools: [],
       sessionId,
       resumed: false,
-      seq: 1,
+      seq: first,
     },
     {
       type: "step.start",
@@ -202,7 +205,7 @@ async function crashedRun(
       kind: "tool",
       toolName: toSdkName(toolName),
       toolUseId,
-      seq: 2,
+      seq: first + 1,
     },
   ]
   for (const event of events) {
@@ -469,14 +472,14 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
     // The host stops: the container stops with every process in it.
     await sandbox.stop(runId)
 
-    // The end of the run removes the volume, so the test reads the file at
-    // the resume.
+    // The end of the run removes the container, so the test reads the file
+    // just before that.
     let kept: Uint8Array | undefined
     const reading: Sandbox = {
       ...sandbox,
-      remove: async (id) => {
+      removeContainer: async (id) => {
         kept = await sandbox.readFile(id, "/work/repo/out.txt")
-        await sandbox.remove(id)
+        await sandbox.removeContainer(id)
       },
     }
 
@@ -552,7 +555,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
     })
   })
 
-  test("a stop for a deploy during the recovery wait leaves the command running, and the next start gets its end (39)", async () => {
+  test("a stop for a deploy during the recovery wait leaves the command running, and the next start gets its end", async () => {
     await freshDb()
     const { sandbox, ran } = fakeSandbox({ state: "running", output: "slow\n" })
     const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_slow")

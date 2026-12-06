@@ -7,6 +7,8 @@ export {
   type AgentDefinition,
   type AgentEntry,
   type AgentResult,
+  type HandoffDefinition,
+  type ResultHandoff,
   type ResultLevel,
   type ApiBudget,
   type AtBudget,
@@ -26,13 +28,20 @@ export { fromSdkName, toSdkName, type ToolName } from "./names"
 export type { Json } from "../runtime/events"
 export {
   defineTool,
+  KnownResult,
   ReconcileError,
   ToolError,
   type AnyTool,
   type ApprovalField,
   type ApprovedCall,
   type ApprovalView,
+  type CallAttempt,
   type ChangedFile,
+  type GitHubRecord,
+  type PullRequestMode,
+  type PullRequestResult,
+  type PullRequestState,
+  type PullRequestTarget,
   type PullRequestText,
   type Received,
   type StoreEntry,
@@ -47,6 +56,7 @@ export {
   type ToolStore,
 } from "./tool"
 export {
+  issueLabel,
   manual,
   parseDuration,
   schedule,
@@ -54,6 +64,7 @@ export {
   webhook,
   withGroupKey,
   type GroupedInput,
+  type IssueLabelOptions,
   type ManualInput,
   type ManualTrigger,
   type ScheduleOptions,
@@ -65,3 +76,11 @@ export {
   type WebhookSelect,
   type WebhookTrigger,
 } from "./triggers"
+export {
+  assertRunModel,
+  efforts,
+  pickRunModel,
+  RunModelError,
+  runModels,
+  type Effort,
+} from "./run-model"

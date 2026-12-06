@@ -31,7 +31,7 @@ V1 is a success when both of these are true:
 | M3 | Long research: a run of 30 to 60 minutes with sources | A web search tool. The Plan and Sources parts of the transcript |
 | M4 | Coding agent that opens a pull request | A sandbox. The `claude` child of an agent with a workspace runs in it, with its built-in tools (decision D1 of the M4 spec, changed on 2026-12-04) |
 
-The order was fixed as listed. On 2026-11-30 the owner moved M4 before M2 and M3 (decision D8 of the M4 spec). Each later milestone gets its own delta spec. The delta spec of M4 is `docs/specs/m4-coding-agent.md`. The delta spec of M2 is `docs/specs/m2-event-watcher.md`.
+The order was fixed as listed. On 2026-11-30 the owner moved M4 before M2 and M3 (decision D8 of the M4 spec). Each later milestone gets its own delta spec. The delta spec of M4 is `docs/specs/m4-coding-agent.md`. The delta spec of M2 is `docs/specs/m2-event-watcher.md`. The delta spec of the interactive session, which builds on M4, is `docs/specs/interactive-session.md`.
 
 V1 builds every platform capability, also those that the digest does not use (webhook trigger, approvals, steer). Fixture agents in the test suite prove them. See section 13.
 
@@ -52,7 +52,7 @@ These decisions are made. This spec does not reopen them.
 | State is the full run history plus a small key-value store for each agent | Owner requirement. The design must not block embeddings later |
 | A usage budget protects the plan limits that the owner needs for interactive work | Owner requirement |
 | Fewer than 10 runs at the same time | Owner requirement |
-| UI shape: sidebar and main pane, transcript run view, inline controls with a pinned bar, a phone approval screen, neutral primary colour, no blue | Settled on a clickable prototype in four review rounds |
+| UI shape: sidebar and main pane, transcript run view, inline controls with a pinned bar, a phone approval screen, neutral primary colour, blue only for a running state | Settled on a clickable prototype in four review rounds |
 | graphile-worker is the job queue and cron | Confirmed on 2026-11-27. Test T12: it ran the cron slots that it missed while it was down |
 | Web Push sends the notifications to the phone | Confirmed on 2026-11-27. The payload is encrypted. It needs no account, no extra server and no extra app. See 5.12 |
 | The host is a Linux machine with systemd | Confirmed on 2026-11-27. See 5.15 |
@@ -139,7 +139,7 @@ Run states:
 Rules:
 
 - Each run has a number that counts up for its agent, a trigger (`schedule`, `webhook`, `manual`, `retry` or `ticket`), an input, a title, and at its end a result sentence.
-- The agent gives the result sentence, and an optional fold label, as structured output. The run feed shows the result sentence first, and folds three or more passed runs in a row that have the same fold label.
+- The agent gives the result sentence, and an optional label, as structured output. The run feed shows the label as a short tag, then the result sentence. Each run has its own line.
 - A step is one model turn part (text or thinking) or one tool call. Steps have numbers that count up in the run.
 - The service stores each step with its duration, token counts and cost. Per-step cost is an estimate. See risk R8.
 - A tool call that fails after its retries ends the run as `failed` at that step. A tool can instead return the error to the model, if its definition says so.
@@ -198,8 +198,8 @@ Rules:
 - A message that the owner writes while the run is `waiting` is the note for the answer.
 - Retry from the failed step: a new run resumes a fork of the failed session (`resume` with `forkSession: true`). The transcript marks the earlier steps as reused. The failed run does not change.
 - Retry from the start: a new run with the same input and a new session.
-- A failed run keeps the kind of its failure: start, init_tools, tool, result, process or platform. The UI offers a retry from the failed step only for tool, process, platform and runs with no kind, because only there can the same input pass.
-- When the model gives no valid result (kind result), the failure message is the last text of the model, and the SDK error is kept as the detail. The end card shows that text and the first `code` span in it as the command to copy. An agent that cannot do its work says why in a text, with the fix in backticks, and gives no result.
+- A failed run keeps the kind of its failure: start, init_tools, tool, result, model_api, process or platform. model_api means that the model API answered with an error (a revoked token, a spend cap, a plan limit, an outage). The message is the error text of the API. For a spend cap it is the cap sentence, and the API text is the detail. The UI offers a retry from the failed step only for tool, model_api, process, platform and runs with no kind, because only there can the same input pass.
+- When the model gives no valid result (kind result), the failure message is the last text of the model, and the SDK error is kept as the detail. A result of subtype success that is an error keeps its own text as the message, with no detail. The end card shows that text and the first `code` span in it as the command to copy. An agent that cannot do its work says why in a text, with the fix in backticks, and gives no result.
 - Both retries have the trigger `retry` and a link to the failed run.
 
 ### 5.9 Triggers
@@ -255,7 +255,7 @@ How the platform assigns a share of a plan window to one run (risk R7). Check C2
 
 Every `query()` call sets:
 
-- `strictMcpConfig: true`, `settingSources: []` and `tools: []`. The agent gets only the tools in its definition.
+- `strictMcpConfig: true` and `settingSources: []`. An agent with a workspace runs `claude` in the sandbox with `settingSources: ["project"]` instead, so `claude` reads the `CLAUDE.md` and the `.claude` folder of the repository, and no setting of a user or of the host. An agent with no workspace has `tools: []` and gets only the tools in its definition.
 - `mcpServers` with the defined tools (in-process, through `createSdkMcpServer`) and the MCP servers of the agent.
 - An `env` that the service builds from an allowlist. It holds exactly one credential: `CLAUDE_CODE_OAUTH_TOKEN` for the plan pool or `ANTHROPIC_API_KEY` for the API pool. No other `CLAUDE*` or `ANTHROPIC*` variable passes through.
 - A config directory that belongs to the service, so that the child reads no personal Claude Code settings or login.
@@ -306,11 +306,13 @@ The first channel is Web Push, sent by the service itself:
 | `POST /api/runs/:id/cancel` | Cancel |
 | `POST /api/runs/:id/steer`, `DELETE /api/runs/:id/steer/:steerId` | Queue a steer message, remove a queued one (a run can hold several) |
 | `POST /api/runs/:id/retry` | Retry from the failed step or from the start |
+| `POST /api/runs/:id/budget-override` | Start a queued run past the budget limit that holds it, once. See [the run failure spec](docs/specs/run-failure.md) 4.3 |
 | `POST /api/approvals/:id` | Approve or deny, with an optional note |
 | `GET /api/usage` | Plan window, API credits, budgets |
 | `GET /api/events` | SSE for live state of all runs |
 | `POST /api/push/subscriptions`, `DELETE /api/push/subscriptions` | Store a Web Push subscription of a device, remove it |
 | `GET /api/push/key` | The public VAPID key for the browser, or null when push is off |
+| `GET /api/push/devices` | How many devices have notifications on. At 0 the notifications row of the settings page warns that alerts reach nobody |
 | `POST /hooks/:agent` | Webhook trigger |
 
 ### 5.15 Host
@@ -387,6 +389,8 @@ Rules:
 - The UI reads trigger, policy, model, pool, budget and tools from the definition. The UI does not edit them.
 - The UI shows a tool as `server.tool`. The platform maps that name to the SDK form `mcp__server__tool`.
 - The platform supplies the built-in tools: the key-value store of the agent (`kv.get`, `kv.set`) and `fetch`.
+- `limits.maxTurns` is the most turns of the model in one run. `limits.maxMinutes` is the most minutes of a run, from 1 to 60, with a default of 60. `limits.maxUsd` is the model spend cap of one run, in USD at API prices. Only an agent with a `workspace` takes it, and its default is 5.
+- `workspace` gives each run a sandbox with a clone of one repository, as `owner/name`. It also takes an image, an egress list, the limits of the sandbox and more models for subagents. The [M4 spec](docs/specs/m4-coding-agent.md) gives the design, and `docs/agents.md` gives the fields.
 - `fetch` and `rss.fetch` refuse a URL whose host is a private, loopback or link-local address, and they check each redirect hop (at most 5). An agent allows a host with `createFetchTool({ allowHosts: [...] })` or `createRssFetchTool({ allowHosts: [...] })`. The default tools allow none.
 
 ## 7. UI
@@ -420,7 +424,6 @@ Run feed:
 
 - Each entry shows the result sentence first, then state, number, start time and title, and the duration and cost at the right.
 - A failed run is open and shows the failed step with a retry button. A waiting run is open and shows Review.
-- Three or more passed runs in a row with the same fold label fold into one line.
 - A missed schedule slot is an entry with its reason.
 
 Run view:
@@ -440,8 +443,8 @@ Phone approval:
 
 Look:
 
-- shadcn/ui on Base UI, style `base-nova`, base colour neutral. The primary colour is neutral. No blue is in the UI.
-- Green marks a live run. Amber marks a waiting run. Red marks a failure. A passed run is quiet.
+- shadcn/ui on Base UI, style `base-nova`, base colour neutral. The primary colour is neutral. Blue marks only a running state.
+- State dots have one meaning across the app. Green is success. Red is fail. Yellow is a state in between: a waiting run or a warn result. Blue is a running run.
 - Geist Sans and Geist Mono. Agent ids, tool names and run numbers are in mono.
 - Light and dark themes follow the system setting.
 - The transcript uses the AI Elements patterns of shadcn/ui: Chat on Message Scroller, Message, Reasoning, Tool with Code Block, Stack Trace, Confirmation, Chain of Thought, Context, Marker, Prompt Input, and the shimmer utility.
@@ -457,7 +460,7 @@ Look:
 - It stores the ids of the items and the time of the mail.
 - Its tools: `rss.fetch`, `fetch`, `kv.get`, `kv.set`, `mail.send`. All run alone. `mail.send` can send only to the one address in the config.
 - Its pool is the API credits, with a small model and a budget for each month.
-- Result sentence: "Digest sent, N items". Fold label: "digest sent".
+- Result sentence: "Digest sent, N items". Label: "digest sent".
 - A second run for the same day does not send the same items again, because the store holds the ids.
 
 See assumptions A1 to A3.
@@ -559,7 +562,7 @@ Levels:
 
 | Level | Tool | What it covers |
 |---|---|---|
-| Unit | `bun test` | Pure logic: slot matching with time zones and DST, feed folding, budget rules, event mapping from recorded SDK messages |
+| Unit | `bun test` | Pure logic: slot matching with time zones and DST, budget rules, event mapping from recorded SDK messages |
 | Integration | `bun test` with a real Postgres 17 | Run lifecycle, queue and cron with catch-up, session store, approvals, ledger, HTTP routes, SSE replay. A fake runner plays scripted SDK messages |
 | Browser | Playwright against the service with the fake runner | Each screen, the four controls, the pinned bar, the phone approval at 390 px, reload in the middle of a stream |
 | Live | `bun run test:live`, by hand and before a release | The real SDK and model with a small model: start, stream, defer and resume, kill and resume, the tool list of `system:init` |
@@ -583,7 +586,7 @@ Always:
 - Run `bun run check` before each commit.
 - Write the test first for logic and for bug fixes.
 - Pin the Agent SDK to an exact version. Run the live tests before a change of that version.
-- Set `strictMcpConfig: true`, `settingSources: []` and the built `env` on every `query()` call.
+- Set `strictMcpConfig: true` and the built `env` on every `query()` call. Set `settingSources: []` for an agent with no workspace, and `settingSources: ["project"]` for an agent with a workspace.
 - Keep the repository safe to publish: no hostnames, no machine names, no local paths, no private addresses, no secrets.
 - Update this spec first when a decision changes.
 
@@ -596,10 +599,14 @@ Ask first:
 - A change to the default approval rule, or an `auto` rule for a `write` tool.
 - A delete of run history or store data.
 - A production database write by hand.
+- A new host on an egress list.
+- A change to the mounts, the network or the capabilities of the sandbox.
+- A new host tool for an agent with a workspace.
 
 Never:
 
-- Give an agent a shell tool, a file tool or a built-in SDK tool in V1.
+- Give an agent a built-in SDK tool outside a sandbox.
+- Run a git command of the service in a workspace. Put a credential into a sandbox. Act on a message of a sandbox without a check in the service.
 - Read a secret file or print a secret. Commit a secret.
 - Run a `write` tool two times for one tool call.
 - Call a model provider other than Anthropic.
@@ -607,7 +614,7 @@ Never:
 - Remove or skip a failing test to get a pass.
 - Add an agent credit line to a commit or a pull request.
 - Open a route of the service to the internet.
-- Give the event watcher a tool that writes outside its store.
+- Give the `ci-triage` agent a tool that writes outside its store.
 
 ## 15. Success criteria
 
@@ -659,7 +666,7 @@ Phone:
 UI:
 
 23. Each screen in section 7 exists and matches the prototype in layout, states and wording.
-24. No blue is in the UI, in light or dark theme.
+24. Blue is in the UI only as the mark of a running state, in light or dark theme.
 25. Each control works with the keyboard. An accessibility scan of each screen finds no violation before a release.
 
 Digest:
@@ -680,7 +687,6 @@ Engineering:
 - The embedding model. Anthropic's docs say that Anthropic offers no embedding model. So embeddings need a model from another provider or a self-hosted model, and the "Claude only" rule needs a decision at that time.
 - Fork from any step. V1 has only retry from the failed step.
 - An observability product. The run history is enough.
-- Shell tools and a sandbox. They arrive with M4. The first M4 build gave agents a shell tool and file tools of the platform. On 2026-12-04 the owner chose to run `claude` inside the sandbox with its built-in tools in their place (`docs/decisions/0003-claude-in-the-sandbox.md`).
 - A second runner. The boundary exists and V1 has one runner.
 - A web search tool. It arrives with M3. Its cost under the subscription is not checked.
 - The Plan and Sources parts of the transcript. No V1 agent makes them. They arrive with M3.

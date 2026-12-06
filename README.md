@@ -62,7 +62,7 @@ A new agent needs no change to the app or the console. It shows in the sidebar a
 
 - **Three triggers.** A cron schedule that catches up on a slot it missed, a signed webhook, and a start by hand with optional input.
 - **Webhooks with no open port.** A relay, a Cloudflare Worker, takes each delivery from the internet and puts it in a queue. Your machine pulls the queue.
-- **An event watcher.** When a check fails on GitHub, the `event-watcher` agent reads the log and the change. Then it tells you the likely cause on your phone. It needs a GitHub App and the relay ([setup](docs/host.md#github-events)).
+- **CI triage.** When a check fails on GitHub, the `ci-triage` agent reads the log and the change. Then it tells you the likely cause on your phone. It needs a GitHub App and the relay ([setup](docs/host.md#github-events)).
 - **Four controls.** Cancel a run, steer it with a message, approve or deny a tool call, and retry from the step that failed.
 - **A live transcript.** Each step streams over SSE, with its time, tokens and cost. A run survives a restart of the service.
 - **Budgets that protect your plan.** Each agent has a weekly or monthly limit. The platform also keeps a ceiling on the Claude plan limits, so your own work always has room.
@@ -82,7 +82,7 @@ Read the README of that repository first, then follow its "Install" section step
 Rules:
 - Use Bun 1.4.3 or later and PostgreSQL 17. Check what I have first.
 - Ask me before you install a system package (Bun, PostgreSQL) or run `sudo`.
-- Run `npm view @jrnxf/agents dist-tags`. If the package is on npm, use `bun add --exact @jrnxf/agents@next`. If it is not, use the tarball steps in the README (clone, `bun pm pack`, `bun add` the tarball).
+- Install the app with `bun add --exact @jrnxf/agents@next`.
 - Start my project from `examples/starter`. Ask me where to put it.
 - Run the app only as `./node_modules/.bin/agents`. Never run `bunx agents`, which is a different package.
 - Never print, log or commit a secret. Never ask me for one in chat.
@@ -114,25 +114,16 @@ Then tell me to open `PUBLIC_ORIGIN` in a browser, open `hello`, give a name and
 
 Your agents live in a project of your own. Start it from [examples/starter](examples/starter), which has one agent, its test and a CI workflow. [examples/daily-digest](examples/daily-digest) is a fuller project with its own tools, a mail and tests.
 
-`@jrnxf/agents` is not on npm yet. After the first release, the install is one command in your project:
-
-```sh
-bun add --exact @jrnxf/agents@next
-```
-
-Until then, install it from a packed copy of this repository:
+Copy the starter, then install the app from npm:
 
 ```sh
 git clone https://github.com/jrnxf/agents
 cp -r agents/examples/starter my-agents
-cd agents
-bun install
-bun pm pack            # builds the console and writes jrnxf-agents-<version>.tgz
-cd ../my-agents
-bun add @jrnxf/agents@../agents/jrnxf-agents-0.1.0-pre.1.tgz
+cd my-agents
+bun add --exact @jrnxf/agents@next
 ```
 
-Use the name of the tarball that `bun pm pack` printed. The starter's CI cannot reach a tarball outside the project. Until the package is on npm, copy the tarball into a folder of the project, for example `vendor/`, commit it, and `bun add` it from there. After a new pack with the same version, run `bun install --force`: a plain `bun install` keeps the old copy, because the name of the tarball is the same.
+`bun.lock` keeps the hash of the package, so CI installs the same copy. To update, run `bun add --exact @jrnxf/agents@next` again.
 
 Check the project. The last command prints `hello`, the id of each agent it found.
 
@@ -196,7 +187,8 @@ Run each command in the folder of your project. It loads the agents of `./agents
 | `./node_modules/.bin/agents migrate` | Applies the database migrations |
 | `./node_modules/.bin/agents store list\|get\|set` | Reads or writes the store of an agent |
 | `./node_modules/.bin/agents reset [--all] [--yes]` | Deletes the run history, or every table with `--all` |
-| `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace |
+| `./node_modules/.bin/agents sandbox ensure` | Builds the Podman image for agents with a workspace and pulls the egress proxy image, only when they are stale. Run it after each install |
+| `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace, always |
 | `./node_modules/.bin/agents dev` | Plays recorded runs with the fake service. It needs no key |
 
 [Run it on your own server](docs/host.md) lists each environment variable and the full install on a Linux machine with systemd.

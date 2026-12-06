@@ -3,9 +3,9 @@
 // the next call. The times are wall times, so the turns add up to the run:
 // tool calls that ran at the same time count once, and a wait for the owner
 // counts in none. No React and no DOM, so `bun test` covers it.
-import type { ApiJson } from "@platform/http/api-types"
-
-import type { ApiJsonObject, RunView, StreamStep } from "./sse"
+import { agentCall, builtinArgument } from "./builtin-steps"
+import type { RunView, StreamStep } from "./sse"
+import { commandLine, commandOf, toolArgument } from "./steps"
 
 type Wait = RunView["waits"][number]
 
@@ -27,6 +27,90 @@ export type CallGroup = {
   each: CallGroup[]
   /** The call stays a line of its own, as a call with its approval card. */
   apart: boolean
+  /**
+   * The steps of the subagent of a single Agent call, in order (M4 8, E6).
+   * Empty for any other group.
+   */
+  subagent: SubagentEntry[]
+}
+
+/**
+ * One step of a subagent, on the rail of its Agent call: a tool call as a
+ * group of one, which can hold a subagent of its own, or what the subagent
+ * wrote or thought.
+ */
+export type SubagentEntry =
+  | { kind: "call"; group: CallGroup }
+  | { kind: "text" | "thinking"; step: StreamStep }
+
+/**
+ * A step of a subagent, with the steps of the subagent that it starts when
+ * it is an Agent call too.
+ */
+export type SubagentStep = { step: StreamStep; subagent: SubagentStep[] }
+
+/** The one empty list, so a row with no subagent keeps its props. */
+const NO_STEPS: SubagentStep[] = []
+const NO_ENTRIES: SubagentEntry[] = []
+
+/**
+ * Where each step shows. A step of a subagent shows on the rail of the Agent
+ * call that started it (M4 8, E6), and a subagent of a subagent is one more
+ * rail. The turns hold only the steps of the main model. A step of a
+ * subagent that has an approval shows in the main list, where its card can
+ * show. So does a step whose parent is no step of the run.
+ */
+export function placeSteps(steps: readonly StreamStep[]): {
+  main: StreamStep[]
+  subagentOf: (step: StreamStep) => SubagentStep[]
+} {
+  if (steps.every((s) => s.parentToolUseId === null)) {
+    return { main: [...steps], subagentOf: () => NO_STEPS }
+  }
+  const byCall = new Map<string, StreamStep>()
+  for (const step of steps) {
+    if (step.toolUseId !== null) byCall.set(step.toolUseId, step)
+  }
+  // False when a parent above the step is no step of the run, or when the
+  // parents make a loop.
+  const reachesMain = (step: StreamStep): boolean => {
+    const visited = new Set<StreamStep>()
+    let at = step
+    while (at.parentToolUseId !== null) {
+      const parent = byCall.get(at.parentToolUseId)
+      if (parent === undefined || visited.has(parent)) return false
+      visited.add(parent)
+      at = parent
+    }
+    return true
+  }
+  const main: StreamStep[] = []
+  const byParent = new Map<string, StreamStep[]>()
+  for (const step of steps) {
+    const parent = step.parentToolUseId
+    if (parent === null || step.approval !== null || !reachesMain(step)) {
+      main.push(step)
+      continue
+    }
+    const list = byParent.get(parent) ?? []
+    list.push(step)
+    byParent.set(parent, list)
+  }
+  const tree = new Map<string, SubagentStep[]>()
+  const subagentOf = (step: StreamStep): SubagentStep[] => {
+    const id = step.toolUseId
+    const children = id === null ? undefined : byParent.get(id)
+    if (id === null || children === undefined) return NO_STEPS
+    const known = tree.get(id)
+    if (known !== undefined) return known
+    const list = children.map((child) => ({
+      step: child,
+      subagent: subagentOf(child),
+    }))
+    tree.set(id, list)
+    return list
+  }
+  return { main, subagentOf }
 }
 
 export type Turn = {
@@ -171,13 +255,34 @@ function modelEnd(steps: StreamStep[]): number | null {
   )
 }
 
+type GroupContext = {
+  waits: readonly Wait[]
+  now: number
+  live: boolean
+  subagentOf: (step: StreamStep) => SubagentStep[]
+}
+
+function subagentEntries(
+  steps: SubagentStep[],
+  ctx: GroupContext
+): SubagentEntry[] {
+  if (steps.length === 0) return NO_ENTRIES
+  return steps.map(({ step, subagent }): SubagentEntry => {
+    if (step.kind !== "tool") return { kind: step.kind, step }
+    const group = callGroup(step.toolName ?? "tool", [step], {
+      ...ctx,
+      subagentOf: () => subagent,
+    })
+    return { kind: "call", group }
+  })
+}
+
 function callGroup(
   toolName: string,
   steps: StreamStep[],
-  waits: readonly Wait[],
-  now: number,
-  live: boolean
+  ctx: GroupContext
 ): CallGroup {
+  const { waits, now, live } = ctx
   const running = steps.filter((s) => s.status === "running").length
   const errors = steps.filter(
     (s) => s.status === "error" || (s.kind === "tool" && s.isError)
@@ -219,22 +324,30 @@ function callGroup(
     durationMs,
     parallel,
     each:
-      steps.length > 1
-        ? steps.map((s) => callGroup(toolName, [s], waits, now, live))
-        : [],
+      steps.length > 1 ? steps.map((s) => callGroup(toolName, [s], ctx)) : [],
     apart: false,
+    subagent:
+      steps.length === 1 && steps[0] !== undefined
+        ? subagentEntries(ctx.subagentOf(steps[0]), ctx)
+        : NO_ENTRIES,
   }
 }
 
-function isPlain(value: ApiJson | undefined): value is string | number {
-  return typeof value === "string" || typeof value === "number"
-}
+export { toolArgument }
 
-/** What a tool line shows after the tool name: the first plain input value. */
-export function toolArgument(input: ApiJsonObject | null): string {
-  if (input === null) return ""
-  const value = Object.values(input).find(isPlain)
-  return value === undefined ? "" : String(value)
+/**
+ * What the line of one call shows after the tool name. A built-in tool of
+ * `claude` shows its command, its path, its pattern or its skill (M4 8, E1).
+ * An Agent call shows its subagent and its task. Any other tool shows its
+ * first plain input value.
+ */
+export function callArgument(step: StreamStep): string {
+  if (step.toolName === "Agent") {
+    const { name, task } = agentCall(step.input)
+    return [name, task].filter((part) => part !== null).join(" ")
+  }
+  if (step.toolName === "Bash") return commandLine(commandOf(step.input))
+  return builtinArgument(step.toolName, step.input) ?? toolArgument(step.input)
 }
 
 /* ------------------------------------------------------------------
@@ -279,11 +392,22 @@ export type TurnsInput = {
   finished: string | null
   /** A step that must stay a line of its own, as a call with its approval card. */
   keepApart?: (step: StreamStep) => boolean
+  /**
+   * The steps of the subagent of an Agent call (placeSteps). `view.steps`
+   * then holds only the steps of the main model.
+   */
+  subagentOf?: (step: StreamStep) => SubagentStep[]
 }
 
 export function buildTurns(input: TurnsInput): Turn[] {
   const { view, live, now } = input
   const { waits } = view
+  const ctx: GroupContext = {
+    waits,
+    now,
+    live,
+    subagentOf: input.subagentOf ?? (() => NO_STEPS),
+  }
   const groups = groupTurns(view.steps)
   const starts = groups.map((g, i) =>
     i === 0
@@ -306,7 +430,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
       const apart = input.keepApart?.(step) === true
       const group = apart ? undefined : byName.get(name)
       if (group === undefined) {
-        const made = { ...callGroup(name, [step], waits, now, live), apart }
+        const made = { ...callGroup(name, [step], ctx), apart }
         calls.push(made)
         if (!apart) byName.set(name, made)
       } else {
@@ -321,7 +445,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
       if (group === undefined) continue
       const made =
         group.steps.length > 1
-          ? callGroup(group.toolName, group.steps, waits, now, live)
+          ? callGroup(group.toolName, group.steps, ctx)
           : group
       calls[c] = reused
         ? {
@@ -409,29 +533,6 @@ export function buildTurns(input: TurnsInput): Turn[] {
   })
 }
 
-/** The model and tool time of the whole run: the sums of its turns. */
-export function runSplit(turns: readonly Turn[]): {
-  modelMs: number
-  toolMs: number
-  inputTokens: number
-  outputTokens: number
-  calls: number
-} {
-  let modelMs = 0
-  let toolMs = 0
-  let inputTokens = 0
-  let outputTokens = 0
-  let calls = 0
-  for (const t of turns) {
-    modelMs += t.modelMs ?? 0
-    toolMs += t.toolMs ?? 0
-    inputTokens += t.inputTokens
-    outputTokens += t.outputTokens
-    calls += t.calls.reduce((n, c) => n + c.steps.length, 0)
-  }
-  return { modelMs, toolMs, inputTokens, outputTokens, calls }
-}
-
 /**
  * What a call line shows after the tool name. A few calls show their
  * arguments ("last-mail, seen"). More calls show a count ("×13") and how
@@ -445,11 +546,15 @@ export function callSummary(group: CallGroup): {
   if (group.steps.length === 1 && only !== undefined) {
     return {
       times: false,
-      text: toolArgument(only.input) || toolResultLine(only.output),
+      // The result of an Agent call starts with the hand-back frame of
+      // `claude`, not with the reply of the subagent, so it shows no result.
+      text:
+        callArgument(only) ||
+        (only.toolName === "Agent" ? "" : toolResultLine(only.output)),
     }
   }
   if (group.steps.length <= 3 && group.errors === 0 && group.running === 0) {
-    const args = group.steps.map((s) => toolArgument(s.input)).filter(Boolean)
+    const args = group.steps.map(callArgument).filter(Boolean)
     if (args.length === group.steps.length) {
       return { times: false, text: args.join(", ") }
     }

@@ -59,7 +59,10 @@ export type RunStartEvent = {
  *
  * `turn` is the first step of the model call that holds this step, so the
  * steps of one call share it. The run page groups the steps by it. Events
- * from before the field have none.
+ * from before the field have none, and neither has a step of a subagent.
+ *
+ * `parentToolUseId` marks a step of a subagent: it is the id of the Agent
+ * call that started the subagent (M4 8, E6).
  */
 export type StepStartEvent =
   | {
@@ -70,6 +73,7 @@ export type StepStartEvent =
       toolUseId?: undefined
       turn?: number
       reused?: true
+      parentToolUseId?: string
     }
   | {
       type: "step.start"
@@ -79,6 +83,7 @@ export type StepStartEvent =
       toolUseId: string
       turn?: number
       reused?: true
+      parentToolUseId?: string
     }
 
 export type StepEndEvent = {
@@ -164,6 +169,11 @@ export type ResultEvent = {
   stopReason: string | null
   terminalReason: string | null
   /**
+   * The HTTP status of the model API error that ended the turn. Absent when
+   * none is known, and always for a stream from the sandbox.
+   */
+  apiErrorStatus?: number | null
+  /**
    * The running total of the session, as the SDK reports it. Null for a
    * stream from the sandbox (M4 6.11): code there can forge it, so the
    * records of the model proxy give the cost of such a run.
@@ -180,6 +190,19 @@ export type ResultEvent = {
   errors: string[]
 }
 
+/**
+ * The count of the background subagents that run now changed. `claude`
+ * 2.1.332 gives the result of the main turn while a background subagent
+ * still runs, so the run page keeps its clock running while the count is
+ * above 0. A background Agent call adds one, its task_notification takes it
+ * away, and the end of the stream sets 0. The count stops at
+ * MAX_LIVE_AGENTS. A run from before the event has none.
+ */
+export type BackgroundAgentsEvent = {
+  type: "background.agents"
+  count: number
+}
+
 /** The session store failed to save a part of the transcript. */
 export type MirrorErrorEvent = {
   type: "mirror_error"
@@ -193,11 +216,29 @@ export type MirrorErrorEvent = {
  * the context yet: steer.read marks that, steer.remove and steer.drop end it
  * without a read.
  */
+/**
+ * A file that a message of the owner sent (interactive session spec 6.2). An
+ * event keeps this reference, never the bytes. `bytes` is the size.
+ */
+export type AttachmentRef = {
+  id: string
+  name: string
+  kind: "image" | "file"
+  bytes: number
+}
+
 export type SteerEvent = {
   type: "steer"
   /** The id that steer() of the runner gave. */
   id: string
   text: string
+  /** The files that the steer sent, in order. */
+  attachments?: AttachmentRef[]
+  /**
+   * The `Attached:` lines of its files in the sandbox. A Send now after a
+   * restart sends them again (spec 5.3).
+   */
+  lines?: string[]
 }
 
 /**
@@ -225,6 +266,22 @@ export type SteerDropEvent = {
 }
 
 /**
+ * The owner sent the steer `id` now, and the interrupt result came
+ * (interactive session spec 5.3). `cut` says what the interrupt stopped: a
+ * reply in flight (`text`), a tool call (`tool`), or a turn of steers that
+ * had started (`steer`). `resent` names the steers that the runner pushed
+ * again, whole. `held` names the steers that it did not push again, because
+ * a tool of the cut turn may have run.
+ */
+export type SteerNowEvent = {
+  type: "steer.now"
+  id: string
+  cut: "text" | "tool" | "steer"
+  resent: string[]
+  held: string[]
+}
+
+/**
  * A message for the coming answer of the owner (spec 5.8). A message sent
  * while the run waits is a note, and so is a steer that a defer left
  * undelivered, with the id of that steer. The resume (T26) reads the notes
@@ -234,6 +291,11 @@ export type NoteEvent = {
   type: "note"
   id: string
   text: string
+  /**
+   * The files of the note, or of the steer that became the note. The first
+   * message of the resume sends them again.
+   */
+  attachments?: AttachmentRef[]
 }
 
 /**
@@ -321,9 +383,25 @@ export type ModelSpendEvent = {
   usd: number
 }
 
+/**
+ * The service saw the container of the run change state (interactive
+ * session spec 5.7). `starting`: an open of the workspace began, at the
+ * first stream or at the start after a wait. `running`: `claude` is
+ * attached to the container. `stopped`: the run waits, and its container
+ * stopped. The service writes it from the host (platform/runs/workspace.ts),
+ * never from the stream of `claude`, so code in the sandbox cannot forge it.
+ * After the end of the run, `ApiRun.workspace` gives the state.
+ */
+export type SandboxEvent = {
+  type: "sandbox"
+  state: SandboxState
+}
+
+export type SandboxState = "starting" | "running" | "stopped"
+
 /** A line that the service writes into the stream of a live run. */
 export type ServiceLineEvent =
-  ModelRefusalEvent | ModelSpendEvent | RateLimitSampleEvent
+  ModelRefusalEvent | ModelSpendEvent | RateLimitSampleEvent | SandboxEvent
 
 export type StoredEventBody =
   | RunStartEvent
@@ -338,15 +416,18 @@ export type StoredEventBody =
   | CostEvent
   | RateLimitSampleEvent
   | ResultEvent
+  | BackgroundAgentsEvent
   | MirrorErrorEvent
   | SteerEvent
   | SteerReadEvent
   | SteerRemoveEvent
   | SteerDropEvent
+  | SteerNowEvent
   | NoteEvent
   | RunCancelEvent
   | ModelRefusalEvent
   | ModelSpendEvent
+  | SandboxEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }
@@ -376,6 +457,8 @@ export type ToolOutputEvent = {
   step: number
   toolUseId: string
   text: string
+  /** The output before this text is gone: this text replaces it. */
+  cut?: true
   stored: false
 }
 

@@ -20,6 +20,12 @@ export type RunFailure = {
    * Absent for a run with no workspace.
    */
   copy?: "ok" | "gone" | "over_limit"
+  /**
+   * The typed cause: the layer, the status class and the limit records
+   * (docs/specs/run-failure.md). Absent for a run that failed before the
+   * cause was kept.
+   */
+  cause?: NonNullable<ApiRun["failureCause"]>
 }
 
 export type FailureView = {
@@ -86,6 +92,7 @@ export function failureOf(run: ApiRun): RunFailure {
     detail: run.failureDetail,
     step: run.failedStep,
     ...(run.workspace ? { copy: run.workspace.copy } : {}),
+    ...(run.failureCause ? { cause: run.failureCause } : {}),
   }
 }
 
@@ -99,6 +106,32 @@ function keptShort(step: number): string {
   return step > 1
     ? `A retry reuses ${step === 2 ? "step 1" : `steps 1 to ${step - 1}`}.`
     : "A retry starts it again."
+}
+
+// The label and the heading of a failure that a retry from its step can
+// pass. An error of the model API names the API, as its text is the cause.
+function stopWords(
+  kind: FailureKind,
+  step: number | null
+): { label: string; heading: string } {
+  if (kind === "model_api") {
+    return {
+      label: "Model API error",
+      heading:
+        step === null
+          ? "The model API returned an error"
+          : `The model API returned an error at step ${step}`,
+    }
+  }
+  return {
+    label: kind === "tool" ? "Tool failed" : "Failed",
+    heading:
+      step === null
+        ? "The run failed"
+        : kind === "tool"
+          ? `A tool call failed at step ${step}`
+          : `The run stopped at step ${step}`,
+  }
 }
 
 export function failureView(failure: RunFailure): FailureView {
@@ -163,11 +196,7 @@ export function failureView(failure: RunFailure): FailureView {
   ) {
     const gone = failure.copy === "gone"
     return {
-      label: kind === "tool" ? "Tool failed" : "Failed",
-      heading:
-        kind === "tool"
-          ? `A tool call failed at step ${step}`
-          : `The run stopped at step ${step}`,
+      ...stopWords(kind, step),
       said: null,
       command: null,
       storeTarget: null,
@@ -183,13 +212,7 @@ export function failureView(failure: RunFailure): FailureView {
   }
   const fromStep = step !== null
   return {
-    label: kind === "tool" ? "Tool failed" : "Failed",
-    heading:
-      step === null
-        ? "The run failed"
-        : kind === "tool"
-          ? `A tool call failed at step ${step}`
-          : `The run stopped at step ${step}`,
+    ...stopWords(kind, step),
     said: null,
     command: null,
     storeTarget: null,

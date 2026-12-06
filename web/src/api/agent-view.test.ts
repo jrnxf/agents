@@ -28,6 +28,8 @@ const echo: ApiAgent = {
   file: "agents/echo.ts",
   description: "An agent for the run tests.",
   model: "claude-haiku-5-5",
+  models: ["claude-haiku-5-5"],
+  efforts: ["low", "medium", "high", "xhigh", "max"],
   triggers: [{ kind: "manual", input: { label: "Note name", required: true } }],
   tools: [
     {
@@ -100,18 +102,27 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     state: "succeeded",
     trigger: { kind: "schedule", detail: null },
     retryOf: null,
+    continues: null,
+    chain: "chain-1",
     input: null,
     title: "Daily",
     pool: "api",
     resultSentence: "Sent",
-    foldLabel: null,
+    label: null,
+    model: null,
+    effort: null,
     resultLevel: null,
     resultUrl: null,
+    pullRequest: null,
+    handoff: null,
     workspace: null,
+    attachments: [],
     failedStep: null,
     failureMessage: null,
     failureKind: null,
     failureDetail: null,
+    failureCause: null,
+    hold: null,
     costUsd: 0.1,
     tokens: {
       inputTokens: 0,
@@ -153,6 +164,7 @@ describe("triggerRows", () => {
             signatureHeader: "x-sig",
             deliveryIdHeader: "x-id",
             checksInput: true,
+            issueLabel: null,
           },
         ],
       },
@@ -225,7 +237,6 @@ describe("budgetCard", () => {
     expect(card.percent).toBe(25)
     expect(card.limit).toBe("$5.00 each month")
     expect(card.used).toContain("November")
-    expect(card.maxTurns).toBe(4)
     // No usage entry: no division by zero.
     const empty = budgetCard(echo, undefined)
     expect(empty.used).toBe("")

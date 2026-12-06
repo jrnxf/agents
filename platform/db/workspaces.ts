@@ -2,13 +2,19 @@
 // the workspace of each run. The Sandbox interface holds the container and the
 // volume themselves.
 
-import { and, eq, inArray, lte, ne, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm"
 
 import type { RunState } from "../runs/lifecycle"
 import { run, type Db } from "./pool"
 import { runs, workspaces } from "./schema"
 
 export type WorkspaceState = "live" | "kept" | "removed"
+
+/**
+ * Why a kept volume went (interactive session 5.2): its keep time passed, the
+ * disk was low, or a follow-up of its run passed its checkpoint.
+ */
+export type RemovedReason = "keep_time" | "disk" | "follow_up"
 
 export type RunWorkspace = {
   runId: string
@@ -26,11 +32,29 @@ export type RunWorkspace = {
    * system:init. Null before the first one.
    */
   sessionId: string | null
+  /** The run that copies this volume now. No path removes a held volume. */
+  heldBy: string | null
+  /**
+   * The repository of the chat (`owner/name`), from the open of its first
+   * run. Null on a row from before migration 0043.
+   */
+  repository: string | null
+  /** Null while the volume is there, and on a row that went before 0043. */
+  removedReason: RemovedReason | null
+  /**
+   * The GitHub record of the chat (interactive session 5.8): the number of
+   * its pull request, the commit on GitHub that the service last wrote, and
+   * the imported commit of the mirror whose tree that head holds. Null until
+   * pr.open of the chat writes them.
+   */
+  pullRequest: number | null
+  branchHead: string | null
+  pushedCommit: string | null
 }
 
 type WorkspaceRow = typeof workspaces.$inferSelect
 
-function toWorkspace(row: WorkspaceRow): RunWorkspace {
+export function toWorkspace(row: WorkspaceRow): RunWorkspace {
   return {
     runId: row.runId,
     state: row.state as WorkspaceState,
@@ -40,6 +64,12 @@ function toWorkspace(row: WorkspaceRow): RunWorkspace {
     keepUntil: row.keepUntil,
     copyPending: row.copyPending,
     sessionId: row.sessionId,
+    heldBy: row.heldBy,
+    repository: row.repository,
+    removedReason: row.removedReason as RemovedReason | null,
+    pullRequest: row.pullRequest,
+    branchHead: row.branchHead,
+    pushedCommit: row.pushedCommit,
   }
 }
 
@@ -55,6 +85,10 @@ export async function insertWorkspace(
     copyPending?: boolean
     /** The session in the copied volume of a retry. */
     sessionId?: string
+    /** The repository of the chat. */
+    repository?: string
+    /** The GitHub record of the run that a copy continues or retries. */
+    github?: Pick<RunWorkspace, "pullRequest" | "branchHead" | "pushedCommit">
   }
 ): Promise<RunWorkspace> {
   const rows = await run(
@@ -67,6 +101,10 @@ export async function insertWorkspace(
         baseCommit: workspace.baseCommit ?? null,
         copyPending: workspace.copyPending ?? false,
         sessionId: workspace.sessionId ?? null,
+        repository: workspace.repository ?? null,
+        pullRequest: workspace.github?.pullRequest ?? null,
+        branchHead: workspace.github?.branchHead ?? null,
+        pushedCommit: workspace.github?.pushedCommit ?? null,
       })
       .returning()
   )
@@ -157,17 +195,72 @@ export async function markWorkspaceCopied(
   )
 }
 
-/** Records that the volume is gone. */
-export async function markWorkspaceRemoved(
+/**
+ * Marks the copy of a live workspace as not done, so the next open removes
+ * the volume and copies the source again: the restart of a follow-up before
+ * its checkpoint (interactive session 5.2).
+ */
+export async function markWorkspaceCopyPending(
   db: Db,
   runId: string
 ): Promise<void> {
   await run(
     db.orm
       .update(workspaces)
-      .set({ state: "removed" })
+      .set({ copyPending: true })
+      .where(and(eq(workspaces.runId, runId), eq(workspaces.state, "live")))
+  )
+}
+
+/** Records that the volume is gone. */
+export async function markWorkspaceRemoved(
+  db: Db,
+  runId: string,
+  reason?: RemovedReason
+): Promise<void> {
+  await run(
+    db.orm
+      .update(workspaces)
+      .set({
+        state: "removed",
+        ...(reason === undefined ? {} : { removedReason: reason }),
+      })
       .where(eq(workspaces.runId, runId))
   )
+}
+
+/**
+ * Marks a kept volume `removed` before its removal, and returns true when this
+ * call made the change. A held volume stays (interactive session 5.2). The
+ * mark comes first, so a lease that a follow-up takes after the list of the
+ * caller cannot lose its volume: the lease needs a `kept` row. A removal that
+ * then fails leaves a `removed` row with a volume, and the pass over leftovers
+ * of the sweeper removes it.
+ */
+export async function claimKeptRemoval(
+  db: Db,
+  runId: string,
+  reason: RemovedReason,
+  /** With a time, only a volume whose keep time ends by then. */
+  expiredAt?: Date
+): Promise<boolean> {
+  const rows = await run(
+    db.orm
+      .update(workspaces)
+      .set({ state: "removed", removedReason: reason })
+      .where(
+        and(
+          eq(workspaces.runId, runId),
+          eq(workspaces.state, "kept"),
+          isNull(workspaces.heldBy),
+          ...(expiredAt === undefined
+            ? []
+            : [lte(workspaces.keepUntil, expiredAt)])
+        )
+      )
+      .returning({ runId: workspaces.runId })
+  )
+  return rows.length > 0
 }
 
 /** The runs whose workspace is `live` and that have ended, with their end. */
@@ -207,6 +300,8 @@ export type RunLeftover = {
   /** Null when the run has no workspace row. */
   workspaceState: WorkspaceState | null
   keepUntil: Date | null
+  /** The run that copies the volume now, or null. */
+  heldBy: string | null
 }
 
 /**
@@ -225,6 +320,7 @@ export async function listRunLeftovers(
         runState: runs.state,
         workspaceState: workspaces.state,
         keepUntil: workspaces.keepUntil,
+        heldBy: workspaces.heldBy,
       })
       .from(runs)
       .leftJoin(workspaces, eq(workspaces.runId, runs.id))
@@ -237,12 +333,16 @@ export async function listRunLeftovers(
         runState: row.runState as RunState,
         workspaceState: row.workspaceState as WorkspaceState | null,
         keepUntil: row.keepUntil,
+        heldBy: row.heldBy,
       },
     ])
   )
 }
 
-/** The kept workspaces whose keep time has passed at `now`, oldest first. */
+/**
+ * The kept workspaces whose keep time has passed at `now`, oldest first. A
+ * held workspace is not in the list.
+ */
 export async function listExpiredWorkspaces(
   db: Db,
   now: Date
@@ -251,8 +351,47 @@ export async function listExpiredWorkspaces(
     db.orm
       .select()
       .from(workspaces)
-      .where(and(eq(workspaces.state, "kept"), lte(workspaces.keepUntil, now)))
+      .where(
+        and(
+          eq(workspaces.state, "kept"),
+          isNull(workspaces.heldBy),
+          lte(workspaces.keepUntil, now)
+        )
+      )
       .orderBy(workspaces.keepUntil)
   )
   return rows.map(toWorkspace)
+}
+
+/**
+ * The kept workspaces that early removal at low disk may take, in its order
+ * (interactive session 5.2): those of succeeded runs first, then those of
+ * failed and cancelled runs, the oldest keep time first in each. A held
+ * workspace is not in the list.
+ */
+export async function listRemovableWorkspaces(
+  db: Db
+): Promise<{ runId: string; runState: RunState }[]> {
+  const rows = await run(
+    db.orm
+      .select({ runId: workspaces.runId, runState: runs.state })
+      .from(workspaces)
+      .innerJoin(runs, eq(runs.id, workspaces.runId))
+      .where(
+        and(
+          eq(workspaces.state, "kept"),
+          isNull(workspaces.heldBy),
+          inArray(runs.state, ["succeeded", "failed", "cancelled"])
+        )
+      )
+      .orderBy(
+        sql`${runs.state} <> 'succeeded'`,
+        asc(workspaces.keepUntil),
+        asc(workspaces.runId)
+      )
+  )
+  return rows.map((row) => ({
+    runId: row.runId,
+    runState: row.runState as RunState,
+  }))
 }

@@ -1,7 +1,7 @@
 // The check endpoints of the fake GitHub: check suites, check runs, workflow
 // runs, jobs and the commits of a branch. The data is invented. It is one
 // branch `main` of one repository, with the suites, runs and commits that the
-// GitHub fixtures in tests/fixtures/github and the event watcher recordings
+// GitHub fixtures in tests/fixtures/github and the `ci-triage` recordings
 // name. The recordings live with the agent, outside this repository.
 
 import type { FakeGitHub } from "./fake-github"

@@ -594,20 +594,24 @@ describe("an ask call", () => {
 
   test("a waiting run adds no tokens, no cost and no new process", async () => {
     toolRuns.length = 0
-    const s = setup([twoStart])
+    const s = setup([twoStart, twoStart])
     const run = await startWaiting(s)
 
     const before = await getRun(db, run.id)
     const launches = s.launched.length
     const events = (await readEventsAfter(db, run.id, 0)).length
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    // Another run takes a slot and gives it back. The waiting run must not
+    // move with it.
+    await startWaiting(s)
     const after = await getRun(db, run.id)
 
     expect(after?.state).toBe("waiting")
     expect(after?.costUsd).toBe(before?.costUsd ?? -1)
     expect(after?.tokens).toEqual(before?.tokens)
-    expect(s.launched).toHaveLength(launches)
+    // The one new process is the one of the other run.
+    expect(s.launched).toHaveLength(launches + 1)
     expect(await readEventsAfter(db, run.id, 0)).toHaveLength(events)
+    expect(s.executor.slots()).toEqual({ live: 0, queued: 0 })
     expect(processGone(s.launched[0] as Fake)).toBe(true)
   })
 

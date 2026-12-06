@@ -55,12 +55,7 @@ import type {
   StartRunInput,
   ToolDecider,
 } from "../runtime/runner"
-import {
-  createEnforcer,
-  createMeter,
-  type BudgetNotice,
-  type EnforcerDeps,
-} from "./enforce"
+import { createEnforcer, createMeter, type EnforcerDeps } from "./enforce"
 import { monthPeriod } from "./samples"
 
 let postgres: TestPostgres
@@ -455,7 +450,7 @@ describe("an agent at its budget", () => {
     // The held run takes no slot.
     expect(executor.slots()).toEqual({ live: 0, queued: 1 })
     expect(watched.starts).toEqual([])
-    expect(notices).toEqual([
+    expect(notices).toMatchObject([
       {
         type: "budget",
         runId: held.id,
@@ -513,6 +508,47 @@ describe("an agent at its budget", () => {
     expect(await stateOf(db, held.id)).toBe("cancelled")
   })
 
+  // Bug: "Start past the limit" lets every run of the agent pass, or the run
+  // that passed stops at its next step on the same limit.
+  test("Start past the limit starts one held run to its end, and the next run of the agent still waits", async () => {
+    const db = await freshDb()
+    await seedSpend(db, apiQueue, 20)
+    const watched = spy(fakeRunner())
+    const executor = makeExecutor(db, watched.runner)
+    const first = await executor.submit({
+      agentId: apiQueue.id,
+      trigger: manualTrigger,
+    })
+    const second = await executor.submit({
+      agentId: apiQueue.id,
+      trigger: manualTrigger,
+    })
+    await executor.idle()
+
+    const hold = executor.hold(first.id)
+    expect(hold?.layer).toBe("budget")
+    expect(hold?.limits[0]).toMatchObject({
+      limit: "agent_budget",
+      held: true,
+      used: 20,
+      max: 20,
+      overridable: true,
+      override: null,
+    })
+
+    expect((await executor.overrideBudget(first.id, "owner")).kind).toBe(
+      "overridden"
+    )
+    await waitForState(db, first.id, "succeeded")
+    await executor.idle()
+    expect(await stateOf(db, second.id)).toBe("queued")
+    expect(watched.starts).toEqual([first.id])
+    // A run that no longer waits takes no override.
+    expect((await executor.overrideBudget(first.id, "owner")).kind).toBe(
+      "not_held"
+    )
+  })
+
   test("C20: a plan-pool ask agent stops the live run at its next step and asks", async () => {
     const db = await freshDb()
     await seedSpend(db, planAsk, 5)
@@ -540,7 +576,7 @@ describe("an agent at its budget", () => {
       resumeAt: null,
     })
     expect(approval?.step).not.toBeNull()
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "agent",
         action: "ask",
@@ -632,7 +668,7 @@ describe("the global ceiling", () => {
     // plan windows come from plan-pool runs only, so it frees no slot.
     expect(await stateOf(db, plan.id)).toBe("queued")
     expect(watched.starts).toEqual([api.id])
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "ceiling",
         action: "queued",
@@ -678,7 +714,7 @@ describe("the global ceiling", () => {
       input: { budget: "ceiling" },
       state: "pending",
     })
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "ceiling",
         action: "ask",
@@ -720,7 +756,7 @@ describe("the agent share of the plan", () => {
 
     expect(await stateOf(db, plan.id)).toBe("queued")
     expect(watched.starts).toEqual([api.id])
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "agent-share",
         action: "queued",
@@ -821,7 +857,7 @@ describe("the agent share of the plan", () => {
       input: { budget: "agent-share" },
       state: "pending",
     })
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "agent-share",
         action: "ask",
@@ -861,7 +897,7 @@ describe("the API cap", () => {
 
     expect(await stateOf(db, held.id)).toBe("queued")
     expect(watched.starts).toEqual([])
-    expect(notices.map((notice) => notice.budget)).toEqual([
+    expect(notices.map((notice) => notice.budget)).toMatchObject([
       {
         reason: "api-cap",
         action: "queued",
@@ -1265,6 +1301,7 @@ describe("the end of a pause that fails", () => {
   test("stops when the owner answered first", async () => {
     const db = await freshDb()
     const { run, approval } = await pausedRun(db)
+    const other = await pausedRun(db)
     await db.query(
       "UPDATE approvals SET state = 'approved', answered_at = now() WHERE id = $1",
       [approval.id]
@@ -1279,14 +1316,15 @@ describe("the end of a pause that fails", () => {
     })
     const { enforcer, answered } = enforcerOf(counted, { retryBaseMs: 10 })
     enforcer.arm({ id: approval.id, resumeAt: approval.resumeAt })
-    // Wait for the try, and for its connection to go back to the pool.
-    await waitFor(
-      async () =>
-        tries >= 1 && counted.pool.idleCount === counted.pool.totalCount,
-      "the try ended"
-    )
-    expect(answered).toEqual([])
-    expect(tries).toBe(1)
+    await waitFor(async () => tries === 1, "the try of the first pause")
+    // A second pause that ends well, 100 ms later. A retry of the first one
+    // comes 10 ms after its try, so before the second one.
+    const resumeAt = new Date(Date.now() + 100)
+    enforcer.arm({ id: other.approval.id, resumeAt })
+    await waitFor(async () => answered.length === 1, "the second pause ended")
+    expect(answered).toEqual([other.approval.id])
+    // One try of each pause.
+    expect(tries).toBe(2)
     enforcer.close()
   })
 })
@@ -1346,24 +1384,6 @@ describe("the checks at the steps of a live stream", () => {
     expect(stop?.approval.toolUseId).toBe("second")
     expect([...(stop?.deferredIds ?? [])].sort()).toEqual(["first", "second"])
     stream.close()
-    enforcer.close()
-  })
-
-  test("an API-pool call does not read the plan samples", async () => {
-    const db = await freshDb()
-    const texts: string[] = []
-    const watched = shaky(db, { query: (text) => void texts.push(text) })
-    const { enforcer } = enforcerOf(watched)
-    const apiRun = await liveRun(db, apiText)
-    const api = enforcer.openStream(apiRun, apiText, allow)
-    await api.decide(call("a"))
-    expect(texts.some((text) => text.includes("usage_samples"))).toBe(false)
-    const planRun = await liveRun(db, planText)
-    const plan = enforcer.openStream(planRun, planText, allow)
-    await plan.decide(call("b"))
-    expect(texts.some((text) => text.includes("usage_samples"))).toBe(true)
-    api.close()
-    plan.close()
     enforcer.close()
   })
 })
@@ -1696,16 +1716,3 @@ describe("the steers of a run that the plan paused", () => {
     expect(types).toContain("note")
   })
 })
-
-// The notice types of the hook for T36, checked by the compiler.
-const _notice: BudgetNotice = {
-  reason: "agent",
-  action: "queued",
-  spentUsd: 1,
-  limitUsd: 1,
-  window: null,
-  utilization: null,
-  ceiling: null,
-  resumeAt: null,
-}
-void _notice

@@ -20,6 +20,7 @@ import {
   liveTotals,
   runStateOf,
   type ApprovalCardState,
+  workedMs,
 } from "@/api/transcript"
 import { runStatusOf } from "@/api/view"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -28,7 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { RunView } from "@/components/run/run-view"
 import { StatusBadge } from "@/components/run/status"
-import { ApprovalBody } from "@/components/run/steps"
+import { ApprovalBody } from "@/components/run/approval-card"
 
 type Decision = "approve" | "deny"
 
@@ -223,7 +224,10 @@ function NothingWaits({
 
 /** The line under the buttons: what the run did before it asked. */
 function waitLine(run: ApiRun, stream: RunStream): string {
-  const active = stream.steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 0)
+  // The time the run worked, waits for the owner left out, as the head line
+  // of the run page counts it. A subagent works inside its Agent call.
+  // The times of the stream are times of the service.
+  const active = workedMs(run, stream, Date.now() + stream.clockOffsetMs) ?? 0
   const cost = liveTotals(run, stream).costUsd
   const parts = [
     // Less than a second of work reads as "0:00", so it has no part.
@@ -475,6 +479,7 @@ export function PhoneApproval({ runId }: { runId: string }) {
         <Screen>
           <RunView
             run={row}
+            failedRequest={run.data.failedRequest}
             view={view}
             agentModel={agent?.kind === "agent" ? agent.model : null}
             connection={connection}

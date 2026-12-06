@@ -150,6 +150,7 @@ describe("readMachine", () => {
         text: "The message m1 could not be handled: down",
       },
       refusedSince: null,
+      pull: { state: "working" },
     }
     const broken = await closedDb()
     const body = await readMachine(
@@ -226,9 +227,11 @@ describe("samples", () => {
         }),
       }),
       log: (line) => lines.push(line),
-      intervalMs: 60 * MINUTE,
+      intervalMs: 20,
     })
+    const deadline = Date.now() + 2_000
+    while (lines.length < 2 && Date.now() < deadline) await Bun.sleep(5)
     await sampler.stop()
-    expect(lines).toEqual(["Machine sample failed: no memory"])
+    expect(lines[1]).toBe("Machine sample failed: no memory")
   })
 })

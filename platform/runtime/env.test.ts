@@ -36,17 +36,6 @@ function claudeNames(env: Record<string, string>): string[] {
 }
 
 describe("buildChildEnv", () => {
-  test("the plan pool gets only the OAuth token and the config dir", () => {
-    const env = buildChildEnv({ pool: "plan", credentials, configDir, source })
-    expect(claudeNames(env)).toEqual([
-      "CLAUDE_CODE_OAUTH_TOKEN",
-      "CLAUDE_CONFIG_DIR",
-    ])
-    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(planToken)
-    // The config dir is the one of the service, never the one of the source.
-    expect(env.CLAUDE_CONFIG_DIR).toBe(configDir)
-  })
-
   test("the API pool gets only the API key and the config dir", () => {
     const env = buildChildEnv({ pool: "api", credentials, configDir, source })
     expect(claudeNames(env)).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"])

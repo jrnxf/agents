@@ -80,12 +80,6 @@ beforeAll(async () => {
         handler: () => json({ ok: true }),
       },
       {
-        method: "POST",
-        path: "/api/exempt-dummy",
-        exemptOrigin: true,
-        handler: () => json({ signed: true }),
-      },
-      {
         method: "GET",
         path: "/api/stream",
         handler: () => new Response("data: hi\n\n"),
@@ -181,7 +175,7 @@ describe("agent routes", () => {
   test("a path in the id cannot reach another file", async () => {
     for (const id of [
       "..%2Fpackage.json",
-      "..%2F..%2Fpackage.json",
+      "..%2F..%2F..%2Fpackage.json",
       "%2E%2E",
     ]) {
       const response = await fetch(`${base}/api/agents/${id}/source`)
@@ -334,6 +328,19 @@ describe("guards", () => {
       headers: { origin },
     })
     expect(response.status).toBe(200)
+  })
+
+  test("the server refuses a very large body before the route reads it", async () => {
+    // This route reads no body, so only the guard can refuse it: the server
+    // takes 26 MiB for an upload, and a route with no `acceptsBytes` gets
+    // 1 MiB.
+    const response = await fetch(`${base}/api/empty`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ input: "x".repeat(2 * 1024 * 1024) }),
+    }).catch(() => null)
+    // Bun may close the connection or answer 413.
+    expect(response === null || response.status === 413).toBe(true)
   })
 
   test("the public origin passes on a state change, even with the local host", async () => {

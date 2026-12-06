@@ -1,8 +1,11 @@
 import { z } from "zod"
 
-import type { Agent } from "../../define"
+import { efforts, pickRunModel, RunModelError, type Agent } from "../../define"
 import type { Registry } from "../../registry"
 
+import { AttachmentError, type Attachments } from "../../attachments/service"
+import type { AttachmentRecord } from "../../db/attachments"
+import { chainTip, listChain } from "../../db/chains"
 import {
   listAllMissedSlots,
   listMissedSlots,
@@ -11,7 +14,9 @@ import {
 import {
   countAllRunsByState,
   countRunsByState,
+  createRunIn,
   getRunWithSteps,
+  inTransaction,
   listAllRuns,
   listRetries,
   listRuns,
@@ -20,13 +25,21 @@ import {
   type TriggerKind,
   type StepRecord,
 } from "../../db/runs"
+import { readModelRequest, type ModelRequestRow } from "../../db/model-requests"
 import type { Db } from "../../db/pool"
+import { failureClass, type FailureCause } from "../../runs/failure-cause"
 import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
-import { RunRejectedError, type Executor } from "../../runs/executor"
+import {
+  RunRejectedError,
+  type Executor,
+  type SubmitInput,
+} from "../../runs/executor"
 import { safeResultUrl } from "../../runs/result-url"
 import { ManualStartError, manualInput } from "../../triggers/manual"
 import type {
   AllRunsResponse,
+  ApiFailedRequest,
+  ApiFailureCause,
   ApiMissedSlots,
   ApiRun,
   ApiStep,
@@ -36,19 +49,77 @@ import type {
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
 import { toolOutputFormat } from "../tool-output"
+import { attachmentHttpError, toApiAttachment } from "./attachments"
 import type { RunExtras } from "./run-extras"
 
 // The run number is an integer column.
 const maxRunNumber = 2_147_483_647
 
+/**
+ * The model and the effort of a start, a follow-up or a retry body
+ * (interactive session spec 5.6). The model is checked against the agent
+ * with `runModelOf`.
+ */
+export const runModelFields = {
+  model: z.string().min(1).max(200).optional(),
+  effort: z.enum(efforts).optional(),
+}
+
+/**
+ * The model of a new run (`pickRunModel`), with its errors as HTTP errors:
+ * 400 for a model that the body named and the agent does not allow, 409 for
+ * the model of the run before (`previous`) when the agent no longer allows
+ * it.
+ */
+export function runModelOf(
+  agent: Agent,
+  requested: string | undefined,
+  previous: string | null = null
+): string | null {
+  try {
+    return pickRunModel(agent, requested, previous)
+  } catch (error) {
+    throw runModelHttpError(error)
+  }
+}
+
+/**
+ * The HTTP error of a RunModelError: a 400 for a model of the body, a 409
+ * for a model of an earlier run. Any other error stays as it is.
+ */
+export function runModelHttpError(error: unknown): unknown {
+  if (!(error instanceof RunModelError)) return error
+  return error.reason === "not_allowed"
+    ? new HttpError(400, "bad_request", error.message)
+    : new HttpError(409, "conflict", error.message)
+}
+
 const inputField = z.string()
 const startBody = z.strictObject({
   agentId: z.string().min(1),
   input: inputField.optional(),
+  // Uploads for the first message (interactive session spec 5.5).
+  attachments: z.array(z.uuid()).optional(),
+  ...runModelFields,
 })
 
 export const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** A cause with its status class, which the service computes. */
+export function toApiCause(
+  cause: FailureCause | null | undefined
+): ApiFailureCause | null {
+  if (cause === null || cause === undefined) return null
+  return { ...cause, class: failureClass(cause) }
+}
+
+function toApiFailedRequest(
+  row: ModelRequestRow | null
+): ApiFailedRequest | null {
+  if (row === null) return null
+  return { ...row, at: row.at.toISOString() }
+}
 
 export function toApiRun(run: RunRecord): ApiRun {
   // Named fields only. The session and the mapper state stay on the server.
@@ -59,21 +130,31 @@ export function toApiRun(run: RunRecord): ApiRun {
     state: run.state,
     trigger: run.trigger,
     retryOf: run.retryOf,
+    continues: run.continues,
+    chain: run.chain,
     input: run.input,
     title: run.title,
     pool: run.pool,
     resultSentence: run.resultSentence,
-    foldLabel: run.foldLabel,
+    label: run.label,
+    model: run.model,
+    effort: run.effort,
     resultLevel: run.resultLevel,
     // Only a run that passed links its result. The model wrote the link, so
     // it is checked on each read too: old rows came from the events as-is.
     resultUrl: run.state === "succeeded" ? safeResultUrl(run.resultUrl) : null,
-    // `createRunExtras` fills this for a list and for a detail.
+    // `createRunExtras` fills these for a list and for a detail.
+    pullRequest: null,
+    handoff: null,
     workspace: null,
+    attachments: [],
     failedStep: run.failedStep,
     failureMessage: run.failureMessage,
     failureKind: run.failureKind,
     failureDetail: run.failureDetail,
+    failureCause: toApiCause(run.failureCause),
+    // `createRunExtras` fills this for a list and for a detail.
+    hold: null,
     costUsd: run.costUsd,
     tokens: { ...run.tokens },
     createdAt: run.createdAt.toISOString(),
@@ -102,6 +183,7 @@ function toApiStep(step: StepRecord, agent: Agent | undefined): ApiStep {
     status: step.status,
     toolName: step.toolName,
     toolUseId: step.toolUseId,
+    parentToolUseId: step.parentToolUseId,
     output:
       step.kind === "tool"
         ? toolOutputFormat(agent, step.toolName ?? "")
@@ -194,6 +276,7 @@ const triggerKinds: readonly TriggerKind[] = [
   "manual",
   "retry",
   "ticket",
+  "followup",
 ]
 
 // The cursor is `<ms>_<run id>`: the time and the id of the last run of the
@@ -229,11 +312,53 @@ export function runRoutes(deps: {
   executor: Executor
   /** Adds the result link and the workspace of each run. */
   runExtras: RunExtras
+  /**
+   * The claim of the uploads that a start names. With none, a start that
+   * names one is refused.
+   */
+  attachments?: Pick<Attachments, "claimIn">
 }): Route[] {
-  async function start(
-    agentId: string,
-    input: string | undefined
-  ): Promise<Response> {
+  // A start that names uploads claims them in the transaction of its run
+  // (spec 5.5). A refused claim rolls the run back, and nothing queues.
+  async function submit(
+    input: Pick<SubmitInput, "agentId" | "input" | "model" | "effort">,
+    ids: readonly string[]
+  ): Promise<{ run: RunRecord; claimed: AttachmentRecord[] }> {
+    if (ids.length === 0) {
+      const run = await deps.executor.submit({
+        ...input,
+        trigger: { kind: "manual" },
+      })
+      return { run, claimed: [] }
+    }
+    const { attachments } = deps
+    if (attachments === undefined) {
+      throw new HttpError(
+        400,
+        "bad_request",
+        "This service takes no attachments."
+      )
+    }
+    let claimed: AttachmentRecord[] = []
+    const run = await deps.executor.submitWith(input, (prepared) =>
+      inTransaction(deps.db, async (client) => {
+        const created = await createRunIn(client, {
+          ...prepared,
+          trigger: { kind: "manual" },
+        })
+        claimed = await attachments.claimIn(client, ids, {
+          run: created,
+          steerId: null,
+        })
+        return created
+      })
+    )
+    if (run === null) throw new Error("The start stored no run.")
+    return { run, claimed }
+  }
+
+  async function start(body: z.infer<typeof startBody>): Promise<Response> {
+    const { agentId, input } = body
     const entry = deps.registry.get(agentId)
     if (entry === undefined) {
       throw new HttpError(404, "not_found", `No agent with id "${agentId}".`)
@@ -255,15 +380,25 @@ export function runRoutes(deps: {
       }
       throw error
     }
+    const model = runModelOf(entry, body.model)
     try {
-      const run = await deps.executor.submit({
-        agentId,
-        trigger: { kind: "manual" },
-        input: text,
-      })
-      const body: RunResponse = { run: toApiRun(run) }
-      return json(body, { status: 201 })
+      const { run, claimed } = await submit(
+        {
+          agentId,
+          input: text,
+          ...(model === null ? {} : { model }),
+          ...(body.effort === undefined ? {} : { effort: body.effort }),
+        },
+        body.attachments ?? []
+      )
+      const created: RunResponse = {
+        run: { ...toApiRun(run), attachments: claimed.map(toApiAttachment) },
+      }
+      return json(created, { status: 201 })
     } catch (error) {
+      if (error instanceof AttachmentError) throw attachmentHttpError(error)
+      // The agent changed after the check of runModelOf.
+      if (error instanceof RunModelError) throw runModelHttpError(error)
       // The registry check above makes this a race at most.
       if (error instanceof RunRejectedError) {
         const later =
@@ -287,8 +422,7 @@ export function runRoutes(deps: {
       method: "POST",
       path: "/api/runs",
       handler: async ({ request }) => {
-        const body = parseBody(startBody, await readBody(request))
-        return start(body.agentId, body.input)
+        return start(parseBody(startBody, await readBody(request)))
       },
     },
     {
@@ -379,6 +513,20 @@ export function runRoutes(deps: {
             toApiStep(step, deps.registry.getAgent(found.run.agentId))
           ),
           retries: await listRetries(deps.db, id),
+          chain: (await listChain(deps.db, found.run.chain)).map((entry) => ({
+            ...entry,
+            createdAt: entry.createdAt.toISOString(),
+          })),
+          tip: await chainTip(deps.db, found.run.chain),
+          failedRequest:
+            found.run.failureCause?.requestId == null
+              ? null
+              : toApiFailedRequest(
+                  await readModelRequest(
+                    deps.db,
+                    found.run.failureCause.requestId
+                  )
+                ),
         }
         return json(body)
       },

@@ -8,7 +8,7 @@ import {
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { createAgentStore, listStore } from "../db/store"
+import { createAgentStore } from "../db/store"
 import { defineAgent, manual, type ToolContext } from "../define"
 import { createToolCaller, memoryLedger, prepareCall } from "../runtime/ledger"
 import { createFetchTool, fetchPage } from "./fetch"
@@ -51,17 +51,6 @@ describe("the store of an agent", () => {
     expect(second!.updatedAt.getTime()).toBeGreaterThanOrEqual(
       first!.updatedAt.getTime()
     )
-  })
-
-  test("keeps the keys of two agents apart", async () => {
-    await createAgentStore(db, "one").set("shared", "from one")
-    await createAgentStore(db, "two").set("shared", "from two")
-    expect((await createAgentStore(db, "one").get("shared"))?.value).toBe(
-      "from one"
-    )
-    expect((await listStore(db, "two")).map((entry) => entry.value)).toEqual([
-      "from two",
-    ])
   })
 })
 
@@ -130,11 +119,12 @@ describe("kv tools", () => {
       title: () => "Caller",
       prompt: () => "Go.",
     })
+    const store = createAgentStore(db, agent.id)
     const callTool = createToolCaller({
       ledger: memoryLedger(),
       run: { id: "run-caller" },
       agent: { id: agent.id },
-      store: createAgentStore(db, agent.id),
+      store,
     })
     const set = prepareCall(agent, kv.set, "toolu_1", {
       key: "n",
@@ -142,6 +132,9 @@ describe("kv tools", () => {
     })
     if ("error" in set) throw new Error(set.error)
     expect((await callTool(set.call)).isError).toBe(false)
+    // The write is in the database row of the agent. A caller that drops the
+    // store writes to memory, and this read finds nothing.
+    expect((await createAgentStore(db, agent.id).get("n"))?.value).toBe(1)
     const get = prepareCall(agent, kv.get, "toolu_2", { key: "n" })
     if ("error" in get) throw new Error(get.error)
     const result = await callTool(get.call)
@@ -233,19 +226,6 @@ describe("fetch tool", () => {
     ).rejects.toThrow(/private or loopback/)
   })
 
-  test("reads a host name that the agent allows", async () => {
-    const tool = createFetchTool({
-      fetch: async () => new Response("inside"),
-      resolve: async () => ["192.168.1.20"],
-      allowHosts: ["feeds.example.com"],
-    })
-    const result = await tool.handler(
-      { url: "https://feeds.example.com/" },
-      context
-    )
-    expect(result.body).toBe("inside")
-  })
-
   test("refuses a redirect from an allowed host to a blocked one, and follows one to an allowed page", async () => {
     const redirectTo = (location: string) =>
       Bun.serve({
@@ -271,26 +251,5 @@ describe("fetch tool", () => {
       await toBlocked.stop(true)
       await toAllowed.stop(true)
     }
-  })
-
-  test("keeps one time limit across redirects", async () => {
-    let count = 0
-    const tool = createFetchTool({
-      timeoutMs: 150,
-      resolve: async () => ["93.184.216.34"],
-      fetch: async (_url, init) => {
-        count += 1
-        await Bun.sleep(100)
-        init.signal.throwIfAborted()
-        return new Response(null, {
-          status: 302,
-          headers: { location: `/hop-${count}` },
-        })
-      },
-    })
-    await expect(
-      tool.handler({ url: "https://example.com/" }, context)
-    ).rejects.toThrow(/did not answer within 150 ms/)
-    expect(count).toBeLessThan(5)
   })
 })

@@ -587,6 +587,13 @@ describe("a rerun of pr.open after a crash", () => {
       ],
     })
     const mirror = new Map([[approvedHead, work(approvedHead)]])
+    const record = {
+      repository: "example/repo",
+      branch: "agent/pr-rerun/1",
+      pullRequest: null,
+      branchHead: null,
+      pushedCommit: null,
+    }
     const state = { received: 0, published: [] as string[] }
     const sandbox: ToolSandbox = {
       commandSec: 60,
@@ -617,13 +624,16 @@ describe("a rerun of pr.open after a crash", () => {
           if (found === undefined) throw new ToolError("not imported")
           return found
         },
+        record: async () => record,
+        pullRequest: () => Promise.reject(new Error("Not used.")),
+        branchHead: () => Promise.reject(new Error("Not used.")),
         openPullRequest: async (published) => {
           state.published.push(published.head)
           return { url: "https://github.com/example/repo/pull/1" }
         },
-        findPullRequest: async () => null,
+        updatePullRequest: () => Promise.reject(new Error("Not used.")),
         // The crash came after the branch and before the pull request.
-        hasBranch: async () => true,
+        reconcile: () => Promise.reject(new Error("The result is not known.")),
       },
     }
     const run = await createRun(db, {
@@ -646,6 +656,7 @@ describe("a rerun of pr.open after a crash", () => {
         fields: [],
         body: null,
         commit: approvedHead,
+        target: { mode: "create", ...record },
         calls: 1,
       },
     ])

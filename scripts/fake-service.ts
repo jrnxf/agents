@@ -3,14 +3,16 @@
 // plays recorded runs with the fake runner. No model runs and no real key is
 // used.
 //
-// Two fixture agents play their own recordings, for the controls and the
-// steps of the run view:
+// Three fixture agents play their own recordings, for the controls, the
+// steps of the run view and the chat:
 // - `ask-agent` asks before it saves a note. An approval plays the recorded
 //   run of an approval, and a denial plays the recorded run of a denial. With
 //   the input "two" it asks for two calls in one turn.
 // - `failing-tool` runs its tool handler, so its run fails at step 4. A retry
 //   from that step plays echo-read. With the input "no-result" it plays a run
 //   that ends with no valid result.
+// - `pr-agent` opens a pull request with its first run. A follow-up of that
+//   run plays a plain text answer.
 // Every other agent plays the recording of the options.
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -150,6 +152,56 @@ async function writeNoResult(dir: string): Promise<void> {
   await writeFile(join(dir, `${noResult}.jsonl`), `${body.join("\n")}\n`)
 }
 
+// The run of pr-agent: echo-read with its one call renamed to pr.open, which
+// returns an example pull request URL. The follow-up plays the text
+// recording under the same init, so the tools of the child match the agent.
+const prOpen = "pr-open"
+const prFollowUp = "pr-follow-up"
+
+// A change that matches nothing is an error, so a new recording of
+// echo-read does not leave a half renamed stream.
+function swap(text: string, from: string | RegExp, to: string): string {
+  const next =
+    typeof from === "string"
+      ? text.replaceAll(from, to)
+      : text.replace(from, to)
+  if (next === text) throw new Error(`echo-read has no ${String(from)}.`)
+  return next
+}
+
+async function writePrAgent(dir: string): Promise<void> {
+  let read = await readFile(join(dir, "echo-read.jsonl"), "utf8")
+  read = swap(read, "mcp__demo__read_note", "mcp__pr__open")
+  read = swap(read, '"name":"demo"', '"name":"pr"')
+  read = swap(
+    read,
+    /name(\\?")(: ?)(\\?")groceries/g,
+    "title$1$2$3Add the packing list"
+  )
+  read = swap(
+    read,
+    "Note groceries: eggs, milk, bread.",
+    "Opened https://github.com/example/repo/pull/7"
+  )
+  read = swap(
+    read,
+    "The note says: eggs, milk, bread.",
+    "I opened the pull request."
+  )
+  read = swap(read, "The note says", "I opened")
+  read = swap(read, ": eggs, milk,", " the pull")
+  read = swap(read, " bread.", " request.")
+  await writeFile(join(dir, `${prOpen}.jsonl`), read)
+  const [init] = read.split("\n")
+  const text = (await recordedLines(dir, "text")).filter(
+    (line) => !line.includes('"subtype":"init"')
+  )
+  await writeFile(
+    join(dir, `${prFollowUp}.jsonl`),
+    `${[init, ...text].join("\n")}\n`
+  )
+}
+
 // A handle for a stream that starts after a read of the database. The run
 // takes no steer before its stream starts.
 function lateHandle(runId: string, ready: Promise<RunHandle>): RunHandle {
@@ -188,6 +240,7 @@ function fixtureRunner(
   const fallback = play(recording)
   const failing = play("notes-plan", ["echo-read"], true)
   const failingNoResult = play(noResult)
+  const prRun = play(prOpen, [prFollowUp], true)
   const askTwo = play("ask-two.start", [twoApproved])
   const askApproved = play("defer-allow.start", ["defer-allow.resume"])
   const askDenied = play("defer-allow.start", ["defer-deny.resume"])
@@ -201,6 +254,7 @@ function fixtureRunner(
           ? failingNoResult.start(input)
           : failing.start(input)
       }
+      if (input.agent.id === "pr-agent") return prRun.start(input)
       if (input.agent.id !== "ask-agent") return fallback.start(input)
       if (input.context.input !== "two") return askApproved.start(input)
       twoCalls.add(input.run.id)
@@ -208,6 +262,7 @@ function fixtureRunner(
     },
     resume(input) {
       if (input.agent.id === "failing-tool") return failing.resume(input)
+      if (input.agent.id === "pr-agent") return prRun.resume(input)
       if (input.agent.id !== "ask-agent") return fallback.resume(input)
       if (twoCalls.has(input.run.id)) return askTwo.resume(input)
       const denied = listApprovals(db, input.run.id).then(
@@ -320,6 +375,7 @@ export async function startFakeService(
     await cp(defaultFixtureDir, fixtureDir, { recursive: true })
     await writeTwoApproved(fixtureDir)
     await writeNoResult(fixtureDir)
+    await writePrAgent(fixtureDir)
     app = await startApp(postgres.url, port, fixtureDir, options)
   } catch (error) {
     await postgres.stop()

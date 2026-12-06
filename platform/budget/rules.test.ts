@@ -6,7 +6,6 @@ import {
   ceilingState,
   estimateCostUsd,
   fallbackPauseMs,
-  inputPriceUsdPerMTok,
   isLongPrompt,
   liveDecision,
   nextRecheck,
@@ -37,18 +36,26 @@ describe("the input price of a model", () => {
   test.each([
     ["claude-haiku-5-5", 0.1],
     ["claude-sonnet-5-5", 2],
+    // A longer id is its own model, not the shorter id that it starts with.
     ["claude-opus-5-5", 4],
     ["claude-opus-4-6", 5],
     ["claude-fable-5-2", 8],
     ["claude-haiku-4-5", 1],
     // A dated id takes the price of its family.
     ["claude-haiku-4-5-20251001", 1],
-    // A longer id wins over a shorter id that it starts with.
     ["claude-opus-5", 5],
     // An unknown model takes the highest price, so the count errs high.
     ["claude-new-9", 10],
   ])("%s costs %d USD for each million input tokens", (model, price) => {
-    expect(inputPriceUsdPerMTok(model)).toBe(price)
+    // 100,000 tokens are not yet a long prompt, so each model counts at its
+    // base price.
+    const prompt = tokens({ inputTokens: 100_000 })
+    expect(estimateCostUsd(model, prompt)).toBeCloseTo(price / 10, 9)
+  })
+
+  test("a prompt over 100,000 tokens takes the long-prompt price", () => {
+    const prompt = tokens({ inputTokens: 200_000 })
+    expect(estimateCostUsd("claude-haiku-5-5", prompt)).toBeCloseTo(0.1, 9)
   })
 })
 

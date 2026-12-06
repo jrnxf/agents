@@ -9,7 +9,7 @@ test.use({ baseURL })
 const runUrl =
   /\/runs\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
-test("a manual start opens the live run and it streams to Passed", async ({
+test("a manual start opens the live run and it streams to Success", async ({
   page,
 }) => {
   test.setTimeout(45_000)

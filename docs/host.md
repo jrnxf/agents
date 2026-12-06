@@ -40,12 +40,23 @@ The console has no user login. Anyone who can reach it can read every run, its t
 
 ## Claude credentials
 
-Each agent uses one pool. The service gives its child process exactly one credential.
+Each agent uses one pool. Each run uses exactly one credential, the one of its pool.
 
 - Plan pool: set `CLAUDE_CODE_OAUTH_TOKEN`. Make it with `claude setup-token` under the plan login of the owner. The example agents use this pool.
 - API pool: set `ANTHROPIC_API_KEY`.
 
 A run fails at its start if its pool has no credential.
+
+An agent with no workspace gets the credential in the env of its child process. An agent with a workspace runs `claude` in its [sandbox](#the-sandbox), and the credential stays on the host. The model proxy in the service holds it ([M4 spec](specs/m4-coding-agent.md), section 6.11):
+
+- The service gives each run one Unix socket, `model.sock`, in the socket folder of the run under `DATA_DIR/egress`. The sandbox mounts that folder.
+- A relay in the container listens on port 3129 of its loopback. `ANTHROPIC_BASE_URL` names the relay, and `ANTHROPIC_API_KEY` holds the placeholder `proxy-managed`.
+- The proxy removes each credential header of the sandbox and adds the credential of the pool. It allows only `POST /v1/messages` and `POST /v1/messages/count_tokens`, for the priced models of the run.
+- At the spend cap of the run, `limits.maxUsd` of the agent (default 5 USD), the proxy refuses each new request with status 402. The run then fails with the cap. The proxy also refuses a fifth request at one time.
+- The proxy writes one record for each request in the `model_requests` table. These records give the cost of the run.
+- The socket opens with the container of the run and closes with it.
+
+An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The service clones the repository and opens the pull request with them. No key or token of the App enters the sandbox.
 
 ## Install
 
@@ -92,8 +103,8 @@ A run fails at its start if its pool has no credential.
    ```
    [Unit]
    Description=Agents platform
-   After=network-online.target postgresql.service
-   Wants=network-online.target
+   After=network-online.target postgresql.service user@<uid>.service
+   Wants=network-online.target user@<uid>.service
 
    [Service]
    User=agents
@@ -101,13 +112,16 @@ A run fails at its start if its pool has no credential.
    EnvironmentFile=/srv/agents/agents.env
    ExecStart=/usr/local/bin/bun ./node_modules/.bin/agents start
    Restart=on-failure
+   KillMode=mixed
    TimeoutStopSec=90
 
    [Install]
    WantedBy=multi-user.target
    ```
 
-   Set `ExecStart` to the real path of `bun` on the host. It runs the `agents` command of the package that your project installed. Do not use `bun x agents start`: if the install is missing, it fetches the npm package `agents`, which is not this app, and runs it with the secrets of the service.
+   Set `ExecStart` to the real path of `bun` on the host. It runs the `agents` command of the package that your project installed. Do not use `bun x agents start`: if the install is missing, it fetches the npm package `agents`, which is not this app, and runs it with the secrets of the service. Put the id of the account (`id -u agents`) in place of `<uid>`.
+
+   Keep `KillMode=mixed`. A stop then sends SIGTERM to the service only, and the service suspends its live runs, so they resume at the next start. With the default (`control-group`), systemd also sends SIGTERM to the `podman exec` client of each run. Podman exits with code 1 on it and ends the command in the sandbox, so the run fails with "Claude Code process exited with code 1" before the service can suspend it. The order after `user@<uid>.service` starts the service after the user manager of the account (step 3 of [The sandbox](#the-sandbox)). Without it, a Podman call after a boot can find no user session and fall back to cgroupfs, which leaves the process that holds the container in this unit, where a stop kills it.
 
 9. Start it.
 
@@ -143,10 +157,16 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
 
    If the account ran Podman before it had a range, also run `podman system migrate` as the account.
 
-3. Turn on linger. The user manager of the account then runs with no login.
+3. Turn on linger. The user manager of the account then runs with no login. The containers of the runs live under it, not under `agents.service`, so a restart of the service leaves them up. The unit of step 8 starts after this manager.
 
    ```
    sudo loginctl enable-linger agents
+   ```
+
+   During a run, check that the service holds no process of a container. The output must list only `bun` and its `podman exec` clients, and no `conmon`:
+
+   ```
+   systemd-cgls --no-pager -u agents.service
    ```
 
 4. Check that the `cpu`, `memory` and `pids` controllers are delegated to the account. The limits of a sandbox need them. The intake of a bundle from `pr.open` needs the `cpu` and `memory` controllers: on Linux, each git command that reads a bundle runs with `systemd-run --user --scope`, with 1 GiB of memory and 1 processor, and fails when the scope cannot start. If one is missing, add a `Delegate=` drop-in for `user@.service`.
@@ -156,28 +176,30 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
    cat /sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers
    ```
 
-5. Build the sandbox image as the account. Podman keeps the images of each account apart, so an image that another account builds does not count.
+5. Bring the sandbox image and the proxy image up to date as the account. Podman keeps the images of each account apart, so an image that another account builds does not count.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
-     sh -c 'cd /srv/agents/app && ./node_modules/.bin/agents sandbox build'
+     sh -c 'cd /srv/agents/app && ./node_modules/.bin/agents sandbox ensure'
    ```
 
-6. Check the image. The label `agents.tools` lists each installed tool and its version. The label `agents.claude` holds the version of the `claude` binary, which must equal the `claude` version that the Agent SDK of the service ships (its `manifest.json`), not the version of the SDK package.
+   The command builds the sandbox image `agents-sandbox:2` when it is absent or does not fit the installed package, and pulls the image of the egress proxy (`ENVOY_IMAGE` of the package) when it is absent. It uses the same check as the service at the start of a run. When both images fit, it does no work, prints one line and exits 0. It also checks the custom `workspace.image` of each agent in the agents folder. A custom image keeps the labels of the sandbox image that it is built from, so it goes stale with that image. The command cannot build a custom image. When one does not fit, it prints a warning that names the image and still exits 0: build that image again from `agents-sandbox:2`. Until then, each run of an agent with it fails at its start. The command pulls the proxy image before it builds, so a failed pull leaves the old sandbox image in place. It builds to a tag of its own (`localhost/agents-sandbox-ensure:<process>-<random>`, where the process part is its id and its start time) and checks the new image. Only an image that fits gets the tag `agents-sandbox:2`, so a failed build or check leaves the old image in place. A run that is killed can leave its own tag, as `podman build` goes on after the kill. Each run first removes the tags of runs that no longer run, and keeps the tag of a run that still goes on. A failure exits non-zero and names the failed step. When the build, the check or the tag of the new image fails, fix the cause and run the command again: a plain `agents sandbox build` moves the tag with no check. Two runs at one time are safe, and so is a run while the service runs sandboxes on the old image.
+
+6. If `agents sandbox ensure` fails, fix the cause that it names, then run it again. Do not build the image by hand with `agents sandbox build`: it moves the tag `agents-sandbox:2` with no check, and a service that runs then refuses each run with a workspace when the new image does not fit. A failed check names the label of the new image that does not fit. The command below reads the labels of the image that the service uses now. The label `agents.tools` lists each installed tool and its version. The label `agents.claude` holds the version of the `claude` binary, which must equal the `claude` version that the Agent SDK of the service ships (its `manifest.json`), not the version of the SDK package. The label `agents.build` holds a hash of the files of `sandbox/` in the package that built the image. `agents sandbox ensure` and the service compare it with the hash of the installed package.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
      sh -c 'cd /tmp && podman image inspect --format "{{json .Labels}}" agents-sandbox:2'
    ```
 
-7. Pull the image of the egress proxy as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `node_modules/@jrnxf/agents/platform/sandbox/egress.ts` of your project.
+7. If the pull failed, pull the image of the egress proxy by hand as the account. The service runs Envoy from it for each run with an egress list. The digest must match `ENVOY_IMAGE` in `node_modules/@jrnxf/agents/platform/sandbox/egress.ts` of your project.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
      sh -c 'cd /tmp && podman pull docker.io/envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb'
    ```
 
-The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential`, `socat` and `claude`, each at a pinned version. The build copies `claude` from the installed Agent SDK and checks it against the checksum of the SDK manifest, so it downloads nothing for it. The binary adds about 384 MB to the image. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `build-essential`, `socat` and `claude`, each at a pinned version. The build copies `claude` from the installed Agent SDK and checks it against the checksum of the SDK manifest, so it downloads nothing for it. The binary adds about 384 MB to the image. The image also holds `live-output`, the command prefix of the Bash tool of `claude`: it puts a link to the output file of a running command in the volume, so the run page shows the output as it comes. The label `agents.live-output` marks an image that has it, and the service refuses an image without the label: bring it up to date with `agents sandbox ensure`. The label `agents.build` holds a hash of each file in `sandbox/`, except hidden files and links. The service also refuses an image whose hash differs from its own build files, so a change of a build file that changes no other label still needs a new build. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
 
 The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The proxy reaches only the hosts on the list of the agent, on port 443, and never a private, loopback or link-local address. The sandbox tests of this repository need HTTPS to `registry.npmjs.org`.
 
@@ -186,13 +208,13 @@ The env file can set three limits and the instance of the sandboxes. Each has a 
 | Setting | Default | What it does |
 |---|---|---|
 | `SANDBOX_MEMORY_TOTAL_MB` | 8192 | The memory of all sandboxes that run. A run that does not fit stays queued. A run whose agent needs more than this fails at its start. |
-| `SANDBOX_KEEP_DAYS` | 7 | The days that the volume of a failed or cancelled run stays. |
-| `SANDBOX_MIN_FREE_DISK_GB` | 4 | The free disk of the container storage that a new run with a workspace needs. The run also waits while Podman does not answer the read in 5 s. 0 turns the check off. |
+| `SANDBOX_KEEP_DAYS` | 7 | The days that the volume of an ended run stays, so a retry or a follow-up can copy it. It holds for a succeeded, a failed and a cancelled run. The value is a whole number from 1 to 3650. The sweeper removes the volume after that time. A follow-up of such a run then fails with "the workspace is gone". A run that waits for disk, and each hourly sweep, can remove kept volumes before this time (see `SANDBOX_MIN_FREE_DISK_GB`). |
+| `SANDBOX_MIN_FREE_DISK_GB` | 4 | The free disk of the container storage that a new run with a workspace needs. The run also waits while Podman does not answer the read in 5 s. When the free disk is lower, the service removes kept volumes until this much is free, at once when a run waits and again at each hourly sweep: those of succeeded runs first, then those of failed and cancelled runs, the oldest keep time first in each. It never removes the volume of a live run, or one that a follow-up is copying. 0 turns the check off, and then a kept volume goes only at its keep time. The upload store reads the same value for the disk of the data folder (see [Attachments](#attachments)). |
 | `SANDBOX_INSTANCE` | `db-` and a hash of the host, port and name of the database | The value of the label `agents.instance` on each container, volume and egress proxy of this service. |
 
-The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
+The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. They must run the same version of `@jrnxf/agents`: both use the one tag `agents-sandbox:2`, and each version refuses an image built from other build files. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
 
-A deploy does not build the sandbox image or pull the proxy image. Build the image again after an update of `@jrnxf/agents` that changes `sandbox/Containerfile`. Pull the proxy image again after an update that changes `ENVOY_IMAGE`. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent, no sandbox starts, and the error gives the command to build it.
+After each install of a new version of `@jrnxf/agents`, and before the restart of the service, run `agents sandbox ensure` as the account (step 5). A deploy tool must stop when it fails, so the old version keeps running. A build with no change in `sandbox/` reuses its cache. Between the build and the restart, a new run of the old version fails at its start if the new image does not fit the old version. The service reads the hash of its build files and the `claude` version of its SDK at its start. If the deploy updates the files in place and the restart does not come, the error of such a run says to restart the service. If the service cannot read one of them at its start, it logs why one time, and each run with a sandbox fails. An install alone does not fix it: install the dependencies again, then restart the service. A live run keeps the image of its container. While the proxy image is absent, a run with an egress list does not start, and the error gives the command to pull it. While the image is absent or does not fit, no sandbox starts, and the error gives the command to bring it up to date.
 
 On 2026-12-02, `bun run test:sandbox` ran on the host from a system unit, as the account, with no `XDG_RUNTIME_DIR`, as the service runs. 33 of its 34 tests passed. The sweeper test failed because the host has no Postgres programs (`initdb`): its database is on another machine. That test now skips when `initdb` is not on `PATH`.
 
@@ -210,6 +232,35 @@ The suite is in this repository, not in the package. To run it on a host in that
      bun run test:sandbox
    ```
 
+## Attachments
+
+The owner can attach images and other files to the messages of a run. The service keeps the bytes in the data folder, under `attachments/<id>`. A table in the database describes each file. There is no setting for the store.
+
+| Item | Value |
+|---|---|
+| Place | `DATA_DIR/attachments/<id>`. An upload in flight is in `DATA_DIR/attachments/tmp` until its row is written |
+| One image | 5 MiB, at most 8000 px on a side. PNG, JPEG, GIF or WebP, read from the first bytes |
+| One other file | 25 MiB |
+| One message | 5 files |
+| One chat | 10 images, 16 MiB of images and 100 MiB of other files, over all its runs |
+| Uploads that no message names yet | 1 GiB in all |
+| Upload request | 26 MiB at most, with a `Content-Length`. Every other route reads at most 64 KiB of body, or 68 KiB for the agent store |
+
+The values are in `platform/attachments/limits.ts`. The page checks them first, and the service checks them again.
+
+- An upload fails with 507 when the unsent uploads would pass 1 GiB, or when the disk of the data folder would fall under `SANDBOX_MIN_FREE_DISK_GB`. At 0, the second check is off.
+- The model proxy refuses a request over 32 MiB. A chat with many images can reach it. Its run then fails with a reason, and the owner starts a new chat.
+
+The sweep runs at the start of the service and then each hour. It removes:
+
+- An upload that no message named, 24 hours after its upload. A file that a removed or dropped message gave back counts from that time.
+- A sent file when no run of its chat is live and no workspace of the chat is kept. So an attachment lives as long as the kept volume of its chat, and `SANDBOX_KEEP_DAYS` is its keep time. For an agent with no workspace, a sent file goes `SANDBOX_KEEP_DAYS` after the last run of the chat ended.
+- A file that no row names, and the temporary file of an upload that was cut. A crash between the write of the bytes and the row leaves such a file.
+
+The page then shows the name of a removed file with "removed". The sweep writes a log line when it removes a file with no row, and when it fails.
+
+The files are part of the data folder, so the backup of the data folder holds them (see [Backups](#backups)). A file that is gone from the folder gives a 404 when the page asks for it.
+
 ## How the service stops
 
 SIGTERM stops the queue, then stops the live runs. A live run stays in `running` in the database. The next start resumes it. The service exits in about 10 seconds. systemd waits up to 90 seconds before it kills the process. A kill with no stop is also safe. The next start recovers the runs from the database.
@@ -222,7 +273,7 @@ A safe shape for the deploy:
 
 1. CI of your project runs its type check, its tests and `agents check` on the merged commit. [examples/starter](../examples/starter) has such a workflow.
 2. The host gets the commit, for example on a timer with a read-only deploy key. It installs the commit only if it descends from the commit that runs now, so a force push cannot install an older commit.
-3. The host installs the commit in a new folder with `bun install --frozen-lockfile`. A failed install leaves the running version up.
+3. The host installs the commit in a new folder with `bun install --frozen-lockfile`, then runs `agents sandbox ensure` there as the account of the service (see [The sandbox](#the-sandbox), step 5). A failed install or a failed `agents sandbox ensure` leaves the running version up.
 4. The host switches to the new folder and restarts the service. The service applies new migrations at start.
 5. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder, or it logs the command that goes back. Each step writes its result to the journal of the host.
 
@@ -247,20 +298,22 @@ before=$(sudo -u agents git rev-parse HEAD)
 sudo -u agents -H git pull --ff-only
 sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
 sudo -u agents -H /usr/local/bin/bun ./node_modules/.bin/agents check
+sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
+  /usr/local/bin/bun ./node_modules/.bin/agents sandbox ensure
 sudo systemctl restart agents
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/api/agents
 ```
 
 The service stays up until the restart. At its start, the new version applies its migrations, then serves. The last command must print your agents. Use the `LISTEN_HOST` and `LISTEN_PORT` of your env file. Then open the console, and check that live runs resumed.
 
-If `bun install` or `agents check` fails, go back to the commit that runs. The service did not change.
+If `bun install`, `agents check` or `agents sandbox ensure` fails, go back to the commit that runs. The service did not change.
 
 ```
 sudo -u agents -H git reset --hard "$before"
 sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
 ```
 
-If you use sandboxes, run setup steps 5 to 7 of [The sandbox](#the-sandbox) again after an update of `@jrnxf/agents`. A build with no change in `sandbox/Containerfile` reuses its cache.
+The `agents sandbox ensure` line keeps the sandbox image and the proxy image up to date. On a host with no sandboxes, leave it out.
 
 ## Reset the database
 
@@ -283,7 +336,7 @@ Back up three things, and keep the copies on another machine. A copy on the same
 
 - The database. It holds the agents' runs, transcripts, stores, budgets and phone subscriptions.
 - The env file. It holds every secret. Keep its copy encrypted, for example in a password manager.
-- The data folder (`DATA_DIR`). It holds the files of the Claude CLI and the working folder of each agent.
+- The data folder (`DATA_DIR`). It holds the files of the Claude CLI, the working folder of each agent and the uploaded attachments.
 
 Dump the database in the custom format of `pg_dump`. The service can keep running. Run it as the `postgres` account over the local socket, so no password goes on the command line.
 
@@ -324,7 +377,7 @@ Configuration errors name the variable and never print a value. The run history,
 
 A line of the relay puller starts with `Relay:`. A line of a relay notice starts with `Relay notice:`.
 
-Each delivery that reaches the receive steps writes one line that starts with `Delivery:`. This is true for the relay puller and for the route `/hooks/<agent id>`. The line holds the agent id, the delivery id and the outcome, such as `Delivery: agent event-watcher, id 00000000-0000-0000-0000-000000000001, outcome started.` The outcome is `started`, `repeat`, `ignored`, `rejected`, `busy` or `error`. The line shows `(not shown)` in place of an id that is missing, has an unexpected character or has more than 200 characters. A relay message that cannot be read has no ids, so only the `Relay:` line reports it.
+Each delivery that reaches the receive steps writes one line that starts with `Delivery:`. This is true for the relay puller and for the route `/hooks/<agent id>`. The line holds the agent id, the delivery id and the outcome, such as `Delivery: agent ci-triage, id 00000000-0000-0000-0000-000000000001, outcome started.` The outcome is `started`, `repeat`, `ignored`, `rejected`, `busy` or `error`. The line shows `(not shown)` in place of an id that is missing, has an unexpected character or has more than 200 characters. A relay message that cannot be read has no ids, so only the `Relay:` line reports it.
 
 To find a delivery that GitHub shows, search the journal for its GUID.
 
@@ -334,28 +387,28 @@ journalctl -u agents --since "3 days ago" | grep "id 00000000-0000-0000-0000-000
 
 ## GitHub events
 
-The `event-watcher` agent starts a run when a check suite fails. GitHub cannot reach the host, so a relay takes each delivery.
+The `ci-triage` agent starts a run when a check suite fails. GitHub cannot reach the host, so a relay takes each delivery.
 
-1. The GitHub App sends the event to `https://hooks.example.com/agents/event-watcher`.
+1. The GitHub App sends the event to `https://hooks.example.com/agents/ci-triage`.
 2. The relay, a Cloudflare Worker in `relay/`, checks the signature. Then it puts the delivery in the queue `agents-relay`.
 3. The service pulls the queue over HTTPS. It checks the signature again. Then it starts the run.
 
 `hooks.example.com` is an example. Use your own host name. The [event watcher spec](specs/m2-event-watcher.md) gives the design.
 
-A GitHub App has one webhook URL. When a second agent needs the events of the same App, give each such agent `source: "github"` in its webhook trigger. Then set the App URL to `https://hooks.example.com/agents/github` and use the key `WEBHOOK_SECRET_GITHUB` in place of `WEBHOOK_SECRET_EVENT_WATCHER`. The relay accepts each name under `/agents/`, so the Worker needs no change, only the new secret.
+A GitHub App has one webhook URL. When a second agent needs the events of the same App, give each such agent `source: "github"` in its webhook trigger. Then set the App URL to `https://hooks.example.com/agents/github` and use the key `WEBHOOK_SECRET_GITHUB` in place of `WEBHOOK_SECRET_CI_TRIAGE`. The relay accepts each name under `/agents/`, so the Worker needs no change, only the new secret.
 
 ### The keys
 
 | Key | Value |
 |---|---|
-| `WEBHOOK_SECRET_EVENT_WATCHER` | The webhook secret of the agent. The service, the relay and the GitHub App hold the same value |
+| `WEBHOOK_SECRET_CI_TRIAGE` | The webhook secret of the agent. The service, the relay and the GitHub App hold the same value |
 | `CLOUDFLARE_ACCOUNT_ID` | The ID of the Cloudflare account of the queue and the builds |
 | `CLOUDFLARE_RELAY_QUEUE_ID` | The ID of the queue |
 | `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN` | A Cloudflare API token that can read and write queues |
 | `RELAY_POLL_SECONDS` | Optional. The wait after a pull that gave fewer than 10 messages, from 1 to 3600 seconds. The default is 10 |
 | `GITHUB_APP_ID` | The App ID of the GitHub App |
 | `GITHUB_APP_PRIVATE_KEY` | The whole private key file of the App, in base64. The key must be an RSA key |
-| `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The ticket dispatcher claims a ticket only when this login added its `ready-for-agent` label. It needs the GitHub App keys |
+| `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The ticket dispatcher claims a ticket only when this login added its `ready-for-agent` label. An issue label trigger starts a run only for a label from this login, and an agent with one is broken without it. It needs the GitHub App keys |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
 | `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app. See [Ticket API token](#ticket-api-token) |
 
@@ -425,7 +478,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
    ```
    cd relay
-   bunx wrangler secret put WEBHOOK_SECRET_EVENT_WATCHER
+   bunx wrangler secret put WEBHOOK_SECRET_CI_TRIAGE
    ```
 
 8. Make sure that the host name has a proxied DNS record. For a name with no server, the Cloudflare docs use an `A` record to `192.0.2.1` with the status "Proxied". Only the owner changes DNS.
@@ -440,9 +493,9 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
 1. In GitHub, select your profile picture > Settings > Developer settings > GitHub Apps > New GitHub App.
 2. Give the App a unique name of 34 characters or less. Give it a homepage URL.
-3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/event-watcher`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
+3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/ci-triage`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
 4. Under Repository permissions, give "Read-only" to Actions, Checks, Issues and Metadata. Give "Read and write" to Contents and Pull requests. Give no other permission, and no Workflows permission: GitHub then refuses a commit of an agent that changes a workflow file.
-5. Under "Subscribe to events", select "Check suite".
+5. Under "Subscribe to events", select "Check suite". Also select "Issues" if an agent has an issue label trigger. That trigger uses the source `github`, so the App URL must end in `/agents/github`, as "The keys" above says.
 6. Select "Only on this account". Then select "Create GitHub App".
 7. Copy the App ID. It is `GITHUB_APP_ID`.
 8. Make a private key. Select Edit > Credentials > Key pairs > New key. GitHub downloads a PEM file. It is the source of `GITHUB_APP_PRIVATE_KEY`.
@@ -456,13 +509,13 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
       -d '{"content_type":"json"}'
     ```
 
-11. Add `WEBHOOK_SECRET_EVENT_WATCHER` and the two App keys to the env of the service, and deploy again.
+11. Add `WEBHOOK_SECRET_CI_TRIAGE` and the two App keys to the env of the service, and deploy again.
 
-One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write, and it only creates: a blob, a tree, a commit, a new branch and a pull request. It never moves a branch that exists. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository.
+One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write. It creates a blob, a tree, a commit, a branch under `agent/` and a pull request. It moves only the branch of a chat, by a fast-forward from the head that the service wrote last (GraphQL `updateRefs` with `force: false`). It never deletes a branch. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository.
 
 ### Check the path
 
-Run the public path check from outside the private network. It is a one-time script of the event watcher build, kept outside this repository. It reads the webhook secret from `HOOK_SECRET` and takes the public URL of the route, such as `https://hooks.example.com/agents/event-watcher`. Read the secret with `read -rs HOOK_SECRET && export HOOK_SECRET`, so the shell history does not keep it.
+Run the public path check from outside the private network. It is a one-time script of the event watcher build, kept outside this repository. It reads the webhook secret from `HOOK_SECRET` and takes the public URL of the route, such as `https://hooks.example.com/agents/ci-triage`. Read the secret with `read -rs HOOK_SECRET && export HOOK_SECRET`, so the shell history does not keep it.
 
 - The five requests must answer 401, 401, 413, 202 and 202.
 - The requests are `check_run` events, so they start no run. The Relay card counts 2 messages as ignored.
@@ -523,9 +576,9 @@ Do not use an allow list of GitHub addresses. GitHub does not recommend it, and 
 A second webhook agent needs no change in `platform/`, `web/` or `relay/`.
 
 1. Add its definition file to `agents/`.
-2. Add `WEBHOOK_SECRET_<AGENT_ID>` to the env of the service. `<AGENT_ID>` is the agent ID in capital letters, with `_` for each `-`.
+2. Add `WEBHOOK_SECRET_<AGENT_ID>` to the env of the service. `<AGENT_ID>` is the agent ID in capital letters, with `_` for each `-`. An agent with a `source` uses `WEBHOOK_SECRET_<SOURCE>` in its place, and the agents of one source share that secret.
 3. Give the Worker a secret with the same name and value.
-4. Send its events as JSON of 64 KiB or less to `https://hooks.example.com/agents/<agent id>`.
+4. Send its events as JSON of 64 KiB or less to `https://hooks.example.com/agents/<agent id>`, or to `https://hooks.example.com/agents/<source>` for an agent with a source.
 
 The relay forwards only these headers: `x-hub-signature-256` or `x-signature-256`, `x-github-delivery` or `x-delivery-id`, `x-github-event`, `x-github-hook-id` and `content-type`. The trigger of the agent must read the signature and the delivery ID from these names.
 

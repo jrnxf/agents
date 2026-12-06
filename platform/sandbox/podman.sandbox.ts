@@ -89,7 +89,7 @@ beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
   if (found.exitCode !== 0) {
     throw new Error(
-      `The image ${image} is not on this machine. Build it with: agents sandbox build`
+      `The image ${image} is not on this machine. Build it with: agents sandbox ensure`
     )
   }
   const envoy = Bun.spawnSync(["podman", "image", "exists", ENVOY_IMAGE])
@@ -116,7 +116,7 @@ test(
     try {
       expect(error).toBeInstanceOf(SandboxError)
       expect(error).toMatchObject({ code: "no_image" })
-      expect((error as SandboxError).message).toContain("agents sandbox build")
+      expect((error as SandboxError).message).toContain("agents sandbox ensure")
       expect(
         (await sandbox.list()).filter((entry) => entry.runId === runId)
       ).toEqual([])
@@ -180,6 +180,94 @@ test(
         exitCode: 0,
         output: "two\n755\nAGENTS.md\ntwo\nAGENTS.md\nCLAUDE.md\nout\nrun.sh\n",
       })
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
+// An attached file of the owner goes to /work/attachments (interactive
+// session spec 4.3). The bug: "an attached file overwrites a file of the
+// repository or the session", through a link that the agent left, or over a
+// file with the same name.
+test(
+  "writeNewFile follows no link and never replaces an entry",
+  async () => {
+    const runId = testRunId()
+    const text = (value: string) => new TextEncoder().encode(value)
+    const dir = "/work/attachments"
+    try {
+      await sandbox.create(runId, spec)
+      expect(
+        await sandbox.writeNewFile(runId, dir, "a.txt", text("one\n"))
+      ).toBe(true)
+      expect(
+        await sandbox.writeNewFile(runId, dir, "a.txt", text("two\n"))
+      ).toBe(false)
+
+      // A link with the name, to a file or to nothing, is a clash.
+      await runToEnd(
+        sandbox,
+        runId,
+        "mkdir -p /work/repo/files && echo keep > /work/repo/CLAUDE.md && cd /work/attachments && ln -s /work/repo/CLAUDE.md b.txt && ln -s /work/repo/gone c.txt"
+      )
+      expect(await sandbox.writeNewFile(runId, dir, "b.txt", text("x"))).toBe(
+        false
+      )
+      expect(await sandbox.writeNewFile(runId, dir, "c.txt", text("x"))).toBe(
+        false
+      )
+
+      // The folder is a link, to a folder or to nothing.
+      await runToEnd(
+        sandbox,
+        runId,
+        "mv /work/attachments /work/old && ln -s /work/repo/files /work/attachments"
+      )
+      await expect(
+        sandbox.writeNewFile(runId, dir, "d.txt", text("x"))
+      ).rejects.toMatchObject({ code: "bad_path" })
+      await runToEnd(
+        sandbox,
+        runId,
+        "rm /work/attachments && ln -s /work/repo/new /work/attachments"
+      )
+      await expect(
+        sandbox.writeNewFile(runId, dir, "e.txt", text("x"))
+      ).rejects.toMatchObject({ code: "bad_path" })
+
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          "cat /work/old/a.txt /work/repo/CLAUDE.md && stat -c %u:%g /work/old/a.txt && ls -A /work/repo/files && test ! -e /work/repo/gone && test ! -e /work/repo/new"
+        )
+      ).toMatchObject({ exitCode: 0, output: "one\nkeep\n1000:1000\n" })
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS
+)
+
+// The file of a steer that the owner took back leaves the sandbox
+// (interactive session spec 5.5). The bug: "a removed steer's file stays
+// readable in /work/attachments".
+test(
+  "removeFile removes a file that writeNewFile made",
+  async () => {
+    const runId = testRunId()
+    const dir = "/work/attachments"
+    try {
+      await sandbox.create(runId, spec)
+      const bytes = new TextEncoder().encode("private\n")
+      expect(await sandbox.writeNewFile(runId, dir, "a.txt", bytes)).toBe(true)
+      expect(await sandbox.removeFile(runId, dir, "a.txt")).toBe(true)
+      expect(await sandbox.removeFile(runId, dir, "a.txt")).toBe(false)
+      expect(
+        await runToEnd(sandbox, runId, "test ! -e /work/attachments/a.txt")
+      ).toMatchObject({ exitCode: 0 })
     } finally {
       await sandbox.remove(runId)
     }
@@ -1082,7 +1170,9 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
   test(
     "the claude of the image has the version of the SDK, in its label",
     async () => {
-      expect(await sandbox.claudeVersion(runId)).toBe(bundledCliVersion())
+      expect((await sandbox.imageLabels(runId)).claude).toBe(
+        bundledCliVersion()
+      )
     },
     TIMEOUT_MS
   )

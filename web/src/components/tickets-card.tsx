@@ -8,7 +8,6 @@ import { CatchBoundary, Link } from "@tanstack/react-router"
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import {
   ArrowUpRightIcon,
-  CheckIcon,
   ChevronDownIcon,
   CircleAlertIcon,
   GitBranchIcon,
@@ -224,10 +223,10 @@ function QuietLink({ link }: { link: StatusLink }) {
 
 /**
  * The mark of a ticket, as pulse draws a task: solid when it waits on the
- * owner, a green dot with a halo while it runs, small and grey when the agent
+ * owner, a blue pulse while it runs, small and grey when the agent
  * can start it, a small ring while it waits on another ticket, a grey ring
- * when it waits on the owner's answer about another ticket, a check when
- * done, and a short dash when it left the list.
+ * when it waits on the owner's answer about another ticket, a green dot
+ * when done, and a short dash when it left the list.
  */
 type DotKind = "now" | "later" | "run" | "todo" | "wait" | "done" | "off"
 
@@ -251,12 +250,7 @@ function Dot({ kind, className }: { kind: DotKind; className?: string }) {
       aria-hidden
       className={cn("grid size-4 flex-none place-items-center", className)}
     >
-      {kind === "done" ? (
-        <CheckIcon
-          className="size-3.5 text-muted-foreground"
-          strokeWidth={2.5}
-        />
-      ) : kind === "off" ? (
+      {kind === "off" ? (
         <span className="h-px w-2 bg-muted-foreground" />
       ) : (
         <span
@@ -264,7 +258,8 @@ function Dot({ kind, className }: { kind: DotKind; className?: string }) {
             "rounded-full",
             kind === "now" && "size-2 bg-foreground",
             kind === "later" && "size-2 border-[1.5px] border-foreground/45",
-            kind === "run" && "dot-run size-2 bg-live-dot",
+            kind === "run" && "live-dot",
+            kind === "done" && "size-2 bg-pass-fill",
             kind === "todo" && "size-1.5 bg-muted-foreground",
             kind === "wait" && "size-1.5 border border-muted-foreground"
           )}

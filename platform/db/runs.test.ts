@@ -295,19 +295,19 @@ describe("moveRun", () => {
 })
 
 describe("storeRunResult", () => {
-  test("stores the sentence and the fold label of structured output", async () => {
+  test("stores the sentence and the label of structured output", async () => {
     const run = await createRun(db, newRun(freshAgent()))
     const derived = await storeRunResult(db, run.id, {
       structuredOutput: {
         sentence: "Digest sent, 4 items",
-        foldLabel: "digest sent",
+        label: "digest sent",
       },
       text: "Sent.",
     })
     expect(derived.source).toBe("structured")
     const read = await getRun(db, run.id)
     expect(read?.resultSentence).toBe("Digest sent, 4 items")
-    expect(read?.foldLabel).toBe("digest sent")
+    expect(read?.label).toBe("digest sent")
     await storeRunResult(db, run.id, { structuredOutput: null, text: "Second" })
     expect((await getRun(db, run.id))?.resultSentence).toBe("Second")
   })
@@ -320,7 +320,7 @@ describe("storeRunResult", () => {
     })
     const read = await getRun(db, run.id)
     expect(read?.resultSentence).toBe("I sent the mail.")
-    expect(read?.foldLabel).toBeNull()
+    expect(read?.label).toBeNull()
   })
 })
 

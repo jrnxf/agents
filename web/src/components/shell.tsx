@@ -6,13 +6,15 @@ import { cn } from "@/lib/utils"
 import { useAgents, useRun } from "@/api/queries"
 import { runStatusOf, startableAgents, toViewAgent } from "@/api/view"
 import { LiveRunsProvider, useLive } from "@/app/live-runs"
+import { HandoffDialogProvider } from "@/app/handoff-dialog-state"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
 import { Toaster } from "@/components/ui/toast"
 import { CommandMenu } from "@/components/command-menu"
-import { menuChord, screens } from "@/components/nav"
-import { NotificationsButton } from "@/components/notifications-button"
+import { menuChord, screens, settingsScreen } from "@/components/nav"
+import { usePushState } from "@/components/notifications-setting"
 import { SectionLabel, SidebarSheetContext } from "@/components/page"
 import { StatusIcon } from "@/components/run/status"
+import { HandoffDialog } from "@/components/handoff-dialog"
 import { StartDialog } from "@/components/start-dialog"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -208,7 +210,17 @@ function Sidebar({
           )
         })}
       </nav>
-      <NotificationsButton />
+      <div data-slot="sidebar-foot" className="shrink-0 border-t p-2">
+        <Link
+          to={settingsScreen.to}
+          data-nav={settingsScreen.id}
+          data-active={pathname === settingsScreen.to}
+          className={navRow}
+        >
+          <settingsScreen.icon className="size-4 text-muted-foreground" />
+          {settingsScreen.label}
+        </Link>
+      </div>
     </div>
   )
 }
@@ -228,6 +240,9 @@ function isTextTarget(target: EventTarget | null): boolean {
 const openLayer = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox]"
 
 function ShellBody() {
+  // This browser posts its push subscription again on each page load, so
+  // the row of the service stays the one of this browser.
+  usePushState()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const activeAgent = useActiveAgent(pathname)
   const { state: startDialog, openFor } = useStartDialog()
@@ -299,6 +314,7 @@ function ShellBody() {
       </Sheet>
       <CommandMenu open={menuOpen} onOpenChange={setMenuOpen} />
       <StartDialog />
+      <HandoffDialog />
     </SidebarSheetContext.Provider>
   )
 }
@@ -309,9 +325,11 @@ export function Shell() {
     <div className="h-dvh text-sm">
       <Toaster>
         <StartDialogProvider>
-          <LiveRunsProvider>
-            <ShellBody />
-          </LiveRunsProvider>
+          <HandoffDialogProvider>
+            <LiveRunsProvider>
+              <ShellBody />
+            </LiveRunsProvider>
+          </HandoffDialogProvider>
         </StartDialogProvider>
       </Toaster>
     </div>

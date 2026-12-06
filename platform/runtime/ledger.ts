@@ -30,6 +30,7 @@ import {
 import type { Db } from "../db/pool"
 import type { JsonObject } from "./events"
 import { toJsonObject } from "./policy"
+import { toolFailureFacts, type ToolFailureFacts } from "./tool-failure"
 
 /** The store of the ledger. The service keeps it in Postgres. */
 export type ToolLedger = {
@@ -151,6 +152,8 @@ export type ToolResult = {
   isError: boolean
   /** Set when the call fails the run. The runner stops the run with it. */
   failure: string | null
+  /** The typed facts of that failure, when the handler threw. */
+  failureFacts?: ToolFailureFacts
 }
 
 /**
@@ -247,19 +250,19 @@ export async function runHandler(
       output: tool.returnErrors ? message : failedText,
       isError: true,
       error: message,
+      facts: toolFailureFacts(error),
     }
   }
 }
 
 /** The result for the model of a handler end. */
 export function endResult(tool: AnyTool, end: ToolCallEnd): ToolResult {
+  const fails = end.state === "failed" && !tool.returnErrors
   return {
     text: end.output,
     isError: end.isError,
-    failure:
-      end.state === "failed" && !tool.returnErrors
-        ? (end.error ?? failedText)
-        : null,
+    failure: fails ? (end.error ?? failedText) : null,
+    ...(fails && end.facts !== undefined ? { failureFacts: end.facts } : {}),
   }
 }
 
@@ -433,7 +436,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
     const context: ToolContext = {
       run: { id: run.id, number: run.number },
       agent: { id: agent.id },
-      toolCall: { id: call.toolUseId },
+      toolCall: { id: call.toolUseId, attempt: attemptNumber },
       store,
       ...(approvedCall === undefined ? {} : { approvedCall }),
       ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),

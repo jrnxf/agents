@@ -1,8 +1,8 @@
 # The image of the sandbox of a run (M4 7): Debian 13 with git, ripgrep, Bun,
 # Node, a compiler tool chain, socat for the relays to the egress and model
 # proxies, and the `claude` binary of the pinned Agent SDK (M4 6.12).
-# Build it with `agents sandbox build`. It is for Linux on x86_64, as the
-# host is (docs/host.md).
+# Build it with `agents sandbox ensure` or `agents sandbox build`. It is for
+# Linux on x86_64, as the host is (docs/host.md).
 #
 # The build gets the binary from the installed SDK, as the build context
 # `claude`, with its version and the checksum of the SDK manifest as ARGs.
@@ -106,3 +106,19 @@ RUN set -eu; \
     echo "${CLAUDE_SHA256}  /usr/local/bin/claude" | sha256sum -c -; \
     test "$(HOME=/tmp DISABLE_AUTOUPDATER=1 claude --version)" = "${CLAUDE_VERSION} (Claude Code)"
 LABEL agents.claude="${CLAUDE_VERSION}"
+
+# The command prefix of the Bash tool of `claude`, which links the output of
+# a running command for the transcript (M4 8, E2). The service sets it with
+# CLAUDE_CODE_SHELL_PREFIX, so an image without it fails every Bash call. The
+# service reads the label with the label of `claude`, and refuses an image
+# that has no label.
+COPY --chmod=0755 live-output /usr/local/bin/live-output
+LABEL agents.live-output="1"
+
+# The hash of the build files: this file and each file that it copies.
+# `agents sandbox build` passes it. The service and `agents sandbox ensure`
+# compare it with the hash of their own build files, so a change of a build
+# file that changes no other label still makes the image stale.
+ARG AGENTS_BUILD
+RUN test -n "${AGENTS_BUILD}"
+LABEL agents.build="${AGENTS_BUILD}"
