@@ -108,10 +108,10 @@ A release is a version tag on `main`, a GitHub release that carries the packed a
 4. The push starts the Release workflow. It does these steps, and stops at the first that fails:
    1. It refuses a tag that is not on `main`, or whose `package.json` version is not the tag without its `v`.
    2. It packs the tag with `bun install --frozen-lockfile` and `bun pm pack`. The pack builds the console and the type declarations.
-   3. It makes the GitHub release, marked as a pre-release, with the `.tgz` file.
+   3. It makes the GitHub release with the `.tgz` file. A version with a `-`, such as `0.1.0-pre.7`, is marked as a pre-release.
    4. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version.
 
-   The publish uses npm trusted publishing, so no npm token is stored. npm adds a provenance statement that links the version to the run. Watch the run with `gh run watch`, or in the Actions tab.
+   The publish uses npm trusted publishing, so no npm token is stored. When the run packed the file, npm adds a provenance statement that links the version to the run. Watch the run with `gh run watch`, or in the Actions tab.
 
 5. Edit the notes of the release to say what changed for a user.
 6. Check npm. `npm view @jrnxf/agents dist-tags` must show the new version for `latest` and `next`.
@@ -121,7 +121,7 @@ Never replace the file of a release. npm never takes a version number twice, and
 
 ### Run a release again
 
-Run the workflow by hand for a tag that exists, for example after a failed publish. If the release already has the `.tgz` file, the run publishes that file and packs nothing. If npm already has the version with the same bytes, it skips the publish and only sets the dist-tags. Do a dry run first. It makes no release and runs `npm publish --dry-run`:
+Run the workflow by hand for a tag that exists, for example after a failed publish. If the release already has the `.tgz` file, the run publishes that file with no provenance, because this run did not build it. If npm already has the version with the same bytes, it skips the publish and only sets the dist-tags. Do a dry run first. It makes no release and runs `npm publish --dry-run`:
 
 ```sh
 gh workflow run release.yml -f tag=v0.1.0-pre.7 -f dry_run=true
