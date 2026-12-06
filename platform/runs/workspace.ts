@@ -461,10 +461,12 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ? await getWorkspace(db, copyFrom)
           : null
       // The repository of the chat (M4 6.15): of the row, of the row that
-      // this run copies, of the start, or of the agent file. A row from
+      // this run copies, of the agent file, or of the start. A fixed
+      // repository wins over the start, as at the submit, so a run that
+      // queued before the agent file changed clones the new one. A row from
       // before its record has none.
       const repository =
-        (known ?? source)?.repository ?? run.repository ?? workspace.repository
+        (known ?? source)?.repository ?? workspace.repository ?? run.repository
       if (repository == null) {
         throw new Error(
           `The run ${run.id} has no repository. Start it again and pick one.`,
