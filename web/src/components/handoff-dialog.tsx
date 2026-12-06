@@ -66,7 +66,8 @@ export function HandoffDialog() {
       onOpenChange={(open) => !open && dialog.close()}
       modal="trap-focus"
     >
-      <HandoffForm key={shown.from.runId} offer={shown} close={dialog.close} />
+      {/* A new form for each open, so an earlier edit or error does not stay. */}
+      <HandoffForm key={dialog.opened} offer={shown} close={dialog.close} />
     </Dialog>
   )
 }

@@ -375,7 +375,8 @@ function assertResult(id: string, result: z.ZodType<AgentResult>): void {
   }
 }
 
-// The longest button text. A phone shows the button next to Run again.
+// The longest button text. A phone shows the button next to Run again, or on
+// its own row when the run also has a result link.
 const handoffLabelLimit = 24
 
 function resolveHandoff(
