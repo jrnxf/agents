@@ -23,6 +23,11 @@ import {
 } from "node:fs"
 import { dirname, join } from "node:path"
 
+import {
+  createAttachments,
+  type Attachments,
+} from "@/platform/attachments/service"
+import { createAttachmentStore } from "@/platform/attachments/store"
 import type { Agent } from "@/platform/define"
 import {
   createGitHubClient,
@@ -105,6 +110,8 @@ export function makeBareRepository(
 
 export type ServiceHarness = {
   executor: Executor
+  /** The uploads of the owner, as platform/main.ts makes them. */
+  attachments: Attachments
   runner: Runner
   sandbox: Sandbox
   modelProxy: ModelProxy
@@ -244,12 +251,20 @@ function startService(
     sourceEnv: { PATH: process.env.PATH, HOME: process.env.HOME },
     ...(options.query === undefined ? {} : { query: options.query }),
   })
+  const attachments = createAttachments({
+    db,
+    registry,
+    sandbox,
+    log,
+    store: createAttachmentStore({ db, dataDir, minFreeDiskGb: 0 }),
+  })
   const executor: Executor = createExecutor({
     db,
     registry,
     liveRunLimit: 4,
     log,
     sandbox,
+    attachments,
     egress,
     modelProxy,
     github: client,
@@ -262,7 +277,7 @@ function startService(
     budget: { planCeiling: 1, apiCreditMonthlyUsd: 0 },
     runner,
   })
-  return { executor, runner, sandbox, modelProxy, order, logs }
+  return { executor, attachments, runner, sandbox, modelProxy, order, logs }
 }
 
 /**

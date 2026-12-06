@@ -181,7 +181,7 @@ const openStates: ReadonlySet<SteerState> = new Set([
 // `claude` 2.1.332 starts a message only after the turn in flight when its
 // last block is text that starts with `/` after white space: a skill call,
 // or a text that the slash rule escaped with one space. The CLI reads the
-// last block only, so a `/` text before an image block goes in at once.
+// last block only. messageContent always puts the text last.
 function startsAfterTurn(content: UserContent): boolean {
   const last = content.at(-1)
   return last?.type === "text" && last.text.trim().startsWith("/")
