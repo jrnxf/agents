@@ -169,7 +169,15 @@ export function createRunRepository(
     })
     if (!response.ok) throw await refusal(response, "the list of pull requests")
     const [first] = (await response.json()) as Record<string, unknown>[]
-    return pullOf(first) ?? null
+    if (first === undefined) return null
+    const pull = pullOf(first)
+    // Not "no pull request": the chat would open a second one.
+    if (pull === undefined) {
+      throw new Error(
+        `The answer of GitHub to the list of pull requests of ${branch} has no number or no URL.`
+      )
+    }
+    return pull
   }
 
   async function pullRequest(number: number): Promise<PullRequestState> {
@@ -296,15 +304,20 @@ export function createRunRepository(
     return sha
   }
 
-  // True when the commit has this tree and the base commit as its one parent:
-  // an earlier try of the create mode from before its write record.
-  async function sameWork(sha: string, work: Received): Promise<boolean> {
+  // The tree and the parents of a commit of the branch on GitHub.
+  async function readCommit(sha: string) {
     const read = await github.request(name, `git/commits/${sha}`)
     if (!read.ok) throw await refusal(read, "the read of the branch commit")
-    const head = (await read.json()) as {
+    return (await read.json()) as {
       tree?: { sha?: unknown }
       parents?: { sha?: unknown }[]
     }
+  }
+
+  // True when the commit has this tree and the base commit as its one parent:
+  // an earlier try of the create mode from before its write record.
+  async function sameWork(sha: string, work: Received): Promise<boolean> {
+    const head = await readCommit(sha)
     return (
       head.tree?.sha === work.headTree &&
       head.parents?.length === 1 &&
@@ -348,7 +361,12 @@ export function createRunRepository(
     head: string | null,
     foreign: string
   ): Promise<never> {
-    const late = head === null ? null : await records.late(head)
+    if (head === null) {
+      throw new ToolError(
+        `The branch ${branch} is not on GitHub any more. Tell the owner.`
+      )
+    }
+    const late = await records.late(head)
     if (late !== null) {
       await land(late)
       throw new ToolError(
@@ -412,6 +430,25 @@ export function createRunRepository(
       throw error
     }
     throw await refusal(response, "the pull request")
+  }
+
+  // The update mode with no pull request: opens it from the branch and
+  // records its number. GitHub opens it on the head at the time of the
+  // request, so the head must still be `head` after it.
+  async function openOnHead(
+    text: PullRequestText,
+    head: string
+  ): Promise<PullRequestResult> {
+    const opened = await openFromBranch(text)
+    await records.pullRequest(opened.number)
+    const now = await branchHead()
+    if (now !== head) {
+      await unexpected(
+        now,
+        `The pull request #${opened.number} opened, but the branch has a commit that this chat did not make. Tell the owner.`
+      )
+    }
+    return { url: opened.url }
   }
 
   // The create mode (M4 6.7, with the write record of 5.8). It never moves a
@@ -525,7 +562,12 @@ export function createRunRepository(
       if (number !== null) await records.pullRequest(number)
     }
     let pull = number === null ? null : await openOfChat(number)
-    const same = work.files.length === 0
+    // The tree of the branch head, not only the diff: after a late write
+    // whose import the mirror lost, the diff lists files that the branch
+    // has already (step 9).
+    const same =
+      work.files.length === 0 ||
+      (await readCommit(before)).tree?.sha === work.headTree
     // Step 6, before the first write that anyone sees: blobs, a tree and a
     // commit are objects that no ref names.
     const commit = same
@@ -537,20 +579,8 @@ export function createRunRepository(
     // request for each file. The move comes right after this read.
     if (pull !== null && commit !== null) pull = await openOfChat(pull.number)
     if (commit === null) {
-      if (pull !== null) return { url: pull.url }
-      // A cut after the branch of the create mode: the branch holds the
-      // work, with no pull request. GitHub opens it on the head at the time
-      // of the request, so the head must still be `before` after it.
-      const opened = await openFromBranch(text)
-      await records.pullRequest(opened.number)
-      const now = await branchHead()
-      if (now !== before) {
-        await unexpected(
-          now,
-          `The pull request #${opened.number} opened, but the branch has a commit that this chat did not make. Tell the owner.`
-        )
-      }
-      return { url: opened.url }
+      // With no pull request: a cut after the branch of the create mode.
+      return pull === null ? openOnHead(text, before) : { url: pull.url }
     }
     // Step 7: the write record, before the move.
     const write: GitHubWrite = {
@@ -589,13 +619,9 @@ export function createRunRepository(
     }
     // Step 9.
     await land(write)
-    if (pull === null) {
-      // The pull request opens after the move, so it opens on the approved
-      // commit, and a branch that changed before the move gets none.
-      const opened = await openFromBranch(text)
-      await records.pullRequest(opened.number)
-      return { url: opened.url }
-    }
+    // The pull request opens after the move, so it opens on the approved
+    // commit, and a branch that changed before the move gets none.
+    if (pull === null) return openOnHead(text, commit)
     // Step 10: GitHub cannot tie the move to the state of the pull request.
     // The commit landed, so a failed read does not fail the call.
     const after = await pullRequest(pull.number).catch(() => null)
@@ -616,9 +642,11 @@ export function createRunRepository(
       return {
         url: pull.url,
         note:
-          after.headCommit === commit
-            ? `The pull request #${pull.number} merged with this commit.`
-            : `The commit is on the branch, but the pull request #${pull.number} merged before it, so the merge does not hold it.`,
+          after.headCommit === null
+            ? `The commit is on the branch, but the pull request #${pull.number} is merged. The service cannot tell if the merge holds the commit.`
+            : after.headCommit === commit
+              ? `The pull request #${pull.number} merged with this commit.`
+              : `The commit is on the branch, but the pull request #${pull.number} merged before it, so the merge does not hold it.`,
       }
     }
     return { url: pull.url }
@@ -645,8 +673,9 @@ export function createRunRepository(
     const write = await records.write(call)
     if (write === null) {
       // The create mode stores its record before the branch, so no record
-      // means no write. The update mode can have opened the pull request
-      // before its record, so the owner decides on a rerun.
+      // means no write. The update mode opens the pull request of a branch
+      // with the same tree and no pull request with no write record, so the
+      // owner decides on a rerun.
       const record = await records.read()
       if (ticket !== null || record.branchHead === null) return null
       throw new Error("The call has no write record.")
