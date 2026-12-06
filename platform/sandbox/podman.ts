@@ -236,6 +236,13 @@ const READ_LIMITS = {
   freeDiskMs: 5_000,
 }
 
+/**
+ * The time limit of the removal of one attached file. The script is one
+ * `rm`, so the time is the start of the exec. The reads above take up to
+ * 873 ms at a load of 26, so 10 s leaves a wide margin.
+ */
+const REMOVE_LIMIT_MS = 10_000
+
 type Container = { pid: number; image: string }
 
 // Podman can name a mount by the resolved path of its source.
@@ -378,7 +385,8 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     runId: string,
     script: string,
     args: string[],
-    stdin?: Uint8Array
+    stdin?: Uint8Array,
+    timeLimitMs?: number
   ): Promise<Result> {
     return podman(
       [
@@ -391,7 +399,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         "sh",
         ...args,
       ],
-      { stdin }
+      { stdin, timeLimitMs }
     )
   }
 
@@ -751,7 +759,15 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       if (inVolume(dir) !== dir || !NEW_FILE_NAME.test(name)) {
         throw badPath(path)
       }
-      const result = await inside(runId, REMOVE_SCRIPT, [dir, name])
+      // The end of a run waits for the removal of the files of a dropped
+      // steer, so a stuck exec must not hold it.
+      const result = await inside(
+        runId,
+        REMOVE_SCRIPT,
+        [dir, name],
+        undefined,
+        REMOVE_LIMIT_MS
+      )
       if (result.exitCode === 45) throw badPath(path)
       if (result.exitCode === 46) return false
       if (result.exitCode !== 0) fail(runId, "remove", result)
