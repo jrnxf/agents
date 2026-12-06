@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 
-import { ToolError, type GitHubRecord, type Received } from "../define"
+import {
+  KnownResult,
+  ToolError,
+  type GitHubRecord,
+  type Received,
+} from "../define"
 import { memoryStore } from "./kv"
 import { createPrOpenTool, findClosingKeyword } from "./pr"
 
@@ -137,6 +142,7 @@ function fakeContext() {
           return { url: "https://github.com/example/repo/pull/1" }
         },
         pullRequest: () => Promise.reject(new Error("Not used.")),
+        branchHead: () => Promise.reject(new Error("Not used.")),
         updatePullRequest: async (published: Received) => {
           state.published.push(published)
           return { url: "https://github.com/example/repo/pull/1" }
@@ -292,5 +298,43 @@ describe("the approval check of the pr.open handler", () => {
       "The pull request of this chat changed after the approval. Call pr.open again."
     )
     expect(state.published).toEqual([])
+  })
+
+  // Bug: the branch of the chat went back to an earlier commit, and a call
+  // with no new work hears that the pull request holds its work.
+  test("a call with no new work gets a card when the branch is not at the recorded head", async () => {
+    const { context, state } = fakeContext()
+    const repository = context.sandbox.repository as Record<string, unknown>
+    const recorded = "8".repeat(40)
+    let live = "7".repeat(40)
+    state.record = {
+      ...state.record,
+      pullRequest: 7,
+      branchHead: recorded,
+      pushedCommit: "9".repeat(40),
+    }
+    repository.receive = async () => ({
+      base: "9".repeat(40),
+      head: "2".repeat(40),
+      baseTree: "3".repeat(40),
+      headTree: "3".repeat(40),
+      files: [],
+    })
+    repository.pullRequest = async () => ({
+      number: 7,
+      url: "https://github.com/example/repo/pull/7",
+      state: "open",
+      head: "agent/coder/1",
+      headCommit: recorded,
+    })
+    repository.branchHead = async () => live
+    const tool = createPrOpenTool()
+    const card = await tool.approval!(text, context)
+    expect(card.target).toMatchObject({ mode: "update", branchHead: recorded })
+
+    live = recorded
+    await expect(tool.approval!(text, context)).rejects.toBeInstanceOf(
+      KnownResult
+    )
   })
 })

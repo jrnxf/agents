@@ -13,6 +13,7 @@ import {
   ReconcileError,
   ToolError,
   type GitHubRecord,
+  type PullRequestTarget,
   type Received,
 } from "../define"
 import type { GitHubWrite } from "../db/github-writes"
@@ -71,11 +72,13 @@ function memoryRecords(start: GitHubRecord) {
     late: async (after) =>
       writes.findLast((write) => !write.done && write.afterOid === after) ??
       null,
-    landed: async (landed) => {
+    landed: async (landed, options) => {
       const write = writes.find((one) => same(one, landed))
       if (write !== undefined) write.done = true
       record.branchHead = landed.afterOid
-      record.pushedCommit = landed.importCommit
+      if (options?.keepPushedCommit !== true) {
+        record.pushedCommit = landed.importCommit
+      }
     },
     pullRequest: async (number) => {
       record.pullRequest = number
@@ -423,6 +426,40 @@ test("returns the run's earlier pull request when it has already closed", async 
   ).toBe(false)
 })
 
+// Bug: a crash cuts a create call after its write record, on a branch that
+// holds other work and an old pull request, and the recovery reports that
+// pull request as the result of the call.
+test("the recovery of a create call takes no pull request of a branch with other work", async () => {
+  const { github, repo, writes } = setup(
+    { tree: "0".repeat(40), parents: [base] },
+    { inherited: true }
+  )
+  github.route("pulls", () =>
+    Response.json([
+      {
+        number: 4,
+        state: "open",
+        html_url: "https://github.com/example/repo/pull/4",
+      },
+    ])
+  )
+  writes.push({
+    ...call,
+    runId: "run-1",
+    repository,
+    branch,
+    importCommit: work.head,
+    beforeOid: null,
+    afterOid: commit,
+    done: false,
+  })
+  // Not a ReconcileError: the owner decides on a rerun, and the handler
+  // tells the same work from other work.
+  const result = await repo.reconcile(call).catch((error: unknown) => error)
+  expect(result).toBeInstanceOf(Error)
+  expect(result).not.toBeInstanceOf(ReconcileError)
+})
+
 // A chat whose first call opened the pull request #1 from its branch: the
 // branch holds one commit of the service on `main`, and the workspace row
 // records it (interactive session 5.8). The follow-up adds `two.txt`.
@@ -512,7 +549,9 @@ async function updateSetup(
       receive: () => Promise.reject(new Error("not used")),
       imported: () => Promise.reject(new Error("not used")),
       blob: async (_name, sha) => new TextEncoder().encode(texts.get(sha)),
-      pin: () => Promise.reject(new Error("not used")),
+      // The mirror holds no import of an earlier run in these tests.
+      pin: () =>
+        Promise.reject(new Error("cannot update ref: nonexistent object")),
     },
     records,
     agentId: "coder",
@@ -523,16 +562,22 @@ async function updateSetup(
     ticket: null,
     inherited: true,
   })
-  const target = {
-    mode: "update" as const,
+  const target: PullRequestTarget = {
+    mode: "update",
     repository,
     branch,
     branchHead: first,
     pullRequest: 1,
   }
   const text = { title: "Add two", body: "The follow-up." }
-  const update = (key = call) =>
-    repo.updatePullRequest(followUp, text, key, target)
+  const update = (
+    key = call,
+    change: { target?: Partial<PullRequestTarget>; work?: Received } = {}
+  ) =>
+    repo.updatePullRequest(change.work ?? followUp, text, key, {
+      ...target,
+      ...change.target,
+    })
   // The writes on GitHub: objects, refs, pull requests and moves.
   const writesOnGitHub = () =>
     github!.requests.filter(
@@ -550,6 +595,7 @@ async function updateSetup(
     ref,
     head,
     commitOn,
+    followUp,
     update,
     writesOnGitHub,
   }
@@ -607,7 +653,7 @@ describe("the update of the pull request of a chat", () => {
     }))
     expect(await chat.update()).toEqual({
       url: "https://github.com/example/repo/pull/1",
-      note: "The commit is on the branch, but the pull request #1 closed before it. Nothing merged.",
+      note: "The commit is on the branch, but the pull request #1 is closed. Nothing merged.",
     })
     // One commit on the recorded head, with the title and the body.
     const head = chat.head()
@@ -642,6 +688,120 @@ describe("the update of the pull request of a chat", () => {
       note: "The commit is on the branch. The service could not read the state of the pull request #1 after the move.",
     })
     expect(chat.record.branchHead).toBe(chat.head())
+  })
+
+  // Bug: the pull request closes while the service writes the objects of
+  // the commit, one request for each file, and the branch still moves.
+  test("a pull request that closes during the commit objects gets no move", async () => {
+    const chat = await updateSetup((client) => ({
+      create: async (repo, path, body) => {
+        if (path === "git/blobs") chat.remote.pulls[0]!.state = "closed"
+        return client.create(repo, path, body)
+      },
+    }))
+    await expect(chat.update()).rejects.toThrow(
+      "The pull request #1 is closed. Start a new run for more changes."
+    )
+    expect(chat.head()).toBe(chat.first)
+    expect(chat.writes).toEqual([])
+  })
+
+  // Bug: GitHub reports the merge of the pull request with the new commit,
+  // and the call tells the model that nothing merged.
+  test("a pull request that merges with the commit after the move says so", async () => {
+    let moved = false
+    const chat = await updateSetup((client) => ({
+      moveBranch: async (repo, move) => {
+        const result = await client.moveBranch(repo, move)
+        moved = true
+        return result
+      },
+      request: (repo, path, init) =>
+        moved && path === "pulls/1"
+          ? Promise.resolve(
+              Response.json({
+                number: 1,
+                html_url: "https://github.com/example/repo/pull/1",
+                state: "closed",
+                merged: true,
+                head: { ref: branch, sha: chat.head() },
+              })
+            )
+          : client.request(repo, path, init),
+    }))
+    expect(await chat.update()).toEqual({
+      url: "https://github.com/example/repo/pull/1",
+      note: "The pull request #1 merged with this commit.",
+    })
+  })
+})
+
+// A chat whose branch holds its commit, with no pull request: a cut came
+// after the branch of the create mode and before the pull request.
+describe("the update of a chat with no pull request", () => {
+  const noPull = async (wrap?: Parameters<typeof updateSetup>[0]) => {
+    const chat = await updateSetup(wrap)
+    chat.remote.pulls.length = 0
+    chat.record.pullRequest = null
+    return chat
+  }
+
+  // Bug: another commit lands on the branch during the commit objects, and
+  // the service opens a pull request with it before its guarded move fails.
+  test("opens no pull request when the branch changes before the move", async () => {
+    const chat = await noPull((client) => ({
+      create: async (repo, path, body) => {
+        if (path === "git/blobs") {
+          chat.git(["update-ref", chat.ref, chat.commitOn(chat.first, "x.txt")])
+        }
+        return client.create(repo, path, body)
+      },
+    }))
+    await expect(
+      chat.update(call, { target: { pullRequest: null } })
+    ).rejects.toThrow("now holds a commit that this chat did not make")
+    expect(chat.remote.pulls).toEqual([])
+    expect(chat.record.branchHead).toBe(chat.first)
+  })
+
+  // Bug: with no new work, the pull request opens on a commit that lands on
+  // the branch just before it, and the call says that all went well.
+  test("with no new work, fails when the branch changed as the pull request opened", async () => {
+    const chat = await noPull((client) => ({
+      create: async (repo, path, body) => {
+        if (path === "pulls") {
+          chat.git(["update-ref", chat.ref, chat.commitOn(chat.first, "x.txt")])
+        }
+        return client.create(repo, path, body)
+      },
+    }))
+    const same = {
+      ...chat.followUp,
+      headTree: chat.followUp.baseTree,
+      files: [],
+    }
+    await expect(
+      chat.update(call, { target: { pullRequest: null }, work: same })
+    ).rejects.toThrow(
+      "The pull request #1 opened, but the branch has a commit that this chat did not make. Tell the owner."
+    )
+    expect(chat.record).toMatchObject({ pullRequest: 1 })
+  })
+
+  // Bug: a crash lost the number of the pull request of the chat, which
+  // then closed, and the next update opens a second pull request.
+  test("finds the closed pull request of the branch, and opens no second one", async () => {
+    const chat = await updateSetup()
+    chat.record.pullRequest = null
+    chat.remote.pulls[0]!.state = "closed"
+    await expect(
+      chat.update(call, { target: { pullRequest: null } })
+    ).rejects.toThrow(
+      "The pull request #1 is closed. Start a new run for more changes."
+    )
+    expect(chat.remote.pulls).toHaveLength(1)
+    expect(chat.record).toMatchObject({ pullRequest: 1 })
+    expect(chat.head()).toBe(chat.first)
   })
 })
 
@@ -733,5 +893,34 @@ describe("the recovery of an update after a crash", () => {
     expect(chat.record.branchHead).toBe(after)
     expect(chat.writes.map(({ done }) => done)).toEqual([true])
     expect(chat.writesOnGitHub()).toBe(writes)
+  })
+
+  // Bug: a move of an earlier run lands late, after the sweeper dropped the
+  // refs of that run and git pruned its import, and every later call of the
+  // chat fails on the pin of that import.
+  test("a late move of an earlier run lands when the mirror lost its import", async () => {
+    const chat = await updateSetup()
+    const late = chat.commitOn(chat.first, "earlier.txt")
+    chat.writes.push({
+      toolUseId: "toolu_0",
+      attempt: 1,
+      runId: "run-1",
+      repository,
+      branch,
+      importCommit: "e".repeat(40),
+      beforeOid: chat.first,
+      afterOid: late,
+      done: false,
+    })
+    chat.git(["update-ref", chat.ref, late])
+    await expect(chat.update()).rejects.toThrow(
+      "An earlier update of this chat landed late. Call pr.open again."
+    )
+    // The next call diffs from the pushed commit that the run pinned.
+    expect(chat.record).toMatchObject({
+      branchHead: late,
+      pushedCommit: "a".repeat(40),
+    })
+    expect(chat.writes.map(({ done }) => done)).toEqual([true])
   })
 })

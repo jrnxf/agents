@@ -269,7 +269,7 @@ function githubRecords(db: Db, runId: string, name: string): GitHubRecords {
         afterOid,
       })
     },
-    landed: (write) => landGitHubWrite(db, runId, write),
+    landed: (write, options) => landGitHubWrite(db, runId, write, options),
     pullRequest: (number) => setPullRequest(db, runId, number),
   }
 }

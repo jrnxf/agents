@@ -138,13 +138,15 @@ export async function findLateWrite(
 
 /**
  * Step 9, in one transaction: marks the write record done, and records its
- * head after and its imported commit in the workspace row of `runId`. A row
- * from before migration 0043 gets the repository of the write too.
+ * head after and its imported commit in the workspace row of `runId`. With
+ * `keepPushedCommit`, the row keeps its pushed commit. A row from before
+ * migration 0043 gets the repository of the write too.
  */
 export async function landGitHubWrite(
   db: Db,
   runId: string,
-  write: GitHubWrite
+  write: GitHubWrite,
+  options: { keepPushedCommit: boolean } = { keepPushedCommit: false }
 ): Promise<void> {
   await inTransaction(db, async (client) => {
     const tx = ormOf(client)
@@ -166,7 +168,9 @@ export async function landGitHubWrite(
         .update(workspaces)
         .set({
           branchHead: write.afterOid,
-          pushedCommit: write.importCommit,
+          ...(options.keepPushedCommit
+            ? {}
+            : { pushedCommit: write.importCommit }),
           repository: sql`coalesce(${workspaces.repository}, ${write.repository})`,
         })
         .where(eq(workspaces.runId, runId))
