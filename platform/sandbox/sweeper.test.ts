@@ -157,8 +157,6 @@ describe("the sweeper", () => {
     expect([...proxies.left]).toEqual([])
   })
 
-  // A container or a proxy that nothing knows holds memory and disk until an
-  // owner finds it by hand (criterion 45).
   // A full disk holds every new run for days, or early removal takes a
   // volume that a run works in or that a follow-up is about to copy.
   test("at low disk, removes the oldest kept volume of a succeeded run first, until the disk has room, and never a live or a held one", async () => {
@@ -215,6 +213,8 @@ describe("the sweeper", () => {
     expect((await getWorkspace(db, live))?.state).toBe("live")
   })
 
+  // A container or a proxy that nothing knows holds memory and disk until an
+  // owner finds it by hand (criterion 45).
   test("removes the containers, volumes and proxies of runs with no run row", async () => {
     const orphan = crypto.randomUUID()
     // A name that is not a run id of the database must not stop the sweep.

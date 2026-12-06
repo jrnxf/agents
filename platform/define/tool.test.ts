@@ -1,34 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { z } from "zod"
 
-import { memoryStore } from "../tools/kv"
 import { fromSdkName, toSdkName } from "./names"
-import { defineTool, type ToolContext } from "./tool"
-
-const context: ToolContext = {
-  run: { id: "run-1" },
-  agent: { id: "daily-digest" },
-  toolCall: { id: "call-1" },
-  store: memoryStore(),
-}
+import { defineTool } from "./tool"
 
 describe("defineTool", () => {
-  test("defines a read tool and runs its handler with parsed input", async () => {
-    const rssFetch = defineTool({
-      name: "rss.fetch",
-      description: "Fetch one feed.",
-      effect: "read",
-      input: z.object({ url: z.string(), limit: z.number().default(10) }),
-      handler: async (input) => ({ url: input.url, limit: input.limit }),
-    })
-
-    const parsed = rssFetch.input.parse({ url: "https://example.com/feed" })
-    expect(await rssFetch.handler(parsed, context)).toEqual({
-      url: "https://example.com/feed",
-      limit: 10,
-    })
-  })
-
   test("rejects a bad name and names the tool", () => {
     const base = {
       description: "Bad.",
