@@ -116,7 +116,8 @@ export function StartDialog() {
   const otherError = atField || atPicker ? undefined : start.error?.message
 
   const submit = () => {
-    if (start.isPending) return
+    // The picker has not shown yet, so the start waits for it.
+    if (start.isPending || (needsRepository && repositoryPick.pending)) return
     if (needsRepository && repository === null) {
       setNoRepository(true)
       repositoryRef.current?.focus()
@@ -344,7 +345,13 @@ export function StartDialog() {
             <Button type="button" variant="ghost" size="sm" onClick={close}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={start.isPending}>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={
+                start.isPending || (needsRepository && repositoryPick.pending)
+              }
+            >
               <PlayIcon />
               Start run
               <Kbd className="ml-1 bg-primary-foreground/15 text-primary-foreground">

@@ -15,6 +15,7 @@ import {
   lockWorkspaceIn,
 } from "../db/chains"
 import { getRun, lockRunIn, type RunRecord } from "../db/runs"
+import { getWorkspace, type RunWorkspace } from "../db/workspaces"
 import { pickRunModel, RunModelError, type Effort } from "../define/run-model"
 import { TOO_LARGE_MESSAGE } from "../model-proxy"
 import { followUpFork } from "../runs/chain"
@@ -38,7 +39,6 @@ import type { PoolClient } from "pg"
 
 import type { Attachments } from "../attachments/service"
 import type { Db } from "../db/pool"
-import type { RunWorkspace } from "../db/workspaces"
 import type { Registry } from "../registry"
 
 /** Why the route refuses a follow-up or a retry of a run of a chat (409). */
@@ -342,6 +342,18 @@ function followUpModel(
   }
 }
 
+/**
+ * The repository of the chat of `run`: its run row, else its workspace row.
+ * A run from before migration 0051 has it only in the workspace row, and the
+ * agent may no longer have a fixed repository to fall back on.
+ */
+export async function chatRepository(
+  db: Db,
+  run: RunRecord,
+): Promise<string | null> {
+  return run.repository ?? (await getWorkspace(db, run.id))?.repository ?? null
+}
+
 export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
   const { db } = deps
   const copyCheck = createCopyCheck(deps)
@@ -381,7 +393,7 @@ export function createFollowUps(deps: FollowUpDeps & CopyCheckDeps): FollowUps {
       try {
         return await submitFollowUp(
           deps,
-          source,
+          { ...source, repository: await chatRepository(db, source) },
           {
             trigger: { kind: "followup", detail: null },
             input: text,
