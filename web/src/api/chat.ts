@@ -113,9 +113,12 @@ function pastItems(part: ChatPart, retriedAbove: boolean): TranscriptItem[] {
     if (item.type === "failure") continue
     if (item.type === "turn") {
       if (retriedAbove && item.turn.steps.every((s) => s.reused)) continue
+      // The turn id is the message id and the key of its anchors, so it
+      // gets the prefix too.
       items.push({
         ...item,
         id: prefix + item.id,
+        turn: { ...item.turn, id: prefix + item.turn.id },
         failedStep: null,
         past: true,
       })
@@ -219,6 +222,8 @@ export function earlierRuns(
   return at === -1 ? [] : chain.slice(0, at).map((entry) => entry.id)
 }
 
+const pastParts = new WeakMap<RunView, ChatPart>()
+
 /** The parts of a chat: each earlier run with its stream, and the run of the screen. */
 export function chatParts(
   earlier: ReadonlyMap<string, { run: ApiRun; view: RunView }>,
@@ -227,11 +232,15 @@ export function chatParts(
 ): Map<string, ChatPart> {
   const parts = new Map<string, ChatPart>()
   for (const [id, { run, view }] of earlier) {
-    parts.set(id, {
-      run,
-      items: buildTranscript({ run, view, now }),
-      steps: view.steps,
-    })
+    // An earlier run has ended, so its view and its row stay the same
+    // objects, and its transcript is built once, not at each tick.
+    const cached = pastParts.get(view)
+    const part =
+      cached?.run === run
+        ? cached
+        : { run, items: buildTranscript({ run, view, now }), steps: view.steps }
+    pastParts.set(view, part)
+    parts.set(id, part)
   }
   parts.set(current.run.id, current)
   return parts

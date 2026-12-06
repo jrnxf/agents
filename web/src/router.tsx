@@ -185,8 +185,8 @@ const runRoute = createRoute({
       queryClient.ensureQueryData(agentsQuery),
     ])
     // The earlier runs of the chat show above the run (interactive session
-    // 5.1).
-    await Promise.all(
+    // 5.1). One that fails to load is left out, so it never fails the page.
+    await Promise.allSettled(
       earlierRuns(detail.chain, runId).map((id) =>
         queryClient.ensureQueryData(runQuery(id))
       )

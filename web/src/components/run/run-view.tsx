@@ -1,6 +1,6 @@
 import * as React from "react"
 import { Link } from "@tanstack/react-router"
-import { RotateCcwIcon, SquareIcon } from "lucide-react"
+import { ExternalLinkIcon, RotateCcwIcon, SquareIcon } from "lucide-react"
 import type {
   ApiChainRun,
   ApiFailedRequest,
@@ -31,7 +31,7 @@ import {
   useOptionalStartDialog,
 } from "@/app/start-dialog-state"
 import { SidebarButton } from "@/components/page"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import {
   HoverCard,
   HoverCardContent,
@@ -210,10 +210,22 @@ function RunHeader({
             </Button>
           )}
           {link !== null && (
-            <ResultLinkButton
-              link={link}
-              className="hidden h-6 px-2 text-xs @lg/header:inline-flex"
-            />
+            // A narrow header keeps the icon alone, so a phone keeps the
+            // link when the composer takes the place of the dock.
+            <a
+              href={link.url}
+              target="_blank"
+              rel="noreferrer"
+              data-result-link
+              className={cn(
+                buttonVariants({ variant: "outline", size: "xs" }),
+                "@max-lg/header:size-6 @max-lg/header:px-0"
+              )}
+            >
+              <span className="@max-lg/header:sr-only">{link.open}</span>
+              <ExternalLinkIcon aria-hidden className="text-muted-foreground" />
+              <span className="sr-only">, opens in a new tab</span>
+            </a>
           )}
         </div>
       </div>
