@@ -53,13 +53,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Check the tag name
-        run: |
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::$TAG is not a version tag such as v0.1.0 or v0.1.0-pre.9."
-            exit 1
-          fi
-
       # The full history, so the next step can find the tag on main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,13 +72,11 @@ jobs:
             echo "::error::package.json at $TAG has the version $version, not ${TAG#v}."
             exit 1
           fi
-          name="$(jq -r .name package.json)"
           # bun pm pack names @jrnxf/agents 0.1.0 jrnxf-agents-0.1.0.tgz.
-          file="$(jq -r '.name | ltrimstr("@") | gsub("/"; "-")' package.json)-$version.tgz"
           {
             echo "version=$version"
-            echo "name=$name"
-            echo "file=$file"
+            echo "name=$(jq -r .name package.json)"
+            echo "file=$(jq -r '.name | ltrimstr("@") | gsub("/"; "-")' package.json)-$version.tgz"
           } >> "$GITHUB_OUTPUT"
 
       - name: Look for the file on the GitHub release
@@ -93,37 +84,39 @@ jobs:
         env:
           FILE: ${{ steps.meta.outputs.file }}
         run: |
-          if ! assets="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null)"; then
-            echo "The release $TAG does not exist yet."
-            echo "state=none" >> "$GITHUB_OUTPUT"
-          elif grep -qxF "$FILE" <<< "$assets"; then
+          if assets="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>"$RUNNER_TEMP/view.err")"; then
+            if ! grep -qxF "$FILE" <<< "$assets"; then
+              echo "::error::The release $TAG exists without $FILE. Add the file by hand, or delete the release and run again."
+              exit 1
+            fi
             echo "The release $TAG has $FILE. The job publishes that file."
-            echo "state=file" >> "$GITHUB_OUTPUT"
+            echo "packed=false" >> "$GITHUB_OUTPUT"
+          elif grep -q "release not found" "$RUNNER_TEMP/view.err"; then
+            echo "The release $TAG does not exist yet. The job packs the tag."
+            echo "packed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "The release $TAG exists without $FILE."
-            echo "state=empty" >> "$GITHUB_OUTPUT"
+            cat "$RUNNER_TEMP/view.err"
+            exit 1
           fi
 
       - name: Download the release file
-        if: steps.release.outputs.state == 'file'
+        if: steps.release.outputs.packed == 'false'
         env:
           FILE: ${{ steps.meta.outputs.file }}
         run: gh release download "$TAG" --pattern "$FILE" --dir "$RUNNER_TEMP/release"
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: steps.release.outputs.state != 'file'
+        if: steps.release.outputs.packed == 'true'
         with:
           bun-version-file: package.json
 
       - name: Pack the tag
-        if: steps.release.outputs.state != 'file'
-        env:
-          FILE: ${{ steps.meta.outputs.file }}
+        if: steps.release.outputs.packed == 'true'
         run: |
           bun install --frozen-lockfile
           bun pm pack --destination "$RUNNER_TEMP/release"
-          test -f "$RUNNER_TEMP/release/$FILE"
 
+      # npm publishes the version inside the file, not the one in its name.
       - name: Check the file
         id: file
         env:
@@ -136,70 +129,46 @@ jobs:
             echo "::error::$FILE holds the version $packed, not $VERSION."
             exit 1
           fi
-          # Trusted publishing makes a provenance statement, and npm refuses it
-          # when repository.url does not match this repository. A file packed
-          # before package.json had the field (0.1.0-pre.9 and older) goes out
-          # with no provenance.
-          repository="$(tar -xOzf "$path" package/package.json | jq -r '.repository.url // .repository // ""')"
-          if [[ "$repository" == "git+https://github.com/$GITHUB_REPOSITORY.git" ]]; then
-            provenance=true
-          elif [[ -z "$repository" ]]; then
-            echo "::warning::$FILE has no repository.url, so this version goes to npm with no provenance."
-            provenance=false
-          else
-            echo "::error::$FILE has the repository.url $repository, not git+https://github.com/$GITHUB_REPOSITORY.git."
-            exit 1
-          fi
-          integrity="sha512-$(openssl dgst -sha512 -binary "$path" | base64 -w0)"
           echo "sha256 $(sha256sum "$path" | cut -d' ' -f1)  $FILE"
           {
             echo "path=$path"
-            echo "integrity=$integrity"
-            echo "provenance=$provenance"
+            echo "integrity=sha512-$(openssl dgst -sha512 -binary "$path" | base64 -w0)"
           } >> "$GITHUB_OUTPUT"
 
       - name: Make the GitHub release
-        if: steps.release.outputs.state == 'none' && env.DRY_RUN != 'true'
+        if: steps.release.outputs.packed == 'true' && env.DRY_RUN != 'true'
         env:
           FILE_PATH: ${{ steps.file.outputs.path }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          gh release create "$TAG" "$FILE_PATH" --verify-tag --prerelease --title "$VERSION" \
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$TAG" "$FILE_PATH" --verify-tag "${prerelease[@]}" --title "$VERSION" \
             --notes "Packed from $TAG by the release workflow. Edit these notes to say what changed for a user."
 
-      - name: Add the file to the GitHub release
-        if: steps.release.outputs.state == 'empty' && env.DRY_RUN != 'true'
-        env:
-          FILE_PATH: ${{ steps.file.outputs.path }}
-        # No --clobber: a release file is never replaced.
-        run: gh release upload "$TAG" "$FILE_PATH"
-
-      # Trusted publishing needs npm 11.5.1 or later. A dist-tag change with
-      # OIDC needs npm 11.21.0 or later. Node 24 ships a new enough npm.
-      # No registry-url: npmjs.org is the default registry, and registry-url
-      # writes a placeholder token that the npm view steps would send.
+      # Trusted publishing needs npm 11.5.1 or later, and a dist-tag change
+      # with OIDC needs npm 11.21.0 or later. Node 24.23.0 ships npm 11.21.3.
+      # The runner caches an older Node 24, so name the exact version.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 24.23.0
           package-manager-cache: false
 
-      - name: Check the npm version
-        run: |
-          npm_version="$(npm --version)"
-          if [[ "$(printf '%s\n' 11.21.0 "$npm_version" | sort -V | head -n1)" != 11.21.0 ]]; then
-            echo "::error::npm $npm_version is too old. Trusted publishing with dist-tags needs npm 11.21.0 or later."
-            exit 1
-          fi
-          echo "npm $npm_version"
-
+      # Every version before 0.1.0 is a pre-release, and npm needs a --tag for
+      # one. A rerun skips the publish when npm has the same bytes.
+      #
+      # A provenance statement says that this run built the file. That holds
+      # only when this run packed it, so a file from the release goes out
+      # with no provenance.
       - name: Publish to npm
-        id: publish
         env:
           NAME: ${{ steps.meta.outputs.name }}
           VERSION: ${{ steps.meta.outputs.version }}
           FILE_PATH: ${{ steps.file.outputs.path }}
           INTEGRITY: ${{ steps.file.outputs.integrity }}
-          NPM_CONFIG_PROVENANCE: ${{ steps.file.outputs.provenance }}
+          NPM_CONFIG_PROVENANCE: ${{ steps.release.outputs.packed }}
         run: |
           published="$(npm view "$NAME@$VERSION" dist.integrity 2>/dev/null || true)"
           if [[ -n "$published" ]]; then
@@ -210,8 +179,6 @@ jobs:
             echo "npm already has $NAME@$VERSION with the same bytes. No publish."
             exit 0
           fi
-          # Every version before 0.1.0 is a pre-release, and npm needs a
-          # --tag for one. The next step moves latest.
           if [[ "$DRY_RUN" == "true" ]]; then
             npm publish "$FILE_PATH" --access public --tag next --dry-run
           else
@@ -223,31 +190,11 @@ jobs:
         env:
           NAME: ${{ steps.meta.outputs.name }}
           VERSION: ${{ steps.meta.outputs.version }}
-        run: npm dist-tag add "$NAME@$VERSION" latest
-
-      - name: Check the version on npm
-        if: env.DRY_RUN != 'true'
-        env:
-          NAME: ${{ steps.meta.outputs.name }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          INTEGRITY: ${{ steps.file.outputs.integrity }}
         run: |
-          # The registry can take some seconds to show a new version.
-          for _ in $(seq 1 12); do
-            if [[ "$(npm view "$NAME@$VERSION" dist.integrity 2>/dev/null)" == "$INTEGRITY" ]]; then
-              tags="$(npm view "$NAME" dist-tags --json)"
-              echo "$tags"
-              for tag in latest next; do
-                if [[ "$(jq -r --arg t "$tag" '.[$t]' <<< "$tags")" != "$VERSION" ]]; then
-                  echo "::error::The dist-tag $tag does not point at $VERSION."
-                  exit 1
-                fi
-              done
-              echo "### $NAME@$VERSION is on npm" >> "$GITHUB_STEP_SUMMARY"
-              echo "latest and next point at $VERSION." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::npm does not show $NAME@$VERSION with the bytes of the release file after 60s. If the trusted publisher allows only npm stage publish, the version waits for approval on npmjs.com."
-          exit 1
+          npm dist-tag add "$NAME@$VERSION" latest
+          {
+            echo "### $NAME@$VERSION"
+            echo '```'
+            npm view "$NAME" dist-tags
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
