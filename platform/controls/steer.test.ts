@@ -577,6 +577,49 @@ describe("Send now", () => {
     expect(await reason(steerer.sendNow(run.id, steerId))).toBe("not_found")
   })
 
+  // Bug: the store lost the files of a held steer with images only, so the
+  // push again was an empty message, and the model API failed the turn.
+  test("Send now of an images-only steer whose files are gone answers with an error and pushes nothing", async () => {
+    const run = await createRun(db, {
+      agentId: "echo",
+      trigger: manual,
+      title: "Gone",
+      pool: "api",
+    })
+    await moveRun(db, run.id, "running")
+    const steerId = randomUUID()
+    await appendEvent(db, run.id, {
+      type: "steer",
+      id: steerId,
+      text: "",
+      attachments: [
+        { id: randomUUID(), name: "a.png", kind: "image", bytes: 3 },
+      ],
+      seq: 1,
+    })
+    await appendEvent(db, run.id, {
+      type: "steer.now",
+      id: steerId,
+      cut: "steer",
+      resent: [],
+      held: [steerId],
+      seq: 2,
+    })
+    const calls: unknown[] = []
+    const executor = {
+      sendNow: async (_run: string, _id: string, held?: HeldSteer) => {
+        calls.push(held)
+        return held === undefined ? "not_found" : "sending"
+      },
+      subscribeAll: () => () => undefined,
+    } as unknown as Executor
+    const attachments = { images: async () => [] } as unknown as Attachments
+    const steerer = createSteerer({ db, executor, attachments })
+
+    expect(await reason(steerer.sendNow(run.id, steerId))).toBe("files_gone")
+    expect(calls).toEqual([undefined])
+  })
+
   // Bug: the owner removes a steer that Send now pushed again, and its
   // uploads go back to unsent while the session holds them.
   test("a remove of a steer that the model read before keeps its uploads", async () => {

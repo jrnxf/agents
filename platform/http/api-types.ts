@@ -40,6 +40,7 @@ export type ApiErrorCode =
   | "removed"
   | "dropped"
   | "in_flight"
+  | "files_gone"
   // The refusals of a follow-up, and of a retry of a run of a chat
   // (interactive session 5.2). Each is a 409.
   | "not_ended"
@@ -460,7 +461,8 @@ export type RemoveSteerResponse = { id: string; state: "removed" }
 // POST /api/runs/:id/steer/:steerId/now (interactive session spec 5.3). No
 // body. 404: no run or no steer. 409 with the code "not_live", "read",
 // "removed", "dropped" or "in_flight". A held steer takes the route too: the
-// runner sends it again with no interrupt.
+// runner sends it again with no interrupt. A held steer with images only
+// whose files are gone gets 409 "files_gone", and nothing goes.
 export type SendNowResponse = { id: string; state: "sending" }
 // POST /api/runs/:id/retry (spec 5.8). Only a failed run. "step" forks the
 // failed session and reuses the steps before the failed step. "start" is a
