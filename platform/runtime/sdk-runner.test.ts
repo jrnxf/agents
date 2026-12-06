@@ -1147,6 +1147,61 @@ describe("SdkRunner", () => {
     )
   })
 
+  // Bug: "a plain steer after a /skill steer with an image waits for a
+  // steer that `claude` takes at once". The CLI reads only the last block of
+  // a message for the `/`, and the image block goes after a `/` text.
+  test("a steer after a / steer with an image reaches the CLI at once", async () => {
+    const claude = fake([
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", to: 2 },
+      { type: "wait_queued" },
+      // Time for a second message that the runner pushes at once.
+      { type: "sleep", ms: 300 },
+      { type: "mark", label: "the next model call" },
+      { type: "wait_user" },
+      { type: "wait_user" },
+      { type: "fixture", file: "text.jsonl", from: 2 },
+    ])
+    const handle = runner(claude).start({
+      agent: plainAgent,
+      run: { id: "run-0051" },
+      context,
+    })
+    const image = {
+      type: "image" as const,
+      source: {
+        type: "base64" as const,
+        media_type: "image/png" as const,
+        data: "aGk=",
+      },
+    }
+    await drain(handle, (event) => {
+      if (event.type !== "run.start") return
+      handle.steer("/marker Say the word.", {
+        id: crypto.randomUUID(),
+        refs: [],
+        images: [image],
+        lines: [],
+      })
+      handle.steer("Also the sea.")
+    })
+    const order = claude
+      .log()
+      .flatMap((entry) =>
+        entry.kind === "mark"
+          ? [entry.label]
+          : entry.kind === "user"
+            ? userTexts([entry])
+            : []
+      )
+    expect(order).toEqual([
+      "Read the note groceries.",
+      "/marker Say the word.",
+      "Also the sea.",
+      "the next model call",
+    ])
+  })
+
   // Bug: "a run never ends when `claude` starts no turn for a queued /
   // steer", as the result before it counts no queued turn.
   test("a result with a / steer that the CLI never starts ends the run after the queued wait, and the steer is undelivered", async () => {
