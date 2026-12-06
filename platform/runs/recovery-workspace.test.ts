@@ -552,7 +552,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
     })
   })
 
-  test("a stop for a deploy during the recovery wait leaves the command running, and the next start gets its end (39)", async () => {
+  test("a stop for a deploy during the recovery wait leaves the command running, and the next start gets its end", async () => {
     await freshDb()
     const { sandbox, ran } = fakeSandbox({ state: "running", output: "slow\n" })
     const { runId, bound } = await crashedRun(sandbox, "box.run", "toolu_slow")
