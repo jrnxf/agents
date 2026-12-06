@@ -111,6 +111,12 @@ jobs:
             console.log(tags.at(-1) ?? "");
           ')"
           if [[ -n "$newest" ]] && ! bun -e 'process.exit(Bun.semver.order(process.argv.at(-2), process.argv.at(-1)) > 0 ? 0 : 1)' "$version" "${newest#v}"; then
+            # A late run for an older commit, after a later commit released
+            # a higher version: nothing to fix, so the run passes.
+            if git merge-base --is-ancestor "$SHA" "refs/tags/$newest^{commit}"; then
+              echo "::warning::$newest is out on a later commit, so $tag gets no release."
+              exit 0
+            fi
             echo "::error::package.json at $SHA has the version $version, which is not above the newest tag $newest. Bump the version above ${newest#v}."
             exit 1
           fi
@@ -155,6 +161,14 @@ jobs:
       (github.event_name != 'workflow_run' || needs.tag.outputs.tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # One publish at a time over all tags, so a manual run and a run after
+    # Check never publish the same tag side by side, and the dist-tag step
+    # below reads what the run before it wrote. GitHub keeps one waiting job
+    # per group: a third publish that queues cancels the waiting one, and its
+    # tag then needs a manual run.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     # The npm environment of the repository lets in only a run from main or
     # from a v* tag, and the npm trusted publisher names it. So a workflow
     # changed on another branch cannot publish. A run after Check has the ref
@@ -303,9 +317,9 @@ jobs:
             npm publish "$FILE_PATH" --access public --tag next
           fi
 
-      # latest only moves up. Two quick version merges run side by side, and
-      # the older version can finish last. Then latest stays on the newer
-      # version, and next goes back to it from the publish above.
+      # latest only moves up. After two quick version merges, the older
+      # version can publish last. Then latest stays on the newer version, and
+      # next goes back to it from the publish above.
       - name: Point latest at the version
         if: env.DRY_RUN != 'true'
         env:

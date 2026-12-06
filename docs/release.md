@@ -31,7 +31,7 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 ## After the merge
 
 6. Wait for the Check workflow on the merge commit. It must pass. If the release changes `relay/`, check that the Cloudflare build of `agents-relay` passed.
-7. When the merge changed `version` in `package.json`, the pass of Check starts the Release workflow. It tags the merge commit and publishes the release, as "Version and tag" shows. Check its run: `gh run list --workflow release.yml --limit 3` lists it with the merge commit, and `gh run watch <run id>` follows it. It must pass, and `git ls-remote --tags origin v<version>` must show the tag on the merge commit.
+7. When the merge changed `version` in `package.json`, the pass of Check starts the Release workflow. It tags the merge commit and publishes the release, as "Version and tag" shows. Check its run: `gh run list --workflow release.yml --limit 3` lists it with the merge commit, and `gh run watch <run id>` follows it. It must pass, and `git ls-remote --tags origin v<version>` must show the tag. The tag is on the merge commit, or on a later commit of `main` when GitHub cancelled the Check of the merge commit (see step 3 of "Version and tag").
 8. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. The deploy must run `agents sandbox ensure` as the account of the service after the install and before the restart (step 5 of "The sandbox" in `docs/host.md`). It builds the sandbox image when the version of the Agent SDK or a file of `sandbox/` changed, and pulls a new proxy image, and does nothing otherwise. A run of an agent with a workspace fails at its start when the image does not fit the service. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
 
 ## A change of the Agent SDK or of Bun
@@ -101,15 +101,15 @@ A release is a version tag on `main`, a GitHub release that carries the packed a
 2. Merge it. The merge is the owner's word to release.
 3. The Check workflow runs on the merge commit. When it passes, it starts the Release workflow. Its `tag` job reads `version` in `package.json` at the commit that Check tested:
    - When the tag `v<version>` exists, it does nothing. So a merge that does not change the version releases nothing.
-   - When the version is not above the newest `v*` tag, the run fails. So the revert of a version pull request never tags an old version. Bump the version above the newest tag in a new pull request.
+   - When the version is not above the newest `v*` tag, the run fails. So the revert of a version pull request never tags an old version. Bump the version above the newest tag in a new pull request. One case passes with a warning: a late run for a commit before the newest tag. A later merge released a higher version, so this version gets no release.
    - Otherwise it makes the annotated tag `v<version>` on that commit, not on the head of `main`. A second merge can move `main` before the run starts.
 
-   A tag that a workflow pushes starts no other workflow, so the same run publishes it. If Check fails or GitHub cancels it, no tag is made. The next pass of Check on `main` tags its own commit if the version still has no tag. Watch the run with `gh run list --workflow release.yml --limit 3` and `gh run watch <run id>`, or in the Actions tab.
+   A tag that a workflow pushes starts no other workflow, so the same run publishes it. If Check fails or GitHub cancels it, no tag is made. GitHub keeps one waiting Check run on `main`, so a second quick merge cancels the waiting Check of the first. The next pass of Check on `main` tags its own commit if the version still has no tag. Watch the run with `gh run list --workflow release.yml --limit 3` and `gh run watch <run id>`, or in the Actions tab.
 4. The `release` job then does these steps, and stops at the first that fails. A tag pushed by hand (`git push origin v0.1.0-pre.7`) also starts it, with the same steps.
    1. It refuses a tag that is not on `main`, or whose `package.json` version is not the tag without its `v`.
    2. It packs the tag with `bun install --frozen-lockfile` and `bun pm pack`. The pack builds the console and the type declarations.
    3. It makes the GitHub release with the `.tgz` file. A version with a `-`, such as `0.1.0-pre.7`, is marked as a pre-release.
-   4. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version. `latest` only moves up: when npm already has a higher version as `latest`, `latest` stays, and `next` goes back to it. Two quick version merges run side by side, so the older version can finish last.
+   4. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version. `latest` only moves up: when npm already has a higher version as `latest`, `latest` stays, and `next` goes back to it. After two quick version merges, the older version can publish last. One publish runs at a time over all tags. GitHub keeps one waiting publish: a third that queues cancels the waiting one, and that tag then needs a manual run.
 
    The publish uses npm trusted publishing, so no npm token is stored. When the run packed the file, npm adds a provenance statement that links the version to the run.
 
