@@ -318,13 +318,13 @@ class SkillErrorBoundary extends React.Component<
   { onReset: () => void; children: React.ReactNode },
   { error: unknown }
 > {
-  state: { error: unknown } = { error: null }
+  override state: { error: unknown } = { error: null }
 
   static getDerivedStateFromError(error: unknown) {
     return { error }
   }
 
-  render() {
+  override render() {
     if (this.state.error === null) return this.props.children
     return (
       <>
