@@ -82,7 +82,7 @@ Read the README of that repository first, then follow its "Install" section step
 Rules:
 - Use Bun 1.4.3 or later and PostgreSQL 17. Check what I have first.
 - Ask me before you install a system package (Bun, PostgreSQL) or run `sudo`.
-- Run `npm view @jrnxf/agents dist-tags`. If the package is on npm, use `bun add --exact @jrnxf/agents@next`. If it is not, `bun add` the `.tgz` link of the newest GitHub release, as the README shows.
+- Install the app with `bun add --exact @jrnxf/agents@next`.
 - Start my project from `examples/starter`. Ask me where to put it.
 - Run the app only as `./node_modules/.bin/agents`. Never run `bunx agents`, which is a different package.
 - Never print, log or commit a secret. Never ask me for one in chat.
@@ -114,22 +114,16 @@ Then tell me to open `PUBLIC_ORIGIN` in a browser, open `hello`, give a name and
 
 Your agents live in a project of your own. Start it from [examples/starter](examples/starter), which has one agent, its test and a CI workflow. [examples/daily-digest](examples/daily-digest) is a fuller project with its own tools, a mail and tests.
 
-`@jrnxf/agents` is not on npm yet. After the first release, the install is one command in your project:
-
-```sh
-bun add --exact @jrnxf/agents@next
-```
-
-Until then, each [release](https://github.com/jrnxf/agents/releases) carries the packed app as a `.tgz` file. Install it from the link of that file:
+Copy the starter, then install the app from npm:
 
 ```sh
 git clone https://github.com/jrnxf/agents
 cp -r agents/examples/starter my-agents
 cd my-agents
-bun add https://github.com/jrnxf/agents/releases/download/v<version>/jrnxf-agents-<version>.tgz
+bun add --exact @jrnxf/agents@next
 ```
 
-Use the version of the newest release. `bun.lock` keeps the hash of the file, so CI installs the same copy. To update, `bun add` the link of a newer release.
+`bun.lock` keeps the hash of the package, so CI installs the same copy. To update, run `bun add --exact @jrnxf/agents@next` again.
 
 Check the project. The last command prints `hello`, the id of each agent it found.
 

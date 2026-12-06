@@ -94,7 +94,7 @@ Run the GitHub credential check of the event watcher spec (section 2.1), a one-t
 
 ## Version and tag
 
-A release is a version tag on `main` and a GitHub release that carries the packed app as a `.tgz` file. Until the app is on npm, each project installs the app from the link of that file.
+A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file, and the same file on npm as `@jrnxf/agents`. Each project installs the app from npm.
 
 1. Bump `version` in `package.json` and in `examples/*/package.json` in its own pull request. Before 0.1.0, the version is `0.1.0-pre.<n>`, one more than the last release.
 2. Merge it. The tag waits for the owner.
@@ -120,6 +120,14 @@ A release is a version tag on `main` and a GitHub release that carries the packe
    gh release create v0.1.0-pre.7 jrnxf-agents-0.1.0-pre.7.tgz --verify-tag --prerelease --title 0.1.0-pre.7 --notes "<what changed for a user>"
    ```
 
-6. In each project, run `bun add <link of the .tgz>`, run its checks, and commit `package.json` and `bun.lock`.
+6. The owner publishes the file of the release to npm with the tags `latest` and `next`. npm needs a `--tag` for a pre-release version. The publish needs the owner's npm login:
 
-Never replace the file of a release. A project that installed it keeps its hash in `bun.lock`, so a new file under the same link fails its next install. A fix is a new version.
+   ```sh
+   npm publish https://github.com/jrnxf/agents/releases/download/v0.1.0-pre.7/jrnxf-agents-0.1.0-pre.7.tgz --access public --tag latest
+   npm dist-tag add @jrnxf/agents@0.1.0-pre.7 next
+   npm dist-tag ls @jrnxf/agents
+   ```
+
+7. In each project, run `bun add --exact @jrnxf/agents@0.1.0-pre.7`, run its checks, and commit `package.json` and `bun.lock`.
+
+Never replace the file of a release. npm never takes a version number twice, and a project keeps the hash of the file in `bun.lock`. A fix is a new version.
