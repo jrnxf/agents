@@ -115,7 +115,7 @@ The model of the agent and each entry of `models` must have a price in the platf
 The platform adds these lines to the system prompt of each run. The prompt of an agent does not need to repeat them.
 
 - The id and the description of the agent.
-- Who reads the run. A run from a schedule, a webhook or a ticket is unattended, and no person reads its replies while it works. A run that the owner starts by hand, and each follow-up, is interactive: the owner may read the replies and send messages (see [The interactive session](#the-interactive-session)).
+- Who reads the run. A run from a schedule, a webhook or a ticket is unattended, and no person reads its replies while it works. A run that the owner starts by hand, and each follow-up, is interactive, and a retry takes the kind of the run it retries: the owner may read the replies and send messages (see [The interactive session](#the-interactive-session)).
 - The repository is in `/work/repo`, on the branch of the run.
 - `git push` does not work. With `pr.open`, the model commits its work and calls `pr.open`. Without it, no tool sends commits.
 - The network is closed, but for the hosts of `egress`.
@@ -169,7 +169,7 @@ The owner adds files with the paperclip menu, by drop or by paste.
 `/` in the box opens a menu of the skills of the repository (`.claude/skills/*/SKILL.md` at the base commit of the chat). The Skills button opens the same menu. A picked skill shows as a chip, and the text after it is its argument.
 
 - A message that starts with `/` and a word that is not a skill of the repository, such as `/clear`, reaches the model as plain text. The service adds one space before it. No built-in command of `claude` runs.
-- A skill with `user-invocable: false`, or whose name differs from its folder, is not in the menu.
+- A skill is not in the menu when it has `user-invocable: false`, when its name differs from its folder, or when its name is a built-in command or bundled skill of `claude`, such as `clear`, `compact` or `code-review`. A message that starts with such a name reaches the model as plain text.
 
 ### Model and effort
 

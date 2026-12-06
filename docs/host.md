@@ -244,7 +244,7 @@ The owner can attach images and other files to the messages of a run. The servic
 | One message | 5 files |
 | One chat | 10 images, 16 MiB of images and 100 MiB of other files, over all its runs |
 | Uploads that no message names yet | 1 GiB in all |
-| Upload request | 26 MiB at most, with a `Content-Length`. Every other route has a limit of 64 KiB, or 68 KiB for the agent store |
+| Upload request | 26 MiB at most, with a `Content-Length`. Every other route reads at most 64 KiB of body, or 68 KiB for the agent store |
 
 The values are in `platform/attachments/limits.ts`. The page checks them first, and the service checks them again.
 
