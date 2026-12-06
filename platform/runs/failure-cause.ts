@@ -11,6 +11,7 @@ import {
 import type { Db } from "../db/pool"
 import type { Pool } from "../define"
 import type { RunFailure } from "../runtime/runner"
+import { statusOf } from "./error-status"
 import type { FailureKind } from "./lifecycle"
 
 export const failureLayers = [
@@ -205,28 +206,6 @@ export function failureClass(
   if (status === 402 && cause.layer === "model_api") return "credential"
   if (status === 429 || status >= 500) return "unreachable"
   return "input"
-}
-
-// The status that the model API gives each error type (its errors page).
-// An error event inside a stream comes after the status 200 of the reply,
-// so the class takes the status of its type.
-const statusOfErrorType: Record<string, number> = {
-  authentication_error: 401,
-  billing_error: 402,
-  permission_error: 403,
-  rate_limit_error: 429,
-  api_error: 500,
-  timeout_error: 504,
-  overloaded_error: 529,
-}
-
-function statusOf(
-  cause: Pick<FailureCause, "layer" | "status" | "errorType">
-): FailureStatus {
-  const { status, errorType } = cause
-  if (cause.layer !== "model_api" || typeof status !== "number") return status
-  if (status >= 400 || errorType === null) return status
-  return statusOfErrorType[errorType] ?? status
 }
 
 /** The facts that a failure site knows. Each is optional. */
