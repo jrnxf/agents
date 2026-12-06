@@ -94,10 +94,10 @@ Run the GitHub credential check of the event watcher spec (section 2.1), a one-t
 
 ## Version and tag
 
-A release is a version tag on `main` and a GitHub release that carries the packed app as a `.tgz` file. Until the app is on npm, each project installs the app from the link of that file.
+A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file, and the same file on npm as `@jrnxf/agents`. Each project installs the app from npm. The Release workflow (`.github/workflows/release.yml`) makes the release and publishes it when a version tag is pushed.
 
 1. Bump `version` in `package.json` and in `examples/*/package.json` in its own pull request. Before 0.1.0, the version is `0.1.0-pre.<n>`, one more than the last release.
-2. Merge it. The tag waits for the owner.
+2. Merge it. The tag waits for the owner. Wait for the Check workflow on the merge commit. It must pass.
 3. Tag the merge commit and push the tag:
 
    ```sh
@@ -105,21 +105,34 @@ A release is a version tag on `main` and a GitHub release that carries the packe
    git push origin v0.1.0-pre.7
    ```
 
-4. Pack the tag in a clean worktree, so no local change goes into the tarball. The pack builds the console and the type declarations:
+4. The push starts the Release workflow. It does these steps, and stops at the first that fails:
+   1. It refuses a tag that is not on `main`, or whose `package.json` version is not the tag without its `v`.
+   2. It packs the tag with `bun install --frozen-lockfile` and `bun pm pack`. The pack builds the console and the type declarations.
+   3. It makes the GitHub release with the `.tgz` file. A version with a `-`, such as `0.1.0-pre.7`, is marked as a pre-release.
+   4. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version.
 
-   ```sh
-   git worktree add ../agents-release v0.1.0-pre.7
-   cd ../agents-release
-   bun install --frozen-lockfile
-   bun pm pack
-   ```
+   The publish uses npm trusted publishing, so no npm token is stored. When the run packed the file, npm adds a provenance statement that links the version to the run. Watch the run with `gh run watch`, or in the Actions tab.
 
-5. Make the release with the tarball, then remove the worktree:
+5. Edit the notes of the release to say what changed for a user.
+6. Check npm. `npm view @jrnxf/agents dist-tags` must show the new version for `latest` and `next`.
+7. In each project, run `bun add --exact @jrnxf/agents@0.1.0-pre.7`, run its checks, and commit `package.json` and `bun.lock`.
 
-   ```sh
-   gh release create v0.1.0-pre.7 jrnxf-agents-0.1.0-pre.7.tgz --verify-tag --prerelease --title 0.1.0-pre.7 --notes "<what changed for a user>"
-   ```
+Never replace the file of a release. npm never takes a version number twice, and a project keeps the hash of the file in `bun.lock`. A fix is a new version.
 
-6. In each project, run `bun add <link of the .tgz>`, run its checks, and commit `package.json` and `bun.lock`.
+### Run a release again
 
-Never replace the file of a release. A project that installed it keeps its hash in `bun.lock`, so a new file under the same link fails its next install. A fix is a new version.
+Run the workflow by hand for a tag that exists, for example after a failed publish. If the release already has the `.tgz` file, the run publishes that file with no provenance, because this run did not build it. If npm already has the version with the same bytes, it skips the publish and only sets the dist-tags. Do a dry run first. It makes no release and runs `npm publish --dry-run`:
+
+```sh
+gh workflow run release.yml -f tag=v0.1.0-pre.7 -f dry_run=true
+gh workflow run release.yml -f tag=v0.1.0-pre.7
+```
+
+### The npm trusted publisher
+
+The package settings on npmjs.com name this repository, the workflow file `release.yml` and the environment `npm`. They allow `npm publish` and `npm dist-tag`. The `npm` environment of the repository (Settings, then Environments) lets in only a run from `main` or from a `v*` tag, so a workflow changed on another branch cannot publish. Releases are immutable (Settings, then General, then Releases), so GitHub never lets a release file change. A new trusted publisher expires if it does not publish within 2 days, so add it shortly before a release. If the trusted publisher fails, the owner can publish the file of the release with their own npm login:
+
+```sh
+npm publish https://github.com/jrnxf/agents/releases/download/v0.1.0-pre.7/jrnxf-agents-0.1.0-pre.7.tgz --access public --tag next
+npm dist-tag add @jrnxf/agents@0.1.0-pre.7 latest
+```
