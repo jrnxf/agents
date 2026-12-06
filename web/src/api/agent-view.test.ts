@@ -113,6 +113,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     effort: null,
     resultLevel: null,
     resultUrl: null,
+    pullRequest: null,
     workspace: null,
     attachments: [],
     failedStep: null,

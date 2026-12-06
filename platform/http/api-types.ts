@@ -233,6 +233,12 @@ export type ApiRun = {
   // or null. A list and a detail of runs give it. The answer of a control
   // has null.
   resultUrl: string | null
+  // The pull request of the chat, from the workspace row of the run
+  // (interactive session spec 5.8). A follow-up and a retry copy it, so each
+  // run of a chat names the same one, also a run that failed. Null before the
+  // first pull request of the chat, for a run with no workspace, and for a row
+  // from before migration 0043, which has no repository.
+  pullRequest: ApiPullRequest | null
   // What is left of the workspace of the run. Null for a run with none, and
   // in the answer of a control.
   workspace: ApiRunWorkspace | null
@@ -368,6 +374,13 @@ export type ApiFailedRequest = {
   errorType: string | null
   upstreamRequestId: string | null
   error: string | null
+}
+
+export type ApiPullRequest = {
+  number: number
+  // https://github.com/<repository>/pull/<number>
+  url: string
+  branch: string
 }
 
 export type ApiRunWorkspace = {

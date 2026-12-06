@@ -1,0 +1,238 @@
+// The runs of a chat as one transcript (interactive session spec 5.1). A
+// chat is a list of runs: the first run, then each follow-up and each retry.
+// The run screen shows the runs up to its own run, in the order of the chain,
+// with a marker at each follow-up and each retry.
+
+import type { ApiChainRun, ApiRun } from "@platform/http/api-types"
+
+import type { RunView, StreamStep } from "./sse"
+import {
+  buildTranscript,
+  timeLabel,
+  type ChatPullRequest,
+  type RunLink,
+  type TranscriptItem,
+} from "./transcript"
+
+/** One run of the chat: its row and its transcript. */
+export type ChatPart = {
+  run: ApiRun
+  items: TranscriptItem[]
+  /** The steps of its stream, for the pull request card. */
+  steps: readonly StreamStep[]
+}
+
+const pullUrl = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)$/
+const pullUrlIn = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/
+
+function linkOf(run: ApiRun): RunLink {
+  return { runId: run.id, number: run.number }
+}
+
+/** The `pr.open` calls that ended well, with the URL that each one gave. */
+function prCalls(steps: readonly StreamStep[]) {
+  return steps.flatMap((step) => {
+    if (step.toolName !== "pr.open" || step.status !== "done") return []
+    const url = step.output === null ? undefined : pullUrlIn.exec(step.output)
+    const input = step.input
+    const title =
+      input !== null &&
+      typeof input === "object" &&
+      !Array.isArray(input) &&
+      typeof input.title === "string"
+        ? input.title
+        : null
+    return [{ url: url?.[0] ?? null, title }]
+  })
+}
+
+/**
+ * The pull request of the chat. The workspace row of each run names it, so
+ * the newest run that names one gives its number and branch. A live run that
+ * just opened it has only the result of its `pr.open` call so far, and an
+ * old run has only its result link.
+ */
+export function chatPullRequest(
+  parts: readonly ChatPart[]
+): ChatPullRequest | null {
+  let found: Omit<ChatPullRequest, "title" | "openedIn" | "updatedIn"> | null =
+    null
+  for (const { run, steps } of parts) {
+    if (run.pullRequest !== null) {
+      found = { ...run.pullRequest }
+      continue
+    }
+    const url =
+      prCalls(steps).findLast((call) => call.url !== null)?.url ?? run.resultUrl
+    const number = url === null ? undefined : pullUrl.exec(url)?.[1]
+    if (url !== null && number !== undefined) {
+      found = { number: Number(number), url, branch: found?.branch ?? null }
+    }
+  }
+  if (found === null) return null
+  // The run that opened it is the first one that names it. A follow-up copies
+  // the record of its chat, so each later run with a `pr.open` call updated it.
+  const opener = parts.find(
+    ({ run, steps }) =>
+      prCalls(steps).length > 0 ||
+      run.pullRequest !== null ||
+      (run.resultUrl !== null && pullUrl.test(run.resultUrl))
+  )
+  if (opener === undefined) return null
+  const title =
+    parts.flatMap(({ steps }) => prCalls(steps)).find((c) => c.title !== null)
+      ?.title ?? null
+  const updatedIn = parts
+    .filter((part) => part !== opener && prCalls(part.steps).length > 0)
+    .map((part) => linkOf(part.run))
+  return { ...found, title, openedIn: linkOf(opener.run), updatedIn }
+}
+
+/** "You cancelled run #43", "Run #43 failed · the reason", or null. */
+function endMarker(run: ApiRun): string | null {
+  if (run.state === "cancelled") return `You cancelled run #${run.number}`
+  if (run.state !== "failed") return null
+  const at = run.failedStep === null ? "" : ` at step ${run.failedStep}`
+  return [`Run #${run.number} failed${at}`, run.failureMessage]
+    .filter((part) => part !== null && part !== "")
+    .join(" · ")
+}
+
+/**
+ * The items of an earlier run, as history: no card of it takes an action,
+ * and its ids get the run id, so they differ from the ids of the run of the
+ * screen. A retry shows below the run that it retries, so it leaves out the
+ * task and the steps that it copied from that run.
+ */
+function pastItems(part: ChatPart, retriedAbove: boolean): TranscriptItem[] {
+  const { run } = part
+  const prefix = `${run.id}:`
+  const items: TranscriptItem[] = []
+  for (const item of part.items) {
+    if (retriedAbove && item.type === "user" && item.id === "task") continue
+    if (item.type === "failure") continue
+    if (item.type === "turn") {
+      if (retriedAbove && item.turn.steps.every((s) => s.reused)) continue
+      items.push({
+        ...item,
+        id: prefix + item.id,
+        failedStep: null,
+        past: true,
+      })
+      continue
+    }
+    items.push({ ...item, id: prefix + item.id })
+  }
+  const end = endMarker(run)
+  if (end !== null) {
+    items.push({
+      type: "marker",
+      id: `${prefix}end`,
+      text: end,
+      link: linkOf(run),
+    })
+  }
+  return items
+}
+
+/**
+ * The transcript of the run of the screen with the runs of its chat before
+ * it. `chain` lists the runs of the chat in the order of creation, and `parts`
+ * holds the row and the items of each run up to the run of the screen. A run
+ * of the chain with no part yet is left out.
+ */
+export function chatTranscript(input: {
+  chain: readonly ApiChainRun[]
+  runId: string
+  parts: ReadonlyMap<string, ChatPart>
+  now: number
+}): TranscriptItem[] {
+  const { chain, runId, parts, now } = input
+  const current = parts.get(runId)
+  if (current === undefined) return []
+  const at = chain.findIndex((entry) => entry.id === runId)
+  // A run from before the chain, or a chain that the API did not send.
+  if (at === -1) return current.items
+  const shown = chain
+    .slice(0, at + 1)
+    .flatMap((entry) => parts.get(entry.id) ?? [])
+  const numbers = new Map(chain.map((entry) => [entry.id, entry.number]))
+  const pr = chatPullRequest(shown)
+  const items: TranscriptItem[] = []
+  shown.forEach((part, index) => {
+    const { run } = part
+    const own = run.id === runId
+    const continues =
+      run.continues === null ? undefined : numbers.get(run.continues)
+    if (index > 0 && run.trigger.kind === "followup") {
+      items.push({
+        type: "marker",
+        id: own ? "followup" : `${run.id}:followup`,
+        text: [
+          continues === undefined
+            ? `Run #${run.number} continues the chat`
+            : `Run #${run.number} continues run #${continues}`,
+          timeLabel(run.startedAt ?? run.createdAt, now),
+        ].join(" · "),
+        ...(own ? {} : { link: linkOf(run) }),
+      })
+    }
+    const retriedAbove =
+      run.retryOf !== null &&
+      shown.some((other) => other.run.id === run.retryOf)
+    if (own) {
+      items.push(
+        ...part.items.filter(
+          (item) =>
+            !retriedAbove ||
+            !(
+              (item.type === "user" && item.id === "task") ||
+              (item.type === "turn" && item.turn.steps.every((s) => s.reused))
+            )
+        )
+      )
+    } else {
+      items.push(...pastItems(part, retriedAbove))
+    }
+    if (pr !== null && pr.openedIn.runId === run.id) {
+      items.push({ type: "pr", id: own ? "pr" : `${run.id}:pr`, pr })
+    }
+  })
+  const tip = chain.at(-1)
+  if (tip !== undefined && tip.id !== runId) {
+    items.push({
+      type: "marker",
+      id: "chat-goes-on",
+      text: `The chat goes on in run #${tip.number}`,
+      link: { runId: tip.id, number: tip.number },
+    })
+  }
+  return items
+}
+
+/** The ids of the runs of the chain before the run of the screen, in order. */
+export function earlierRuns(
+  chain: readonly ApiChainRun[],
+  runId: string
+): string[] {
+  const at = chain.findIndex((entry) => entry.id === runId)
+  return at === -1 ? [] : chain.slice(0, at).map((entry) => entry.id)
+}
+
+/** The parts of a chat: each earlier run with its stream, and the run of the screen. */
+export function chatParts(
+  earlier: ReadonlyMap<string, { run: ApiRun; view: RunView }>,
+  current: ChatPart,
+  now: number
+): Map<string, ChatPart> {
+  const parts = new Map<string, ChatPart>()
+  for (const [id, { run, view }] of earlier) {
+    parts.set(id, {
+      run,
+      items: buildTranscript({ run, view, now }),
+      steps: view.steps,
+    })
+  }
+  parts.set(current.run.id, current)
+  return parts
+}

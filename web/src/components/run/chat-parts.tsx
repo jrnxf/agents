@@ -1,0 +1,281 @@
+import { ArrowUpRightIcon, GitPullRequestIcon } from "lucide-react"
+import type { ApiRun } from "@platform/http/api-types"
+
+import { cn } from "@/lib/utils"
+import type { ChatPullRequest } from "@/api/transcript"
+import { Button, buttonVariants } from "@/components/ui/button"
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover"
+
+/* ------------------------------------------------------------------
+   The sandbox chip
+------------------------------------------------------------------ */
+
+type Sandbox =
+  | { kind: "starting" | "running" | "stopped" }
+  | { kind: "kept"; keepUntil: string | null }
+  | { kind: "removed"; reason: "keep_time" | "disk" | "follow_up" | null }
+
+/**
+ * The state of the sandbox of a run (interactive session spec 5.7). A live
+ * run reads its `sandbox` events. After the end, the run writes no more
+ * events, so the workspace row of the run gives the state.
+ */
+export function sandboxOf(
+  run: ApiRun,
+  container: "starting" | "running" | "stopped" | null,
+  live: boolean
+): Sandbox | null {
+  const workspace = run.workspace
+  if (live) {
+    const state = container ?? workspace?.container ?? null
+    return state === null ? null : { kind: state }
+  }
+  if (workspace === null) return null
+  if (workspace.state === "removed") {
+    return { kind: "removed", reason: workspace.removedReason }
+  }
+  // An ended run keeps its row live for a moment, until the end keeps it.
+  return { kind: "kept", keepUntil: workspace.keepUntil }
+}
+
+/** "6d", "18h" or "40m" until the time: no space, as every time of the UI. */
+function leftLabel(iso: string, now: number): string {
+  const ms = Math.max(0, Date.parse(iso) - now)
+  if (ms >= 86_400_000) return `${Math.floor(ms / 86_400_000)}d`
+  if (ms >= 3_600_000) return `${Math.floor(ms / 3_600_000)}h`
+  return `${Math.max(1, Math.floor(ms / 60_000))}m`
+}
+
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+]
+const pad = (n: number) => String(n).padStart(2, "0")
+
+/** "Dec 12, 13:05", in local time. */
+function dayTime(iso: string): string {
+  const d = new Date(iso)
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+const REMOVED: Record<
+  "keep_time" | "disk" | "follow_up" | "none",
+  { chip: string; detail: string }
+> = {
+  keep_time: {
+    chip: "Sandbox removed",
+    detail: "The keep time ended, so the service removed the workspace.",
+  },
+  disk: {
+    chip: "Sandbox removed",
+    detail: "The disk was low, so the service removed the oldest workspace.",
+  },
+  follow_up: {
+    chip: "Sandbox moved",
+    detail: "A follow-up goes on in a copy of this workspace.",
+  },
+  none: { chip: "Sandbox removed", detail: "The workspace is gone." },
+}
+
+function chipText(sandbox: Sandbox, now: number): string {
+  switch (sandbox.kind) {
+    case "starting":
+      return "Starting"
+    case "running":
+      return "Sandbox on"
+    case "stopped":
+      return "Sandbox stopped"
+    case "kept":
+      return sandbox.keepUntil === null
+        ? "Sandbox kept"
+        : `Sandbox kept ${leftLabel(sandbox.keepUntil, now)}`
+    case "removed":
+      return REMOVED[sandbox.reason ?? "none"].chip
+  }
+}
+
+function containerText(sandbox: Sandbox): string {
+  switch (sandbox.kind) {
+    case "starting":
+      return "Starting"
+    case "running":
+      return "Running"
+    case "stopped":
+      return "Stopped, uses no memory"
+    case "kept":
+    case "removed":
+      return "Removed at the end of the run"
+  }
+}
+
+function noteText(sandbox: Sandbox, followUp: boolean): string {
+  if (sandbox.kind === "removed") {
+    return REMOVED[sandbox.reason ?? "none"].detail
+  }
+  if (sandbox.kind === "kept" || sandbox.kind === "stopped") {
+    return followUp
+      ? "A message starts a follow-up in a copy of the workspace. It resumes the session."
+      : "The files stay as the run left them."
+  }
+  return "The container of this run, with its workspace."
+}
+
+/**
+ * AI Elements: a chip on Popover. It says if the container runs, and how
+ * long the workspace stays.
+ */
+export function SandboxChip({
+  sandbox,
+  now,
+  followUp,
+}: {
+  sandbox: Sandbox
+  now: number
+  /** True when a message here starts a follow-up. */
+  followUp: boolean
+}) {
+  const gone = sandbox.kind === "removed"
+  return (
+    <Popover>
+      <PopoverTrigger
+        data-slot="sandbox-chip"
+        data-sandbox={sandbox.kind}
+        render={
+          <Button
+            variant="outline"
+            size="xs"
+            className="gap-1.5 font-normal num"
+          />
+        }
+      >
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            sandbox.kind === "running" && "bg-live-dot",
+            sandbox.kind === "starting" && "animate-pulse bg-attn-dot",
+            (sandbox.kind === "stopped" || sandbox.kind === "kept") &&
+              "bg-muted-foreground/50",
+            gone && "border border-muted-foreground/50"
+          )}
+        />
+        {chipText(sandbox, now)}
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72">
+        <PopoverHeader>
+          <PopoverTitle>Sandbox</PopoverTitle>
+          <PopoverDescription className="text-xs">
+            The container and the workspace of this run.
+          </PopoverDescription>
+        </PopoverHeader>
+        <div className="flex flex-col gap-2 text-xs leading-5">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+            <dt className="text-muted-foreground">Container</dt>
+            <dd>{containerText(sandbox)}</dd>
+            <dt className="text-muted-foreground">Workspace</dt>
+            <dd>
+              {gone ? "Removed" : <span className="font-mono">/work/repo</span>}
+            </dd>
+            {sandbox.kind === "kept" && sandbox.keepUntil !== null && (
+              <>
+                <dt className="text-muted-foreground">Kept until</dt>
+                <dd className="num">
+                  {dayTime(sandbox.keepUntil)} (
+                  {leftLabel(sandbox.keepUntil, now)})
+                </dd>
+              </>
+            )}
+          </dl>
+          <p className="text-muted-foreground">{noteText(sandbox, followUp)}</p>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/* ------------------------------------------------------------------
+   The pull request card
+------------------------------------------------------------------ */
+
+function updatedWords(pr: ChatPullRequest): string | null {
+  const runs = pr.updatedIn.map((link) => `#${link.number}`)
+  if (runs.length === 0) return null
+  const last = runs.pop()
+  return runs.length === 0
+    ? `Updated by run ${last}`
+    : `Updated by runs ${runs.join(", ")} and ${last}`
+}
+
+/**
+ * The pull request of the chat. A follow-up adds a commit to it, so the card
+ * stays after the run that opened it and names the runs that updated it.
+ */
+export function PrCard({ pr }: { pr: ChatPullRequest }) {
+  const updated = updatedWords(pr)
+  return (
+    <div
+      data-slot="pr-card"
+      className="flex w-full max-w-lg items-center gap-3 rounded-xl border bg-card py-2.5 pr-3 pl-2.5"
+    >
+      <span
+        aria-hidden
+        className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-live-soft text-live"
+      >
+        <GitPullRequestIcon className="size-4" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-sm leading-5 font-medium">
+          {pr.title ?? `Pull request #${pr.number}`}
+        </span>
+        <span className="truncate text-xs leading-4 text-muted-foreground">
+          <span className="num">#{pr.number}</span>
+          {pr.branch !== null && (
+            <>
+              {" · "}
+              <span className="font-mono">{pr.branch}</span>
+            </>
+          )}
+          {updated !== null && (
+            <>
+              {" · "}
+              <span className="num">{updated}</span>
+            </>
+          )}
+        </span>
+      </span>
+      {/* Not a Button: Base UI would give the link the role of a button. */}
+      <a
+        href={pr.url}
+        target="_blank"
+        rel="noreferrer"
+        className={cn(
+          buttonVariants({ variant: "outline", size: "sm" }),
+          "shrink-0"
+        )}
+      >
+        Open
+        <ArrowUpRightIcon aria-hidden />
+        <span className="sr-only">
+          pull request #{pr.number}, opens in a new tab
+        </span>
+      </a>
+    </div>
+  )
+}

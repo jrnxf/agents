@@ -1087,6 +1087,70 @@ export function useRunStream(runId: string): {
   return { view, connection }
 }
 
+/** The stream state of one earlier run of a chat. */
+export type ChainStream = { view: RunView; connection: Connection }
+
+type ChainAction =
+  | { runId: string; frame: RunStreamFrame }
+  | { runId: string; connection: Connection }
+
+function reduceChainStreams(
+  streams: ReadonlyMap<string, ChainStream>,
+  action: ChainAction
+): ReadonlyMap<string, ChainStream> {
+  const old = streams.get(action.runId) ?? {
+    view: initialRunView(),
+    connection: "connecting" as const,
+  }
+  const next = new Map(streams)
+  next.set(
+    action.runId,
+    "frame" in action
+      ? { ...old, view: reduceRunView(old.view, action.frame) }
+      : { ...old, connection: action.connection }
+  )
+  return next
+}
+
+/**
+ * The states of the earlier runs of a chat, by run id (interactive session
+ * spec 5.1). Each earlier run has ended, so each stream sends its stored
+ * events, then `end`, and closes. A run whose stream has not ended is not in
+ * the map yet, so the caller can wait for all of them.
+ */
+export function useChainStreams(
+  runIds: readonly string[]
+): ReadonlyMap<string, ChainStream> {
+  const [streams, dispatch] = React.useReducer(
+    reduceChainStreams,
+    new Map<string, ChainStream>()
+  )
+  const ids = runIds.join(",")
+  React.useEffect(() => {
+    if (ids === "") return
+    const stops = ids.split(",").map((runId) => {
+      // An ended run sends all its events at once, so a reconnect starts
+      // from the last one that came.
+      let lastSeq = 0
+      return openStream({
+        url: () => runStreamUrl(runId, lastSeq),
+        names: runEventNames,
+        probe: () => runProbeUrl(runId),
+        onFrame: (name, event) => {
+          const frame = parseRunFrame(name, event.data)
+          if (frame === null) return "continue"
+          if (frame.id !== undefined) lastSeq = Math.max(lastSeq, frame.id)
+          dispatch({ runId, frame: { ...frame, at: Date.now() } })
+          return frame.data.type === "end" ? "stop" : "continue"
+        },
+        onConnection: (connection) => dispatch({ runId, connection }),
+      })
+    })
+    return () => stops.forEach((stop) => stop())
+  }, [ids])
+  return streams
+}
+
 /**
  * The live runs: queued, running and waiting. `onRunChange` runs for each
  * `run` frame, so the caller can refresh its stored lists. `onResync` runs

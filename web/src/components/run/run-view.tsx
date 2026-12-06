@@ -2,6 +2,7 @@ import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import { RotateCcwIcon, SquareIcon } from "lucide-react"
 import type {
+  ApiChainRun,
   ApiFailedRequest,
   ApiRun,
   ApiRunState,
@@ -13,20 +14,15 @@ import {
   approvalCards,
   buildTranscript,
   contextTokens,
-  formatAmount,
   formatCount,
   headLine,
   itemIdOfStep,
-  liveTotals,
-  metaLine,
-  minutesLabel,
   runStateOf,
   runTurns,
   toolArgument,
-  workedMs,
   type ApprovalCardState,
 } from "@/api/transcript"
-import { runSplit, type Turn } from "@/api/turns"
+import { chatParts, chatTranscript } from "@/api/chat"
 import { useCancelRun } from "@/api/queries"
 import { failureOf, failureView } from "@/api/failure"
 import { type ResultLink, resultLink, runStatusOf } from "@/api/view"
@@ -56,6 +52,7 @@ import {
   type PinnedTarget,
 } from "./pinned-bar"
 import { ResultIcon } from "./status"
+import { SandboxChip, sandboxOf } from "./chat-parts"
 import type { FailureContext } from "./retry-card"
 import { ResultLinkButton } from "./steps"
 import { Transcript } from "./transcript"
@@ -72,12 +69,16 @@ export type RunViewProps = {
   /** The model of the agent, for a run with no `run.start` event yet. */
   agentModel: string | null
   connection: Connection
+  /**
+   * The runs of the chat, in order, and the earlier ones with their streams
+   * (interactive session spec 5.1). With none, the screen shows the run
+   * alone.
+   */
+  chat?: {
+    chain: readonly ApiChainRun[]
+    earlier: ReadonlyMap<string, { run: ApiRun; view: RunStream }>
+  }
   className?: string
-}
-
-/** "41s" under a minute, "4m 12s" from there on. */
-function shortTime(ms: number) {
-  return ms < 59_500 ? `${Math.round(ms / 1000)}s` : minutesLabel(ms)
 }
 
 /** "1,664" below ten thousand, "44.9k" from there on. */
@@ -117,46 +118,6 @@ function ContextChip({ tokens }: { tokens: number }) {
   )
 }
 
-/**
- * Where the time of the run went: the model wrote, or the tools ran. The two
- * add up to the time in the head line, because they are sums of the turns.
- */
-function TimeBar({ turns }: { turns: readonly Turn[] }) {
-  const split = runSplit(turns)
-  const total = split.modelMs + split.toolMs
-  if (total <= 0) return null
-  const model = (split.modelMs / total) * 100
-  const tokens = split.inputTokens + split.outputTokens
-  return (
-    <div data-slot="time-bar" className="mt-2">
-      <div
-        role="img"
-        aria-label={`Model ${shortTime(split.modelMs)}, tools ${shortTime(split.toolMs)}`}
-        className="flex h-1.5 overflow-hidden rounded-[3px] bg-track"
-      >
-        <span className="bg-model" style={{ width: `${model}%` }} />
-        <span className="bg-tool" style={{ width: `${100 - model}%` }} />
-      </div>
-      <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-0.5 text-xs leading-5 text-muted-foreground num">
-        <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="size-2 rounded-[2px] bg-model" />
-          Model {shortTime(split.modelMs)}
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="size-2 rounded-[2px] bg-tool" />
-          Tools {shortTime(split.toolMs)}
-        </span>
-        {tokens > 0 && (
-          <span>
-            ~{compactCount(split.inputTokens)} in ·{" "}
-            {compactCount(split.outputTokens)} out
-          </span>
-        )}
-      </div>
-    </div>
-  )
-}
-
 /** The result sentence of a run that passed, else its title. */
 function headTitle(run: ApiRun, state: ApiRunState) {
   return state === "succeeded" && run.resultSentence !== null
@@ -164,78 +125,62 @@ function headTitle(run: ApiRun, state: ApiRunState) {
     : run.title
 }
 
+/**
+ * The slim header of the mock: the state, the title, one line of facts, and
+ * the chips and actions of the run.
+ */
 function RunHeader({
   run,
   state,
   view,
-  turns,
   model,
   now,
+  continues,
+  followUp,
 }: {
   run: ApiRun
   state: ApiRunState
   view: RunStream
-  turns: readonly Turn[]
   model: string | null
   now: number
+  /** The number of the run that this follow-up continues. */
+  continues: number | null
+  followUp: boolean
 }) {
   const context = contextTokens(view.steps)
   const cancel = useCancelRun(run.id)
   const head = headLine({ run, view, model, now })
   const link = state === "succeeded" ? resultLink(run.resultUrl) : null
+  const live = state === "running" || state === "waiting"
+  const sandbox = sandboxOf(
+    run,
+    view.container,
+    !view.ended && (live || state === "queued")
+  )
   return (
     <header
       data-slot="run-header"
-      className="shrink-0 border-b px-4 py-2.5 md:px-5 md:pt-3 md:pb-3"
+      className="@container/header shrink-0 border-b px-4 md:px-5"
     >
-      <div className="mx-auto w-full max-w-3xl">
-        <div className="flex min-h-7 items-center gap-2">
-          <SidebarButton />
-          <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground">
+      <div className="mx-auto flex min-h-14 w-full max-w-3xl items-center gap-2.5 py-2">
+        <SidebarButton />
+        <ResultIcon status={runStatusOf(state)} level={run.resultLevel} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <h1 className="truncate text-sm leading-5 font-medium tracking-[-0.005em] text-foreground">
+            {headTitle(run, state)}
+          </h1>
+          <p className="truncate text-xs leading-4 text-muted-foreground num">
+            <span className="font-medium text-foreground">{head.lead}</span>
+            {" · "}
             <Link
               to="/agents/$agentId"
               params={{ agentId: run.agentId }}
-              className="truncate rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               {run.agentId}
             </Link>
-            <span className="text-muted-foreground/50">/</span>
-            <span className="whitespace-nowrap text-foreground">
-              run #{run.number}
-            </span>
-          </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            {context !== null && (
-              <span className="hidden md:contents">
-                <ContextChip tokens={context} />
-              </span>
-            )}
-            {(state === "running" || state === "waiting") && (
-              <Button
-                variant="ghost"
-                size="xs"
-                className="text-muted-foreground"
-                disabled={cancel.isPending}
-                onClick={() => cancel.mutate()}
-              >
-                <SquareIcon className="fill-current" />
-                Cancel run
-              </Button>
-            )}
-          </div>
-        </div>
-        <div className="hidden md:block">
-          <div className="mt-1.5 flex items-start gap-2.5">
-            <span className="flex h-6 items-center">
-              <ResultIcon status={runStatusOf(state)} level={run.resultLevel} />
-            </span>
-            <h1 className="min-w-0 flex-1 text-base leading-6 font-semibold tracking-[-0.01em] text-foreground">
-              {headTitle(run, state)}
-            </h1>
-            {link !== null && <ResultLinkButton link={link} />}
-          </div>
-          <p className="mt-1 pl-[1.625rem] text-[0.8125rem] leading-5 text-muted-foreground num">
-            <span className="font-semibold text-foreground">{head.lead}</span>
+            {" · "}run #{run.number}
+            {continues !== null && `, continues #${continues}`}
             {head.parts.map((part) => (
               <React.Fragment key={part}>
                 {" · "}
@@ -243,83 +188,36 @@ function RunHeader({
               </React.Fragment>
             ))}
           </p>
-          <div className="pl-[1.625rem]">
-            <TimeBar turns={turns} />
-          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {sandbox !== null && (
+            <SandboxChip sandbox={sandbox} now={now} followUp={followUp} />
+          )}
+          {context !== null && (
+            <span className="hidden @2xl/header:contents">
+              <ContextChip tokens={context} />
+            </span>
+          )}
+          {live && (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={cancel.isPending}
+              onClick={() => cancel.mutate()}
+            >
+              <SquareIcon className="size-2.5 fill-current" />
+              Cancel run
+            </Button>
+          )}
+          {link !== null && (
+            <ResultLinkButton
+              link={link}
+              className="hidden h-6 px-2 text-xs @lg/header:inline-flex"
+            />
+          )}
         </div>
       </div>
     </header>
-  )
-}
-
-function Stat({ value, label }: { value: string; label: string }) {
-  return (
-    <div className="flex flex-col">
-      <span className="text-sm font-semibold text-foreground num">{value}</span>
-      <span className="text-[0.6875rem] text-muted-foreground">{label}</span>
-    </div>
-  )
-}
-
-/** The top of the run on a phone: the result, four numbers and the bar. */
-function PhoneHero({
-  run,
-  state,
-  view,
-  turns,
-  model,
-  now,
-}: {
-  run: ApiRun
-  state: ApiRunState
-  view: RunStream
-  turns: readonly Turn[]
-  model: string | null
-  now: number
-}) {
-  const worked = workedMs(run, view, now)
-  const { costUsd } = liveTotals(run, view)
-  const calls = runSplit(turns).calls
-  const live = state === "running" || state === "queued"
-  return (
-    <section data-slot="run-hero">
-      <div className="flex items-start gap-2.5">
-        <span className="flex h-7 items-center">
-          <ResultIcon
-            status={runStatusOf(state)}
-            level={run.resultLevel}
-            className="size-5"
-          />
-        </span>
-        <h1 className="min-w-0 flex-1 text-lg leading-7 font-semibold tracking-[-0.01em] text-foreground">
-          {headTitle(run, state)}
-        </h1>
-      </div>
-      <p className="mt-1 pl-[1.875rem] text-xs text-muted-foreground num">
-        {/* The icon is hidden from a screen reader, so a run that did not
-            pass says its state in words. */}
-        {state !== "succeeded" && (
-          <span className="font-semibold text-foreground">
-            {headLine({ run, view, model, now }).lead}
-            {" · "}
-          </span>
-        )}
-        {metaLine({ run, model, now }).join(" · ")}
-      </p>
-      <div className="mt-3 grid grid-cols-4 gap-2">
-        <Stat
-          value={worked === null ? "–" : minutesLabel(worked)}
-          label="time"
-        />
-        <Stat
-          value={costUsd === 0 && live ? "–" : formatAmount(costUsd)}
-          label="cost"
-        />
-        <Stat value={String(turns.length)} label="turns" />
-        <Stat value={String(calls)} label="tool calls" />
-      </div>
-      <TimeBar turns={turns} />
-    </section>
   )
 }
 
@@ -365,6 +263,7 @@ function RunViewInner({
   view,
   agentModel,
   connection,
+  chat,
   className,
 }: RunViewProps) {
   // The times of the stream are times of the service. So is `now`.
@@ -373,7 +272,27 @@ function RunViewInner({
   const state = runStateOf(run, view)
   const model = view.model ?? agentModel
   const turns = runTurns({ run, view, now })
-  const items = buildTranscript({ run, view, now, turns })
+  const own = buildTranscript({ run, view, now, turns })
+  const chain = chat?.chain ?? []
+  const items =
+    chat === undefined
+      ? own
+      : chatTranscript({
+          chain,
+          runId: run.id,
+          parts: chatParts(
+            chat.earlier,
+            { run, items: own, steps: view.steps },
+            now
+          ),
+          now,
+        })
+  const continues =
+    run.continues === null
+      ? null
+      : (chain.find((entry) => entry.id === run.continues)?.number ?? null)
+  // Only the newest run of a chat takes a follow-up (interactive session 5.2).
+  const tip = chain.length === 0 || chain.at(-1)?.id === run.id
 
   const cards = state === "waiting" ? approvalCards(view.steps) : NO_CARDS
   // The stream can say the run failed before the run row does.
@@ -478,6 +397,7 @@ function RunViewInner({
     (state === "succeeded" || state === "failed" || state === "cancelled") &&
     view.ended &&
     run.trigger.kind !== "ticket" &&
+    tip &&
     // An agent with no workspace goes on too. The route refuses the rest.
     (run.workspace === null || run.workspace.state !== "removed")
   const showBar = pinned !== null && leftView
@@ -486,7 +406,10 @@ function RunViewInner({
   const start = useOptionalStartDialog()
   const link = state === "succeeded" ? resultLink(run.resultUrl) : null
   const docked =
-    !live && state !== "queued" && (start !== null || link !== null)
+    !live &&
+    !followUp &&
+    state !== "queued" &&
+    (start !== null || link !== null)
   // The line that says the agent works, between two steps of a live run.
   const thinking = state === "running" && view.openStep === null && !view.ended
 
@@ -504,9 +427,10 @@ function RunViewInner({
         run={run}
         state={state}
         view={view}
-        turns={turns}
         model={model}
         now={now}
+        continues={continues}
+        followUp={followUp}
       />
       <CallSheetProvider turns={turns}>
         <div className="relative flex min-h-0 flex-1 flex-col">
@@ -516,18 +440,6 @@ function RunViewInner({
             failure={failure}
             thinking={thinking}
             registerAnchor={register}
-            head={
-              <div className="pb-3 md:hidden">
-                <PhoneHero
-                  run={run}
-                  state={state}
-                  view={view}
-                  turns={turns}
-                  model={model}
-                  now={now}
-                />
-              </div>
-            }
             tail={
               state === "queued" && run.hold !== null && <HoldBlock run={run} />
             }
@@ -539,7 +451,7 @@ function RunViewInner({
       {(showBar || live || followUp) && (
         <div
           data-slot="composer-area"
-          className="@container/composer shrink-0 px-5 pt-1 pb-4"
+          className="@container/composer shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
         >
           <div className="mx-auto w-full max-w-3xl">
             {showBar && pinned && (

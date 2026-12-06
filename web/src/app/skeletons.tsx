@@ -10,7 +10,6 @@ import { queryClient, useAgents } from "@/api/queries"
 import { showTickets, type TicketsData } from "@/api/tickets-view"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { RunsFeedSkeleton } from "@/components/runs-feed"
-import { Marker, MarkerContent } from "@/components/ui/marker"
 import { Skeleton } from "@/components/ui/skeleton"
 import { agentGrid, recentGrid } from "@/routes/home"
 import {
@@ -479,46 +478,39 @@ export function MachineSkeleton() {
 
 /** The run view while the run row and the first frames of its stream load. */
 export function RunSkeleton() {
+  // The shape of the run screen: the slim header, the chat and the composer.
   return (
     <div data-screen="run" aria-busy className="flex h-full min-h-0 flex-col">
-      <header className="shrink-0 border-b px-5 pt-3 pb-3">
-        <div className="mx-auto w-full max-w-3xl">
-          <div className="flex min-h-7 items-center gap-2">
-            <SidebarButton />
-            <Skeleton className="h-3.5 w-28" />
-            <Skeleton className="ml-auto h-6 w-24 rounded-md" />
+      <header className="shrink-0 border-b px-4 md:px-5">
+        <div className="mx-auto flex min-h-14 w-full max-w-3xl items-center gap-2.5 py-2">
+          <SidebarButton />
+          <Skeleton className="size-4 shrink-0 rounded-full" />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <span className="flex h-5 items-center">
+              <Skeleton className="h-3.5 w-48 max-w-full" />
+            </span>
+            <span className="flex h-4 items-center">
+              <Skeleton className="h-3 w-64 max-w-full" />
+            </span>
           </div>
-          <div className="mt-1 flex h-6 items-center">
-            <Skeleton className="h-4 w-80" />
-          </div>
-          <div className="mt-2 flex items-center gap-x-4">
-            <Skeleton className="h-6 w-20 rounded-full" />
-            {["w-20", "w-24", "w-28"].map((width) => (
-              <span key={width} className="flex h-5 items-center">
-                <Skeleton className={cn("h-3.5", width)} />
-              </span>
-            ))}
-          </div>
+          <Skeleton className="h-6 w-24 shrink-0 rounded-md" />
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-hidden px-5">
+      <div className="min-h-0 flex-1 overflow-hidden px-4 md:px-5">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-[1.375rem] pb-5">
-          <Marker variant="separator" className="text-xs">
-            <MarkerContent>
-              <span className="flex h-5 items-center">
-                <Skeleton className="h-3 w-64" />
-              </span>
-            </MarkerContent>
-          </Marker>
-          <Skeleton className="mt-1.5 ml-auto h-10 w-40 rounded-2xl" />
-          {[0, 1, 2].map((step) => (
+          <Skeleton className="ml-auto h-10 w-48 rounded-2xl" />
+          {[0, 1].map((step) => (
             <div key={step} className="grid gap-2 py-1">
               <Skeleton className="h-3.5 w-1/3" />
               <Skeleton className="h-3.5 w-11/12" />
               <Skeleton className="h-3.5 w-3/4" />
             </div>
           ))}
+          <Skeleton className="h-[3.75rem] w-full max-w-lg rounded-xl" />
         </div>
+      </div>
+      <div className="shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5">
+        <Skeleton className="mx-auto h-[6.125rem] w-full max-w-3xl rounded-2xl" />
       </div>
     </div>
   )

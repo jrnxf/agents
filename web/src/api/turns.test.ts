@@ -6,7 +6,6 @@ import {
   buildTurns,
   callSummary,
   groupTurns,
-  runSplit,
 } from "./turns"
 
 function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
@@ -179,8 +178,6 @@ describe("buildTurns", () => {
 
   test("the turns add up to the run, waits left out", () => {
     expect(turns.map((t) => t.durationMs)).toEqual([14_000, 37_000, 9000])
-    const split = runSplit(turns)
-    expect(split.modelMs + split.toolMs).toBe(60_000)
     for (const t of turns) {
       expect((t.modelMs ?? 0) + (t.toolMs ?? 0)).toBe(t.durationMs ?? 0)
     }

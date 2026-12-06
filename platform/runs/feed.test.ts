@@ -49,6 +49,7 @@ function run(
     label,
     resultLevel: null,
     resultUrl: null,
+    pullRequest: null,
     workspace: null,
     attachments: [],
     failedStep: null,
