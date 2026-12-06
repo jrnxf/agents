@@ -568,8 +568,8 @@ describe("an ask call", () => {
     expect(mail.step).toBe(steps.get("toolu_fixture_02") ?? -1)
     // The approval events come after the result, one for each approval.
     const opened = ofType(stored, "approval")
-    expect(opened.map((event) => event.id).sort()).toEqual(
-      [note.id, mail.id].sort(),
+    expect(opened.map((event) => event.id).toSorted()).toEqual(
+      [note.id, mail.id].toSorted(),
     )
     const resultSeq = ofType(stored, "result").at(-1)?.seq ?? Infinity
     for (const event of opened) expect(event.seq).toBeGreaterThan(resultSeq)
@@ -952,7 +952,7 @@ describe("the answer of the owner", () => {
       s.approvals.answer(approval?.id ?? "", { decision: "approve" }),
       s.approvals.answer(approval?.id ?? "", { decision: "approve" }),
     ])
-    expect(results.map((r) => r.status).sort()).toEqual([
+    expect(results.map((r) => r.status).toSorted()).toEqual([
       "fulfilled",
       "rejected",
     ])

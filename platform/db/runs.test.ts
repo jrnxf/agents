@@ -105,7 +105,7 @@ describe("createRun", () => {
     const runs = await Promise.all(
       Array.from({ length: 25 }, () => createRun(db, newRun(agent))),
     )
-    const numbers = runs.map((run) => run.number).sort((a, b) => a - b)
+    const numbers = runs.map((run) => run.number).toSorted((a, b) => a - b)
     expect(numbers).toEqual(Array.from({ length: 25 }, (_, i) => i + 1))
   })
 

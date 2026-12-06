@@ -436,7 +436,7 @@ function phase(name: string): number {
 
 function rescrub(folder: string): void {
   const groups = new Map<string, Stream[]>()
-  for (const file of readdirSync(folder).sort()) {
+  for (const file of readdirSync(folder).toSorted()) {
     if (!file.endsWith(".jsonl")) continue
     const name = file.slice(0, -".jsonl".length)
     const group = name.split(".")[0] ?? name
@@ -449,7 +449,7 @@ function rescrub(folder: string): void {
   for (const group of groups.values()) {
     // Scrub in the order of the recording, so the invented ids count up in
     // time: "resume-2" sorts before "resume" by name.
-    const streams = group.sort((a, b) => phase(a.name) - phase(b.name))
+    const streams = group.toSorted((a, b) => phase(a.name) - phase(b.name))
     const init = streams[0]?.messages.find(
       (m) => m.type === "system" && m.subtype === "init",
     )

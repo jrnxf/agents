@@ -154,7 +154,7 @@ describe("mail.send", () => {
     expect(mail.raw).not.toContain("other@example.com")
     expect(mail.raw).not.toContain("bcc@example.com")
     // The schema has no recipient field and no free HTML.
-    expect(Object.keys(tool.input.def.shape).sort()).toEqual([
+    expect(Object.keys(tool.input.def.shape).toSorted()).toEqual([
       "items",
       "subject",
       "top",

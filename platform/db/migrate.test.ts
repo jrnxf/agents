@@ -22,7 +22,7 @@ describe("migrate", () => {
   test("applies the migration files, then applies nothing", async () => {
     const first = await migrate(postgres.url)
     expect(first.length).toBeGreaterThan(0)
-    expect(first).toEqual([...first].sort())
+    expect(first).toEqual([...first].toSorted())
 
     expect(await migrate(postgres.url)).toEqual([])
 

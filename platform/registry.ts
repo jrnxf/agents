@@ -189,7 +189,7 @@ export async function loadRegistry(
           !entry.name.endsWith("-event.ts"),
       )
       .map((entry) => entry.name)
-      .sort()
+      .toSorted()
   } catch (error) {
     // A typo in the path must not look like a folder with no agents.
     if (isRecord(error) && error.code === "ENOENT") {
@@ -243,10 +243,10 @@ export async function loadRegistry(
   const all = [...entries.values()].map((item) => item.entry)
   const agents = all
     .filter((entry): entry is Agent => entry.kind === "agent")
-    .sort((a, b) => a.id.localeCompare(b.id))
+    .toSorted((a, b) => a.id.localeCompare(b.id))
   const placeholders = all
     .filter((entry): entry is Placeholder => entry.kind === "placeholder")
-    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+    .toSorted((a, b) => a.order - b.order || a.id.localeCompare(b.id))
   assertOneTicketAgent(agents)
   assertWebhookSources(agents)
   const list: readonly AgentEntry[] = [...agents, ...placeholders]

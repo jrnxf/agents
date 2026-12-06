@@ -84,7 +84,7 @@ export function holdLimits(input: {
       override: override("agent"),
     }),
   )
-  return records.sort((a, b) => Number(b.held) - Number(a.held))
+  return records.toSorted((a, b) => Number(b.held) - Number(a.held))
 }
 
 /** The cause of a budget hold. */

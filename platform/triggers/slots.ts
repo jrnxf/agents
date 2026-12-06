@@ -258,7 +258,7 @@ export function slotsInRange(
   }
   return [...found]
     .map(([at, key]) => ({ at, key }))
-    .sort((a, b) => a.at - b.at)
+    .toSorted((a, b) => a.at - b.at)
 }
 
 function minuteList(field: string): number[] {
@@ -301,7 +301,7 @@ export function utcCandidateLine(expression: string, timeZone: string): string {
     minutes.add((segment.from / MINUTE) % 60)
   }
   if (minutes.size === 60) return "* * * * *"
-  return `${[...minutes].sort((a, b) => a - b).join(",")} * * * *`
+  return `${[...minutes].toSorted((a, b) => a - b).join(",")} * * * *`
 }
 
 // The period of a schedule: the shortest time between two consecutive slots

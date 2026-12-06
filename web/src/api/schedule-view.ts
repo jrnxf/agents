@@ -43,7 +43,7 @@ export function scheduleRows(
   const at = (s: ApiSchedule) =>
     s.nextRun === null ? Infinity : Date.parse(s.nextRun.at)
   return [...schedules]
-    .sort((a, b) => at(a) - at(b) || a.id.localeCompare(b.id))
+    .toSorted((a, b) => at(a) - at(b) || a.id.localeCompare(b.id))
     .map((s) => {
       const skipped = s.next?.skipped === true
       return {

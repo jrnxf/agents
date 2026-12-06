@@ -287,7 +287,7 @@ function NowList({ agents }: { agents: ApiAgentEntry[] }) {
   const live = useLive()
   const now = useNow()
   // A run that waits for the owner comes first.
-  const runs = [...live].sort(nowListOrder)
+  const runs = [...live].toSorted(nowListOrder)
   return (
     <>
       <SectionLabel count={runs.length}>Now</SectionLabel>

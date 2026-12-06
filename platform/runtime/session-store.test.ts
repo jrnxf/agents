@@ -226,7 +226,7 @@ describe("PostgresSessionStore", () => {
       )
 
       const sessions = await store.listSessions(projectKey)
-      expect(sessions.map((s) => s.sessionId).sort()).toEqual(["s1", "s2"])
+      expect(sessions.map((s) => s.sessionId).toSorted()).toEqual(["s1", "s2"])
       for (const session of sessions) {
         expect(Number.isInteger(session.mtime)).toBe(true)
         // The database clock and the test clock can differ a little.
@@ -289,7 +289,7 @@ describe("PostgresSessionStore", () => {
         { ...key, sessionId: randomUUID(), subpath: "subagents/c" },
         [entry("sc")],
       )
-      expect((await store.listSubkeys(key)).sort()).toEqual([
+      expect((await store.listSubkeys(key)).toSorted()).toEqual([
         "subagents/a",
         "subagents/b",
       ])

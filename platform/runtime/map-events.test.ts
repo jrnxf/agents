@@ -136,7 +136,7 @@ describe("every recording", () => {
       const started = starts(events).map((e) => e.step)
       expect(started).toEqual(started.map((_, i) => i + 1))
       const ended = ends(events).map((e) => e.step)
-      expect([...ended].sort((a, b) => a - b)).toEqual(started)
+      expect([...ended].toSorted((a, b) => a - b)).toEqual(started)
     })
 
     test(`${label}: the step costs sum to the run cost`, () => {
@@ -154,8 +154,8 @@ describe("every recording", () => {
       const withCost = ofType(events, "cost").flatMap((e) =>
         e.steps.map((s) => s.step),
       )
-      expect([...new Set(withUsage)].sort((a, b) => a - b)).toEqual(steps)
-      expect([...new Set(withCost)].sort((a, b) => a - b)).toEqual(steps)
+      expect([...new Set(withUsage)].toSorted((a, b) => a - b)).toEqual(steps)
+      expect([...new Set(withCost)].toSorted((a, b) => a - b)).toEqual(steps)
     })
   }
 })
@@ -1046,7 +1046,7 @@ describe("a subagent in the sandbox", () => {
     expect(
       ends(events)
         .map((e) => e.step)
-        .sort((a, b) => a - b),
+        .toSorted((a, b) => a - b),
     ).toEqual(started)
   })
 })

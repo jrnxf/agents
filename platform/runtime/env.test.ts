@@ -32,7 +32,7 @@ const credentials = { planToken, apiKey }
 function claudeNames(env: Record<string, string>): string[] {
   return Object.keys(env)
     .filter((name) => /^(claude|anthropic)/i.test(name))
-    .sort()
+    .toSorted()
 }
 
 describe("buildChildEnv", () => {

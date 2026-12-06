@@ -121,7 +121,7 @@ function breakdownOf(links: readonly string[]): string | null {
   }
   if (counts.size < 2) return null
   return [...counts]
-    .sort((a, b) => b[1] - a[1])
+    .toSorted((a, b) => b[1] - a[1])
     .map(([kind, count]) => `${count} ${kind}`)
     .join(" · ")
 }

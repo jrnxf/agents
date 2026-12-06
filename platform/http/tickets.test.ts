@@ -282,7 +282,7 @@ test("of all routes of the service, only the four of the spec take the token", a
     if (response.status !== 403) taken.push(`${route.method} ${route.path}`)
     await response.body?.cancel()
   }
-  expect(taken.sort()).toEqual([
+  expect(taken.toSorted()).toEqual([
     "GET /api/ticket-cards",
     "GET /api/ticket-lists",
     "POST /api/ticket-cards/:id/answer",

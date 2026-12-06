@@ -253,7 +253,7 @@ export function upcomingRows(
 ): UpcomingRow[] {
   return schedules
     .flatMap((s) => (s.nextRun ? [{ schedule: s, at: s.nextRun }] : []))
-    .sort((a, b) => Date.parse(a.at.at) - Date.parse(b.at.at))
+    .toSorted((a, b) => Date.parse(a.at.at) - Date.parse(b.at.at))
     .slice(0, count)
     .map(({ schedule, at }) => {
       const atMs = Date.parse(at.at)
@@ -287,7 +287,7 @@ export function newestRuns(
 ): Run[] {
   return runs
     .filter((r) => only === "all" || FINISHED.includes(r.state))
-    .sort(
+    .toSorted(
       (a, b) =>
         Date.parse(b.startedAt ?? b.createdAt) -
         Date.parse(a.startedAt ?? a.createdAt),

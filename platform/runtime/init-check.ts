@@ -19,7 +19,7 @@ export function expectedSdkTools(agent: Agent, builtins = false): string[] {
   const names = agent.tools.map((tool) => toSdkName(tool.name))
   if (builtins) names.push(...BUILTIN_INIT_NAMES)
   if (agent.result) names.push(structuredOutputTool)
-  return [...new Set(names)].sort()
+  return [...new Set(names)].toSorted()
 }
 
 export function checkInitTools(
@@ -29,8 +29,8 @@ export function checkInitTools(
 ): InitCheck {
   const expected = new Set(expectedSdkTools(agent, builtins))
   const actual = new Set(tools)
-  const missing = [...expected].filter((name) => !actual.has(name)).sort()
-  const extra = [...actual].filter((name) => !expected.has(name)).sort()
+  const missing = [...expected].filter((name) => !actual.has(name)).toSorted()
+  const extra = [...actual].filter((name) => !expected.has(name)).toSorted()
   if (missing.length === 0 && extra.length === 0) return { ok: true }
   const parts = [
     missing.length > 0 ? `missing: ${missing.join(", ")}` : null,

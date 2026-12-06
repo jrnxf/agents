@@ -168,7 +168,7 @@ describe("the Web Push channel", () => {
       body: "é".repeat(10_000),
       url: "/runs/1",
     })
-    expect(seen.map((request) => request.path).sort()).toEqual([
+    expect(seen.map((request) => request.path).toSorted()).toEqual([
       "/push/a/201",
       "/push/b/201",
     ])

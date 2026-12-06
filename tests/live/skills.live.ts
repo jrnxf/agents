@@ -184,8 +184,8 @@ test("the pinned claude has the built-in names of the slash rule, and runs a ski
   // The skill of the repository is in the frame too. MCP prompts would have
   // a `mcp__` name, and no agent here has one.
   names.delete(skill)
-  console.log("init names", JSON.stringify([...names].sort()))
-  expect([...names].sort()).toEqual([...builtinCommands].sort())
+  console.log("init names", JSON.stringify([...names].toSorted()))
+  expect([...names].toSorted()).toEqual([...builtinCommands].toSorted())
 
   // `claude` expanded the skill before the model call. A side request of
   // `claude`, such as a title call, can come first.

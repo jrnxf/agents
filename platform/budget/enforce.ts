@@ -699,7 +699,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
       }
       return holdCause(
         own.limits.map((limit) =>
-          limit.held ? { ...limit, holds: [...others].sort() } : limit,
+          limit.held ? { ...limit, holds: [...others].toSorted() } : limit,
         ),
       )
     },

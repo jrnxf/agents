@@ -85,7 +85,7 @@ export function buildFilesHash(): string {
         !path.split(sep).some((part) => part.startsWith(".")) &&
         lstatSync(join(sandboxContextDir, path)).isFile(),
     )
-    .sort()
+    .toSorted()
   for (const path of files) {
     const bytes = readFileSync(join(sandboxContextDir, path))
     hash.update(`${path}\0${bytes.length}\0`)

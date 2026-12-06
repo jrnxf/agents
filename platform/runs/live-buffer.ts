@@ -117,7 +117,9 @@ export function createLiveBuffer(
     step: (runId) => steps.get(runId) ?? null,
     toolOutputs(runId) {
       const calls = [...(outputs.get(runId)?.values() ?? [])]
-      return calls.sort((a, b) => a.step - b.step).map((call) => ({ ...call }))
+      return calls
+        .toSorted((a, b) => a.step - b.step)
+        .map((call) => ({ ...call }))
     },
     close() {
       stop()

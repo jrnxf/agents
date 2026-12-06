@@ -1382,7 +1382,10 @@ describe("the checks at the steps of a live stream", () => {
     expect(decisions).toEqual([{ decision: "defer" }, { decision: "defer" }])
     const stop = stream.stop({ status: "deferred" } as unknown as RunOutcome)
     expect(stop?.approval.toolUseId).toBe("second")
-    expect([...(stop?.deferredIds ?? [])].sort()).toEqual(["first", "second"])
+    expect([...(stop?.deferredIds ?? [])].toSorted()).toEqual([
+      "first",
+      "second",
+    ])
     stream.close()
     enforcer.close()
   })

@@ -277,7 +277,7 @@ describe("the order of the Now list", () => {
       liveRun({ id: "new", startedAt: iso(at(27, 14, 0)) }),
       liveRun({ id: "wait", state: "waiting", startedAt: iso(at(27, 12, 0)) }),
     ]
-    expect([...runs].sort(nowListOrder).map((r) => r.id)).toEqual([
+    expect([...runs].toSorted(nowListOrder).map((r) => r.id)).toEqual([
       "wait",
       "new",
       "old",
@@ -294,7 +294,7 @@ describe("the order of the Now list", () => {
     const running = liveRun({ id: "running", startedAt: iso(at(27, 14, 0)) })
     expect(Number.isNaN(nowListOrder(queued, running))).toBe(false)
     expect(Number.isNaN(nowListOrder(running, queued))).toBe(false)
-    expect([running, queued].sort(nowListOrder).map((r) => r.id)).toEqual([
+    expect([running, queued].toSorted(nowListOrder).map((r) => r.id)).toEqual([
       "queued",
       "running",
     ])
