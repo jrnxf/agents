@@ -1,6 +1,6 @@
 # Spec: the failure data of a run
 
-Status: built by the failure data task of the [interactive session build](interactive-session.md). The failure view task builds the page on top of it.
+Status: built by the failure data task of the [interactive session build](interactive-session.md). The failure view task built the page on top of it (`web/src/components/run/failure-view.tsx`, with its view model in `web/src/api/failure-cause.ts`).
 Date: 2026-12-05.
 
 This is a delta spec on [SPEC.md](../../SPEC.md) and [the M4 spec](m4-coding-agent.md). It changes only what it names.
@@ -191,7 +191,7 @@ A queued entry of the feed keeps its `reason` sentence. A budget hold now names 
 
 The admission rule: a run with an override for a reason passes that check of `startDecision`. Its live checks treat the override as an approved budget ask for the same reason, so the run goes on to its end and is not asked again. Another limit still holds it. The owner can override that one too, once.
 
-The event: the service sends a state notice for the run after the store, so the run list and the page get a `run` frame and read the hold again. A queued run has no event log yet: its first stream takes seq 1. So the override is not a stored event. The `budget_overrides` row is the record, and the limit record shows it as `override`.
+The event: the service sends a state notice for the run after the store, so the run list and the page get a `run` frame and read the hold again. A queued run has no event log yet: its first event takes seq 1. So the override is not a stored event. The `budget_overrides` row is the record, and the limit record shows it as `override`.
 
 ## 5. The push
 
@@ -211,6 +211,6 @@ The grouping rule: the ceiling, the agents share and the API cap hold every agen
 
 ## 6. Out of scope
 
-- The page. The failure view task builds it from this data.
+- The page. The failure view task built it from this data.
 - A live `model.error` line in the stream of a run. The failed request is on the run when it ends.
 - The status of a failed call that the ledger replays after a restart. It keeps its text, and its status is null.

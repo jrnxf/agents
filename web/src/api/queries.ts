@@ -17,11 +17,15 @@ import type {
   AnswerApprovalRequest,
   ApiFeedFilter,
   AnswerApprovalResponse,
+  BudgetOverrideResponse,
   MachineResponse,
   ScheduleControlResponse,
   UnskipRequest,
   ScheduleRunResponse,
   CancelRunResponse,
+  FollowUpRequest,
+  FollowUpResponse,
+  SendNowResponse,
   AgentResponse,
   WorkspaceToolsResponse,
   RemoveSteerResponse,
@@ -465,6 +469,23 @@ export function useCancelRun(runId: string) {
 }
 
 /**
+ * "Start past the limit" (docs/specs/run-failure.md 4.3): a queued run that
+ * a budget limit holds passes that limit, once. A 409 means that no budget
+ * limit holds the run now, so a failure refreshes too.
+ */
+export function useBudgetOverride(runId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      api.post<BudgetOverrideResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/budget-override`
+      ),
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
+  })
+}
+
+/**
  * Sends a message into a run: a steer for a running run, a note for a
  * waiting run. The run stream brings the stored event, so no query loads
  * again.
@@ -490,6 +511,40 @@ export function useRemoveSteer(runId: string) {
       api.delete<RemoveSteerResponse>(
         `/api/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(steerId)}`
       ),
+  })
+}
+
+/**
+ * Sends a queued steer now: the turn in flight stops, and the queue runs as
+ * the next turn (interactive session spec 5.3). A held steer goes again with
+ * no stop. The run stream brings the result.
+ */
+export function useSendNow(runId: string) {
+  return useMutation({
+    mutationFn: (steerId: string) =>
+      api.post<SendNowResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(steerId)}/now`
+      ),
+  })
+}
+
+/**
+ * Sends a message to an ended run. It starts a follow-up run in the session
+ * and a copy of the workspace of that run (spec 5.2). The answer is the new
+ * run, queued.
+ */
+export function useFollowUp(runId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: FollowUpRequest) =>
+      api.post<FollowUpResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/follow-up`,
+        request
+      ),
+    // A refused follow-up (409) means the screen is out of date, so a
+    // failure refreshes too.
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
   })
 }
 
