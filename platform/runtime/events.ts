@@ -216,11 +216,29 @@ export type MirrorErrorEvent = {
  * the context yet: steer.read marks that, steer.remove and steer.drop end it
  * without a read.
  */
+/**
+ * A file that a message of the owner sent (interactive session spec 6.2). An
+ * event keeps this reference, never the bytes. `bytes` is the size.
+ */
+export type AttachmentRef = {
+  id: string
+  name: string
+  kind: "image" | "file"
+  bytes: number
+}
+
 export type SteerEvent = {
   type: "steer"
   /** The id that steer() of the runner gave. */
   id: string
   text: string
+  /** The files that the steer sent, in order. */
+  attachments?: AttachmentRef[]
+  /**
+   * The `Attached:` lines of its files in the sandbox. A Send now after a
+   * restart sends them again (spec 5.3).
+   */
+  lines?: string[]
 }
 
 /**
@@ -273,6 +291,11 @@ export type NoteEvent = {
   type: "note"
   id: string
   text: string
+  /**
+   * The files of the note, or of the steer that became the note. The first
+   * message of the resume sends them again.
+   */
+  attachments?: AttachmentRef[]
 }
 
 /**
@@ -360,9 +383,25 @@ export type ModelSpendEvent = {
   usd: number
 }
 
+/**
+ * The service saw the container of the run change state (interactive
+ * session spec 5.7). `starting`: an open of the workspace began, at the
+ * first stream or at the start after a wait. `running`: `claude` is
+ * attached to the container. `stopped`: the run waits, and its container
+ * stopped. The service writes it from the host (platform/runs/workspace.ts),
+ * never from the stream of `claude`, so code in the sandbox cannot forge it.
+ * After the end of the run, `ApiRun.workspace` gives the state.
+ */
+export type SandboxEvent = {
+  type: "sandbox"
+  state: SandboxState
+}
+
+export type SandboxState = "starting" | "running" | "stopped"
+
 /** A line that the service writes into the stream of a live run. */
 export type ServiceLineEvent =
-  ModelRefusalEvent | ModelSpendEvent | RateLimitSampleEvent
+  ModelRefusalEvent | ModelSpendEvent | RateLimitSampleEvent | SandboxEvent
 
 export type StoredEventBody =
   | RunStartEvent
@@ -388,6 +427,7 @@ export type StoredEventBody =
   | RunCancelEvent
   | ModelRefusalEvent
   | ModelSpendEvent
+  | SandboxEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }

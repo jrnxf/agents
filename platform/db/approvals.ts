@@ -395,9 +395,11 @@ export async function answerApproval(
       return { kind: "already_answered", approval: toApproval(current) }
     }
     if (locked.state !== "waiting") return { kind: "not_waiting", run: locked }
-    const notes = (await readPendingNotesIn(client, runId)).map(
-      (note) => note.text
-    )
+    // A note with attachments only has no text (interactive session spec
+    // 5.5). Its attachments go with the resume, not in this note.
+    const notes = (await readPendingNotesIn(client, runId))
+      .map((note) => note.text)
+      .filter((text) => text !== "")
     if (answer.note !== null) notes.push(answer.note)
     const note = notes.length === 0 ? null : notes.join("\n\n")
     const [row] = await run(

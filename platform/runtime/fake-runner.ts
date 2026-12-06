@@ -45,6 +45,7 @@ import {
   type StartRunInput,
   type ToolCall,
   type ToolDecider,
+  type UndeliveredSteer,
 } from "./runner"
 import {
   CLAUDE_PATH,
@@ -93,6 +94,16 @@ export type FakeRunnerDeps = {
   deltaDelayMs?: number
   /** Milliseconds, for the step durations. The default is Date.now. */
   now?: () => number
+  /**
+   * Runs before each model call of a run, with its number from 1, and the
+   * replay waits for it. A test can act between two calls, as the timers
+   * alone give no order.
+   */
+  beforeModelCall?: (call: {
+    agentId: string
+    runId: string
+    number: number
+  }) => Promise<void>
   /**
    * Runs the handler of each allowed agent tool call, at the tool_use of
    * the recording. A handler that throws fails the run as in the SDK runner,
@@ -214,6 +225,7 @@ function play(
     state: resume?.mapperState,
     now: deps.now ?? Date.now,
     trusted: input.container === undefined,
+    ...(input.firstSeq === undefined ? {} : { firstSeq: input.firstSeq }),
   })
   const decide: ToolDecider =
     input.decide ?? ((call) => policyDecision(agent, call.toolName))
@@ -232,7 +244,7 @@ function play(
   // The steers that wait for a model call, and the end state of the rest.
   // Those left at the end of the stream are in the outcome, as in the SDK
   // runner.
-  const steers: { id: string; text: string }[] = []
+  const steers: UndeliveredSteer[] = []
   const settled = new Map<string, "read" | "removed">()
   let wake: () => void = () => {}
   let interrupting: Promise<void> | null = null
@@ -392,6 +404,7 @@ function play(
       const template = results.at(-1) ?? null
       const lastResultAt = template === null ? -1 : messages.indexOf(template)
 
+      let modelCalls = 0
       for (const [index, message] of messages.entries()) {
         const delay = isTextDelta(message)
           ? (deps.deltaDelayMs ?? deps.delayMs ?? 0)
@@ -416,7 +429,15 @@ function play(
         }
         // The model reads a steer at the next model call, as the CLI does
         // with priority "next" in the SDK runner.
-        if (isModelCallStart(message)) flushSteers()
+        if (isModelCallStart(message)) {
+          modelCalls += 1
+          await deps.beforeModelCall?.({
+            agentId: agent.id,
+            runId: input.run.id,
+            number: modelCalls,
+          })
+          flushSteers()
+        }
         // The input of the SDK runner closes at the last result.
         if (index === lastResultAt) live = false
         push(mapper.map(message))
@@ -508,11 +529,15 @@ function play(
     serviceLine(body) {
       if (streaming) push([mapper.record(body)])
     },
-    steer(text) {
+    steer(text, message) {
       if (!live) throw new RunNotLiveError(input.run.id)
-      const id = randomUUID()
-      steers.push({ id, text })
-      push([mapper.record({ type: "steer", id, text })])
+      const id = message?.id ?? randomUUID()
+      const attachments =
+        message !== undefined && message.refs.length > 0
+          ? { attachments: message.refs }
+          : {}
+      steers.push({ id, text, ...attachments })
+      push([mapper.record({ type: "steer", id, text, ...attachments })])
       return { id }
     },
     async removeSteer(id) {

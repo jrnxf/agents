@@ -147,12 +147,17 @@ export function createEventMapper(options: {
    * the tokens and the plan windows of the run from the host.
    */
   trusted?: boolean
+  /**
+   * The lowest seq of the stream, over the saved one: the service can write
+   * events after the saved state, as at the open of the sandbox.
+   */
+  firstSeq?: number
 }): EventMapper {
   const { now } = options
   const trusted = options.trusted ?? true
   const resumed = options.state !== undefined
   const saved = options.state ?? initialMapperState
-  let nextSeq = saved.nextSeq
+  let nextSeq = Math.max(saved.nextSeq, options.firstSeq ?? 1)
   let nextStep = saved.nextStep
   let costBaseline = saved.costBaselineUsd
   let started = false

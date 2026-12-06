@@ -24,6 +24,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
   appendEvents,
+  nextEventSeq,
   createRun,
   getRun,
   moveRun,
@@ -59,6 +60,7 @@ import {
   createFakeModelProxy,
   type FakeModelProxy as ModelProxy,
 } from "../model-proxy/fake"
+import { createRunExtras } from "../http/routes/run-extras"
 import { createExecutor } from "./executor"
 import { createWorkspaces } from "./workspace"
 
@@ -296,6 +298,46 @@ describe("a run whose claude runs in its sandbox", () => {
       `close ${runId}`,
       `close ${runId}`,
     ])
+  })
+
+  // Bug: the chip says running while the container is stopped, or the
+  // event of the sandbox takes the seq of a stream event, and the stream
+  // event is lost.
+  test("writes the state of the container at the open, the attach, a wait and the start after it", async () => {
+    const { executor } = setup()
+    const extras = createRunExtras({ registry, db })
+    const submitted = await executor.submit({ agentId: coder.id, trigger })
+    await executor.idle()
+    const runId = submitted.id
+    const container = async () => {
+      const run = await getRun(db, runId)
+      if (run === null) throw new Error("The run is gone.")
+      const [api] = await extras([run])
+      return api?.workspace?.container
+    }
+
+    expect(await container()).toBe("stopped")
+    const [approval] = await listApprovals(db, runId)
+    if (approval === undefined) throw new Error("The run has no approval.")
+    await createApprovals({ db, executor }).answer(approval.id, {
+      decision: "approve",
+    })
+    await waitFor(
+      async () => (await getRun(db, runId))?.state === "succeeded",
+      "the resumed run to succeed"
+    )
+    await executor.idle()
+
+    const events = await readEventsAfter(db, runId, 0)
+    expect(
+      events.flatMap((event) => (event.type === "sandbox" ? [event.state] : []))
+    ).toEqual(["starting", "running", "stopped", "starting", "running"])
+    expect(events.filter((event) => event.type === "run.start")).toHaveLength(2)
+    expect(events.map((event) => event.seq)).toEqual(
+      events.map((_, index) => index + 1)
+    )
+    // The end removed the container.
+    expect(await container()).toBeNull()
   })
 
   // A record of the model proxy, as the real proxy writes it.
@@ -772,7 +814,8 @@ async function crashedRun(
       tools: [],
       sessionId,
       resumed: false,
-      seq: 1,
+      // After the sandbox event of the open.
+      seq: await nextEventSeq(db, run.id),
     },
   ])
   return { run, old }

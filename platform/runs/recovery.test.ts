@@ -52,6 +52,7 @@ import {
 } from "../db/runs"
 import type { Registry } from "../registry"
 import type {
+  AttachmentRef,
   JsonObject,
   ResultEvent,
   RunStartEvent,
@@ -337,7 +338,12 @@ function scriptedRunner(
         starts.push(input)
         return handle(
           "00000000-0000-4000-8000-0000000000f1",
-          { nextSeq: 1, nextStep: 1, costBaselineUsd: 0, waitingTools: [] },
+          {
+            nextSeq: input.firstSeq ?? 1,
+            nextStep: 1,
+            costBaselineUsd: 0,
+            waitingTools: [],
+          },
           false
         )
       },
@@ -370,6 +376,12 @@ async function recovered(runner: Runner) {
 }
 
 const at = (ms: number) => new Date(Date.UTC(2026, 10, 28, 12, 0, 0, ms))
+const map: AttachmentRef = {
+  id: "00000000-0000-4000-8000-0000000000aa",
+  name: "map.png",
+  kind: "image",
+  bytes: 2048,
+}
 
 describe("the rebuild of a stream from its log", () => {
   test("gives the session, the next seq and step, the cost, and the open tool steps", () => {
@@ -420,7 +432,13 @@ describe("the rebuild of a stream from its log", () => {
         seq: 10,
       },
       { type: "step.start", step: 5, kind: "thinking", seq: 11 },
-      { type: "steer", id: "steer-a", text: "Also read the map.", seq: 12 },
+      {
+        type: "steer",
+        id: "steer-a",
+        text: "Also read the map.",
+        attachments: [map],
+        seq: 12,
+      },
       { type: "steer", id: "steer-b", text: "Hurry.", seq: 13 },
       { type: "steer.read", id: "steer-b", seq: 14 },
     ]
@@ -442,8 +460,10 @@ describe("the rebuild of a stream from its log", () => {
       { step: 4, kind: "tool", status: "error", durationMs: 100 },
       { step: 5, kind: "thinking", status: "stopped", durationMs: 300 },
     ])
+    // Bug: a message of the owner lost its image at a deploy. The open steer
+    // keeps it, so its note gives it to the resume.
     expect(rebuilt.openSteers).toEqual([
-      { id: "steer-a", text: "Also read the map." },
+      { id: "steer-a", text: "Also read the map.", attachments: [map] },
     ])
   })
 
@@ -492,6 +512,39 @@ describe("the rebuild of a stream from its log", () => {
     expect(rebuilt.openSteers).toEqual([
       { id: "steer-a", text: "Read the map." },
       { id: "steer-c", text: "Go on." },
+    ])
+  })
+
+  // Bug: a restart after a Send now gave the model the image of a steer that
+  // its session already held.
+  test("a steer that Send now pushed again stays open without its attachments", () => {
+    const events: StoredEvent[] = [
+      { ...runStart(), seq: 1 } as StoredEvent,
+      {
+        type: "steer",
+        id: "steer-a",
+        text: "Read the map.",
+        attachments: [map],
+        seq: 2,
+      },
+      { type: "steer.read", id: "steer-a", seq: 3 },
+      { type: "steer", id: "steer-b", text: "Go on.", seq: 4 },
+      {
+        type: "steer.now",
+        id: "steer-b",
+        cut: "steer",
+        resent: ["steer-a"],
+        held: [],
+        seq: 5,
+      },
+    ]
+    const log = events.map((event) => ({ event, at: at(event.seq * 100) }))
+
+    const rebuilt = rebuildStream(log, null)
+
+    expect(rebuilt.openSteers).toEqual([
+      { id: "steer-a", text: "Read the map." },
+      { id: "steer-b", text: "Go on." },
     ])
   })
 
@@ -761,6 +814,32 @@ describe("recovery at start", () => {
     expect(events.map((event) => event.seq)).toEqual(
       events.map((_, index) => index + 1)
     )
+  })
+
+  // Bug: a restart fails a run that never started its stream, because the
+  // open of its sandbox wrote an event, or the new stream takes the seq of
+  // that event and its own events are lost.
+  test("a run whose only events are sandbox events starts again after them", async () => {
+    await freshDb()
+    const runId = await runningRun()
+    await logged(runId, [
+      { type: "sandbox", state: "starting" },
+      { type: "sandbox", state: "running" },
+    ])
+    const script = scriptedRunner()
+
+    const { report } = await recovered(script.runner)
+
+    expect(report.recovered).toEqual([runId])
+    expect(script.starts).toHaveLength(1)
+    expect((await getRun(db, runId))?.state).toBe("succeeded")
+    const events = await readEventsAfter(db, runId, 0)
+    expect(events.map((event) => event.type)).toEqual([
+      "sandbox",
+      "sandbox",
+      "run.start",
+      "result",
+    ])
   })
 
   test("a recorded failure of a tool that returns no errors fails the recovered run", async () => {
