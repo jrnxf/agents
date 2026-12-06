@@ -254,14 +254,19 @@ export function createRunRepository(
       entries.push({ path: file.path, mode: file.mode, type: "blob", sha })
     }
     signal?.throwIfAborted()
-    const tree = await created(
-      await github.create(name, "git/trees", {
-        base_tree: work.baseTree,
-        tree: entries,
-      }),
-      "the tree",
-      stringField("sha")
-    )
+    // No changed file: the tree is the base tree, and GitHub refuses a tree
+    // with no entries.
+    const tree =
+      entries.length === 0
+        ? work.baseTree
+        : await created(
+            await github.create(name, "git/trees", {
+              base_tree: work.baseTree,
+              tree: entries,
+            }),
+            "the tree",
+            stringField("sha")
+          )
     // The same tree as the head of the workspace, or the commit is not the
     // work that the owner approved.
     if (tree !== work.headTree) {
@@ -432,9 +437,9 @@ export function createRunRepository(
     throw await refusal(response, "the pull request")
   }
 
-  // The update mode with no pull request: opens it from the branch and
-  // records its number. GitHub opens it on the head at the time of the
-  // request, so the head must still be `head` after it.
+  // Opens the pull request from the branch and records its number, in the
+  // create mode and in the update mode. GitHub opens it on the head at the
+  // time of the request, so the head must still be `head` after it.
   async function openOnHead(
     text: PullRequestText,
     head: string
@@ -521,10 +526,9 @@ export function createRunRepository(
     }
     // Before the pull request: after a cut here, the next call of the chat
     // goes on in the update mode and opens it.
-    if (own !== null) await land(own)
-    const pull = await openFromBranch(text)
-    if (own !== null) await records.pullRequest(pull.number)
-    return { url: pull.url }
+    if (own === null) return { url: (await openFromBranch(text)).url }
+    await land(own)
+    return openOnHead(text, own.afterOid)
   }
 
   // The update mode, steps 4 to 10 of 5.8. The card checked the target
@@ -562,12 +566,9 @@ export function createRunRepository(
       if (number !== null) await records.pullRequest(number)
     }
     let pull = number === null ? null : await openOfChat(number)
-    // The tree of the branch head, not only the diff: after a late write
-    // whose import the mirror lost, the diff lists files that the branch
-    // has already (step 9).
-    const same =
-      work.files.length === 0 ||
-      (await readCommit(before)).tree?.sha === work.headTree
+    // The tree of the branch head, not the diff: after a late write whose
+    // import the mirror lost, the diff is from an older commit (step 9).
+    const same = (await readCommit(before)).tree?.sha === work.headTree
     // Step 6, before the first write that anyone sees: blobs, a tree and a
     // commit are objects that no ref names.
     const commit = same
@@ -715,7 +716,17 @@ export function createRunRepository(
     imported: (commit, from, signal) =>
       mirrors.imported(key(from), commit, signal),
     pullRequest: (number) => pullRequest(number),
-    branchHead: () => branchHead(),
+    branchHead: async () => {
+      const commit = await branchHead()
+      if (commit === null) return null
+      const tree = (await readCommit(commit)).tree?.sha
+      if (typeof tree !== "string") {
+        throw new Error(
+          `The answer of GitHub to the read of ${commit} has no tree.`
+        )
+      }
+      return { commit, tree }
+    },
     openPullRequest: (work, text, call, signal) =>
       openPullRequest(work, text, call, signal),
     updatePullRequest: (work, text, call, target, signal) =>

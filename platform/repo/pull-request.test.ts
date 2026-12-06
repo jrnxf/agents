@@ -227,6 +227,26 @@ describe("the branch of pr.open", () => {
       base: "main",
     })
   })
+
+  // Bug: a commit lands on the new branch as its pull request opens, and the
+  // call says that the pull request holds the approved work.
+  test("fails when the branch changes as its pull request opens", async () => {
+    const { github, repo, record } = setup({
+      tree: "0".repeat(40),
+      parents: [],
+    })
+    github.route(
+      "git/refs",
+      () => Response.json({ ref: `refs/heads/${branch}` }, { status: 201 }),
+      "POST"
+    )
+    await expect(
+      repo.openPullRequest(work, { title: "Add the answer", body: "" }, call)
+    ).rejects.toThrow(
+      "The pull request #5 opened, but the branch has a commit that this chat did not make. Tell the owner."
+    )
+    expect(record).toMatchObject({ branchHead: commit, pullRequest: 5 })
+  })
 })
 
 // Bug: the create of the branch meets a create of an earlier call with other
@@ -316,6 +336,9 @@ describe("a stop during the GitHub writes of pr.open", () => {
         return Response.json({}, { status: 201 })
       },
       "POST"
+    )
+    github.route(`git/ref/heads/${branch}`, () =>
+      Response.json({ object: { sha: commit } })
     )
     expect(await repo.openPullRequest(work, text, call, stop.signal)).toEqual({
       url: "https://github.com/example/repo/pull/5",
@@ -951,5 +974,23 @@ describe("the recovery of an update after a crash", () => {
     ).toEqual({ url: "https://github.com/example/repo/pull/1" })
     expect(chat.head()).toBe(late)
     expect(chat.writes).toHaveLength(1)
+
+    // The agent takes two.txt back out. The diff from the pushed commit is
+    // empty, but the branch still holds two.txt.
+    const back = {
+      ...chat.followUp,
+      headTree: chat.followUp.baseTree,
+      files: [],
+    }
+    expect(
+      await chat.update(
+        { toolUseId: "toolu_3", attempt: 1 },
+        { target: { branchHead: late }, work: back }
+      )
+    ).toEqual({ url: "https://github.com/example/repo/pull/1" })
+    const head = chat.head()
+    expect(chat.git(["rev-parse", `${head}^`])).toBe(late)
+    expect(chat.git(["rev-parse", `${head}^{tree}`])).toBe(back.headTree)
+    expect(chat.record.branchHead).toBe(head)
   })
 })

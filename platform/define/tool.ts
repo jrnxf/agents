@@ -156,8 +156,11 @@ export type ToolRepository = {
   ): Promise<Received>
   /** Reads a pull request of the repository. */
   pullRequest(number: number): Promise<PullRequestState>
-  /** The head of the branch of the chat on GitHub, or null with no branch. */
-  branchHead(): Promise<string | null>
+  /**
+   * The head commit of the branch of the chat on GitHub and its tree, or null
+   * with no branch.
+   */
+  branchHead(): Promise<{ commit: string; tree: string } | null>
   /**
    * The create mode: creates the branch with one commit of the work, records
    * it, and opens the pull request. It never moves a branch that exists. The
