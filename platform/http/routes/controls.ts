@@ -1,5 +1,6 @@
 import { z } from "zod"
 
+import { AttachmentError, type Attachments } from "../../attachments/service"
 import { ApprovalError, createApprovals } from "../../controls/approvals"
 import { createCanceller, CancelError } from "../../controls/cancel"
 import {
@@ -26,6 +27,7 @@ import type {
   SteerRunResponse,
 } from "../api-types"
 import { HttpError, json, type Route } from "../router"
+import { attachmentHttpError } from "./attachments"
 import {
   parseBody,
   readBody,
@@ -34,9 +36,15 @@ import {
   uuidPattern,
 } from "./runs"
 
-const steerBody = z.strictObject({ text: z.string() })
+const steerBody = z.strictObject({
+  text: z.string(),
+  // Uploads for the message (interactive session spec 5.5).
+  attachments: z.array(z.uuid()).optional(),
+})
 const followUpBody = z.strictObject({
   text: z.string(),
+  // Uploads for the first message of the follow-up (spec 5.5).
+  attachments: z.array(z.uuid()).optional(),
   ...runModelFields,
 })
 const retryBody = z.strictObject({
@@ -133,6 +141,7 @@ export function controlRoutes(deps: {
   executor: Executor
   registry: Registry
   sandbox?: Sandbox
+  attachments?: Attachments
 }): Route[] {
   const canceller = createCanceller(deps)
   const steerer = createSteerer(deps)
@@ -245,16 +254,24 @@ export function controlRoutes(deps: {
       path: "/api/runs/:id/follow-up",
       handler: async ({ params, request }) => {
         const id = runId(params)
-        const { text, ...choice } = parseBody(
+        const { text, attachments, ...choice } = parseBody(
           followUpBody,
           await readBody(request)
         )
         try {
-          const run = await followUps.followUp(id, text, choice)
+          const run = await followUps.followUp(
+            id,
+            text,
+            choice,
+            attachments ?? []
+          )
           const body: FollowUpResponse = { run: toApiRun(run) }
           return json(body, { status: 201 })
         } catch (error) {
           if (error instanceof ChatRefusedError) throw chatHttpError(error)
+          if (error instanceof AttachmentError) {
+            throw attachmentHttpError(error)
+          }
           if (error instanceof FollowUpError) {
             switch (error.reason) {
               case "not_found":
@@ -279,12 +296,20 @@ export function controlRoutes(deps: {
       path: "/api/runs/:id/steer",
       handler: async ({ params, request }) => {
         const id = runId(params)
-        const { text } = parseBody(steerBody, await readBody(request))
+        const { text, attachments } = parseBody(
+          steerBody,
+          await readBody(request)
+        )
         try {
-          const body: SteerRunResponse = await steerer.steer(id, text)
+          const body: SteerRunResponse = await steerer.steer(
+            id,
+            text,
+            attachments
+          )
           return json(body)
         } catch (error) {
           if (error instanceof SteerError) throw steerHttpError(error)
+          if (error instanceof AttachmentError) throw attachmentHttpError(error)
           throw error
         }
       },
