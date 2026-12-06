@@ -301,6 +301,10 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           groupKey: failed.groupKey ?? undefined,
           ...(failed.issue === null ? {} : { issue: failed.issue }),
           ...(repository === null ? {} : { repository }),
+          // The task still comes from that suggestion (M4 6.16).
+          ...(failed.handoffFrom === null
+            ? {}
+            : { handoffFrom: failed.handoffFrom }),
           retryOf: failed.id,
           fork,
           ...(model === null ? {} : { model }),

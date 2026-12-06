@@ -132,6 +132,7 @@ import { createLedger } from "../runtime/ledger"
 import {
   sandboxRecoveryPrompt,
   sandboxSessionLostMessage,
+  type HandoffSource,
   type RunContainer,
 } from "../runtime/sandboxed"
 import { sandboxDefaults } from "../sandbox/defaults"
@@ -324,6 +325,11 @@ export type SubmitInput = {
   continues?: string
   /** The first run of the chat. With none, the run starts a chat. */
   chain?: string
+  /**
+   * The run whose handoff the owner started this run from (M4 6.16). The
+   * start route sets it after its check, and a retry keeps it.
+   */
+  handoffFrom?: string
 }
 
 /**
@@ -408,7 +414,7 @@ export type Executor = {
   submitWith(
     input: Pick<
       SubmitInput,
-      "agentId" | "input" | "model" | "effort" | "repository"
+      "agentId" | "input" | "model" | "effort" | "repository" | "handoffFrom"
     >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
   ): Promise<RunRecord | null>
@@ -2233,6 +2239,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             number: run.number,
             model,
             effort: run.effort,
+            handoffFrom: await handoffSourceOf(db, run),
           },
           context: { now, input: firstInput, runNumber: run.number },
           decide: budget?.decide ?? decide,
@@ -2360,7 +2367,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function submitThrough(
     input: Pick<
       SubmitInput,
-      "agentId" | "input" | "groupKey" | "model" | "effort" | "repository"
+      | "agentId"
+      | "input"
+      | "groupKey"
+      | "model"
+      | "effort"
+      | "repository"
+      | "handoffFrom"
     >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
     queued?: (run: RunRecord) => void,
@@ -2411,6 +2424,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         ...(model === null ? {} : { model }),
         ...(input.effort === undefined ? {} : { effort: input.effort }),
         ...(repository === undefined ? {} : { repository }),
+        ...(input.handoffFrom === undefined
+          ? {}
+          : { handoffFrom: input.handoffFrom }),
       })
       if (run === null) return null
       queue.push(run.id)
@@ -2657,6 +2673,21 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       return held
     },
   }
+}
+
+/**
+ * The run whose suggestion the owner started this run from, for the prompt
+ * (M4 6.16). Null when no handoff started it, or when that run is gone.
+ */
+async function handoffSourceOf(
+  db: Db,
+  run: Pick<RunRecord, "handoffFrom">,
+): Promise<HandoffSource | null> {
+  if (run.handoffFrom === null) return null
+  const source = await getRun(db, run.handoffFrom)
+  return source === null
+    ? null
+    : { agentId: source.agentId, number: source.number }
 }
 
 /**

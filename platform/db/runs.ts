@@ -108,6 +108,11 @@ export type NewRun = {
   continues?: string
   /** The first run of the chat. With none, the new run starts a chat. */
   chain?: string
+  /**
+   * The run whose handoff the owner started this run from (M4 6.16). Only
+   * the start route sets it, after its check, and a retry keeps it.
+   */
+  handoffFrom?: string
 }
 
 /**
@@ -169,6 +174,8 @@ export type RunRecord = {
   resultLevel: ResultLevel | null
   /** What the run gives to the start form of another agent (M4 6.14). */
   handoff: StoredHandoff | null
+  /** The run whose handoff the owner started this run from (M4 6.16). */
+  handoffFrom: string | null
   failedStep: number | null
   failureMessage: string | null
   /** Null for a run that is not failed, or that failed before the kind was kept. */
@@ -268,6 +275,7 @@ function toRun(row: RunRow): RunRecord {
       row.handoffTask === null
         ? null
         : { task: row.handoffTask, repository: row.handoffRepository },
+    handoffFrom: row.handoffFrom,
     failedStep: row.failedStep,
     failureMessage: row.failureMessage,
     failureKind: row.failureKind as FailureKind | null,
@@ -415,6 +423,7 @@ export async function createRunIn(
         ticketAttempt: newRun.ticket?.attempt ?? null,
         issueNumber: newRun.issue ?? null,
         repository: newRun.repository ?? null,
+        handoffFrom: newRun.handoffFrom ?? null,
         model: newRun.model ?? null,
         effort: newRun.effort ?? null,
       })

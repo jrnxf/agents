@@ -22,7 +22,7 @@ import type {
 } from "./events"
 import type { CallApprovals, ToolLedger } from "./ledger"
 import type { MapperState } from "./map-events"
-import type { RunContainer } from "./sandboxed"
+import type { HandoffSource, RunContainer } from "./sandboxed"
 import type { ToolFailureFacts } from "./tool-failure"
 
 /** One call of an agent tool, as the policy hook sees it. */
@@ -90,6 +90,8 @@ export type StreamRun = {
   number?: number
   model?: string
   effort?: Effort | null
+  /** The run whose suggestion started this one, for the prompt (M4 6.16). */
+  handoffFrom?: HandoffSource | null
 }
 
 export type StartRunInput = {

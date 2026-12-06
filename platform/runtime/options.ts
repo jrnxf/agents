@@ -21,7 +21,9 @@ import {
   fixedContainerEnv,
   isBuiltinCall,
   REPO_DIR,
+  handoffLines,
   runKindLines,
+  type HandoffSource,
   sandboxPromptLines,
   type RunContainer,
 } from "./sandboxed"
@@ -179,10 +181,15 @@ export function policyHooks(
 }
 
 // No line limits the calls of a turn (spec 5.7).
-export function systemPrompt(agent: Agent, interactive = false): string {
+export function systemPrompt(
+  agent: Agent,
+  interactive = false,
+  source?: HandoffSource | null,
+): string {
   return [
     `You are the agent "${agent.id}": ${agent.description.replace(/\.+$/, "")}.`,
     ...runKindLines(interactive),
+    ...handoffLines(agent, source),
     "Use only the tools you have. Some tools ask the owner first, so a call can wait for an answer.",
   ].join("\n")
 }
@@ -227,7 +234,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     }),
     hooks: input.hooks ?? policyHooks(agent),
     abortController: input.abortController,
-    systemPrompt: systemPrompt(agent, input.interactive),
+    systemPrompt: systemPrompt(agent, input.interactive, input.run.handoffFrom),
     title: agent.title(input.context),
     // The store needs the local transcript, so persistence stays on.
     persistSession: true,
@@ -299,7 +306,12 @@ export function buildSandboxQueryOptions(
     systemPrompt: {
       type: "preset",
       preset: "claude_code",
-      append: sandboxPromptLines(agent, container, input.interactive),
+      append: sandboxPromptLines(
+        agent,
+        container,
+        input.interactive,
+        input.run.handoffFrom,
+      ),
     },
     title: agent.title(input.context),
     persistSession: true,
