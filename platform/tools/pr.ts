@@ -285,6 +285,14 @@ function cardText(target: PullRequestTarget, work: Received) {
       effect: `Creates 1 new branch in \`${target.repository}\` and opens 1 pull request. Nothing merges.`,
     }
   }
+  // No new work, and the branch is not at the recorded head: the handler
+  // checks the branch, and writes nothing on GitHub (step 4).
+  if (target.pullRequest !== null && work.files.length === 0) {
+    return {
+      question: `Check pull request #${target.pullRequest}?`,
+      effect: `The branch \`${target.branch}\` is not at the commit that this chat wrote last. Writes nothing on GitHub.`,
+    }
+  }
   if (target.pullRequest !== null) {
     return {
       question: `Update pull request #${target.pullRequest}?`,

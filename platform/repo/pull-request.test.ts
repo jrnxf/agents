@@ -764,29 +764,37 @@ describe("the update of a chat with no pull request", () => {
     expect(chat.record.branchHead).toBe(chat.first)
   })
 
-  // Bug: with no new work, the pull request opens on a commit that lands on
-  // the branch just before it, and the call says that all went well.
-  test("with no new work, fails when the branch changed as the pull request opened", async () => {
-    const chat = await noPull((client) => ({
-      create: async (repo, path, body) => {
-        if (path === "pulls") {
-          chat.git(["update-ref", chat.ref, chat.commitOn(chat.first, "x.txt")])
-        }
-        return client.create(repo, path, body)
-      },
-    }))
-    const same = {
-      ...chat.followUp,
-      headTree: chat.followUp.baseTree,
-      files: [],
+  // Bug: the pull request opens on a commit that lands on the branch just
+  // before it, and the call says that all went well.
+  test.each([
+    ["with no new work", true],
+    ["after the move of new work", false],
+  ])(
+    "fails when the branch changes as the pull request opens, %s",
+    async (_, empty) => {
+      const chat = await noPull((client) => ({
+        create: async (repo, path, body) => {
+          if (path === "pulls") {
+            chat.git([
+              "update-ref",
+              chat.ref,
+              chat.commitOn(chat.head(), "x.txt"),
+            ])
+          }
+          return client.create(repo, path, body)
+        },
+      }))
+      const work = empty
+        ? { ...chat.followUp, headTree: chat.followUp.baseTree, files: [] }
+        : chat.followUp
+      await expect(
+        chat.update(call, { target: { pullRequest: null }, work })
+      ).rejects.toThrow(
+        "The pull request #1 opened, but the branch has a commit that this chat did not make. Tell the owner."
+      )
+      expect(chat.record).toMatchObject({ pullRequest: 1 })
     }
-    await expect(
-      chat.update(call, { target: { pullRequest: null }, work: same })
-    ).rejects.toThrow(
-      "The pull request #1 opened, but the branch has a commit that this chat did not make. Tell the owner."
-    )
-    expect(chat.record).toMatchObject({ pullRequest: 1 })
-  })
+  )
 
   // Bug: a crash lost the number of the pull request of the chat, which
   // then closed, and the next update opens a second pull request.
@@ -897,10 +905,21 @@ describe("the recovery of an update after a crash", () => {
 
   // Bug: a move of an earlier run lands late, after the sweeper dropped the
   // refs of that run and git pruned its import, and every later call of the
-  // chat fails on the pin of that import.
+  // chat fails on the pin of that import. Or the next call diffs from the
+  // older pushed commit and adds a commit with no change.
   test("a late move of an earlier run lands when the mirror lost its import", async () => {
     const chat = await updateSetup()
-    const late = chat.commitOn(chat.first, "earlier.txt")
+    // The late move holds the work of the follow-up.
+    const late = chat.git(
+      ["commit-tree", chat.followUp.headTree, "-p", chat.first, "-m", "Two"],
+      undefined,
+      {
+        GIT_AUTHOR_NAME: "App",
+        GIT_AUTHOR_EMAIL: "app@example.com",
+        GIT_COMMITTER_NAME: "App",
+        GIT_COMMITTER_EMAIL: "app@example.com",
+      }
+    )
     chat.writes.push({
       toolUseId: "toolu_0",
       attempt: 1,
@@ -922,5 +941,15 @@ describe("the recovery of an update after a crash", () => {
       pushedCommit: "a".repeat(40),
     })
     expect(chat.writes.map(({ done }) => done)).toEqual([true])
+
+    // That diff lists two.txt, which the branch holds already.
+    expect(
+      await chat.update(
+        { toolUseId: "toolu_2", attempt: 1 },
+        { target: { branchHead: late } }
+      )
+    ).toEqual({ url: "https://github.com/example/repo/pull/1" })
+    expect(chat.head()).toBe(late)
+    expect(chat.writes).toHaveLength(1)
   })
 })
