@@ -48,6 +48,7 @@ import {
 import {
   ChatRefusedError,
   checkRepository,
+  chatRepository,
   checkTip,
   checkTipIn,
   lockChainIn,
@@ -260,6 +261,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     const { continues, chain, ...lock } = chat
     const { model } = choice
     const effort = choice.effort ?? failed.effort ?? undefined
+    const repository = await chatRepository(db, failed)
     return rejected(() =>
       executor.submit(
         {
@@ -268,9 +270,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           input: failed.input,
           groupKey: failed.groupKey ?? undefined,
           ...(failed.issue === null ? {} : { issue: failed.issue }),
-          ...(failed.repository === null
-            ? {}
-            : { repository: failed.repository }),
+          ...(repository === null ? {} : { repository }),
           retryOf: failed.id,
           fork,
           ...(model === null ? {} : { model }),
@@ -343,15 +343,20 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       }
     }
     const effort = choice.effort ?? failed.effort ?? undefined
+    const repository = await chatRepository(db, source)
     try {
       return await rejected(() =>
-        submitFollowUp({ executor, registry }, source, {
-          trigger: { kind: "retry", detail: detail satisfies Json },
-          input: failed.input,
-          retryOf: failed.id,
-          ...(choice.model === null ? {} : { model: choice.model }),
-          ...(effort === undefined ? {} : { effort }),
-        }),
+        submitFollowUp(
+          { executor, registry },
+          { ...source, repository },
+          {
+            trigger: { kind: "retry", detail: detail satisfies Json },
+            input: failed.input,
+            retryOf: failed.id,
+            ...(choice.model === null ? {} : { model: choice.model }),
+            ...(effort === undefined ? {} : { effort }),
+          },
+        ),
       )
     } catch (error) {
       if (

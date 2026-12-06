@@ -64,9 +64,11 @@ export function useRepositoryPick(agentId: string | undefined) {
   const value =
     picked !== null && picked.agentId === agentId
       ? picked.name
-      : last !== null && repositories?.some((r) => r.name === last)
-        ? last
-        : null
+      : // A ticket run records the name in lower case, so case does not
+        // count. The pick takes the name of the list.
+        (repositories?.find(
+          (r) => last !== null && r.name.toLowerCase() === last.toLowerCase(),
+        )?.name ?? null)
   return {
     list,
     // When the runs fail to load, the picker starts empty.
@@ -310,11 +312,12 @@ function NetworkLine({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      {setNetwork.error && (
-        <p role="alert" className="text-xs leading-5 text-destructive">
-          {setNetwork.error.message}
-        </p>
-      )}
+      {setNetwork.error &&
+        setNetwork.variables?.repository === repository.name && (
+          <p role="alert" className="text-xs leading-5 text-destructive">
+            {setNetwork.error.message}
+          </p>
+        )}
       <AlertDialog open={confirm} onOpenChange={setConfirm}>
         <AlertDialogContent>
           <AlertDialogHeader>
