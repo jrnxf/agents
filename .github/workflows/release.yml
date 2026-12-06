@@ -10,8 +10,8 @@
 # the tag and makes the release first. It never replaces a release file.
 #
 # The npm publish uses trusted publishing (OIDC), so no npm token is stored.
-# The trusted publisher on npmjs.com names this file (release.yml), and allows
-# npm publish and npm dist-tag. Bun has no OIDC login and makes no
+# The trusted publisher on npmjs.com names this file (release.yml) and the
+# environment npm, and allows npm publish and npm dist-tag. Bun has no OIDC login and makes no
 # provenance, so the publish uses the npm CLI.
 name: Release
 
@@ -42,6 +42,10 @@ jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The npm environment of the repository lets in only a run from main or
+    # from a v* tag, and the npm trusted publisher names it. So a workflow
+    # changed on another branch cannot publish.
+    environment: npm
     permissions:
       # Make the GitHub release and upload its file.
       contents: write
