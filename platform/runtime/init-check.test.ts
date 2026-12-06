@@ -80,7 +80,7 @@ describe("checkInitTools", () => {
   })
 
   test("the order of the tools does not matter", () => {
-    const tools = [...initTools("tool-call")].reverse()
+    const tools = initTools("tool-call").toReversed()
     expect(checkInitTools(defineAgent(base), tools).ok).toBe(true)
   })
 

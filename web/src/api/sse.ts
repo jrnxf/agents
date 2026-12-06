@@ -1001,10 +1001,10 @@ function openStream(options: {
   function connect(): void {
     const current = new EventSource(options.url())
     source = current
-    current.onopen = () => {
+    current.addEventListener("open", () => {
       delay = firstRetryMs
       options.onConnection("open")
-    }
+    })
     for (const name of options.names) {
       current.addEventListener(name, (event) => {
         if (
@@ -1021,7 +1021,7 @@ function openStream(options: {
         }
       })
     }
-    current.onerror = () => {
+    current.addEventListener("error", () => {
       if (stopped) return
       options.onConnection("connecting")
       if (current.readyState !== EventSource.CLOSED) return
@@ -1039,7 +1039,7 @@ function openStream(options: {
           schedule()
         }
       })
-    }
+    })
   }
 
   connect()
@@ -1150,7 +1150,9 @@ export function useChainStreams(
         onConnection: (connection) => dispatch({ runId, connection }),
       })
     })
-    return () => stops.forEach((stop) => stop())
+    return () => {
+      for (const stop of stops) stop()
+    }
   }, [ids])
   return streams
 }

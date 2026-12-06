@@ -1032,10 +1032,10 @@ export async function lastSandboxStates(
     runIds.map((runId) => lastSandboxState(db, runId)),
   )
   const found = new Map<string, SandboxEvent["state"]>()
-  runIds.forEach((runId, index) => {
+  for (const [index, runId] of runIds.entries()) {
     const state = states[index]
     if (state !== undefined) found.set(runId, state)
-  })
+  }
   return found
 }
 

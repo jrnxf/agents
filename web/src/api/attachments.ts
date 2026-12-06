@@ -250,12 +250,12 @@ export function uploadAttachment(
     xhr.open("POST", `/api/attachments?name=${encodeURIComponent(name)}`)
     xhr.withCredentials = true
     xhr.responseType = "text"
-    xhr.upload.onprogress = (event) => {
+    xhr.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable && event.total > 0) {
         onProgress(Math.min(event.loaded / event.total, 0.99))
       }
-    }
-    xhr.onload = () => {
+    })
+    xhr.addEventListener("load", () => {
       if (xhr.status !== 201) {
         reject(errorOf(xhr))
         return
@@ -273,16 +273,19 @@ export function uploadAttachment(
           ),
         )
       }
-    }
-    xhr.onerror = () =>
+    })
+    xhr.addEventListener("error", () =>
       reject(
         new ApiRequestError(
           "network",
           "The service did not answer. Check the connection.",
           0,
         ),
-      )
-    xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"))
+      ),
+    )
+    xhr.addEventListener("abort", () =>
+      reject(new DOMException("Aborted", "AbortError")),
+    )
     signal.addEventListener("abort", () => xhr.abort(), { once: true })
     xhr.send(blob)
   })

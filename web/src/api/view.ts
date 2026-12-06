@@ -195,7 +195,7 @@ export function stripOf(agent: string, runs: Run[], count = 11): StripState[] {
     bars.push(toStrip[run.status])
     if (bars.length === count) break
   }
-  return bars.reverse()
+  return bars.toReversed()
 }
 
 export function runStatusOf(state: ApiRunState): RunStatus {

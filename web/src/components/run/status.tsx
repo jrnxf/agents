@@ -217,7 +217,7 @@ export function RunStrip({
       role="img"
       aria-label="Recent runs"
     >
-      {[...states].reverse().map((s, i) => (
+      {states.toReversed().map((s, i) => (
         <span
           key={i}
           title={stripLabel[s]}

@@ -122,7 +122,9 @@ describe("buildFeed missed slots and queued runs", () => {
     expect(entries).toHaveLength(1)
     const entry = entries[0]
     expect(entry?.kind).toBe("queued")
-    expect(entry?.kind === "queued" && entry.reason.length).toBeGreaterThan(0)
+    expect(entry?.kind === "queued" ? entry.reason.length : 0).toBeGreaterThan(
+      0,
+    )
     expect(entry?.kind === "queued" && entry.run).toBe(queued)
   })
 })

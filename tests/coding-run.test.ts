@@ -182,7 +182,7 @@ function asPrOpen(value: unknown): unknown {
 async function writeRecordings() {
   const builtins = await load("sandbox-builtins")
   const init = builtins.find((m) => m.subtype === "init")
-  const tools = [...(init?.tools as string[]), PR_TOOL]
+  const tools = [...((init?.tools as string[] | undefined) ?? []), PR_TOOL]
   const withTools = (m: Message) => (m.subtype === "init" ? { ...m, tools } : m)
   // The work of sandbox-builtins up to its last result, then the turn that
   // calls pr.open and ends deferred. The partial frames of that turn hold
