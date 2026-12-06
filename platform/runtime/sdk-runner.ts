@@ -15,8 +15,9 @@
 // read. cancelAsyncMessage is a method of the Query of the pinned SDK that
 // its types leave out, while the request it sends is in them.
 //
-// `claude` 2.1.332 starts a queued message whose text starts with `/`, after
-// white space, only after the turn in flight. It takes a plain message into
+// `claude` 2.1.332 starts a queued message whose last block is text that
+// starts with `/`, after white space, only after the turn in flight. It
+// reads the last block only. It takes a plain message into
 // the next model call of that turn. So a plain steer after a `/` steer would
 // reach the model first (tests/live/steer-order.live.ts). The runner keeps a
 // steer back while an earlier `/` steer is open, and pushes it when the CLI
@@ -150,6 +151,8 @@ type Steer = {
   text: string
   state: SteerState
   uuid: string
+  /** The CLI starts the last push of the steer only after the turn. */
+  afterTurn: boolean
   /** The files of the steer. */
   attachments?: AttachmentRef[]
   /** The `Attached:` lines of its files in the sandbox. */
@@ -175,10 +178,14 @@ const openStates: ReadonlySet<SteerState> = new Set([
   "taken",
 ])
 
-// The text of a steer that `claude` 2.1.332 starts only after the turn in
-// flight. The slash rule puts one space before an escaped text, and the CLI
-// defers that text too.
-const startsAfterTurn = (steer: Steer) => steer.text.trimStart().startsWith("/")
+// `claude` 2.1.332 starts a message only after the turn in flight when its
+// last block is text that starts with `/` after white space: a skill call,
+// or a text that the slash rule escaped with one space. The CLI reads the
+// last block only, so a `/` text before an image block goes in at once.
+function startsAfterTurn(content: UserContent): boolean {
+  const last = content.at(-1)
+  return last?.type === "text" && last.text.trim().startsWith("/")
+}
 
 // The SDK passes frames through that its message types leave out, such as
 // command_lifecycle, so the runner reads the fields by name.
@@ -409,7 +416,7 @@ function launch(
         delete steer.content
         prompt.push(userMessage(content, { priority: "next", uuid }))
       }
-      if (openStates.has(steer.state) && startsAfterTurn(steer)) return
+      if (openStates.has(steer.state) && steer.afterTurn) return
     }
   }
 
@@ -505,7 +512,7 @@ function launch(
         (steer.state === "sent" ||
           steer.state === "queued" ||
           steer.state === "removing") &&
-        startsAfterTurn(steer)
+        steer.afterTurn
     )
 
   const hasOpenSteer = () =>
@@ -883,12 +890,14 @@ function launch(
         message !== undefined && text === "" && message.lines.length === 0
           ? { images: message.images }
           : {}
+      const content = messageContent(text, message)
       const steer: Steer = {
         id,
         text,
         state: "waiting",
         uuid: id,
-        content: messageContent(text, message),
+        afterTurn: startsAfterTurn(content),
+        content,
         ...attachments,
         ...lines,
         ...images,
@@ -931,6 +940,7 @@ function launch(
           text: held.text,
           state: "held",
           uuid: id,
+          afterTurn: false,
           ...(held.lines.length > 0 ? { lines: held.lines } : {}),
           ...(held.images.length > 0 ? { images: held.images } : {}),
         }
@@ -1054,15 +1064,12 @@ function launch(
     steer.uuid = uuid
     steer.state = "sent"
     byUuid.set(uuid, steer)
-    prompt.push(
-      userMessage(
-        messageContent(steer.text, {
-          images: steer.images ?? [],
-          lines: steer.lines ?? [],
-        }),
-        { priority: "next", uuid }
-      )
-    )
+    const content = messageContent(steer.text, {
+      images: steer.images ?? [],
+      lines: steer.lines ?? [],
+    })
+    steer.afterTurn = startsAfterTurn(content)
+    prompt.push(userMessage(content, { priority: "next", uuid }))
   }
 
   // The interrupt result of a Send now came. The steers that the cut turn
