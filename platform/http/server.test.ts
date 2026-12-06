@@ -331,7 +331,9 @@ describe("guards", () => {
   })
 
   test("the server refuses a very large body before the route reads it", async () => {
-    // This route reads no body, so only the cap of the server can refuse it.
+    // This route reads no body, so only the guard can refuse it: the server
+    // takes 26 MiB for an upload, and a route with no `acceptsBytes` gets
+    // 1 MiB.
     const response = await fetch(`${base}/api/empty`, {
       method: "POST",
       headers: { origin, "content-type": "application/json" },

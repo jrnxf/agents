@@ -1,12 +1,15 @@
-// The field of a run that its row does not hold (M4 8): what is left of its
-// workspace. The lists and the detail of the runs fill it, with one query for
-// a page of runs. Only a failed run gets a Podman measure of its volume.
+// The fields of a run that its row does not hold (M4 8): what is left of its
+// workspace, and the attachments of its first message (interactive session
+// spec 5.5). The lists and the detail of the runs fill them, with one query
+// each for a page of runs. Only a failed run gets a Podman measure of its
+// volume.
 
 import pLimit from "p-limit"
 
 import type { Registry } from "../../registry"
 
 import { overDiskLimit } from "../../controls/retry"
+import { firstMessageAttachments } from "../../db/attachments"
 import type { Db } from "../../db/pool"
 import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
@@ -15,6 +18,7 @@ import type { ApiRun, ApiRunWorkspace } from "../api-types"
 import { remember } from "../../remember"
 import type { Executor } from "../../runs/executor"
 import { isTerminalState } from "../../runs/lifecycle"
+import { toApiAttachment } from "./attachments"
 import { toApiCause, toApiRun } from "./runs"
 
 // The volume of an ended run does not change, so its size is read once in
@@ -102,10 +106,9 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   }
 
   return async (runs) => {
-    const rows = await getWorkspaces(
-      db,
-      runs.map((run) => run.id)
-    )
+    const ids = runs.map((run) => run.id)
+    const rows = await getWorkspaces(db, ids)
+    const attached = await firstMessageAttachments(db, ids)
     // The container of a run goes at its end, so only a live workspace has
     // one to show.
     const containers = await lastSandboxStates(
@@ -125,6 +128,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         const row = rows.get(run.id)
         return {
           ...toApiRun(run),
+          attachments: (attached.get(run.id) ?? []).map(toApiAttachment),
           // A resume waits for sandbox memory in the state waiting.
           hold:
             run.state === "queued" || run.state === "waiting"
