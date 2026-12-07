@@ -196,33 +196,63 @@ export type RetrierDeps = {
   limits?: { listMs: number; measureMs: number }
 }
 
+async function rejected(work: () => Promise<RunRecord>): Promise<RunRecord> {
+  try {
+    return await work()
+  } catch (error) {
+    // The agent changed after the check of modelOf.
+    if (error instanceof RunModelError) {
+      throw new RetryError("conflict", error.message)
+    }
+    // The run is there, but its agent is gone or is a placeholder now. A
+    // stop or a check that could not decide is a 503 at the route.
+    if (
+      error instanceof RunRejectedError &&
+      error.reason !== "closed" &&
+      error.reason !== "unavailable"
+    ) {
+      throw new RetryError("conflict", error.message)
+    }
+    throw error
+  }
+}
+
+function workspaceGone(): ChatRefusedError {
+  return new ChatRefusedError(
+    "workspace_gone",
+    "The workspace of the run is gone, so its work cannot be copied. Retry it from the start, which makes a new workspace.",
+  )
+}
+
+// The workspace that a follow-up continued is gone.
+function sourceGone(): ChatRefusedError {
+  return new ChatRefusedError(
+    "workspace_gone",
+    "The workspace that this follow-up continued is gone, as the follow-up made a step. Retry it from the failed step.",
+  )
+}
+
+// The refusal of a copy in the words of a retry from the step.
+function retryRefusal(refusal: CopyRefusal): Error {
+  switch (refusal.reason) {
+    case "gone":
+      return workspaceGone()
+    case "over_limit":
+      return new RetryError(
+        "conflict",
+        `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Retry it from the start, or raise workspace.limits.diskGb.`,
+      )
+    case "unavailable":
+      return new RetryError(
+        "unavailable",
+        `The workspace of the failed run could not be checked: ${refusal.detail}`,
+      )
+  }
+}
+
 export function createRetrier(deps: RetrierDeps): Retrier {
   const { db, executor, registry } = deps
   const copyCheck = createCopyCheck(deps)
-
-  const gone = () =>
-    new ChatRefusedError(
-      "workspace_gone",
-      "The workspace of the run is gone, so its work cannot be copied. Retry it from the start, which makes a new workspace.",
-    )
-
-  // The refusal of a copy in the words of a retry from the step.
-  function retryRefusal(refusal: CopyRefusal): Error {
-    switch (refusal.reason) {
-      case "gone":
-        return gone()
-      case "over_limit":
-        return new RetryError(
-          "conflict",
-          `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Retry it from the start, or raise workspace.limits.diskGb.`,
-        )
-      case "unavailable":
-        return new RetryError(
-          "unavailable",
-          `The workspace of the failed run could not be checked: ${refusal.detail}`,
-        )
-    }
-  }
 
   // Throws when the workspace of a failed run cannot be copied for a retry
   // from its failed step. A run with no workspace passes.
@@ -280,27 +310,6 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     )
   }
 
-  async function rejected(work: () => Promise<RunRecord>): Promise<RunRecord> {
-    try {
-      return await work()
-    } catch (error) {
-      // The agent changed after the check of modelOf.
-      if (error instanceof RunModelError) {
-        throw new RetryError("conflict", error.message)
-      }
-      // The run is there, but its agent is gone or is a placeholder now. A
-      // stop or a check that could not decide is a 503 at the route.
-      if (
-        error instanceof RunRejectedError &&
-        error.reason !== "closed" &&
-        error.reason !== "unavailable"
-      ) {
-        throw new RetryError("conflict", error.message)
-      }
-      throw error
-    }
-  }
-
   // A retry from the start of a run that continues another (5.2): the same
   // message again, as a follow-up of that other run. Its checks are the
   // checks of a follow-up there.
@@ -309,13 +318,8 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     choice: { model: string | null; effort?: Effort },
     detail: RetryDetail,
   ): Promise<RunRecord> {
-    const goneSource = () =>
-      new ChatRefusedError(
-        "workspace_gone",
-        "The workspace that this follow-up continued is gone, as the follow-up made a step. Retry it from the failed step.",
-      )
     const source = await getRun(db, failed.continues)
-    if (source === null) throw goneSource()
+    if (source === null) throw sourceGone()
     precheckFollowUp(source)
     const tip = await chainTip(db, source.chain)
     if (tip !== source.id && tip !== failed.id) throw notNewest()
@@ -326,7 +330,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       const { refusal } = error
       switch (refusal.reason) {
         case "gone":
-          throw goneSource()
+          throw sourceGone()
         case "over_limit":
           throw new RetryError(
             "conflict",
@@ -355,7 +359,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         error instanceof ChatRefusedError &&
         error.code === "workspace_gone"
       ) {
-        throw goneSource()
+        throw sourceGone()
       }
       throw error
     }
@@ -444,7 +448,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
             const current = await lockChainIn(client, failed)
             await checkTipIn(client, current)
             const row = await lockWorkspaceIn(client, current.id)
-            if (row?.state === "removed") throw gone()
+            if (row?.state === "removed") throw workspaceGone()
             checkRepository(
               registry,
               current,

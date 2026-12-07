@@ -335,6 +335,11 @@ const issueEvent = z.looseObject({
  * of the text of a manual start. The issue number goes with it for the
  * `Closes` line of the pull request.
  */
+// GitHub names are not case-sensitive.
+function sameName(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase()
+}
+
 function selectIssueLabel(
   options: Readonly<IssueLabelOptions>,
   delivery: Parameters<WebhookSelect>[0],
@@ -349,10 +354,9 @@ function selectIssueLabel(
   if (action !== "labeled" || !label || !issue || !repository || !sender) {
     return null
   }
-  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
-  if (!same(label.name, options.label)) return null
-  if (!same(repository.full_name, options.repository)) return null
-  if (!same(sender.login, ownerLogin)) return null
+  if (!sameName(label.name, options.label)) return null
+  if (!sameName(repository.full_name, options.repository)) return null
+  if (!sameName(sender.login, ownerLogin)) return null
   if (issue.state !== "open") return null
   const text = [issue.title.trim(), issue.body?.trim() ?? ""]
     .filter((part) => part !== "")

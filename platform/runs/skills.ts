@@ -78,6 +78,17 @@ function namesOf(list: SkillList): ReadonlySet<string> {
   return new Set(list.skills.map((skill) => skill.name))
 }
 
+const repositoryOf = (agent: Agent | undefined, id: string): string => {
+  const repository = agent?.workspace?.repository
+  if (repository === undefined) {
+    throw new SkillListError(
+      "no_repository",
+      `The agent "${id}" has no repository.`,
+    )
+  }
+  return repository
+}
+
 export function createSkillLists(deps: {
   db: Db
   registry: Pick<Registry, "getAgent">
@@ -123,17 +134,6 @@ export function createSkillLists(deps: {
     if (mirrors === undefined) throw new Error("The service has no mirror.")
     return mirrors.head(repository)
   }, HEAD_MS)
-
-  const repositoryOf = (agent: Agent | undefined, id: string): string => {
-    const repository = agent?.workspace?.repository
-    if (repository === undefined) {
-      throw new SkillListError(
-        "no_repository",
-        `The agent "${id}" has no repository.`,
-      )
-    }
-    return repository
-  }
 
   // A route waits for the mirror for a limited time only.
   async function forRoute<T>(read: () => Promise<T>): Promise<T> {

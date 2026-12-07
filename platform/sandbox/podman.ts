@@ -247,8 +247,12 @@ type Container = { pid: number; image: string }
 
 // Podman can name a mount by the resolved path of its source.
 async function samePath(one: string, other: string): Promise<boolean> {
-  const real = (path: string) => realpath(path).catch(() => resolve(path))
-  return (await real(one)) === (await real(other))
+  return (await realOrResolved(one)) === (await realOrResolved(other))
+}
+
+// The resolved path of a source that does not exist (yet).
+function realOrResolved(path: string): Promise<string> {
+  return realpath(path).catch(() => resolve(path))
 }
 
 export type PodmanSandboxOptions = {
@@ -261,6 +265,78 @@ export type PodmanSandboxOptions = {
   binary?: string
   /** The time limits of the reads. Default: `READ_LIMITS`. */
   readLimits?: typeof READ_LIMITS
+}
+
+function fail(runId: string, what: string, result: Result): never {
+  const stderr = result.stderr.trim()
+  if (/no such (container|volume)/i.test(stderr)) {
+    throw new SandboxError("no_sandbox", `No sandbox for run ${runId}.`)
+  }
+  if (/state improper|is not running/i.test(stderr)) {
+    throw new SandboxError("stopped", `The sandbox of run ${runId} is stopped.`)
+  }
+  throw new Error(
+    `podman ${what} for run ${runId} failed (${result.exitCode}): ${stderr}`,
+  )
+}
+
+function record(callId: string): string {
+  if (!CALL_ID.test(callId)) {
+    throw new Error(`The call id ${JSON.stringify(callId)} is not valid.`)
+  }
+  return `${LOGS}/${callId}`
+}
+
+// The status script prints the state, the place of the log, and the log.
+function parseStatus(stdout: Uint8Array): CommandStatus {
+  const decoder = new TextDecoder()
+  const lineEnd = (start: number) => {
+    const end = stdout.indexOf(0x0a, start)
+    return end === -1 ? stdout.length : end
+  }
+  const headEnd = lineEnd(0)
+  const placeEnd = lineEnd(headEnd + 1)
+  const head = decoder.decode(stdout.subarray(0, headEnd))
+  // A record with no log has no place.
+  const [from = 0, count = 0] = decoder
+    .decode(stdout.subarray(headEnd + 1, placeEnd))
+    .split(" ")
+    .map(Number)
+  const rest = stdout.subarray(placeEnd + 1)
+  const output = decoder.decode(rest)
+  // The decoder replaces what is not UTF-8, and drops a byte order mark.
+  const exact =
+    from === 0 &&
+    !output.includes("\uFFFD") &&
+    Buffer.byteLength(output) === rest.length
+  const found: CommandOutput = {
+    output,
+    ...(!exact && {
+      log: {
+        from,
+        bytes: rest.subarray(Math.max(0, rest.length - count)),
+      },
+    }),
+  }
+  if (head === "none") return { state: "none" }
+  if (head === "running") return { state: "running", ...found }
+  if (head === "lost") return { state: "lost", ...found }
+  const ended = /^ended (\d+) ([01]) (\d+)$/.exec(head)
+  if (ended) {
+    return {
+      state: "ended",
+      exitCode: Number(ended[1]),
+      timedOut: ended[2] === "1",
+      durationMs: Number(ended[3]),
+      ...found,
+    }
+  }
+  throw new Error(`The status script printed ${JSON.stringify(head)}.`)
+}
+
+// The JSON list that a `podman ... ls --format json` prints, empty for no output.
+function jsonList(bytes: Uint8Array): unknown[] {
+  return JSON.parse(new TextDecoder().decode(bytes) || "[]") as unknown[]
 }
 
 export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
@@ -293,22 +369,6 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       )
     }
     return disk
-  }
-
-  function fail(runId: string, what: string, result: Result): never {
-    const stderr = result.stderr.trim()
-    if (/no such (container|volume)/i.test(stderr)) {
-      throw new SandboxError("no_sandbox", `No sandbox for run ${runId}.`)
-    }
-    if (/state improper|is not running/i.test(stderr)) {
-      throw new SandboxError(
-        "stopped",
-        `The sandbox of run ${runId} is stopped.`,
-      )
-    }
-    throw new Error(
-      `podman ${what} for run ${runId} failed (${result.exitCode}): ${stderr}`,
-    )
   }
 
   async function ok(
@@ -440,60 +500,6 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       "sh",
       ...args,
     ])
-  }
-
-  function record(callId: string): string {
-    if (!CALL_ID.test(callId)) {
-      throw new Error(`The call id ${JSON.stringify(callId)} is not valid.`)
-    }
-    return `${LOGS}/${callId}`
-  }
-
-  // The status script prints the state, the place of the log, and the log.
-  function parseStatus(stdout: Uint8Array): CommandStatus {
-    const decoder = new TextDecoder()
-    const lineEnd = (start: number) => {
-      const end = stdout.indexOf(0x0a, start)
-      return end === -1 ? stdout.length : end
-    }
-    const headEnd = lineEnd(0)
-    const placeEnd = lineEnd(headEnd + 1)
-    const head = decoder.decode(stdout.subarray(0, headEnd))
-    // A record with no log has no place.
-    const [from = 0, count = 0] = decoder
-      .decode(stdout.subarray(headEnd + 1, placeEnd))
-      .split(" ")
-      .map(Number)
-    const rest = stdout.subarray(placeEnd + 1)
-    const output = decoder.decode(rest)
-    // The decoder replaces what is not UTF-8, and drops a byte order mark.
-    const exact =
-      from === 0 &&
-      !output.includes("\uFFFD") &&
-      Buffer.byteLength(output) === rest.length
-    const found: CommandOutput = {
-      output,
-      ...(!exact && {
-        log: {
-          from,
-          bytes: rest.subarray(Math.max(0, rest.length - count)),
-        },
-      }),
-    }
-    if (head === "none") return { state: "none" }
-    if (head === "running") return { state: "running", ...found }
-    if (head === "lost") return { state: "lost", ...found }
-    const ended = /^ended (\d+) ([01]) (\d+)$/.exec(head)
-    if (ended) {
-      return {
-        state: "ended",
-        exitCode: Number(ended[1]),
-        timedOut: ended[2] === "1",
-        durationMs: Number(ended[3]),
-        ...found,
-      }
-    }
-    throw new Error(`The status script printed ${JSON.stringify(head)}.`)
   }
 
   // Kills each process of the container at once: a run that ended needs no
@@ -929,9 +935,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         }
       }
       const entries: SandboxEntry[] = []
-      const decode = (bytes: Uint8Array) =>
-        JSON.parse(new TextDecoder().decode(bytes) || "[]") as unknown[]
-      for (const item of decode(containers.stdout) as {
+      for (const item of jsonList(containers.stdout) as {
         Names: string[]
         Created: number
         Labels: Record<string, string> | null
@@ -945,7 +949,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           createdAt: new Date(item.Created * 1000),
         })
       }
-      for (const item of decode(volumes.stdout) as {
+      for (const item of jsonList(volumes.stdout) as {
         Name: string
         CreatedAt: string
         Labels: Record<string, string> | null

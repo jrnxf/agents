@@ -190,6 +190,11 @@ export function bashView(step: StreamStep): TerminalView {
    Edit and Write
 ------------------------------------------------------------------ */
 
+// An end with no line end would add a note line to each side of a diff.
+function withLineEnd(value: string): string {
+  return value === "" || value.endsWith("\n") ? value : `${value}\n`
+}
+
 /**
  * The diff block of an Edit or Write call, from its input: the result of
  * `claude` holds no diff. An Edit knows only its snippet, so its lines have
@@ -218,14 +223,11 @@ export function builtinDiff(
   } else {
     return null
   }
-  // An end with no line end would add a note line to each side.
-  const close = (value: string) =>
-    value === "" || value.endsWith("\n") ? value : `${value}\n`
   const patch = createTwoFilesPatch(
     path,
     path,
-    close(before),
-    close(after),
+    withLineEnd(before),
+    withLineEnd(after),
     "",
     "",
     {

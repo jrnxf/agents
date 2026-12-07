@@ -23,11 +23,11 @@ import type {
 
 const unskipBody = z.object({ slot: z.string().min(1).max(200) })
 
+function toApiSlot(value: { at: number; key: string }) {
+  return { at: new Date(value.at).toISOString(), key: value.key }
+}
+
 function toApiSchedule(view: ScheduleView): ApiSchedule {
-  const slot = (value: { at: number; key: string }) => ({
-    at: new Date(value.at).toISOString(),
-    key: value.key,
-  })
   return {
     id: view.id,
     agentId: view.agentId,
@@ -38,8 +38,10 @@ function toApiSchedule(view: ScheduleView): ApiSchedule {
     catchUpMs: view.catchUpMs,
     paused: view.paused,
     ...(view.broken && { broken: view.broken }),
-    next: view.next ? { ...slot(view.next), skipped: view.next.skipped } : null,
-    nextRun: view.nextRun ? slot(view.nextRun) : null,
+    next: view.next
+      ? { ...toApiSlot(view.next), skipped: view.next.skipped }
+      : null,
+    nextRun: view.nextRun ? toApiSlot(view.nextRun) : null,
   }
 }
 
@@ -90,6 +92,21 @@ function toHttpError(error: unknown): unknown {
   return error
 }
 
+// The handler of one control: it runs the control on the schedule of the
+// path, and answers with the schedule after it.
+function act(run: (id: string) => Promise<ScheduleView>): Route["handler"] {
+  return async ({ params }) => {
+    try {
+      const body: ScheduleControlResponse = {
+        schedule: toApiSchedule(await run(params.id ?? "")),
+      }
+      return json(body)
+    } catch (error) {
+      throw toHttpError(error)
+    }
+  }
+}
+
 // GET /api/schedule and the controls of one schedule (spec 7). The Origin
 // and Content-Type checks of every POST are in guards.ts.
 export function scheduleRoutes(deps: {
@@ -99,19 +116,6 @@ export function scheduleRoutes(deps: {
   now?: () => Date
 }): Route[] {
   const controls = createScheduleControls(deps)
-
-  const act =
-    (run: (id: string) => Promise<ScheduleView>): Route["handler"] =>
-    async ({ params }) => {
-      try {
-        const body: ScheduleControlResponse = {
-          schedule: toApiSchedule(await run(params.id ?? "")),
-        }
-        return json(body)
-      } catch (error) {
-        throw toHttpError(error)
-      }
-    }
 
   return [
     {
