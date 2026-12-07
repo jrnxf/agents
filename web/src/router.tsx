@@ -236,7 +236,8 @@ const threadRoute = createRoute({
   ),
   component: function ThreadRoute() {
     const { threadId } = threadRoute.useParams()
-    return <ThreadPage threadId={threadId} />
+    // One page per thread, so the run that a thread shows stays its own.
+    return <ThreadPage key={threadId} threadId={threadId} />
   },
 })
 

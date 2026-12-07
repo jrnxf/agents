@@ -53,8 +53,8 @@ export function ThreadPage({ threadId }: { threadId: string }) {
   // The run on screen. When the thread moves on (a follow-up), the new run
   // loads behind it, and the swap waits until the new run can show. So the
   // page never drops to a skeleton, and the composer never goes away.
-  const [shown, setShown] = React.useState({ threadId, runId: tip })
-  const current = shown.threadId === threadId ? shown.runId : tip
+  // The route keys this page by the thread, so the state is of one thread.
+  const [current, setCurrent] = React.useState(tip)
   const runIds = current === tip ? [tip] : [current, tip]
   return (
     <div className="relative h-full min-h-0">
@@ -65,7 +65,9 @@ export function ThreadPage({ threadId }: { threadId: string }) {
           // when it comes to the front.
           <div
             key={runId}
-            inert={runId !== tip}
+            // The run on screen stays live until the swap: inert would take
+            // the focus from the composer and close the phone keyboard.
+            inert={behind}
             aria-hidden={behind || undefined}
             className={behind ? "invisible absolute inset-0" : "h-full min-h-0"}
           >
@@ -73,16 +75,7 @@ export function ThreadPage({ threadId }: { threadId: string }) {
               <RunPage
                 runId={runId}
                 outgoing={runId !== tip}
-                onReady={
-                  behind
-                    ? () =>
-                        setShown((now) =>
-                          now.threadId === threadId && now.runId === runId
-                            ? now
-                            : { threadId, runId },
-                        )
-                    : undefined
-                }
+                onReady={behind ? () => setCurrent(runId) : undefined}
               />
             </React.Suspense>
           </div>

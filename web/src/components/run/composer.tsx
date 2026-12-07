@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import {
   CornerDownLeftIcon,
@@ -33,6 +34,7 @@ import {
 } from "@/api/attachments"
 import { ApiRequestError } from "@/api/client"
 import {
+  runQuery,
   useCancelRun,
   useFollowUp,
   useRemoveSteer,
@@ -206,10 +208,25 @@ export function Composer({
   const uploading = uploads.some((u) => u.attachment === null)
   const ids = uploads.flatMap((u) => (u.attachment ? [u.attachment.id] : []))
   const empty = text.trim() === "" && skill === null && uploads.length === 0
-  const stop = mode === "steer" && empty
+  // A sent steer clears the field, so the button stays Send until the steer
+  // is in. A second tap must not cancel the run.
+  const stop = mode === "steer" && empty && !steer.isPending
   // A sent follow-up keeps the spinner until the page swaps to the new run.
-  const [leaving, setLeaving] = React.useState(false)
-  const pending = live ? steer.isPending : followUp.isPending || leaving
+  // The swap needs the row of the thread to list the new run. When the row
+  // loads again without it, the swap does not come, and the spinner stops.
+  const [leaving, setLeaving] = React.useState<{
+    runId: string
+    at: number
+  } | null>(null)
+  const thread = useQuery({
+    ...runQuery(run.chain),
+    enabled: leaving !== null,
+  })
+  const swapping =
+    leaving !== null &&
+    (Math.max(thread.dataUpdatedAt, thread.errorUpdatedAt) <= leaving.at ||
+      thread.data?.chain.some((r) => r.id === leaving.runId) === true)
+  const pending = live ? steer.isPending : followUp.isPending || swapping
   const idle = stop ? cancel.isPending : pending || empty || uploading
 
   const queued = view.steers.filter((s) => s.status === "queued")
@@ -271,7 +288,7 @@ export function Composer({
         onError: restore,
         onSuccess: ({ run: next }) => {
           done()
-          setLeaving(true)
+          setLeaving({ runId: next.id, at: Date.now() })
           void navigate({
             to: "/threads/$threadId",
             params: { threadId: next.chain },
