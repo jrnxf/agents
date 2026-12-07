@@ -56,11 +56,13 @@ export type RepositoryPick = ReturnType<typeof useRepositoryPick>
 export function useRepositoryPick(
   agentId: string | undefined,
   preferred?: string,
+  // False loads nothing, but keeps the pick, as for a form that closes.
+  enabled = true,
 ) {
-  const list = useRepositories(agentId !== undefined)
+  const list = useRepositories(agentId !== undefined && enabled)
   // A handoff names its repository, so the runs of the agent do not count.
   const recent = useRecentAgentRuns(
-    preferred === undefined ? agentId : undefined,
+    preferred === undefined && enabled ? agentId : undefined,
   )
   const [picked, setPicked] = React.useState<{
     agentId: string
@@ -235,7 +237,7 @@ export function FixedRepositoryField({
           role="alert"
           className="flex min-h-6 items-center text-xs leading-5 text-destructive"
         >
-          The GitHub App does not reach this repository, so a run cannot start.
+          The GitHub App does not reach this repository, so a run will fail.
         </p>
       ) : (
         <NetworkLine repository={repository} cap={cap} />
