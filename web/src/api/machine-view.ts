@@ -2,6 +2,9 @@
 // the shapes of the 24 h sparklines. A measured value (load, memory, disk,
 // database) is a line. A count (live runs, the queue) is a row of bars. The
 // uptime is a line that drops where the service did not run.
+
+import { formatDuration } from "./duration"
+
 import type {
   ApiMachineSample,
   ApiSandboxes,
@@ -33,13 +36,7 @@ export function formatBytes(bytes: number): string {
 
 /** The two largest units: "4h 17m", "2d 3h", "12m", "40s". */
 export function uptimeWords(seconds: number): string {
-  const days = Math.floor(seconds / 86_400)
-  const hours = Math.floor((seconds % 86_400) / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  if (days > 0) return `${days}d ${hours}h`
-  if (hours > 0) return `${hours}h ${minutes}m`
-  if (minutes > 0) return `${minutes}m`
-  return `${Math.floor(seconds)}s`
+  return formatDuration(Math.floor(seconds))
 }
 
 /** How old the data is: "4s ago", "2m ago". */

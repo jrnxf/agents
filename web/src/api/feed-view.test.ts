@@ -250,7 +250,7 @@ describe("feedSummary", () => {
       apiRun({ costUsd: 0.3, endedAt: iso(at(27, 14, 9)) }),
       apiRun({ costUsd: 9, state: "running", endedAt: null }),
     ]
-    expect(feedSummary(runs, true)).toEqual(["median 3m 00s", "$0.60 in total"])
+    expect(feedSummary(runs, true)).toEqual(["median 3m", "$0.60 in total"])
     // With older runs not loaded, it names the runs that it covers.
     expect(feedSummary([apiRun(), apiRun()], false)[1]).toBe(
       "$0.20 in the newest 2 runs",

@@ -4,6 +4,7 @@ import { ChevronLeftIcon } from "lucide-react"
 import * as React from "react"
 
 import { ApiRequestError } from "@/api/client"
+import { formatDuration } from "@/api/duration"
 import { useAgents, useAnswerApproval, useRun } from "@/api/queries"
 import { runChanged } from "@/api/run-changed"
 import {
@@ -39,14 +40,6 @@ type StoredApproval = StepApproval & { id: string }
 
 const NO_CARDS: ReadonlyMap<number, ApprovalCardState> = new Map()
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
-
-const pad = (n: number) => String(n).padStart(2, "0")
-
-/** "1:52", for the time that the run worked before it asked. */
-function clock(ms: number) {
-  const seconds = Math.max(0, Math.round(ms / 1000))
-  return `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`
-}
 
 // One column for the phone. A wider window keeps the column in its centre.
 const column = "mx-auto w-full max-w-md"
@@ -231,8 +224,8 @@ function waitLine(run: ApiRun, stream: RunStream): string {
   const active = workedMs(run, stream, Date.now() + stream.clockOffsetMs) ?? 0
   const cost = liveTotals(run, stream).costUsd
   const parts = [
-    // Less than a second of work reads as "0:00", so it has no part.
-    active >= 1000 ? `${clock(active)} active` : null,
+    // Less than a second of work reads as "0s", so it has no part.
+    active >= 1000 ? `${formatDuration(active / 1000)} active` : null,
     cost > 0
       ? // The cost of a run on the plan is an estimate at API prices.
         `${formatAmount(cost)} ${run.pool === "api" ? "so far" : "at API prices"}`

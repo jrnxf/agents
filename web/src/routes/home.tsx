@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router"
 import { Suspense } from "react"
 
+import { formatDuration } from "@/api/duration"
 import {
   homeAgentRow,
   newestRuns,
@@ -45,8 +46,7 @@ function liveWord(run: ApiLiveRun, nowMs: number) {
   if (run.state === "waiting") return "Waiting"
   if (run.state === "queued") return "Queued"
   const started = run.startedAt ? Date.parse(run.startedAt) : nowMs
-  const s = Math.max(0, Math.round((nowMs - started) / 1000))
-  return `Running ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`
+  return `Running ${formatDuration((nowMs - started) / 1000)}`
 }
 
 function NowRow({
@@ -88,7 +88,7 @@ function NowRow({
           {run.title}
         </span>
       </span>
-      <span className="text-right">
+      <span className="min-w-28 text-right">
         <StatusText
           status={status}
           className="justify-end [&>*:first-child]:hidden"
