@@ -1230,6 +1230,12 @@ export type PushUnsubscribeResponse = { removed: boolean }
 // push reaches nobody, so the console warns.
 export type PushDevicesResponse = { count: number }
 
+// POST /api/push/watching: the run that a page has visible and focused, or
+// null when it has none. A page reports again while it keeps the run in view.
+// The service sends no push about a run in view.
+export type PushWatchingRequest = { client: string; runId: string | null }
+export type PushWatchingResponse = { ok: true }
+
 // The ticket loop (ticket loop spec 8). A list holds no body text: the card
 // shows the title and the blockers of each ticket.
 export type ApiTicketListState = "pending" | "approved" | "denied" | "closed"

@@ -14,6 +14,7 @@ import { useChainStreams, useRunStream } from "@/api/sse"
 import { RunSkeleton } from "@/app/skeletons"
 import { PageHeader } from "@/components/page"
 import { RunView } from "@/components/run/run-view"
+import { useWatchRun } from "@/hooks/use-watch-run"
 
 /** How long the page waits for the earlier runs of the chat at most. */
 const EARLIER_WAIT_MS = 3_000
@@ -58,6 +59,8 @@ function RunPageBody({ runId }: { runId: string }) {
   const run = useSuspenseRun(runId)
   const agents = useSuspenseAgents()
   const { view, connection } = useRunStream(runId)
+  // No push about this run while the page shows it.
+  useWatchRun(runId)
   // The earlier runs of the chat show above this run (interactive session
   // 5.1). Each one has ended, so its row does not change. An earlier run that
   // fails to load is left out: it never holds the page of this run.
