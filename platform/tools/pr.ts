@@ -17,6 +17,7 @@ import {
   type ChangedFile,
   type GitHubRecord,
   type PullRequestMode,
+  type PullRequestResult,
   type PullRequestTarget,
   type Received,
   type ToolContext,
@@ -373,7 +374,7 @@ function card(
 export function createPrOpenTool() {
   return defineTool({
     name: NAME,
-    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone, or add new commits to the open pull request of this chat. Commit the work first: changes that are not committed are not in it. The first call creates the branch of the chat (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. When the chat has an open pull request, a call adds one commit with the changes since the last call to its branch, with the title and the body as its message, and the pull request text does not change. When that pull request is merged or closed, the call fails, and the person starts a new run. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference or a link in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request.`,
+    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone, or add new commits to the open pull request of this chat. Commit the work first: changes that are not committed are not in it. The first call creates the branch of the chat (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. When the chat has an open pull request, a call adds one commit with the changes since the last call to its branch, with the title and the body as its message, and the pull request text does not change. When that pull request is merged or closed, the call fails, and the person starts a new run. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference or a link in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request, and \`action\`: \`opened\` or \`updated\`. Say that action in your result: a call that updated a pull request did not open it.`,
     effect: "write",
     needsSandbox: true,
     alwaysAsk: true,
@@ -421,7 +422,7 @@ export function createPrOpenTool() {
     // The handler reads only the approved commit in the mirror. The
     // workspace is never read again, so a commit after the card changes
     // nothing (M4 6.7).
-    handler: async (text, context) => {
+    handler: async (text, context): Promise<PullRequestResult> => {
       const { commit, target } = approvedWork(text, context)
       const repository = repositoryOf(context)
       refuseClosingKeywords(text)
@@ -440,15 +441,22 @@ export function createPrOpenTool() {
         }
         const from = target.mode === "update" ? record.pushedCommit : null
         const work = await repository.imported(commit, from, context.signal)
-        return target.mode === "create"
-          ? await repository.openPullRequest(work, text, call, context.signal)
-          : await repository.updatePullRequest(
-              work,
-              text,
-              call,
-              target,
-              context.signal,
-            )
+        const result =
+          target.mode === "create"
+            ? await repository.openPullRequest(work, text, call, context.signal)
+            : await repository.updatePullRequest(
+                work,
+                text,
+                call,
+                target,
+                context.signal,
+              )
+        // The model writes the result of the run from this, so it must say
+        // which one happened (interactive session 5.8). A target with a pull
+        // request adds a commit to it or fails. Every other call opens one.
+        const action: PullRequestResult["action"] =
+          target.pullRequest === null ? "opened" : "updated"
+        return { ...result, action }
       } catch (error) {
         // The stop itself is thrown only before the first write that anyone
         // sees (M4 6.7), so nothing was written. A stop for a deploy then
