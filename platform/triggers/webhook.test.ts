@@ -1,5 +1,3 @@
-import { createHmac } from "node:crypto"
-
 import {
   afterAll,
   afterEach,
@@ -8,8 +6,16 @@ import {
   expect,
   test,
 } from "bun:test"
+import { createHmac } from "node:crypto"
 
-import { hookedDb } from "@/tests/support/faulty-db"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { getRun, moveRun } from "../db/runs"
+import { claimDelivery } from "../db/triggers"
+import { startServer, type HttpServer } from "../http/server"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { deliver, receiveDelivery } from "./webhook"
 import { loadConfig } from "@/platform/config"
 import {
   defineAgent,
@@ -19,26 +25,19 @@ import {
   webhook,
   withGroupKey,
 } from "@/platform/define"
-import type { Agent } from "@/platform/define"
-import selectAgent from "@/tests/fixtures/agents/select-agent"
-import webhookAgent from "@/tests/fixtures/agents/webhook-agent"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import selectAgent from "@/tests/fixtures/agents/select-agent"
+import webhookAgent from "@/tests/fixtures/agents/webhook-agent"
+import { hookedDb } from "@/tests/support/faulty-db"
 
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { getRun, moveRun } from "../db/runs"
-import { claimDelivery } from "../db/triggers"
 import type { ApiError, RunResponse } from "../http/api-types"
-import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
-import { createExecutor, type Executor } from "../runs/executor"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type { RunHandle, RunOutcome } from "../runtime/runner"
-import { deliver, receiveDelivery } from "./webhook"
+import type { Agent } from "@/platform/define"
 
 const origin = "https://agents.example.com"
 const secret = "test-secret-value"
@@ -281,7 +280,7 @@ async function errorOf(response: Response): Promise<ApiError["error"]> {
 async function runCount(agentId: string): Promise<number> {
   const rows = await db.query<{ n: string }>(
     "SELECT count(*) AS n FROM runs WHERE agent_id = $1",
-    [agentId]
+    [agentId],
   )
   return Number(rows[0]?.n)
 }
@@ -289,7 +288,7 @@ async function runCount(agentId: string): Promise<number> {
 async function deliveryRows(agentId: string): Promise<number> {
   const rows = await db.query<{ n: string }>(
     "SELECT count(*) AS n FROM webhook_deliveries WHERE agent_id = $1",
-    [agentId]
+    [agentId],
   )
   return Number(rows[0]?.n)
 }
@@ -305,7 +304,7 @@ function receive(
     receivedAt?: Date
     log?: (message: string) => void
     ownerLogin?: string
-  } = {}
+  } = {},
 ) {
   const raw = new TextEncoder().encode(body)
   return receiveDelivery(
@@ -322,17 +321,17 @@ function receive(
       headers: new Headers({
         "x-signature-256": sign(
           body,
-          (secrets as Record<string, string>)[agentId]
+          (secrets as Record<string, string>)[agentId],
         ),
         "x-hub-signature-256": sign(
           body,
-          (secrets as Record<string, string>)[agentId]
+          (secrets as Record<string, string>)[agentId],
         ),
         ...headers,
       }),
       body: raw,
       receivedAt: over.receivedAt ?? new Date(),
-    }
+    },
   )
 }
 
@@ -371,7 +370,7 @@ describe("deliver", () => {
 
     // The claim is old and has no run id, so the stale rule would take it.
     await db.query(
-      "UPDATE webhook_deliveries SET claimed_at = now() - interval '1 hour' WHERE delivery_id = 'id-write-fails'"
+      "UPDATE webhook_deliveries SET claimed_at = now() - interval '1 hour' WHERE delivery_id = 'id-write-fails'",
     )
     const second = await deliver({
       db,
@@ -396,7 +395,7 @@ describe("receiveDelivery", () => {
       "select-agent",
       failedCheck,
       { "x-delivery-id": "d-selected", "x-github-event": "check_suite" },
-      { receivedAt: new Date("2026-01-02T03:04:05Z") }
+      { receivedAt: new Date("2026-01-02T03:04:05Z") },
     )
     if (outcome.kind !== "started") throw new Error(outcome.kind)
     expect(outcome.run.input).toEqual({
@@ -437,7 +436,7 @@ describe("receiveDelivery", () => {
       "no-event-header",
       JSON.stringify({ fail: true, note: "private-note-value" }),
       { "x-delivery-id": "d-throws" },
-      { log: (message) => logged.push(message) }
+      { log: (message) => logged.push(message) },
     )
     expect(outcome.kind).toBe("rejected")
     // The line of the failed filter, then the line of the outcome.
@@ -465,8 +464,8 @@ describe("receiveDelivery", () => {
         "select-agent",
         failedCheck,
         { "x-delivery-id": "d-down", "x-github-event": "check_suite" },
-        { db: down, log: (message) => logged.push(message) }
-      )
+        { db: down, log: (message) => logged.push(message) },
+      ),
     ).rejects.toThrow("The database is down.")
     // The line says that it failed. It leaves out the text of the error.
     expect(logged).toHaveLength(1)
@@ -485,7 +484,7 @@ describe("receiveDelivery", () => {
       "webhook-agent",
       "{}",
       { "x-delivery-id": forged, "x-signature-256": "sha256=00" },
-      { log: (message) => logged.push(message) }
+      { log: (message) => logged.push(message) },
     )
     expect(logged).toHaveLength(1)
     expect(logged[0]).toContain("rejected")
@@ -549,7 +548,7 @@ describe("a group key from select", () => {
       "grouped",
       JSON.stringify({ repository }),
       { "x-delivery-id": `grouped-${++counter}` },
-      { executor: gated }
+      { executor: gated },
     )
     if (outcome.kind !== "started") throw new Error(outcome.kind)
     return outcome.run.id
@@ -569,6 +568,7 @@ describe("a group key from select", () => {
     let idle = false
     void gated.idle().then(() => (idle = true))
     while (!idle) {
+      // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the map
       for (const end of [...open.values()]) end()
       await Bun.sleep(5)
     }
@@ -585,7 +585,7 @@ describe("a group key from select", () => {
     expect(await stateOf(second)).toBe("queued")
     // Two workers can both pass the check. The database refuses the second.
     await expect(moveRun(db, second, "running")).rejects.toThrow(
-      "runs_group_key_idx"
+      "runs_group_key_idx",
     )
 
     open.get(first)?.()
@@ -607,7 +607,7 @@ describe("a shared webhook source", () => {
   const send = (
     body: object,
     delivery: string,
-    over?: { executor?: Executor }
+    over?: { executor?: Executor },
   ) =>
     receive("shared", JSON.stringify(body), { "x-delivery-id": delivery }, over)
 
@@ -642,14 +642,14 @@ describe("a shared webhook source", () => {
       },
     }
     await expect(
-      send({ kind: "both" }, "s-retry", { executor: flaky })
+      send({ kind: "both" }, "s-retry", { executor: flaky }),
     ).rejects.toThrow("shared-a cannot start")
     expect(await runCount("shared-a")).toBe(a)
     expect(await runCount("shared-b")).toBe(b + 1)
 
     // The sender tries again with the same delivery id.
     expect(
-      (await send({ kind: "both" }, "s-retry", { executor: flaky })).kind
+      (await send({ kind: "both" }, "s-retry", { executor: flaky })).kind,
     ).toBe("started")
     expect(await runCount("shared-a")).toBe(a + 1)
     expect(await runCount("shared-b")).toBe(b + 1)
@@ -723,7 +723,7 @@ describe("POST /hooks/:agent with select", () => {
     const response = await send(
       JSON.stringify({ action: 5 }),
       "check_suite",
-      "d-shape"
+      "d-shape",
     )
     expect(response.status).toBe(400)
     expect((await errorOf(response)).message).toContain("action")
@@ -764,7 +764,7 @@ describe("POST /hooks/:agent", () => {
       hook(good, { delivery: "d-race" }),
       hook(good, { delivery: "d-race" }),
     ])
-    const statuses = responses.map((r) => r.status).sort()
+    const statuses = responses.map((r) => r.status).toSorted()
     // The loser sees the winner's run (200), or its claim before the run is
     // set (409, retry later). Never a second run.
     expect(statuses.filter((s) => s === 202)).toHaveLength(1)
@@ -878,7 +878,7 @@ describe("POST /hooks/:agent", () => {
             "x-delivery-id": "d-stopping",
           },
           body: good,
-        }
+        },
       )
       expect(response.status).toBe(503)
       expect((await errorOf(response)).code).toBe("unavailable")

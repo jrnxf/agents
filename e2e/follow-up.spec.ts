@@ -46,7 +46,7 @@ test("a message after the pull request continues the session in the same chat", 
     return (
       card !== null &&
       Boolean(
-        card.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING
+        card.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING,
       )
     )
   })

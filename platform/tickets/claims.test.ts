@@ -21,9 +21,8 @@ import {
   listTicketCards,
   type NewTicketItem,
 } from "../db/tickets"
-import type { Agent } from "../define"
 import { tickets } from "../define/triggers"
-import type { Notification } from "../notify/channel"
+import { workspaceBranch } from "../runs/workspace"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -37,8 +36,10 @@ import {
   type FakePullRequest,
 } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
-import { workspaceBranch } from "../runs/workspace"
 import { retryTicket } from "./retry"
+
+import type { Agent } from "../define"
+import type { Notification } from "../notify/channel"
 
 let postgres: TestPostgres
 let db: Db
@@ -100,7 +101,7 @@ function tick(github: GitHub, pushes: Notification[]) {
 
 function item(
   issueNumber: number,
-  blockedBy: NewTicketItem["blockedBy"] = []
+  blockedBy: NewTicketItem["blockedBy"] = [],
 ): NewTicketItem {
   return {
     issueNumber,
@@ -149,7 +150,7 @@ test("a ticket claim moves through its run end, its pull request, and the owner'
   // The run ends with a pull request of the ticket's repository.
   const ended = await succeed(
     claimed.runId,
-    "https://github.com/ACME/shop/pull/7/files"
+    "https://github.com/ACME/shop/pull/7/files",
   )
   expect(ended.ticket).toMatchObject({
     state: "pr_open",
@@ -264,11 +265,11 @@ test("a run that fails or gives no pull request needs the owner, and its claim l
   if (none === null) throw new Error("ticket 4 was not claimed")
   const foreign = await succeed(
     none.runId,
-    "https://github.com/other/repo/pull/1"
+    "https://github.com/other/repo/pull/1",
   )
   expect(foreign.ticket?.state).toBe("needs_human")
   expect(foreign.ticket?.reason).toMatch(
-    /gave a link that is not a pull request of acme\/shop\.$/
+    /gave a link that is not a pull request of acme\/shop\.$/,
   )
 })
 
@@ -353,7 +354,7 @@ test("a card ends when a merge closes its blocker since, so a cancel cannot drop
       cardId: card.id,
       answer: "cancel",
       version: card.version,
-    })
+    }),
   ).toMatchObject({ answered: false, reason: "answered", state: "closed" })
 })
 
@@ -402,7 +403,7 @@ test("a cancel drops every ticket that waits on the blocker, directly or through
   expect(cancelled.answered).toBe(true)
   const list = await getTicketList(db, listId)
   expect(
-    list?.items.map((i) => [i.issueNumber, i.cancelledAt !== null])
+    list?.items.map((i) => [i.issueNumber, i.cancelledAt !== null]),
   ).toEqual([
     [21, true],
     [22, true],

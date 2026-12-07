@@ -33,7 +33,7 @@ beforeAll(async () => {
 afterEach(async () => {
   await db.query(
     `UPDATE ticket_claims SET state = 'needs_human', reason = 'test ended'
-     WHERE state = 'running'`
+     WHERE state = 'running'`,
   )
 })
 
@@ -69,7 +69,7 @@ async function approvedList(repository: string): Promise<string> {
 function claimOf(
   listId: string,
   agentId: string,
-  issueNumber: number
+  issueNumber: number,
 ): NewTicketClaim {
   return {
     listId,
@@ -88,7 +88,7 @@ async function counts(agentId: string, repository: string) {
     `SELECT
        (SELECT count(*)::int FROM runs WHERE agent_id = $1) AS runs,
        (SELECT count(*)::int FROM ticket_claims WHERE repository = $2) AS claims`,
-    [agentId, repository]
+    [agentId, repository],
   )
   return row
 }
@@ -98,7 +98,7 @@ async function lockWaiters(count: number): Promise<void> {
   for (;;) {
     const [row] = await db.query<{ waiting: number }>(
       `SELECT count(*)::int AS waiting FROM pg_stat_activity
-       WHERE datname = current_database() AND wait_event_type = 'Lock'`
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`,
     )
     if (row?.waiting === count) return
     await Bun.sleep(5)
@@ -122,7 +122,7 @@ test("a claim that fails after the run insert leaves no claim and no run", async
   `)
   try {
     await expect(claimTicket(db, claimOf(listId, agentId, 2))).rejects.toThrow(
-      "the claim insert fails"
+      "the claim insert fails",
     )
   } finally {
     await db.query(`
@@ -181,10 +181,10 @@ test("claims at the same time make one claim and one run", async () => {
   await db.query(
     `UPDATE ticket_claims SET state = 'needs_human', reason = 'failed'
      WHERE repository = $1`,
-    [repository]
+    [repository],
   )
   expect(
-    await claimTicket(db, claimOf(listId, agentId, winner.claim.issueNumber))
+    await claimTicket(db, claimOf(listId, agentId, winner.claim.issueNumber)),
   ).toEqual({ claimed: false, reason: "claimed" })
 })
 
@@ -236,7 +236,7 @@ test("an approval refuses a left-out blocker and cancels only the left-out ticke
     approved.list.items.map((item) => [
       item.issueNumber,
       item.cancelledAt?.getTime() ?? null,
-    ])
+    ]),
   ).toEqual([
     [2, null],
     [3, answeredAt],
@@ -257,7 +257,7 @@ test("a list written on another connection reaches the change listener", async (
       const rows = await db.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM pg_stat_activity
          WHERE application_name = 'agents-ticket-changes'
-           AND query LIKE 'LISTEN%'`
+           AND query LIKE 'LISTEN%'`,
       )
       if ((rows[0]?.n ?? 0) > 0) break
       await Bun.sleep(20)
@@ -336,14 +336,14 @@ test("a cancel of a blocker stops its walk at a claim that can still merge", asy
     `UPDATE ticket_claims
      SET state = 'pr_open', pr_url = 'https://github.com/example/walk/pull/1'
      WHERE repository = $1 AND issue_number = 3`,
-    [repository]
+    [repository],
   )
   const second = await claimTicket(db, claimOf(list.id, "coder-walk", 6))
   if (!second.claimed) throw new Error(`Not claimed: ${second.reason}`)
   await db.query(
     `UPDATE ticket_claims SET state = 'released'
      WHERE repository = $1 AND issue_number = 6`,
-    [repository]
+    [repository],
   )
 
   // #8 changed since the approval, so it stopped. It never runs again.
@@ -363,7 +363,7 @@ test("a cancel of a blocker stops its walk at a claim that can still merge", asy
   expect(answer.answered).toBe(true)
   const after = await getTicketList(db, list.id)
   expect(
-    after?.items.map((i) => [i.issueNumber, i.cancelledAt !== null])
+    after?.items.map((i) => [i.issueNumber, i.cancelledAt !== null]),
   ).toEqual([
     [2, true],
     [3, false],

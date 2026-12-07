@@ -24,7 +24,7 @@ const MAX_HEADER_BYTES = 64 * 1024
 
 function refuse(reason: string): never {
   throw new ToolError(
-    `The service refused the bundle of the workspace: ${reason} Nothing was imported.`
+    `The service refused the bundle of the workspace: ${reason} Nothing was imported.`,
   )
 }
 
@@ -35,15 +35,15 @@ function refuse(reason: string): never {
  */
 export function checkBundle(
   bytes: Uint8Array,
-  limits: { maxBytes: number; maxObjects: number } = bundleLimits
+  limits: { maxBytes: number; maxObjects: number } = bundleLimits,
 ): void {
   if (bytes.byteLength > limits.maxBytes) {
     refuse(
-      `it has ${bytes.byteLength} bytes, over the limit of ${limits.maxBytes}. Make the change smaller.`
+      `it has ${bytes.byteLength} bytes, over the limit of ${limits.maxBytes}. Make the change smaller.`,
     )
   }
   const head = new TextDecoder("latin1").decode(
-    bytes.subarray(0, MAX_HEADER_BYTES)
+    bytes.subarray(0, MAX_HEADER_BYTES),
   )
   if (!SIGNATURES.some((signature) => head.startsWith(signature))) {
     refuse("it is not a git bundle of version 2 or 3.")
@@ -70,7 +70,7 @@ export function checkBundle(
   const objects = view.getUint32(8)
   if (objects > limits.maxObjects) {
     refuse(
-      `its pack has ${objects} objects, over the limit of ${limits.maxObjects}. Make the change smaller.`
+      `its pack has ${objects} objects, over the limit of ${limits.maxObjects}. Make the change smaller.`,
     )
   }
 }

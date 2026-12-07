@@ -14,16 +14,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as webpush from "web-push"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { addPushSubscription, listPushSubscriptions } from "../db/push"
+import { buildPayload, createWebPushChannel, maxPayloadBytes } from "./web-push"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { addPushSubscription, listPushSubscriptions } from "../db/push"
-import { buildPayload, createWebPushChannel, maxPayloadBytes } from "./web-push"
 
 // A local HTTPS push service. web-push sends only to https endpoints, so the
 // mock needs a certificate. The test makes a throwaway one in a temp dir and
@@ -83,13 +82,25 @@ beforeAll(async () => {
   execFileSync(
     "openssl",
     [
-      ...["req", "-x509", "-newkey", "ec", "-pkeyopt"],
-      ...["ec_paramgen_curve:prime256v1", "-nodes", "-days", "1"],
-      ...["-subj", "/CN=localhost"],
-      ...["-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
-      ...["-keyout", join(tempDir, "k.pem"), "-out", join(tempDir, "c.pem")],
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost,IP:127.0.0.1",
+      "-keyout",
+      join(tempDir, "k.pem"),
+      "-out",
+      join(tempDir, "c.pem"),
     ],
-    { stdio: "ignore" }
+    { stdio: "ignore" },
   )
   tls = {
     cert: readFileSync(join(tempDir, "c.pem"), "utf8"),
@@ -140,12 +151,12 @@ describe("the Web Push channel", () => {
     expect(request?.headers.get("content-encoding")).toBe("aes128gcm")
     expect(request?.headers.get("authorization")).toMatch(/^vapid t=/)
     expect(request?.headers.get("authorization")).toContain(
-      `k=${vapid.publicKey}`
+      `k=${vapid.publicKey}`,
     )
     expect(request?.body.length).toBeGreaterThan(0)
     expect(request?.body.length).toBeLessThanOrEqual(4096)
     expect(Buffer.from(request?.body ?? []).toString("utf8")).not.toContain(
-      "Approval needed"
+      "Approval needed",
     )
   })
 
@@ -157,7 +168,7 @@ describe("the Web Push channel", () => {
       body: "é".repeat(10_000),
       url: "/runs/1",
     })
-    expect(seen.map((request) => request.path).sort()).toEqual([
+    expect(seen.map((request) => request.path).toSorted()).toEqual([
       "/push/a/201",
       "/push/b/201",
     ])
@@ -185,7 +196,7 @@ describe("the Web Push channel", () => {
       expect(lines[0]).toContain(String(status))
       expect(lines[0]).not.toContain("/push/gone")
       expect(lines[0]).not.toContain(gone.keys.auth)
-    }
+    },
   )
 
   test("a send with no subscription logs the lost notification", async () => {
@@ -255,7 +266,7 @@ describe("buildPayload", () => {
 
   test("a URL that cannot fit throws", () => {
     expect(() =>
-      buildPayload({ title: "t", body: "b", url: `/${"u".repeat(5000)}` })
+      buildPayload({ title: "t", body: "b", url: `/${"u".repeat(5000)}` }),
     ).toThrow("URL")
   })
 })

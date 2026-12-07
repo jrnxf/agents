@@ -31,6 +31,7 @@ import {
 } from "./image-fit"
 import { buildSandboxImage } from "./podman-image"
 import { runPodman } from "./podman-run"
+
 import type { ImageLabels } from "./types"
 
 export type EnsureDeps = {
@@ -77,7 +78,7 @@ export type EnsureOptions = {
 /** Ensures both images. Returns the exit code of the command. */
 export async function ensureSandbox(
   deps: EnsureDeps,
-  options: EnsureOptions = {}
+  options: EnsureOptions = {},
 ): Promise<number> {
   const image = defaultImage
   let worked = false
@@ -94,7 +95,7 @@ export async function ensureSandbox(
     options.claude === undefined ? bundledCli() : { version: options.claude }
   if ("error" in cli) {
     deps.printError(
-      `The claude version of the Agent SDK cannot be read: ${cli.error}. Install the dependencies again with: bun install --frozen-lockfile`
+      `The claude version of the Agent SDK cannot be read: ${cli.error}. Install the dependencies again with: bun install --frozen-lockfile`,
     )
     return 1
   }
@@ -105,7 +106,7 @@ export async function ensureSandbox(
     return failed(
       "The check of the sandbox image",
       message(error),
-      "bun install --frozen-lockfile"
+      "bun install --frozen-lockfile",
     )
   }
 
@@ -118,7 +119,7 @@ export async function ensureSandbox(
     return failed(
       "The check of the egress proxy image",
       message(error),
-      `podman image exists ${ENVOY_IMAGE}`
+      `podman image exists ${ENVOY_IMAGE}`,
     )
   }
   if (!present) {
@@ -131,7 +132,7 @@ export async function ensureSandbox(
       return failed(
         "The pull of the egress proxy image",
         `exit ${code}`,
-        `podman pull ${ENVOY_IMAGE}`
+        `podman pull ${ENVOY_IMAGE}`,
       )
     }
     deps.print(`Pulled the egress proxy image ${ENVOY_IMAGE}.`)
@@ -149,7 +150,7 @@ export async function ensureSandbox(
     return failed(
       "The check of the sandbox image",
       message(error),
-      `podman image inspect ${image}`
+      `podman image inspect ${image}`,
     )
   }
   const why =
@@ -182,7 +183,7 @@ export async function ensureSandbox(
     }
     if (stale !== undefined) {
       deps.printError(
-        `Warning: the custom image ${custom} ${stale}. Each run of an agent with it fails at its start. Build it again from ${image}.`
+        `Warning: the custom image ${custom} ${stale}. Each run of an agent with it fails at its start. Build it again from ${image}.`,
       )
       warned = true
     }
@@ -190,7 +191,7 @@ export async function ensureSandbox(
 
   if (!worked && !warned) {
     deps.print(
-      `The sandbox image ${image} and the egress proxy image are up to date.`
+      `The sandbox image ${image} and the egress proxy image are up to date.`,
     )
   }
   return 0
@@ -203,7 +204,7 @@ export async function ensureSandbox(
 async function buildAndTag(
   deps: EnsureDeps,
   image: string,
-  expected: ExpectedImage
+  expected: ExpectedImage,
 ): Promise<number> {
   const unchanged = `The sandbox image ${image} did not change`
   // The new image is gone after a failure, so the next step is a new run of
@@ -211,7 +212,7 @@ async function buildAndTag(
   // build` would move the tag with no check.
   const failed = (step: string, why: string) => {
     deps.printError(
-      `${step} failed: ${why}. ${unchanged}. Fix the cause, then run: agents sandbox ensure`
+      `${step} failed: ${why}. ${unchanged}. Fix the cause, then run: agents sandbox ensure`,
     )
     return 1
   }
@@ -221,7 +222,7 @@ async function buildAndTag(
   const removeCandidate = async () => {
     await deps.removeTag(candidate).catch((error: unknown) => {
       deps.printError(
-        `Warning: the removal of the tag ${candidate} failed: ${message(error)}. Remove it by hand: podman rmi ${candidate}`
+        `Warning: the removal of the tag ${candidate} failed: ${message(error)}. Remove it by hand: podman rmi ${candidate}`,
       )
     })
   }
@@ -275,7 +276,7 @@ async function removeLeftovers(deps: EnsureDeps): Promise<void> {
     tags = await deps.listTags(CANDIDATE_REPOSITORY)
   } catch (error) {
     deps.printError(
-      `Warning: the list of the tags of earlier runs failed: ${message(error)}. The next run removes them.`
+      `Warning: the list of the tags of earlier runs failed: ${message(error)}. The next run removes them.`,
     )
     return
   }
@@ -285,7 +286,7 @@ async function removeLeftovers(deps: EnsureDeps): Promise<void> {
     const image = `${CANDIDATE_REPOSITORY}:${tag}`
     await deps.removeTag(image).catch((error: unknown) => {
       deps.printError(
-        `Warning: the removal of the tag ${image} failed: ${message(error)}. Remove it by hand: podman rmi ${image}`
+        `Warning: the removal of the tag ${image} failed: ${message(error)}. Remove it by hand: podman rmi ${image}`,
       )
     })
   }

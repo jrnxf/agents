@@ -22,6 +22,7 @@
 // line, no error text, no notification and no state holds it.
 
 import { deliveryClaimExpiryMs } from "../db/triggers"
+
 import type { Notification, NotificationChannel } from "../notify/channel"
 import type { ReceiveOutcome } from "./webhook"
 
@@ -137,7 +138,7 @@ type Lease = { lease_id: string; delay_seconds?: number }
 class RefusedError extends Error {
   constructor(
     message: string,
-    readonly httpStatus: number
+    readonly httpStatus: number,
   ) {
     super(message)
   }
@@ -310,7 +311,7 @@ export function startRelayPuller(options: {
   const clock = options.clock ?? realClock
   const log = options.log ?? ((line: string) => console.warn(line))
   const base = `${options.apiBase ?? cloudflareApiBase}/accounts/${encodeURIComponent(
-    relay.accountId
+    relay.accountId,
   )}/queues/${encodeURIComponent(relay.queueId)}/messages`
   const pollMs = relay.pollSeconds * 1000
   const maxAttempts = options.maxAttempts ?? defaultMaxAttempts
@@ -348,7 +349,7 @@ export function startRelayPuller(options: {
       .then(() => channel.send({ ...note, url: noticeUrl }))
       .catch((error: unknown) => {
         log(
-          `The ${channel.name} notification failed: ${clean(errorText(error))}`
+          `The ${channel.name} notification failed: ${clean(errorText(error))}`,
         )
       })
   }
@@ -356,7 +357,7 @@ export function startRelayPuller(options: {
   async function call(
     action: Call,
     payload: unknown,
-    signal: AbortSignal
+    signal: AbortSignal,
   ): Promise<unknown> {
     let response: Response
     try {
@@ -386,7 +387,7 @@ export function startRelayPuller(options: {
         : ""
       throw new RefusedError(
         `${callTexts[action].refused}: HTTP ${response.status}${detail}.`,
-        response.status
+        response.status,
       )
     }
     return data.result
@@ -396,7 +397,7 @@ export function startRelayPuller(options: {
     const result = await call(
       "pull",
       { batch_size: batchSize, visibility_timeout_ms: visibilityTimeoutMs },
-      stopping.signal
+      stopping.signal,
     )
     const list =
       isRecord(result) && Array.isArray(result.messages)
@@ -467,7 +468,7 @@ export function startRelayPuller(options: {
         // handled. It comes again after its lease.
         counts.add("error")
         fail(
-          `The message ${message.id} could not be handled: ${errorText(error)}`
+          `The message ${message.id} could not be handled: ${errorText(error)}`,
         )
         lastAttemptFailed(message, delivery.agentId)
         return null
@@ -600,7 +601,7 @@ export function startRelayPuller(options: {
       const iso = (time: number | null) =>
         time === null ? null : new Date(time).toISOString()
       const refused = Object.values(refusals).flatMap((refusal) =>
-        refusal === null ? [] : [refusal.since]
+        refusal === null ? [] : [refusal.since],
       )
       return {
         status: "on",

@@ -8,21 +8,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { z } from "zod"
 
-import {
-  defineAgent,
-  defineTool,
-  manual,
-  ReconcileError,
-  toSdkName,
-  type ToolSandbox,
-} from "@/platform/define"
-import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { listApprovals } from "../db/approvals"
 import { getToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
@@ -36,21 +21,11 @@ import {
   moveRun,
   upsertStep,
 } from "../db/runs"
-import type { Registry } from "../registry"
-import type { Mirrors } from "../repo/mirror"
-import type { JsonObject, StoredEvent } from "../runtime/events"
 import {
   createLedger,
   createToolCaller,
   forgetRunningCalls,
 } from "../runtime/ledger"
-import type { MapperState } from "../runtime/map-events"
-import type {
-  ResumeRunInput,
-  RunHandle,
-  RunOutcome,
-  Runner,
-} from "../runtime/runner"
 import {
   createFakeSandbox,
   type FakeCommandResult,
@@ -60,6 +35,31 @@ import { follow, sandboxOf, type Ended } from "../tools/sandbox"
 import { createExecutor, timeLimitMessage, type Executor } from "./executor"
 import { recoveryPrompt, workspaceLine } from "./recovery"
 import { createWorkspaces } from "./workspace"
+import {
+  defineAgent,
+  defineTool,
+  manual,
+  ReconcileError,
+  toSdkName,
+  type ToolSandbox,
+} from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
+
+import type { Registry } from "../registry"
+import type { Mirrors } from "../repo/mirror"
+import type { JsonObject, StoredEvent } from "../runtime/events"
+import type { MapperState } from "../runtime/map-events"
+import type {
+  ResumeRunInput,
+  RunHandle,
+  RunOutcome,
+  Runner,
+} from "../runtime/runner"
 
 let postgres: TestPostgres
 // Each test gets its own database, so recover() finds only its run.
@@ -117,13 +117,13 @@ const command = defineTool({
     try {
       if ((await sandbox.status(callId)).state === "none") return null
       return answer(
-        await follow(sandbox, callId, limitSec, { signal: context.signal })
+        await follow(sandbox, callId, limitSec, { signal: context.signal }),
       )
     } catch (error) {
       // A stop for a deploy leaves the call open for the next start.
       if (context.signal?.aborted) throw error
       throw new ReconcileError(
-        error instanceof Error ? error.message : String(error)
+        error instanceof Error ? error.message : String(error),
       )
     }
   },
@@ -168,7 +168,7 @@ const sessionId = "00000000-0000-4000-8000-0000000000a1"
 async function crashedRun(
   sandbox: Sandbox,
   toolName: string,
-  toolUseId: string
+  toolUseId: string,
 ): Promise<{ runId: string; bound: ToolSandbox }> {
   const run = await createRun(db, {
     agentId: coder.id,
@@ -233,7 +233,7 @@ async function killedCall(
   toolName: string,
   input: JsonObject,
   toolUseId: string,
-  dieAt: "exec" | "status"
+  dieAt: "exec" | "status",
 ): Promise<void> {
   const tool = coder.tools.find((one) => one.name === toolName)
   if (tool === undefined) throw new Error(`No tool ${toolName}.`)
@@ -348,7 +348,7 @@ function fakeSandbox(result: FakeCommandResult = { exitCode: 0 }) {
 function executorWith(
   runner: Runner,
   sandbox: Sandbox,
-  mirrors: Mirrors = fakeMirrors().mirrors
+  mirrors: Mirrors = fakeMirrors().mirrors,
 ): Executor {
   return createExecutor({
     db,
@@ -394,7 +394,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
       "box.run",
       { command: "bun test" },
       "toolu_test",
-      "status"
+      "status",
     )
     // The command ends while the service is down.
     sandbox.finish(runId, "toolu_test", 0, "pass\n")
@@ -404,7 +404,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
     const prompt = script.resumes[0]?.prompt
     await expectResumedAlone(runId, prompt)
     expect(prompt).toContain(
-      "The tool checked. Its result: exit 0\nok 12 tests\npass"
+      "The tool checked. Its result: exit 0\nok 12 tests\npass",
     )
     expect(ran).toHaveLength(1)
     expect(await getToolCall(db, runId, "toolu_test")).toMatchObject({
@@ -426,7 +426,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
       "box.run",
       { command: "bun run build" },
       "toolu_build",
-      "status"
+      "status",
     )
     // The recovery looks at the record while the command runs, and the
     // command ends after that.
@@ -440,7 +440,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
       },
     }
     void looked.promise.then(() =>
-      sandbox.finish(runId, "toolu_build", 2, "error: no main\n")
+      sandbox.finish(runId, "toolu_build", 2, "error: no main\n"),
     )
 
     const script = await nextStart(watched)
@@ -448,7 +448,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
     const prompt = script.resumes[0]?.prompt
     await expectResumedAlone(runId, prompt)
     expect(prompt).toContain(
-      "The tool checked. Its result: exit 2\nbuilding\nerror: no main"
+      "The tool checked. Its result: exit 2\nbuilding\nerror: no main",
     )
     expect(ran).toHaveLength(1)
   })
@@ -466,7 +466,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
       "box.run",
       { command: "./gen.sh" },
       "toolu_gen",
-      "status"
+      "status",
     )
     await bound.writeFile("/work/repo/out.txt", new TextEncoder().encode("1"))
     // The host stops: the container stops with every process in it.
@@ -507,7 +507,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
       "box.run",
       { command: "bun run lint" },
       "toolu_lint",
-      "exec"
+      "exec",
     )
 
     const script = await nextStart(sandbox)
@@ -517,7 +517,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
     expect(prompt).toContain("It did not take effect.")
     expect(ran).toEqual([])
     expect((await getToolCall(db, runId, "toolu_lint"))?.state).toBe(
-      "not_applied"
+      "not_applied",
     )
   })
 
@@ -531,7 +531,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
       "box.run",
       { command: "make" },
       "toolu_down",
-      "status"
+      "status",
     )
     const broken: Sandbox = {
       ...sandbox,
@@ -565,7 +565,7 @@ describe("recovery of a command in the sandbox (M4 6.5)", () => {
       "box.run",
       { command: "sleep 100" },
       "toolu_slow",
-      "status"
+      "status",
     )
     const looked = deferred()
     const watched: Sandbox = {
@@ -604,7 +604,7 @@ describe("the workspace at a recovery", () => {
     // The cut-off stream began ten minutes before its last event.
     await db.query(
       "UPDATE runs SET running_since = now() - interval '10 minutes' WHERE id = $1",
-      [runId]
+      [runId],
     )
 
     await nextStart(sandbox)
@@ -622,7 +622,7 @@ describe("the workspace at a recovery", () => {
       "box.run",
       { command: "sleep 600" },
       "toolu_long",
-      "status"
+      "status",
     )
     // The run has 200 ms of running time left, and its command never ends.
     await db.query("UPDATE runs SET running_ms = $2 WHERE id = $1", [
@@ -659,7 +659,7 @@ describe("the workspace at a recovery", () => {
       "box.run",
       { command: "true" },
       "toolu_lost",
-      "exec"
+      "exec",
     )
     await sandbox.remove(runId)
 
@@ -683,7 +683,7 @@ describe("the workspace at a recovery", () => {
       "box.run",
       { command: "true" },
       "toolu_again",
-      "exec"
+      "exec",
     )
     await sandbox.remove(runId)
     const cloning = deferred()

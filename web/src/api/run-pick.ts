@@ -34,7 +34,7 @@ export function filterSkills(skills: ApiSkill[], query: string): ApiSkill[] {
   if (q === "") return skills
   const starts = skills.filter((s) => s.name.startsWith(q))
   const holds = skills.filter(
-    (s) => !s.name.startsWith(q) && s.name.includes(q)
+    (s) => !s.name.startsWith(q) && s.name.includes(q),
   )
   return [...starts, ...holds]
 }

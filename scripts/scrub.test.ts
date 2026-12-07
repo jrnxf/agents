@@ -8,7 +8,7 @@ import { createScrubber, findLeaks, inventedUuid } from "./scrub"
 // hold a path or an address that the repository scan would report.
 const home = ["", "Users", "someone"].join("/")
 const temp = ["", "private", "var", "folders", "ab", "xyz", "T", "rec-1"].join(
-  "/"
+  "/",
 )
 const email = ["someone", "mail.test"].join("@")
 const realUuid = "3f2b8c1e-9d4a-4b7e-8c21-5e6f7a8b9c0d"
@@ -214,12 +214,12 @@ describe("findLeaks", () => {
       username: "someone",
     }
     expect(
-      findLeaks(JSON.stringify({ k: "-home-jr-nxf-code" }), linux)
+      findLeaks(JSON.stringify({ k: "-home-jr-nxf-code" }), linux),
     ).toEqual([
       "path: holds the encoded form of a local folder of this machine",
     ])
     expect(
-      findLeaks(JSON.stringify({ k: "-var-tmp-area-x-y-run" }), linux)
+      findLeaks(JSON.stringify({ k: "-var-tmp-area-x-y-run" }), linux),
     ).toEqual([
       "path: holds the encoded form of a local folder of this machine",
     ])
@@ -234,8 +234,8 @@ describe("findLeaks", () => {
           folder: "-home-user-tmp-record-sdk-AbC123",
           other: "/tmpfs/x",
         }),
-        linux
-      )
+        linux,
+      ),
     ).toEqual([])
     expect(findLeaks(JSON.stringify({ k: "/tmp" }), linux)).toEqual([
       "path: holds a local folder of this machine",
@@ -294,10 +294,10 @@ describe("GitHub event fixtures", () => {
       const text = readFileSync(join(dir, name), "utf8")
       expect(findLeaks(text)).toEqual([])
       const hosts = [...text.matchAll(/[a-z]+:\/\/([^/"\\\s?#]+)/gi)].map(
-        (match) => match[1] ?? ""
+        (match) => match[1] ?? "",
       )
       expect(
-        hosts.filter((host) => !/^(?:[a-z0-9-]+\.)*example\.com$/i.test(host))
+        hosts.filter((host) => !/^(?:[a-z0-9-]+\.)*example\.com$/i.test(host)),
       ).toEqual([])
     })
   }

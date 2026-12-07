@@ -37,7 +37,7 @@ async function sourceFiles(folder: string): Promise<string[]> {
       continue
     found.push(path)
   }
-  return found.sort()
+  return found.toSorted()
 }
 
 // The folder that an import points into, relative to the repository root.

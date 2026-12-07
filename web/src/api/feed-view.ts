@@ -1,15 +1,3 @@
-// What the run feed shows, from the `feed` and the `counts` of
-// GET /api/agents/:id/runs. The service adds the missed slots and cuts the
-// entries to the filter. This file only gives each entry its
-// day, its time and its words, and puts the entries of several pages in one
-// order.
-import type {
-  ApiFeedCounts,
-  ApiFeedEntry,
-  ApiFeedFilter,
-  ApiRun,
-} from "@platform/http/api-types"
-
 import {
   addDays,
   dayLabel,
@@ -21,6 +9,18 @@ import {
   toViewRun,
   type Run,
 } from "./view"
+
+// What the run feed shows, from the `feed` and the `counts` of
+// GET /api/agents/:id/runs. The service adds the missed slots and cuts the
+// entries to the filter. This file only gives each entry its
+// day, its time and its words, and puts the entries of several pages in one
+// order.
+import type {
+  ApiFeedCounts,
+  ApiFeedEntry,
+  ApiFeedFilter,
+  ApiRun,
+} from "@platform/http/api-types"
 
 type Placed = {
   /** A stable key for the list. */
@@ -53,11 +53,11 @@ export type FeedItem =
  */
 export function toFeedItems(
   entries: readonly ApiFeedEntry[],
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
 ): FeedItem[] {
   return entries
     .flatMap((entry) => toFeedItem(entry, nowMs))
-    .sort((a, b) => b.at - a.at)
+    .toSorted((a, b) => b.at - a.at)
 }
 
 /**
@@ -198,7 +198,7 @@ const CHIPS: [ApiFeedFilter, string][] = [
  */
 export function feedChips(
   counts: ApiFeedCounts,
-  active: ApiFeedFilter
+  active: ApiFeedFilter,
 ): FeedChip[] {
   return [
     {
@@ -207,7 +207,7 @@ export function feedChips(
       label: counts.all === 1 ? "run" : "runs",
     },
     ...CHIPS.filter(([filter]) => counts[filter] > 0 || filter === active).map(
-      ([filter, label]) => ({ filter, count: counts[filter], label })
+      ([filter, label]) => ({ filter, count: counts[filter], label }),
     ),
   ]
 }
@@ -220,19 +220,19 @@ export function feedChips(
  */
 export function feedSummary(
   runs: readonly ApiRun[],
-  complete: boolean
+  complete: boolean,
 ): string[] {
   const done = runs.filter(
-    (run) => run.state === "succeeded" || run.state === "failed"
+    (run) => run.state === "succeeded" || run.state === "failed",
   )
   if (done.length === 0) return []
   const lengths = done
     .flatMap((run) =>
       run.startedAt && run.endedAt
         ? [(Date.parse(run.endedAt) - Date.parse(run.startedAt)) / 1000]
-        : []
+        : [],
     )
-    .sort((a, b) => a - b)
+    .toSorted((a, b) => a - b)
   const median = lengths[Math.floor(lengths.length / 2)]
   const cost = formatCost(done.reduce((sum, run) => sum + run.costUsd, 0))
   return [

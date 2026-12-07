@@ -1,12 +1,13 @@
 import { useNavigate } from "@tanstack/react-router"
-import type { ApiAgentBudget, UsageResponse } from "@platform/http/api-types"
 import { cn } from "cn"
 
 import { useSuspenseUsage } from "@/api/queries"
 import { resetLabel, ringOf, wholePercent } from "@/api/usage-view"
 import { AT_BUDGET, formatCost } from "@/api/view"
-import { Meter } from "@/components/run/status"
 import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
+import { Meter } from "@/components/run/status"
+
+import type { ApiAgentBudget, UsageResponse } from "@platform/http/api-types"
 
 const windowNames: Record<string, string> = {
   seven_day: "7-day",
@@ -22,7 +23,7 @@ function monthDays(usage: UsageResponse, now: Date) {
   const total = Math.round((end.getTime() - start.getTime()) / 86_400_000)
   const day = Math.min(
     total,
-    Math.max(1, Math.floor((now.getTime() - start.getTime()) / 86_400_000) + 1)
+    Math.max(1, Math.floor((now.getTime() - start.getTime()) / 86_400_000) + 1),
   )
   return {
     day,
@@ -91,6 +92,7 @@ function PlanCard({ usage }: { usage: UsageResponse }) {
 
 function ApiCard({ usage }: { usage: UsageResponse }) {
   const { api } = usage
+  // oxlint-disable-next-line react/purity -- the card shows the day of this render
   const { day, total, month } = monthDays(usage, new Date())
   const percent =
     api.monthlyCreditUsd > 0 ? (api.spentUsd / api.monthlyCreditUsd) * 100 : 0
@@ -125,7 +127,7 @@ function ApiCard({ usage }: { usage: UsageResponse }) {
 /** One line of the safety stop, with only the windows that have a current sample. */
 function SafetyLine({ usage }: { usage: UsageResponse }) {
   const windows = usage.plan.windows.filter(
-    (w) => !w.expired && w.utilization !== null
+    (w) => !w.expired && w.utilization !== null,
   )
   return (
     <p
@@ -139,7 +141,7 @@ function SafetyLine({ usage }: { usage: UsageResponse }) {
         : `The account is at ${windows
             .map(
               (w) =>
-                `${wholePercent(w.utilization ?? 0)} of the ${windowNames[w.name] ?? w.name.replaceAll("_", "-")} window`
+                `${wholePercent(w.utilization ?? 0)} of the ${windowNames[w.name] ?? w.name.replaceAll("_", "-")} window`,
             )
             .join(" and ")}.`}
     </p>
@@ -173,7 +175,7 @@ export function UsageScreen() {
           <div
             className={cn(
               budgetGrid,
-              "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground"
+              "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground",
             )}
           >
             <span>Agent</span>
@@ -196,7 +198,7 @@ export function UsageScreen() {
                 className={cn(
                   budgetGrid,
                   "w-full items-center px-3.5 py-2.5 text-left text-[0.8125rem] leading-5",
-                  rowFocus
+                  rowFocus,
                 )}
               >
                 <Mono>{b.agentId}</Mono>

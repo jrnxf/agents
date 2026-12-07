@@ -35,7 +35,7 @@ export type GitHubTools = typeof github
 
 /** The GitHub tools with another client, as a test needs them. */
 export function createGitHubTools(
-  options: GitHubContentToolOptions = {}
+  options: GitHubContentToolOptions = {},
 ): GitHubTools {
   return {
     ...createCheckTools(options),

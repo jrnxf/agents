@@ -23,7 +23,7 @@ function failure(overrides: Partial<RunFailure>): RunFailure {
 describe("firstCommand", () => {
   test("gives the first code span of the text", () => {
     expect(firstCommand(said)).toBe(
-      "agents store set daily-digest feeds '[...]'"
+      "agents store set daily-digest feeds '[...]'",
     )
     expect(firstCommand("Run `a` then `b`.")).toBe("a")
     expect(firstCommand("No command here.")).toBeNull()
@@ -36,7 +36,7 @@ describe("firstCommand", () => {
 describe("storeTargetOf", () => {
   test("gives the agent and the key of a store set command", () => {
     expect(
-      storeTargetOf("agents store set daily-digest feeds '[...]'")
+      storeTargetOf("agents store set daily-digest feeds '[...]'"),
     ).toEqual({ agentId: "daily-digest", key: "feeds" })
     expect(storeTargetOf("bun run store set digest 'my key' 1")).toEqual({
       agentId: "digest",
@@ -61,7 +61,7 @@ describe("failureView", () => {
         message: said,
         detail:
           "The run ended with error_max_structured_output_retries: too many tries",
-      })
+      }),
     )
     expect(view.said).toBe(said)
     expect(view.command).toBe("agents store set daily-digest feeds '[...]'")
@@ -112,7 +112,7 @@ describe("failureView", () => {
 describe("a failed run with a workspace", () => {
   test("offers the retry from the step only when its volume can be copied", () => {
     expect(failureView(failure({ kind: "tool", copy: "ok" })).fromStep).toBe(
-      true
+      true,
     )
     for (const copy of ["gone", "over_limit"] as const) {
       const view = failureView(failure({ kind: "tool", copy }))
@@ -121,7 +121,7 @@ describe("a failed run with a workspace", () => {
     }
     // A kind that never offers the step keeps its own words.
     expect(failureView(failure({ kind: "result", copy: "gone" })).label).toBe(
-      "No valid result"
+      "No valid result",
     )
   })
 })

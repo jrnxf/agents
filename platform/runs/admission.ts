@@ -12,7 +12,6 @@
 // A run that needs more than the total waits for nothing that can happen. It
 // fails at once, and it blocks no other run.
 
-import type { Agent } from "../define"
 import { remember } from "../remember"
 import { SandboxError, type Sandbox } from "../sandbox"
 import {
@@ -20,6 +19,8 @@ import {
   type CauseFacts,
   type FailureCause,
 } from "./failure-cause"
+
+import type { Agent } from "../define"
 
 const GIB = 1024 ** 3
 
@@ -29,7 +30,10 @@ const GIB = 1024 ** 3
  * message.
  */
 export type AdmissionAnswer =
-  "go" | "memory" | "disk" | { fail: string; facts: CauseFacts }
+  | "go"
+  | "memory"
+  | "disk"
+  | { fail: string; facts: CauseFacts }
 
 export type Admission = {
   /** Takes the room for one stream of a run, or says what it waits for. */
@@ -37,7 +41,7 @@ export type Admission = {
     runId: string,
     agent: Agent,
     /** True for the first stream of a run, which makes a new volume. */
-    options: { newStart: boolean }
+    options: { newStart: boolean },
   ): Promise<AdmissionAnswer>
   /** Gives back the memory of a run, or its place in the wait for memory. */
   release(runId: string): void
@@ -94,7 +98,7 @@ export function createAdmission(deps: AdmissionDeps): Admission {
   // The cause of a hold or a fail for the room of the sandbox.
   function roomCause(
     status: "refused" | null,
-    limits: ReturnType<typeof limitRecord>[]
+    limits: ReturnType<typeof limitRecord>[],
   ): FailureCause {
     return {
       layer: "sandbox",
@@ -108,7 +112,7 @@ export function createAdmission(deps: AdmissionDeps): Admission {
 
   /** Why the disk holds a new run, or null. */
   async function diskHold(
-    read: (key: string) => Promise<number>
+    read: (key: string) => Promise<number>,
   ): Promise<{ text: string; cause: FailureCause } | null> {
     if (minFreeDiskGb === 0) return null
     // Free disk with no answer is not known.
@@ -187,7 +191,7 @@ export function createAdmission(deps: AdmissionDeps): Admission {
         hold(
           runId,
           `Waits for sandbox memory. It needs ${need} MB, and ${total}.`,
-          roomCause(null, [memory(true)])
+          roomCause(null, [memory(true)]),
         )
         return "memory"
       }

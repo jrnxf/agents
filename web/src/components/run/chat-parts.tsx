@@ -1,8 +1,5 @@
 import { ArrowUpRightIcon, GitPullRequestIcon } from "lucide-react"
-import type { ApiRun } from "@platform/http/api-types"
 
-import { cn } from "@/lib/utils"
-import type { ChatPullRequest } from "@/api/transcript"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Popover,
@@ -12,6 +9,11 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { cn } from "@/lib/utils"
+
+import type { ApiRun } from "@platform/http/api-types"
+
+import type { ChatPullRequest } from "@/api/transcript"
 
 /* ------------------------------------------------------------------
    The sandbox chip
@@ -30,7 +32,7 @@ type Sandbox =
 export function sandboxOf(
   run: ApiRun,
   container: "starting" | "running" | "stopped" | null,
-  live: boolean
+  live: boolean,
 ): Sandbox | null {
   const workspace = run.workspace
   if (live) {
@@ -174,7 +176,7 @@ export function SandboxChip({
             sandbox.kind === "starting" && "animate-pulse bg-attn-dot",
             (sandbox.kind === "stopped" || sandbox.kind === "kept") &&
               "bg-muted-foreground/50",
-            gone && "border border-muted-foreground/50"
+            gone && "border border-muted-foreground/50",
           )}
         />
         {chipText(sandbox, now)}
@@ -269,7 +271,7 @@ export function PrCard({ pr }: { pr: ChatPullRequest }) {
         rel="noreferrer"
         className={cn(
           buttonVariants({ variant: "outline", size: "sm" }),
-          "shrink-0"
+          "shrink-0",
         )}
       >
         Open

@@ -5,9 +5,15 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
 
+import {
+  createFakeRunner,
+  type FakeRecordings,
+  type FakeRunnerDeps,
+} from "./fake-runner"
+import { createEventMapper, type MapperState } from "./map-events"
+import { runnerContract, type Scenario } from "./runner-contract"
 import {
   defineAgent,
   defineTool,
@@ -15,15 +21,10 @@ import {
   type AgentDefinition,
 } from "@/platform/define"
 
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+
 import type { PlatformEvent } from "./events"
-import {
-  createFakeRunner,
-  type FakeRecordings,
-  type FakeRunnerDeps,
-} from "./fake-runner"
-import { createEventMapper, type MapperState } from "./map-events"
 import type { RunHandle, RunOutcome, ToolCall } from "./runner"
-import { runnerContract, type Scenario } from "./runner-contract"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 const now = () => 1_000
@@ -82,7 +83,7 @@ function runner(deps: Partial<FakeRunnerDeps> = {}) {
 
 async function drain(
   handle: RunHandle,
-  onEvent: (event: PlatformEvent) => void = () => {}
+  onEvent: (event: PlatformEvent) => void = () => {},
 ): Promise<{ events: PlatformEvent[]; outcome: RunOutcome }> {
   const events: PlatformEvent[] = []
   for await (const event of handle.events) {
@@ -137,7 +138,7 @@ describe("FakeRunner", () => {
           calls.push(call)
           return { decision: "allow" }
         },
-      })
+      }),
     )
     expect(outcome.status).toBe("finished")
     expect(calls).toEqual([
@@ -167,7 +168,7 @@ describe("FakeRunner", () => {
     ])
     // The state goes through JSON, as the service stores it with the run.
     const savedFirst = JSON.parse(
-      JSON.stringify(first.outcome.mapperState)
+      JSON.stringify(first.outcome.mapperState),
     ) as MapperState
     const second = await drain(
       fake.resume({
@@ -177,7 +178,7 @@ describe("FakeRunner", () => {
         sessionId: first.outcome.sessionId ?? "",
         mapperState: savedFirst,
         decide: () => ({ decision: "defer" }),
-      })
+      }),
     )
     expect(second.events).toEqual(mapped("ask-two.resume", savedFirst))
     expect(second.outcome.status).toBe("deferred")
@@ -188,10 +189,10 @@ describe("FakeRunner", () => {
         context,
         sessionId: second.outcome.sessionId ?? "",
         mapperState: second.outcome.mapperState,
-      })
+      }),
     )
     expect(third.events).toEqual(
-      mapped("ask-two.resume-2", second.outcome.mapperState)
+      mapped("ask-two.resume-2", second.outcome.mapperState),
     )
     expect(third.outcome.status).toBe("finished")
   })
@@ -214,7 +215,7 @@ describe("FakeRunner", () => {
           calls.push(call)
           return { decision: "defer" }
         },
-      })
+      }),
     )
     // The SDK runs the PreToolUse hook again for the call that it replays,
     // with the same tool use id. Then the model makes its next call.
@@ -240,10 +241,10 @@ describe("FakeRunner", () => {
         agent.id === demoAgent.id ? { start: "tool-call" } : { start: "text" },
     })
     const demo = await drain(
-      fake.start({ agent: demoAgent, run: { id: "run-0004" }, context })
+      fake.start({ agent: demoAgent, run: { id: "run-0004" }, context }),
     )
     const plain = await drain(
-      fake.start({ agent: plainAgent, run: { id: "run-0005" }, context })
+      fake.start({ agent: plainAgent, run: { id: "run-0005" }, context }),
     )
     expect(demo.events).toEqual(mapped("tool-call"))
     expect(plain.events).toEqual(mapped("text"))
@@ -292,7 +293,7 @@ describe("FakeRunner", () => {
       seen.add(file)
       // scanImports drops type-only imports, as the runtime does.
       for (const { path } of transpiler.scanImports(
-        readFileSync(file, "utf8")
+        readFileSync(file, "utf8"),
       )) {
         if (!path.startsWith(".")) {
           packages.add(path)
@@ -315,7 +316,7 @@ describe("FakeRunner", () => {
     visit(join(import.meta.dir, "fake-runner.ts"))
     expect(seen.size).toBeGreaterThan(1)
     expect(
-      [...packages].filter((name) => name.startsWith("@anthropic-ai/"))
+      [...packages].filter((name) => name.startsWith("@anthropic-ai/")),
     ).toEqual([])
   })
 })

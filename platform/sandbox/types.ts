@@ -80,7 +80,7 @@ export type ImageLabels = {
  * the service (M4 6.2). Its shape is the `SpawnedProcess` of the Agent SDK,
  * which a Node `ChildProcess` already has.
  */
-export interface AttachedProcess {
+export type AttachedProcess = {
   stdin: Writable
   stdout: Readable
   readonly killed: boolean
@@ -89,17 +89,17 @@ export interface AttachedProcess {
   kill(signal: NodeJS.Signals): boolean
   on(
     event: "exit",
-    listener: (code: number | null, signal: NodeJS.Signals | null) => void
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
   ): void
   on(event: "error", listener: (error: Error) => void): void
   once(
     event: "exit",
-    listener: (code: number | null, signal: NodeJS.Signals | null) => void
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
   ): void
   once(event: "error", listener: (error: Error) => void): void
   off(
     event: "exit",
-    listener: (code: number | null, signal: NodeJS.Signals | null) => void
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
   ): void
   off(event: "error", listener: (error: Error) => void): void
 }
@@ -156,7 +156,7 @@ export type SandboxEntry = {
   createdAt: Date
 }
 
-export interface Sandbox {
+export type Sandbox = {
   /** Makes the volume and the container of a run, and starts the container. */
   create(runId: string, spec: SandboxSpec): Promise<void>
   /** Starts the container again after a wait or a reboot. */
@@ -175,7 +175,7 @@ export interface Sandbox {
     runId: string,
     callId: string,
     command: string,
-    limits: ExecLimits
+    limits: ExecLimits,
   ): Promise<void>
   status(runId: string, callId: string): Promise<CommandStatus>
   /**
@@ -193,7 +193,7 @@ export interface Sandbox {
   attach(
     runId: string,
     command: readonly string[],
-    options: AttachOptions
+    options: AttachOptions,
   ): AttachedProcess
   /**
    * The labels of the image of the container of a run that the fit check
@@ -208,7 +208,7 @@ export interface Sandbox {
   readFile(
     runId: string,
     path: string,
-    maxBytes?: number
+    maxBytes?: number,
   ): Promise<Uint8Array | undefined>
   /**
    * Replaces a file, and makes its folders. The file keeps its mode, and a
@@ -227,7 +227,7 @@ export interface Sandbox {
     runId: string,
     dir: string,
     name: string,
-    bytes: Uint8Array
+    bytes: Uint8Array,
   ): Promise<boolean>
   /**
    * Removes the plain file `name` in `dir`, for the file of a steer that the
@@ -263,7 +263,7 @@ export interface Sandbox {
    */
   volumeBytes(
     runId: string,
-    options?: { timeLimitMs?: number }
+    options?: { timeLimitMs?: number },
   ): Promise<number>
   /**
    * The free bytes of the disk that holds the volumes. A new run waits for
@@ -331,7 +331,7 @@ const INSTANCE = /^[a-z0-9][a-z0-9_.-]{0,62}$/
 export function checkInstance(instance: string): string {
   if (!INSTANCE.test(instance)) {
     throw new Error(
-      `The sandbox instance ${JSON.stringify(instance)} is not valid: use 1 to 63 lower case letters, digits, '.', '_' or '-'.`
+      `The sandbox instance ${JSON.stringify(instance)} is not valid: use 1 to 63 lower case letters, digits, '.', '_' or '-'.`,
     )
   }
   return instance
@@ -340,7 +340,7 @@ export function checkInstance(instance: string): string {
 /** True when the labels of a listed object name `instance`. */
 export function hasInstance(
   labels: Record<string, string> | null | undefined,
-  instance: string
+  instance: string,
 ): boolean {
   return labels?.[INSTANCE_LABEL] === instance
 }
@@ -361,7 +361,7 @@ export class SandboxError extends Error {
       | "too_large"
       /** A command passed its time limit and was killed. */
       | "no_answer",
-    message: string
+    message: string,
   ) {
     super(message)
     this.name = "SandboxError"
@@ -372,7 +372,7 @@ export class SandboxError extends Error {
 export function badPath(path: string): SandboxError {
   return new SandboxError(
     "bad_path",
-    `Cannot write ${JSON.stringify(path)}: it is a folder, a part of it is a file, or it is a link that leaves /work.`
+    `Cannot write ${JSON.stringify(path)}: it is a folder, a part of it is a file, or it is a link that leaves /work.`,
   )
 }
 
@@ -380,6 +380,6 @@ export function badPath(path: string): SandboxError {
 export function tooLarge(path: string, maxBytes: number): SandboxError {
   return new SandboxError(
     "too_large",
-    `${JSON.stringify(path)} is larger than ${maxBytes} bytes.`
+    `${JSON.stringify(path)} is larger than ${maxBytes} bytes.`,
   )
 }

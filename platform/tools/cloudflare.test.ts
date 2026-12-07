@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
 
+import { createToolCaller, memoryLedger, prepareCall } from "../runtime/ledger"
+import { createBuildLogTool, type BuildLogToolOptions } from "./cloudflare"
+import { memoryStore } from "./kv"
 import {
   cursorOf,
   pagedLog,
@@ -9,9 +12,6 @@ import {
 } from "@/tests/support/fake-cloudflare"
 
 import type { ToolContext } from "../define"
-import { createToolCaller, memoryLedger, prepareCall } from "../runtime/ledger"
-import { createBuildLogTool, type BuildLogToolOptions } from "./cloudflare"
-import { memoryStore } from "./kv"
 
 const accountId = "0123456789abcdef0123456789abcdef"
 const token = "made-up-builds-token"
@@ -70,7 +70,7 @@ function logOf(result: string): string {
 function numbered(prefix: string, count: number): string[] {
   return Array.from(
     { length: count },
-    (_, at) => `${prefix} ${String(at).padStart(4, "0")} ${"x".repeat(70)}`
+    (_, at) => `${prefix} ${String(at).padStart(4, "0")} ${"x".repeat(70)}`,
   )
 }
 
@@ -116,7 +116,7 @@ describe("cloudflare.build_log", () => {
           "\u001b]8;;https://example.com\u0007the docs\u001b]8;;\u0007",
         ],
         ["\u001b[2K\u001b[1Gdone"],
-      ])
+      ]),
     )
 
     expect(logOf(await read())).toBe("error: the build failed\nthe docs\ndone")
@@ -214,13 +214,13 @@ describe("cloudflare.build_log", () => {
           config: () => ({ accountId, token: sent }),
           baseUrl: server.baseUrl,
         },
-        { buildId: id }
+        { buildId: id },
       )
 
       expect(result).toMatchObject({ isError: true, failure: null })
       expect(result.text).toContain(expected)
       expect(result.text).not.toContain(sent)
-    }
+    },
   )
 
   // Bug: the owner cannot see which variable to set.
@@ -239,7 +239,7 @@ describe("cloudflare.build_log", () => {
 
     const result = await callAsModel(
       { config: () => ({ accountId, token }), baseUrl: server.baseUrl },
-      { buildId: `../triggers/${buildId}` }
+      { buildId: `../triggers/${buildId}` },
     )
 
     expect(result.isError).toBe(true)

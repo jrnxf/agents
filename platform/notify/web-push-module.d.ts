@@ -1,5 +1,7 @@
 // web-push 4.0.0 ships no types. This is the part that the service uses.
 declare module "web-push" {
+  import type { Agent } from "node:https"
+
   export type PushSubscription = {
     endpoint: string
     keys: { p256dh: string; auth: string }
@@ -9,7 +11,7 @@ declare module "web-push" {
     TTL?: number
     urgency?: "very-low" | "low" | "normal" | "high"
     timeout?: number
-    agent?: import("node:https").Agent
+    agent?: Agent
   }
   export class WebPushError extends Error {
     statusCode: number
@@ -24,7 +26,7 @@ declare module "web-push" {
   export function sendNotification(
     subscription: PushSubscription,
     payload?: string | Buffer | null,
-    options?: SendOptions
+    options?: SendOptions,
   ): Promise<{
     statusCode: number
     body: string

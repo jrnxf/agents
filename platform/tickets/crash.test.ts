@@ -14,6 +14,7 @@
 // opens. The product code has no hook for the test.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { runMigrations } from "graphile-worker"
 import {
   mkdtempSync,
   readFileSync,
@@ -23,9 +24,6 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { PoolClient } from "pg"
-import type { Subprocess } from "bun"
-import { runMigrations } from "graphile-worker"
 
 import { endRun } from "@/platform/db/approvals"
 import { migrate } from "@/platform/db/migrate"
@@ -41,12 +39,16 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import type { FakeIssue, FakePullRequest } from "@/platform/tickets/fake-github"
 import {
   spawnService,
   until,
   type ServiceProcess,
 } from "@/tests/support/service-process"
+
+import type { Subprocess } from "bun"
+import type { PoolClient } from "pg"
+
+import type { FakeIssue, FakePullRequest } from "@/platform/tickets/fake-github"
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "ticket-crash-")))
 const support = join(import.meta.dir, "../../tests/support")
@@ -62,7 +64,7 @@ beforeAll(async () => {
   // structured output recording, with a `url` in its result.
   const lines = readFileSync(
     join(import.meta.dir, "../../tests/fixtures/sdk/structured-output.jsonl"),
-    "utf8"
+    "utf8",
   )
     .split("\n")
     .filter((line) => line.trim() !== "")
@@ -136,7 +138,7 @@ async function setup(): Promise<Setup> {
 async function start(
   { databaseUrl }: Setup,
   runner: "finish" | "hang",
-  attempt = 1
+  attempt = 1,
 ): Promise<ServiceProcess> {
   const service = await spawnService(join(support, "ticket-service.ts"), {
     PATH: process.env.PATH,
@@ -155,7 +157,7 @@ async function start(
 // Waits for a state, and fails with its name before the test times out.
 function waitUntil<T>(
   what: string,
-  check: () => Promise<T | null>
+  check: () => Promise<T | null>,
 ): Promise<T> {
   return until(what, check, 45_000)
 }
@@ -169,7 +171,7 @@ async function kill(db: Db, service: ServiceProcess): Promise<void> {
     const [row] = await db.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM pg_stat_activity
        WHERE datname = current_database()
-         AND application_name = 'agents-queue-lock'`
+         AND application_name = 'agents-queue-lock'`,
     )
     return row?.n === 0 ? true : null
   })
@@ -180,7 +182,7 @@ async function kill(db: Db, service: ServiceProcess): Promise<void> {
 async function tick(db: Db): Promise<void> {
   await db.query(
     `SELECT graphile_worker.add_job('tickets:dispatch', '{}'::json,
-       max_attempts := 1, job_key := 'tickets-dispatch')`
+       max_attempts := 1, job_key := 'tickets-dispatch')`,
   )
 }
 
@@ -200,7 +202,7 @@ async function gate(
   db: Db,
   name: string,
   on: string,
-  when = "true"
+  when = "true",
 ): Promise<Gate> {
   await db.query(
     `CREATE OR REPLACE FUNCTION crash_gate() RETURNS trigger
@@ -209,11 +211,11 @@ async function gate(
        PERFORM pg_advisory_lock_shared(${gateKey});
        PERFORM pg_advisory_unlock_shared(${gateKey});
        RETURN NULL;
-     END $$`
+     END $$`,
   )
   await db.query(
     `CREATE TRIGGER ${name} ${on} FOR EACH ROW WHEN (${when})
-     EXECUTE FUNCTION crash_gate()`
+     EXECUTE FUNCTION crash_gate()`,
   )
   const holder: PoolClient = await db.pool.connect()
   await holder.query("SELECT pg_advisory_lock($1)", [gateKey])
@@ -225,7 +227,7 @@ async function gate(
           `SELECT pid FROM pg_locks
            WHERE locktype = 'advisory' AND NOT granted
              AND classid = 0 AND objid = $1`,
-          [gateKey]
+          [gateKey],
         )
         return row?.pid ?? null
       })
@@ -239,7 +241,7 @@ async function gate(
       await waitUntil("the end of the backend at the gate", async () => {
         const rows = await db.query(
           "SELECT 1 FROM pg_stat_activity WHERE pid = $1",
-          [pid]
+          [pid],
         )
         return rows.length === 0 ? true : null
       })
@@ -259,10 +261,10 @@ type RunRow = { id: string; state: string }
 async function claimsAndRuns(db: Db) {
   const claims = await db.query<ClaimRow>(
     `SELECT issue_number, state, attempt, run_id, pr_url
-     FROM ticket_claims ORDER BY issue_number`
+     FROM ticket_claims ORDER BY issue_number`,
   )
   const runs = await db.query<RunRow>(
-    "SELECT id, state FROM runs ORDER BY number"
+    "SELECT id, state FROM runs ORDER BY number",
   )
   return { claims, runs }
 }
@@ -283,7 +285,7 @@ async function settled(db: Db) {
   return waitUntil("the end of the runs", async () => {
     const state = await claimsAndRuns(db)
     const live = state.runs.some((run) =>
-      ["queued", "running", "waiting"].includes(run.state)
+      ["queued", "running", "waiting"].includes(run.state),
     )
     return state.runs.length > 0 && !live ? state : null
   })
@@ -298,11 +300,11 @@ async function settledClaims(db: Db) {
     async () => {
       const state = await claimsAndRuns(db)
       const live = state.runs.some((run) =>
-        ["queued", "running", "waiting"].includes(run.state)
+        ["queued", "running", "waiting"].includes(run.state),
       )
       const moving = state.claims.some((claim) => claim.state === "running")
       return state.runs.length > 0 && !live && !moving ? state : null
-    }
+    },
   )
 }
 
@@ -332,7 +334,7 @@ async function runMoveGate(db: Db, name: string, from: string, to: string[]) {
     db,
     name,
     "AFTER UPDATE ON runs",
-    `OLD.state = '${from}' AND NEW.state IN (${states})`
+    `OLD.state = '${from}' AND NEW.state IN (${states})`,
   )
 }
 
@@ -366,10 +368,10 @@ test.each([
           `SELECT 1 FROM pg_locks
          WHERE locktype = 'advisory' AND NOT granted AND pid <> $1
            AND NOT (classid = 0 AND objid = $2)`,
-          [dead, gateKey]
+          [dead, gateKey],
         )
         return rows.length > 0 ? true : null
-      }
+      },
     )
     await shut.open()
 
@@ -377,7 +379,7 @@ test.each([
     expectNoStrandedClaim(state)
     expectOneRunWithItsPullRequest(state)
   },
-  60_000
+  60_000,
 )
 
 test("a kill after the claim commits and before its run starts keeps the queued run, and the next start runs it with no user action", async () => {
@@ -413,7 +415,7 @@ test("a kill after the queue worker takes the job of a tick and before the tick 
     db,
     "job_gate",
     "AFTER UPDATE ON graphile_worker._private_jobs",
-    "OLD.locked_by IS NULL AND NEW.locked_by IS NOT NULL"
+    "OLD.locked_by IS NULL AND NEW.locked_by IS NOT NULL",
   )
   const first = await start(setupDone, "finish")
   await tick(db)
@@ -425,7 +427,7 @@ test("a kill after the queue worker takes the job of a tick and before the tick 
   // A cron fire while the worker waited at the gate adds a free job beside
   // it, so only the held job counts.
   const held = await db.query<{ locked_by: string | null }>(
-    "SELECT locked_by FROM graphile_worker.jobs WHERE locked_by IS NOT NULL"
+    "SELECT locked_by FROM graphile_worker.jobs WHERE locked_by IS NOT NULL",
   )
   const dead = held[0]?.locked_by ?? null
   expect(held.length).toBe(1)
@@ -442,7 +444,7 @@ test("a kill after the queue worker takes the job of a tick and before the tick 
   expect(
     await db.query("SELECT 1 FROM graphile_worker.jobs WHERE locked_by = $1", [
       dead,
-    ])
+    ]),
   ).toEqual([])
 }, 60_000)
 
@@ -453,7 +455,7 @@ test("a kill while the run of a claim streams resumes the run at the next start,
   await tick(db)
   const runId = await waitUntil("the start of the stream", async () => {
     const [row] = await db.query<{ run_id: string }>(
-      "SELECT run_id FROM run_events WHERE type = 'run.start'"
+      "SELECT run_id FROM run_events WHERE type = 'run.start'",
     )
     return row?.run_id ?? null
   })
@@ -587,7 +589,7 @@ test("a kill after the retry commits and before its run starts keeps attempt 2 w
   await shut.open()
   const killed = await claimsAndRuns(db)
   expect(
-    killed.claims.map((claim) => [claim.state, claim.attempt, claim.run_id])
+    killed.claims.map((claim) => [claim.state, claim.attempt, claim.run_id]),
   ).toEqual([["running", 2, killed.runs[1]?.id ?? ""]])
   expect(killed.runs.map((run) => run.state)).toEqual(["failed", "queued"])
 

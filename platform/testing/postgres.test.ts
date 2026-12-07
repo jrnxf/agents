@@ -47,7 +47,11 @@ test("a new cluster sweeps the cluster of a killed owner", async () => {
        console.log("ready");
        setInterval(() => {}, 1000);`,
     ],
-    { env: { ...process.env, TMPDIR: sandbox }, stdout: "pipe", stderr: "pipe" }
+    {
+      env: { ...process.env, TMPDIR: sandbox },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
   )
   const reader = child.stdout.getReader()
   let output = ""

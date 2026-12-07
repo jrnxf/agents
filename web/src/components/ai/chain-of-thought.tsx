@@ -1,13 +1,13 @@
-import * as React from "react"
 import { ChevronRightIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
+import { panelMotion } from "./panel-motion"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import { panelMotion } from "./panel-motion"
+import { cn } from "@/lib/utils"
 
 /**
  * The work of one reply, as a line that opens to a timeline of steps. The
@@ -41,7 +41,7 @@ export function ChainOfThoughtHeader({
       data-slot="chain-of-thought-header"
       className={cn(
         "group/cot -mx-1.5 flex h-7 w-fit max-w-full items-center gap-1.5 rounded-md px-1.5 text-left text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
-        className
+        className,
       )}
     >
       <span className="min-w-0 truncate">{children}</span>
@@ -106,7 +106,7 @@ export function ChainOfThoughtStep({
         <span
           className={cn(
             "flex h-6 items-center [&_svg]:size-3.5",
-            status === "active" ? "text-foreground" : "text-muted-foreground"
+            status === "active" ? "text-foreground" : "text-muted-foreground",
           )}
         >
           {icon ?? (
@@ -118,7 +118,7 @@ export function ChainOfThoughtStep({
       <div
         className={cn(
           "min-w-0 flex-1 pb-2.5 text-sm leading-6 group-last/step:group-last/steps:pb-0",
-          status === "active" ? "text-foreground" : "text-muted-foreground"
+          status === "active" ? "text-foreground" : "text-muted-foreground",
         )}
       >
         {children}

@@ -12,7 +12,7 @@ type Stored = { seq: number; type: string; id?: string; step?: number }
 // `end` and closes.
 async function storedEvents(
   request: APIRequestContext,
-  runId: string
+  runId: string,
 ): Promise<Stored[]> {
   const response = await request.get(`/api/runs/${runId}/events`)
   expect(response.status()).toBe(200)
@@ -45,7 +45,7 @@ test("a steer of a live run shows after the step that the model read it at", asy
   const field = page.getByRole("textbox", { name: "Steer the run" })
   // An empty field gives the stop button. Text gives the send button.
   await expect(
-    page.getByRole("button", { name: "Cancel the run" })
+    page.getByRole("button", { name: "Cancel the run" }),
   ).toBeVisible()
   await field.fill("Skip the blogs.")
   await expect(page.getByRole("button", { name: "Send" })).toBeEnabled()
@@ -66,7 +66,7 @@ test("a steer of a live run shows after the step that the model read it at", asy
   const steer = events.find((event) => event.type === "steer")
   expect(steer).toBeDefined()
   const read = events.find(
-    (event) => event.type === "steer.read" && event.id === steer?.id
+    (event) => event.type === "steer.read" && event.id === steer?.id,
   )
   expect(read).toBeDefined()
   const readSeq = read?.seq ?? 0
@@ -74,7 +74,7 @@ test("a steer of a live run shows after the step that the model read it at", asy
     .filter((event) => event.type === "step.start" && event.seq < readSeq)
     .at(-1)?.step
   const after = events.find(
-    (event) => event.type === "step.start" && event.seq > readSeq
+    (event) => event.type === "step.start" && event.seq > readSeq,
   )?.step
   expect(before).toBeDefined()
   expect(after).toBe((before ?? 0) + 1)

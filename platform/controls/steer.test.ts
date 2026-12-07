@@ -1,16 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 
-import { loadConfig } from "@/platform/config"
-import type { Agent } from "@/platform/define"
-import echo from "@/tests/fixtures/agents/echo"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
-import type { Attachments } from "../attachments/service"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
@@ -21,19 +11,29 @@ import {
   readEventsAfter,
   setRunSession,
 } from "../db/runs"
+import { startServer, type HttpServer } from "../http/server"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { createCanceller } from "./cancel"
+import { createSteerer, SteerError, type Steerer } from "./steer"
+import { loadConfig } from "@/platform/config"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import echo from "@/tests/fixtures/agents/echo"
+
+import type { Attachments } from "../attachments/service"
 import type {
   ApiError,
   RemoveSteerResponse,
   SteerRunResponse,
 } from "../http/api-types"
-import { startServer, type HttpServer } from "../http/server"
 import type { Registry } from "../registry"
-import { createExecutor, type Executor } from "../runs/executor"
 import type { NoteEvent, PlatformEvent } from "../runtime/events"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type { HeldSteer, ImageBlock } from "../runtime/runner"
-import { createCanceller } from "./cancel"
-import { createSteerer, SteerError, type Steerer } from "./steer"
+import type { Agent } from "@/platform/define"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -73,7 +73,7 @@ type Setup = {
 // The fake runner plays echo-read: a tool call, then a model call with the
 // text. A steer during the tool call is read at that second model call.
 function setup(
-  options: { liveRunLimit?: number; delayMs?: number } = {}
+  options: { liveRunLimit?: number; delayMs?: number } = {},
 ): Setup {
   const executor = createExecutor({
     db,
@@ -99,7 +99,7 @@ const unknownRun = "00000000-0000-4000-8000-000000000000"
 async function waitFor(
   check: () => boolean,
   what: string,
-  timeoutMs = 10_000
+  timeoutMs = 10_000,
 ): Promise<void> {
   const start = Date.now()
   while (!check()) {
@@ -118,7 +118,7 @@ const has = (events: PlatformEvent[], type: PlatformEvent["type"]) =>
 async function reason(work: Promise<unknown>): Promise<string> {
   const error = await work.then(
     () => null,
-    (e: unknown) => e
+    (e: unknown) => e,
   )
   if (!(error instanceof SteerError)) throw new Error(`No SteerError: ${error}`)
   return error.reason
@@ -171,7 +171,7 @@ describe("steer of a live run", () => {
     expect(types.indexOf("tool.result")).toBeLessThan(read)
     expect(types.lastIndexOf("step.start")).toBeGreaterThan(read)
     expect(stored.map((event) => event.seq)).toEqual(
-      stored.map((_, index) => index + 1)
+      stored.map((_, index) => index + 1),
     )
     await executor.close()
   })
@@ -297,7 +297,7 @@ describe("steer of a live run", () => {
       expect.objectContaining({ type: "run.cancel", from: "running" }),
     ])
     expect(stored.map((event) => event.seq)).toEqual(
-      stored.map((_, index) => index + 1)
+      stored.map((_, index) => index + 1),
     )
     await executor.close()
   })
@@ -437,7 +437,7 @@ describe("the steer routes", () => {
     await waitFor(
       () =>
         events.some((event) => event.type === "tool.input" && "seq" in event),
-      "the tool call"
+      "the tool call",
     )
     const posted = await send("POST", `/api/runs/${run.id}/steer`, {
       text: "Never mind.",
@@ -453,11 +453,12 @@ describe("the steer routes", () => {
       state: "removed",
     })
     expect(
-      (await send("DELETE", `/api/runs/${run.id}/steer/${randomUUID()}`)).status
+      (await send("DELETE", `/api/runs/${run.id}/steer/${randomUUID()}`))
+        .status,
     ).toBe(404)
     await executor.idle()
     expect(
-      (await send("DELETE", `/api/runs/${run.id}/steer/${body.id}`)).status
+      (await send("DELETE", `/api/runs/${run.id}/steer/${body.id}`)).status,
     ).toBe(409)
   })
 
@@ -488,19 +489,19 @@ describe("the steer routes", () => {
     expect(((await ended.json()) as ApiError).error.code).toBe("conflict")
     expect(
       (await send("POST", `/api/runs/${unknownRun}/steer`, { text: "Hi." }))
-        .status
+        .status,
     ).toBe(404)
     expect(
-      (await send("POST", "/api/runs/not-an-id/steer", { text: "Hi." })).status
+      (await send("POST", "/api/runs/not-an-id/steer", { text: "Hi." })).status,
     ).toBe(404)
     const waiting = await waitingRun(1)
     for (const bad of [{ text: " " }, {}, { text: 3 }, { text: "a", x: 1 }]) {
       expect(
-        (await send("POST", `/api/runs/${waiting.id}/steer`, bad)).status
+        (await send("POST", `/api/runs/${waiting.id}/steer`, bad)).status,
       ).toBe(400)
     }
     expect(
-      (await send("DELETE", `/api/runs/${waiting.id}/steer/not-an-id`)).status
+      (await send("DELETE", `/api/runs/${waiting.id}/steer/not-an-id`)).status,
     ).toBe(404)
   })
 })
@@ -684,10 +685,11 @@ describe("Send now", () => {
       expect(ended.status).toBe(409)
       expect(((await ended.json()) as ApiError).error.code).toBe("not_live")
       expect(
-        (await post(`/api/runs/${unknownRun}/steer/${randomUUID()}/now`)).status
+        (await post(`/api/runs/${unknownRun}/steer/${randomUUID()}/now`))
+          .status,
       ).toBe(404)
       expect(
-        (await post(`/api/runs/${run.id}/steer/not-an-id/now`)).status
+        (await post(`/api/runs/${run.id}/steer/not-an-id/now`)).status,
       ).toBe(404)
     } finally {
       await executor.close()

@@ -3,6 +3,11 @@
 
 import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createRun } from "../db/runs"
+import { insertWorkspace } from "../db/workspaces"
+import { createSkillLists } from "./skills"
 import { defineAgent, manual } from "@/platform/define"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -11,12 +16,7 @@ import {
 } from "@/platform/testing/postgres"
 import { fakeMirrors } from "@/tests/support/mirrors"
 
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { createRun } from "../db/runs"
-import { insertWorkspace } from "../db/workspaces"
 import type { Mirrors } from "../repo/mirror"
-import { createSkillLists } from "./skills"
 
 const agent = defineAgent({
   id: "skills-chat",

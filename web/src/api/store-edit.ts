@@ -1,13 +1,13 @@
+import { storeValueBytes } from "@platform/db/store-checks"
+import { kvLimits } from "@platform/tools/kv-limits"
 // The logic of the editor of one key in the Store tab. The service applies the
 // same limits (platform/db/store-checks.ts): a key has 1 to 200 characters,
 // and a value is at most 64 KiB of compact JSON.
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser"
 
-import { storeValueBytes } from "@platform/db/store-checks"
-import type { Json } from "@platform/runtime/events"
-import { kvLimits } from "@platform/tools/kv-limits"
-
 import { sizeWords } from "./agent-view"
+
+import type { Json } from "@platform/runtime/events"
 
 /** A JSON value, as the store holds it. */
 export type StoreJson = Json
@@ -26,7 +26,12 @@ export function isStringList(value: unknown): value is string[] {
 
 /** The six types of a JSON value. The editor asks for one before the value. */
 export type ValueType =
-  "string" | "number" | "boolean" | "null" | "array" | "object"
+  | "string"
+  | "number"
+  | "boolean"
+  | "null"
+  | "array"
+  | "object"
 
 export const valueTypes: readonly { type: ValueType; name: string }[] = [
   { type: "string", name: "String" },
@@ -103,7 +108,7 @@ function position(text: string, offset: number) {
   const before = text.slice(0, offset).split("\n")
   return {
     line: before.length,
-    column: (before[before.length - 1]?.length ?? 0) + 1,
+    column: (before.at(-1)?.length ?? 0) + 1,
   }
 }
 
@@ -204,7 +209,8 @@ export type DraftInput = {
 }
 
 export type DraftValue =
-  { ok: true; value: StoreJson } | { ok: false; issue: string }
+  | { ok: true; value: StoreJson }
+  | { ok: false; issue: string }
 
 const numberText = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
 
@@ -285,7 +291,7 @@ export function isWebUrl(text: string): boolean {
  */
 export function itemIssue(
   item: string,
-  items: readonly string[]
+  items: readonly string[],
 ): string | null {
   if (item === "" || isWebUrl(item)) return null
   const looksLikeUrl = scheme.test(item) || bareHost.test(item)
@@ -298,7 +304,7 @@ export function itemIssue(
 /** The check of the name of a new key. */
 export function keyIssue(
   key: string,
-  existing: readonly string[]
+  existing: readonly string[],
 ): string | null {
   if (key === "") return "Give the key a name."
   if (key.length > kvLimits.keyChars) {

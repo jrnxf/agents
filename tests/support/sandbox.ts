@@ -12,7 +12,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 
-import type { ToolSandbox } from "../../platform/define"
 import {
   SandboxError,
   type CommandStatus,
@@ -20,6 +19,8 @@ import {
   type Sandbox,
   type SandboxSpec,
 } from "../../platform/sandbox"
+
+import type { ToolSandbox } from "../../platform/define"
 
 /** Commands the contract runs, with the result a real sandbox gives. */
 export const CONTRACT_COMMANDS = {
@@ -64,7 +65,7 @@ export type ContractTarget = {
 export function toolSandbox(
   sandbox: Sandbox,
   runId: string,
-  commandSec: number
+  commandSec: number,
 ): ToolSandbox {
   return {
     commandSec,
@@ -93,7 +94,7 @@ export async function waitForEnd(
   sandbox: Sandbox,
   runId: string,
   callId: string,
-  timeoutMs = 20_000
+  timeoutMs = 20_000,
 ): Promise<CommandStatus> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
@@ -111,7 +112,7 @@ export async function runToEnd(
   sandbox: Sandbox,
   runId: string,
   command: string,
-  timeoutSeconds = 60
+  timeoutSeconds = 60,
 ): Promise<CommandStatus> {
   const callId = `call_${randomUUID().replaceAll("-", "")}`
   await sandbox.exec(runId, callId, command, { timeoutSeconds })
@@ -120,11 +121,11 @@ export async function runToEnd(
 
 async function rejectsWith(
   promise: Promise<unknown>,
-  code: SandboxError["code"]
+  code: SandboxError["code"],
 ) {
   const error = await promise.then(
     () => undefined,
-    (caught: unknown) => caught
+    (caught: unknown) => caught,
   )
   expect(error).toBeInstanceOf(SandboxError)
   expect((error as SandboxError).code).toBe(code)
@@ -173,13 +174,13 @@ export function sandboxContract(target: ContractTarget) {
         await sandbox.writeFile(runId, "repo/big.bin", data)
         await sandbox.removeContainer(runId)
         expect(await sandbox.volumeBytes(runId)).toBeGreaterThanOrEqual(
-          before + data.length
+          before + data.length,
         )
         expect(await sandbox.freeDiskBytes()).toBeGreaterThan(0)
         await sandbox.remove(runId)
         await rejectsWith(sandbox.volumeBytes(runId), "no_sandbox")
       },
-      timeoutMs
+      timeoutMs,
     )
 
     test(
@@ -191,11 +192,11 @@ export function sandboxContract(target: ContractTarget) {
         expect(await sandbox.readFile(runId, "repo/deep/a.bin")).toEqual(binary)
         await sandbox.writeFile(runId, "repo/deep/a.bin", bytes("new"))
         expect(await sandbox.readFile(runId, "repo/deep/a.bin")).toEqual(
-          bytes("new")
+          bytes("new"),
         )
         expect(await sandbox.readFile(runId, "repo/none.txt")).toBeUndefined()
       },
-      timeoutMs
+      timeoutMs,
     )
 
     // A tool can name a file by its path under /work or by a path relative
@@ -206,22 +207,22 @@ export function sandboxContract(target: ContractTarget) {
         const runId = await created()
         await sandbox.writeFile(runId, "/work/repo/same.txt", bytes("one"))
         expect(await sandbox.readFile(runId, "repo/same.txt")).toEqual(
-          bytes("one")
+          bytes("one"),
         )
         await sandbox.writeFile(runId, "repo/./x/../same.txt", bytes("two"))
         expect(await sandbox.readFile(runId, "/work/repo/same.txt")).toEqual(
-          bytes("two")
+          bytes("two"),
         )
         for (const outside of ["/tmp/a.txt", "../a.txt", "/work"]) {
           await expect(
-            sandbox.writeFile(runId, outside, bytes("x"))
+            sandbox.writeFile(runId, outside, bytes("x")),
           ).rejects.toThrow(/outside/)
           await expect(sandbox.readFile(runId, outside)).rejects.toThrow(
-            /outside/
+            /outside/,
           )
         }
       },
-      timeoutMs
+      timeoutMs,
     )
 
     // The limit keeps a huge file out of the memory of the service, so both
@@ -232,17 +233,17 @@ export function sandboxContract(target: ContractTarget) {
         const runId = await created()
         await sandbox.writeFile(runId, "repo/four.txt", bytes("four"))
         expect(await sandbox.readFile(runId, "repo/four.txt", 4)).toEqual(
-          bytes("four")
+          bytes("four"),
         )
         await rejectsWith(
           sandbox.readFile(runId, "repo/four.txt", 3),
-          "too_large"
+          "too_large",
         )
         expect(
-          await sandbox.readFile(runId, "repo/none.txt", 3)
+          await sandbox.readFile(runId, "repo/none.txt", 3),
         ).toBeUndefined()
       },
-      timeoutMs
+      timeoutMs,
     )
 
     // A write that reports success must have written the file. The file
@@ -255,15 +256,15 @@ export function sandboxContract(target: ContractTarget) {
         for (const path of ["repo/dir", "repo/dir/a.txt/b.txt"]) {
           await rejectsWith(
             sandbox.writeFile(runId, path, bytes("b")),
-            "bad_path"
+            "bad_path",
           )
           expect(await sandbox.readFile(runId, path)).toBeUndefined()
         }
         expect(await sandbox.readFile(runId, "repo/dir/a.txt")).toEqual(
-          bytes("a")
+          bytes("a"),
         )
       },
-      timeoutMs
+      timeoutMs,
     )
 
     test(
@@ -283,7 +284,7 @@ export function sandboxContract(target: ContractTarget) {
           state: "none",
         })
       },
-      timeoutMs
+      timeoutMs,
     )
 
     test(
@@ -303,7 +304,7 @@ export function sandboxContract(target: ContractTarget) {
         if (status.state !== "ended") return
         expect(status.durationMs).toBeGreaterThanOrEqual(1000)
       },
-      timeoutMs
+      timeoutMs,
     )
 
     test(
@@ -322,7 +323,7 @@ export function sandboxContract(target: ContractTarget) {
           expect(await sandbox.status(runId, callId)).toEqual(KILLED)
         }
       },
-      timeoutMs
+      timeoutMs,
     )
 
     test(
@@ -334,7 +335,7 @@ export function sandboxContract(target: ContractTarget) {
           runId,
           "call_runs",
           CONTRACT_COMMANDS.runs.command,
-          LIMITS
+          LIMITS,
         )
         await sandbox.stop(runId)
         expect(await sandbox.status(runId, "call_runs")).toEqual({
@@ -344,15 +345,15 @@ export function sandboxContract(target: ContractTarget) {
         await rejectsWith(sandbox.readFile(runId, "repo/kept.txt"), "stopped")
         await rejectsWith(
           sandbox.exec(runId, "call_x", CONTRACT_COMMANDS.ends.command, LIMITS),
-          "stopped"
+          "stopped",
         )
         await sandbox.start(runId)
         expect(await sandbox.readFile(runId, "repo/kept.txt")).toEqual(
-          bytes("kept")
+          bytes("kept"),
         )
         expect((await sandbox.status(runId, "call_runs")).state).toBe("lost")
       },
-      timeoutMs
+      timeoutMs,
     )
 
     // A failed run keeps its volume for a retry and loses its container
@@ -366,14 +367,14 @@ export function sandboxContract(target: ContractTarget) {
           runId,
           "call_runs",
           CONTRACT_COMMANDS.runs.command,
-          LIMITS
+          LIMITS,
         )
         await sandbox.removeContainer(runId)
         await sandbox.removeContainer(runId)
         expect(
           (await sandbox.list())
             .filter((entry) => entry.runId === runId)
-            .map((entry) => entry.kind)
+            .map((entry) => entry.kind),
         ).toEqual(["volume"])
         expect(await sandbox.status(runId, "call_runs")).toEqual({
           state: "lost",
@@ -386,10 +387,10 @@ export function sandboxContract(target: ContractTarget) {
         await sandbox.copyVolume(runId, to, spec.image)
         await sandbox.create(to, spec)
         expect(await sandbox.readFile(to, "repo/kept.txt")).toEqual(
-          bytes("kept")
+          bytes("kept"),
         )
       },
-      timeoutMs
+      timeoutMs,
     )
 
     test(
@@ -401,7 +402,7 @@ export function sandboxContract(target: ContractTarget) {
           from,
           "call_ends",
           CONTRACT_COMMANDS.ends.command,
-          LIMITS
+          LIMITS,
         )
         await waitForEnd(sandbox, from, "call_ends")
 
@@ -415,10 +416,10 @@ export function sandboxContract(target: ContractTarget) {
 
         await sandbox.writeFile(to, "repo/a.txt", bytes("to"))
         expect(await sandbox.readFile(from, "repo/a.txt")).toEqual(
-          bytes("from")
+          bytes("from"),
         )
       },
-      timeoutMs
+      timeoutMs,
     )
 
     // Bug: a retry of a run whose volume is gone starts on an empty
@@ -431,15 +432,15 @@ export function sandboxContract(target: ContractTarget) {
         made.push(from, to)
         await rejectsWith(
           sandbox.copyVolume(from, to, spec.image),
-          "no_sandbox"
+          "no_sandbox",
         )
         expect(
           (await sandbox.list()).filter(
-            (entry) => entry.runId === from || entry.runId === to
-          )
+            (entry) => entry.runId === from || entry.runId === to,
+          ),
         ).toEqual([])
       },
-      timeoutMs
+      timeoutMs,
     )
 
     // A retry must not wait for a command that runs only in the failed run.
@@ -451,7 +452,7 @@ export function sandboxContract(target: ContractTarget) {
           from,
           "call_runs",
           CONTRACT_COMMANDS.runs.command,
-          LIMITS
+          LIMITS,
         )
 
         const to = testRunId()
@@ -470,7 +471,7 @@ export function sandboxContract(target: ContractTarget) {
           output: "",
         })
       },
-      timeoutMs
+      timeoutMs,
     )
 
     test(
@@ -479,9 +480,9 @@ export function sandboxContract(target: ContractTarget) {
         const runId = await created()
         await rejectsWith(sandbox.create(runId, spec), "exists")
         const mine = (await sandbox.list()).filter(
-          (entry) => entry.runId === runId
+          (entry) => entry.runId === runId,
         )
-        expect(mine.map((entry) => entry.kind).sort()).toEqual([
+        expect(mine.map((entry) => entry.kind).toSorted()).toEqual([
           "container",
           "volume",
         ])
@@ -489,16 +490,16 @@ export function sandboxContract(target: ContractTarget) {
         await sandbox.remove(runId)
         await sandbox.remove(runId)
         expect(
-          (await sandbox.list()).filter((entry) => entry.runId === runId)
+          (await sandbox.list()).filter((entry) => entry.runId === runId),
         ).toEqual([])
         await rejectsWith(sandbox.status(runId, "call_a"), "no_sandbox")
         await rejectsWith(sandbox.start(runId), "no_sandbox")
         await rejectsWith(
           sandbox.exec(runId, "call_a", CONTRACT_COMMANDS.ends.command, LIMITS),
-          "no_sandbox"
+          "no_sandbox",
         )
       },
-      timeoutMs
+      timeoutMs,
     )
   })
 }

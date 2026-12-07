@@ -13,7 +13,7 @@ const MAX_EXTENSION = 16
 export function cleanName(raw: string): string {
   const last = raw.split(/[/\\]/).at(-1) ?? ""
   const mapped = Array.from(last, (char) =>
-    /^[A-Za-z0-9._-]$/.test(char) ? char : "_"
+    /^[A-Za-z0-9._-]$/.test(char) ? char : "_",
   ).join("")
   const name = mapped.replace(/^\.+/, (dots) => "_".repeat(dots.length))
   return fit(name === "" ? "file" : name, "")

@@ -8,9 +8,10 @@
 import { sql } from "drizzle-orm"
 import { Client, type PoolClient } from "pg"
 
-import type { TicketChangeKind } from "../tickets/changes"
 import { run } from "./pool"
 import { ormOf } from "./runs"
+
+import type { TicketChangeKind } from "../tickets/changes"
 
 const CHANNEL = "agents_ticket_changes"
 const kinds: readonly TicketChangeKind[] = ["list", "claim", "card"]
@@ -18,7 +19,7 @@ const kinds: readonly TicketChangeKind[] = ["list", "claim", "card"]
 /** Sends one change in the transaction of `client`. */
 export async function notifyTicketChangeIn(
   client: PoolClient,
-  kind: TicketChangeKind
+  kind: TicketChangeKind,
 ): Promise<void> {
   await run(ormOf(client).execute(sql`SELECT pg_notify(${CHANNEL}, ${kind})`))
 }
@@ -36,7 +37,7 @@ export type TicketChangeListener = {
 export function listenTicketChanges(
   databaseUrl: string,
   onChange: (kind: TicketChangeKind) => void,
-  options: { retryMs?: number; log?: (message: string) => void } = {}
+  options: { retryMs?: number; log?: (message: string) => void } = {},
 ): TicketChangeListener {
   const retryMs = options.retryMs ?? 2_000
   const log = options.log ?? ((message: string) => console.error(message))
@@ -76,7 +77,7 @@ export function listenTicketChanges(
     try {
       await next.connect()
       // LISTEN takes a name, not a parameter, and must run on this client.
-      // eslint-disable-next-line agents/no-raw-sql -- no Drizzle form
+      // oxlint-disable-next-line agents/no-raw-sql -- no Drizzle form
       await next.query(`LISTEN ${CHANNEL}`)
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error)

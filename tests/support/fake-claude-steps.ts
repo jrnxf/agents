@@ -60,7 +60,7 @@ function toolSteps(line: Json, beforeInit: boolean): ToolStep[] {
 export function recordedSteps(
   fixtureDir: string,
   file: string,
-  range: { from?: number; to?: number } = {}
+  range: { from?: number; to?: number } = {},
 ): FakeStep[] {
   const lines = readFileSync(join(fixtureDir, file), "utf8")
     .split("\n")

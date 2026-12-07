@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import type { UsageResponse } from "@platform/http/api-types"
 
 import { ringOf } from "./usage-view"
+
+import type { UsageResponse } from "@platform/http/api-types"
 
 function usage(
   capUsd: number | null,
   spentUsd: number,
-  utilization: number | null
+  utilization: number | null,
 ): UsageResponse {
   return {
     plan: {

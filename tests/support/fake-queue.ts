@@ -118,7 +118,7 @@ export type FakeQueue = {
    */
   sendRelay(
     message: RelayMessage,
-    options?: { form?: "base64" | "text"; copies?: number }
+    options?: { form?: "base64" | "text"; copies?: number },
   ): string[]
   /** Puts a raw message body in the queue, as the pull gives it. */
   sendRaw(body: string): string
@@ -138,7 +138,7 @@ const prefix = "/client/v4/accounts/"
 function cloudflareError(status: number, code: number, message: string) {
   return Response.json(
     { success: false, errors: [{ code, message }], messages: [], result: null },
-    { status }
+    { status },
   )
 }
 
@@ -185,7 +185,7 @@ export function startFakeQueue(options: {
     if (input === null) return cloudflareError(400, 10001, "Bad request body")
     const batchSize = input.batch_size ?? 5
     const visibilityMs = input.visibility_timeout_ms ?? 30_000
-    if (batchSize < 1 || batchSize > 100 || visibilityMs > 12 * 3600_000) {
+    if (batchSize < 1 || batchSize > 100 || visibilityMs > 12 * 3_600_000) {
       return cloudflareError(400, 10001, "Bad pull settings")
     }
     pulls.push({ at: clock.now(), batchSize, visibilityMs })
@@ -193,7 +193,7 @@ export function startFakeQueue(options: {
     const now = clock.now()
     const ready = stored
       .filter((m) => !m.acked && !m.dropped && m.visibleAt <= now)
-      .sort((a, b) => a.visibleAt - b.visibleAt)
+      .toSorted((a, b) => a.visibleAt - b.visibleAt)
       .slice(0, batchSize)
     const messages = ready.map((message) => {
       message.attempts += 1
@@ -309,7 +309,7 @@ export function startFakeQueue(options: {
       const body =
         form === "base64" ? Buffer.from(text).toString("base64") : text
       return Array.from({ length: sendOptions.copies ?? 1 }, () =>
-        put(body, form === "base64" ? "json" : "text")
+        put(body, form === "base64" ? "json" : "text"),
       )
     },
     sendRaw: (body) => put(body, "text"),

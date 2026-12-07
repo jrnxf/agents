@@ -36,7 +36,7 @@ self.addEventListener("push", (event) => {
       body,
       icon: "/favicon.svg",
       data: { url },
-    })
+    }),
   )
 })
 
@@ -73,6 +73,6 @@ self.addEventListener("notificationclick", (event) => {
         }
       }
       return self.clients.openWindow(target.href)
-    })()
+    })(),
   )
 })

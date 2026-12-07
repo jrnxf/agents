@@ -6,9 +6,6 @@
 // no DOM, so `bun test` covers it.
 import { createTwoFilesPatch } from "diff"
 
-import type { ApiJson } from "@platform/http/api-types"
-
-import type { ApiJsonObject, StreamStep } from "./sse"
 import {
   diffView,
   terminalView,
@@ -16,6 +13,10 @@ import {
   type TerminalEnd,
   type TerminalView,
 } from "./steps"
+
+import type { ApiJson } from "@platform/http/api-types"
+
+import type { ApiJsonObject, StreamStep } from "./sse"
 
 /**
  * True for a step of a built-in tool whose result this file reads. A defined
@@ -48,7 +49,7 @@ const text = (value: ApiJson | undefined): string | null =>
  */
 export function builtinArgument(
   toolName: string | null,
-  input: ApiJsonObject | null
+  input: ApiJsonObject | null,
 ): string | null {
   const keys =
     toolName !== null && Object.hasOwn(builtinArgumentKeys, toolName)
@@ -196,7 +197,7 @@ export function bashView(step: StreamStep): TerminalView {
  * the call. Null for a call with no input yet, and for any other tool.
  */
 export function builtinDiff(
-  step: StreamStep
+  step: StreamStep,
 ): { view: DiffView; text: string } | null {
   const input = step.input
   const path = text(input?.file_path)
@@ -229,7 +230,7 @@ export function builtinDiff(
     "",
     {
       context: 3,
-    }
+    },
   )
   // jsdiff starts with a line of `=` when the names are the same.
   const body = patch.slice(patch.indexOf("--- "))
@@ -237,7 +238,7 @@ export function builtinDiff(
   if (view === null) return null
   if (step.toolName === "Edit") {
     view.lines = view.lines.map((line) =>
-      "line" in line ? { ...line, line: null } : line
+      "line" in line ? { ...line, line: null } : line,
     )
     // With replace_all, `claude` changed each place of the snippet, and the
     // input does not say how many, so the call shows no counts.

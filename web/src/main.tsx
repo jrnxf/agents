@@ -16,5 +16,5 @@ if ("serviceWorker" in navigator) {
 createRoot(root).render(
   <StrictMode>
     <AppRouter />
-  </StrictMode>
+  </StrictMode>,
 )

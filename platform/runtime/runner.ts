@@ -44,7 +44,7 @@ export type ToolDecision =
  * agent does not define, so a decider sees only agent tools.
  */
 export type ToolDecider = (
-  call: ToolCall
+  call: ToolCall,
 ) => ToolDecision | Promise<ToolDecision>
 
 /**
@@ -413,7 +413,7 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
   return { ...base, status: "finished", result: lastResult }
 }
 
-export interface Runner {
+export type Runner = {
   start(input: StartRunInput): RunHandle
   resume(input: ResumeRunInput): RunHandle
 }

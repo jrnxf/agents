@@ -8,23 +8,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { z } from "zod"
 
-import {
-  defineAgent,
-  defineTool,
-  manual,
-  ToolError,
-  type Agent,
-  type Received,
-  type ToolContext,
-  type ToolSandbox,
-} from "@/platform/define"
-import { fakeMirrors } from "@/tests/support/mirrors"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { createApprovals } from "../controls/approvals"
 import {
   answerApproval,
@@ -37,7 +20,6 @@ import { beginToolCall, getToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, moveRun } from "../db/runs"
-import type { Registry } from "../registry"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { unapprovedText } from "../runtime/ledger"
 import { createFakeSandbox, type Egress } from "../sandbox"
@@ -45,6 +27,24 @@ import { createPrOpenTool } from "../tools/pr"
 import { approvalDecider, callApprovals, matchKey } from "./approvals"
 import { createExecutor } from "./executor"
 import { runReruns, settleInterruptedCalls } from "./interrupted"
+import {
+  defineAgent,
+  defineTool,
+  manual,
+  ToolError,
+  type Agent,
+  type Received,
+  type ToolContext,
+  type ToolSandbox,
+} from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { fakeMirrors } from "@/tests/support/mirrors"
+
+import type { Registry } from "../registry"
 
 let postgres: TestPostgres
 let db: Db
@@ -273,7 +273,7 @@ describe("an approval view", () => {
     const decision = await approvalDecider(
       db,
       broken,
-      run.id
+      run.id,
     )({
       toolName: "demo.read_note",
       toolUseId: "toolu_again",
@@ -461,15 +461,19 @@ describe("the check of the service before an ask call", () => {
       db,
       card,
       run.id,
-      new Map([["toolu_hook", approved]])
+      new Map([["toolu_hook", approved]]),
     )
     const call = { toolName: "demo.save_note", toolUseId: "toolu_hook" }
 
     expect(
-      await approvals({ ...call, input: { name: "secrets" }, restart: false })
+      await approvals({ ...call, input: { name: "secrets" }, restart: false }),
     ).toBeNull()
     expect(
-      await approvals({ ...call, input: { name: "groceries" }, restart: false })
+      await approvals({
+        ...call,
+        input: { name: "groceries" },
+        restart: false,
+      }),
     ).toEqual({ state: "approved", approved })
   })
   // Bug: an approved read that the service runs again after a stop is
@@ -508,10 +512,10 @@ describe("the check of the service before an ask call", () => {
     // The answer is used, so only the same call that runs again gets it.
     expect(await approvals({ ...call, toolUseId: "toolu_read" })).toBeNull()
     expect(
-      await approvals({ ...call, toolUseId: "toolu_forged", restart: true })
+      await approvals({ ...call, toolUseId: "toolu_forged", restart: true }),
     ).toBeNull()
     expect(
-      await approvals({ ...call, toolUseId: "toolu_read", restart: true })
+      await approvals({ ...call, toolUseId: "toolu_read", restart: true }),
     ).toEqual(first)
   })
   // Bug: a repeat call with a new id took the card of another call, so
@@ -552,11 +556,11 @@ describe("the check of the service before an ask call", () => {
     })
     expect(first?.state).toBe("approved")
     expect(
-      await approvals({ ...call, toolUseId: "toolu_repeat", restart: true })
+      await approvals({ ...call, toolUseId: "toolu_repeat", restart: true }),
     ).toEqual(first)
     // The call of the card took no use, so it gets nothing.
     expect(
-      await approvals({ ...call, toolUseId: "toolu_card", restart: true })
+      await approvals({ ...call, toolUseId: "toolu_card", restart: true }),
     ).toBeNull()
   })
 })
@@ -677,7 +681,7 @@ describe("a rerun of pr.open after a crash", () => {
     })
     expect(settled.next).toBe("waiting")
     const rerun = (await listApprovals(db, run.id)).find(
-      (approval) => approval.kind === "rerun"
+      (approval) => approval.kind === "rerun",
     )
     expect(rerun?.commit).toBe(approvedHead)
     await answerApproval(db, rerun!.id, { state: "approved", note: null })

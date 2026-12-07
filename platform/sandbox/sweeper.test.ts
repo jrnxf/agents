@@ -8,12 +8,6 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { endRun } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -24,10 +18,16 @@ import {
   keepWorkspace,
   markWorkspaceRemoved,
 } from "../db/workspaces"
-import type { RunState } from "../runs/lifecycle"
 import { createFakeSandbox, type FakeSandbox } from "./fake"
 import { freeDisk, startSweeper, sweep, type SweeperDeps } from "./sweeper"
 import { sandboxName, type SandboxSpec } from "./types"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+
+import type { RunState } from "../runs/lifecycle"
 import type { Egress } from "./egress"
 
 let postgres: TestPostgres
@@ -250,7 +250,7 @@ describe("the sweeper", () => {
       expect(left(sandbox, runId)).toBe("container+volume")
       expect((await getWorkspace(db, runId))?.state).toBe("live")
     }
-    expect([...proxies.left].sort()).toEqual([...runIds].sort())
+    expect([...proxies.left].toSorted()).toEqual([...runIds].toSorted())
   })
 
   // The service stops between the end of a run and the removal of its sandbox.
@@ -328,7 +328,7 @@ describe("the sweeper", () => {
 
     await sweep(deps)
 
-    expect(kept.sort()).toEqual([waiting, failed].sort())
+    expect(kept.toSorted()).toEqual([waiting, failed].toSorted())
   })
 
   // One volume that Podman cannot remove keeps every other volume on the disk.

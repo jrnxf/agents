@@ -14,15 +14,14 @@
 // recover() reads only the store.
 
 import { join, resolve } from "node:path"
-import type { query } from "@anthropic-ai/claude-agent-sdk"
 
-import { loadConfig, type Env } from "./config"
 import { createAttachments } from "./attachments/service"
 import { createAttachmentStore } from "./attachments/store"
 import {
   startAttachmentSweeper,
   type AttachmentSweeper,
 } from "./attachments/sweep"
+import { loadConfig, type Env } from "./config"
 import { migrate } from "./db/migrate"
 import { createDb, ping, type Db } from "./db/pool"
 import {
@@ -30,28 +29,27 @@ import {
   type TicketChangeListener,
 } from "./db/ticket-changes"
 import { createGitHubGraphQL } from "./github/app"
+import { createGitHubClient } from "./github/app"
 import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
-import type { NotificationChannel } from "./notify/channel"
+import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { startNotifier, type Notifier } from "./notify/notifier"
 import { createWebPushChannel } from "./notify/web-push"
-import { createGitHubTicketReader } from "./tickets/github"
 import { loadRegistry } from "./registry"
+import { createMirrors } from "./repo/mirror"
 import {
   createExecutor,
   type Executor,
   type RecoverReport,
 } from "./runs/executor"
-import { createSdkRunner } from "./runtime/sdk-runner"
-import { createGitHubClient } from "./github/app"
-import { createMirrors } from "./repo/mirror"
 import { createSkillLists } from "./runs/skills"
-import { createModelProxy, type ModelProxy } from "./model-proxy"
+import { createSdkRunner } from "./runtime/sdk-runner"
+import { PostgresSessionStore } from "./runtime/session-store"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { sandboxStartProblems } from "./sandbox/image-fit"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
-import { PostgresSessionStore } from "./runtime/session-store"
 import { publishTicketChange } from "./tickets/changes"
+import { createGitHubTicketReader } from "./tickets/github"
 import { startTriggers, type Triggers } from "./triggers/queue"
 import {
   relayOff,
@@ -60,6 +58,10 @@ import {
   type RelayState,
 } from "./triggers/relay"
 import { receiveDelivery } from "./triggers/webhook"
+
+import type { query } from "@anthropic-ai/claude-agent-sdk"
+
+import type { NotificationChannel } from "./notify/channel"
 
 export type ServiceOptions = {
   /** The env of the service. platform/config.ts names the variables. */
@@ -259,7 +261,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         .some((agent) => agent.triggers.some((t) => t.kind === "tickets"))
     ) {
       log(
-        "An agent has a tickets trigger, but GITHUB_OWNER_LOGIN or the GitHub App is not set, so the dispatcher claims no ticket."
+        "An agent has a tickets trigger, but GITHUB_OWNER_LOGIN or the GitHub App is not set, so the dispatcher claims no ticket.",
       )
     }
     const recovery: { report?: RecoverReport } = {}
@@ -349,7 +351,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     ticketChanges = listenTicketChanges(
       config.databaseUrl,
       publishTicketChange,
-      { log }
+      { log },
     )
     return serviceOf({
       db,
@@ -388,7 +390,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
 async function readVersion(): Promise<string | null> {
   try {
     const pkg: unknown = await Bun.file(
-      resolve(import.meta.dir, "../package.json")
+      resolve(import.meta.dir, "../package.json"),
     ).json()
     const version =
       typeof pkg === "object" && pkg !== null && "version" in pkg
@@ -480,7 +482,7 @@ export function serviceOf(parts: {
  */
 export function stopOnSignals(
   service: Pick<Service, "stop">,
-  options: { boundMs?: number; log?: (line: string) => void } = {}
+  options: { boundMs?: number; log?: (line: string) => void } = {},
 ): void {
   const boundMs = options.boundMs ?? stopBoundMs
   const log = options.log ?? ((line: string) => console.warn(line))
@@ -491,7 +493,7 @@ export function stopOnSignals(
     log(`${signal}: stopping. The live runs resume at the next start.`)
     const bound = setTimeout(() => {
       log(
-        `The stop took more than ${boundMs} ms. Exiting. The runs resume at the next start.`
+        `The stop took more than ${boundMs} ms. Exiting. The runs resume at the next start.`,
       )
       process.exit(1)
     }, boundMs)
@@ -505,7 +507,7 @@ export function stopOnSignals(
         clearTimeout(bound)
         log(error instanceof Error ? error.message : String(error))
         process.exit(1)
-      }
+      },
     )
   }
   process.on("SIGTERM", () => stop("SIGTERM"))

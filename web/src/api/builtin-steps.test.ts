@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import { bashView, builtinDiff } from "./builtin-steps"
+
 import type { StreamStep } from "./sse"
 
 function call(over: Partial<StreamStep> = {}): StreamStep {
@@ -41,7 +42,7 @@ describe("bashView", () => {
   // exit code and no terminal block.
   test("reads the exit code before or after the output", () => {
     const first = bashView(
-      call({ isError: true, output: "Exit code 1\nerror: 1 fail\n 0 pass" })
+      call({ isError: true, output: "Exit code 1\nerror: 1 fail\n 0 pass" }),
     )
     expect(first.end).toEqual({ kind: "exit", code: 1 })
     expect(first.head).toBe("error: 1 fail\n 0 pass")
@@ -102,7 +103,7 @@ describe("builtinDiff", () => {
           new_string: "  return a + b",
         },
         output: "The file /work/repo/src/sum.ts has been updated successfully.",
-      })
+      }),
     )
     expect(diff?.view.path).toBe("/work/repo/src/sum.ts")
     expect(diff?.view.added).toBe(1)

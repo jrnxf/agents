@@ -1,7 +1,6 @@
 import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type { DiffLine, DiffView } from "@/api/steps"
+import { WrapToggle } from "./wrap-toggle"
 import {
   CodeBlock,
   CodeBlockActions,
@@ -11,7 +10,9 @@ import {
   CodeBlockLine,
   CodeBlockTitle,
 } from "@/components/ui/code-block"
-import { WrapToggle } from "./wrap-toggle"
+import { cn } from "@/lib/utils"
+
+import type { DiffLine, DiffView } from "@/api/steps"
 
 /** "+5 −2": the lines that the write added and removed. */
 export function DiffCounts({
@@ -73,7 +74,7 @@ function Line({ line }: { line: DiffLine }) {
           className={cn(
             "[counter-increment:none]!",
             line.kind === "added" && "bg-live-soft after:text-live",
-            line.line === null && "before:invisible"
+            line.line === null && "before:invisible",
           )}
         >
           {line.text}

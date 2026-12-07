@@ -21,16 +21,18 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { Subprocess } from "bun"
 
+import { removeClaudeProject } from "./support"
 import { listToolCalls } from "@/platform/db/ledger"
-import { toSdkName } from "@/platform/define/names"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, readEventsAfter, type RunRecord } from "@/platform/db/runs"
+import { toSdkName } from "@/platform/define/names"
 import { startPostgres, type TestPostgres } from "@/platform/testing/postgres"
 import { freePort, spawnService, until } from "@/tests/support/service-process"
+
+import type { Subprocess } from "bun"
+
 import type { HandlerCall } from "./agents/kill-resume"
-import { removeClaudeProject } from "./support"
 
 const agentId = "live-kill-resume"
 const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "live-kill-resume-")))
@@ -110,7 +112,7 @@ test("a hard kill during a write call, then a start: the run resumes, and no too
   const saveId = await until("call of notes.save", () =>
     existsSync(join(toolDir, "entered"))
       ? readFileSync(join(toolDir, "entered"), "utf8")
-      : null
+      : null,
   )
 
   // The hard kill. The claude child of the run dies too, as a service
@@ -129,10 +131,10 @@ test("a hard kill during a write call, then a start: the run resumes, and no too
   expect(killed?.state).toBe("running")
   const before = await listToolCalls(db, run.id)
   expect(
-    before.map((call) => [call.toolName, call.toolUseId, call.state])
+    before.map((call) => [call.toolName, call.toolUseId, call.state]),
   ).toContainEqual(["notes.save", saveId, "started"])
   console.log(
-    `killed the service during the call ${saveId}, children ${children.join(",")}`
+    `killed the service during the call ${saveId}, children ${children.join(",")}`,
   )
 
   const second = await startService(databaseUrl, port, false)
@@ -145,10 +147,10 @@ test("a hard kill during a write call, then a start: the run resumes, and no too
         ["succeeded", "failed", "cancelled", "waiting"].includes(found.state)
         ? found
         : null
-    }
+    },
   )
   console.log(
-    `run ${ended.state}: session ${ended.sessionId}, cost ${ended.costUsd} USD, failure ${ended.failureMessage ?? "none"}`
+    `run ${ended.state}: session ${ended.sessionId}, cost ${ended.costUsd} USD, failure ${ended.failureMessage ?? "none"}`,
   )
   expect(ended.state).toBe("succeeded")
 
@@ -168,16 +170,18 @@ test("a hard kill during a write call, then a start: the run resumes, and no too
   // each seq.
   const events = await readEventsAfter(db, run.id, 0)
   const toolStarts = events.flatMap((event) =>
-    event.type === "step.start" && event.kind === "tool" ? [event.toolName] : []
+    event.type === "step.start" && event.kind === "tool"
+      ? [event.toolName]
+      : [],
   )
   expect(
-    toolStarts.filter((name) => name === toSdkName("notes.read"))
+    toolStarts.filter((name) => name === toSdkName("notes.read")),
   ).toHaveLength(1)
   expect(
-    toolStarts.filter((name) => name === toSdkName("notes.save"))
+    toolStarts.filter((name) => name === toSdkName("notes.save")),
   ).toHaveLength(1)
   expect(events.map((event) => event.seq)).toEqual(
-    events.map((_, index) => index + 1)
+    events.map((_, index) => index + 1),
   )
   expect(events.filter((event) => event.type === "run.start")).toHaveLength(2)
 

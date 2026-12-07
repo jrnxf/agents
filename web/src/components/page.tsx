@@ -1,9 +1,8 @@
+import { MenuIcon } from "lucide-react"
 // The pieces that every screen shares: the header, the label of a section,
 // the look of a row, and the message of a failed load.
 import * as React from "react"
-import { MenuIcon } from "lucide-react"
 
-import { cn } from "@/lib/utils"
 import { ApiRequestError } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import {
@@ -11,13 +10,14 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { cn } from "@/lib/utils"
 
 /**
  * Below 768 px the sidebar is a sheet. The shell gives this the function
  * that opens it, and each screen header shows the button for it.
  */
 export const SidebarSheetContext = React.createContext<(() => void) | null>(
-  null
+  null,
 )
 
 /** The button that opens the sidebar sheet. It shows only below 768 px. */
@@ -60,7 +60,7 @@ export function SectionLabel({
     <h4
       className={cn(
         "flex items-center gap-2 text-xs leading-5 font-medium text-muted-foreground",
-        className
+        className,
       )}
     >
       {children}
@@ -82,7 +82,7 @@ export function Mono({
     <span
       className={cn(
         "font-mono text-[0.8125rem] font-medium text-foreground",
-        className
+        className,
       )}
     >
       {children}

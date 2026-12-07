@@ -1,6 +1,6 @@
 // The sandbox of a run as one rootless Podman container (M4 6.1, 6.2). This
 // is the only module that starts the container of a run (the lint rule in
-// eslint.config.js). egress.ts starts the proxy of the run.
+// .oxlintrc.json). egress.ts starts the proxy of the run.
 //
 // The container has no network, no capability, no new privileges, a
 // read-only image, one volume at /work and a tmpfs at /tmp. It runs as uid
@@ -128,7 +128,7 @@ const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
 
 const WRAPPER = readFileSync(
   new URL("exec-wrapper.sh", import.meta.url),
-  "utf8"
+  "utf8",
 )
 
 /** The arguments of one action of the wrapper (exec-wrapper.sh). */
@@ -271,7 +271,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
 
   function podman(
     args: string[],
-    options?: { stdin?: Uint8Array; timeLimitMs?: number }
+    options?: { stdin?: Uint8Array; timeLimitMs?: number },
   ): Promise<Result> {
     return runPodman(binary, args, options)
   }
@@ -289,7 +289,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       result.exitCode === 0 && path !== "" ? await readDisk(path) : null
     if (disk === null) {
       throw new Error(
-        `The free disk of the container storage could not be read: ${result.stderr.trim()}`
+        `The free disk of the container storage could not be read: ${result.stderr.trim()}`,
       )
     }
     return disk
@@ -303,18 +303,18 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     if (/state improper|is not running/i.test(stderr)) {
       throw new SandboxError(
         "stopped",
-        `The sandbox of run ${runId} is stopped.`
+        `The sandbox of run ${runId} is stopped.`,
       )
     }
     throw new Error(
-      `podman ${what} for run ${runId} failed (${result.exitCode}): ${stderr}`
+      `podman ${what} for run ${runId} failed (${result.exitCode}): ${stderr}`,
     )
   }
 
   async function ok(
     runId: string,
     args: string[],
-    options?: { stdin?: Uint8Array; timeLimitMs?: number }
+    options?: { stdin?: Uint8Array; timeLimitMs?: number },
   ) {
     const result = await podman(args, options)
     if (result.exitCode !== 0) fail(runId, args[0] ?? "", result)
@@ -334,7 +334,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     if (result.exitCode === 1) {
       throw new SandboxError(
         "no_image",
-        `The sandbox image ${image} is not on this machine. Build it with: agents sandbox ensure`
+        `The sandbox image ${image} is not on this machine. Build it with: agents sandbox ensure`,
       )
     }
     if (result.exitCode !== 0) fail(runId, "image exists", result)
@@ -386,7 +386,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     script: string,
     args: string[],
     stdin?: Uint8Array,
-    timeLimitMs?: number
+    timeLimitMs?: number,
   ): Promise<Result> {
     return podman(
       [
@@ -399,7 +399,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         "sh",
         ...args,
       ],
-      { stdin, timeLimitMs }
+      { stdin, timeLimitMs },
     )
   }
 
@@ -422,7 +422,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     mounts: string[],
     script: string,
     args: string[],
-    join?: number
+    join?: number,
   ): Promise<Result> {
     return podman([
       "run",
@@ -576,21 +576,21 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         fail(runId, "inspect", found)
       }
       const [container] = JSON.parse(
-        new TextDecoder().decode(found.stdout)
+        new TextDecoder().decode(found.stdout),
       ) as {
         Mounts?: { Source?: string; Destination?: string }[] | null
         Config?: { Cmd?: string[] | null }
       }[]
       const mount = container?.Mounts?.find(
-        (one) => one.Destination === MODEL_DIR
+        (one) => one.Destination === MODEL_DIR,
       )
       const relayed = (container?.Config?.Cmd ?? []).some((part) =>
-        part.includes(`TCP-LISTEN:${MODEL_PORT},`)
+        part.includes(`TCP-LISTEN:${MODEL_PORT},`),
       )
       // The host list lives in the egress proxy, which starts again on a
       // change. The container holds only the way to it, or none.
       const way = container?.Mounts?.find(
-        (one) => one.Destination === EGRESS_DIR
+        (one) => one.Destination === EGRESS_DIR,
       )
       const sameWay =
         spec.egress === undefined
@@ -618,8 +618,8 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           record(callId),
           // The shell counts in whole seconds, and 0 would mean no limit.
           String(Math.max(1, Math.ceil(limits.timeoutSeconds))),
-          command
-        )
+          command,
+        ),
       )
       if (result.exitCode !== 0) fail(runId, "exec", result)
     },
@@ -638,7 +638,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         [`${sandboxName(runId)}:${WORK}:ro`],
         WRAPPER,
         args,
-        container?.pid
+        container?.pid,
       )
       if (result.exitCode !== 0) fail(runId, "status", result)
       return parseStatus(result.stdout)
@@ -656,7 +656,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       if (container.pid === 0) {
         throw new SandboxError(
           "stopped",
-          `The sandbox of run ${runId} is stopped.`
+          `The sandbox of run ${runId} is stopped.`,
         )
       }
       // Always from a second container, so it works at the process limit.
@@ -665,7 +665,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         [`${sandboxName(runId)}:${WORK}:ro`],
         WRAPPER,
         args,
-        container.pid
+        container.pid,
       )
       if (result.exitCode !== 0) fail(runId, "kill", result)
     },
@@ -700,7 +700,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           // The SDK reads only stdin and stdout. A stderr pipe that no one
           // reads fills, and then `claude` blocks on its next write.
           stdio: ["pipe", "pipe", "ignore"],
-        }
+        },
       )
     },
 
@@ -736,7 +736,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         runId,
         WRITE_SCRIPT,
         [inVolume(path), WORK],
-        bytes
+        bytes,
       )
       if (result.exitCode === 45) throw badPath(path)
       if (result.exitCode !== 0) fail(runId, "write", result)
@@ -766,7 +766,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         REMOVE_SCRIPT,
         [dir, name],
         undefined,
-        REMOVE_LIMIT_MS
+        REMOVE_LIMIT_MS,
       )
       if (result.exitCode === 45) throw badPath(path)
       if (result.exitCode === 46) return false
@@ -803,7 +803,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         image,
         [`${from}:/from:ro`, `${to}:${WORK}`],
         `cp -a /from/. ${WORK}/`,
-        []
+        [],
       )
       if (result.exitCode !== 0) {
         await podman(["volume", "rm", "--force", to])
@@ -832,7 +832,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       const found = await ok(
         runId,
         ["volume", "inspect", "--format={{.Mountpoint}}", sandboxName(runId)],
-        { timeLimitMs }
+        { timeLimitMs },
       )
       const mountpoint = new TextDecoder().decode(found.stdout).trim()
       const used = await podman(["unshare", "du", "-sk", "--", mountpoint], {
@@ -862,15 +862,15 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       ])
       if (result.exitCode !== 0) {
         throw new Error(
-          `The size of the container storage could not be read: ${result.stderr.trim()}`
+          `The size of the container storage could not be read: ${result.stderr.trim()}`,
         )
       }
       const parts = JSON.parse(
-        new TextDecoder().decode(result.stdout) || "[]"
+        new TextDecoder().decode(result.stdout) || "[]",
       ) as { RawSize?: number }[]
       const usedBytes = parts.reduce(
         (sum, part) => sum + (part.RawSize ?? 0),
-        0
+        0,
       )
       return { usedBytes, ...disk }
     },
@@ -883,14 +883,14 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           `--format={{index .Labels "${TOOLS_LABEL}"}}`,
           image,
         ],
-        { timeLimitMs: readLimits.imageToolsMs }
+        { timeLimitMs: readLimits.imageToolsMs },
       )
       if (result.exitCode !== 0) {
         if (/image not known|no such image/i.test(result.stderr)) {
           return undefined
         }
         throw new Error(
-          `The tools of the image ${image} could not be read: ${result.stderr.trim()}`
+          `The tools of the image ${image} could not be read: ${result.stderr.trim()}`,
         )
       }
       return toolsOfLabel(new TextDecoder().decode(result.stdout).trim())
@@ -909,7 +909,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
             "--format",
             "json",
           ],
-          options
+          options,
         ),
         podman(
           [
@@ -920,7 +920,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
             "--format",
             "json",
           ],
-          options
+          options,
         ),
       ])
       for (const result of [containers, volumes]) {

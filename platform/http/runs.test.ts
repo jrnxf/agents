@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { z } from "zod"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { startServer, type HttpServer } from "./server"
 import { loadConfig } from "@/platform/config"
 import {
   defineAgent,
@@ -9,19 +15,14 @@ import {
   webhook,
   type Agent,
 } from "@/platform/define"
-import echo from "@/tests/fixtures/agents/echo"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import { z } from "zod"
+import echo from "@/tests/fixtures/agents/echo"
 
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
 import type { Registry } from "../registry"
-import { createExecutor, type Executor } from "../runs/executor"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type {
   ApiError,
   RunDetailResponse,
@@ -29,7 +30,6 @@ import type {
   RunListResponse,
   RunResponse,
 } from "./api-types"
-import { startServer, type HttpServer } from "./server"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -168,7 +168,7 @@ describe("POST /api/runs", () => {
     expect(detail.run.resultSentence).toBeTruthy()
     expect(detail.run.costUsd).toBeGreaterThan(0)
     expect(detail.steps.map((step) => step.step)).toEqual(
-      detail.steps.map((_, index) => index + 1)
+      detail.steps.map((_, index) => index + 1),
     )
     expect(detail.steps.find((step) => step.kind === "tool")).toMatchObject({
       toolName: "demo.read_note",
@@ -297,7 +297,7 @@ describe("a service that shuts down", () => {
 describe("GET /api/runs/:id", () => {
   test("answers 404 for an unknown run and for a bad id", async () => {
     const missing = await fetch(
-      `${base}/api/runs/00000000-0000-4000-8000-000000000099`
+      `${base}/api/runs/00000000-0000-4000-8000-000000000099`,
     )
     expect(missing.status).toBe(404)
     const bad = await fetch(`${base}/api/runs/not-an-id`)
@@ -320,16 +320,16 @@ describe("GET /api/agents/:id/runs", () => {
     const first = await fetch(`${base}/api/agents/echo/runs?limit=3`)
     const page = (await first.json()) as RunListResponse
     const numbers = page.runs.map((run) => run.number)
-    expect(numbers).toEqual([...numbers].sort((a, b) => b - a))
+    expect(numbers).toEqual([...numbers].toSorted((a, b) => b - a))
     expect(page.runs).toHaveLength(3)
     expect(page.nextCursor).toBe(numbers.at(-1) ?? null)
 
     const second = await fetch(
-      `${base}/api/agents/echo/runs?limit=100&before=${page.nextCursor}`
+      `${base}/api/agents/echo/runs?limit=100&before=${page.nextCursor}`,
     )
     const rest = (await second.json()) as RunListResponse
     expect(rest.runs.every((run) => run.number < (page.nextCursor ?? 0))).toBe(
-      true
+      true,
     )
     expect(rest.nextCursor).toBeNull()
     expect(page.runs.length + rest.runs.length).toBe(6)
@@ -353,10 +353,10 @@ describe("GET /api/agents/:id/runs", () => {
       await fetch(`${base}/api/runs?limit=200`)
     ).json()) as AllRunsResponse
     expect(new Set(all.runs.map((run) => run.agentId))).toEqual(
-      new Set(["echo", "no-input"])
+      new Set(["echo", "no-input"]),
     )
     const times = all.runs.map((run) => Date.parse(run.createdAt))
-    expect(times).toEqual([...times].sort((a, b) => b - a))
+    expect(times).toEqual([...times].toSorted((a, b) => b - a))
     // The counts cover all runs of all agents. The feed holds them too.
     expect(all.counts.all).toBe(all.runs.length)
     expect(all.nextCursor).toBeNull()
@@ -382,7 +382,7 @@ describe("GET /api/agents/:id/runs", () => {
       `INSERT INTO missed_slots
          (agent_id, from_at, to_at, slot_count, first_slot, last_slot)
        VALUES ('echo', '2026-06-10T10:00:00Z', '2026-06-13T05:30:00Z', 2,
-               '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`
+               '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`,
     )
     const first = (await (
       await fetch(`${base}/api/agents/echo/runs`)
@@ -412,7 +412,7 @@ describe("GET /api/agents/:id/runs", () => {
       expect(other.missed).toEqual([])
       const withCursor = (await (
         await fetch(
-          `${base}/api/runs?limit=1&before=${first.runs[0] ? `${Date.parse(first.runs[0].createdAt)}_${first.runs[0].id}` : ""}`
+          `${base}/api/runs?limit=1&before=${first.runs[0] ? `${Date.parse(first.runs[0].createdAt)}_${first.runs[0].id}` : ""}`,
         )
       ).json()) as AllRunsResponse
       expect(withCursor.missed).toEqual([])

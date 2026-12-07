@@ -503,12 +503,13 @@ bun run build            Typecheck, then build the UI
 bun run start            Run the service from the build
 bun run db:migrate       Apply database migrations
 bun run typecheck        tsc --noEmit
-bun run lint             eslint .
-bun run format           prettier --write .
+bun run lint             oxlint
+bun run format           oxfmt --write
 bun test                 Unit and integration tests
 bun run test:e2e         Playwright tests against the fake runner
 bun run test:live        Smoke tests against the real model. Costs tokens
-bun run check            typecheck, lint, format check, bun test, test:e2e
+bun run check            bun run preflight: lint, format check, typecheck,
+                         bun test, pack:check, test:e2e
 ```
 
 Since the app became a package, the `agents` command of a project (`agents start`, `agents dev`) replaces `bun run start` and the service part of `bun run dev`. The root `dev` script now runs only the Vite server of the console.

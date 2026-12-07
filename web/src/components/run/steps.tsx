@@ -12,9 +12,6 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
-import type { ResultLink } from "@/api/view"
-import { cn } from "@/lib/utils"
-import type { StreamStep } from "@/api/sse"
 import { bashView, isBuiltinStep } from "@/api/builtin-steps"
 import { formatStepDuration } from "@/api/transcript"
 import { buttonVariants } from "@/components/ui/button"
@@ -27,6 +24,10 @@ import {
   CodeBlockTitle,
 } from "@/components/ui/code-block"
 import { useElapsedMs } from "@/hooks/use-elapsed-ms"
+import { cn } from "@/lib/utils"
+
+import type { StreamStep } from "@/api/sse"
+import type { ResultLink } from "@/api/view"
 
 export function toolIcon(tool: string) {
   if (tool === "Agent") return <BotIcon />
@@ -153,7 +154,7 @@ export function ResultLinkButton({
       className={cn(
         buttonVariants({ variant: "outline", size: "sm" }),
         "gap-2 px-3",
-        className
+        className,
       )}
     >
       {link.open}

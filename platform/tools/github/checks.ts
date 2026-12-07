@@ -5,7 +5,7 @@
 import { z } from "zod"
 
 import { defineTool } from "../../define"
-import type { ReadPermission } from "../../github/app"
+import { GitHubError } from "../../github/error"
 import {
   configClient,
   cutToFit,
@@ -14,7 +14,8 @@ import {
   startOf,
   type GitHubReader,
 } from "./shared"
-import { GitHubError } from "../../github/error"
+
+import type { ReadPermission } from "../../github/app"
 
 // The limits of one call. They live here and nowhere else.
 export const checkLimits = {
@@ -63,7 +64,7 @@ const checkRunsAnswer = z.object({
           summary: z.string().nullish(),
         })
         .nullish(),
-    })
+    }),
   ),
 })
 
@@ -73,7 +74,7 @@ const suiteRunsAnswer = z.object({
       id: z.number(),
       workflow_id: z.number(),
       name: z.string().nullish(),
-    })
+    }),
   ),
 })
 
@@ -87,7 +88,7 @@ const jobsAnswer = z.object({
       steps: z
         .array(z.object({ name: z.string(), conclusion: z.string().nullish() }))
         .optional(),
-    })
+    }),
   ),
 })
 
@@ -98,7 +99,7 @@ const workflowHistoryAnswer = z.object({
       conclusion: z.string().nullish(),
       updated_at: z.string(),
       head_repository: z.object({ full_name: z.string() }).nullish(),
-    })
+    }),
   ),
 })
 
@@ -106,7 +107,7 @@ const commitsAnswer = z.array(
   z.object({
     sha: z.string(),
     parents: z.array(z.object({ sha: z.string() })),
-  })
+  }),
 )
 
 const commitChecksAnswer = z.object({
@@ -116,7 +117,7 @@ const commitChecksAnswer = z.object({
       conclusion: z.string().nullish(),
       completed_at: z.string().nullish(),
       app: z.object({ slug: z.string().nullish() }).nullish(),
-    })
+    }),
   ),
 })
 
@@ -145,7 +146,7 @@ async function read<S extends z.ZodType>(
   repo: string,
   path: string,
   shape: S,
-  permission: ReadPermission
+  permission: ReadPermission,
 ): Promise<z.output<S>> {
   const response = await client.request(repo, path, { permission })
   // The path without its query, so the text stays short.
@@ -213,14 +214,14 @@ function unread(listed: number, total: number, what: string) {
 async function workflowRunOf(
   client: GitHubReader,
   repo: string,
-  suiteId: number
+  suiteId: number,
 ) {
   const { workflow_runs } = await read(
     client,
     repo,
     `actions/runs?check_suite_id=${suiteId}`,
     suiteRunsAnswer,
-    "actions"
+    "actions",
   )
   const run = workflow_runs[0]
   if (!run) return null
@@ -229,7 +230,7 @@ async function workflowRunOf(
     repo,
     `actions/runs/${run.id}/jobs?per_page=${checkLimits.perPage}`,
     jobsAnswer,
-    "actions"
+    "actions",
   )
   return {
     id: run.id,
@@ -251,19 +252,19 @@ async function workflowResults(
   client: GitHubReader,
   repo: string,
   branch: string,
-  workflowId: number
+  workflowId: number,
 ): Promise<HistoryResult[]> {
   const { workflow_runs } = await read(
     client,
     repo,
     `actions/workflows/${workflowId}/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=${checkLimits.perPage}`,
     workflowHistoryAnswer,
-    "actions"
+    "actions",
   )
   return workflow_runs
     .filter(
       (run) =>
-        run.head_repository?.full_name.toLowerCase() === repo.toLowerCase()
+        run.head_repository?.full_name.toLowerCase() === repo.toLowerCase(),
     )
     .slice(0, checkLimits.historyResults)
     .map((run) => ({
@@ -285,7 +286,7 @@ async function* ownCommits(client: GitHubReader, repo: string, branch: string) {
       repo,
       `commits?sha=${encodeURIComponent(from)}&per_page=${checkLimits.perPage}`,
       commitsAnswer,
-      "contents"
+      "contents",
     )
     for (const { sha, parents } of commits) {
       firstParents.set(sha, parents[0]?.sha)
@@ -309,7 +310,7 @@ async function checkResults(
   repo: string,
   branch: string,
   app: string,
-  checkName: string
+  checkName: string,
 ) {
   const results: HistoryResult[] = []
   let looked = 0
@@ -320,13 +321,13 @@ async function checkResults(
       repo,
       `commits/${encodeURIComponent(sha)}/check-runs?check_name=${encodeURIComponent(checkName)}&per_page=${checkLimits.perPage}`,
       commitChecksAnswer,
-      "checks"
+      "checks",
     )
     // A commit can hold two runs of the check. The one that ended last counts.
     const run = check_runs
       .filter((one) => one.app?.slug === app && one.status === "completed")
       .toSorted((a, b) =>
-        (b.completed_at ?? "").localeCompare(a.completed_at ?? "")
+        (b.completed_at ?? "").localeCompare(a.completed_at ?? ""),
       )[0]
     if (run) {
       results.push({
@@ -372,7 +373,7 @@ export function createCheckTools(options: CheckToolOptions = {}) {
     const found = getClient()
     if (!found) {
       throw new Error(
-        "The GitHub tools are not set up. Set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY."
+        "The GitHub tools are not set up. Set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY.",
       )
     }
     return found
@@ -400,7 +401,7 @@ export function createCheckTools(options: CheckToolOptions = {}) {
         input.repo,
         `${path}/check-runs?per_page=${checkLimits.perPage}`,
         checkRunsAnswer,
-        "checks"
+        "checks",
       )
       const app = found.app?.slug ?? null
       // The failed checks come first and the check runs come last, so a cut
@@ -457,7 +458,7 @@ export function createCheckTools(options: CheckToolOptions = {}) {
     handler: async ({ repo, branch, workflowId, app, checkName }) => {
       if (workflowId !== undefined) {
         return resultText(
-          history(await workflowResults(client(), repo, branch, workflowId))
+          history(await workflowResults(client(), repo, branch, workflowId)),
         )
       }
       if (app === undefined || checkName === undefined) {
@@ -468,7 +469,7 @@ export function createCheckTools(options: CheckToolOptions = {}) {
         repo,
         branch,
         app,
-        checkName
+        checkName,
       )
       return resultText(history(results, looked))
     },

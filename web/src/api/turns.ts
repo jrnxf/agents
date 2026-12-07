@@ -4,8 +4,9 @@
 // tool calls that ran at the same time count once, and a wait for the owner
 // counts in none. No React and no DOM, so `bun test` covers it.
 import { agentCall, builtinArgument } from "./builtin-steps"
-import type { RunView, StreamStep } from "./sse"
 import { commandLine, commandOf, toolArgument } from "./steps"
+
+import type { RunView, StreamStep } from "./sse"
 
 type Wait = RunView["waits"][number]
 
@@ -203,7 +204,7 @@ export function activeMs(
   from: number,
   to: number,
   waits: readonly Wait[],
-  now: number
+  now: number,
 ): number {
   if (to <= from) return 0
   let ms = to - from
@@ -250,8 +251,8 @@ function modelEnd(steps: StreamStep[]): number | null {
         ? s.inputAt
         : s.openedAt !== null && s.durationMs !== null
           ? s.openedAt + s.durationMs
-          : null
-    )
+          : null,
+    ),
   )
 }
 
@@ -264,7 +265,7 @@ type GroupContext = {
 
 function subagentEntries(
   steps: SubagentStep[],
-  ctx: GroupContext
+  ctx: GroupContext,
 ): SubagentEntry[] {
   if (steps.length === 0) return NO_ENTRIES
   return steps.map(({ step, subagent }): SubagentEntry => {
@@ -280,18 +281,18 @@ function subagentEntries(
 function callGroup(
   toolName: string,
   steps: StreamStep[],
-  ctx: GroupContext
+  ctx: GroupContext,
 ): CallGroup {
   const { waits, now, live } = ctx
   const running = steps.filter((s) => s.status === "running").length
   const errors = steps.filter(
-    (s) => s.status === "error" || (s.kind === "tool" && s.isError)
+    (s) => s.status === "error" || (s.kind === "tool" && s.isError),
   ).length
   const ok = steps.filter(
-    (s) => s.status === "done" && !s.isError && s.output !== null
+    (s) => s.status === "done" && !s.isError && s.output !== null,
   ).length
   const stopped = steps.filter(
-    (s) => s.status === "stopped" || s.status === "dropped"
+    (s) => s.status === "stopped" || s.status === "dropped",
   ).length
   const from = minOf(steps.map((s) => s.inputAt))
   const results = steps.map((s) => s.resultAt)
@@ -306,7 +307,7 @@ function callGroup(
   else if (steps.length === 1) durationMs = steps[0]?.durationMs ?? null
   const sorted = steps
     .filter((s) => s.inputAt !== null)
-    .sort((a, b) => (a.inputAt ?? 0) - (b.inputAt ?? 0))
+    .toSorted((a, b) => (a.inputAt ?? 0) - (b.inputAt ?? 0))
   let parallel = false
   let reach = -Infinity
   for (const s of sorted) {
@@ -365,7 +366,7 @@ export function firstLine(text: string): string {
         l
           .replace(/^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+\.\s+)/, "")
           .replace(/\*\*|__/g, "")
-          .trim()
+          .trim(),
       )
       .find((l) => l !== "") ?? ""
   return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line
@@ -375,7 +376,7 @@ export function firstLine(text: string): string {
 function toolsTitle(calls: CallGroup[]): string {
   return calls
     .map((c) =>
-      c.steps.length > 1 ? `${c.toolName} ×${c.steps.length}` : c.toolName
+      c.steps.length > 1 ? `${c.toolName} ×${c.steps.length}` : c.toolName,
     )
     .join(", ")
 }
@@ -412,7 +413,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
   const starts = groups.map((g, i) =>
     i === 0
       ? (minOf([view.startedAt, g[0]?.openedAt ?? null]) ?? null)
-      : (g[0]?.openedAt ?? null)
+      : (g[0]?.openedAt ?? null),
   )
   return groups.map((steps, i): Turn => {
     const last = i === groups.length - 1
@@ -526,7 +527,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
       inputTokens: steps.reduce((sum, s) => sum + readInput(s), 0),
       outputTokens: steps.reduce(
         (sum, s) => sum + (s.tokens?.outputTokens ?? 0),
-        0
+        0,
       ),
       live: turnLive,
     }

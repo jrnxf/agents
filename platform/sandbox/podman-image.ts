@@ -4,8 +4,8 @@
 // file, not from the working folder.
 
 import { readFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
 import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { defaultImage } from "../define/agent"
@@ -34,10 +34,10 @@ type Manifest = {
  */
 export async function findClaudeBinary(): Promise<ClaudeBinary> {
   const sdkDir = dirname(
-    fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk"))
+    fileURLToPath(import.meta.resolve("@anthropic-ai/claude-agent-sdk")),
   )
   const manifest = JSON.parse(
-    readFileSync(join(sdkDir, "manifest.json"), "utf8")
+    readFileSync(join(sdkDir, "manifest.json"), "utf8"),
   ) as Manifest
   const entry = manifest.platforms?.[PLATFORM]
   if (
@@ -46,14 +46,14 @@ export async function findClaudeBinary(): Promise<ClaudeBinary> {
     typeof entry.checksum !== "string"
   ) {
     throw new Error(
-      `The manifest of the Agent SDK names no claude binary for ${PLATFORM}.`
+      `The manifest of the Agent SDK names no claude binary for ${PLATFORM}.`,
     )
   }
   const dir = dirname(
     Bun.resolveSync(
       `@anthropic-ai/claude-agent-sdk-${PLATFORM}/package.json`,
-      sdkDir
-    )
+      sdkDir,
+    ),
   )
   const hasher = new Bun.CryptoHasher("sha256")
   for await (const chunk of Bun.file(join(dir, "claude")).stream()) {
@@ -62,7 +62,7 @@ export async function findClaudeBinary(): Promise<ClaudeBinary> {
   const sha256 = hasher.digest("hex")
   if (sha256 !== entry.checksum) {
     throw new Error(
-      `The claude binary in ${dir} does not match the checksum of the Agent SDK manifest. Install the packages again with: bun install`
+      `The claude binary in ${dir} does not match the checksum of the Agent SDK manifest. Install the packages again with: bun install`,
     )
   }
   return { dir, version: manifest.version, sha256 }
@@ -77,7 +77,7 @@ export async function findClaudeBinary(): Promise<ClaudeBinary> {
  */
 export async function buildSandboxImage(
   flags: readonly string[] = [],
-  tag: string = defaultImage
+  tag: string = defaultImage,
 ): Promise<number> {
   let claude: ClaudeBinary
   try {
@@ -105,7 +105,7 @@ export async function buildSandboxImage(
     ],
     // Podman writes no file to its working folder for a build, but a
     // temporary folder keeps the folder of the user clean in any case.
-    { cwd: tmpdir(), stdin: "inherit", stdout: "inherit", stderr: "inherit" }
+    { cwd: tmpdir(), stdin: "inherit", stdout: "inherit", stderr: "inherit" },
   )
   // A stop of this command stops the build too. Without it, the build goes
   // on for minutes after the kill, and then tags its image. The build exits

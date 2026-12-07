@@ -17,8 +17,9 @@ import {
   readRunCounts,
   type MachineSampleRow,
 } from "../db/machine"
-import type { Db } from "../db/pool"
 import { readDisk } from "../disk"
+
+import type { Db } from "../db/pool"
 import type {
   ApiMachineSample,
   ApiRelay,
@@ -42,7 +43,7 @@ export type HostReadings = {
   serviceMemoryBytes: () => number
   /** The disk that holds `path`. Null when it cannot be read. */
   disk: (
-    path: string
+    path: string,
   ) => Promise<{ totalBytes: number; freeBytes: number } | null>
   /** Seconds that this process has run. */
   uptimeSeconds: () => number
@@ -113,7 +114,7 @@ export type SandboxDeps = {
 export function sandboxesThatFit(
   liveMb: readonly number[],
   agentMb: readonly number[],
-  totalMb: number
+  totalMb: number,
 ): number {
   const next = Math.max(...agentMb)
   const free = totalMb - liveMb.reduce((sum, mb) => sum + mb, 0)
@@ -131,7 +132,7 @@ async function readSandboxes(deps: SandboxDeps): Promise<ApiSandboxes | null> {
     fits: sandboxesThatFit(
       live.map((entry) => entry.memoryMb),
       agentMb,
-      deps.memoryTotalMb
+      deps.memoryTotalMb,
     ),
     memoryMb: { min: Math.min(...agentMb), max: Math.max(...agentMb) },
     // A host with no working Podman still shows the rest of the screen.
@@ -241,7 +242,7 @@ export async function takeSample(deps: MachineDeps): Promise<void> {
   })
   await deleteMachineSamplesBefore(
     deps.db,
-    new Date(now.getTime() - SAMPLE_WINDOW_MS)
+    new Date(now.getTime() - SAMPLE_WINDOW_MS),
   )
 }
 
@@ -256,7 +257,7 @@ export function startMachineSampler(
   deps: MachineDeps & {
     intervalMs?: number
     log?: (message: string) => void
-  }
+  },
 ): MachineSampler {
   const log = deps.log ?? ((message: string) => console.warn(message))
   let inFlight: Promise<void> = Promise.resolve()
@@ -266,9 +267,9 @@ export function startMachineSampler(
     inFlight = inFlight.then(() =>
       takeSample(deps).catch((error: unknown) => {
         log(
-          `Machine sample failed: ${error instanceof Error ? error.message : String(error)}`
+          `Machine sample failed: ${error instanceof Error ? error.message : String(error)}`,
         )
-      })
+      }),
     )
   }
   sample()

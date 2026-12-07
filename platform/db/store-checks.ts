@@ -2,8 +2,9 @@
 // the store routes both use them, so the two give the same answer. The limits
 // are kvLimits in platform/tools/kv-limits.ts.
 
-import type { Json } from "../runtime/events"
 import { kvLimits } from "../tools/kv-limits"
+
+import type { Json } from "../runtime/events"
 
 /**
  * The part of the registry that the checks use. It is a shape, not the
@@ -24,7 +25,7 @@ export function storeValueBytes(value: Json): number {
 
 export function checkStoreAgent(
   registry: AgentLookup,
-  agentId: string
+  agentId: string,
 ): StoreWriteIssue | null {
   return registry.get(agentId) === undefined
     ? { kind: "agent", message: `No agent has the id "${agentId}".` }
@@ -53,7 +54,7 @@ export function checkStoreValue(value: Json): StoreWriteIssue | null {
 
 /** Parses the JSON text of a value from the command line. */
 export function parseStoreValue(
-  text: string
+  text: string,
 ): { value: Json } | StoreWriteIssue {
   try {
     return { value: JSON.parse(text) as Json }
@@ -65,7 +66,7 @@ export function parseStoreValue(
 /** Every check of one write, in the order the owner fixes them. */
 export function checkStoreWrite(
   registry: AgentLookup,
-  write: { agentId: string; key: string; value: Json }
+  write: { agentId: string; key: string; value: Json },
 ): StoreWriteIssue | null {
   return (
     checkStoreAgent(registry, write.agentId) ??

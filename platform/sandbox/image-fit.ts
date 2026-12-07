@@ -8,7 +8,6 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs"
 import { join, resolve, sep } from "node:path"
 
 import { bundledCli } from "../runtime/child-detail"
-
 import {
   BUILD_LABEL,
   CLAUDE_LABEL,
@@ -63,7 +62,7 @@ export function sandboxBuildHash(): string {
     } catch (error) {
       cachedHash = {
         error: new Error(
-          `The service cannot read its sandbox build files in ${sandboxContextDir}: ${error instanceof Error ? error.message : String(error)}. Install the service again, then restart it.`
+          `The service cannot read its sandbox build files in ${sandboxContextDir}: ${error instanceof Error ? error.message : String(error)}. Install the service again, then restart it.`,
         ),
       }
     }
@@ -84,9 +83,9 @@ export function buildFilesHash(): string {
     .filter(
       (path) =>
         !path.split(sep).some((part) => part.startsWith(".")) &&
-        lstatSync(join(sandboxContextDir, path)).isFile()
+        lstatSync(join(sandboxContextDir, path)).isFile(),
     )
-    .sort()
+    .toSorted()
   for (const path of files) {
     const bytes = readFileSync(join(sandboxContextDir, path))
     hash.update(`${path}\0${bytes.length}\0`)
@@ -115,7 +114,7 @@ export function sandboxStartProblems(): string[] {
   const cli = bundledCli()
   if ("error" in cli) {
     problems.push(
-      `The service cannot read the claude version of its Agent SDK: ${cli.error}. Each run with a sandbox fails until you install the dependencies of the service again and restart it.`
+      `The service cannot read the claude version of its Agent SDK: ${cli.error}. Each run with a sandbox fails until you install the dependencies of the service again and restart it.`,
     )
   }
   try {
@@ -132,7 +131,7 @@ export function sandboxStartProblems(): string[] {
  */
 export function imageMismatch(
   labels: ImageLabels,
-  expected: ExpectedImage
+  expected: ExpectedImage,
 ): string | undefined {
   if (labels.claude !== expected.claude) {
     return `holds claude ${labels.claude ?? "of no known version"}, and the service needs ${expected.claude}`

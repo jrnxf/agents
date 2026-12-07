@@ -11,12 +11,13 @@
 // A channel failure goes to the log. It never reaches the run: the executor
 // guards its listeners, and the send here is never awaited by the run.
 
-import type { ExecutorNotice } from "../runs/executor"
 import { isTerminalState } from "../runs/lifecycle"
 import { needsHumanNotice } from "../tickets/notices"
 import { createBudgetPusher } from "./budget-push"
-import type { NotificationChannel } from "./channel"
 import { approvalUrl, runUrl } from "./urls"
+
+import type { ExecutorNotice } from "../runs/executor"
+import type { NotificationChannel } from "./channel"
 
 export { approvalUrl, runUrl }
 
@@ -64,7 +65,7 @@ export function startNotifier(options: {
     key: string,
     title: string,
     body: string,
-    url: string
+    url: string,
   ): void {
     const keys = sent.get(runId) ?? new Set<string>()
     if (keys.has(key)) return
@@ -82,7 +83,7 @@ export function startNotifier(options: {
         log(
           `The ${channel.name} notification failed: ${
             error instanceof Error ? error.message : String(error)
-          }`
+          }`,
         )
       })
   }
@@ -109,7 +110,7 @@ export function startNotifier(options: {
           `approval:${event.id}`,
           `Approval needed: ${notice.agentId}`,
           `${event.question} (${event.toolName})`,
-          approvalUrl(notice.runId)
+          approvalUrl(notice.runId),
         )
         return
       }
@@ -145,7 +146,7 @@ export function startNotifier(options: {
             `Run ${run.number} of ${run.agentId} failed${
               run.failedStep === null ? "" : ` at step ${run.failedStep}`
             }.`,
-            runUrl(run.id)
+            runUrl(run.id),
           )
         }
         if (

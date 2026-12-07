@@ -1,14 +1,14 @@
-import * as React from "react"
 import {
   ArrowDownToLineIcon,
   CircleXIcon,
   RotateCcwIcon,
   ShieldQuestionIcon,
 } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import { Button } from "@/components/ui/button"
 import { useRunControls } from "./controls"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 
 /** Receives the buttons of one transcript item, or null when they are gone. */
 export type AnchorRef = (el: HTMLElement | null) => void
@@ -49,7 +49,7 @@ export function useAnchors(): {
         else next.set(itemId, el)
         return next
       }),
-    []
+    [],
   )
   return { anchors, register }
 }
@@ -57,11 +57,11 @@ export function useAnchors(): {
 /** The ref of the buttons of one item. It stays the same between renders. */
 export function useAnchorRef(
   register: ((itemId: string, el: HTMLElement | null) => void) | undefined,
-  itemId: string
+  itemId: string,
 ): AnchorRef {
   return React.useCallback(
     (el: HTMLElement | null) => register?.(itemId, el),
-    [register, itemId]
+    [register, itemId],
   )
 }
 
@@ -76,30 +76,30 @@ const IN_VIEW_RATIO = 0.6
  */
 export function useLeftView(anchors: Anchors): boolean {
   const [inView, setInView] = React.useState<ReadonlyMap<Element, boolean>>(
-    new Map()
+    new Map(),
   )
   React.useEffect(() => {
     const [first] = anchors.values()
     if (first === undefined) return
     const root = first.closest<HTMLElement>(
-      "[data-slot=message-scroller-viewport]"
+      "[data-slot=message-scroller-viewport]",
     )
     const observer = new IntersectionObserver(
       (entries) =>
         setInView((current) => {
           // The buttons of an answered card are gone from the page.
           const next = new Map(
-            [...current].filter(([element]) => element.isConnected)
+            [...current].filter(([element]) => element.isConnected),
           )
           for (const entry of entries) {
             next.set(
               entry.target,
-              entry.isIntersecting && entry.intersectionRatio >= IN_VIEW_RATIO
+              entry.isIntersecting && entry.intersectionRatio >= IN_VIEW_RATIO,
             )
           }
           return next
         }),
-      { root, threshold: [0, IN_VIEW_RATIO, 1] }
+      { root, threshold: [0, IN_VIEW_RATIO, 1] },
     )
     for (const element of anchors.values()) observer.observe(element)
     return () => observer.disconnect()
@@ -144,7 +144,7 @@ export function PinnedBar({
           "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
           kind === "approval"
             ? "bg-attn-soft text-attn"
-            : "bg-destructive/10 text-destructive"
+            : "bg-destructive/10 text-destructive",
         )}
       >
         {kind === "approval" ? <ShieldQuestionIcon /> : <CircleXIcon />}

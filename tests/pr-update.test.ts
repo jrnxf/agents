@@ -22,7 +22,6 @@ import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import { createRun, type NewRun, type RunRecord } from "@/platform/db/runs"
 import { getWorkspace } from "@/platform/db/workspaces"
-import type { Agent, ToolContext } from "@/platform/define"
 import { createGitHubClient } from "@/platform/github/app"
 import { loadRegistry } from "@/platform/registry"
 import { createMirrors, type Mirrors } from "@/platform/repo/mirror"
@@ -34,11 +33,13 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import { createPrOpenTool } from "@/platform/tools/pr"
 import { memoryStore } from "@/platform/tools/kv"
+import { createPrOpenTool } from "@/platform/tools/pr"
 import { makeBareRepository } from "@/tests/live/sandbox-harness"
 import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
 import { addGitRoutes, type GitGitHub } from "@/tests/support/git-github"
+
+import type { Agent, ToolContext } from "@/platform/define"
 
 const REPOSITORY = "example/coding"
 
@@ -92,7 +93,7 @@ function hostSandbox() {
     async exec(runId: string, callId: string, command: string) {
       const result = Bun.spawnSync(
         ["sh", "-c", `{ ${here(runId, command)}\n} 2>&1`],
-        { cwd: root, env: gitEnv }
+        { cwd: root, env: gitEnv },
       )
       calls.set(`${runId}/${callId}`, {
         state: "ended",
@@ -124,7 +125,7 @@ beforeAll(async () => {
   remote = addGitRoutes(github, bare, REPOSITORY)
   const registry = await loadRegistry(
     join(import.meta.dir, "fixtures/workspace-agents"),
-    { GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY: "set" }
+    { GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY: "set" },
   )
   agent = registry.getAgent("coding-fixture")!
   mirrors = createMirrors({ dir: join(root, "mirrors"), remoteUrl: () => bare })
@@ -143,7 +144,7 @@ beforeAll(async () => {
     mirrors,
     github: createGitHubClient(
       { appId: 1, privateKey },
-      { apiUrl: github.url }
+      { apiUrl: github.url },
     ),
     now: () => new Date(),
     log: () => undefined,
@@ -180,7 +181,7 @@ async function prOpen(
   run: RunRecord,
   sandbox: ToolContext["sandbox"],
   toolUseId: string,
-  title: string
+  title: string,
 ) {
   const input = { title, body: "" }
   await beginToolCall(db, {
@@ -242,13 +243,13 @@ test("a run that opened its pull request and then failed, retried from the faile
   // ref names. The retry pinned its own refs of the base and the pushed
   // commit.
   await mirrors.forget(
-    async (ids) => new Set(ids.filter((id) => id !== first.id))
+    async (ids) => new Set(ids.filter((id) => id !== first.id)),
   )
   git(
     join(root, "mirrors", "example", "coding.git"),
     "gc",
     "--quiet",
-    "--prune=now"
+    "--prune=now",
   )
   // The agent of the retry squashes its work into one commit on the base,
   // so its commits no longer hold the pushed commit, and only the pin keeps

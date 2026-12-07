@@ -1,9 +1,7 @@
-import * as React from "react"
 import { ShieldCheckIcon, ShieldQuestionIcon, ShieldXIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type { ApiJson } from "@platform/http/api-types"
-import type { StreamStep } from "@/api/sse"
+import { useRunControls } from "./controls"
 import { Button } from "@/components/ui/button"
 import {
   Item,
@@ -12,8 +10,12 @@ import {
   ItemMedia,
   ItemTitle,
 } from "@/components/ui/item"
-import { useRunControls } from "./controls"
+import { cn } from "@/lib/utils"
+
+import type { ApiJson } from "@platform/http/api-types"
+
 import type { AnchorRef } from "./pinned-bar"
+import type { StreamStep } from "@/api/sse"
 
 function fieldLabel(key: string): string {
   const words = key.replaceAll("_", " ")
@@ -55,7 +57,7 @@ export function ApprovalBody({
           aria-expanded={open}
           className={cn(
             "mt-1 rounded-sm text-xs text-muted-foreground underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
-            toggleClassName
+            toggleClassName,
           )}
         >
           {open ? "Show less" : `Show ${more} more lines`}
@@ -95,7 +97,8 @@ export function ApprovalCard({
           label: fieldLabel(key),
           value: fieldValue(value),
         }))
-  const hasFacts = fields.length > 0 || !!approval?.body || !!approval?.reason
+  const hasFacts =
+    fields.length > 0 || Boolean(approval?.body) || Boolean(approval?.reason)
   // One answer is on its way at a time, so a second click cannot race it.
   const busy = id === null || controls.answering !== null
   return (
@@ -112,7 +115,7 @@ export function ApprovalCard({
             "size-7 rounded-md",
             state === "pending"
               ? "bg-attn-soft text-attn"
-              : "bg-muted text-muted-foreground"
+              : "bg-muted text-muted-foreground",
           )}
         >
           {state === "pending" ? (

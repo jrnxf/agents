@@ -22,7 +22,7 @@ test("without a callback the error is logged without the connection string", asy
   console.error = (...args: unknown[]) => void logged.push(args)
   try {
     expect(() =>
-      db.pool.emit("error", new Error("idle client lost"))
+      db.pool.emit("error", new Error("idle client lost")),
     ).not.toThrow()
   } finally {
     console.error = original

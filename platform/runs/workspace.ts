@@ -49,9 +49,15 @@
 // event takes a seq of the stream (`streamLine`).
 
 import { resolveModel } from "../budget/prices"
-import type { Agent, ToolSandbox } from "../define"
-import { defaultImage } from "../define/agent"
-import type { Db } from "../db/pool"
+import {
+  findLateWrite,
+  getGitHubWrite,
+  insertGitHubWrite,
+  landGitHubWrite,
+  readGitHubRecord,
+  setPullRequest,
+} from "../db/github-writes"
+import { appendServiceEvents, type RunRecord, type RunTicket } from "../db/runs"
 import {
   getWorkspace,
   insertWorkspace,
@@ -61,18 +67,21 @@ import {
   setWorkspaceSession,
   type RunWorkspace,
 } from "../db/workspaces"
-import { appendServiceEvents, type RunRecord, type RunTicket } from "../db/runs"
-import type { GitHubClient } from "../github/app"
+import { defaultImage } from "../define/agent"
+import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import { hasClone, type Mirrors } from "../repo/mirror"
-import {
-  findLateWrite,
-  getGitHubWrite,
-  insertGitHubWrite,
-  landGitHubWrite,
-  readGitHubRecord,
-  setPullRequest,
-} from "../db/github-writes"
 import { createRunRepository, type GitHubRecords } from "../repo/pull-request"
+import {
+  bundledCli,
+  type CliVersion,
+  cliVersionOnDisk,
+} from "../runtime/child-detail"
+import {
+  CLAUDE_CONFIG_DIR,
+  CLAUDE_HOME,
+  isSessionId,
+  type RunContainer,
+} from "../runtime/sandboxed"
 import {
   LIST_LIMIT_MS,
   SandboxError,
@@ -81,13 +90,6 @@ import {
   type Sandbox,
   type SandboxSpec,
 } from "../sandbox"
-import { modelProxyRun, type ModelProxy } from "../model-proxy"
-import {
-  bundledCli,
-  type CliVersion,
-  cliVersionOnDisk,
-} from "../runtime/child-detail"
-import type { SandboxEvent, SandboxState, StoredEvent } from "../runtime/events"
 import {
   expectedImage,
   buildFilesHash,
@@ -95,12 +97,11 @@ import {
   sandboxBuildHash,
   type ExpectedImage,
 } from "../sandbox/image-fit"
-import {
-  CLAUDE_CONFIG_DIR,
-  CLAUDE_HOME,
-  isSessionId,
-  type RunContainer,
-} from "../runtime/sandboxed"
+
+import type { Db } from "../db/pool"
+import type { Agent, ToolSandbox } from "../define"
+import type { GitHubClient } from "../github/app"
+import type { SandboxEvent, SandboxState, StoredEvent } from "../runtime/events"
 
 const dayMs = 24 * 60 * 60 * 1000
 
@@ -108,7 +109,7 @@ const dayMs = 24 * 60 * 60 * 1000
 export function bindSandbox(
   sandbox: Sandbox,
   runId: string,
-  commandSec: number
+  commandSec: number,
 ): ToolSandbox {
   return {
     commandSec,
@@ -127,7 +128,7 @@ export function bindSandbox(
  */
 export function workspaceBranch(
   agentId: string,
-  run: { number: number; ticket?: RunTicket | null }
+  run: { number: number; ticket?: RunTicket | null },
 ): string {
   const { ticket } = run
   return ticket == null
@@ -144,7 +145,7 @@ export function workspaceBranch(
 function branchOfCopy(
   agentId: string,
   run: { number: number; ticket?: RunTicket | null },
-  source: RunWorkspace | null
+  source: RunWorkspace | null,
 ): string {
   return source !== null ? source.branch : workspaceBranch(agentId, run)
 }
@@ -155,7 +156,7 @@ function branchOfCopy(
  */
 export function workspaceBranchPattern(
   agentId: string,
-  tickets: boolean
+  tickets: boolean,
 ): string {
   const run = `agent/${agentId}/<run>`
   return tickets ? `${run} or agent/${agentId}/issue-<issue>-<attempt>` : run
@@ -213,7 +214,7 @@ export type Workspaces = {
       copyFrom?: string
       /** Stops the fetch and the clone of the repository. */
       signal?: AbortSignal
-    }
+    },
   ): Promise<OpenWorkspace | undefined>
   /** Stops the container and the proxy of a run that waits. Never throws. */
   pause(runId: string, agent: Agent): Promise<void>
@@ -330,7 +331,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           { type: "sandbox", state },
         ])
         for (const event of events) deps.onEvent?.(run, event)
-      }
+      },
     )
   }
 
@@ -340,7 +341,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       `The close of the model proxy of the run ${runId}`,
       async () => {
         await modelProxy.close(runId)
-      }
+      },
     )
   }
 
@@ -379,7 +380,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   function expected(): ExpectedImage {
     if ("error" in cli) {
       throw new Error(
-        `The service could not read the claude version of its Agent SDK at its start: ${cli.error}. Install the dependencies of the service again, then restart the service.`
+        `The service could not read the claude version of its Agent SDK at its start: ${cli.error}. Install the dependencies of the service again, then restart the service.`,
       )
     }
     return expectedImage(cli.version)
@@ -399,7 +400,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       const onDisk = expectedOnDisk()
       if (onDisk !== undefined && imageMismatch(labels, onDisk) === undefined) {
         throw new Error(
-          `The sandbox image ${image} was built for the build files and the SDK that are now on disk, and this service started with others. Restart the service.`
+          `The sandbox image ${image} was built for the build files and the SDK that are now on disk, and this service started with others. Restart the service.`,
         )
       }
       // The labels of a custom image come from the default image it is
@@ -407,7 +408,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       throw new Error(
         image === defaultImage
           ? `The sandbox image ${why}. Build it with: agents sandbox ensure. If a deploy of a new version built this image, restart the service instead.`
-          : `The sandbox image ${image} ${why}. Build ${defaultImage} with: agents sandbox ensure, then build ${image} again from it.`
+          : `The sandbox image ${image} ${why}. Build ${defaultImage} with: agents sandbox ensure, then build ${image} again from it.`,
       )
     }
   }
@@ -418,17 +419,17 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       if (workspace === undefined) return undefined
       if (sandbox === undefined) {
         throw new Error(
-          "The service has no sandbox, so an agent with a workspace cannot run."
+          "The service has no sandbox, so an agent with a workspace cannot run.",
         )
       }
       if (mirrors === undefined) {
         throw new Error(
-          "The service has no repository mirror, so an agent with a workspace cannot run."
+          "The service has no repository mirror, so an agent with a workspace cannot run.",
         )
       }
       if (egress === undefined && workspace.egress.length > 0) {
         throw new Error(
-          "The service has no egress proxy, so an agent with an egress list cannot run."
+          "The service has no egress proxy, so an agent with an egress list cannot run.",
         )
       }
       await writeState({ id: run.id, agentId: agent.id }, "starting")
@@ -504,7 +505,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
               baseCommit: row.baseCommit,
               pushedCommit: row.pushedCommit,
             },
-            signal
+            signal,
           )
         }
         await markWorkspaceCopied(db, run.id)
@@ -573,7 +574,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
             branch: row.branch,
             baseCommit: row.baseCommit,
           },
-          signal
+          signal,
         )
         // Before the clone, so the row of a run with a repository always
         // names its base commit.
@@ -616,7 +617,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           const child = sandbox.attach(
             run.id,
             [...prepareHome, ...command],
-            attachOptions
+            attachOptions,
           )
           if (!attached) {
             attached = true
@@ -649,14 +650,14 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           async () => {
             await sandbox.stop(runId)
             stopped = true
-          }
+          },
         )
         if (stopped) {
           await writeState({ id: runId, agentId: agent.id }, "stopped")
         }
         if (egress !== undefined) {
           await quietly(`The stop of the proxy of the run ${runId}`, () =>
-            egress.stop(runId)
+            egress.stop(runId),
           )
         }
       }
@@ -680,9 +681,9 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           await keepWorkspace(
             db,
             runId,
-            new Date(now().getTime() + keepDays * dayMs)
+            new Date(now().getTime() + keepDays * dayMs),
           )
-        }
+        },
       )
       // After the sandbox: its container mounts the folder of the socket.
       // Also for a run whose open failed before its row, as the proxy opens
@@ -703,7 +704,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           return
         }
         log(
-          `The kill of the commands of the run ${runId} failed: ${describeError(error)}`
+          `The kill of the commands of the run ${runId} failed: ${describeError(error)}`,
         )
       }
     },
@@ -722,7 +723,7 @@ async function copyVolume(
   sandbox: Sandbox,
   fromRunId: string,
   toRunId: string,
-  image: string
+  image: string,
 ): Promise<void> {
   try {
     await sandbox.copyVolume(fromRunId, toRunId, image)
@@ -730,7 +731,7 @@ async function copyVolume(
     if (error instanceof SandboxError && error.code === "no_sandbox") {
       throw new Error(
         "The volume of the failed run is gone, so its work cannot be copied. Retry it from the start.",
-        { cause: error }
+        { cause: error },
       )
     }
     throw error
@@ -740,7 +741,7 @@ async function copyVolume(
 // With a time limit, so a hung Podman fails the start and does not hold it.
 async function hasVolume(sandbox: Sandbox, runId: string): Promise<boolean> {
   return (await sandbox.list({ timeLimitMs: LIST_LIMIT_MS })).some(
-    (entry) => entry.kind === "volume" && entry.runId === runId
+    (entry) => entry.kind === "volume" && entry.runId === runId,
   )
 }
 

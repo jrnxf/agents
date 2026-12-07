@@ -121,7 +121,7 @@ function breakdownOf(links: readonly string[]): string | null {
   }
   if (counts.size < 2) return null
   return [...counts]
-    .sort((a, b) => b[1] - a[1])
+    .toSorted((a, b) => b[1] - a[1])
     .map(([kind, count]) => `${count} ${kind}`)
     .join(" · ")
 }
@@ -149,10 +149,10 @@ export function condenseDigest(content: DigestContent): CondensedDigest {
   })
 
   const topKeys = new Map<string, number>()
-  content.top.forEach((entry, index) => {
+  for (const [index, entry] of content.top.entries()) {
     const key = projectKey(entry)
     if (key !== null && !topKeys.has(key)) topKeys.set(key, index)
-  })
+  }
 
   const groups = new Map<string, DigestItem[]>()
   for (const item of listed) {

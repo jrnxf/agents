@@ -1,14 +1,14 @@
-import * as React from "react"
 import { ChevronRightIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
+import { panelMotion } from "./panel-motion"
+import { Shimmer } from "./shimmer"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import { panelMotion } from "./panel-motion"
-import { Shimmer } from "./shimmer"
+import { cn } from "@/lib/utils"
 
 type ReasoningContext = { isStreaming: boolean; duration: number | undefined }
 const Ctx = React.createContext<ReasoningContext | null>(null)
@@ -73,7 +73,7 @@ export function ReasoningTrigger({
     <CollapsibleTrigger
       className={cn(
         "group/reasoning -ml-1.5 flex min-h-6 w-fit items-center gap-1.5 rounded-md px-1.5 text-left text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
-        className
+        className,
       )}
     >
       {children ??
@@ -104,7 +104,7 @@ export function ReasoningContent({
       <div
         className={cn(
           "mt-1 border-l pl-3 text-sm leading-6 whitespace-pre-wrap text-muted-foreground italic",
-          className
+          className,
         )}
       >
         {children}

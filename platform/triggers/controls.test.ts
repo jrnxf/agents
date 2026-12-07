@@ -1,5 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createRun, listRuns } from "../db/runs"
+import { insertMissedSlots, listMissedSlots } from "../db/triggers"
+import {
+  createScheduleControls,
+  ScheduleControlError,
+  upcomingSlots,
+} from "./controls"
+import { handleSlot, recordMissedSlots, type SubmitSlot } from "./schedule"
 import {
   defineAgent,
   manual,
@@ -13,17 +23,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { createRun, listRuns } from "../db/runs"
-import { insertMissedSlots, listMissedSlots } from "../db/triggers"
 import type { Registry } from "../registry"
-import {
-  createScheduleControls,
-  ScheduleControlError,
-  upcomingSlots,
-} from "./controls"
-import { handleSlot, recordMissedSlots, type SubmitSlot } from "./schedule"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -97,7 +97,7 @@ function setup(db: Db, agents: Agent[] = [makeAgent("daily", "0 7 * * *")]) {
   const fire = (agentId: string, ts: string) =>
     handleSlot(
       { db, registry, submit, now: () => new Date(Date.parse(ts) + 5_000) },
-      { agentId, index: 1, _cron: { ts, backfilled: false } }
+      { agentId, index: 1, _cron: { ts, backfilled: false } },
     )
   return { registry, controls, fire }
 }
@@ -110,10 +110,10 @@ describe("upcomingSlots", () => {
       throw new Error("The fixture has no schedule.")
     }
     expect(
-      upcomingSlots(daily, NOW.getTime(), 2).map((slot) => slot.key)
+      upcomingSlots(daily, NOW.getTime(), 2).map((slot) => slot.key),
     ).toEqual(["2026-06-10T07:00[Etc/UTC]", "2026-06-11T07:00[Etc/UTC]"])
     expect(upcomingSlots(yearly, NOW.getTime(), 1)[0]?.key).toBe(
-      "2027-03-01T07:00[Etc/UTC]"
+      "2027-03-01T07:00[Etc/UTC]",
     )
   })
 })
@@ -200,7 +200,7 @@ describe("the overview", () => {
         agentId: "daily",
         index: 1,
         _cron: { ts: "2026-06-10T07:00:00.000Z", backfilled: true },
-      }
+      },
     )
     const overview = await controls.overview()
     expect(overview.missed.map((entry) => entry.kind)).toEqual([

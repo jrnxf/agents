@@ -88,7 +88,7 @@ export function slashRule(text: string, skills: ReadonlySet<string>): string {
 export function escapedInput(
   agent: Pick<Agent, "prompt">,
   context: PromptContext & { input: string },
-  skills: ReadonlySet<string>
+  skills: ReadonlySet<string>,
 ): string {
   const escaped = slashRule(context.input, skills)
   if (escaped === context.input) return context.input

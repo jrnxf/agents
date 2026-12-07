@@ -34,7 +34,7 @@ function delivery(
     url?: string
     body?: Uint8Array
     headers?: Record<string, string | null>
-  } = {}
+  } = {},
 ) {
   const body = options.body ?? text.encode('{"action":"completed"}')
   const headers = new Headers()
@@ -88,7 +88,7 @@ describe("route", () => {
         headers: signed.headers,
         body: method === "GET" ? undefined : await signed.arrayBuffer(),
       }),
-      env
+      env,
     )
     expect(response.status).toBe(404)
     expect(messages).toEqual([])
@@ -104,11 +104,11 @@ describe("content type", () => {
       const { env, messages } = setup()
       const response = await relay.fetch(
         delivery({ headers: { "content-type": type } }),
-        env
+        env,
       )
       expect(response.status).toBe(415)
       expect(messages).toEqual([])
-    }
+    },
   )
 
   // Bug: a sender that adds a charset gets a 415 for every delivery.
@@ -118,7 +118,7 @@ describe("content type", () => {
       delivery({
         headers: { "content-type": "Application/JSON; charset=utf-8" },
       }),
-      env
+      env,
     )
     expect(response.status).toBe(202)
   })
@@ -130,7 +130,7 @@ describe("size", () => {
     const { env, messages } = setup()
     const response = await relay.fetch(
       delivery({ headers: { "content-length": String(limit + 1) } }),
-      env
+      env,
     )
     expect(response.status).toBe(413)
     expect(messages).toEqual([])
@@ -141,7 +141,7 @@ describe("size", () => {
     const { env, messages } = setup()
     const response = await relay.fetch(
       delivery({ body: new Uint8Array(limit + 1) }),
-      env
+      env,
     )
     expect(response.status).toBe(413)
     expect(messages).toEqual([])
@@ -157,7 +157,7 @@ describe("size", () => {
         headers: { "content-type": "application/json" },
         body: stream,
       }),
-      env
+      env,
     )
     expect(response.status).toBe(413)
     // 4 chunks fit. A stream can hold a few more than the reader took.
@@ -178,7 +178,7 @@ describe("size", () => {
         },
         body: streamed(4).stream,
       }),
-      env
+      env,
     )
     expect(response.status).toBe(202)
     expect(Buffer.from(messages[0]?.body ?? "", "base64")).toHaveLength(limit)
@@ -201,7 +201,7 @@ describe("signature", () => {
     const { env, messages } = setup()
     const response = await relay.fetch(
       delivery({ body, headers: { "x-hub-signature-256": signature } }),
-      env
+      env,
     )
     expect(response.status).toBe(401)
     expect(messages).toEqual([])
@@ -218,7 +218,7 @@ describe("signature", () => {
           url: `https://relay.example.com/agents/${id}`,
           headers: { "x-hub-signature-256": signBody("guess", body) },
         }),
-        env
+        env,
       )
       answers.push({
         status: response.status,
@@ -242,7 +242,7 @@ describe("signature", () => {
           body,
           headers: { "x-hub-signature-256": signBody(signedWith, body) },
         }),
-        env
+        env,
       )
     expect((await to(secret)).status).toBe(401)
     expect((await to("second-secret")).status).toBe(202)
@@ -259,7 +259,7 @@ describe("signature", () => {
           "x-signature-256": signBody(secret, body),
         },
       }),
-      env
+      env,
     )
     expect(response.status).toBe(202)
   })
@@ -275,7 +275,7 @@ describe("signature", () => {
           "x-signature-256": signBody(secret, body),
         },
       }),
-      env
+      env,
     )
     expect(response.status).toBe(401)
     expect(messages).toEqual([])
@@ -288,7 +288,7 @@ describe("signature", () => {
       delivery({
         headers: { "x-hub-signature-256": null, "x-github-delivery": null },
       }),
-      env
+      env,
     )
     expect(response.status).toBe(401)
   })
@@ -305,7 +305,7 @@ describe("delivery id", () => {
     const { env, messages } = setup()
     const response = await relay.fetch(
       delivery({ headers: { "x-github-delivery": id } }),
-      env
+      env,
     )
     expect(response.status).toBe(400)
     expect(messages).toEqual([])
@@ -321,7 +321,7 @@ describe("delivery id", () => {
           "x-delivery-id": "d".repeat(200),
         },
       }),
-      env
+      env,
     )
     expect(response.status).toBe(202)
     expect(messages[0]?.headers["x-delivery-id"]).toBe("d".repeat(200))
@@ -358,7 +358,7 @@ describe("queue", () => {
           "user-agent": "GitHub-Hookshot/test",
         },
       }),
-      env
+      env,
     )
     expect(response.status).toBe(202)
     expect(messages).toHaveLength(1)
@@ -396,7 +396,7 @@ describe("log", () => {
       await relay.fetch(delivery(), env)
       await relay.fetch(
         delivery({ headers: { "x-hub-signature-256": "sha256=00" } }),
-        env
+        env,
       )
       await relay.fetch(delivery(), refusing.env)
       expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([])

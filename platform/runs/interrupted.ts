@@ -8,14 +8,6 @@
 // call there (M4 6.5).
 
 import {
-  KnownResult,
-  ReconcileError,
-  type Agent,
-  type AnyTool,
-  type ApprovalView,
-  type ToolContext,
-} from "../define"
-import {
   releaseCutAnswers,
   takenAnswer,
   type NewApproval,
@@ -32,8 +24,15 @@ import {
   settleToolCall,
   type ToolCallRecord,
 } from "../db/ledger"
-import type { Db } from "../db/pool"
 import { readEventLog, type RunRecord } from "../db/runs"
+import {
+  KnownResult,
+  ReconcileError,
+  type Agent,
+  type AnyTool,
+  type ApprovalView,
+  type ToolContext,
+} from "../define"
 import {
   abandonedText,
   endResult,
@@ -43,7 +42,6 @@ import {
   runHandler,
   shortMessage,
 } from "../runtime/ledger"
-import type { StoredEvent } from "../runtime/events"
 import {
   approvalView,
   approvedOf,
@@ -51,6 +49,9 @@ import {
   matchKey,
   type CallScope,
 } from "./approvals"
+
+import type { Db } from "../db/pool"
+import type { StoredEvent } from "../runtime/events"
 
 function toolOf(agent: Agent, call: ToolCallRecord): AnyTool | undefined {
   return agent.tools.find((tool) => tool.name === call.toolName)
@@ -64,7 +65,7 @@ async function rerunApproval(
   db: Db,
   agent: Agent,
   call: ToolCallRecord,
-  scope: CallScope
+  scope: CallScope,
 ): Promise<Omit<NewApproval, "kind">> {
   const tool = toolOf(agent, call)
   const answer = await takenAnswer(db, call.runId, {
@@ -93,7 +94,7 @@ async function rerunApproval(
           {
             ...callContext(db, agent, call, scope),
             ...(approved === undefined ? {} : { approvedCall: approved }),
-          }
+          },
         )
   return {
     toolName: call.toolName,
@@ -124,7 +125,7 @@ async function reconciled(
   agent: Agent,
   tool: AnyTool,
   call: ToolCallRecord,
-  scope: CallScope
+  scope: CallScope,
 ): Promise<
   { output: string } | { failed: string } | null | "unknown" | "stopped"
 > {
@@ -134,7 +135,7 @@ async function reconciled(
   // The reconcile takes the parsed input of its own tool, as the handler
   // does.
   const reconcile = tool.reconcile as (
-    context: ToolContext & { input: unknown }
+    context: ToolContext & { input: unknown },
   ) => unknown
   try {
     const value = await reconcile({
@@ -181,7 +182,7 @@ export async function settleInterruptedCalls(
   db: Db,
   agent: Agent,
   runId: string,
-  scope: CallScope = {}
+  scope: CallScope = {},
 ): Promise<SettleResult> {
   await releaseCutAnswers(db, runId)
   const toAsk: Omit<NewApproval, "kind">[] = []
@@ -223,7 +224,7 @@ export async function settleInterruptedCalls(
           continue
         }
         await fail(
-          `The approval card to run ${call.toolName} again could not be made, so it is not known if the call took effect: ${shortMessage(error)}`
+          `The approval card to run ${call.toolName} again could not be made, so it is not known if the call took effect: ${shortMessage(error)}`,
         )
       }
     } else if (found === null) {
@@ -260,7 +261,7 @@ export async function runReruns(
    * stays `asked` with its approval, and the next start runs it.
    */
   stopped: () => boolean = () => false,
-  scope: CallScope = {}
+  scope: CallScope = {},
 ): Promise<{ failure: string | null }> {
   const runId = run.id
   for (const asked of await listAskedToolCalls(db, runId)) {
@@ -293,7 +294,7 @@ export async function runReruns(
       runId,
       call.toolUseId,
       call.attempt,
-      end
+      end,
     )
     if (finished === null) {
       return {
@@ -350,7 +351,7 @@ async function unloggedCallIds(db: Db, runId: string): Promise<string[]> {
     .filter(
       (call) =>
         !logged.has(call.toolUseId) &&
-        (lastStart === null || call.startedAt >= lastStart)
+        (lastStart === null || call.startedAt >= lastStart),
     )
     .map((call) => call.toolUseId)
 }
@@ -370,7 +371,7 @@ export async function interruptedCallNotes(
   db: Db,
   agent: Agent,
   runId: string,
-  toolUseIds: readonly string[]
+  toolUseIds: readonly string[],
 ): Promise<{ text: string; failure: string | null }> {
   const ids = new Set([...toolUseIds, ...(await unloggedCallIds(db, runId))])
   const lines: string[] = []

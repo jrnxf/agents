@@ -10,7 +10,12 @@ import type {
 
 /** The state of a run as the screens draw it. A queued run draws as scheduled. */
 export type RunStatus =
-  "running" | "waiting" | "failed" | "succeeded" | "cancelled" | "scheduled"
+  | "running"
+  | "waiting"
+  | "failed"
+  | "succeeded"
+  | "cancelled"
+  | "scheduled"
 
 export type Pool = "plan" | "api"
 
@@ -185,12 +190,12 @@ const toStrip: Record<Exclude<RunStatus, "scheduled">, StripState> = {
  */
 export function stripOf(agent: string, runs: Run[], count = 11): StripState[] {
   const bars: StripState[] = []
-  for (const run of [...runs].sort((a, b) => b.n - a.n)) {
+  for (const run of [...runs].toSorted((a, b) => b.n - a.n)) {
     if (run.agent !== agent || run.status === "scheduled") continue
     bars.push(toStrip[run.status])
     if (bars.length === count) break
   }
-  return bars.reverse()
+  return bars.toReversed()
 }
 
 export function runStatusOf(state: ApiRunState): RunStatus {
@@ -284,13 +289,13 @@ export function budgetLine(entry: ApiAgent): string {
  * off.
  */
 export function startableAgents(
-  entries: readonly ApiAgentEntry[]
+  entries: readonly ApiAgentEntry[],
 ): ApiAgentEntry[] {
   return entries.filter(
     (entry) =>
       entry.kind === "agent" &&
       !entry.missingEnv &&
-      entry.triggers.some((trigger) => trigger.kind === "manual")
+      entry.triggers.some((trigger) => trigger.kind === "manual"),
   )
 }
 

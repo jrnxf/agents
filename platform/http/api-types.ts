@@ -192,10 +192,20 @@ export type AgentSourceResponse = {
 }
 
 export type ApiJson =
-  null | boolean | number | string | ApiJson[] | { [key: string]: ApiJson }
+  | null
+  | boolean
+  | number
+  | string
+  | ApiJson[]
+  | { [key: string]: ApiJson }
 
 export type ApiRunState =
-  "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled"
+  | "queued"
+  | "running"
+  | "waiting"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
 
 export type ApiTokens = {
   inputTokens: number
@@ -290,7 +300,12 @@ export type ApiRun = {
 }
 
 export type ApiTriggerKind =
-  "schedule" | "webhook" | "manual" | "retry" | "ticket" | "followup"
+  | "schedule"
+  | "webhook"
+  | "manual"
+  | "retry"
+  | "ticket"
+  | "followup"
 
 // Where in the call chain a failure was made.
 export type ApiFailureLayer =
@@ -876,7 +891,10 @@ export type ApiLiveTickets = {
   change: "list" | "claim" | "card"
 }
 export type ApiLiveFrame =
-  ApiLiveSnapshot | ApiLiveRunChange | ApiLiveStep | ApiLiveTickets
+  | ApiLiveSnapshot
+  | ApiLiveRunChange
+  | ApiLiveStep
+  | ApiLiveTickets
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.
@@ -909,7 +927,12 @@ export type ApiSandboxes = {
 // The outcome of one message of the relay: the outcomes of the receive steps
 // (M2 spec 5.2), and `error` for a message that could not be handled.
 export type ApiRelayOutcome =
-  "started" | "repeat" | "ignored" | "rejected" | "busy" | "error"
+  | "started"
+  | "repeat"
+  | "ignored"
+  | "rejected"
+  | "busy"
+  | "error"
 
 // The state of the puller of the relay (M2 spec 5.2), for the Relay card. It
 // lives in the memory of the service, so it starts new with the service.
@@ -1085,7 +1108,11 @@ export type ApiTicketBlocker = { repository: string; number: number }
 // `released`: the owner let go of the ticket at `needs_human`. It never runs
 // again from the loop, and its list counts it as ended.
 export type ApiTicketClaimState =
-  "running" | "pr_open" | "needs_human" | "done" | "released"
+  | "running"
+  | "pr_open"
+  | "needs_human"
+  | "done"
+  | "released"
 
 // One attempt of a claimed ticket: its branch and its run.
 export type ApiTicketAttempt = {

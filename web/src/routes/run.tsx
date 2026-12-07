@@ -1,9 +1,9 @@
-import * as React from "react"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
+import * as React from "react"
 
 import { earlierRuns } from "@/api/chat"
-import { runQuery, useSuspenseAgents, useSuspenseRun } from "@/api/queries"
 import { keys } from "@/api/keys"
+import { runQuery, useSuspenseAgents, useSuspenseRun } from "@/api/queries"
 import { refresh } from "@/api/refresh"
 import { useChainStreams, useRunStream } from "@/api/sse"
 import { RunSkeleton } from "@/app/skeletons"
@@ -90,7 +90,7 @@ function RunPageBody({ runId }: { runId: string }) {
       return stream === undefined || row === undefined || !stream.view.ended
         ? []
         : [[id, { run: row, view: stream.view }] as const]
-    })
+    }),
   )
   const row = run.data.run
   const agent = agents.data.find((entry) => entry.id === row.agentId)

@@ -93,7 +93,7 @@ export function startFakeModelApi(): FakeModelApi {
       const model = String(body.model ?? "claude-sonnet-5-5")
       const reply = `ECHO ${n}: ${text.slice(0, 200)}`
       const answered = blocksOf(user).some(
-        (block) => block.type === "tool_result"
+        (block) => block.type === "tool_result",
       )
       const wantTool = text.includes("TOOLSLOW") && !answered
       const slow = text.includes("SLOW") && !text.includes("TOOLSLOW")

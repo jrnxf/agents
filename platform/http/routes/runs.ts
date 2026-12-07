@@ -1,16 +1,8 @@
 import { z } from "zod"
 
-import { efforts, pickRunModel, RunModelError, type Agent } from "../../define"
-import type { Registry } from "../../registry"
-
 import { AttachmentError, type Attachments } from "../../attachments/service"
-import type { AttachmentRecord } from "../../db/attachments"
 import { chainTip, listChain } from "../../db/chains"
-import {
-  listAllMissedSlots,
-  listMissedSlots,
-  type MissedSlots,
-} from "../../db/triggers"
+import { readModelRequest, type ModelRequestRow } from "../../db/model-requests"
 import {
   countAllRunsByState,
   countRunsByState,
@@ -25,17 +17,28 @@ import {
   type TriggerKind,
   type StepRecord,
 } from "../../db/runs"
-import { readModelRequest, type ModelRequestRow } from "../../db/model-requests"
-import type { Db } from "../../db/pool"
-import { failureClass, type FailureCause } from "../../runs/failure-cause"
-import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
+import {
+  listAllMissedSlots,
+  listMissedSlots,
+  type MissedSlots,
+} from "../../db/triggers"
+import { efforts, pickRunModel, RunModelError, type Agent } from "../../define"
 import {
   RunRejectedError,
   type Executor,
   type SubmitInput,
 } from "../../runs/executor"
+import { failureClass, type FailureCause } from "../../runs/failure-cause"
+import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
 import { safeResultUrl } from "../../runs/result-url"
 import { ManualStartError, manualInput } from "../../triggers/manual"
+import { HttpError, json, type Route } from "../router"
+import { toolOutputFormat } from "../tool-output"
+import { attachmentHttpError, toApiAttachment } from "./attachments"
+
+import type { AttachmentRecord } from "../../db/attachments"
+import type { Db } from "../../db/pool"
+import type { Registry } from "../../registry"
 import type {
   AllRunsResponse,
   ApiFailedRequest,
@@ -47,9 +50,6 @@ import type {
   RunListResponse,
   RunResponse,
 } from "../api-types"
-import { HttpError, json, type Route } from "../router"
-import { toolOutputFormat } from "../tool-output"
-import { attachmentHttpError, toApiAttachment } from "./attachments"
 import type { RunExtras } from "./run-extras"
 
 // The run number is an integer column.
@@ -74,7 +74,7 @@ export const runModelFields = {
 export function runModelOf(
   agent: Agent,
   requested: string | undefined,
-  previous: string | null = null
+  previous: string | null = null,
 ): string | null {
   try {
     return pickRunModel(agent, requested, previous)
@@ -108,14 +108,14 @@ export const uuidPattern =
 
 /** A cause with its status class, which the service computes. */
 export function toApiCause(
-  cause: FailureCause | null | undefined
+  cause: FailureCause | null | undefined,
 ): ApiFailureCause | null {
   if (cause === null || cause === undefined) return null
   return { ...cause, class: failureClass(cause) }
 }
 
 function toApiFailedRequest(
-  row: ModelRequestRow | null
+  row: ModelRequestRow | null,
 ): ApiFailedRequest | null {
   if (row === null) return null
   return { ...row, at: row.at.toISOString() }
@@ -202,7 +202,7 @@ function tooLarge(limit: number): HttpError {
   return new HttpError(
     413,
     "payload_too_large",
-    `The body is larger than ${limit} bytes.`
+    `The body is larger than ${limit} bytes.`,
   )
 }
 
@@ -210,7 +210,7 @@ function tooLarge(limit: number): HttpError {
 // has no length, so a large body is never held in memory.
 export async function readRawBody(
   request: Request,
-  limit = maxBodyBytes
+  limit = maxBodyBytes,
 ): Promise<Uint8Array> {
   const declared = request.headers.get("content-length")
   if (declared !== null && Number(declared) > limit) throw tooLarge(limit)
@@ -234,7 +234,7 @@ export async function readRawBody(
 
 export async function readBody(
   request: Request,
-  limit = maxBodyBytes
+  limit = maxBodyBytes,
 ): Promise<unknown> {
   const text = new TextDecoder().decode(await readRawBody(request, limit))
   if (text.trim() === "") return {}
@@ -253,7 +253,7 @@ export function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
   throw new HttpError(
     400,
     "bad_request",
-    `The body is not valid${where}: ${issue?.message ?? "check the fields"}.`
+    `The body is not valid${where}: ${issue?.message ?? "check the fields"}.`,
   )
 }
 
@@ -264,7 +264,7 @@ function positiveInteger(name: string, value: string | null, max: number) {
     throw new HttpError(
       400,
       "bad_request",
-      `The query "${name}" must be a whole number from 1 to ${max}.`
+      `The query "${name}" must be a whole number from 1 to ${max}.`,
     )
   }
   return number
@@ -288,7 +288,7 @@ function parseCursor(value: string | null): AllRunsCursor | undefined {
     throw new HttpError(
       400,
       "bad_request",
-      'The query "before" is not a cursor of this list.'
+      'The query "before" is not a cursor of this list.',
     )
   }
   return { ms: Number(match[1]), id: match[2] ?? "" }
@@ -300,7 +300,7 @@ function parseFilterQuery(url: URL) {
     throw new HttpError(
       400,
       "bad_request",
-      'The query "filter" must be all, queued, running, waiting, succeeded, failed, cancelled or missed.'
+      'The query "filter" must be all, queued, running, waiting, succeeded, failed, cancelled or missed.',
     )
   }
   return filter
@@ -322,7 +322,7 @@ export function runRoutes(deps: {
   // (spec 5.5). A refused claim rolls the run back, and nothing queues.
   async function submit(
     input: Pick<SubmitInput, "agentId" | "input" | "model" | "effort">,
-    ids: readonly string[]
+    ids: readonly string[],
   ): Promise<{ run: RunRecord; claimed: AttachmentRecord[] }> {
     if (ids.length === 0) {
       const run = await deps.executor.submit({
@@ -336,7 +336,7 @@ export function runRoutes(deps: {
       throw new HttpError(
         400,
         "bad_request",
-        "This service takes no attachments."
+        "This service takes no attachments.",
       )
     }
     let claimed: AttachmentRecord[] = []
@@ -351,7 +351,7 @@ export function runRoutes(deps: {
           steerId: null,
         })
         return created
-      })
+      }),
     )
     if (run === null) throw new Error("The start stored no run.")
     return { run, claimed }
@@ -368,7 +368,7 @@ export function runRoutes(deps: {
       throw new HttpError(
         409,
         "conflict",
-        `The agent "${agentId}" is a placeholder and cannot run yet.`
+        `The agent "${agentId}" is a placeholder and cannot run yet.`,
       )
     }
     let text: string | undefined
@@ -389,7 +389,7 @@ export function runRoutes(deps: {
           ...(model === null ? {} : { model }),
           ...(body.effort === undefined ? {} : { effort: body.effort }),
         },
-        body.attachments ?? []
+        body.attachments ?? [],
       )
       const created: RunResponse = {
         run: { ...toApiRun(run), attachments: claimed.map(toApiAttachment) },
@@ -410,7 +410,7 @@ export function runRoutes(deps: {
             : later
               ? "unavailable"
               : "conflict",
-          error.message
+          error.message,
         )
       }
       throw error
@@ -432,7 +432,7 @@ export function runRoutes(deps: {
         const limit = positiveInteger(
           "limit",
           url.searchParams.get("limit"),
-          200
+          200,
         )
         const before = parseCursor(url.searchParams.get("before"))
         const filter = parseFilterQuery(url)
@@ -441,7 +441,7 @@ export function runRoutes(deps: {
           throw new HttpError(
             404,
             "not_found",
-            `No agent with id "${agentId}".`
+            `No agent with id "${agentId}".`,
           )
         }
         const triggerQuery = url.searchParams.get("trigger")
@@ -453,7 +453,7 @@ export function runRoutes(deps: {
           throw new HttpError(
             400,
             "bad_request",
-            'The query "trigger" must be schedule, webhook, manual, retry or ticket.'
+            'The query "trigger" must be schedule, webhook, manual, retry or ticket.',
           )
         }
         const page = await listAllRuns(deps.db, {
@@ -510,7 +510,7 @@ export function runRoutes(deps: {
         const body: RunDetailResponse = {
           run: run ?? toApiRun(found.run),
           steps: found.steps.map((step) =>
-            toApiStep(step, deps.registry.getAgent(found.run.agentId))
+            toApiStep(step, deps.registry.getAgent(found.run.agentId)),
           ),
           retries: await listRetries(deps.db, id),
           chain: (await listChain(deps.db, found.run.chain)).map((entry) => ({
@@ -524,8 +524,8 @@ export function runRoutes(deps: {
               : toApiFailedRequest(
                   await readModelRequest(
                     deps.db,
-                    found.run.failureCause.requestId
-                  )
+                    found.run.failureCause.requestId,
+                  ),
                 ),
         }
         return json(body)
@@ -542,12 +542,12 @@ export function runRoutes(deps: {
         const limit = positiveInteger(
           "limit",
           url.searchParams.get("limit"),
-          200
+          200,
         )
         const before = positiveInteger(
           "before",
           url.searchParams.get("before"),
-          maxRunNumber
+          maxRunNumber,
         )
         const filter = parseFilterQuery(url)
         const page = await listRuns(deps.db, id, { limit, before })

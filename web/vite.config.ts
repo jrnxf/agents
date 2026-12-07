@@ -1,6 +1,6 @@
-import { resolve } from "node:path"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
+import { resolve } from "node:path"
 import { defineConfig } from "vite"
 
 // The service listens here by default. `/api` carries the JSON routes and the

@@ -2,11 +2,13 @@
 // VAPID key pair, web-push encrypts the payload (aes128gcm), and the push
 // service of the browser vendor hands it to the phone.
 
-import type { Agent } from "node:https"
 import * as webpush from "web-push"
 
-import type { Db } from "../db/pool"
 import { listPushSubscriptions, removePushSubscription } from "../db/push"
+
+import type { Agent } from "node:https"
+
+import type { Db } from "../db/pool"
 import type { Notification, NotificationChannel } from "./channel"
 
 export type VapidDetails = {
@@ -116,7 +118,7 @@ export function createWebPushChannel(options: {
       // alert is gone with no trace (host test, 2026-12-04).
       if (subscriptions.length === 0) {
         log(
-          `A Web Push send reached no device: no device has notifications on. Lost: ${notification.title}`
+          `A Web Push send reached no device: no device has notifications on. Lost: ${notification.title}`,
         )
         return
       }
@@ -141,14 +143,14 @@ export function createWebPushChannel(options: {
                 await removePushSubscription(db, subscription.endpoint)
               } catch (removeError) {
                 log(
-                  `A Web Push subscription could not be removed after a ${error.statusCode} (${hostOf(subscription.endpoint)}): ${removeError instanceof Error ? removeError.message : "unknown error"}`
+                  `A Web Push subscription could not be removed after a ${error.statusCode} (${hostOf(subscription.endpoint)}): ${removeError instanceof Error ? removeError.message : "unknown error"}`,
                 )
                 return
               }
               // The host of the push service only: the path of the endpoint
               // is the address of the device.
               log(
-                `A Web Push subscription was removed: the push service answered ${error.statusCode} (${hostOf(subscription.endpoint)}). That device gets no alert until notifications are turned on there again.`
+                `A Web Push subscription was removed: the push service answered ${error.statusCode} (${hostOf(subscription.endpoint)}). That device gets no alert until notifications are turned on there again.`,
               )
               return
             }
@@ -160,10 +162,10 @@ export function createWebPushChannel(options: {
                   : error instanceof Error
                     ? error.message
                     : "unknown error"
-              }`
+              }`,
             )
           }
-        })
+        }),
       )
     },
   }

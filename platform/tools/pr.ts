@@ -9,6 +9,7 @@
 
 import { z } from "zod"
 
+import { githubAppVariables } from "../config"
 import {
   defineTool,
   KnownResult,
@@ -21,7 +22,6 @@ import {
   type ToolContext,
   type ToolRepository,
 } from "../define"
-import { githubAppVariables } from "../config"
 import { bundleLimits } from "../repo/intake"
 import { SandboxError } from "../sandbox/types"
 import { follow, logFolder, REPO, sandboxOf } from "./sandbox"
@@ -67,7 +67,7 @@ const closingKeyword = new RegExp(
     String.raw`|(?:[\w.-]+\/[\w.-]+)?#\d+` +
     String.raw`|GH-\d+` +
     String.raw`|(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)`,
-  "i"
+  "i",
 )
 
 /** The first closing keyword with its issue reference in a text, or null. */
@@ -90,7 +90,7 @@ function refuseClosingKeywords(text: { title: string; body: string }): void {
     const found = findClosingKeyword(value)
     if (found !== null) {
       throw new ToolError(
-        `${place} holds "${found}". A closing keyword before an issue reference would close that issue when the pull request merges. Reword it (for example "for #12" or "see #12", and put no link right after the keyword), then call ${NAME} again.`
+        `${place} holds "${found}". A closing keyword before an issue reference would close that issue when the pull request merges. Reword it (for example "for #12" or "see #12", and put no link right after the keyword), then call ${NAME} again.`,
       )
     }
   }
@@ -100,7 +100,7 @@ function repositoryOf(context: ToolContext): ToolRepository {
   const repository = sandboxOf(NAME, context).repository
   if (repository === undefined) {
     throw new Error(
-      `${NAME} needs the GitHub App and the clone of the run, and this run has neither.`
+      `${NAME} needs the GitHub App and the clone of the run, and this run has neither.`,
     )
   }
   return repository
@@ -110,7 +110,7 @@ function repositoryOf(context: ToolContext): ToolRepository {
 // service reads only its bytes, and checks them in its mirror.
 async function bundleOf(
   context: ToolContext,
-  base: string
+  base: string,
 ): Promise<Uint8Array> {
   const sandbox = sandboxOf(NAME, context)
   // Its own command id: the approval view and the handler each make one.
@@ -126,7 +126,7 @@ async function bundleOf(
       `if [ "$head" = "${base}" ]; then echo "no new commit"; exit 4; fi`,
       `git bundle create --quiet ${file} ${base}..HEAD`,
     ].join("\n"),
-    { timeoutSeconds: prLimits.bundleSec }
+    { timeoutSeconds: prLimits.bundleSec },
   )
   const status = await follow(sandbox, commandId, prLimits.bundleSec, {
     signal: context.signal,
@@ -135,11 +135,11 @@ async function bundleOf(
     const output = status.output.trim().split("\n").slice(-5).join(" ")
     if (status.state === "ended" && status.exitCode === 4) {
       throw new ToolError(
-        `The workspace has no commit after the base commit ${base}. Commit the work in ${REPO} first, then call ${NAME} again.`
+        `The workspace has no commit after the base commit ${base}. Commit the work in ${REPO} first, then call ${NAME} again.`,
       )
     }
     throw new ToolError(
-      `The bundle of the commits in ${REPO} failed: ${output}`
+      `The bundle of the commits in ${REPO} failed: ${output}`,
     )
   }
   let bytes: Uint8Array | undefined
@@ -148,7 +148,7 @@ async function bundleOf(
   } catch (error) {
     if (error instanceof SandboxError && error.code === "too_large") {
       throw new ToolError(
-        `The commits are larger than ${prLimits.maxBundleBytes / 1024 / 1024} MiB as a bundle. Make the change smaller.`
+        `The commits are larger than ${prLimits.maxBundleBytes / 1024 / 1024} MiB as a bundle. Make the change smaller.`,
       )
     }
     throw error
@@ -162,7 +162,7 @@ async function bundleOf(
 // What the handler refuses. Nothing was written to GitHub then.
 function refuseCall(reason: string): never {
   throw new ToolError(
-    `${reason} Nothing was written to GitHub. Call ${NAME} again so the owner can review the current commit.`
+    `${reason} Nothing was written to GitHub. Call ${NAME} again so the owner can review the current commit.`,
   )
 }
 
@@ -182,13 +182,13 @@ const targetShape = z.object({
  */
 function approvedWork(
   text: { title: string; body: string },
-  context: ToolContext
+  context: ToolContext,
 ): { commit: string; target: PullRequestTarget } {
   const approval = context.approvedCall
   if (approval === undefined) {
     // Also with the `auto` policy: no rule of the agent can skip the owner.
     refuseCall(
-      `${NAME} has no approval of the owner for this call, and it runs only with one, whatever the policy of the agent says.`
+      `${NAME} has no approval of the owner for this call, and it runs only with one, whatever the policy of the agent says.`,
     )
   }
   if (approval.commit === null) {
@@ -198,7 +198,7 @@ function approvedWork(
   if (!target.success) {
     // Only a card from before the PR update task has no target.
     refuseCall(
-      "The approval of this call names no branch and no mode, because the card is from before an update of the service. Call pr.open again."
+      "The approval of this call names no branch and no mode, because the card is from before an update of the service. Call pr.open again.",
     )
   }
   const card = input.safeParse(approval.input)
@@ -208,7 +208,7 @@ function approvedWork(
     card.data.body !== text.body
   ) {
     refuseCall(
-      "The title or the body of this call differs from the approved card."
+      "The title or the body of this call differs from the approved card.",
     )
   }
   return { commit: approval.commit, target: target.data }
@@ -221,7 +221,7 @@ function approvedWork(
  */
 function modeOf(
   repository: ToolRepository,
-  record: GitHubRecord
+  record: GitHubRecord,
 ): PullRequestMode {
   return repository.ticket === null && record.branchHead !== null
     ? "update"
@@ -230,7 +230,7 @@ function modeOf(
 
 function targetOf(
   mode: PullRequestMode,
-  record: GitHubRecord
+  record: GitHubRecord,
 ): PullRequestTarget {
   return {
     mode,
@@ -247,7 +247,7 @@ function targetOf(
 // update mode lists the files that changed since the pushed commit.
 async function prepare(
   text: { title: string; body: string },
-  context: ToolContext
+  context: ToolContext,
 ): Promise<{
   repository: ToolRepository
   target: PullRequestTarget
@@ -266,12 +266,12 @@ async function prepare(
           context.toolCall.id,
           await bundleOf(context, repository.baseCommit),
           from,
-          context.signal
+          context.signal,
         )
       : await repository.imported(approved.commit, from, context.signal)
   if (mode === "create" && work.files.length === 0) {
     throw new ToolError(
-      "The commits of the workspace change no file, so there is nothing to open a pull request for."
+      "The commits of the workspace change no file, so there is nothing to open a pull request for.",
     )
   }
   return { repository, target: targetOf(mode, record), work }
@@ -350,7 +350,7 @@ function card(
   text: { title: string; body: string },
   target: PullRequestTarget,
   work: Received,
-  live: LiveBranch
+  live: LiveBranch,
 ) {
   return {
     ...cardText(target, live),
@@ -401,11 +401,11 @@ export function createPrOpenTool() {
         const pull = await repository.pullRequest(target.pullRequest)
         if (pull.state !== "open") {
           throw new ToolError(
-            `The pull request #${pull.number} is ${pull.state}. Start a new run for more changes.`
+            `The pull request #${pull.number} is ${pull.state}. Start a new run for more changes.`,
           )
         }
         throw new KnownResult(
-          `The pull request #${pull.number} of this chat holds these commits already, so nothing was written: ${pull.url}`
+          `The pull request #${pull.number} of this chat holds these commits already, so nothing was written: ${pull.url}`,
         )
       }
       return card(text, target, work, live)
@@ -435,7 +435,7 @@ export function createPrOpenTool() {
         const now = targetOf(modeOf(repository, record), record)
         if (!sameTarget(now, target)) {
           throw new ToolError(
-            `The pull request of this chat changed after the approval. Call ${NAME} again.`
+            `The pull request of this chat changed after the approval. Call ${NAME} again.`,
           )
         }
         const from = target.mode === "update" ? record.pushedCommit : null
@@ -447,7 +447,7 @@ export function createPrOpenTool() {
               text,
               call,
               target,
-              context.signal
+              context.signal,
             )
       } catch (error) {
         // The stop itself is thrown only before the first write that anyone

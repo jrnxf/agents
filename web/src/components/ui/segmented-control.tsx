@@ -2,8 +2,8 @@
 
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
-import * as React from "react"
 import { cn } from "cn"
+import * as React from "react"
 
 export type SegmentedControlSize = "default" | "lg" | "sm"
 
@@ -43,7 +43,7 @@ export function SegmentedControl({
     ),
     className: cn(
       "relative z-0 flex w-fit items-center justify-center gap-0.5 rounded-lg bg-muted p-0.5",
-      className
+      className,
     ),
     "data-size": size,
     "data-slot": "segmented-control",
@@ -82,7 +82,7 @@ export function SegmentedControlItem({
       "[:has(>[data-slot=segmented-control-indicator]:not([hidden]))>&]:bg-transparent! [:has(>[data-slot=segmented-control-indicator]:not([hidden]))>&]:shadow-none!",
       segmentedControlItemLayoutClassName,
       segmentedControlItemSizeClassNames[resolvedSize],
-      className
+      className,
     ),
     "data-size": resolvedSize,
     "data-slot": "segmented-control-item",
@@ -107,7 +107,7 @@ const observedAttributes: string[] = [
 
 const MAX_LAYOUT_ROUNDING_ERROR = 2
 
-interface ActiveItemRect {
+type ActiveItemRect = {
   height: number
   left: number
   top: number
@@ -116,7 +116,7 @@ interface ActiveItemRect {
 
 function isSameRect(
   a: ActiveItemRect | null,
-  b: ActiveItemRect | null
+  b: ActiveItemRect | null,
 ): boolean {
   return (
     a?.left === b?.left &&
@@ -214,7 +214,7 @@ function SegmentedControlIndicator(): React.ReactElement {
       aria-hidden="true"
       className={cn(
         "pointer-events-none absolute top-0 left-0 -z-1 h-(--active-item-height) w-(--active-item-width) translate-x-(--active-item-left) translate-y-(--active-item-top) transition-[width,height,translate] duration-200 ease-in-out motion-reduce:transition-none",
-        segmentedControlIndicatorSurfaceClassName
+        segmentedControlIndicatorSurfaceClassName,
       )}
       data-slot="segmented-control-indicator"
       hidden={!rect}

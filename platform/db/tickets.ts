@@ -17,10 +17,8 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm"
-import type { PoolClient } from "pg"
 
 import { claimMoveOnRunEnd, type ClaimMove } from "../tickets/claim-moves"
-import { notifyTicketChangeIn } from "./ticket-changes"
 import { ticketRevision } from "../tickets/revision"
 import { run, type Db, type Orm } from "./pool"
 import {
@@ -37,6 +35,9 @@ import {
   ticketListItems,
   ticketLists,
 } from "./schema"
+import { notifyTicketChangeIn } from "./ticket-changes"
+
+import type { PoolClient } from "pg"
 
 // The advisory lock of the loop. A claim and a retry take it for their
 // transaction, so two ticks cannot each claim a ticket (spec 5.2). The number
@@ -50,7 +51,11 @@ export type TicketListState = "pending" | "approved" | "denied" | "closed"
  * again from the loop, and its list counts it as ended.
  */
 export type TicketClaimState =
-  "running" | "pr_open" | "needs_human" | "done" | "released"
+  | "running"
+  | "pr_open"
+  | "needs_human"
+  | "done"
+  | "released"
 
 /** A blocker of a ticket. It can be in another repository. */
 export type PinnedBlocker = {
@@ -128,7 +133,11 @@ export type TicketClaim = {
  * ticket changed since the approval.
  */
 export type ClaimRefusal =
-  "claimed" | "busy" | "not_approved" | "cancelled" | "stopped"
+  | "claimed"
+  | "busy"
+  | "not_approved"
+  | "cancelled"
+  | "stopped"
 
 export type NewTicketClaim = {
   listId: string
@@ -179,7 +188,7 @@ type ItemRow = Omit<typeof ticketListItems.$inferSelect, "blockedBy"> & {
 }
 
 function toItemRow(
-  row: Omit<ItemRow, "blockedBy"> & { blockedBy: unknown }
+  row: Omit<ItemRow, "blockedBy"> & { blockedBy: unknown },
 ): ItemRow {
   return { ...row, blockedBy: row.blockedBy as PinnedBlocker[] }
 }
@@ -228,14 +237,14 @@ function toClaim(row: ClaimRow): TicketClaim {
 // The tickets of these lists, in list order.
 async function readItems(
   orm: Orm,
-  listIds: readonly string[]
+  listIds: readonly string[],
 ): Promise<ItemRow[]> {
   const rows = await run(
     orm
       .select(itemFields)
       .from(ticketListItems)
       .where(inArray(ticketListItems.listId, [...listIds]))
-      .orderBy(ticketListItems.listId, ticketListItems.position)
+      .orderBy(ticketListItems.listId, ticketListItems.position),
   )
   return rows.map(toItemRow)
 }
@@ -244,7 +253,7 @@ async function readItems(
 async function closeLists(
   tx: Orm,
   repository: string,
-  state: "pending" | "approved"
+  state: "pending" | "approved",
 ): Promise<void> {
   await run(
     tx
@@ -257,9 +266,9 @@ async function closeLists(
       .where(
         and(
           eq(ticketLists.repository, repository),
-          eq(ticketLists.state, state)
-        )
-      )
+          eq(ticketLists.state, state),
+        ),
+      ),
   )
 }
 
@@ -267,7 +276,7 @@ async function closeLists(
 function claimIs(repository: string, issueNumber: number): SQL | undefined {
   return and(
     eq(ticketClaims.repository, repository),
-    eq(ticketClaims.issueNumber, issueNumber)
+    eq(ticketClaims.issueNumber, issueNumber),
   )
 }
 
@@ -275,8 +284,8 @@ function claimIs(repository: string, issueNumber: number): SQL | undefined {
 async function hasRunningClaim(orm: Orm): Promise<boolean> {
   const { rows } = await run(
     orm.execute<{ busy: boolean }>(
-      sql`SELECT EXISTS (SELECT 1 FROM ${ticketClaims} WHERE state = 'running') AS busy`
-    )
+      sql`SELECT EXISTS (SELECT 1 FROM ${ticketClaims} WHERE state = 'running') AS busy`,
+    ),
   )
   return rows[0]?.busy === true
 }
@@ -288,7 +297,7 @@ async function hasRunningClaim(orm: Orm): Promise<boolean> {
  */
 export async function insertTicketList(
   db: Db,
-  list: NewTicketList
+  list: NewTicketList,
 ): Promise<TicketList> {
   if (list.items.length === 0) {
     throw new Error("A ticket list needs at least one ticket.")
@@ -302,7 +311,7 @@ export async function insertTicketList(
       tx
         .insert(ticketLists)
         .values({ repository: list.repository, specIssue: list.specIssue })
-        .returning()
+        .returning(),
     )
     if (!row) throw new Error("The insert of the ticket list returned no row.")
     const items: ItemRow[] = []
@@ -320,7 +329,7 @@ export async function insertTicketList(
             body: item.body,
             blockedBy: item.blockedBy,
           })
-          .returning(itemFields)
+          .returning(itemFields),
       )
       if (!inserted) throw new Error("The insert of a ticket returned no row.")
       items.push(toItemRow(inserted))
@@ -334,10 +343,10 @@ export async function insertTicketList(
 /** A list with its tickets in list order, or null. */
 export async function getTicketList(
   db: Db,
-  listId: string
+  listId: string,
 ): Promise<TicketList | null> {
   const [row] = await run(
-    db.orm.select().from(ticketLists).where(eq(ticketLists.id, listId))
+    db.orm.select().from(ticketLists).where(eq(ticketLists.id, listId)),
   )
   if (!row) return null
   return toList(row, await readItems(db.orm, [listId]))
@@ -346,20 +355,20 @@ export async function getTicketList(
 /** The repository of a ticket list, or null when no list has the id. */
 export async function ticketListRepository(
   db: Db,
-  listId: string
+  listId: string,
 ): Promise<string | null> {
   const [row] = await run(
     db.orm
       .select({ repository: ticketLists.repository })
       .from(ticketLists)
-      .where(eq(ticketLists.id, listId))
+      .where(eq(ticketLists.id, listId)),
   )
   return row?.repository ?? null
 }
 
 async function itemsOf(
   db: Db,
-  listIds: readonly string[]
+  listIds: readonly string[],
 ): Promise<Map<string, ItemRow[]>> {
   const byList = new Map<string, ItemRow[]>()
   if (listIds.length === 0) return byList
@@ -378,7 +387,7 @@ async function itemsOf(
  */
 export async function listTicketLists(
   db: Db,
-  options: { state?: TicketListState; limit?: number } = {}
+  options: { state?: TicketListState; limit?: number } = {},
 ): Promise<TicketList[]> {
   const ranked = db.orm
     .select({
@@ -392,7 +401,7 @@ export async function listTicketLists(
     .where(
       options.state === undefined
         ? undefined
-        : eq(ticketLists.state, options.state)
+        : eq(ticketLists.state, options.state),
     )
     .as("l")
   const rows = await run(
@@ -402,14 +411,14 @@ export async function listTicketLists(
       .where(
         or(
           lte(ranked.rank, options.limit ?? 50),
-          inArray(ranked.state, ["pending", "approved"])
-        )
+          inArray(ranked.state, ["pending", "approved"]),
+        ),
       )
-      .orderBy(desc(ranked.createdAt), ranked.id)
+      .orderBy(desc(ranked.createdAt), ranked.id),
   )
   const items = await itemsOf(
     db,
-    rows.map((row) => row.id)
+    rows.map((row) => row.id),
   )
   return rows.map((row) => toList(row, items.get(row.id) ?? []))
 }
@@ -458,7 +467,7 @@ export type AnswerResult =
 function keptProblem(
   repository: string,
   items: ItemRow[],
-  kept: number[]
+  kept: number[],
 ): string | null {
   const numbers = new Set(items.map((item) => item.issueNumber))
   const unknown = kept.filter((n) => !numbers.has(n))
@@ -473,7 +482,7 @@ function keptProblem(
       (b) =>
         b.repository.toLowerCase() === repository.toLowerCase() &&
         numbers.has(b.number) &&
-        !keep.has(b.number)
+        !keep.has(b.number),
     )
     if (missing.length > 0) {
       return `#${item.issueNumber} waits on ${missing.map((b) => `#${b.number}`).join(", ")}, so keep ${missing.length === 1 ? "it" : "them"} too or leave #${item.issueNumber} out.`
@@ -491,7 +500,7 @@ function keptProblem(
  */
 export async function answerTicketList(
   db: Db,
-  answer: TicketListAnswer
+  answer: TicketListAnswer,
 ): Promise<AnswerResult> {
   const result = await inTransaction<AnswerResult>(db, async (client) => {
     const tx = ormOf(client)
@@ -503,7 +512,7 @@ export async function answerTicketList(
         .select()
         .from(ticketLists)
         .where(eq(ticketLists.id, answer.listId))
-        .for("update")
+        .for("update"),
     )
     if (!row) return { answered: false, reason: "not_found" }
     const state = row.state as TicketListState
@@ -546,9 +555,9 @@ export async function answerTicketList(
             .where(
               and(
                 eq(ticketListItems.listId, row.id),
-                inArray(ticketListItems.issueNumber, leftOut)
-              )
-            )
+                inArray(ticketListItems.issueNumber, leftOut),
+              ),
+            ),
         )
       }
     }
@@ -562,7 +571,7 @@ export async function answerTicketList(
           version: sql`${ticketLists.version} + 1`,
         })
         .where(eq(ticketLists.id, row.id))
-        .returning()
+        .returning(),
     )
     if (!answered) throw new Error("The answer of the list returned no row.")
     const items = await readItems(tx, [row.id])
@@ -578,7 +587,7 @@ export async function answerTicketList(
  */
 export async function takeLoopLock(client: PoolClient): Promise<void> {
   await run(
-    ormOf(client).execute(sql`SELECT pg_advisory_xact_lock(${LOOP_LOCK_KEY})`)
+    ormOf(client).execute(sql`SELECT pg_advisory_xact_lock(${LOOP_LOCK_KEY})`),
   )
 }
 
@@ -586,10 +595,10 @@ export async function takeLoopLock(client: PoolClient): Promise<void> {
 export async function getTicketClaim(
   db: Db,
   repository: string,
-  issueNumber: number
+  issueNumber: number,
 ): Promise<TicketClaim | null> {
   const [row] = await run(
-    db.orm.select().from(ticketClaims).where(claimIs(repository, issueNumber))
+    db.orm.select().from(ticketClaims).where(claimIs(repository, issueNumber)),
   )
   return row ? toClaim(row) : null
 }
@@ -611,10 +620,10 @@ async function lockListedTicket(tx: Orm, listId: string, issueNumber: number) {
       .where(
         and(
           eq(ticketLists.id, listId),
-          eq(ticketListItems.issueNumber, issueNumber)
-        )
+          eq(ticketListItems.issueNumber, issueNumber),
+        ),
       )
-      .for("share", { of: [ticketLists, ticketListItems] })
+      .for("share", { of: [ticketLists, ticketListItems] }),
   )
   return row
 }
@@ -629,7 +638,7 @@ async function lockListedTicket(tx: Orm, listId: string, issueNumber: number) {
  */
 export async function claimTicket(
   db: Db,
-  claim: NewTicketClaim
+  claim: NewTicketClaim,
 ): Promise<ClaimResult> {
   const result = await inTransaction<ClaimResult>(db, async (client) => {
     const tx = ormOf(client)
@@ -637,7 +646,7 @@ export async function claimTicket(
     const ticket = await lockListedTicket(tx, claim.listId, claim.issueNumber)
     if (!ticket) {
       throw new Error(
-        `The issue ${claim.issueNumber} is not on the ticket list ${claim.listId}.`
+        `The issue ${claim.issueNumber} is not on the ticket list ${claim.listId}.`,
       )
     }
     if (ticket.state !== "approved") {
@@ -655,8 +664,8 @@ export async function claimTicket(
           EXISTS (SELECT 1 FROM ${ticketClaims}
                   WHERE repository = ${ticket.repository}
                     AND issue_number = ${claim.issueNumber}) AS claimed,
-          EXISTS (SELECT 1 FROM ${ticketClaims} WHERE state = 'running') AS busy`
-      )
+          EXISTS (SELECT 1 FROM ${ticketClaims} WHERE state = 'running') AS busy`,
+      ),
     )
     if (held[0]?.claimed) return { claimed: false, reason: "claimed" }
     if (held[0]?.busy) return { claimed: false, reason: "busy" }
@@ -679,7 +688,7 @@ export async function claimTicket(
           listId: claim.listId,
           runId: created.id,
         })
-        .returning()
+        .returning(),
     )
     if (!row) throw new Error("The insert of the claim returned no row.")
     await notifyTicketChangeIn(client, "claim")
@@ -691,14 +700,14 @@ export async function claimTicket(
 /** The claims of the tickets of these repositories. */
 export async function listTicketClaims(
   db: Db,
-  repositories: readonly string[]
+  repositories: readonly string[],
 ): Promise<TicketClaim[]> {
   if (repositories.length === 0) return []
   const rows = await run(
     db.orm
       .select()
       .from(ticketClaims)
-      .where(inArray(ticketClaims.repository, [...repositories]))
+      .where(inArray(ticketClaims.repository, [...repositories])),
   )
   return rows.map(toClaim)
 }
@@ -720,7 +729,7 @@ export async function loopHasLiveRun(db: Db): Promise<boolean> {
  */
 export async function releasedBlockers(
   db: Db,
-  listIds: readonly string[]
+  listIds: readonly string[],
 ): Promise<Map<string, Set<string>>> {
   const released = new Map<string, Set<string>>()
   if (listIds.length === 0) return released
@@ -735,9 +744,9 @@ export async function releasedBlockers(
         and(
           inArray(ticketCards.listId, [...listIds]),
           eq(ticketCards.state, "answered"),
-          eq(ticketCards.answer, "release")
-        )
-      )
+          eq(ticketCards.answer, "release"),
+        ),
+      ),
   )
   for (const row of rows) {
     const set = released.get(row.listId) ?? new Set<string>()
@@ -754,7 +763,7 @@ export async function releasedBlockers(
  */
 export async function stopTicket(
   db: Db,
-  stop: { listId: string; issueNumber: number; reason: string }
+  stop: { listId: string; issueNumber: number; reason: string },
 ): Promise<boolean> {
   const stopped = await inTransaction<boolean>(db, async (client) => {
     const tx = ormOf(client)
@@ -779,13 +788,13 @@ export async function stopTicket(
                 .where(
                   and(
                     eq(ticketClaims.repository, ticketLists.repository),
-                    eq(ticketClaims.issueNumber, ticketListItems.issueNumber)
-                  )
-                )
-            )
-          )
+                    eq(ticketClaims.issueNumber, ticketListItems.issueNumber),
+                  ),
+                ),
+            ),
+          ),
         )
-        .returning({ issueNumber: ticketListItems.issueNumber })
+        .returning({ issueNumber: ticketListItems.issueNumber }),
     )
     if (rows.length === 0) return false
     await notifyTicketChangeIn(client, "list")
@@ -801,7 +810,7 @@ export async function stopTicket(
  */
 export async function closeEndedTicketList(
   db: Db,
-  listId: string
+  listId: string,
 ): Promise<boolean> {
   const closed = await inTransaction<boolean>(db, async (client) => {
     const tx = ormOf(client)
@@ -813,15 +822,15 @@ export async function closeEndedTicketList(
         ticketClaims,
         and(
           eq(ticketClaims.repository, ticketLists.repository),
-          eq(ticketClaims.issueNumber, ticketListItems.issueNumber)
-        )
+          eq(ticketClaims.issueNumber, ticketListItems.issueNumber),
+        ),
       )
       .where(
         and(
           eq(ticketListItems.listId, ticketLists.id),
           isNull(ticketListItems.cancelledAt),
-          sql`COALESCE(${ticketClaims.state}, '') NOT IN ('done', 'released')`
-        )
+          sql`COALESCE(${ticketClaims.state}, '') NOT IN ('done', 'released')`,
+        ),
       )
     const rows = await run(
       tx
@@ -835,10 +844,10 @@ export async function closeEndedTicketList(
           and(
             eq(ticketLists.id, listId),
             eq(ticketLists.state, "approved"),
-            notExists(open)
-          )
+            notExists(open),
+          ),
         )
-        .returning({ id: ticketLists.id })
+        .returning({ id: ticketLists.id }),
     )
     if (rows.length === 0) return false
     await notifyTicketChangeIn(client, "list")
@@ -856,7 +865,7 @@ export async function closeEndedTicketList(
 export async function settleTicketClaimIn(
   client: PoolClient,
   ended: RunRecord,
-  resultUrl: string | null
+  resultUrl: string | null,
 ): Promise<TicketClaim | null> {
   if (ended.trigger.kind !== "ticket") return null
   if (
@@ -871,15 +880,18 @@ export async function settleTicketClaimIn(
       .select()
       .from(ticketClaims)
       .where(
-        and(eq(ticketClaims.runId, ended.id), eq(ticketClaims.state, "running"))
+        and(
+          eq(ticketClaims.runId, ended.id),
+          eq(ticketClaims.state, "running"),
+        ),
       )
-      .for("update")
+      .for("update"),
   )
   if (!claim) return null
   const move = claimMoveOnRunEnd(
     { state: ended.state, number: ended.number },
     claim.repository,
-    resultUrl
+    resultUrl,
   )
   return writeMove(client, claim, move)
 }
@@ -887,7 +899,7 @@ export async function settleTicketClaimIn(
 async function writeMove(
   client: PoolClient,
   claim: ClaimRow,
-  move: ClaimMove
+  move: ClaimMove,
 ): Promise<TicketClaim> {
   const prUrl = move.state === "pr_open" ? move.prUrl : null
   const [row] = await run(
@@ -900,7 +912,7 @@ async function writeMove(
         updatedAt: sql`now()`,
       })
       .where(claimIs(claim.repository, claim.issueNumber))
-      .returning()
+      .returning(),
   )
   if (!row) throw new Error("The move of the claim returned no row.")
   await notifyTicketChangeIn(client, "claim")
@@ -915,7 +927,7 @@ export type OpenPullRequestClaim = TicketClaim & {
 
 /** The claims at `pr_open`, of every repository (spec 5.2 step 1). */
 export async function listOpenPullRequestClaims(
-  db: Db
+  db: Db,
 ): Promise<OpenPullRequestClaim[]> {
   const rows = await run(
     db.orm
@@ -923,7 +935,7 @@ export async function listOpenPullRequestClaims(
       .from(ticketClaims)
       .innerJoin(runs, eq(runs.id, ticketClaims.runId))
       .where(eq(ticketClaims.state, "pr_open"))
-      .orderBy(ticketClaims.repository, ticketClaims.issueNumber)
+      .orderBy(ticketClaims.repository, ticketClaims.issueNumber),
   )
   return rows.map((row) => ({
     ...toClaim(row),
@@ -939,7 +951,7 @@ export async function listOpenPullRequestClaims(
 export async function movePullRequestClaim(
   db: Db,
   claim: Pick<TicketClaim, "repository" | "issueNumber" | "runId">,
-  move: Exclude<ClaimMove, { state: "pr_open" }>
+  move: Exclude<ClaimMove, { state: "pr_open" }>,
 ): Promise<TicketClaim | null> {
   const moved = await inTransaction<TicketClaim | null>(db, async (client) => {
     const [row] = await run(
@@ -950,10 +962,10 @@ export async function movePullRequestClaim(
           and(
             claimIs(claim.repository, claim.issueNumber),
             eq(ticketClaims.runId, claim.runId),
-            eq(ticketClaims.state, "pr_open")
-          )
+            eq(ticketClaims.state, "pr_open"),
+          ),
         )
-        .for("update")
+        .for("update"),
     )
     if (!row) return null
     return writeMove(client, row, move)
@@ -976,7 +988,7 @@ export type RetryClaimResult =
 // Locks a claim at `needs_human` with the attempt that the owner saw.
 async function lockAnswerableClaim(
   tx: Orm,
-  key: { repository: string; issueNumber: number; attempt: number }
+  key: { repository: string; issueNumber: number; attempt: number },
 ): Promise<
   | { ok: true; row: ClaimRow }
   | { ok: false; reason: "not_found" | "moved"; claim?: TicketClaim }
@@ -986,7 +998,7 @@ async function lockAnswerableClaim(
       .select()
       .from(ticketClaims)
       .where(claimIs(key.repository, key.issueNumber))
-      .for("update")
+      .for("update"),
   )
   if (!row) return { ok: false, reason: "not_found" }
   if (row.state !== "needs_human" || row.attempt !== key.attempt) {
@@ -1011,7 +1023,7 @@ export async function retryTicketClaim(
     attempt: number
     listId: string
     run: Omit<NewRun, "trigger" | "retryOf" | "fork" | "ticket">
-  }
+  },
 ): Promise<RetryClaimResult> {
   const result = await inTransaction<RetryClaimResult>(db, async (client) => {
     const tx = ormOf(client)
@@ -1058,7 +1070,7 @@ export async function retryTicketClaim(
           updatedAt: sql`now()`,
         })
         .where(claimIs(retry.repository, retry.issueNumber))
-        .returning()
+        .returning(),
     )
     if (!row) throw new Error("The retry of the claim returned no row.")
     await notifyTicketChangeIn(client, "claim")
@@ -1075,7 +1087,7 @@ export async function retryTicketClaim(
  */
 export async function releaseTicketClaim(
   db: Db,
-  key: { repository: string; issueNumber: number; attempt: number }
+  key: { repository: string; issueNumber: number; attempt: number },
 ): Promise<
   | { released: true; claim: TicketClaim }
   | { released: false; reason: "not_found" | "moved"; claim?: TicketClaim }
@@ -1095,7 +1107,7 @@ export async function releaseTicketClaim(
         .update(ticketClaims)
         .set({ state: "released", reason: null, updatedAt: sql`now()` })
         .where(claimIs(key.repository, key.issueNumber))
-        .returning()
+        .returning(),
     )
     if (!row) throw new Error("The release of the claim returned no row.")
     await notifyTicketChangeIn(client, "claim")
@@ -1106,7 +1118,9 @@ export async function releaseTicketClaim(
 
 /** How a blocker closed with no merged pull request (spec 5.4). */
 export type CardCloseReason =
-  "not_planned" | "duplicate" | "no_merged_pull_request"
+  | "not_planned"
+  | "duplicate"
+  | "no_merged_pull_request"
 
 export type TicketCardState = "pending" | "answered" | "closed"
 
@@ -1167,7 +1181,7 @@ function dependentsOf(items: readonly ItemRow[], nodeId: string): number[] {
 function toCard(
   row: CardRow,
   repository: string,
-  items: readonly ItemRow[]
+  items: readonly ItemRow[],
 ): TicketCard {
   return {
     id: row.id,
@@ -1208,7 +1222,7 @@ export type SeenBlocker = PinnedBlocker & {
 export async function syncBlockerCards(
   db: Db,
   listId: string,
-  blockers: readonly SeenBlocker[]
+  blockers: readonly SeenBlocker[],
 ): Promise<TicketCard[]> {
   if (blockers.length === 0) return []
   let ended = 0
@@ -1221,8 +1235,8 @@ export async function syncBlockerCards(
         .select({ repository: ticketLists.repository })
         .from(ticketLists)
         .where(
-          and(eq(ticketLists.id, listId), eq(ticketLists.state, "approved"))
-        )
+          and(eq(ticketLists.id, listId), eq(ticketLists.state, "approved")),
+        ),
     )
     if (!list) return []
     const asked: CardRow[] = []
@@ -1242,10 +1256,10 @@ export async function syncBlockerCards(
               and(
                 eq(ticketCards.listId, listId),
                 eq(ticketCards.blockerNodeId, blocker.nodeId),
-                ne(ticketCards.state, "closed")
-              )
+                ne(ticketCards.state, "closed"),
+              ),
             )
-            .returning({ id: ticketCards.id })
+            .returning({ id: ticketCards.id }),
         )
         ended += closed.length
         continue
@@ -1269,7 +1283,7 @@ export async function syncBlockerCards(
             },
             setWhere: eq(ticketCards.state, "closed"),
           })
-          .returning()
+          .returning(),
       )
       if (row) asked.push(row)
     }
@@ -1290,7 +1304,7 @@ export async function syncBlockerCards(
  */
 export async function listTicketCards(
   db: Db,
-  options: { state?: TicketCardState } = {}
+  options: { state?: TicketCardState } = {},
 ): Promise<TicketCard[]> {
   const pending = options.state === "pending"
   const rows = await run(
@@ -1306,19 +1320,19 @@ export async function listTicketCards(
           options.state === undefined
             ? undefined
             : eq(ticketCards.state, options.state),
-          pending ? eq(ticketLists.state, "approved") : undefined
-        )
+          pending ? eq(ticketLists.state, "approved") : undefined,
+        ),
       )
       .orderBy(
         ...(pending
           ? [ticketCards.createdAt, ticketCards.id]
-          : [desc(ticketCards.createdAt), desc(ticketCards.id)])
+          : [desc(ticketCards.createdAt), desc(ticketCards.id)]),
       )
-      .limit(200)
+      .limit(200),
   )
   const items = await itemsOf(db, [...new Set(rows.map((row) => row.listId))])
   return rows.map((row) =>
-    toCard(row, row.repository, items.get(row.listId) ?? [])
+    toCard(row, row.repository, items.get(row.listId) ?? []),
   )
 }
 
@@ -1347,7 +1361,7 @@ export type CardAnswerResult =
  */
 export async function answerTicketCard(
   db: Db,
-  answer: TicketCardAnswer
+  answer: TicketCardAnswer,
 ): Promise<CardAnswerResult> {
   const result = await inTransaction<CardAnswerResult>(db, async (client) => {
     const tx = ormOf(client)
@@ -1362,7 +1376,7 @@ export async function answerTicketCard(
         .from(ticketCards)
         .innerJoin(ticketLists, eq(ticketLists.id, ticketCards.listId))
         .where(eq(ticketCards.id, answer.cardId))
-        .for("update", { of: ticketCards })
+        .for("update", { of: ticketCards }),
     )
     if (!row) return { answered: false, reason: "not_found" }
     const state = row.state as TicketCardState
@@ -1393,7 +1407,7 @@ export async function answerTicketCard(
           version: sql`${ticketCards.version} + 1`,
         })
         .where(eq(ticketCards.id, row.id))
-        .returning()
+        .returning(),
     )
     if (!card) throw new Error("The answer of the card returned no row.")
     const items = await readItems(tx, [row.listId])
@@ -1407,7 +1421,7 @@ export async function answerTicketCard(
               eq(ticketListItems.listId, row.listId),
               inArray(
                 ticketListItems.issueNumber,
-                dependentsOf(items, row.blockerNodeId)
+                dependentsOf(items, row.blockerNodeId),
               ),
               isNull(ticketListItems.cancelledAt),
               isNull(ticketListItems.stoppedAt),
@@ -1418,12 +1432,12 @@ export async function answerTicketCard(
                   .where(
                     and(
                       eq(ticketClaims.repository, row.repository),
-                      eq(ticketClaims.issueNumber, ticketListItems.issueNumber)
-                    )
-                  )
-              )
-            )
-          )
+                      eq(ticketClaims.issueNumber, ticketListItems.issueNumber),
+                    ),
+                  ),
+              ),
+            ),
+          ),
       )
     }
     await notifyTicketChangeIn(client, "card")
@@ -1439,7 +1453,7 @@ export async function answerTicketCard(
 export async function ticketRunAgents(
   db: Db,
   repository: string,
-  issueNumber: number
+  issueNumber: number,
 ): Promise<string[]> {
   const rows = await run(
     db.orm
@@ -1449,10 +1463,10 @@ export async function ticketRunAgents(
         and(
           eq(runs.triggerKind, "ticket"),
           sql`lower(${runs.triggerDetail}->>'repository') = ${repository}`,
-          sql`${runs.triggerDetail}->>'issue' = ${String(issueNumber)}`
-        )
+          sql`${runs.triggerDetail}->>'issue' = ${String(issueNumber)}`,
+        ),
       )
-      .orderBy(runs.agentId)
+      .orderBy(runs.agentId),
   )
   return rows.map((row) => row.agentId)
 }
@@ -1479,7 +1493,7 @@ export type TicketKey = { repository: string; issueNumber: number }
  */
 export async function listTicketRuns(
   db: Db,
-  tickets: readonly TicketKey[]
+  tickets: readonly TicketKey[],
 ): Promise<TicketRun[]> {
   if (tickets.length === 0) return []
   const repositories = tickets.map((ticket) => ticket.repository.toLowerCase())
@@ -1501,10 +1515,10 @@ export async function listTicketRuns(
         and(
           eq(runs.triggerKind, "ticket"),
           sql`(lower(${runs.triggerDetail}->>'repository'), ${runs.triggerDetail}->>'issue')
-            IN (SELECT * FROM unnest(${sql.param(repositories)}::text[], ${sql.param(issues)}::text[]))`
-        )
+            IN (SELECT * FROM unnest(${sql.param(repositories)}::text[], ${sql.param(issues)}::text[]))`,
+        ),
       )
-      .orderBy(runs.createdAt, runs.id)
+      .orderBy(runs.createdAt, runs.id),
   )
   return rows.map((row) => ({
     ...row,

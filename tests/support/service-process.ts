@@ -21,7 +21,7 @@ export async function freePort(): Promise<number> {
 
 export async function spawnService(
   entry: string,
-  env: Record<string, string | undefined>
+  env: Record<string, string | undefined>,
 ): Promise<ServiceProcess> {
   const child = Bun.spawn(["bun", entry], {
     env,
@@ -60,7 +60,7 @@ export async function spawnService(
 export async function until<T>(
   what: string,
   check: () => Promise<T | null> | T | null,
-  ms = 90_000
+  ms = 90_000,
 ): Promise<T> {
   const start = Date.now()
   for (;;) {

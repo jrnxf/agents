@@ -7,8 +7,10 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
-import { cn } from "@/lib/utils"
+import { CodeSpans } from "./code-spans"
+import { useRunControls } from "./controls"
 import { causeView, type CauseView, type LimitMeter } from "@/api/failure-cause"
+import { useBudgetOverride } from "@/api/queries"
 import {
   ChainOfThought,
   ChainOfThoughtContent,
@@ -17,17 +19,16 @@ import {
   ChainOfThoughtSteps,
 } from "@/components/ai/chain-of-thought"
 import { Message } from "@/components/ai/message"
+import { panelMotion } from "@/components/ai/panel-motion"
+import { Button } from "@/components/ui/button"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import { panelMotion } from "@/components/ai/panel-motion"
-import { Button } from "@/components/ui/button"
 import { useNow } from "@/hooks/use-now"
-import { useBudgetOverride } from "@/api/queries"
-import { CodeSpans } from "./code-spans"
-import { useRunControls } from "./controls"
+import { cn } from "@/lib/utils"
+
 import type { AnchorRef } from "./pinned-bar"
 import type { FailureContext } from "./retry-card"
 
@@ -61,7 +62,7 @@ export function rawTexts(failure: FailureContext): RawText[] {
   if (detail) out.push({ source: "Detail", text: detail })
   // The same text from two places shows once.
   return out.filter(
-    (raw, i) => out.findIndex((other) => other.text === raw.text) === i
+    (raw, i) => out.findIndex((other) => other.text === raw.text) === i,
   )
 }
 
@@ -69,7 +70,7 @@ export function rawTexts(failure: FailureContext): RawText[] {
 export function causeOf(
   failure: FailureContext,
   step: number | null,
-  now: number
+  now: number,
 ): CauseView | null {
   const { cause, copy } = failure.failure
   if (cause === undefined) return null
@@ -88,7 +89,7 @@ export function causeOf(
 
 function useFailedCauseView(
   failure: FailureContext,
-  step: number | null
+  step: number | null,
 ): CauseView | null {
   return causeOf(failure, step, useNow())
 }
@@ -171,7 +172,7 @@ function Meter({ meter, tone }: { meter: LimitMeter; tone: Tone }) {
               ? "bg-muted-foreground/50"
               : tone === "held"
                 ? "bg-attn-dot"
-                : "bg-destructive"
+                : "bg-destructive",
           )}
           style={{ width: `${meter.value * 100}%` }}
         />
@@ -234,7 +235,7 @@ function CallLine({ view, tone }: { view: CauseView; tone: Tone }) {
           "shrink-0 rounded-full px-1.5 text-[0.6875rem] leading-[1.125rem] font-medium",
           tone === "held"
             ? "bg-attn-soft text-attn"
-            : "bg-destructive/10 text-destructive"
+            : "bg-destructive/10 text-destructive",
         )}
       >
         {tone === "held" ? "Waiting" : "Failed"}
@@ -346,7 +347,7 @@ export function FixCard({
               "inline-flex h-5 items-center rounded-md border px-1.5 text-xs font-medium",
               tone === "held"
                 ? "border-attn/40 text-attn"
-                : "border-destructive/40 text-destructive"
+                : "border-destructive/40 text-destructive",
             )}
           >
             {view.layerLabel}
@@ -415,7 +416,7 @@ export function FixStep(props: React.ComponentProps<typeof FixCard>) {
  */
 export function toolIsFailedCall(
   failure: FailureContext,
-  stepKind: string
+  stepKind: string,
 ): boolean {
   const layer = failure.failure.cause?.layer
   return stepKind === "tool" && (layer === "tool" || layer === "github")

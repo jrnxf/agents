@@ -6,6 +6,7 @@ import {
   pendingApprovalKey,
   type NoteBaseline,
 } from "./approval-note"
+
 import type { StreamStep } from "./sse"
 
 const step = (n: number, state: "pending" | "approved" | null): StreamStep =>
@@ -27,7 +28,7 @@ describe("the note of an answer", () => {
   test("text typed while the approval waits is the note, all of the draft", () => {
     const baseline = nextBaseline(none, "step-2", "Skip the blogs")
     expect(approvalNote("Skip the blogs, but save it", baseline)).toBe(
-      "Skip the blogs, but save it"
+      "Skip the blogs, but save it",
     )
   })
 
@@ -36,7 +37,7 @@ describe("the note of an answer", () => {
     expect(pendingApprovalKey([])).toBeNull()
     expect(pendingApprovalKey([step(1, null), step(2, "approved")])).toBeNull()
     expect(pendingApprovalKey([step(1, "approved"), step(2, "pending")])).toBe(
-      "step-2"
+      "step-2",
     )
     const first = nextBaseline(none, "step-1", "")
     expect(nextBaseline(first, "step-1", "typed")).toBe(first)

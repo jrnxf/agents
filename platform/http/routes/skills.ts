@@ -7,8 +7,9 @@ import {
   type SkillList,
   type SkillLists,
 } from "../../runs/skills"
-import type { SkillsResponse } from "../api-types"
 import { HttpError, json, type Route } from "../router"
+
+import type { SkillsResponse } from "../api-types"
 
 const statusOf = {
   not_found: [404, "not_found"],

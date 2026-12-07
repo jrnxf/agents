@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import type { ToolContext } from "@jrnxf/agents/define"
-
 import { createRssFetchTool, rssFetch } from "./rss"
+
+import type { ToolContext } from "@jrnxf/agents/define"
 
 const fixtures = `${import.meta.dir}/../../fixtures/feeds`
 
@@ -31,7 +31,7 @@ beforeAll(() => {
       }
       if (path === "/huge") {
         return new Response(
-          `<rss version="2.0"><channel><title>${"x".repeat(5000)}</title></channel></rss>`
+          `<rss version="2.0"><channel><title>${"x".repeat(5000)}</title></channel></rss>`,
         )
       }
       const file = Bun.file(`${fixtures}${path}`)
@@ -60,10 +60,10 @@ async function run(path: string, extra: { limit?: number } = {}) {
 describe("rss.fetch definition", () => {
   test("accepts http and https URLs only", () => {
     expect(rssFetch.input.safeParse({ url: "file:///etc/hosts" }).success).toBe(
-      false
+      false,
     )
     expect(
-      rssFetch.input.safeParse({ url: "https://example.com/feed" }).success
+      rssFetch.input.safeParse({ url: "https://example.com/feed" }).success,
     ).toBe(true)
   })
 })
@@ -152,7 +152,7 @@ describe("rss.fetch errors", () => {
   test("throws for XML that does not parse and for a page that is not a feed", async () => {
     await expect(run("/bad.xml")).rejects.toThrow(/not a valid RSS or Atom/)
     await expect(run("/not-a-feed.xml")).rejects.toThrow(
-      /not a valid RSS or Atom/
+      /not a valid RSS or Atom/,
     )
   })
 
@@ -160,7 +160,7 @@ describe("rss.fetch errors", () => {
     const tool = createRssFetchTool({ ...localOptions, maxBytes: 200 })
     const input = tool.input.parse({ url: `${base}/huge` })
     await expect(tool.handler(input, context)).rejects.toThrow(
-      /larger than 200 bytes/
+      /larger than 200 bytes/,
     )
   })
 
@@ -168,14 +168,14 @@ describe("rss.fetch errors", () => {
     const tool = createRssFetchTool({ ...localOptions, timeoutMs: 100 })
     const input = tool.input.parse({ url: `${base}/slow` })
     await expect(tool.handler(input, context)).rejects.toThrow(
-      /did not answer within 100 ms/
+      /did not answer within 100 ms/,
     )
   })
 
   test("refuses the loopback address by default", async () => {
     const input = rssFetch.input.parse({ url: `${base}/rss2.xml` })
     await expect(rssFetch.handler(input, context)).rejects.toThrow(
-      "rss.fetch does not read private or loopback addresses: 127.0.0.1 resolves to 127.0.0.1. An agent can allow a host with allowHosts."
+      "rss.fetch does not read private or loopback addresses: 127.0.0.1 resolves to 127.0.0.1. An agent can allow a host with allowHosts.",
     )
   })
 })

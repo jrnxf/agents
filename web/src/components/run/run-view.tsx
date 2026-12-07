@@ -1,15 +1,25 @@
-import * as React from "react"
 import { Link } from "@tanstack/react-router"
 import { ExternalLinkIcon, RotateCcwIcon, SquareIcon } from "lucide-react"
-import type {
-  ApiChainRun,
-  ApiFailedRequest,
-  ApiRun,
-  ApiRunState,
-} from "@platform/http/api-types"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type { Connection, RunView as RunStream } from "@/api/sse"
+import { CallSheetProvider } from "./call-sheet"
+import { SandboxChip, sandboxOf } from "./chat-parts"
+import { Composer } from "./composer"
+import { RunControlsProvider } from "./controls"
+import { causeOf } from "./failure-view"
+import { HoldBlock } from "./hold-block"
+import {
+  PinnedBar,
+  useAnchors,
+  useLeftView,
+  type PinnedTarget,
+} from "./pinned-bar"
+import { ResultIcon } from "./status"
+import { ResultLinkButton } from "./steps"
+import { Transcript } from "./transcript"
+import { chatParts, chatTranscript } from "@/api/chat"
+import { failureOf, failureView } from "@/api/failure"
+import { useCancelRun } from "@/api/queries"
 import {
   approvalCards,
   buildTranscript,
@@ -22,18 +32,15 @@ import {
   toolArgument,
   type ApprovalCardState,
 } from "@/api/transcript"
-import { chatParts, chatTranscript } from "@/api/chat"
-import { useCancelRun } from "@/api/queries"
-import { failureOf, failureView } from "@/api/failure"
 import { type ResultLink, resultLink, runStatusOf } from "@/api/view"
-import {
-  type StartDialogApi,
-  useOptionalStartDialog,
-} from "@/app/start-dialog-state"
 import {
   useOptionalHandoffDialog,
   type HandoffOffer,
 } from "@/app/handoff-dialog-state"
+import {
+  type StartDialogApi,
+  useOptionalStartDialog,
+} from "@/app/start-dialog-state"
 import { HandoffButton } from "@/components/handoff-dialog"
 import { SidebarButton } from "@/components/page"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -48,22 +55,17 @@ import {
 } from "@/components/ui/message-scroller"
 import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
 import { useNow } from "@/hooks/use-now"
-import { Composer } from "./composer"
-import { RunControlsProvider } from "./controls"
-import {
-  PinnedBar,
-  useAnchors,
-  useLeftView,
-  type PinnedTarget,
-} from "./pinned-bar"
-import { ResultIcon } from "./status"
-import { SandboxChip, sandboxOf } from "./chat-parts"
+import { cn } from "@/lib/utils"
+
+import type {
+  ApiChainRun,
+  ApiFailedRequest,
+  ApiRun,
+  ApiRunState,
+} from "@platform/http/api-types"
+
 import type { FailureContext } from "./retry-card"
-import { ResultLinkButton } from "./steps"
-import { Transcript } from "./transcript"
-import { causeOf } from "./failure-view"
-import { HoldBlock } from "./hold-block"
-import { CallSheetProvider } from "./call-sheet"
+import type { Connection, RunView as RunStream } from "@/api/sse"
 
 export type RunViewProps = {
   run: ApiRun
@@ -174,7 +176,7 @@ function RunHeader({
   const sandbox = sandboxOf(
     run,
     view.container,
-    !view.ended && (live || state === "queued")
+    !view.ended && (live || state === "queued"),
   )
   const offer = handoffOffer(run, state)
   return (
@@ -246,7 +248,7 @@ function RunHeader({
               className={cn(
                 buttonVariants({ variant: "outline", size: "xs" }),
                 "@max-lg/header:size-6 @max-lg/header:px-0",
-                docked && "max-md:hidden"
+                docked && "max-md:hidden",
               )}
             >
               <span className="@max-lg/header:sr-only">{link.open}</span>
@@ -286,7 +288,7 @@ function PhoneDock({
             // takes its own row when the run also has a result link.
             className={cn(
               "h-11 flex-1",
-              start !== null && link !== null && "basis-full"
+              start !== null && link !== null && "basis-full",
             )}
           />
         )}
@@ -337,7 +339,7 @@ function RunViewInner({
           parts: chatParts(
             chat.earlier,
             { run, items: own, steps: view.steps },
-            now
+            now,
           ),
           now,
         })
@@ -365,7 +367,7 @@ function RunViewInner({
               (s) =>
                 s.parentToolUseId === null &&
                 s.kind === "text" &&
-                s.text.trim() !== ""
+                s.text.trim() !== "",
             )?.step ?? null,
           agentId: run.agentId,
           runId: run.id,
@@ -399,7 +401,7 @@ function RunViewInner({
     const failed = items.findLast(
       (item) =>
         item.type === "failure" ||
-        (item.type === "turn" && item.failedStep !== null)
+        (item.type === "turn" && item.failedStep !== null),
     )
     if (
       failed?.type === "turn" &&
@@ -482,7 +484,7 @@ function RunViewInner({
       data-connection={connection}
       className={cn(
         "flex h-full min-h-0 min-w-0 flex-col bg-background",
-        className
+        className,
       )}
     >
       <RunHeader
@@ -537,7 +539,7 @@ function RunViewInner({
                       align: "end",
                       behavior: "smooth",
                       scrollMargin: -belowAnchor(anchors, pinned),
-                    })
+                    }),
                   )
                 }}
               />
@@ -573,16 +575,16 @@ function RunViewInner({
  */
 function belowAnchor(
   anchors: ReadonlyMap<string, HTMLElement>,
-  pinned: PinnedTarget
+  pinned: PinnedTarget,
 ): number {
   const anchor = anchors.get(pinned.anchorId)
   const item = anchor?.closest(
-    `[data-message-id="${CSS.escape(pinned.itemId)}"]`
+    `[data-message-id="${CSS.escape(pinned.itemId)}"]`,
   )
   if (anchor === undefined || item == null) return 0
   return Math.max(
     0,
-    item.getBoundingClientRect().bottom - anchor.getBoundingClientRect().bottom
+    item.getBoundingClientRect().bottom - anchor.getBoundingClientRect().bottom,
   )
 }
 

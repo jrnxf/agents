@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import type { ApiRun, ApiTokens } from "@platform/http/api-types"
-
-import { formatCost } from "./view"
 import { initialRunView, type RunView, type StreamStep } from "./sse"
-import type { SubagentEntry } from "./turns"
 import {
   approvalCards,
   buildTranscript,
@@ -18,6 +14,11 @@ import {
   stepTokenLabel,
   type TranscriptItem,
 } from "./transcript"
+import { formatCost } from "./view"
+
+import type { ApiRun, ApiTokens } from "@platform/http/api-types"
+
+import type { SubagentEntry } from "./turns"
 
 const zeroTokens: ApiTokens = {
   inputTokens: 0,
@@ -130,14 +131,14 @@ function kinds(items: TranscriptItem[]): string[] {
   return items.map((item) =>
     item.type === "turn"
       ? `turn ${item.turn.steps.map((s) => s.step).join(",")}`
-      : item.type
+      : item.type,
   )
 }
 
 function asked(
   n: number,
   state: NonNullable<StreamStep["approval"]>["state"],
-  status: StreamStep["status"]
+  status: StreamStep["status"],
 ): StreamStep {
   return tool(n, "demo.save_note", {
     status,
@@ -162,7 +163,7 @@ function asked(
 describe("effectLines", () => {
   test("an effect splits at a sentence or a line break, but not at a dot inside a number", () => {
     expect(
-      effectLines("Sends 1 mail to the owner. Nothing else changes.")
+      effectLines("Sends 1 mail to the owner. Nothing else changes."),
     ).toEqual(["Sends 1 mail to the owner.", "Nothing else changes."])
     expect(effectLines("Creates 1 issue\n\n  notifies 2 watchers ")).toEqual([
       "Creates 1 issue",
@@ -171,7 +172,7 @@ describe("effectLines", () => {
     expect(effectLines(null)).toEqual([])
     expect(effectLines("  ")).toEqual([])
     expect(
-      effectLines("Charges $1.50 for v2.1 of the plan. it stays.")
+      effectLines("Charges $1.50 for v2.1 of the plan. it stays."),
     ).toEqual(["Charges $1.50 for v2.1 of the plan. it stays."])
   })
 })
@@ -189,7 +190,7 @@ describe("approvalCards", () => {
       new Map([
         [2, "open"],
         [3, "open"],
-      ])
+      ]),
     )
   })
 
@@ -204,14 +205,14 @@ describe("approvalCards", () => {
         [1, "answered"],
         [2, "answered"],
         [3, "open"],
-      ])
+      ]),
     )
     // After the last answer no card is left.
     expect(
       approvalCards([
         asked(1, "approved", "dropped"),
         asked(2, "approved", "running"),
-      ])
+      ]),
     ).toEqual(new Map())
   })
 
@@ -229,7 +230,7 @@ describe("approvalCards", () => {
       new Map([
         [4, "answered"],
         [5, "open"],
-      ])
+      ]),
     )
   })
 
@@ -238,7 +239,7 @@ describe("approvalCards", () => {
       approvalCards([
         asked(1, "not_used", "dropped"),
         asked(2, "cancelled", "running"),
-      ])
+      ]),
     ).toEqual(new Map())
   })
 })
@@ -254,7 +255,7 @@ describe("headLine", () => {
         },
         pool: "plan",
       }),
-      view()
+      view(),
     )
     expect(line.lead).toBe("Running")
     expect(line.parts.slice(1)).toEqual([
@@ -275,7 +276,7 @@ describe("headLine", () => {
         },
         pool: "plan",
       }),
-      view()
+      view(),
     )
     expect(line.parts.slice(-2)).toEqual([
       "schedule slot Fri 07:00",
@@ -290,7 +291,7 @@ describe("headLine", () => {
         costUsd: 0.18,
         endedAt: new Date(2026, 10, 27, 14, 4, 13).toISOString(),
       }),
-      view({ steps: steps(1), state: "succeeded", ended: true })
+      view({ steps: steps(1), state: "succeeded", ended: true }),
     )
     expect(line.lead).toBe("Run finished")
     // The values are the contract, not the words around them.
@@ -307,7 +308,7 @@ describe("headLine", () => {
         startedAt: 0,
         endedAt: 90_000,
         waits: [{ from: 10_000, to: 70_000 }],
-      })
+      }),
     )
     expect(line.parts[0]).toBe("0m 30s")
   })
@@ -319,7 +320,7 @@ describe("headLine", () => {
         costUsd: 0.0003,
         endedAt: new Date(2026, 10, 27, 14, 0, 3).toISOString(),
       }),
-      view({ steps: steps(1), state: "succeeded", ended: true })
+      view({ steps: steps(1), state: "succeeded", ended: true }),
     )
     expect(line.parts.slice(0, 2)).toEqual(["0m 02s", "<$0.001"])
   })
@@ -332,11 +333,11 @@ describe("headLine", () => {
     expect(
       head(
         cancelled,
-        view({ state: "cancelled", cancelledAtStep: 2, ended: true })
-      ).lead
+        view({ state: "cancelled", cancelledAtStep: 2, ended: true }),
+      ).lead,
     ).toBe("You cancelled the run at step 2")
     expect(
-      head(cancelled, view({ state: "cancelled", ended: true })).lead
+      head(cancelled, view({ state: "cancelled", ended: true })).lead,
     ).toBe("You cancelled the run")
   })
 })
@@ -363,7 +364,7 @@ describe("buildTranscript", () => {
           { id: "a", text: "Before all.", afterStep: null, status: "read" },
           { id: "b", text: "Skip the blogs.", afterStep: 1, status: "read" },
         ],
-      })
+      }),
     )
     expect(kinds(items)).toEqual(["user", "user", "turn 1,2", "user", "turn 3"])
     expect(items[3]).toMatchObject({ text: "Skip the blogs." })
@@ -380,7 +381,7 @@ describe("buildTranscript", () => {
           { id: "c", text: "Read.", afterStep: 1, status: "read" },
           { id: "d", text: "Too late.", afterStep: 2, status: "dropped" },
         ],
-      })
+      }),
     )
     expect(kinds(items)).toEqual(["user", "turn 1", "user", "turn 2", "user"])
     expect(items[2]).toEqual({ type: "user", id: "steer-c", text: "Read." })
@@ -400,7 +401,7 @@ describe("buildTranscript", () => {
         failureMessage: "The tool demo.read_note failed.",
         endedAt: new Date(2026, 10, 27, 14, 1, 0).toISOString(),
       }),
-      view({ steps: steps(2), state: "failed", ended: true })
+      view({ steps: steps(2), state: "failed", ended: true }),
     )
     expect(kinds(items)).toEqual(["user", "turn 1", "turn 2"])
     expect(items[2]).toMatchObject({ failedStep: 2 })
@@ -415,7 +416,7 @@ describe("buildTranscript", () => {
         failureMessage: "The run reached its turn limit.",
         endedAt: new Date(2026, 10, 27, 14, 1, 0).toISOString(),
       }),
-      view({ steps: steps(1), state: "failed", ended: true })
+      view({ steps: steps(1), state: "failed", ended: true }),
     )
     expect(items.at(-1)).toEqual({
       type: "failure",
@@ -446,7 +447,7 @@ describe("buildTranscript", () => {
           step(2, { turn: 2, reused: true }),
           step(3, { turn: 3 }),
         ],
-      })
+      }),
     )
     expect(items[0]).toEqual({
       type: "marker",
@@ -470,7 +471,7 @@ describe("buildTranscript", () => {
         },
         retryOf: failedId,
       }),
-      view({ state: null })
+      view({ state: null }),
     )
     expect(queued[0]).toMatchObject({
       text: "Retry of run #7 from the start · Fri 14:00",
@@ -489,7 +490,7 @@ describe("buildTranscript", () => {
         steers: [{ id: "a", text: "Go on.", afterStep: 6, status: "read" }],
         state: "succeeded",
         ended: true,
-      })
+      }),
     )
     const ids = items.map((item) => item.id)
     expect(new Set(ids).size).toBe(ids.length)
@@ -505,7 +506,7 @@ describe("the steps of a subagent", () => {
         ? e.step.step
         : e.group.subagent.length === 0
           ? e.group.steps[0]?.step
-          : [e.group.steps[0]?.step, tree(e.group.subagent)]
+          : [e.group.steps[0]?.step, tree(e.group.subagent)],
     )
 
   // Bug: the steps of a subagent showed in the main list, between the turns
@@ -560,7 +561,7 @@ describe("the steps of a subagent", () => {
       waits,
     ]
     const shown = build(apiRun(), view({ steps: all })).flatMap((item) =>
-      item.type === "turn" ? item.turn.steps.map((s) => s.step) : []
+      item.type === "turn" ? item.turn.steps.map((s) => s.step) : [],
     )
     expect(shown).toEqual([1, 2, 3, 5])
   })
@@ -595,7 +596,7 @@ describe("formats", () => {
         cacheReadTokens: 30_000,
         cacheCreationTokens: 6_898,
         outputTokens: 1_960,
-      })
+      }),
     ).toEqual({ input: 36_900, text: "36,900 in · 1,960 out" })
     // A later block of the call has output only.
     expect(stepTokenLabel({ ...zeroTokens, outputTokens: 56 })).toEqual({
@@ -609,20 +610,20 @@ describe("formats", () => {
 describe("runStateOf", () => {
   test("the stream leads while the run row is not at its end", () => {
     expect(runStateOf(apiRun({ state: "queued" }), view({ state: null }))).toBe(
-      "queued"
+      "queued",
     )
     expect(
-      runStateOf(apiRun({ state: "running" }), view({ state: "waiting" }))
+      runStateOf(apiRun({ state: "running" }), view({ state: "waiting" })),
     ).toBe("waiting")
     expect(
-      runStateOf(apiRun({ state: "running" }), view({ state: "succeeded" }))
+      runStateOf(apiRun({ state: "running" }), view({ state: "succeeded" })),
     ).toBe("succeeded")
   })
 
   test("a run row at its end wins over the replay of the stream", () => {
     // The replay of a finished run passes through `running` on its way.
     expect(
-      runStateOf(apiRun({ state: "succeeded" }), view({ state: "running" }))
+      runStateOf(apiRun({ state: "succeeded" }), view({ state: "running" })),
     ).toBe("succeeded")
   })
 })
@@ -647,7 +648,7 @@ describe("header numbers", () => {
           },
         }),
         step(4, { tokens: { ...zeroTokens, outputTokens: 9 } }),
-      ])
+      ]),
     ).toBe(1_664)
   })
 
@@ -663,8 +664,8 @@ describe("header numbers", () => {
             step(2, { tokens: { ...zeroTokens, outputTokens: 5 } }),
           ],
           totalCostUsd: 0.004,
-        })
-      )
+        }),
+      ),
     ).toEqual({ tokens: 125, costUsd: 0.004 })
     // The result counts the side calls of the SDK, which have no step.
     const totals = liveTotals(
@@ -675,7 +676,7 @@ describe("header numbers", () => {
       view({
         steps: [step(1, { tokens: { ...zeroTokens, inputTokens: 100 } })],
         totalCostUsd: 0.004,
-      })
+      }),
     )
     expect(totals).toEqual({ tokens: 1_000, costUsd: 0.02 })
   })
@@ -689,7 +690,7 @@ describe("header numbers", () => {
         endedAt: "2026-11-27T15:00:00.000Z",
         costUsd: 0.5,
       }),
-      view({ totalCostUsd: 0.52 })
+      view({ totalCostUsd: 0.52 }),
     )
     expect(totals.costUsd).toBe(0.5)
   })

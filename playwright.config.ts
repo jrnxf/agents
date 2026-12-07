@@ -1,5 +1,5 @@
-import { availableParallelism } from "node:os"
 import { defineConfig, devices } from "@playwright/test"
+import { availableParallelism } from "node:os"
 
 // One worker for each two processors, from one to four. Each worker has its
 // own browser, and the service and its Postgres run on the same machine. A

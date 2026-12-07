@@ -1,14 +1,10 @@
+import { afterEach, describe, expect, test } from "bun:test"
 import { createHash, generateKeyPairSync } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { afterEach, describe, expect, test } from "bun:test"
-
-import { makeBareRepository } from "@/tests/live/sandbox-harness"
-import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
-import { addGitRoutes } from "@/tests/support/git-github"
 import {
   ReconcileError,
   ToolError,
@@ -16,9 +12,13 @@ import {
   type PullRequestTarget,
   type Received,
 } from "../define"
-import type { GitHubWrite } from "../db/github-writes"
 import { createGitHubClient, type GitHubClient } from "../github/app"
 import { createRunRepository, type GitHubRecords } from "./pull-request"
+import { makeBareRepository } from "@/tests/live/sandbox-harness"
+import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
+import { addGitRoutes } from "@/tests/support/git-github"
+
+import type { GitHubWrite } from "../db/github-writes"
 
 const repository = "example/repo"
 const branch = "agent/coder/issue-12-1"
@@ -94,40 +94,40 @@ const appKey = () =>
 // these parents.
 function setup(
   existing: { tree: string; parents: string[] },
-  options: { inherited?: boolean } = {}
+  options: { inherited?: boolean } = {},
 ) {
   github = startFakeGitHub({ installed: [repository] })
   github.route(
     "git/blobs",
     () => Response.json({ sha: blob }, { status: 201 }),
-    "POST"
+    "POST",
   )
   github.route(
     "git/trees",
     () => Response.json({ sha: work.headTree }, { status: 201 }),
-    "POST"
+    "POST",
   )
   github.route(
     "git/commits",
     () => Response.json({ sha: commit }, { status: 201 }),
-    "POST"
+    "POST",
   )
   github.route(
     "git/refs",
     () =>
       Response.json({ message: "Reference already exists" }, { status: 422 }),
-    "POST"
+    "POST",
   )
   const head = "a".repeat(40)
   github.route("git/ref/heads/agent/coder/issue-12-1", () =>
-    Response.json({ object: { sha: head } })
+    Response.json({ object: { sha: head } }),
   )
   github.route(`git/commits/${head}`, () =>
     Response.json({
       sha: head,
       tree: { sha: existing.tree },
       parents: existing.parents.map((sha) => ({ sha })),
-    })
+    }),
   )
   github.route("", () => Response.json({ default_branch: "main" }))
   github.route("pulls", () => Response.json([]))
@@ -136,13 +136,13 @@ function setup(
     () =>
       Response.json(
         { number: 5, html_url: "https://github.com/example/repo/pull/5" },
-        { status: 201 }
+        { status: 201 },
       ),
-    "POST"
+    "POST",
   )
   const client = createGitHubClient(
     { appId: 1, privateKey: appKey() },
-    { apiUrl: github.url }
+    { apiUrl: github.url },
   )
   const { records, record, writes } = memoryRecords({
     repository,
@@ -184,17 +184,17 @@ describe("the branch of pr.open", () => {
       parents: [base],
     })
     await expect(
-      repo.openPullRequest(work, { title: "Add the answer", body: "" }, call)
+      repo.openPullRequest(work, { title: "Add the answer", body: "" }, call),
     ).rejects.toBeInstanceOf(ToolError)
 
     const calls = github.requests
       .filter((request) => request.path.startsWith("/repos/"))
       .map(
         (request) =>
-          `${request.method} ${request.path.replace("/repos/example/repo/", "")}`
+          `${request.method} ${request.path.replace("/repos/example/repo/", "")}`,
       )
     expect(
-      calls.filter((call) => !call.startsWith("GET installation"))
+      calls.filter((call) => !call.startsWith("GET installation")),
     ).toEqual([
       "POST git/blobs",
       "POST git/trees",
@@ -214,11 +214,11 @@ describe("the branch of pr.open", () => {
       await repo.openPullRequest(
         work,
         { title: "Add the answer", body: "Adds it." },
-        call
-      )
+        call,
+      ),
     ).toEqual({ url: "https://github.com/example/repo/pull/5" })
     const pull = github.requests.find(
-      (request) => request.method === "POST" && request.path.endsWith("/pulls")
+      (request) => request.method === "POST" && request.path.endsWith("/pulls"),
     )
     expect(JSON.parse(pull?.body ?? "{}")).toEqual({
       title: "Add the answer",
@@ -238,12 +238,12 @@ describe("the branch of pr.open", () => {
     github.route(
       "git/refs",
       () => Response.json({ ref: `refs/heads/${branch}` }, { status: 201 }),
-      "POST"
+      "POST",
     )
     await expect(
-      repo.openPullRequest(work, { title: "Add the answer", body: "" }, call)
+      repo.openPullRequest(work, { title: "Add the answer", body: "" }, call),
     ).rejects.toThrow(
-      "The pull request #5 opened, but the branch has a commit that this chat did not make. Tell the owner."
+      "The pull request #5 opened, but the branch has a commit that this chat did not make. Tell the owner.",
     )
     expect(record).toMatchObject({ branchHead: commit, pullRequest: 5 })
   })
@@ -273,10 +273,10 @@ test("lands the late create of an earlier call with other work, and asks for a n
     repo.openPullRequest(
       work,
       { title: "Add the answer", body: "Adds it." },
-      call
-    )
+      call,
+    ),
   ).rejects.toThrow(
-    "An earlier pr.open of this chat landed late. Call pr.open again."
+    "An earlier pr.open of this chat landed late. Call pr.open again.",
   )
   expect(record).toMatchObject({
     branchHead: "a".repeat(40),
@@ -285,8 +285,8 @@ test("lands the late create of an earlier call with other work, and asks for a n
   })
   expect(
     github.requests.some(
-      ({ method, path }) => method === "POST" && path.endsWith("/pulls")
-    )
+      ({ method, path }) => method === "POST" && path.endsWith("/pulls"),
+    ),
   ).toBe(false)
 })
 
@@ -296,18 +296,18 @@ test("lands the late create of an earlier call with other work, and asks for a n
 test("a run that took its branch from its chat, with no record of the head, writes nothing and says why", async () => {
   const { github, repo } = setup(
     { tree: "0".repeat(40), parents: ["9".repeat(40)] },
-    { inherited: true }
+    { inherited: true },
   )
   await expect(
-    repo.openPullRequest(work, { title: "Add the answer", body: "" }, call)
+    repo.openPullRequest(work, { title: "Add the answer", body: "" }, call),
   ).rejects.toThrow(
-    "The pull request of this chat opened before the service could update it. Start a new run for more changes."
+    "The pull request of this chat opened before the service could update it. Start a new run for more changes.",
   )
   expect(
     github.requests.filter(
       ({ method, path }) =>
-        method === "POST" && /\/(git\/refs|pulls)$|graphql/.test(path)
-    ).length
+        method === "POST" && /\/(git\/refs|pulls)$|graphql/.test(path),
+    ).length,
   ).toBe(1)
 })
 
@@ -320,11 +320,11 @@ describe("a stop during the GitHub writes of pr.open", () => {
     const writes = () =>
       github.requests.filter(
         (request) =>
-          request.method === "POST" && request.path.startsWith("/repos/")
+          request.method === "POST" && request.path.startsWith("/repos/"),
       ).length
 
     await expect(
-      repo.openPullRequest(work, text, call, AbortSignal.abort())
+      repo.openPullRequest(work, text, call, AbortSignal.abort()),
     ).rejects.toThrow()
     expect(writes()).toBe(0)
 
@@ -335,10 +335,10 @@ describe("a stop during the GitHub writes of pr.open", () => {
         stop.abort()
         return Response.json({}, { status: 201 })
       },
-      "POST"
+      "POST",
     )
     github.route(`git/ref/heads/${branch}`, () =>
-      Response.json({ object: { sha: commit } })
+      Response.json({ object: { sha: commit } }),
     )
     expect(await repo.openPullRequest(work, text, call, stop.signal)).toEqual({
       url: "https://github.com/example/repo/pull/5",
@@ -354,11 +354,11 @@ describe("the commit of pr.open", () => {
     await repo.openPullRequest(
       work,
       { title: "Add the answer", body: "" },
-      call
+      call,
     )
     const made = github.requests.find(
       (request) =>
-        request.method === "POST" && request.path.endsWith("/git/commits")
+        request.method === "POST" && request.path.endsWith("/git/commits"),
     )
     expect(JSON.parse(made?.body ?? "{}")).toEqual({
       message: "Add the answer",
@@ -385,9 +385,9 @@ describe("a refusal of GitHub in pr.open", () => {
             message: reason,
             errors: [{ message: `Denied credential ${echoedToken}` }],
           },
-          { status: 403 }
+          { status: 403 },
         ),
-      "POST"
+      "POST",
     )
     const error = await repo
       .openPullRequest(work, { title: "Add the answer", body: "" }, call)
@@ -405,17 +405,17 @@ test("reports why GitHub refused to create a branch when no branch exists", asyn
     () =>
       Response.json(
         { message: "Repository rules rejected the branch" },
-        { status: 422 }
+        { status: 422 },
       ),
-    "POST"
+    "POST",
   )
   github.route(
     "git/ref/heads/agent/coder/issue-12-1",
-    () => new Response(null, { status: 404 })
+    () => new Response(null, { status: 404 }),
   )
 
   await expect(
-    repo.openPullRequest(work, { title: "Add the answer", body: "" }, call)
+    repo.openPullRequest(work, { title: "Add the answer", body: "" }, call),
   ).rejects.toThrow("Repository rules rejected the branch")
 })
 
@@ -431,21 +431,21 @@ test("returns the run's earlier pull request when it has already closed", async 
               html_url: "https://github.com/example/repo/pull/4",
             },
           ]
-        : []
-    )
+        : [],
+    ),
   )
 
   expect(
     await repo.openPullRequest(
       work,
       { title: "Add the answer", body: "" },
-      call
-    )
+      call,
+    ),
   ).toEqual({ url: "https://github.com/example/repo/pull/4" })
   expect(
     github.requests.some(
-      ({ method, path }) => method === "POST" && path.endsWith("/pulls")
-    )
+      ({ method, path }) => method === "POST" && path.endsWith("/pulls"),
+    ),
   ).toBe(false)
 })
 
@@ -455,7 +455,7 @@ test("returns the run's earlier pull request when it has already closed", async 
 test("the recovery of a create call takes no pull request of a branch with other work", async () => {
   const { github, repo, writes } = setup(
     { tree: "0".repeat(40), parents: [base] },
-    { inherited: true }
+    { inherited: true },
   )
   github.route("pulls", () =>
     Response.json([
@@ -464,7 +464,7 @@ test("the recovery of a create call takes no pull request of a branch with other
         state: "open",
         html_url: "https://github.com/example/repo/pull/4",
       },
-    ])
+    ]),
   )
   writes.push({
     ...call,
@@ -487,7 +487,7 @@ test("the recovery of a create call takes no pull request of a branch with other
 // branch holds one commit of the service on `main`, and the workspace row
 // records it (interactive session 5.8). The follow-up adds `two.txt`.
 async function updateSetup(
-  wrap: (client: GitHubClient) => Partial<GitHubClient> = () => ({})
+  wrap: (client: GitHubClient) => Partial<GitHubClient> = () => ({}),
 ) {
   root = realpathSync(await mkdtemp(join(tmpdir(), "pr-update-")))
   const bare = makeBareRepository(root, { "README.md": "# Repo\n" })
@@ -508,7 +508,7 @@ async function updateSetup(
     const entries = git(["ls-tree", parent]).split("\n")
     const tree = git(
       ["mktree"],
-      `${[...entries, `100644 blob ${sha}\t${path}`].join("\n")}\n`
+      `${[...entries, `100644 blob ${sha}\t${path}`].join("\n")}\n`,
     )
     return { blob: sha, tree }
   }
@@ -523,7 +523,7 @@ async function updateSetup(
         path,
       ],
       undefined,
-      author
+      author,
     )
   const ref = `refs/heads/${branch}`
   const head = () => git(["rev-parse", ref])
@@ -564,7 +564,7 @@ async function updateSetup(
   }
   const client = createGitHubClient(
     { appId: 1, privateKey: appKey() },
-    { apiUrl: github.url }
+    { apiUrl: github.url },
   )
   const repo = createRunRepository({
     github: { ...client, ...wrap(client) },
@@ -595,7 +595,7 @@ async function updateSetup(
   const text = { title: "Add two", body: "The follow-up." }
   const update = (
     key = call,
-    change: { target?: Partial<PullRequestTarget>; work?: Received } = {}
+    change: { target?: Partial<PullRequestTarget>; work?: Received } = {},
   ) =>
     repo.updatePullRequest(change.work ?? followUp, text, key, {
       ...target,
@@ -605,7 +605,7 @@ async function updateSetup(
   const writesOnGitHub = () =>
     github!.requests.filter(
       ({ method, path }) =>
-        method === "POST" && !path.endsWith("/access_tokens")
+        method === "POST" && !path.endsWith("/access_tokens"),
     ).length
   return {
     git,
@@ -632,7 +632,7 @@ describe("the update of the pull request of a chat", () => {
     const owner = chat.commitOn(chat.first, "owner.txt")
     chat.git(["update-ref", chat.ref, owner])
     await expect(chat.update()).rejects.toThrow(
-      "The branch has a commit that this chat did not make. Tell the owner."
+      "The branch has a commit that this chat did not make. Tell the owner.",
     )
     expect(chat.head()).toBe(owner)
 
@@ -640,7 +640,7 @@ describe("the update of the pull request of a chat", () => {
     for (const state of ["merged", "closed"] as const) {
       chat.remote.pulls[0]!.state = state
       await expect(chat.update()).rejects.toThrow(
-        `The pull request #1 is ${state}. Start a new run for more changes.`
+        `The pull request #1 is ${state}. Start a new run for more changes.`,
       )
     }
     expect(chat.head()).toBe(chat.first)
@@ -658,7 +658,7 @@ describe("the update of the pull request of a chat", () => {
       },
     }))
     await expect(chat.update()).rejects.toThrow(
-      "now holds a commit that this chat did not make"
+      "now holds a commit that this chat did not make",
     )
     expect(chat.head()).toBe(chat.main)
     expect(chat.record.branchHead).toBe(chat.first)
@@ -682,7 +682,7 @@ describe("the update of the pull request of a chat", () => {
     const head = chat.head()
     expect(chat.git(["rev-parse", `${head}^`])).toBe(chat.first)
     expect(chat.git(["log", "-1", "--format=%B", head])).toBe(
-      "Add two\n\nThe follow-up."
+      "Add two\n\nThe follow-up.",
     )
     expect(chat.record).toMatchObject({
       branchHead: head,
@@ -723,7 +723,7 @@ describe("the update of the pull request of a chat", () => {
       },
     }))
     await expect(chat.update()).rejects.toThrow(
-      "The pull request #1 is closed. Start a new run for more changes."
+      "The pull request #1 is closed. Start a new run for more changes.",
     )
     expect(chat.head()).toBe(chat.first)
     expect(chat.writes).toEqual([])
@@ -748,7 +748,7 @@ describe("the update of the pull request of a chat", () => {
                 state: "closed",
                 merged: true,
                 head: { ref: branch, sha: chat.head() },
-              })
+              }),
             )
           : client.request(repo, path, init),
     }))
@@ -781,7 +781,7 @@ describe("the update of a chat with no pull request", () => {
       },
     }))
     await expect(
-      chat.update(call, { target: { pullRequest: null } })
+      chat.update(call, { target: { pullRequest: null } }),
     ).rejects.toThrow("now holds a commit that this chat did not make")
     expect(chat.remote.pulls).toEqual([])
     expect(chat.record.branchHead).toBe(chat.first)
@@ -811,12 +811,12 @@ describe("the update of a chat with no pull request", () => {
         ? { ...chat.followUp, headTree: chat.followUp.baseTree, files: [] }
         : chat.followUp
       await expect(
-        chat.update(call, { target: { pullRequest: null }, work })
+        chat.update(call, { target: { pullRequest: null }, work }),
       ).rejects.toThrow(
-        "The pull request #1 opened, but the branch has a commit that this chat did not make. Tell the owner."
+        "The pull request #1 opened, but the branch has a commit that this chat did not make. Tell the owner.",
       )
       expect(chat.record).toMatchObject({ pullRequest: 1 })
-    }
+    },
   )
 
   // Bug: a crash lost the number of the pull request of the chat, which
@@ -826,9 +826,9 @@ describe("the update of a chat with no pull request", () => {
     chat.record.pullRequest = null
     chat.remote.pulls[0]!.state = "closed"
     await expect(
-      chat.update(call, { target: { pullRequest: null } })
+      chat.update(call, { target: { pullRequest: null } }),
     ).rejects.toThrow(
-      "The pull request #1 is closed. Start a new run for more changes."
+      "The pull request #1 is closed. Start a new run for more changes.",
     )
     expect(chat.remote.pulls).toHaveLength(1)
     expect(chat.record).toMatchObject({ pullRequest: 1 })
@@ -880,7 +880,7 @@ describe("the recovery of an update after a crash", () => {
       done: false,
     })
     await expect(chat.repo.reconcile(next)).rejects.toBeInstanceOf(
-      ReconcileError
+      ReconcileError,
     )
     expect(chat.head()).toBe(other)
   })
@@ -909,16 +909,16 @@ describe("the recovery of an update after a crash", () => {
       moveBranch: () => Promise.reject(new Error("The connection closed.")),
     }))
     await expect(chat.update()).rejects.toThrow(
-      "was lost, and the branch did not move. Call pr.open again."
+      "was lost, and the branch did not move. Call pr.open again.",
     )
     expect(chat.head()).toBe(chat.first)
     const after = chat.writes[0]!.afterOid
     chat.git(["update-ref", chat.ref, after])
     const writes = chat.writesOnGitHub()
     await expect(
-      chat.update({ toolUseId: "toolu_2", attempt: 1 })
+      chat.update({ toolUseId: "toolu_2", attempt: 1 }),
     ).rejects.toThrow(
-      "An earlier update of this chat landed late. Call pr.open again."
+      "An earlier update of this chat landed late. Call pr.open again.",
     )
     expect(chat.head()).toBe(after)
     expect(chat.record.branchHead).toBe(after)
@@ -941,7 +941,7 @@ describe("the recovery of an update after a crash", () => {
         GIT_AUTHOR_EMAIL: "app@example.com",
         GIT_COMMITTER_NAME: "App",
         GIT_COMMITTER_EMAIL: "app@example.com",
-      }
+      },
     )
     chat.writes.push({
       toolUseId: "toolu_0",
@@ -956,7 +956,7 @@ describe("the recovery of an update after a crash", () => {
     })
     chat.git(["update-ref", chat.ref, late])
     await expect(chat.update()).rejects.toThrow(
-      "An earlier update of this chat landed late. Call pr.open again."
+      "An earlier update of this chat landed late. Call pr.open again.",
     )
     // The next call diffs from the pushed commit that the run pinned.
     expect(chat.record).toMatchObject({
@@ -969,8 +969,8 @@ describe("the recovery of an update after a crash", () => {
     expect(
       await chat.update(
         { toolUseId: "toolu_2", attempt: 1 },
-        { target: { branchHead: late } }
-      )
+        { target: { branchHead: late } },
+      ),
     ).toEqual({ url: "https://github.com/example/repo/pull/1" })
     expect(chat.head()).toBe(late)
     expect(chat.writes).toHaveLength(1)
@@ -985,8 +985,8 @@ describe("the recovery of an update after a crash", () => {
     expect(
       await chat.update(
         { toolUseId: "toolu_3", attempt: 1 },
-        { target: { branchHead: late }, work: back }
-      )
+        { target: { branchHead: late }, work: back },
+      ),
     ).toEqual({ url: "https://github.com/example/repo/pull/1" })
     const head = chat.head()
     expect(chat.git(["rev-parse", `${head}^`])).toBe(late)

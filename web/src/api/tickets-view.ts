@@ -38,7 +38,8 @@ export type Kind =
 
 /** A link of a row: a pull request on GitHub, or a run of this console. */
 export type StatusLink =
-  { label: string; href: string } | { label: string; runId: string }
+  | { label: string; href: string }
+  | { label: string; runId: string }
 
 export type Status = {
   kind: Kind
@@ -144,7 +145,7 @@ const runWord = (run: ApiTicketAttempt["run"]) =>
 /** The line of an old branch: "PR #50, run #212 ended". */
 export function attemptNote(
   attempt: ApiTicketAttempt,
-  prUrl: string | null
+  prUrl: string | null,
 ): string {
   const pr = pullNumber(prUrl)
   const run = runWord(attempt.run)
@@ -181,7 +182,7 @@ const rank: Record<Kind, number> = {
 export function treeRows(
   numbers: readonly number[],
   blockersIn: (n: number) => number[],
-  statuses: Record<number, Status> | null
+  statuses: Record<number, Status> | null,
 ): TreeNode[] {
   const rankOf = (b: number) => (statuses?.[b] ? rank[statuses[b].kind] : 0)
   // b finishes no sooner than a: a higher rank, or the same rank and later in
@@ -197,7 +198,7 @@ export function treeRows(
         n,
         bs.length === 0 ? null : bs.reduce((a, b) => (later(b, a) ? b : a)),
       ]
-    })
+    }),
   )
   const kids = (p: number | null) => numbers.filter((n) => parent.get(n) === p)
   const out: TreeNode[] = []
@@ -211,16 +212,16 @@ export function treeRows(
       hasKids: ks.length > 0,
       also: blockersIn(n).filter((b) => b !== parent.get(n)),
     })
-    ks.forEach((k, i) =>
+    for (const [i, k] of ks.entries()) {
       walk(
         k,
         depth + 1,
         i === ks.length - 1,
-        depth === 0 ? [] : [...rails, !last]
+        depth === 0 ? [] : [...rails, !last],
       )
-    )
+    }
   }
-  kids(null).forEach((n) => walk(n, 0, true, []))
+  for (const n of kids(null)) walk(n, 0, true, [])
   return out
 }
 
@@ -230,7 +231,7 @@ function statusesOf(
   m: Pick<ListModel, "ticket" | "numbers" | "dependentsOf">,
   cards: readonly ApiTicketCard[],
   liveRun: number | null,
-  nowMs: number
+  nowMs: number,
 ): Record<number, Status> {
   const asked = new Map<number, ApiTicketCard>()
   // Each held ticket, and the name of the blocker it waits on an answer about.
@@ -247,7 +248,7 @@ function statusesOf(
           d,
           sameRepository(card.blocker.repository, list.repository)
             ? `#${card.blocker.number}`
-            : `${card.blocker.repository}#${card.blocker.number}`
+            : `${card.blocker.repository}#${card.blocker.number}`,
         )
       }
     }
@@ -314,7 +315,7 @@ function statusesOf(
             : run.startedAt
               ? `${run.agentId} works on it now, for ${Math.max(
                   0,
-                  Math.floor((nowMs - Date.parse(run.startedAt)) / 60_000)
+                  Math.floor((nowMs - Date.parse(run.startedAt)) / 60_000),
                 )}m`
               : `${run.agentId} works on it now`
       status = {
@@ -368,7 +369,7 @@ function statusesOf(
         (b) =>
           !b.released &&
           sameRepository(b.repository, list.repository) &&
-          m.numbers.includes(b.number)
+          m.numbers.includes(b.number),
       )
       const open = inList.filter((b) => !done(b.number)).map((b) => b.number)
       const outside = t.blockers
@@ -378,12 +379,12 @@ function statusesOf(
             !(
               sameRepository(b.repository, list.repository) &&
               m.numbers.includes(b.number)
-            )
+            ),
         )
         .map((b) =>
           sameRepository(b.repository, list.repository)
             ? `#${b.number}`
-            : `${b.repository}#${b.number}`
+            : `${b.repository}#${b.number}`,
         )
       if (open.length > 0) {
         status = {
@@ -419,7 +420,7 @@ function statusesOf(
 function questionOf(
   card: ApiTicketCard,
   m: Pick<ListModel, "ticket" | "numbers" | "dependentsOf">,
-  nowMs: number
+  nowMs: number,
 ): Question {
   const blocker = card.blocker.number
   const name = (b: { repository: string; number: number }) =>
@@ -432,8 +433,8 @@ function questionOf(
       .blockers.some(
         (b) =>
           sameRepository(b.repository, card.blocker.repository) &&
-          b.number === blocker
-      )
+          b.number === blocker,
+      ),
   )
   const live = (n: number) => m.ticket(n).cancelledAt === null
   // An open ticket: no claim, not cancelled, not stopped. A cancel drops
@@ -445,7 +446,7 @@ function questionOf(
   // names them, so the wait line, the held rows and the button agree with
   // what a cancel drops.
   const waiting = m.numbers.filter(
-    (n) => card.dependents.includes(n) && live(n)
+    (n) => card.dependents.includes(n) && live(n),
   )
   const later = waiting.filter((n) => !direct.includes(n))
   const dropped = waiting.filter(open)
@@ -464,7 +465,7 @@ function questionOf(
         .blockers.filter(
           (b) =>
             sameRepository(b.repository, card.repository) &&
-            m.numbers.includes(b.number)
+            m.numbers.includes(b.number),
         )
         .map((b) => b.number)
       return `#${n} starts after ${listNames(bs)} ${bs.length === 1 ? "merges" : "merge"}.`
@@ -498,7 +499,7 @@ export function listModel(
   list: ApiTicketList,
   cards: readonly ApiTicketCard[],
   liveRun: number | null,
-  nowMs: number
+  nowMs: number,
 ): ListModel {
   const numbers = list.tickets.map((t) => t.number)
   const byNumber = new Map(list.tickets.map((t) => [t.number, t]))
@@ -512,7 +513,7 @@ export function listModel(
       .blockers.filter(
         (b) =>
           sameRepository(b.repository, list.repository) &&
-          byNumber.has(b.number)
+          byNumber.has(b.number),
       )
       .map((b) => b.number)
   const blocksOf = (n: number) =>
@@ -573,7 +574,7 @@ export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
       .find((claim) => claim?.state === "running")
       ?.attempts.at(-1)?.run.number ?? null
   const approved = data.approved.map((list) =>
-    listModel(list, data.cards, liveRun, nowMs)
+    listModel(list, data.cards, liveRun, nowMs),
   )
   // What the owner must answer comes first, and a list with no open ticket
   // comes last. The sort is stable, so each group keeps the newest first.
@@ -608,7 +609,7 @@ export function leftOutOf(model: ListModel, out: ReadonlySet<number>) {
 export function causeOf(
   model: ListModel,
   out: ReadonlySet<number>,
-  n: number
+  n: number,
 ): number | null {
   if (out.has(n)) return null
   return [...out].find((m) => model.dependentsOf(m).includes(n)) ?? null
@@ -624,7 +625,7 @@ export function leftOutNote(
   model: ListModel,
   out: ReadonlySet<number>,
   leftOut: ReadonlySet<number>,
-  n: number
+  n: number,
 ): string | null {
   if (!leftOut.has(n)) return null
   if (causeOf(model, out, n) === null) return "Left out by you"

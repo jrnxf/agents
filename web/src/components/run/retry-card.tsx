@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router"
-import type { ApiFailedRequest } from "@platform/http/api-types"
 import {
   ChevronRightIcon,
   CircleXIcon,
@@ -7,7 +6,9 @@ import {
   RotateCcwIcon,
 } from "lucide-react"
 
-import { cn } from "@/lib/utils"
+import { CodeSpans } from "./code-spans"
+import { useRunControls } from "./controls"
+import { CopyAction } from "./copy-action"
 import { failureView, type RunFailure } from "@/api/failure"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
@@ -15,9 +16,10 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import { CodeSpans } from "./code-spans"
-import { useRunControls } from "./controls"
-import { CopyAction } from "./copy-action"
+import { cn } from "@/lib/utils"
+
+import type { ApiFailedRequest } from "@platform/http/api-types"
+
 import type { AnchorRef } from "./pinned-bar"
 
 /** What the end card of a failed run needs, beside the failure itself. */

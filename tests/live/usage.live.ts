@@ -11,30 +11,31 @@
 // the machine, as in the other live tests. An API key gives no plan window,
 // so this test never uses one.
 
-import { afterAll, expect, test } from "bun:test"
-import { mkdtempSync, realpathSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import {
   query,
   type Options,
   type SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk"
+import { afterAll, expect, test } from "bun:test"
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
+import { removeClaudeProject } from "./support"
 import { loadConfig } from "@/platform/config"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
-import { listRunSamples } from "@/tests/support/samples"
 import { defineAgent, manual } from "@/platform/define"
-import type { UsageResponse } from "@/platform/http/api-types"
 import { startServer, type HttpServer } from "@/platform/http/server"
-import type { Registry } from "@/platform/registry"
 import { createExecutor, type Executor } from "@/platform/runs/executor"
 import { configDirVariable } from "@/platform/runtime/env"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 import { PostgresSessionStore } from "@/platform/runtime/session-store"
 import { startPostgres, type TestPostgres } from "@/platform/testing/postgres"
-import { removeClaudeProject } from "./support"
+import { listRunSamples } from "@/tests/support/samples"
+
+import type { UsageResponse } from "@/platform/http/api-types"
+import type { Registry } from "@/platform/registry"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"
@@ -94,7 +95,7 @@ function valueSource(info: Record<string, unknown>): string {
       ([, window]) =>
         typeof window === "object" &&
         window !== null &&
-        typeof (window as { utilization?: unknown }).utilization === "number"
+        typeof (window as { utilization?: unknown }).utilization === "number",
     )
     if (named.length > 0) {
       return `unifiedWindows.${named.map(([name]) => name).join(",")}`
@@ -178,7 +179,7 @@ test("a real rate_limit_event gives a plan window with a utilization value", asy
       windows: usage.plan.windows.map((w) => [w.name, w.utilization, w.status]),
       spentUsd: budget?.spentUsd,
       periodFollowsPlan: budget?.periodFollowsPlan,
-    })
+    }),
   )
 
   expect(rawEvents.length).toBeGreaterThan(0)
@@ -187,7 +188,7 @@ test("a real rate_limit_event gives a plan window with a utilization value", asy
 
   expect(response.status).toBe(200)
   const valued = usage.plan.windows.filter(
-    (window) => typeof window.utilization === "number"
+    (window) => typeof window.utilization === "number",
   )
   expect(valued.length).toBeGreaterThan(0)
   for (const window of valued) {

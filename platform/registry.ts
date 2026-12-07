@@ -2,12 +2,13 @@ import { readFile, readdir } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
 
 import { githubAppVariables, type Env } from "./config"
-import type { Agent, AgentEntry, Placeholder } from "./define"
 import {
   issueLabelTriggers,
   ticketRepositories,
   type WebhookTrigger,
 } from "./define/triggers"
+
+import type { Agent, AgentEntry, Placeholder } from "./define"
 
 export type Registry = {
   // Real agents first (by id), then placeholders by `order`, so the build
@@ -81,7 +82,7 @@ function assertOneTicketAgent(agents: readonly Agent[]): void {
       const other = owners.get(key)
       if (other !== undefined && other !== agent.id) {
         throw new Error(
-          `The tickets triggers of both ${other} and ${agent.id} name ${repository}. A repository can have one ticket agent.`
+          `The tickets triggers of both ${other} and ${agent.id} name ${repository}. A repository can have one ticket agent.`,
         )
       }
       owners.set(key, agent.id)
@@ -91,7 +92,7 @@ function assertOneTicketAgent(agents: readonly Agent[]): void {
 
 function webhookOf(agent: Agent): WebhookTrigger | undefined {
   return agent.triggers.find(
-    (item): item is WebhookTrigger => item.kind === "webhook"
+    (item): item is WebhookTrigger => item.kind === "webhook",
   )
 }
 
@@ -108,7 +109,7 @@ function assertWebhookSources(agents: readonly Agent[]): void {
     const { source } = trigger
     if (ids.has(source)) {
       throw new Error(
-        `The webhook source "${source}" of ${agent.id} is also an agent id. Give the source another name.`
+        `The webhook source "${source}" of ${agent.id} is also an agent id. Give the source another name.`,
       )
     }
     const known = first.get(source)
@@ -123,7 +124,7 @@ function assertWebhookSources(agents: readonly Agent[]): void {
     ] as const) {
       if (known.trigger[field] !== trigger[field]) {
         throw new Error(
-          `The agents ${known.agent.id} and ${agent.id} share the webhook source "${source}" but not its ${field}.`
+          `The agents ${known.agent.id} and ${agent.id} share the webhook source "${source}" but not its ${field}.`,
         )
       }
     }
@@ -137,7 +138,7 @@ function assertWebhookSources(agents: readonly Agent[]): void {
  */
 export function webhookAgents(
   registry: Pick<Registry, "agents">,
-  name: string
+  name: string,
 ): { agent: Agent; trigger: WebhookTrigger }[] {
   const targets: { agent: Agent; trigger: WebhookTrigger }[] = []
   for (const agent of registry.agents()) {
@@ -154,7 +155,7 @@ export function webhookAgents(
  */
 export function ticketAgentOf(
   registry: Pick<Registry, "agents">,
-  repository: string
+  repository: string,
 ): { agent: Agent; repository: string } | undefined {
   const key = repository.toLowerCase()
   for (const agent of registry.agents()) {
@@ -168,7 +169,7 @@ export function ticketAgentOf(
 // With no `env`, as for `agents check`, no agent is broken.
 export async function loadRegistry(
   folder: string,
-  env?: Env
+  env?: Env,
 ): Promise<Registry> {
   const root = resolve(folder)
   let names: string[]
@@ -185,10 +186,10 @@ export async function loadRegistry(
           // the event that it reads, such as watcher-event.ts. It is not
           // an agent, so it has no default export.
           !entry.name.endsWith("-prompt.ts") &&
-          !entry.name.endsWith("-event.ts")
+          !entry.name.endsWith("-event.ts"),
       )
       .map((entry) => entry.name)
-      .sort()
+      .toSorted()
   } catch (error) {
     // A typo in the path must not look like a folder with no agents.
     if (isRecord(error) && error.code === "ENOENT") {
@@ -198,7 +199,7 @@ export async function loadRegistry(
     }
     throw new Error(
       `Agent folder "${root}" cannot be read: ${describeError(error)}`,
-      { cause: error }
+      { cause: error },
     )
   }
 
@@ -213,7 +214,7 @@ export async function loadRegistry(
     } catch (error) {
       throw new Error(
         `Agent file ${file} failed to load: ${describeError(error)}`,
-        { cause: error }
+        { cause: error },
       )
     }
     const value = isRecord(module) ? module.default : undefined
@@ -222,13 +223,13 @@ export async function loadRegistry(
     }
     if (!isAgentEntry(value)) {
       throw new Error(
-        `Agent file ${file}: the default export is not an AgentEntry. Use defineAgent or definePlaceholder.`
+        `Agent file ${file}: the default export is not an AgentEntry. Use defineAgent or definePlaceholder.`,
       )
     }
     const known = entries.get(value.id)
     if (known) {
       throw new Error(
-        `Agent id "${value.id}" is used by both ${known.file} and ${file}`
+        `Agent id "${value.id}" is used by both ${known.file} and ${file}`,
       )
     }
     const path = join(root, file)
@@ -242,10 +243,10 @@ export async function loadRegistry(
   const all = [...entries.values()].map((item) => item.entry)
   const agents = all
     .filter((entry): entry is Agent => entry.kind === "agent")
-    .sort((a, b) => a.id.localeCompare(b.id))
+    .toSorted((a, b) => a.id.localeCompare(b.id))
   const placeholders = all
     .filter((entry): entry is Placeholder => entry.kind === "placeholder")
-    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+    .toSorted((a, b) => a.order - b.order || a.id.localeCompare(b.id))
   assertOneTicketAgent(agents)
   assertWebhookSources(agents)
   const list: readonly AgentEntry[] = [...agents, ...placeholders]
@@ -253,7 +254,7 @@ export async function loadRegistry(
   const missing = new Map(
     env === undefined
       ? []
-      : agents.map((agent) => [agent.id, unsetVariables(agent, env)])
+      : agents.map((agent) => [agent.id, unsetVariables(agent, env)]),
   )
 
   return {
