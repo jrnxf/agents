@@ -206,6 +206,18 @@ export type ApiRepository = {
 }
 // Newest push first. No archived repository.
 export type RepositoriesResponse = { repositories: ApiRepository[] }
+// GET /api/repositories/:owner/:name/workflows: the workflow warning of the
+// start form (M4 6.15, S12). `secretWorkflows` names the files of
+// `.github/workflows/` on the default branch that run on push, pull_request
+// or pull_request_target and may name a secret other than GITHUB_TOKEN. A
+// text match, so it can warn too often. Sorted. Empty: no warning.
+export type RepositoryWorkflowsResponse = {
+  repository: string
+  // The head commit of the default branch that the scan read. Empty for an
+  // empty repository.
+  commit: string
+  secretWorkflows: string[]
+}
 // PUT /api/repositories/:owner/:name/network. Only the owner sets a level.
 export type SetRepositoryNetworkRequest = { level: ApiNetworkLevel }
 export type SetRepositoryNetworkResponse = {
