@@ -208,6 +208,12 @@ function effortOption(run: StreamRun): Pick<Options, "effort"> {
   return run.effort == null ? {} : { effort: run.effort }
 }
 
+// No agent credit in a commit or a pull request: no Co-Authored-By trailer
+// and no "Generated with Claude Code" line (tests/live/attribution.live.ts).
+// The SDK sends these as flag settings, above the project settings, so a
+// repository cannot turn the credit back on.
+const NO_ATTRIBUTION: Options["settings"] = { attribution: false }
+
 // A pure builder: it reads no env and touches no file. `prepareRunDirs`
 // makes the dirs.
 export function buildQueryOptions(input: QueryOptionsInput): Options {
@@ -226,6 +232,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     env,
     strictMcpConfig: true,
     settingSources: [],
+    settings: NO_ATTRIBUTION,
     tools: [],
     // Without a mode, the CLI can choose auto mode, which asks a classifier.
     // The checks tested the default mode with hooks.
@@ -294,6 +301,7 @@ export function buildSandboxQueryOptions(
     // The CLAUDE.md and the .claude folder of the repository, and no
     // setting of a user or of the host.
     settingSources: ["project"],
+    settings: NO_ATTRIBUTION,
     strictMcpConfig: true,
     tools: builtinTools(container.network),
     // The Skill tool loads them. `skills` alone does not (M4 3.1).
