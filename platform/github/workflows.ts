@@ -101,7 +101,11 @@ function pushRuns(section: readonly string[]): boolean {
   if (branches === null) return !/\btags(?:-ignore)?\s*:/.test(text)
   return branches.some((pattern) => {
     if (pattern.startsWith("!")) return false
-    const prefix = pattern.split(/[*?[+]/)[0] ?? ""
+    const glob = pattern.search(/[*?[+]/)
+    // A `?` makes the character before it optional.
+    const end =
+      glob === -1 ? pattern.length : glob - Number(pattern[glob] === "?")
+    const prefix = pattern.slice(0, Math.max(end, 0))
     return (
       prefix.startsWith(AGENT_BRANCH) ||
       (prefix !== pattern && AGENT_BRANCH.startsWith(prefix))
