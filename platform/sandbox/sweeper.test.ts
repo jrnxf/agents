@@ -172,7 +172,9 @@ describe("the sweeper", () => {
     const heard: string[] = []
     const { sandbox, deps } = setup([], {
       minFreeDiskGb: 4,
-      onWorkspaceChange: (runId) => heard.push(runId),
+      onWorkspaceChange: (runId) => {
+        heard.push(runId)
+      },
     })
     // Each removal frees 2 GB.
     let free = 1 * GIB
@@ -290,7 +292,9 @@ describe("the sweeper", () => {
     const young = await newRun("cancelled")
     const heard: string[] = []
     const { sandbox, deps } = setup([], {
-      onWorkspaceChange: (runId) => heard.push(runId),
+      onWorkspaceChange: (runId) => {
+        heard.push(runId)
+      },
     })
     for (const runId of [ended, expired, young]) {
       await sandbox.create(runId, spec)

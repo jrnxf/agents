@@ -66,9 +66,10 @@ export type SweeperDeps = {
   signal?: AbortSignal
   /**
    * Hears each change of the state of a workspace row, so an open run page
-   * shows the end or the removal without a reload.
+   * shows the end or the removal without a reload. Must not throw. The sweep
+   * waits for it, so a stop of the sweeper leaves no read in flight.
    */
-  onWorkspaceChange?: (runId: string) => void
+  onWorkspaceChange?: (runId: string) => Promise<void> | void
 }
 
 function describeError(error: unknown): string {
@@ -114,7 +115,7 @@ export async function freeDisk(deps: SweeperDeps): Promise<number> {
       if (free >= min || deps.signal?.aborted) return
       // The mark first: a lease that came after the list keeps its volume.
       if (!(await claimKeptRemoval(db, runId, "disk"))) continue
-      deps.onWorkspaceChange?.(runId)
+      await deps.onWorkspaceChange?.(runId)
       await step(`remove the volume of the run ${runId}`, async () => {
         await removeAll(runId)
         removed++
@@ -151,7 +152,7 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
       keepDays: deps.keepDays,
     })
     for (const { runId } of await listEndedLiveWorkspaces(db)) {
-      if (await workspaces.end(runId)) deps.onWorkspaceChange?.(runId)
+      if (await workspaces.end(runId)) await deps.onWorkspaceChange?.(runId)
     }
   })
 
@@ -174,7 +175,7 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
       // removal that fails leaves a `removed` row, and the pass over
       // leftovers below removes the volume.
       if (!(await claimKeptRemoval(db, runId, "keep_time", now()))) continue
-      deps.onWorkspaceChange?.(runId)
+      await deps.onWorkspaceChange?.(runId)
       await step(`remove the volume of the run ${runId}`, async () => {
         await removeAll(runId)
         log(`The sweeper removed the kept volume of the run ${runId}.`)
@@ -215,7 +216,7 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
             await egress?.remove(runId)
             return
           }
-          deps.onWorkspaceChange?.(runId)
+          await deps.onWorkspaceChange?.(runId)
         }
         await removeAll(runId)
         log(`The sweeper removed the sandbox of the run ${runId}.`)
