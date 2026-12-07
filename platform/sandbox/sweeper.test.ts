@@ -169,7 +169,11 @@ describe("the sweeper", () => {
     const live = await newRun("running")
     const holder = await newRun("queued")
     const runIds = [failedOldest, doneOld, doneNew, doneLast, held, live]
-    const { sandbox, deps } = setup([], { minFreeDiskGb: 4 })
+    const heard: string[] = []
+    const { sandbox, deps } = setup([], {
+      minFreeDiskGb: 4,
+      onWorkspaceChange: (runId) => heard.push(runId),
+    })
     // Each removal frees 2 GB.
     let free = 1 * GIB
     sandbox.setFreeDisk(free)
@@ -201,6 +205,8 @@ describe("the sweeper", () => {
 
     // 1 GB, then 3 GB, then 5 GB: two removals give the disk its room.
     expect(removed).toEqual([doneOld, doneNew])
+    // An open run page shows the removal.
+    expect(heard).toEqual([doneOld, doneNew])
     for (const runId of [doneOld, doneNew]) {
       expect(await getWorkspace(db, runId)).toMatchObject({
         state: "removed",
@@ -274,6 +280,28 @@ describe("the sweeper", () => {
       expect(kept?.keepUntil).toEqual(daysFromNow(7))
     }
     expect([...proxies.left]).toEqual([])
+  })
+
+  // Bug: an open run page showed "Sandbox kept" after the sweeper removed the
+  // volume, until a reload.
+  test("tells the run page of each workspace that it ends or removes, and of no other", async () => {
+    const ended = await newRun("succeeded")
+    const expired = await newRun("failed")
+    const young = await newRun("cancelled")
+    const heard: string[] = []
+    const { sandbox, deps } = setup([], {
+      onWorkspaceChange: (runId) => heard.push(runId),
+    })
+    for (const runId of [ended, expired, young]) {
+      await sandbox.create(runId, spec)
+      await row(runId)
+    }
+    await keepWorkspace(db, expired, daysFromNow(-1))
+    await keepWorkspace(db, young, daysFromNow(1))
+
+    await sweep(deps)
+
+    expect(heard).toEqual([ended, expired])
   })
 
   // A container of an ended run stays, or its removal takes the kept volume

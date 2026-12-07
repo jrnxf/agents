@@ -444,6 +444,11 @@ export type Executor = {
   /** Hears the events and the state changes of all runs. Returns the stop. */
   subscribeAll(listener: (notice: ExecutorNotice) => void): () => void
   /**
+   * Tells the listeners that the workspace row of a run changed outside the
+   * executor, as when the sweeper removes a kept volume. Never throws.
+   */
+  workspaceChanged(runId: string): Promise<void>
+  /**
    * Stops the process of a run that this executor runs, and resolves when
    * the run has ended. False when it has no such run, as a `waiting` run or
    * a run in `running` that waits in the queue for its recovery. False also
@@ -865,20 +870,33 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     egress: deps.egress,
     now: clock,
     log,
+    onWorkspaceChange: (runId) => void workspaceChanged(runId),
   })
+  function noticeWorkspace(run: { id: string; agentId: string }): void {
+    const notice: ExecutorNotice = {
+      type: "workspace",
+      runId: run.id,
+      agentId: run.agentId,
+    }
+    for (const listener of allListeners) guarded(() => listener(notice))
+  }
+  // A change from outside knows only the run, so this reads its agent.
+  async function workspaceChanged(runId: string): Promise<void> {
+    try {
+      const run = await getRun(db, runId)
+      if (run !== null) noticeWorkspace(run)
+    } catch (error) {
+      log(
+        `The workspace notice of the run ${runId} could not go: ${describeError(error)}`,
+      )
+    }
+  }
   // The end of the workspace of a run, and of the lease that the run holds.
   async function endWorkspace(run: {
     id: string
     agentId: string
   }): Promise<void> {
-    if (await workspaces.end(run.id)) {
-      const notice: ExecutorNotice = {
-        type: "workspace",
-        runId: run.id,
-        agentId: run.agentId,
-      }
-      for (const listener of allListeners) guarded(() => listener(notice))
-    }
+    if (await workspaces.end(run.id)) noticeWorkspace(run)
     await leases.settle(run.id)
   }
   // The live runs whose sandbox runs, for the kill of a cancel.
@@ -2600,6 +2618,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         allListeners.delete(listener)
       }
     },
+
+    workspaceChanged,
 
     async interrupt(runId) {
       const done = active.get(runId)

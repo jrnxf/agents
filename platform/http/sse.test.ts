@@ -116,6 +116,7 @@ function createHub() {
         listeners.delete(listener)
       }
     },
+    workspaceChanged: unused,
     slots: () => ({ live: 0, queued: 0 }),
     liveSpend: noLiveSpend,
     idle: async () => undefined,
