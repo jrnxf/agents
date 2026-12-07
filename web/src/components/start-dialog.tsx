@@ -7,6 +7,7 @@ import { useAgents, useStartRun } from "@/api/queries"
 import { startableAgents, toViewAgent } from "@/api/view"
 import { useStartDialog } from "@/app/start-dialog-state"
 import {
+  FixedRepositoryField,
   RepositoryField,
   useRepositoryPick,
 } from "@/components/repository-field"
@@ -281,6 +282,14 @@ export function StartDialog() {
                   setNoRepository(false)
                   if (start.isError) start.reset()
                 }}
+              />
+            )}
+            {workspace !== null && workspace.repository !== null && (
+              // A fixed repository does not change, but its level does.
+              <FixedRepositoryField
+                name={workspace.repository}
+                cap={workspace.maxNetwork}
+                enabled={state.open}
               />
             )}
             {takesInput && (
