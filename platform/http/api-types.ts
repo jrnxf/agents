@@ -922,8 +922,9 @@ export type ApiRunEnd = {
 // - `tickets`: a write changed a ticket list, a claim or a blocker card
 //   (ticket loop spec 5.1). It holds no ticket text: the client reads the
 //   ticket routes again.
-// - `workspace`: the end of a run kept its workspace, after the `run` frame
-//   of the end. The client reads the run again for its keep time.
+// - `workspace`: the workspace row of a run changed. The end of a run kept
+//   it (after the `run` frame of the end), a lease moved its keep time, or
+//   the sweeper or a follow-up removed it. The client reads the run again.
 export type ApiLiveRun = {
   id: string
   agentId: string

@@ -286,9 +286,10 @@ export type ExecutorNotice =
       budget: BudgetNotice
     }
   /**
-   * The end of a run kept its workspace row, with its keep time. The state
-   * notice of the end comes first, while the row is still live (interactive
-   * session spec 5.7).
+   * The workspace row of a run changed. The end of a run kept it, with its
+   * keep time: the state notice of the end comes first, while the row is
+   * still live (interactive session spec 5.7). A lease can move the keep
+   * time, and the sweeper or a follow-up can remove the row.
    */
   | { type: "workspace"; runId: string; agentId: string }
 
