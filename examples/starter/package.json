@@ -10,7 +10,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@jrnxf/agents": "0.1.0-pre.10",
+    "@jrnxf/agents": "0.1.0-pre.11",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "4.6.7"
