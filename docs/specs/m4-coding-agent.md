@@ -831,7 +831,7 @@ Added on 2026-12-06. The owner gave the go for this section on 2026-12-06. Built
 - At `full`, the proxy also refuses a host name with no dot. Its route accepts a looser pattern than `platform/sandbox/hosts.ts`, because Envoy refuses a larger RE2 program. DNS and the address filter refuse the rest.
 - A handoff whose repository the owner changes in the picker starts a run that names no source run, because the source run suggested another repository (6.16).
 - The run page shows the repository of a run in the popover of its Sandbox chip, after the sandbox starts.
-- Open point: when the owner raises the level of a repository, a run that waits gets the new level at its next resume. The owner decides if a raise applies to new runs only.
+- A raise of the level of a repository applies only to a new run. A resume, a retry or a follow-up keeps at most the level of the run before it (D26).
 
 Before it, the builder agent worked on one fixed repository, and its network reached one host. A task for another repository, or a task that needed a host off the list, failed or ended with "no change". Labels on the issues of another repository started nothing. The owner wants one builder agent for all projects. This section builds D19 and gives each repository a network level.
 
@@ -896,7 +896,7 @@ Who sets it. Only the owner, in the web app. No route lets a run or a tool chang
 - A pick of `full` asks once more: "The sandbox can send the source of `owner/name` to any public host."
 - When the cap of the agent is lower than the level of the repository, the line says so: "Network: limited. The agent allows no more."
 
-When it applies. The service reads the level at each start and each resume of the sandbox. So a lower level applies at the next resume of a run that waits. A run that starts from `issueLabel` or a ticket uses the level of its repository, as a start from the form does. The workspace row keeps the level of the last start, and the run page shows it beside the repository. When a resume changes the level, the transcript gets one line. The network line of the prompt (6.10) names the level.
+When it applies. The service reads the level at each start and each resume of the sandbox. A resume, a retry or a follow-up takes the lower of two levels: the level that the workspace row of the run before it holds, and the level of the repository now. The run before is the same run for a resume, and the source run for a retry or a follow-up. So a lower level applies at the next resume of a run that waits. A raise applies only to a new run, so a chat never gets more network than it had (D26). The cap holds only when the run before used the same repository. A run that starts from `issueLabel` or a ticket uses the level of its repository, as a start from the form does. The workspace row keeps the level of the last start, and the run page shows it beside the repository. When a resume changes the level, the transcript gets one line that names the level the run uses from there. The network line of the prompt (6.10) names the level.
 
 The workflow warning (S12). When the form picks a repository, it warns when that repository has a workflow that runs on `push`, `pull_request` or `pull_request_target` and names a secret other than `GITHUB_TOKEN`. A pull request of the agent comes from a branch of the same repository, so those workflows run with their secrets before the owner reviews. The warning names the files: "2 workflows of `owner/name` run with secrets on a pull request: `ci.yml`, `deploy.yml`." It does not block the start. The service reads the files of `.github/workflows/` on the default branch with a Contents: read token, and scans the text. No model reads them. The scan is a text match, not a YAML parse, so it can warn too often, and the warning says "may". The service keeps the answer for each repository and head commit.
 
@@ -918,7 +918,6 @@ Added on 2026-12-06. Built on 2026-12-06, in `platform/tools/github/repo.ts`. Th
 - The run page does not show the source run yet. Only the prompt and the run row hold it.
 - A failed README check, a failed token for it, or the time limit gives `readme: null` for that repository, and the list still goes back. A refusal of the GitHub Actions read gives the check runs of `repo.checks` with a note.
 - A handoff start must name the repository that the source run named. Else the start gets 409, as for a source run that offers no handoff.
-- Open point: a run at `limited` can list private repositories. If the owner then raises the level of its repository to `full`, the list stays in the session at the next resume or follow-up, because the level applies at the next resume (6.15). The fix belongs to the level change rules of 6.15.
 
 The sandbox holds no GitHub credential (G3), and it must keep none. A task such as "count my repositories with no README" or "why does the check of my pull request fail" needs GitHub. So the host reads GitHub for the run, with host tools. Each is a read (`effect: "read"`, `auto`).
 
@@ -1197,7 +1196,7 @@ Each is open to the owner's correction.
 | D23 | The image holds the `claude` version of the pinned SDK, copied from the SDK package, and a run does not start on a mismatch | F30, 6.12 |
 | D24 | The spend that a budget counts comes from the model proxy | 6.11 |
 | D25 | Three network levels: `none`, `limited` (the default) and `full`. `full` keeps the address rule, and refuses an IP address and the model API | 6.15. Codex cloud, Copilot and Claude Code on the web each offer a closed, a common and an open level (research of 2026-12-06) |
-| D26 | The level is a setting of the repository, capped by `workspace.maxNetwork` of the agent file, whose default is `limited` | 6.15. The risk of `full` belongs to the repository. Two choices for `full` keep it out of reach of one tap |
+| D26 | The level is a setting of the repository, capped by `workspace.maxNetwork` of the agent file, whose default is `limited` | 6.15. The risk of `full` belongs to the repository. Two choices for `full` keep it out of reach of one tap. A raise applies only to a new run: a resume, a retry or a follow-up keeps at most the level of the run before it. A run at `limited` can hold a list of private repositories in its session, and a raise must not open the web to that session. A lower level applies at the next resume |
 | D27 | The coding agent reads GitHub through host tools that read only the repository of the run. On a run at `full`, the list of repositories holds public ones only | 6.16, G3, the lethal trifecta |
 | D28 | Web search through the model proxy, on a run at `full` only. Web fetch stays off | 6.11, D16 |
 | D29 | A handoff to the agent itself starts a new chat, never a follow-up, and the new run names its source run | 6.16. A follow-up counts as the words of the owner |

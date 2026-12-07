@@ -170,7 +170,23 @@ const opener = defineAgent({
   limits: { maxTurns: 4 },
 })
 
-const agents: Agent[] = [reader, asker, failer, disker, plain, linker, opener]
+// An agent that asks, and whose file allows any level.
+const openAsker = defineAgent({
+  ...asker,
+  id: "ws-open-asker",
+  workspace: { ...workspace, maxNetwork: "full" },
+})
+
+const agents: Agent[] = [
+  reader,
+  asker,
+  failer,
+  disker,
+  plain,
+  linker,
+  opener,
+  openAsker,
+]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -495,6 +511,28 @@ describe("the network level of a run", () => {
       await setRepositoryNetwork(db, "example/repo", "none")
       expect(await levelOf("ws-reader")).toBe("none")
       expect(await levelOf("ws-opener")).toBe("none")
+    } finally {
+      await setRepositoryNetwork(db, "example/repo", "limited")
+    }
+  })
+
+  // Bug: "a raise of the repository opens the web to a chat that already
+  // runs". A raise applies only to a new run (M4 6.15, D26).
+  test("stays at its level when its repository is raised while it waits", async () => {
+    const { executor, egressCalls } = setup()
+    try {
+      const run = await executor.submit({ agentId: "ws-open-asker", trigger })
+      await executor.idle()
+      expect((await getRun(db, run.id))?.state).toBe("waiting")
+
+      await setRepositoryNetwork(db, "example/repo", "full")
+      await approveToEnd(executor, run.id)
+
+      const levels = egressCalls
+        .filter((call) => call.runId === run.id && call.method === "start")
+        .map((call) => call.network?.level)
+      expect(levels).toEqual(["limited", "limited"])
+      expect((await getWorkspace(db, run.id))?.network).toBe("limited")
     } finally {
       await setRepositoryNetwork(db, "example/repo", "limited")
     }

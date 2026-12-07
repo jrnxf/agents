@@ -108,7 +108,7 @@ The model of the agent and each entry of `models` must have a price in the platf
 
 #### The network level
 
-Each run gets one network level. It is the lower of the level of its repository and `maxNetwork` of the agent. The order is `none`, `limited`, `full`. The level of a repository is `limited` until the owner changes it in the start form. The form shows the level under the repository picker, and under the fixed repository of an agent that has one. A change to `full` asks the owner once more. The run page shows the level of the run, and the transcript shows a change at a resume.
+Each run gets one network level. It is the lower of the level of its repository and `maxNetwork` of the agent. The order is `none`, `limited`, `full`. The level of a repository is `limited` until the owner changes it in the start form. The form shows the level under the repository picker, and under the fixed repository of an agent that has one. A change to `full` asks the owner once more. A raise applies only to a new run. A resume, a retry or a follow-up keeps at most the level of the run before it, and a lower level applies at the next resume. The run page shows the level of the run, and the transcript shows a change at a resume.
 
 | Level | What the sandbox reaches |
 |---|---|
