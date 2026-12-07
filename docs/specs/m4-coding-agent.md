@@ -1077,7 +1077,7 @@ The notification of an approval holds the agent, the question and the title of t
 
 ## 9. Platform surface
 
-Design A is built, so this table gives the change from the code of today to design B.
+This table gives the change from design A to design B. Design B is built (16.1), so the table is a record of that change, not work still to do.
 
 | Part | Change |
 |---|---|
