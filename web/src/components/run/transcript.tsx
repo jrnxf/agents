@@ -231,7 +231,7 @@ export function Transcript({
   tail,
   className,
 }: {
-  /** The run of the page. Its skill list gives the chips (spec 5.4). */
+  /** The run whose skill list gives the chips (spec 5.4). */
   runId: string
   /** The run waits in the queue, so it has no skill list yet. */
   queued: boolean
