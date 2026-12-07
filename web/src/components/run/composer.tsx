@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import {
   CornerDownLeftIcon,
@@ -33,6 +34,7 @@ import {
 } from "@/api/attachments"
 import { ApiRequestError } from "@/api/client"
 import {
+  runQuery,
   useCancelRun,
   useFollowUp,
   useRemoveSteer,
@@ -206,8 +208,25 @@ export function Composer({
   const uploading = uploads.some((u) => u.attachment === null)
   const ids = uploads.flatMap((u) => (u.attachment ? [u.attachment.id] : []))
   const empty = text.trim() === "" && skill === null && uploads.length === 0
-  const stop = mode === "steer" && empty
-  const pending = live ? steer.isPending : followUp.isPending
+  // A sent steer clears the field, so the button stays Send until the steer
+  // is in. A second tap must not cancel the run.
+  const stop = mode === "steer" && empty && !steer.isPending
+  // A sent follow-up keeps the spinner until the page swaps to the new run.
+  // The swap needs the row of the thread to list the new run. When the row
+  // loads again without it, the swap does not come, and the spinner stops.
+  const [leaving, setLeaving] = React.useState<{
+    runId: string
+    at: number
+  } | null>(null)
+  const thread = useQuery({
+    ...runQuery(run.chain),
+    enabled: leaving !== null,
+  })
+  const swapping =
+    leaving !== null &&
+    (Math.max(thread.dataUpdatedAt, thread.errorUpdatedAt) <= leaving.at ||
+      thread.data?.chain.some((r) => r.id === leaving.runId) === true)
+  const pending = live ? steer.isPending : followUp.isPending || swapping
   const idle = stop ? cancel.isPending : pending || empty || uploading
 
   const queued = view.steers.filter((s) => s.status === "queued")
@@ -225,25 +244,32 @@ export function Composer({
   function submit() {
     if (stop || idle) return
     const message = messageText(skill, text)
-    // Clear only what this send carried: the owner may type or add a file
-    // while it is on its way.
+    // The field clears at once, so the send feels instant. A failed send
+    // puts the message back, unless the owner typed a new one meanwhile.
     const sentText = text
     const sentSkill = skill
-    const sentKeys = new Set(uploads.map((u) => u.key))
-    const clear = () => {
-      if (latestText.current === sentText) setText("")
-      setSkill((now) => (now === sentSkill ? null : now))
-      setMenu(null)
-      setRefusal(null)
-      for (const u of current.current) {
-        if (sentKeys.has(u.key)) dropPreview(u.url)
-      }
-      changeUploads((all) => all.filter((u) => !sentKeys.has(u.key)))
+    const sent = uploads
+    const sentKeys = new Set(sent.map((u) => u.key))
+    setText("")
+    setSkill(null)
+    setMenu(null)
+    setRefusal(null)
+    changeUploads((all) => all.filter((u) => !sentKeys.has(u.key)))
+    const done = () => {
+      for (const u of sent) dropPreview(u.url)
+    }
+    const restore = () => {
+      if (latestText.current.trim() === "") setText(sentText)
+      setSkill((now) => now ?? sentSkill)
+      changeUploads((all) => [
+        ...sent.filter((u) => !all.some((a) => a.key === u.key)),
+        ...all,
+      ])
     }
     if (live) {
       steer.mutate(
         { text: message, ...(ids.length > 0 ? { attachments: ids } : {}) },
-        { onSuccess: clear },
+        { onSuccess: done, onError: restore },
       )
       return
     }
@@ -259,8 +285,10 @@ export function Composer({
             }),
       },
       {
+        onError: restore,
         onSuccess: ({ run: next }) => {
-          clear()
+          done()
+          setLeaving({ runId: next.id, at: Date.now() })
           void navigate({
             to: "/threads/$threadId",
             params: { threadId: next.chain },

@@ -20,7 +20,8 @@ test("a message after the pull request continues the session in the same chat", 
   const { run } = (await started.json()) as { run: { id: string } }
 
   await page.goto(`/runs/${run.id}`)
-  const view = page.locator("[data-slot=run-view]")
+  // :visible, as the new run loads behind the shown one until it can show.
+  const view = page.locator("[data-slot=run-view]:visible")
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   const card = page.locator("[data-slot=pr-card]")
   await expect(card).toHaveCount(1)

@@ -67,7 +67,8 @@ type Screen = { view: Locator; transcript: Locator; cards: Locator }
 async function openRun(page: Page, runId: string): Promise<Screen> {
   await page.goto(`/runs/${runId}`)
   return {
-    view: page.locator("[data-slot=run-view]"),
+    // :visible, as a new run of the thread loads behind the shown one.
+    view: page.locator("[data-slot=run-view]:visible"),
     transcript: page.getByLabel("Run transcript"),
     cards: page.locator("[data-slot=approval-card]"),
   }
@@ -77,7 +78,8 @@ async function openRun(page: Page, runId: string): Promise<Screen> {
 // is in the thread of its run, so the page opens the thread of that run.
 async function nextRunId(page: Page, from: string): Promise<string> {
   await expect(page).toHaveURL(new RegExp(`/threads/${from}$`))
-  const view = page.locator("[data-slot=run-view]")
+  // The new run loads behind the shown one until it can show.
+  const view = page.locator("[data-slot=run-view]:visible")
   await expect(view).not.toHaveAttribute("data-run-id", from)
   return (await view.getAttribute("data-run-id")) ?? ""
 }
