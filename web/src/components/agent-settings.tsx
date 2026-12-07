@@ -580,18 +580,21 @@ export function WorkspacePanel({
   )
 }
 
+// The lines of one skeleton card, each with a pill at its end.
+function skeletonRows(count: number, width: string) {
+  return Array.from({ length: count }, (_, row) => (
+    <li key={row} className="flex items-center gap-3 px-3.5 py-1.5">
+      <Line width={width} />
+      <Skeleton className="ml-auto h-5 w-20 rounded-full" />
+    </li>
+  ))
+}
+
 /**
  * The Settings tab before the agent is known: the four cards with their
  * heads, and lines in place of their content.
  */
 export function SettingsSkeleton() {
-  const rows = (count: number, width: string) =>
-    Array.from({ length: count }, (_, row) => (
-      <li key={row} className="flex items-center gap-3 px-3.5 py-1.5">
-        <Line width={width} />
-        <Skeleton className="ml-auto h-5 w-20 rounded-full" />
-      </li>
-    ))
   return (
     <div data-slot="settings-skeleton" aria-busy className="grid gap-3">
       <Panel id="trigger" icon={<ZapIcon />} title="Trigger and schedule">
@@ -605,7 +608,7 @@ export function SettingsSkeleton() {
         </div>
       </Panel>
       <Panel id="policy" icon={<ShieldCheckIcon />} title="Approval policy">
-        <ul className="divide-y">{rows(3, "w-56")}</ul>
+        <ul className="divide-y">{skeletonRows(3, "w-56")}</ul>
       </Panel>
       <Panel id="budget" icon={<WalletIcon />} title="Model and budget">
         <div className="px-3.5 py-3 text-[0.8125rem] leading-5">

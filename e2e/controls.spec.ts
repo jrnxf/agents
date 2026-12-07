@@ -244,13 +244,15 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
   const marker = transcript.getByRole("link", {
     name: new RegExp(`^Retry of run #${run.number} from step 4`),
   })
+  const after = await marker.elementHandle()
+  if (after === null) throw new Error("the retry marker has no element")
   expect(
     await earlier.evaluate(
-      (turn, after) =>
-        (turn.compareDocumentPosition(after!) &
+      (turn, node) =>
+        (turn.compareDocumentPosition(node) &
           Node.DOCUMENT_POSITION_FOLLOWING) !==
         0,
-      await marker.elementHandle(),
+      after,
     ),
   ).toBe(true)
   const response = await request.get(`/api/runs/${retryId}`)

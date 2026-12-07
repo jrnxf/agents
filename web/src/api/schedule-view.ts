@@ -35,15 +35,18 @@ const labelOf = (iso: string, nowMs: number) => {
   return startedLabel(localDay(at), localTime(at), localDay(new Date(nowMs)))
 }
 
+// The time of the next run, or Infinity for a paused schedule.
+function nextRunAt(s: ApiSchedule): number {
+  return s.nextRun === null ? Infinity : Date.parse(s.nextRun.at)
+}
+
 /** The schedules, soonest run first. A paused schedule has no run, so last. */
 export function scheduleRows(
   schedules: ApiSchedule[],
   nowMs: number,
 ): ScheduleRow[] {
-  const at = (s: ApiSchedule) =>
-    s.nextRun === null ? Infinity : Date.parse(s.nextRun.at)
   return [...schedules]
-    .toSorted((a, b) => at(a) - at(b) || a.id.localeCompare(b.id))
+    .toSorted((a, b) => nextRunAt(a) - nextRunAt(b) || a.id.localeCompare(b.id))
     .map((s) => {
       const skipped = s.next?.skipped === true
       return {

@@ -198,6 +198,11 @@ function permissions(access: Access): Record<string, "read" | "write"> {
     : { [access.read]: "read" }
 }
 
+// The key of a cached token. GitHub names are not case-sensitive.
+function tokenKey(repo: string, access: Access): string {
+  return `${repo.toLowerCase()} ${accessKey(access)}`
+}
+
 function accessKey(access: Access): string {
   return access === "write" ? "write" : `read:${access.read}`
 }
@@ -209,13 +214,16 @@ const tokenKeepMs = 50 * 60 * 1000
 // One time limit for a call: the token, the answer and its body.
 const timeLimitMs = 60_000
 
+// One part of a JWT: its JSON in base64url.
+function jwtPart(value: object): string {
+  return Buffer.from(JSON.stringify(value)).toString("base64url")
+}
+
 // The app token: a JWT that the App key signs with RS256. GitHub wants iat a
 // minute in the past, against clock drift, and exp 10 minutes ahead at most.
 function appToken({ appId, privateKey }: GitHubApp, now: Date) {
   const seconds = Math.floor(now.getTime() / 1000)
-  const encode = (value: object) =>
-    Buffer.from(JSON.stringify(value)).toString("base64url")
-  const unsigned = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({
+  const unsigned = `${jwtPart({ alg: "RS256", typ: "JWT" })}.${jwtPart({
     iat: seconds - 60,
     exp: seconds + 540,
     iss: String(appId),
@@ -328,8 +336,6 @@ export function createGitHubClient(
   // One token for each repository and access. GitHub names are not
   // case-sensitive.
   const tokens = new Map<string, { token: string; until: number }>()
-  const keyOf = (repo: string, access: Access) =>
-    `${repo.toLowerCase()} ${accessKey(access)}`
 
   // The installation of a repository, or null when the App has none. The
   // only calls with the app token, and the only other POST. Nothing outside
@@ -361,7 +367,7 @@ export function createGitHubClient(
     access: Access,
     signal: AbortSignal,
   ) {
-    const key = keyOf(repo, access)
+    const key = tokenKey(repo, access)
     const time = now()
     const kept = tokens.get(key)
     if (kept && time.getTime() < kept.until) {
@@ -402,7 +408,7 @@ export function createGitHubClient(
   // Forgets a token that GitHub refused. A call that ran at the same time can
   // have put a new one in its place, and that one stays.
   function forget(repo: string, access: Access, token: string) {
-    const key = keyOf(repo, access)
+    const key = tokenKey(repo, access)
     if (tokens.get(key)?.token === token) tokens.delete(key)
   }
 

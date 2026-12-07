@@ -310,6 +310,18 @@ function githubRecords(db: Db, runId: string, name: string): GitHubRecords {
   }
 }
 
+// What a service started now would expect, from the build files and the
+// SDK on disk now. Undefined when they cannot be read, as after a deploy
+// to a new folder that removed the old one.
+function expectedOnDisk(): ExpectedImage | undefined {
+  try {
+    const claude = cliVersionOnDisk()
+    return claude === null ? undefined : { claude, build: buildFilesHash() }
+  } catch {
+    return undefined
+  }
+}
+
 export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
   const { db, sandbox, egress, mirrors, github, now, log, keepDays } = deps
   const { modelProxy } = deps
@@ -387,18 +399,6 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     sandboxBuildHash()
   } catch {
     // Each run with a sandbox throws it again.
-  }
-
-  // What a service started now would expect, from the build files and the
-  // SDK on disk now. Undefined when they cannot be read, as after a deploy
-  // to a new folder that removed the old one.
-  function expectedOnDisk(): ExpectedImage | undefined {
-    try {
-      const claude = cliVersionOnDisk()
-      return claude === null ? undefined : { claude, build: buildFilesHash() }
-    } catch {
-      return undefined
-    }
   }
 
   // The image must hold the `claude` of the pinned SDK (M4 6.12): the SDK

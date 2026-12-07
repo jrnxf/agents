@@ -33,15 +33,21 @@ export const IMAGE_LABELS_FORMAT = [
   .map((label) => `{{index .Labels "${label}"}}`)
   .join("|")
 
+// One label from the format output: an image without it prints nothing or
+// `<no value>`.
+function labelValue(part: string | undefined): string | null {
+  return part === undefined || part === "" || part === "<no value>"
+    ? null
+    : part
+}
+
 /** The labels from the output of `IMAGE_LABELS_FORMAT`. */
 export function parseImageLabels(output: string): ImageLabels {
-  const value = (part: string | undefined) =>
-    part === undefined || part === "" || part === "<no value>" ? null : part
   const [claude, live, build] = output.trim().split("|")
   return {
-    claude: value(claude),
+    claude: labelValue(claude),
     liveOutput: live === "1",
-    build: value(build),
+    build: labelValue(build),
   }
 }
 

@@ -58,11 +58,16 @@ export function toolOutputFormat(
 ): ToolOutput {
   const tool = toolOf(agent, toolName)
   if (tool !== undefined) return tool.output ?? "text"
-  if (Object.hasOwn(builtinOutput, toolName)) return builtinOutput[toolName]!
+  const builtin = Object.hasOwn(builtinOutput, toolName)
+    ? builtinOutput[toolName]
+    : undefined
+  if (builtin !== undefined) return builtin
   const name = plainName(toolName)
-  return name !== undefined && Object.hasOwn(removedToolFormats, name)
-    ? removedToolFormats[name]!
-    : "text"
+  const removed =
+    name !== undefined && Object.hasOwn(removedToolFormats, name)
+      ? removedToolFormats[name]
+      : undefined
+  return removed ?? "text"
 }
 
 // The time limit of a call of the Bash tool of `claude`, in seconds: its

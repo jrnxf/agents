@@ -91,6 +91,16 @@ export const maxSteerLength = 10_000
 // changes state only a few times, so the rounds are few.
 const maxRounds = 5
 
+function notLive(run: RunRecord): SteerError {
+  if (run.state === "queued") {
+    return new SteerError("not_live", "The run has not started yet.")
+  }
+  if (isTerminalState(run.state)) {
+    return new SteerError("not_live", `The run already ended as ${run.state}.`)
+  }
+  return new SteerError("not_live", "The run takes no more messages.")
+}
+
 export function createSteerer(deps: {
   db: Db
   executor: Executor
@@ -144,19 +154,6 @@ export function createSteerer(deps: {
     if (claimed === null) return
     await deps.attachments?.release(runId, [claimed.id])
     await deps.attachments?.removeSteerFiles(runId, claimed.id)
-  }
-
-  function notLive(run: RunRecord): SteerError {
-    if (run.state === "queued") {
-      return new SteerError("not_live", "The run has not started yet.")
-    }
-    if (isTerminalState(run.state)) {
-      return new SteerError(
-        "not_live",
-        `The run already ended as ${run.state}.`,
-      )
-    }
-    return new SteerError("not_live", "The run takes no more messages.")
   }
 
   async function readRun(runId: string): Promise<RunRecord> {

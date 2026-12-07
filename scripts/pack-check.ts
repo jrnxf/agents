@@ -52,6 +52,15 @@ async function step(name: string, run: () => Promise<void>): Promise<void> {
   console.log(`ok   ${name} (${seconds} s)`)
 }
 
+// Each file under `dir` of the repository, by its path from the root.
+async function inventory(dir: string): Promise<string[]> {
+  return (
+    await readdir(join(root, dir), { recursive: true, withFileTypes: true })
+  )
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)))
+}
+
 async function freePort(): Promise<number> {
   const server = createServer()
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done))
@@ -147,10 +156,6 @@ try {
   await step("files of the package", async () => {
     // Every built console file and every migration, so a later file that
     // the files list of package.json leaves out fails here.
-    const inventory = async (dir: string) =>
-      (await readdir(join(root, dir), { recursive: true, withFileTypes: true }))
-        .filter((entry) => entry.isFile())
-        .map((entry) => relative(root, join(entry.parentPath, entry.name)))
     const required = [
       ...runtimeFiles,
       ...(await inventory("web/dist")),

@@ -328,10 +328,10 @@ function launch(
   const removals = new Map<string, Promise<SteerRemoval>>()
   // Called at each change of a steer and at the end of the stream.
   const watchers = new Set<() => void>()
-  let settleEnded: () => void = () => {}
+  let settleEnded: (() => void) | undefined
   const endedSignal = new Promise<void>((resolve) => (settleEnded = resolve))
 
-  let settleInit: (ok: boolean) => void = () => {}
+  let settleInit: ((ok: boolean) => void) | undefined
   const initVerdict = new Promise<boolean>((resolve) => (settleInit = resolve))
   const answered = new Set(
     resume?.mapperState.waitingTools.map((tool) => tool.toolUseId) ?? [],
@@ -465,7 +465,7 @@ function launch(
   // the first, for example the throw of the iterator after the abort.
   const fail = (reason: RunFailure) => {
     failure ??= reason
-    settleInit(false)
+    settleInit?.(false)
     closeInput()
   }
 
@@ -557,7 +557,7 @@ function launch(
       onToolFailure: (toolFailure: ToolFailure) => {
         // The input stays open until stop() sends the interrupt.
         failure ??= { kind: "tool", ...toolFailure }
-        settleInit(false)
+        settleInit?.(false)
         // The step of the failed call still ends at its result. Nothing
         // after it is mapped: the CLI model goes on until the interrupt
         // lands, and a retry fork must not see those steps. Usage and
@@ -686,7 +686,7 @@ function launch(
               abortController.abort()
               continue
             }
-            settleInit(true)
+            settleInit?.(true)
           } else {
             fail({
               kind: "init_tools",
@@ -818,12 +818,12 @@ function launch(
       for (const event of mapper.endBackground()) channel.push(event)
       ended = true
       live?.close()
-      settleInit(false)
+      settleInit?.(false)
       closeInput()
       clearTimeout(graceTimer)
       clearSendNow()
       clearSlashWait()
-      settleEnded()
+      settleEnded?.()
       changed()
       channel.close()
     }
@@ -1002,7 +1002,7 @@ function launch(
     if (ended) return
     if (inputOpen || backgroundWork) {
       interrupted = true
-      settleInit(false)
+      settleInit?.(false)
       closeInput()
       abortController.abort()
     }
@@ -1014,7 +1014,7 @@ function launch(
   // SIGTERM 2 s later.
   async function stop(markInterrupted = true): Promise<void> {
     if (markInterrupted) interrupted = true
-    settleInit(false)
+    settleInit?.(false)
     const graceOver = new Promise<void>((resolve) => {
       if (ended) return resolve()
       graceTimer = setTimeout(() => {
@@ -1142,7 +1142,7 @@ function launch(
   function cancelForSendNow() {
     if (ended || stopAsked || interrupted || failure !== null) return
     interrupted = true
-    settleInit(false)
+    settleInit?.(false)
     closeInput()
     abortController.abort()
   }

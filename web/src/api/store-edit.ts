@@ -214,24 +214,27 @@ export type DraftValue =
 
 const numberText = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
 
+function okValue(value: StoreJson): DraftValue {
+  return { ok: true, value }
+}
+
 /** The value of a draft, or the reason it has none. */
 export function draftValue(draft: DraftInput): DraftValue {
-  const yes = (value: StoreJson): DraftValue => ({ ok: true, value })
   switch (draft.type) {
     case null:
       return { ok: false, issue: "Pick a type for the value." }
     case "string":
-      return yes(draft.str)
+      return okValue(draft.str)
     case "boolean":
-      return yes(draft.bool)
+      return okValue(draft.bool)
     case "null":
-      return yes(null)
+      return okValue(null)
     case "number": {
       const text = draft.num.trim()
       if (text === "") return { ok: false, issue: "Enter a number." }
       const value = Number(text)
       return numberText.test(text) && Number.isFinite(value)
-        ? yes(value)
+        ? okValue(value)
         : {
             ok: false,
             issue:
@@ -254,7 +257,7 @@ export function draftValue(draft: DraftInput): DraftValue {
           issue: `This JSON is not ${draft.type === "array" ? "an array" : "an object"}.`,
         }
   }
-  if (draft.type === "array") return yes(listValue(draft.items))
+  if (draft.type === "array") return okValue(listValue(draft.items))
   const used = draft.fields.filter((f) => f.name !== "" || f.value !== "")
   if (used.some((f) => f.name === "")) {
     return { ok: false, issue: "Give each field a name." }
@@ -264,7 +267,7 @@ export function draftValue(draft: DraftInput): DraftValue {
   if (twice !== undefined) {
     return { ok: false, issue: `Two fields have the name ${twice}.` }
   }
-  return yes(Object.fromEntries(used.map((f) => [f.name, f.value])))
+  return okValue(Object.fromEntries(used.map((f) => [f.name, f.value])))
 }
 
 // A scheme with its slashes, as in "ftp://". A colon alone, as in "id:42",

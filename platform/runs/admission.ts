@@ -78,6 +78,21 @@ export type AdmissionDeps = {
   log: (message: string) => void
 }
 
+// The cause of a hold or a fail for the room of the sandbox.
+function roomCause(
+  status: "refused" | null,
+  limits: ReturnType<typeof limitRecord>[],
+): FailureCause {
+  return {
+    layer: "sandbox",
+    status,
+    errorType: null,
+    upstreamRequestId: null,
+    requestId: null,
+    limits,
+  }
+}
+
 export function createAdmission(deps: AdmissionDeps): Admission {
   const { sandbox, memoryTotalMb, minFreeDiskGb, onRoom, log } = deps
   const freeDisk =
@@ -93,21 +108,6 @@ export function createAdmission(deps: AdmissionDeps): Admission {
 
   function hold(runId: string, reason: string, cause: FailureCause): void {
     reasons.set(runId, { text: reason, cause })
-  }
-
-  // The cause of a hold or a fail for the room of the sandbox.
-  function roomCause(
-    status: "refused" | null,
-    limits: ReturnType<typeof limitRecord>[],
-  ): FailureCause {
-    return {
-      layer: "sandbox",
-      status,
-      errorType: null,
-      upstreamRequestId: null,
-      requestId: null,
-      limits,
-    }
   }
 
   /** Why the disk holds a new run, or null. */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { activeMs, buildTurns, callSummary, groupTurns } from "./turns"
+import { activeMs, buildTurns, callSummary, groupTurns, replyOf } from "./turns"
 
 import type { StreamStep } from "./sse"
 
@@ -202,5 +202,62 @@ describe("buildTurns", () => {
     expect(turns[0]?.outputTokens).toBe(170)
     expect(turns[0]?.title).toBe("rss.fetch ×13")
     expect(turns[2]?.title).toBe('Finished: "Sent the digest with 13 feeds."')
+  })
+})
+
+describe("replyOf", () => {
+  // Builder run #1 showed no reply: its last turn held only a StructuredOutput
+  // call. The run row keeps the sentence cut to 200 characters.
+  test("a run that ends with only a StructuredOutput call shows its whole result sentence", () => {
+    const sentence = `Opened pull request #18. ${"It adds the network page. ".repeat(8)}`
+    const turns = buildTurns({
+      view: {
+        steps: [
+          step(1, { turn: 1, text: "I will open the pull request." }),
+          tool(2, "pr.open", { turn: 1 }),
+          tool(3, "StructuredOutput", {
+            turn: 3,
+            input: { sentence, label: "Builder" },
+          }),
+        ],
+        startedAt: 0,
+        endedAt: 1000,
+        waits: [],
+      },
+      live: false,
+      now: 1000,
+      finished: `${sentence.slice(0, 197)}...`,
+    })
+    const items = turns.map((turn) => ({ turn, failedStep: null }))
+    const shown = replyOf(items, false)
+    expect(shown.reply).toEqual({ kind: "result", text: sentence.trim() })
+    // The StructuredOutput call stays in the timeline with the other calls.
+    expect(shown.work.map((t) => t.turn.index)).toEqual([1, 2])
+  })
+  // The result schema of the agent can refuse an output that the SDK took.
+  // The run row then keeps the first line of the text.
+  test("the reply shows the sentence of the run row when the service refused the output", () => {
+    const turns = buildTurns({
+      view: {
+        steps: [
+          step(1, { turn: 1, text: "Done." }),
+          tool(2, "StructuredOutput", {
+            turn: 1,
+            input: { sentence: "Opened pull request #18.", label: "" },
+          }),
+        ],
+        startedAt: 0,
+        endedAt: 1000,
+        waits: [],
+      },
+      live: false,
+      now: 1000,
+      finished: "Done.",
+    })
+    const items = turns.map((turn) => ({ turn, failedStep: null }))
+    expect(replyOf(items, false).reply).toEqual({
+      kind: "result",
+      text: "Done.",
+    })
   })
 })

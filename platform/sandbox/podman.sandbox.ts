@@ -85,6 +85,7 @@ const spec: SandboxSpec = {
 const instance = testInstance()
 const sandbox = createPodmanSandbox({ instance })
 const TIMEOUT_MS = 60_000
+const text = (value: string) => new TextEncoder().encode(value)
 
 beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
@@ -154,7 +155,6 @@ test(
   "a write keeps the mode of a file, goes through a link, and stays in /work",
   async () => {
     const runId = testRunId()
-    const text = (value: string) => new TextEncoder().encode(value)
     try {
       await sandbox.create(runId, spec)
       await sandbox.writeFile(runId, "repo/run.sh", text("echo one\n"))
@@ -196,7 +196,6 @@ test(
   "writeNewFile follows no link and never replaces an entry",
   async () => {
     const runId = testRunId()
-    const text = (value: string) => new TextEncoder().encode(value)
     const dir = "/work/attachments"
     try {
       await sandbox.create(runId, spec)
@@ -628,7 +627,8 @@ describe("the egress of the Podman sandbox seen from inside (30)", () => {
   test(
     "a command reaches no address but through the proxy",
     async () => {
-      const port = server!.port
+      if (server === undefined) throw new Error("the server did not start")
+      const port = server.port
       const status = await runToEnd(
         sandbox,
         runId,
@@ -705,7 +705,8 @@ done`,
         ["CONNECT", "registry.npmjs.org:443", 200, expect.any(String)],
       ])
       for (const line of lines.slice(1, -1)) expect(line.upstream).toBeNull()
-      const upstream = lines.at(-1)!.upstream!
+      const upstream = lines.at(-1)?.upstream
+      if (upstream == null) throw new Error("the last CONNECT has no upstream")
       expect(
         isBlockedAddress(upstream.slice(0, upstream.lastIndexOf(":"))),
       ).toBe(false)
@@ -809,7 +810,8 @@ test(
     const runId = testRunId()
     try {
       const way = await egress.start(runId, egressNetwork("limited", []))
-      const socket = join(way!.socketDir, EGRESS_SOCKET)
+      if (way === undefined) throw new Error("the egress did not start")
+      const socket = join(way.socketDir, EGRESS_SOCKET)
       expect((await stat(socket)).isSocket()).toBe(true)
 
       expect(await egress.start(runId, { level: "none" })).toBeUndefined()
@@ -862,6 +864,7 @@ test.skipIf(!postgresPrograms)(
     const otherId = testRunId()
     try {
       const way = await ownEgress.start(runId, egressNetwork("limited", []))
+      if (way === undefined) throw new Error("the egress did not start")
       await own.create(runId, { ...spec, egress: way })
       const otherWay = await otherEgress.start(
         otherId,
@@ -885,7 +888,7 @@ test.skipIf(!postgresPrograms)(
       ])
       expect(await own.list()).toEqual([])
       expect(await ownEgress.list()).toEqual([])
-      expect(await stat(way!.socketDir).catch(() => undefined)).toBeUndefined()
+      expect(await stat(way.socketDir).catch(() => undefined)).toBeUndefined()
       expect(
         (await other.list()).map((entry) => `${entry.kind} ${entry.runId}`),
       ).toEqual([`container ${otherId}`, `volume ${otherId}`])

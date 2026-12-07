@@ -69,12 +69,15 @@ export function createLedger(db: Db): ToolLedger {
  * A ledger in memory, for a runner that has no database: the tests of the
  * runners and the fake service. It keeps the rules of the Postgres one.
  */
+function callKey(runId: string, toolUseId: string): string {
+  return `${runId}\n${toolUseId}`
+}
+
 export function memoryLedger(): ToolLedger {
   const calls = new Map<string, ToolCallRecord>()
-  const key = (runId: string, toolUseId: string) => `${runId}\n${toolUseId}`
   return {
     async begin(call) {
-      const known = calls.get(key(call.runId, call.toolUseId))
+      const known = calls.get(callKey(call.runId, call.toolUseId))
       if (known !== undefined) return { begun: false, call: { ...known } }
       const record: ToolCallRecord = {
         ...call,
@@ -88,11 +91,11 @@ export function memoryLedger(): ToolLedger {
         startedAt: new Date(),
         endedAt: null,
       }
-      calls.set(key(call.runId, call.toolUseId), record)
+      calls.set(callKey(call.runId, call.toolUseId), record)
       return { begun: true, call: { ...record } }
     },
     async restartRead(runId, toolUseId, attempt) {
-      const known = calls.get(key(runId, toolUseId))
+      const known = calls.get(callKey(runId, toolUseId))
       if (
         known === undefined ||
         known.attempt !== attempt ||
@@ -110,7 +113,7 @@ export function memoryLedger(): ToolLedger {
       return { ...known }
     },
     async finish(runId, toolUseId, attempt, end) {
-      const known = calls.get(key(runId, toolUseId))
+      const known = calls.get(callKey(runId, toolUseId))
       if (
         known === undefined ||
         known.attempt !== attempt ||
@@ -380,6 +383,10 @@ export function forgetRunningCalls(): void {
   running.clear()
 }
 
+function failed(message: string): ToolResult {
+  return { text: failedText, isError: true, failure: message }
+}
+
 /**
  * The caller of the tools of one stream. A call id that is still running in
  * this process, in this stream or in an earlier one, joins that run. A call id that the ledger has from an earlier
@@ -390,10 +397,6 @@ export function forgetRunningCalls(): void {
 export function createToolCaller(input: ToolCallerInput): ToolCaller {
   const { ledger, run, agent } = input
   const store = input.store ?? memoryStore()
-
-  function failed(message: string): ToolResult {
-    return { text: failedText, isError: true, failure: message }
-  }
 
   async function attempt(
     call: ToolCallInput,

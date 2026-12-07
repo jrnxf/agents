@@ -179,8 +179,8 @@ test("the pinned claude has the built-in names of the slash rule, and runs a ski
   expect(run.input).toBe(input)
 
   const init = inits[0]
-  expect(init).toBeDefined()
-  const names = new Set([...init!.slash_commands, ...init!.skills])
+  if (init === undefined) throw new Error("The run sent no init message.")
+  const names = new Set([...init.slash_commands, ...init.skills])
   // The skill of the repository is in the frame too. MCP prompts would have
   // a `mcp__` name, and no agent here has one.
   names.delete(skill)

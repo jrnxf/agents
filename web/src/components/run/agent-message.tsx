@@ -17,6 +17,7 @@ import { RetryCard, type FailureContext } from "./retry-card"
 import { showsError } from "./steps"
 import { failureView } from "@/api/failure"
 import { formatStepDuration } from "@/api/transcript"
+import { replyOf, type CallGroup, type ReplyTurn, type Turn } from "@/api/turns"
 import {
   ChainOfThought,
   ChainOfThoughtContent,
@@ -40,13 +41,9 @@ import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { cn } from "@/lib/utils"
 
 import type { ApprovalCardState } from "@/api/transcript"
-import type { CallGroup, Turn } from "@/api/turns"
 
 /** Receives the buttons of one card, by a key of its own, for the pinned bar. */
 type RegisterAnchor = (key: string, el: HTMLElement | null) => void
-
-/** One turn of a reply, with the step where the run failed in it. */
-export type ReplyTurn = { turn: Turn; failedStep: number | null }
 
 /**
  * The turn of the model as an item of the scroller, so the pinned bar can
@@ -277,20 +274,6 @@ function TimelineTurn({
   )
 }
 
-/**
- * The last turn shows as the reply, outside the timeline: a turn with text
- * and no calls, with no next turn on its way.
- */
-function replyOf(turns: readonly ReplyTurn[], thinking: boolean) {
-  const last = turns.at(-1)
-  if (last === undefined || thinking) return null
-  const { turn, failedStep } = last
-  const reused = turn.steps.every((s) => s.reused)
-  if (turn.calls.length > 0 || turn.text === "" || reused) return null
-  if (failedStep !== null) return null
-  return last
-}
-
 /** "Worked for 1m 12s": the sum of the turns, waits left out. */
 function workedFor(turns: readonly ReplyTurn[]): string {
   const ms = turns.reduce((sum, t) => sum + (t.turn.durationMs ?? 0), 0)
@@ -332,8 +315,7 @@ export function AgentMessage({
   /** Receives the buttons of each card and of the retry, for the pinned bar. */
   registerAnchor?: RegisterAnchor
 }) {
-  const reply = replyOf(turns, thinking)
-  const work = reply === null ? turns : turns.slice(0, -1)
+  const { work, reply } = replyOf(turns, thinking)
   const failed = turns.some((t) => t.failedStep !== null)
   const live = thinking || turns.some((t) => t.turn.live)
   const holdsCard = work.some((t) =>
@@ -378,22 +360,32 @@ export function AgentMessage({
           </ChainOfThoughtContent>
         </ChainOfThought>
       )}
-      {reply !== null && (
-        <TurnItem turn={reply.turn}>
-          {reply.turn.thinking !== "" && (
+      {reply?.kind === "turn" && (
+        <TurnItem turn={reply.item.turn}>
+          {reply.item.turn.thinking !== "" && (
             <Reasoning isStreaming={false} className="mb-2">
               <ReasoningTrigger />
-              <ReasoningContent>{reply.turn.thinking}</ReasoningContent>
+              <ReasoningContent>{reply.item.turn.thinking}</ReasoningContent>
             </Reasoning>
           )}
           <MessageContent>
-            <TurnText turn={reply.turn} />
+            <TurnText turn={reply.item.turn} />
           </MessageContent>
         </TurnItem>
       )}
+      {reply?.kind === "result" && (
+        <MessageContent>
+          <MessageResponse data-slot="turn-text">
+            <CodeSpans text={reply.text} />
+          </MessageResponse>
+        </MessageContent>
+      )}
       {reply !== null && !live && !active && (
         <MessageActions>
-          <CopyAction text={reply.turn.text} label="Copy the reply" />
+          <CopyAction
+            text={reply.kind === "turn" ? reply.item.turn.text : reply.text}
+            label="Copy the reply"
+          />
         </MessageActions>
       )}
     </Message>

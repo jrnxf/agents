@@ -38,6 +38,11 @@ const created = (sha: string) => Response.json({ sha }, { status: 201 })
  * repository `bare`. The default branch is `main`. A pull request URL names
  * `repository`.
  */
+// The answer of GitHub to an updateRefs that it refuses.
+function refused(message: string): Response {
+  return Response.json({ data: { updateRefs: null }, errors: [{ message }] })
+}
+
 export function addGitRoutes(
   github: FakeGitHub,
   bare: string,
@@ -239,8 +244,6 @@ export function addGitRoutes(
         }
       }
     }
-    const refused = (message: string) =>
-      Response.json({ data: { updateRefs: null }, errors: [{ message }] })
     if (!query.includes("updateRefs")) return refused("Not a fake query.")
     if (permissions.contents !== "write") {
       return refused("Resource not accessible by integration")

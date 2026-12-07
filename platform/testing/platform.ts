@@ -179,7 +179,7 @@ function scriptedRunner(
           message: result.failure,
         }
         interrupted = true
-        stop()
+        stop?.()
         throw new Error(result.failure)
       }
       try {
@@ -193,7 +193,7 @@ function scriptedRunner(
       said = text
     }
     const end = { sessionId: "scripted", deferred: [], interrupted: false }
-    let stop = () => {}
+    let stop: (() => void) | undefined
     const cut = new Promise<StreamPart>((resolve) => {
       // No interrupted mark with a failure: the failure stays the reason.
       stop = () =>
@@ -245,7 +245,7 @@ function scriptedRunner(
       removeSteer: async () => "not_found",
       interrupt: async () => {
         interrupted = true
-        stop()
+        stop?.()
       },
     }
   }
@@ -422,9 +422,9 @@ export async function startTestPlatform(options: {
   const endOf = (id: string) => {
     let end = ends.get(id)
     if (end === undefined) {
-      let resolve = () => {}
+      let resolve: (() => void) | undefined
       const promise = new Promise<void>((done) => (resolve = done))
-      end = { promise, resolve, done: false }
+      end = { promise, resolve: () => resolve?.(), done: false }
       ends.set(id, end)
     }
     return end
@@ -439,7 +439,7 @@ export async function startTestPlatform(options: {
     end.done = true
     end.resolve()
   })
-  let signalClose = () => {}
+  let signalClose: (() => void) | undefined
   const closed = new Promise<void>((resolve) => (signalClose = resolve))
   const pending = new Set<Promise<unknown>>()
   let closeDone: Promise<void> | undefined
@@ -552,7 +552,7 @@ export async function startTestPlatform(options: {
     close() {
       closeDone ??= (async () => {
         closing = true
-        signalClose()
+        signalClose?.()
         await executor.suspend()
         await Promise.allSettled(pending)
         // A run that close stopped or left in the queue may get no end notice.

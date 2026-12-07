@@ -69,6 +69,51 @@ export type StoreDeps = {
   readDisk?: typeof readDisk
 }
 
+// Writes the body to `temp` with a cap of `length`, and stops at the limit
+// of an image when its first bytes show one (spec 8).
+async function writeBody(
+  body: ReadableStream<Uint8Array>,
+  temp: string,
+  length: number,
+): Promise<{ sha256: string; image: boolean }> {
+  const hasher = new Bun.CryptoHasher("sha256")
+  const handle = await open(temp, "wx", 0o600)
+  let count = 0
+  let head: Uint8Array = new Uint8Array(0)
+  let image: boolean | null = null
+  try {
+    for await (const chunk of body) {
+      count += chunk.byteLength
+      if (count > length) {
+        throw new UploadError(
+          400,
+          "The body is longer than its Content-Length.",
+        )
+      }
+      if (image === null) {
+        head = concat(head, chunk.subarray(0, MAGIC_BYTES - head.byteLength))
+        if (head.byteLength >= MAGIC_BYTES || count === length) {
+          image = imageTypeOf(head) !== null
+          if (image && length > attachmentLimits.imageBytes) {
+            throw new UploadError(
+              413,
+              tooLarge("An image", attachmentLimits.imageBytes),
+            )
+          }
+        }
+      }
+      hasher.update(chunk)
+      await handle.write(chunk)
+    }
+  } finally {
+    await handle.close()
+  }
+  if (count < length) {
+    throw new UploadError(400, "The body is shorter than its Content-Length.")
+  }
+  return { sha256: hasher.digest("hex"), image: image === true }
+}
+
 export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
   const { db } = deps
   const dir = join(deps.dataDir, "attachments")
@@ -174,51 +219,6 @@ export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
       inFlight.delete(id)
       await rm(temp, { force: true })
     }
-  }
-
-  // Writes the body to `temp` with a cap of `length`, and stops at the limit
-  // of an image when its first bytes show one (spec 8).
-  async function writeBody(
-    body: ReadableStream<Uint8Array>,
-    temp: string,
-    length: number,
-  ): Promise<{ sha256: string; image: boolean }> {
-    const hasher = new Bun.CryptoHasher("sha256")
-    const handle = await open(temp, "wx", 0o600)
-    let count = 0
-    let head: Uint8Array = new Uint8Array(0)
-    let image: boolean | null = null
-    try {
-      for await (const chunk of body) {
-        count += chunk.byteLength
-        if (count > length) {
-          throw new UploadError(
-            400,
-            "The body is longer than its Content-Length.",
-          )
-        }
-        if (image === null) {
-          head = concat(head, chunk.subarray(0, MAGIC_BYTES - head.byteLength))
-          if (head.byteLength >= MAGIC_BYTES || count === length) {
-            image = imageTypeOf(head) !== null
-            if (image && length > attachmentLimits.imageBytes) {
-              throw new UploadError(
-                413,
-                tooLarge("An image", attachmentLimits.imageBytes),
-              )
-            }
-          }
-        }
-        hasher.update(chunk)
-        await handle.write(chunk)
-      }
-    } finally {
-      await handle.close()
-    }
-    if (count < length) {
-      throw new UploadError(400, "The body is shorter than its Content-Length.")
-    }
-    return { sha256: hasher.digest("hex"), image: image === true }
   }
 
   return {

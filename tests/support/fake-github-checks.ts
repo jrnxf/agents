@@ -35,6 +35,12 @@ const ids: Record<number, { run: number; job: number }> = {
   5: { run: 810000003, job: 700000003 },
 }
 
+function idsOf(commit: number) {
+  const found = ids[commit]
+  if (found === undefined) throw new Error(`Commit ${commit} has no CI run.`)
+  return found
+}
+
 // The suite of the other app. It checks commit 2, and its check passes on
 // every other commit.
 const buildsSuiteId = 900000011
@@ -48,7 +54,7 @@ const builds = {
 const page = (path: string) => `https://example.com/${checkRepo}/${path}`
 
 function ciCheckRun({ commit, ci, time }: Entry) {
-  const { run, job } = ids[commit]!
+  const { run, job } = idsOf(commit)
   return {
     id: job,
     name: "test",
@@ -95,6 +101,18 @@ export type CheckRoutesOptions = {
   until?: 900000001 | 900000002 | 900000003
 }
 
+const workflowRun = ({ commit, ci, time }: Entry) => ({
+  id: idsOf(commit).run,
+  workflow_id: ciWorkflowId,
+  name: "CI",
+  head_branch: "main",
+  head_sha: sha(commit),
+  status: "completed",
+  conclusion: ci,
+  updated_at: time,
+  head_repository: { full_name: checkRepo },
+})
+
 export function addCheckRoutes(
   github: FakeGitHub,
   options: CheckRoutesOptions = {},
@@ -127,25 +145,13 @@ export function addCheckRoutes(
     }
   }
 
-  const workflowRun = ({ commit, ci, time }: Entry) => ({
-    id: ids[commit]!.run,
-    workflow_id: ciWorkflowId,
-    name: "CI",
-    head_branch: "main",
-    head_sha: sha(commit),
-    status: "completed",
-    conclusion: ci,
-    updated_at: time,
-    head_repository: { full_name: checkRepo },
-  })
-
   github.route("check-suites/:id", ({ params }) => {
-    const found = suiteOf(params.id!)
+    const found = params.id === undefined ? null : suiteOf(params.id)
     return found ? Response.json(found.suite) : notFound()
   })
 
   github.route("check-suites/:id/check-runs", ({ params }) => {
-    const found = suiteOf(params.id!)
+    const found = params.id === undefined ? null : suiteOf(params.id)
     return found ? list("check_runs", found.checkRuns) : notFound()
   })
 
@@ -160,19 +166,20 @@ export function addCheckRoutes(
   // Each CI run has a job that passed and the job of the check.
   github.route("actions/runs/:id/jobs", ({ params }) => {
     const entry = timeline.find(
-      (one) => ids[one.commit]!.run === Number(params.id),
+      (one) => ids[one.commit]?.run === Number(params.id),
     )
     if (!entry) return notFound()
+    const { job } = idsOf(entry.commit)
     const failed = entry.ci === "failure"
     return list("jobs", [
       {
-        id: ids[entry.commit]!.job + 500,
+        id: job + 500,
         name: "lint",
         conclusion: "success",
         steps: [{ name: "Run bun run lint", conclusion: "success" }],
       },
       {
-        id: ids[entry.commit]!.job,
+        id: job,
         name: "test",
         conclusion: entry.ci,
         steps: [
