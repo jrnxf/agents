@@ -13,7 +13,7 @@ const failure = [
   "TypeError: undefined is not an object (evaluating 'cart.items.length')",
   "      at cartTotal (src/cart.ts:12:21)",
   "(fail) the total of a cart with no items is zero",
-]
+] as const
 
 // A real log holds color codes. The tool removes them.
 const red = (line: string) => `\u001b[31m${line}\u001b[0m`
@@ -22,9 +22,9 @@ const fullLog = [
   "bun test v1.4.4",
   "",
   failure[0],
-  red(failure[1]!),
+  red(failure[1]),
   failure[2],
-  red(failure[3]!),
+  red(failure[3]),
   "",
   " 11 pass",
   " 1 fail",
@@ -34,7 +34,7 @@ const fullLog = [
 const jobLogs: Record<string, string> = {
   "700000001": fullLog,
   "700000002": fullLog,
-  "700000003": [failure[0], red(failure[1]!), ...failure.slice(2)].join("\r\n"),
+  "700000003": [failure[0], red(failure[1]), ...failure.slice(2)].join("\r\n"),
 }
 
 const sha = (digit: number) => String(digit).repeat(40)
@@ -87,7 +87,10 @@ const notFound = () => Response.json({ message: "Not Found" }, { status: 404 })
 
 export function addContentRoutes(github: FakeGitHub) {
   github.route("actions/jobs/:id/logs", ({ repo, params }) => {
-    const log = repo === contentRepo ? jobLogs[params.id!] : undefined
+    const log =
+      repo === contentRepo && params.id !== undefined
+        ? jobLogs[params.id]
+        : undefined
     if (log === undefined) return notFound()
     return Response.redirect(
       github.download(() => new Response(log)),
@@ -96,19 +99,27 @@ export function addContentRoutes(github: FakeGitHub) {
   })
 
   github.route("commits/:ref", ({ repo, params }) => {
-    const id = params.ref!
-    const message = repo === contentRepo ? messages[id] : undefined
-    if (message === undefined) return notFound()
+    const id = params.ref
+    const message =
+      repo === contentRepo && id !== undefined ? messages[id] : undefined
+    if (id === undefined || message === undefined) return notFound()
     return Response.json({ ...fakeCommit(id, message), files: [cartFile] })
   })
 
   github.route("compare/:range", ({ repo, params }) => {
-    const ids = repo === contentRepo ? compares[params.range!] : undefined
+    const ids =
+      repo === contentRepo && params.range !== undefined
+        ? compares[params.range]
+        : undefined
     if (ids === undefined) return notFound()
     return Response.json({
       status: "ahead",
       total_commits: ids.length,
-      commits: ids.map((id) => fakeCommit(id, messages[id]!)),
+      commits: ids.map((id) => {
+        const message = messages[id]
+        if (message === undefined) throw new Error(`${id} has no message.`)
+        return fakeCommit(id, message)
+      }),
       files: [cartFile],
     })
   })
