@@ -154,6 +154,28 @@ export const repositoryNetworks = pgTable("repository_networks", {
     .notNull(),
 })
 
+// The last open of each thread at its newest run (migration 0053).
+export const threadViews = pgTable("thread_views", {
+  chain: uuid("chain").primaryKey(),
+  seenAt: timestamp("seen_at", { withTimezone: true, mode: "date" }).notNull(),
+})
+
+// The state of each pull request that a thread names, from the last GitHub
+// read (migration 0053).
+export const pullRequestStates = pgTable(
+  "pull_request_states",
+  {
+    repository: text("repository").notNull(),
+    number: integer("number").notNull(),
+    state: text("state").notNull(),
+    checkedAt: timestamp("checked_at", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.repository, table.number] })],
+)
+
 export const ticketLists = pgTable("ticket_lists", {
   id: uuid("id").defaultRandom().primaryKey(),
   repository: text("repository").notNull(),

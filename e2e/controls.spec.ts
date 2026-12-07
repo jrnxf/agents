@@ -73,11 +73,13 @@ async function openRun(page: Page, runId: string): Promise<Screen> {
   }
 }
 
-// The run id of the page, once it is not the run that the test opened.
+// The run of the page, once it is not the run that the test opened. A retry
+// is in the thread of its run, so the page opens the thread of that run.
 async function nextRunId(page: Page, from: string): Promise<string> {
-  await expect(page).not.toHaveURL(new RegExp(`/runs/${from}$`))
-  await expect(page).toHaveURL(/\/runs\/[0-9a-f-]{36}$/)
-  return new URL(page.url()).pathname.split("/").at(-1) ?? ""
+  await expect(page).toHaveURL(new RegExp(`/threads/${from}$`))
+  const view = page.locator("[data-slot=run-view]")
+  await expect(view).not.toHaveAttribute("data-run-id", from)
+  return (await view.getAttribute("data-run-id")) ?? ""
 }
 
 test("Approve at the card runs the call, and the run goes on", async ({

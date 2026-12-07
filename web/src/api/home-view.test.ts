@@ -118,6 +118,9 @@ function liveRun(over: Partial<ApiLiveRun> = {}): ApiLiveRun {
     step: 2,
     startedAt: iso(at(27, 14, 20)),
     createdAt: iso(at(27, 14, 19)),
+    chain: "live-1",
+    threadTitle: "Echo",
+    threadRuns: 1,
     ...over,
   }
 }

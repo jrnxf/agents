@@ -134,7 +134,10 @@ export function StartDialog() {
       {
         onSuccess: ({ run }) => {
           close()
-          void navigate({ to: "/runs/$runId", params: { runId: run.id } })
+          void navigate({
+            to: "/threads/$threadId",
+            params: { threadId: run.chain },
+          })
         },
       },
     )

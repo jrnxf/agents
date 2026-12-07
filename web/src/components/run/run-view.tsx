@@ -489,6 +489,7 @@ function RunViewInner({
   return (
     <div
       data-slot="run-view"
+      data-run-id={run.id}
       data-run-state={state}
       data-connection={connection}
       className={cn(

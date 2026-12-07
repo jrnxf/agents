@@ -8,6 +8,7 @@ import {
   desc,
   eq,
   gt,
+  inArray,
   isNotNull,
   lt,
   max,
@@ -497,6 +498,21 @@ export async function listRetries(db: Db, runId: string): Promise<RetryLink[]> {
 export async function getRun(db: Db, runId: string): Promise<RunRecord | null> {
   const [row] = await run(db.orm.select().from(runs).where(eq(runs.id, runId)))
   return row ? toRun(row) : null
+}
+
+/** The runs of these ids, in no order. An id with no run is left out. */
+export async function listRunsById(
+  db: Db,
+  ids: readonly string[],
+): Promise<RunRecord[]> {
+  if (ids.length === 0) return []
+  const rows = await run(
+    db.orm
+      .select()
+      .from(runs)
+      .where(inArray(runs.id, [...ids])),
+  )
+  return rows.map(toRun)
 }
 
 export async function getRunWithSteps(

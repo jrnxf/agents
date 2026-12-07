@@ -10,8 +10,7 @@ import {
 import {
   agentQuery,
   agentsQuery,
-  allFeedQuery,
-  feedQuery,
+  threadFeedQuery,
   machineQuery,
   queryClient,
   recentQuery,
@@ -41,7 +40,7 @@ import {
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
 import { MachineScreen } from "@/routes/machine"
-import { RunPage } from "@/routes/run"
+import { RunPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
 import { SettingsScreen } from "@/routes/settings"
@@ -112,14 +111,19 @@ const agentRoute = createRoute({
     // place of the rest, so that tab waits for nothing more.
     const search: Record<string, unknown> = location.search
     const open = {
-      runs: () => queryClient.ensureInfiniteQueryData(feedQuery(agentId)),
+      runs: () =>
+        queryClient.ensureInfiniteQueryData(
+          threadFeedQuery("all", { agent: agentId, trigger: "" }),
+        ),
       settings: () => undefined,
       store: () => queryClient.ensureQueryData(storeQuery(agentId)),
       source: () => queryClient.ensureQueryData(sourceQuery(agentId)),
     }[parseAgentTab(search.tab)]
     // The other tabs are one click away. Their data is small, so it loads
     // early without holding the page.
-    void queryClient.prefetchInfiniteQuery(feedQuery(agentId))
+    void queryClient.prefetchInfiniteQuery(
+      threadFeedQuery("all", { agent: agentId, trigger: "" }),
+    )
     void queryClient.prefetchQuery(storeQuery(agentId))
     void queryClient.prefetchQuery(sourceQuery(agentId))
     void queryClient.prefetchQuery(recentQuery(agentId))
@@ -203,6 +207,39 @@ const runRoute = createRoute({
   },
 })
 
+// A thread is a first run and its follow-ups (interactive session 5.1). Its
+// link is the id of the first run, so it stays the same after a follow-up,
+// and the page shows the newest run of the thread.
+const threadRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/threads/$threadId",
+  loader: async ({ params: { threadId } }) => {
+    const [first] = await Promise.all([
+      queryClient.ensureQueryData(runQuery(threadId)),
+      queryClient.ensureQueryData(agentsQuery),
+    ])
+    const shown = threadRunOf(first, threadId)
+    if (shown !== threadId) {
+      await queryClient.ensureQueryData(runQuery(shown))
+    }
+  },
+  pendingComponent: RunSkeleton,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Thread" />
+      <ScreenError
+        error={error}
+        what="this thread"
+        missing="No thread has this id."
+      />
+    </div>
+  ),
+  component: function ThreadRoute() {
+    const { threadId } = threadRoute.useParams()
+    return <ThreadPage threadId={threadId} />
+  },
+})
+
 const usageRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/usage",
@@ -224,7 +261,7 @@ const runsRoute = createRoute({
   path: "/runs",
   loader: async () => {
     await Promise.all([
-      queryClient.ensureInfiniteQueryData(allFeedQuery("all")),
+      queryClient.ensureInfiniteQueryData(threadFeedQuery("all")),
       queryClient.ensureQueryData(agentsQuery),
     ])
   },
@@ -296,6 +333,7 @@ const routeTree = rootRoute.addChildren([
     agentRoute,
     runsRoute,
     runRoute,
+    threadRoute,
     scheduleRoute,
     machineRoute,
     usageRoute,
