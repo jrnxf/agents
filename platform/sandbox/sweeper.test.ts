@@ -290,13 +290,16 @@ describe("the sweeper", () => {
     const ended = await newRun("succeeded")
     const expired = await newRun("failed")
     const young = await newRun("cancelled")
+    const mine = [ended, expired, young]
     const heard: string[] = []
     const { sandbox, deps } = setup([], {
+      // The database is shared, so the sweep also sees rows that an earlier
+      // test left. Only the runs of this test count.
       onWorkspaceChange: (runId) => {
-        heard.push(runId)
+        if (mine.includes(runId)) heard.push(runId)
       },
     })
-    for (const runId of [ended, expired, young]) {
+    for (const runId of mine) {
       await sandbox.create(runId, spec)
       await row(runId)
     }
