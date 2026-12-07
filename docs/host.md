@@ -242,19 +242,19 @@ The owner can attach images and other files to the messages of a run. The servic
 | One image | 5 MiB, at most 8000 px on a side. PNG, JPEG, GIF or WebP, read from the first bytes |
 | One other file | 25 MiB |
 | One message | 5 files |
-| One chat | 10 images, 16 MiB of images and 100 MiB of other files, over all its runs |
+| One thread | 10 images, 16 MiB of images and 100 MiB of other files, over all its runs |
 | Uploads that no message names yet | 1 GiB in all |
 | Upload request | 26 MiB at most, with a `Content-Length`. Every other route reads at most 64 KiB of body, or 68 KiB for the agent store |
 
 The values are in `platform/attachments/limits.ts`. The page checks them first, and the service checks them again.
 
 - An upload fails with 507 when the unsent uploads would pass 1 GiB, or when the disk of the data folder would fall under `SANDBOX_MIN_FREE_DISK_GB`. At 0, the second check is off.
-- The model proxy refuses a request over 32 MiB. A chat with many images can reach it. Its run then fails with a reason, and the owner starts a new chat.
+- The model proxy refuses a request over 32 MiB. A thread with many images can reach it. Its run then fails with a reason, and the owner starts a new thread.
 
 The sweep runs at the start of the service and then each hour. It removes:
 
 - An upload that no message named, 24 hours after its upload. A file that a removed or dropped message gave back counts from that time.
-- A sent file when no run of its chat is live and no workspace of the chat is kept. So an attachment lives as long as the kept volume of its chat, and `SANDBOX_KEEP_DAYS` is its keep time. For an agent with no workspace, a sent file goes `SANDBOX_KEEP_DAYS` after the last run of the chat ended.
+- A sent file when no run of its thread is live and no workspace of the thread is kept. So an attachment lives as long as the kept volume of its thread, and `SANDBOX_KEEP_DAYS` is its keep time. For an agent with no workspace, a sent file goes `SANDBOX_KEEP_DAYS` after the last run of the thread ended.
 - A file that no row names, and the temporary file of an upload that was cut. A crash between the write of the bytes and the row leaves such a file.
 
 The page then shows the name of a removed file with "removed". The sweep writes a log line when it removes a file with no row, and when it fails.
@@ -511,7 +511,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
 11. Add `WEBHOOK_SECRET_CI_TRIAGE` and the two App keys to the env of the service, and deploy again.
 
-One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write. It creates a blob, a tree, a commit, a branch under `agent/` and a pull request. It moves only the branch of a chat, by a fast-forward from the head that the service wrote last (GraphQL `updateRefs` with `force: false`). It never deletes a branch. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository. The repository picker of the start form lists the repositories of each installation with a token that has only Metadata: read and names no repository. It leaves out an archived repository. The `github.repositories` tool of a coding agent lists with the same token, and checks for a README with a token of each installation that has only Contents: read and names no repository.
+One App serves all agents. Each token that the service makes names one repository and lives one hour. A read gets one read permission, such as Contents or Checks. Only the pull request tool of an agent with a workspace gets Contents and Pull requests: write. It creates a blob, a tree, a commit, a branch under `agent/` and a pull request. It moves only the branch of a thread, by a fast-forward from the head that the service wrote last (GraphQL `updateRefs` with `force: false`). It never deletes a branch. A read token can still comment on a commit, so the service reads with `GET` requests only. Before a run of an agent with a workspace starts, the service checks that the App is installed on its repository. The repository picker of the start form lists the repositories of each installation with a token that has only Metadata: read and names no repository. It leaves out an archived repository. The `github.repositories` tool of a coding agent lists with the same token, and checks for a README with a token of each installation that has only Contents: read and names no repository.
 
 ### Check the path
 

@@ -752,7 +752,7 @@ export function Composer({
               variant="outline"
               onClick={() => startDialog.openFor(run.agentId)}
             >
-              Start a new chat
+              Start a new thread
             </Button>
           )}
         </p>
