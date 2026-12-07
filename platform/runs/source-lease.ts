@@ -37,6 +37,11 @@ export type SourceLeaseDeps = {
   egress?: Pick<Egress, "remove">
   now: () => Date
   log: (message: string) => void
+  /**
+   * Hears a change of a source workspace (its removal, or a later keep time),
+   * for its open run page. Must not throw.
+   */
+  onWorkspaceChange?: (runId: string) => Promise<void> | void
 }
 
 export type SourceLeases = {
@@ -61,7 +66,9 @@ export function createSourceLeases(deps: SourceLeaseDeps): SourceLeases {
       // The mark comes first. A removal that fails leaves a `removed` row
       // with a volume, and the pass over leftovers of the sweeper removes it.
       const source = await claimFollowUpRemoval(db, holder)
-      if (source === null || sandbox === undefined) return
+      if (source === null) return
+      await deps.onWorkspaceChange?.(source)
+      if (sandbox === undefined) return
       await sandbox.remove(source)
       // After the sandbox: its container mounts the folder of the proxy.
       await egress?.remove(source)
@@ -80,7 +87,11 @@ export function createSourceLeases(deps: SourceLeaseDeps): SourceLeases {
     }
     if (isTerminalState(run.state)) {
       const ended = run.endedAt ?? now()
-      await releaseLease(db, holder, new Date(ended.getTime() + LEASE_GRACE_MS))
+      const grace = new Date(ended.getTime() + LEASE_GRACE_MS)
+      // The grace can move the keep time of the source.
+      for (const source of await releaseLease(db, holder, grace)) {
+        await deps.onWorkspaceChange?.(source)
+      }
     }
   }
 
