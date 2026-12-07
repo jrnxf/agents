@@ -37,6 +37,8 @@ export type SourceLeaseDeps = {
   egress?: Pick<Egress, "remove">
   now: () => Date
   log: (message: string) => void
+  /** Hears the removal of a source workspace, for its open run page. */
+  onWorkspaceChange?: (runId: string) => void
 }
 
 export type SourceLeases = {
@@ -61,7 +63,9 @@ export function createSourceLeases(deps: SourceLeaseDeps): SourceLeases {
       // The mark comes first. A removal that fails leaves a `removed` row
       // with a volume, and the pass over leftovers of the sweeper removes it.
       const source = await claimFollowUpRemoval(db, holder)
-      if (source === null || sandbox === undefined) return
+      if (source === null) return
+      deps.onWorkspaceChange?.(source)
+      if (sandbox === undefined) return
       await sandbox.remove(source)
       // After the sandbox: its container mounts the folder of the proxy.
       await egress?.remove(source)

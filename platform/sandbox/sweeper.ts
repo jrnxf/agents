@@ -64,6 +64,11 @@ export type SweeperDeps = {
   log: (message: string) => void
   /** An abort ends the sweep after the step that is in flight. */
   signal?: AbortSignal
+  /**
+   * Hears each change of the state of a workspace row, so an open run page
+   * shows the end or the removal without a reload.
+   */
+  onWorkspaceChange?: (runId: string) => void
 }
 
 function describeError(error: unknown): string {
@@ -109,6 +114,7 @@ export async function freeDisk(deps: SweeperDeps): Promise<number> {
       if (free >= min || deps.signal?.aborted) return
       // The mark first: a lease that came after the list keeps its volume.
       if (!(await claimKeptRemoval(db, runId, "disk"))) continue
+      deps.onWorkspaceChange?.(runId)
       await step(`remove the volume of the run ${runId}`, async () => {
         await removeAll(runId)
         removed++
@@ -145,14 +151,21 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
       keepDays: deps.keepDays,
     })
     for (const { runId } of await listEndedLiveWorkspaces(db)) {
-      await workspaces.end(runId)
+      if (await workspaces.end(runId)) deps.onWorkspaceChange?.(runId)
     }
   })
 
   // After the end of the live workspaces: a follow-up that ended there ends
   // its lease here.
   await step("settle the source leases", async () => {
-    await createSourceLeases({ db, sandbox, egress, now, log }).settleAll()
+    await createSourceLeases({
+      db,
+      sandbox,
+      egress,
+      now,
+      log,
+      onWorkspaceChange: deps.onWorkspaceChange,
+    }).settleAll()
   })
 
   await step("remove the volumes past their keep time", async () => {
@@ -161,6 +174,7 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
       // removal that fails leaves a `removed` row, and the pass over
       // leftovers below removes the volume.
       if (!(await claimKeptRemoval(db, runId, "keep_time", now()))) continue
+      deps.onWorkspaceChange?.(runId)
       await step(`remove the volume of the run ${runId}`, async () => {
         await removeAll(runId)
         log(`The sweeper removed the kept volume of the run ${runId}.`)
@@ -195,13 +209,13 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
           return
         }
         // A lease that came after the list keeps the volume.
-        if (
-          row?.workspaceState === "kept" &&
-          !(await claimKeptRemoval(db, runId, "keep_time", now()))
-        ) {
-          await sandbox.removeContainer(runId)
-          await egress?.remove(runId)
-          return
+        if (row?.workspaceState === "kept") {
+          if (!(await claimKeptRemoval(db, runId, "keep_time", now()))) {
+            await sandbox.removeContainer(runId)
+            await egress?.remove(runId)
+            return
+          }
+          deps.onWorkspaceChange?.(runId)
         }
         await removeAll(runId)
         log(`The sweeper removed the sandbox of the run ${runId}.`)

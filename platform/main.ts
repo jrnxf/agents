@@ -293,6 +293,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       hasWorkspaceAgent: () =>
         registry.agents().some((agent) => agent.workspace !== undefined),
       log,
+      onWorkspaceChange: (runId) => void executor?.workspaceChanged(runId),
     })
     // After the recovery too: a recovered run may still read its files.
     attachmentSweeper = startAttachmentSweeper({
