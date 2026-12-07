@@ -1,3 +1,4 @@
+import { formatDuration } from "./duration"
 import { activeMs, buildTurns, placeSteps, type Turn } from "./turns"
 import { formatCost } from "./view"
 
@@ -491,8 +492,7 @@ export function itemIdOfStep(turns: readonly Turn[], step: number): string {
 export function formatStepDuration(ms: number): string {
   const tenths = Math.round(ms / 100)
   if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`
-  const secs = Math.round(ms / 1000)
-  return `${Math.floor(secs / 60)}m ${pad(secs % 60)}s`
+  return formatDuration(ms / 1000)
 }
 
 /**
