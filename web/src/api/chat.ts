@@ -186,22 +186,20 @@ export function chatTranscript(input: {
   const shown = chain
     .slice(0, at + 1)
     .flatMap((entry) => parts.get(entry.id) ?? [])
-  const numbers = new Map(chain.map((entry) => [entry.id, entry.number]))
   const pr = chatPullRequest(shown)
   const items: TranscriptItem[] = []
   for (const [index, part] of shown.entries()) {
     const { run } = part
     const own = run.id === runId
-    const continues =
-      run.continues === null ? undefined : numbers.get(run.continues)
     if (index > 0 && run.trigger.kind === "followup") {
       items.push({
         type: "marker",
         id: own ? "followup" : `${run.id}:followup`,
+        // A run number counts the runs of the agent in all its threads, so
+        // the numbers of one thread can skip. The divider names no run above.
         text: [
-          continues === undefined
-            ? `Run #${run.number} continues the thread`
-            : `Run #${run.number} continues run #${continues}`,
+          "Follow-up",
+          `Run #${run.number}`,
           timeLabel(run.startedAt ?? run.createdAt, now),
         ].join(" · "),
         ...(own ? {} : { link: linkOf(run) }),

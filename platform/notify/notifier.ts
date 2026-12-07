@@ -71,14 +71,28 @@ export function startNotifier(options: {
     if (keys.has(key)) return
     keys.add(key)
     sent.set(runId, keys)
-    deliver(title, body, url)
+    deliver(title, body, url, runId)
   }
 
-  function deliver(title: string, body: string, url: string): void {
+  // A push with a run is only about that run. A device that shows the run
+  // already gets none.
+  function deliver(
+    title: string,
+    body: string,
+    url: string,
+    runId?: string,
+  ): void {
     // Never awaited, and never thrown: a slow or broken channel must not
     // slow or break a run.
     void Promise.resolve()
-      .then(() => channel.send({ title, body, url }))
+      .then(() =>
+        channel.send({
+          title,
+          body,
+          url,
+          ...(runId === undefined ? {} : { runId }),
+        }),
+      )
       .catch((error: unknown) => {
         log(
           `The ${channel.name} notification failed: ${
@@ -138,7 +152,7 @@ export function startNotifier(options: {
         if (ticket?.state === "needs_human") {
           if (claimEnd(run.id)) {
             const ask = needsHumanNotice(ticket, runUrl(run.id))
-            deliver(ask.title, ask.body, runUrl(run.id))
+            deliver(ask.title, ask.body, runUrl(run.id), run.id)
           }
         } else if (run.state === "failed" && claimEnd(run.id)) {
           deliver(
@@ -147,6 +161,7 @@ export function startNotifier(options: {
               run.failedStep === null ? "" : ` at step ${run.failedStep}`
             }.`,
             runUrl(run.id),
+            run.id,
           )
         }
         if (
@@ -155,7 +170,7 @@ export function startNotifier(options: {
           ticket?.state !== "needs_human" &&
           claimEnd(run.id)
         ) {
-          deliver(run.title, run.resultSentence ?? "", runUrl(run.id))
+          deliver(run.title, run.resultSentence ?? "", runUrl(run.id), run.id)
         }
         if (isTerminalState(run.state)) {
           sent.delete(run.id)

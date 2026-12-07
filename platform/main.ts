@@ -34,6 +34,7 @@ import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { startNotifier, type Notifier } from "./notify/notifier"
+import { createRunWatchers } from "./notify/watchers"
 import { createWebPushChannel } from "./notify/web-push"
 import { loadRegistry } from "./registry"
 import { createMirrors } from "./repo/mirror"
@@ -230,10 +231,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // triggers and the recovery start, so a recovered run that fails or asks
     // an approval at once sends its push. With no VAPID keys push is off.
     // The puller sends its notices through the same channel.
+    // A push about a run that a page has in view only covers that page.
+    const watchers = createRunWatchers()
     const channel: NotificationChannel | undefined =
       config.push === undefined
         ? undefined
-        : createWebPushChannel({ db, vapid: config.push, log })
+        : createWebPushChannel({ db, vapid: config.push, log, watchers })
     if (channel !== undefined) {
       notifier = startNotifier({ source: executor, channel, log })
     }
@@ -342,6 +345,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         log,
         ticketReader,
         channel,
+        watchers,
         attachments,
         skills,
         ...(github === undefined ? {} : { github }),

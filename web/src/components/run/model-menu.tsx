@@ -31,6 +31,12 @@ export type ModelMenuProps = {
    * the label says so (spec 5.6).
    */
   next?: boolean
+  /**
+   * The effort of the run that the menu continues. A follow-up or a retry
+   * with no pick keeps it, so the menu marks it, not the default of claude.
+   * Null: the run sent none, so the next one uses the default too.
+   */
+  keeps?: Effort | null
   className?: string
 }
 
@@ -44,6 +50,7 @@ export function ModelMenu({
   value,
   onChange,
   next = false,
+  keeps = null,
   className,
 }: ModelMenuProps) {
   const { data: agent } = useSuspenseAgent(agentId)
@@ -54,6 +61,8 @@ export function ModelMenu({
     value.effort ??
     (agent.efforts.includes(DEFAULT_EFFORT) ? DEFAULT_EFFORT : null)
   const maxUsd = agent.workspace?.limits.maxUsd
+  // The effort that the next run uses when the owner picks none.
+  const unpicked = keeps ?? DEFAULT_EFFORT
 
   return (
     <DropdownMenu>
@@ -103,8 +112,10 @@ export function ModelMenu({
             {agent.efforts.map((level) => (
               <DropdownMenuRadioItem key={level} value={level}>
                 {level}
-                {level === DEFAULT_EFFORT && (
-                  <span className="text-muted-foreground">(default)</span>
+                {level === unpicked && (
+                  <span className="text-muted-foreground">
+                    {keeps === null ? "(default)" : "(this run)"}
+                  </span>
                 )}
               </DropdownMenuRadioItem>
             ))}
