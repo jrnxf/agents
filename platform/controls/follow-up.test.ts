@@ -406,7 +406,7 @@ describe("a follow-up", () => {
     await chat.executor.close()
   })
 
-  // Bug: the open page of the source run showed "Sandbox kept" after the
+  // Bug: the open page of the source run showed the sandbox as kept after the
   // follow-up took its volume, until a reload.
   test("tells the page of its source when it takes the volume of the source", async () => {
     const chat = chatSetup()

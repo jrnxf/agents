@@ -82,18 +82,18 @@ const REMOVED: Record<
   { chip: string; detail: string }
 > = {
   keep_time: {
-    chip: "Sandbox removed",
+    chip: "Removed",
     detail: "The keep time ended, so the service removed the workspace.",
   },
   disk: {
-    chip: "Sandbox removed",
+    chip: "Removed",
     detail: "The disk was low, so the service removed the oldest workspace.",
   },
   follow_up: {
-    chip: "Sandbox moved",
+    chip: "Moved",
     detail: "A follow-up goes on in a copy of this workspace.",
   },
-  none: { chip: "Sandbox removed", detail: "The workspace is gone." },
+  none: { chip: "Removed", detail: "The workspace is gone." },
 }
 
 function chipText(sandbox: Sandbox, now: number): string {
@@ -101,14 +101,14 @@ function chipText(sandbox: Sandbox, now: number): string {
     case "starting":
       return "Starting"
     case "running":
-      return "Sandbox on"
+      return "Live"
     case "stopped":
-      return "Sandbox stopped"
+      return "Paused"
     case "kept":
       // The sweeper removes it a little after the keep time ends.
       return sandbox.keepUntil === null || Date.parse(sandbox.keepUntil) <= now
-        ? "Sandbox kept"
-        : `Sandbox kept ${leftLabel(sandbox.keepUntil, now)}`
+        ? "Kept"
+        : `Kept ${leftLabel(sandbox.keepUntil, now)}`
     case "removed":
       return REMOVED[sandbox.reason ?? "none"].chip
   }
@@ -121,7 +121,7 @@ function containerText(sandbox: Sandbox): string {
     case "running":
       return "Running"
     case "stopped":
-      return "Stopped, uses no memory"
+      return "Paused, uses no memory. It starts again when the run goes on."
     case "kept":
     case "removed":
       return "Removed at the end of the run"
@@ -185,6 +185,8 @@ export function SandboxChip({
             gone && "border border-muted-foreground/50",
           )}
         />
+        {/* The chip says the state alone. A screen reader hears what it is. */}
+        <span className="sr-only">Sandbox: </span>
         {chipText(sandbox, now)}
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72">

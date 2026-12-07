@@ -319,12 +319,13 @@ export function headLine(input: {
   view: RunView
   model: string | null
   now: number
-}): { lead: string; parts: string[] } {
+}): { lead: string; worked: string | null; parts: string[] } {
   const { run, view, model, now } = input
   const state = runStateOf(run, view)
   const parts: string[] = []
-  const worked = workedMs(run, view, now)
-  if (worked !== null) parts.push(minutesLabel(worked))
+  const ms = workedMs(run, view, now)
+  const worked = ms === null ? null : minutesLabel(ms)
+  if (worked !== null) parts.push(worked)
   const { costUsd } = liveTotals(run, view)
   // The cost comes with the result of a query, so a live run has none
   // before its first result.
@@ -348,7 +349,7 @@ export function headLine(input: {
       `${TRIGGER_NAMES[run.trigger.kind]} ${timeLabel(run.startedAt ?? run.createdAt, now)}`,
     )
   }
-  return { lead: leadWords(state, view.cancelledAtStep), parts }
+  return { lead: leadWords(state, view.cancelledAtStep), worked, parts }
 }
 
 export type TranscriptInput = {
