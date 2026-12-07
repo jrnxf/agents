@@ -25,7 +25,7 @@ export function WorkflowLine({ repository }: { repository: string }) {
   if (workflows.isPending) return <WorkflowLineSkeleton />
   if (workflows.isError) {
     return (
-      <div className="flex h-6 items-center justify-between gap-2 text-xs leading-5 text-muted-foreground">
+      <div className="flex h-6 min-w-0 items-center justify-between gap-2 text-xs leading-5 text-muted-foreground">
         <p className="truncate">
           <span className="font-medium text-foreground">Workflows:</span> GitHub
           did not answer the check.
@@ -48,7 +48,7 @@ export function WorkflowLine({ repository }: { repository: string }) {
     return (
       <p
         data-workflows="clear"
-        className="flex h-6 items-center gap-1.5 text-xs leading-5 text-muted-foreground"
+        className="flex h-6 min-w-0 items-center gap-1.5 text-xs leading-5 text-muted-foreground"
       >
         <CheckIcon aria-hidden className="size-3.5 shrink-0" />
         <span className="truncate">
@@ -63,7 +63,7 @@ export function WorkflowLine({ repository }: { repository: string }) {
   return (
     <div
       data-workflows="warn"
-      className="flex h-6 items-center justify-between gap-2 text-xs leading-5 text-attn"
+      className="flex h-6 min-w-0 items-center justify-between gap-2 text-xs leading-5 text-attn"
     >
       <p className="flex min-w-0 items-center gap-1.5">
         <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0" />
