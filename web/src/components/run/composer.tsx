@@ -207,7 +207,9 @@ export function Composer({
   const ids = uploads.flatMap((u) => (u.attachment ? [u.attachment.id] : []))
   const empty = text.trim() === "" && skill === null && uploads.length === 0
   const stop = mode === "steer" && empty
-  const pending = live ? steer.isPending : followUp.isPending
+  // A sent follow-up keeps the spinner until the page swaps to the new run.
+  const [leaving, setLeaving] = React.useState(false)
+  const pending = live ? steer.isPending : followUp.isPending || leaving
   const idle = stop ? cancel.isPending : pending || empty || uploading
 
   const queued = view.steers.filter((s) => s.status === "queued")
@@ -225,25 +227,32 @@ export function Composer({
   function submit() {
     if (stop || idle) return
     const message = messageText(skill, text)
-    // Clear only what this send carried: the owner may type or add a file
-    // while it is on its way.
+    // The field clears at once, so the send feels instant. A failed send
+    // puts the message back, unless the owner typed a new one meanwhile.
     const sentText = text
     const sentSkill = skill
-    const sentKeys = new Set(uploads.map((u) => u.key))
-    const clear = () => {
-      if (latestText.current === sentText) setText("")
-      setSkill((now) => (now === sentSkill ? null : now))
-      setMenu(null)
-      setRefusal(null)
-      for (const u of current.current) {
-        if (sentKeys.has(u.key)) dropPreview(u.url)
-      }
-      changeUploads((all) => all.filter((u) => !sentKeys.has(u.key)))
+    const sent = uploads
+    const sentKeys = new Set(sent.map((u) => u.key))
+    setText("")
+    setSkill(null)
+    setMenu(null)
+    setRefusal(null)
+    changeUploads((all) => all.filter((u) => !sentKeys.has(u.key)))
+    const done = () => {
+      for (const u of sent) dropPreview(u.url)
+    }
+    const restore = () => {
+      if (latestText.current.trim() === "") setText(sentText)
+      setSkill((now) => now ?? sentSkill)
+      changeUploads((all) => [
+        ...sent.filter((u) => !all.some((a) => a.key === u.key)),
+        ...all,
+      ])
     }
     if (live) {
       steer.mutate(
         { text: message, ...(ids.length > 0 ? { attachments: ids } : {}) },
-        { onSuccess: clear },
+        { onSuccess: done, onError: restore },
       )
       return
     }
@@ -259,8 +268,10 @@ export function Composer({
             }),
       },
       {
+        onError: restore,
         onSuccess: ({ run: next }) => {
-          clear()
+          done()
+          setLeaving(true)
           void navigate({
             to: "/threads/$threadId",
             params: { threadId: next.chain },
