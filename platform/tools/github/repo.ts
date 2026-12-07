@@ -206,9 +206,12 @@ export function createRepoChecksTool(options: RepoToolOptions = {}) {
       if (!client) throw new Error(notSetUp)
       const repo = runRepositoryOf(name, context)
       const sha =
-        commit === undefined
-          ? await headOf(client, repo, pullRequest!)
-          : commit.toLowerCase()
+        pullRequest === undefined
+          ? commit?.toLowerCase()
+          : await headOf(client, repo, pullRequest)
+      if (sha === undefined) {
+        throw new ToolError("Give pullRequest or commit, and not both.")
+      }
       return readCommitChecks(client, repo, sha)
     },
   })

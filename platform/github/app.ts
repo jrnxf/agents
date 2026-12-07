@@ -737,11 +737,13 @@ export function createGitHubClient(
       const check = async () => {
         while (next < found.length) {
           const index = next++
-          const repository = found[index]!
+          const repository = found[index]
+          const fact = facts[index]
+          if (repository === undefined || fact === undefined) break
           const key = repository.fullName.toLowerCase()
           const cached = readmes.get(key)
           if (cached !== undefined && cached.pushedAt === repository.pushedAt) {
-            facts[index]!.readme = cached.readme
+            fact.readme = cached.readme
             continue
           }
           let readme: boolean | null
@@ -771,7 +773,7 @@ export function createGitHubClient(
           if (readme !== null) {
             readmes.set(key, { pushedAt: repository.pushedAt, readme })
           }
-          facts[index]!.readme = readme
+          fact.readme = readme
         }
       }
       await Promise.all(Array.from({ length: README_CHECKS }, check))
