@@ -216,7 +216,10 @@ describe("the branch of pr.open", () => {
         { title: "Add the answer", body: "Adds it." },
         call,
       ),
-    ).toEqual({ url: "https://github.com/example/repo/pull/5" })
+    ).toEqual({
+      url: "https://github.com/example/repo/pull/5",
+      action: "opened",
+    })
     const pull = github.requests.find(
       (request) => request.method === "POST" && request.path.endsWith("/pulls"),
     )
@@ -708,6 +711,7 @@ describe("the update of the pull request of a chat", () => {
     }))
     expect(await chat.update()).toEqual({
       url: "https://github.com/example/repo/pull/1",
+      action: "updated",
       note: "The commit is on the branch. The service could not read the state of the pull request #1 after the move.",
     })
     expect(chat.record.branchHead).toBe(chat.head())
@@ -896,6 +900,7 @@ describe("the recovery of an update after a crash", () => {
     }))
     expect(await chat.update()).toEqual({
       url: "https://github.com/example/repo/pull/1",
+      action: "updated",
     })
     const landed = chat.head()
     expect(chat.git(["rev-parse", `${landed}^`])).toBe(chat.first)
@@ -987,7 +992,10 @@ describe("the recovery of an update after a crash", () => {
         { toolUseId: "toolu_3", attempt: 1 },
         { target: { branchHead: late }, work: back },
       ),
-    ).toEqual({ url: "https://github.com/example/repo/pull/1" })
+    ).toEqual({
+      url: "https://github.com/example/repo/pull/1",
+      action: "updated",
+    })
     const head = chat.head()
     expect(chat.git(["rev-parse", `${head}^`])).toBe(late)
     expect(chat.git(["rev-parse", `${head}^{tree}`])).toBe(back.headTree)

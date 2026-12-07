@@ -189,7 +189,7 @@ export function sandboxPromptLines(
     ...runKindLines(interactive),
     ...(interactive && pullRequest !== null
       ? [
-          `The pull request #${pullRequest} of this chat uses the branch ${branch}. While it is open, pr.open adds your new commits to it as one commit. When it is merged or closed, pr.open fails, and the person starts a new run. pr.open cannot open a second pull request. Your result says that you updated the pull request #${pullRequest}, not that you opened it.`,
+          `The pull request #${pullRequest} of this chat uses the branch ${branch}. While it is open, pr.open adds your new commits to it as one commit. When it is merged or closed, pr.open fails, and the person starts a new run. pr.open cannot open a second pull request. When pr.open adds a commit, say that you updated the pull request #${pullRequest}, not that you opened it.`,
         ]
       : []),
     `The repository ${repository} is in ${REPO_DIR}, on the branch ${branch}.`,

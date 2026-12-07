@@ -531,7 +531,9 @@ export function createRunRepository(
     }
     // Before the pull request: after a cut here, the next call of the chat
     // goes on in the update mode and opens it.
-    if (own === null) return { url: (await openFromBranch(text)).url }
+    if (own === null) {
+      return { url: (await openFromBranch(text)).url, action: "opened" }
+    }
     await land(own)
     return openOnHead(text, own.afterOid)
   }
@@ -634,6 +636,7 @@ export function createRunRepository(
     if (after === null) {
       return {
         url: pull.url,
+        action: "updated",
         note: `The commit is on the branch. The service could not read the state of the pull request #${pull.number} after the move.`,
       }
     }
@@ -655,7 +658,7 @@ export function createRunRepository(
               : `The commit is on the branch, but the pull request #${pull.number} merged before it, so the merge does not hold it.`,
       }
     }
-    return { url: pull.url }
+    return { url: pull.url, action: "updated" }
   }
 
   // The result of a call whose write landed: the pull request of the chat.
