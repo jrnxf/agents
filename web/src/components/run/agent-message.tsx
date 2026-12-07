@@ -37,6 +37,7 @@ import {
   ReasoningTrigger,
 } from "@/components/ai/reasoning"
 import { Shimmer } from "@/components/ai/shimmer"
+import { ThinkingLabel } from "@/components/ai/thinking"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { cn } from "@/lib/utils"
 
@@ -231,7 +232,7 @@ function TimelineTurn({
             status="active"
             icon={<LoaderCircleIcon className="animate-spin" />}
           >
-            <Shimmer duration={1.5}>Thinking</Shimmer>
+            <ThinkingLabel />
           </ChainOfThoughtStep>
         )
       )}
@@ -353,7 +354,7 @@ export function AgentMessage({
                   status="active"
                   icon={<LoaderCircleIcon className="animate-spin" />}
                 >
-                  <Shimmer duration={1.5}>Thinking</Shimmer>
+                  <ThinkingLabel />
                 </ChainOfThoughtStep>
               </ChainOfThoughtSteps>
             )}

@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
+import { LoaderCircleIcon } from "lucide-react"
 import * as React from "react"
 
 import { AgentMessage } from "./agent-message"
@@ -29,7 +30,7 @@ import {
   MessageAttachments,
   MessageContent,
 } from "@/components/ai/message"
-import { Shimmer } from "@/components/ai/shimmer"
+import { ThinkingLabel } from "@/components/ai/thinking"
 import { cn } from "@/lib/utils"
 
 import type { ReplyTurn } from "@/api/turns"
@@ -312,9 +313,13 @@ export function Transcript({
         {thinkingAlone && (
           <ConversationItem id="thinking">
             <Message from="assistant">
-              <Shimmer className="text-sm leading-7 text-muted-foreground">
-                Thinking
-              </Shimmer>
+              <span className="flex items-center gap-2 text-sm leading-7 text-muted-foreground">
+                <LoaderCircleIcon
+                  aria-hidden
+                  className="size-3.5 animate-spin"
+                />
+                <ThinkingLabel />
+              </span>
             </Message>
           </ConversationItem>
         )}

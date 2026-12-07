@@ -2,7 +2,7 @@ import { ChevronRightIcon } from "lucide-react"
 import * as React from "react"
 
 import { panelMotion } from "./panel-motion"
-import { Shimmer } from "./shimmer"
+import { ThinkingLabel } from "./thinking"
 import {
   Collapsible,
   CollapsibleContent,
@@ -78,7 +78,7 @@ export function ReasoningTrigger({
     >
       {children ??
         (isStreaming ? (
-          <Shimmer duration={1.5}>Thinking</Shimmer>
+          <ThinkingLabel />
         ) : duration === undefined ? (
           <span>Thought</span>
         ) : (
