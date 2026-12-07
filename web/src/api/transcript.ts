@@ -438,7 +438,7 @@ export function buildTranscript(
             {
               type: "marker",
               id: `network-${index}`,
-              text: `This run now uses the ${n.to} network, not ${n.from}`,
+              text: `The network level of this run is now ${n.to}. It was ${n.from}.`,
             },
           ]
         : [],
