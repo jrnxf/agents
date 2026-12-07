@@ -72,22 +72,31 @@ export function HandoffDialog() {
       modal="trap-focus"
     >
       {/* A new form for each open, so an earlier edit or error does not stay. */}
-      <HandoffForm key={dialog.opened} offer={shown} close={dialog.close} />
+      <HandoffForm
+        key={dialog.opened}
+        offer={shown}
+        open={offer !== null}
+        close={dialog.close}
+      />
     </Dialog>
   )
 }
 
 function HandoffForm({
   offer,
+  open,
   close,
 }: {
   offer: HandoffOffer
+  // False while the dialog closes. The form stays, but loads nothing.
+  open: boolean
   close: () => void
 }) {
   const navigate = useNavigate()
   const start = useStartRun()
   const { handoff, from } = offer
-  const target = useAgents().data?.find(
+  const agents = useAgents()
+  const target = agents.data?.find(
     (entry) => entry.kind === "agent" && entry.id === handoff.agentId,
   )
   const manual =
@@ -110,8 +119,21 @@ function HandoffForm({
   const pick = useRepositoryPick(
     needsRepository ? handoff.agentId : undefined,
     suggested ?? undefined,
+    open,
   )
-  const repository = needsRepository ? pick.value : suggested
+  // With no list, the start keeps the repository of the source run, as it
+  // did before the picker. The route checks it.
+  const repository = needsRepository
+    ? (pick.value ?? (pick.list.isError ? suggested : null))
+    : suggested
+  // The suggestion is not in the list when the GitHub App does not reach it.
+  const unreached =
+    needsRepository &&
+    suggested !== null &&
+    pick.list.isSuccess &&
+    !pick.list.data.some(
+      (entry) => entry.name.toLowerCase() === suggested.toLowerCase(),
+    )
   // The new run names the source run only on the repository that the source
   // run named, so its prompt stays true (6.16). On another one it is a
   // start of the owner, and the route takes no source run for it.
@@ -137,9 +159,12 @@ function HandoffForm({
       : undefined
   const otherError = refused || atPicker ? undefined : start.error?.message
 
+  // The form does not know the target, or its picker has not shown yet.
+  const waiting =
+    start.isPending || agents.isPending || (needsRepository && pick.pending)
+
   const submit = () => {
-    // The picker has not shown yet, so the start waits for it.
-    if (start.isPending || (needsRepository && pick.pending)) return
+    if (waiting) return
     if (needsRepository && repository === null) {
       setNoRepository(true)
       repositoryRef.current?.focus()
@@ -218,7 +243,7 @@ function HandoffForm({
               error={repositoryError}
               inputRef={repositoryRef}
               note={
-                !fromSource && (
+                repository !== null && !fromSource ? (
                   <p className="text-xs leading-5 text-muted-foreground">
                     The new run will not name {from.agentId} run #{from.number},
                     because that run suggested{" "}
@@ -227,7 +252,15 @@ function HandoffForm({
                     </span>
                     .
                   </p>
-                )
+                ) : repository === null && unreached ? (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {from.agentId} run #{from.number} suggested{" "}
+                    <span className="font-mono text-foreground">
+                      {suggested}
+                    </span>
+                    , but the GitHub App does not reach it.
+                  </p>
+                ) : null
               }
               onPick={() => {
                 setNoRepository(false)
@@ -239,7 +272,7 @@ function HandoffForm({
             <FixedRepositoryField
               name={fixed}
               cap={workspace.maxNetwork}
-              enabled
+              enabled={open}
             />
           )}
           <div className="grid gap-1.5">
@@ -298,11 +331,7 @@ function HandoffForm({
           <Button type="button" variant="ghost" size="sm" onClick={close}>
             Cancel
           </Button>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={start.isPending || (needsRepository && pick.pending)}
-          >
+          <Button type="submit" size="sm" disabled={waiting}>
             <WrenchIcon />
             {handoff.label}
             <Kbd className="ml-1 bg-primary-foreground/15 text-primary-foreground">
