@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router"
-import { cn } from "cn"
 import { ChartNoAxesColumnIcon } from "lucide-react"
 import * as React from "react"
 
@@ -19,6 +18,7 @@ import {
   HoverCardTrigger,
 } from "@/components/ui/hover-card"
 import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
 
 import type { UsageResponse } from "@platform/http/api-types"
 

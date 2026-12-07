@@ -11,6 +11,7 @@
   "arrowParens": "always",
   "endOfLine": "lf",
   "ignorePatterns": [
+    "web/src/lib/cn-tables.ts",
     "dist/",
     "build/",
     "coverage/",

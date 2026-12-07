@@ -1,11 +1,11 @@
 import { useNavigate } from "@tanstack/react-router"
-import { cn } from "cn"
 
 import { useSuspenseUsage } from "@/api/queries"
 import { resetLabel, ringOf, wholePercent } from "@/api/usage-view"
 import { AT_BUDGET, formatCost } from "@/api/view"
 import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
 import { Meter } from "@/components/run/status"
+import { cn } from "@/lib/utils"
 
 import type { ApiAgentBudget, UsageResponse } from "@platform/http/api-types"
 
