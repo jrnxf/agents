@@ -204,6 +204,33 @@ describe("defineAgent", () => {
     ).toContain("one webhook trigger")
   })
 
+  // Bug: a schedule on an agent with no fixed repository loads, and each of
+  // its slots is refused at the submit and retried again and again.
+  test("a trigger that names no repository needs a fixed repository", () => {
+    const daily = schedule({
+      cron: "0 7 * * *",
+      timeZone: "UTC",
+      catchUp: "1h",
+    })
+    expect(
+      failure(() => defineAgent({ ...base, triggers: [daily], workspace: {} })),
+    ).toContain("workspace.repository")
+    expect(
+      defineAgent({
+        ...base,
+        triggers: [daily],
+        workspace: { repository: "example/project" },
+      }).id,
+    ).toBe("daily-digest")
+    expect(
+      defineAgent({
+        ...base,
+        triggers: [issueLabel({ label: "ready" })],
+        workspace: {},
+      }).id,
+    ).toBe("daily-digest")
+  })
+
   test("the budget field must fit the pool", () => {
     const apiWithWeek = failure(() =>
       defineAgent({
@@ -259,6 +286,7 @@ describe("defineAgent workspace", () => {
       repository: "example/project",
       image: "agents-sandbox:2",
       egress: [],
+      maxNetwork: "limited",
       models: [],
       limits: {
         memoryMb: 4096,

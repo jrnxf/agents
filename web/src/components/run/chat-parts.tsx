@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 
-import type { ApiRun } from "@platform/http/api-types"
+import type { ApiNetworkLevel, ApiRun } from "@platform/http/api-types"
 
 import type { ChatPullRequest } from "@/api/transcript"
 
@@ -148,11 +148,17 @@ export function SandboxChip({
   sandbox,
   now,
   followUp,
+  repository = null,
+  network = null,
 }: {
   sandbox: Sandbox
   now: number
   /** True when a message here starts a follow-up. */
   followUp: boolean
+  /** "owner/name" of the run. Null for a row from before its record. */
+  repository?: string | null
+  /** The network level of the last start of the sandbox (M4 6.15). */
+  network?: ApiNetworkLevel | null
 }) {
   const gone = sandbox.kind === "removed"
   return (
@@ -190,6 +196,22 @@ export function SandboxChip({
         </PopoverHeader>
         <div className="flex flex-col gap-2 text-xs leading-5">
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+            {repository !== null && (
+              <>
+                <dt className="text-muted-foreground">Repository</dt>
+                <dd
+                  className="flex min-w-0 items-center gap-1.5"
+                  data-slot="run-repository"
+                >
+                  <span className="truncate font-mono">{repository}</span>
+                  {network !== null && (
+                    <span className="shrink-0 rounded-sm bg-muted px-1 text-[0.6875rem] leading-4 text-muted-foreground">
+                      {network} network
+                    </span>
+                  )}
+                </dd>
+              </>
+            )}
             <dt className="text-muted-foreground">Container</dt>
             <dd>{containerText(sandbox)}</dd>
             <dt className="text-muted-foreground">Workspace</dt>

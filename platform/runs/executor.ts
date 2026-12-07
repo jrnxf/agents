@@ -105,6 +105,7 @@ import {
   assertRunModel,
   fromSdkName,
   pickRunModel,
+  repositoryPattern,
   RunModelError,
   type Agent,
   type ApprovalView,
@@ -215,7 +216,9 @@ export class RunRejectedError extends Error {
               ? `The agent "${agentId}" cannot run: the GitHub App is not installed on ${missing[0]}.`
               : reason === "unavailable"
                 ? `The agent "${agentId}" cannot run now: GitHub did not say if the App is installed on ${missing[0]}. Try again later.`
-                : "The service is shutting down and takes no new runs.",
+                : reason === "no_repository"
+                  ? `The agent "${agentId}" needs a repository for each run. Pick one, as "owner/name".`
+                  : "The service is shutting down and takes no new runs.",
     )
     this.name = "RunRejectedError"
     this.reason = reason
@@ -233,6 +236,8 @@ type RunRejection =
   | "missing_env"
   | "not_installed"
   | "unavailable"
+  /** An agent with a workspace and no fixed repository got none (M4 6.15). */
+  | "no_repository"
   | "closed"
 
 function missingEnvMessage(
@@ -300,6 +305,13 @@ export type SubmitInput = {
    * trigger, a retry and a follow-up set it (M4 6.13).
    */
   issue?: number
+  /**
+   * The repository of a run of an agent with a workspace and no fixed
+   * repository, as `owner/name` (M4 6.15): from the start form, the issue of
+   * a label, a ticket, a handoff, or the run that a retry or a follow-up
+   * continues. A fixed repository of the agent wins.
+   */
+  repository?: string
   /**
    * The model of the run, as the route picked it (`pickRunModel`). With
    * none, the run stores no model, and each stream uses the model that its
@@ -394,7 +406,10 @@ export type Executor = {
    * was stored and nothing queues.
    */
   submitWith(
-    input: Pick<SubmitInput, "agentId" | "input" | "model" | "effort">,
+    input: Pick<
+      SubmitInput,
+      "agentId" | "input" | "model" | "effort" | "repository"
+    >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
   ): Promise<RunRecord | null>
   /**
@@ -2345,7 +2360,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   async function submitThrough(
     input: Pick<
       SubmitInput,
-      "agentId" | "input" | "groupKey" | "model" | "effort"
+      "agentId" | "input" | "groupKey" | "model" | "effort" | "repository"
     >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
     queued?: (run: RunRecord) => void,
@@ -2362,9 +2377,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (missing.length > 0) {
       throw new RunRejectedError("missing_env", entry.id, missing)
     }
+    const repository = repositoryOfStart(entry, input.repository)
     // Before the run row: a run on a repository that the App cannot reach
     // would only fail at its clone (M4 6.7).
-    const repository = entry.workspace?.repository
     if (repository !== undefined && deps.github !== undefined) {
       let installed: boolean
       try {
@@ -2395,6 +2410,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         pool: entry.pool,
         ...(model === null ? {} : { model }),
         ...(input.effort === undefined ? {} : { effort: input.effort }),
+        ...(repository === undefined ? {} : { repository }),
       })
       if (run === null) return null
       queue.push(run.id)
@@ -2641,6 +2657,26 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       return held
     },
   }
+}
+
+/**
+ * The repository of a new run of the agent (M4 6.15), or undefined for an
+ * agent with no workspace. A fixed repository wins: a retry or a follow-up
+ * names the repository of its chat, and the chat check refuses a chat on
+ * another one with a better message. An agent with no fixed repository
+ * needs one.
+ */
+function repositoryOfStart(
+  agent: Agent,
+  requested: string | undefined,
+): string | undefined {
+  const { workspace } = agent
+  if (workspace === undefined) return undefined
+  if (workspace.repository !== undefined) return workspace.repository
+  if (requested === undefined || !repositoryPattern.test(requested)) {
+    throw new RunRejectedError("no_repository", agent.id)
+  }
+  return requested
 }
 
 /** The first message of a follow-up: the text of the owner, as stored. */

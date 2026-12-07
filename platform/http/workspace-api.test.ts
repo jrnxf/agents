@@ -214,6 +214,7 @@ test("GET /api/agents/:id returns the workspace, and the tools of the image load
     branch: "agent/coder/<run>",
     pullRequest: null,
     egress: ["registry.npmjs.org"],
+    maxNetwork: "limited",
     limits: { memoryMb: 2048, cpus: 2, diskGb: 1, commandSec: 120, maxUsd: 5 },
     keepDays: 3,
   })
@@ -327,6 +328,8 @@ test("a failed run says if a retry from its step can copy its workspace", async 
     removedReason: null,
     container: null,
     copy: "ok",
+    repository: null,
+    network: null,
   })
   // A run with no workspace has none.
   const plain = await passedRun([])

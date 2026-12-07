@@ -195,7 +195,7 @@ export async function retryTicket(
   const outcome: { result?: RetryClaimResult } = {}
   try {
     await deps.executor.submitWith(
-      { agentId: found.agent.id, input: input as Json },
+      { agentId: found.agent.id, input: input as Json, repository },
       async (run) => {
         outcome.result = await retryTicketClaim(deps.db, {
           repository,

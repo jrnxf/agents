@@ -715,9 +715,11 @@ describe("retry of a run with a workspace", () => {
     const copies: { from: string; to: string; image: string }[] = []
     const proxies: string[] = []
     const egress: Egress = {
-      async start(runId, hosts) {
+      async start(runId, network) {
         proxies.push(runId)
-        return hosts.length === 0 ? undefined : { socketDir: `/proxy/${runId}` }
+        return network.level === "none"
+          ? undefined
+          : { socketDir: `/proxy/${runId}` }
       },
       async stop() {},
       async remove() {},

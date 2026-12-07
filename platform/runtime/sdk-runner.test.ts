@@ -853,6 +853,8 @@ describe("SdkRunner", () => {
       },
       proxyEnv: {},
       branch: "agents/run-0037",
+      repository: "example/project",
+      network: "limited",
     }
     const agent = defineAgent({
       ...base,
@@ -1490,6 +1492,8 @@ describe("SdkRunner model and effort", () => {
       },
       proxyEnv: {},
       branch: "agents/run-0041",
+      repository: "example/project",
+      network: "limited",
     }
     const input = {
       agent,

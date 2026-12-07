@@ -183,6 +183,13 @@ export type RunRefusal = {
   afterStep: number | null
 }
 
+/** A start of the sandbox at another network level than the one before it. */
+export type RunNetworkChange = {
+  from: "none" | "limited" | "full"
+  to: "none" | "limited" | "full"
+  afterStep: number | null
+}
+
 /** A message for a waiting run. It goes with the coming answer of the owner. */
 export type RunNote = {
   id: string
@@ -209,6 +216,8 @@ export type RunView = {
   steers: RunSteer[]
   /** The model requests that the proxy refused, in order. */
   refusals: RunRefusal[]
+  /** The starts of the sandbox at another network level, in order. */
+  networkChanges: RunNetworkChange[]
   /** The notes for the coming answer, in order. A result takes them. */
   notes: RunNote[]
   /** The step the owner cancelled the run at. Null for none, or no step yet. */
@@ -270,6 +279,7 @@ export function initialRunView(): RunView {
     totalCostUsd: 0,
     steers: [],
     refusals: [],
+    networkChanges: [],
     notes: [],
     cancelledAtStep: null,
     container: null,
@@ -761,6 +771,14 @@ function applyStored(
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "sandbox":
       return { ...view, container: event.state }
+    case "sandbox.network": {
+      const change: RunNetworkChange = {
+        from: event.from,
+        to: event.to,
+        afterStep: lastMainStep(view),
+      }
+      return { ...view, networkChanges: [...view.networkChanges, change] }
+    }
     case "rate_limit.sample":
     case "mirror_error":
       // Not part of the transcript. Only the seq moves.
@@ -929,6 +947,7 @@ const runEventNames = [
   "model.spend",
   "run.cancel",
   "sandbox",
+  "sandbox.network",
   "text.delta",
   "thinking.delta",
   "tool.output",

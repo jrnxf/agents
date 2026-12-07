@@ -167,6 +167,8 @@ export async function deliver(deps: {
   groupKey?: string
   /** The issue that the pull request of the run closes (M4 6.13). */
   issue?: number
+  /** The repository of the run, from the issue of the event (M4 6.15). */
+  repository?: string
   log?: (message: string) => void
 }): Promise<DeliveryResult> {
   const { db, executor, agentId, deliveryId } = deps
@@ -188,6 +190,7 @@ export async function deliver(deps: {
       input: deps.input,
       groupKey: deps.groupKey,
       ...(deps.issue === undefined ? {} : { issue: deps.issue }),
+      ...(deps.repository === undefined ? {} : { repository: deps.repository }),
     })
   } catch (error) {
     // No run started, so the sender may send the same delivery again.
@@ -376,6 +379,7 @@ async function agentSteps(
   let input = body as Json
   let groupKey: string | undefined
   let issue: number | undefined
+  let repository: string | undefined
   // Before the claim, so an event of no interest writes nothing.
   if (trigger.select !== undefined) {
     try {
@@ -389,8 +393,12 @@ async function agentSteps(
         input = selected.input
         groupKey = selected.groupKey
         // Only the issue label trigger may name the issue that the pull
-        // request closes. A custom select cannot close an issue.
-        if (trigger.issueLabel !== undefined) issue = selected.issue
+        // request closes, and the repository of the run (M4 6.15). A custom
+        // select cannot close an issue or pick a repository.
+        if (trigger.issueLabel !== undefined) {
+          issue = selected.issue
+          repository = selected.repository
+        }
       } else {
         input = selected
       }
@@ -420,6 +428,7 @@ async function agentSteps(
     input,
     groupKey,
     issue,
+    repository,
     log,
   })
 }
