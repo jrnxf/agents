@@ -285,6 +285,12 @@ export type ExecutorNotice =
       runNumber?: number
       budget: BudgetNotice
     }
+  /**
+   * The end of a run kept its workspace row, with its keep time. The state
+   * notice of the end comes first, while the row is still live (interactive
+   * session spec 5.7).
+   */
+  | { type: "workspace"; runId: string; agentId: string }
 
 export type SubmitInput = {
   agentId: string
@@ -861,9 +867,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     log,
   })
   // The end of the workspace of a run, and of the lease that the run holds.
-  async function endWorkspace(runId: string): Promise<void> {
-    await workspaces.end(runId)
-    await leases.settle(runId)
+  async function endWorkspace(run: {
+    id: string
+    agentId: string
+  }): Promise<void> {
+    if (await workspaces.end(run.id)) {
+      const notice: ExecutorNotice = {
+        type: "workspace",
+        runId: run.id,
+        agentId: run.agentId,
+      }
+      for (const listener of allListeners) guarded(() => listener(notice))
+    }
+    await leases.settle(run.id)
   }
   // The live runs whose sandbox runs, for the kill of a cancel.
   const sandboxed = new Set<string>()
@@ -1247,7 +1263,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     })
     for (const event of ended.events) notifyEvent(ended.run, event)
     notifyState(ended.run, undefined, ended.ticket)
-    await endWorkspace(run.id)
+    await endWorkspace(run)
   }
 
   // Closes the model proxy of a sandbox run: it cuts the replies that are
@@ -1454,7 +1470,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         )
         for (const event of ended.events) notifyEvent(ended.run, event)
         notifyState(ended.run, result.notify, ended.ticket)
-        await endWorkspace(run.id)
+        await endWorkspace(run)
         return
       }
       case "failed": {
@@ -1598,7 +1614,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     if (!active.has(runId)) drop(runId)
     // A cancel of a waiting run ends it with no stream, and frees its key.
     wake()
-    await endWorkspace(runId)
+    await endWorkspace(cancelled)
     return cancelled
   }
 
