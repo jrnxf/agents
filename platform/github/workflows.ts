@@ -47,8 +47,10 @@ export function mayUseSecrets(text: string): boolean {
     .split(/\r?\n/)
     // A comment names nothing that runs. YAML needs a space before `#`.
     .filter((line) => !/^\s*#/.test(line))
-    .map((line) => line.replace(/\s+#.*$/, ""))
-  return onEvents(lines) && namesSecret(lines.join("\n"))
+  // A `#` in a step can be text, not a comment, so only the `on:` key drops
+  // a trailing comment.
+  const keys = lines.map((line) => line.replace(/\s+#.*$/, ""))
+  return onEvents(keys) && namesSecret(lines.join("\n"))
 }
 
 // The text of the `on:` key, from its line to the next top-level key, and
@@ -61,16 +63,30 @@ function onEvents(lines: readonly string[]): boolean {
     if (TOP_KEY.test(line)) break
     section.push(line)
   }
-  return EVENTS.test(section.join("\n")) || pushRuns(section)
+  return EVENTS.test(eventNames(section)) || pushRuns(section)
+}
+
+// The event names of the section: the value on the `on:` line, and the keys
+// or items at the first indent under it. A filter value such as a path or a
+// branch name is not an event.
+function eventNames(section: readonly string[]): string {
+  const [inline = "", ...rest] = section
+  const first = rest.find((line) => line.trim() !== "") ?? ""
+  const indent = /^\s*/.exec(first)?.[0].length ?? 0
+  const names = rest
+    .filter((line) => (/^\s*/.exec(line)?.[0].length ?? 0) === indent)
+    .map((line) => line.replace(/:.*$/, ""))
+  return [inline, ...names].join("\n")
 }
 
 // Whether `push` is an event of the section that a branch of the agent
 // starts. A block `push:` with a `branches` list that no agent branch
 // matches, or with only a tag filter, does not run for it. So a deploy on
-// `main` does not warn. Any other form of `push` counts.
+// `main` does not warn. Any other form of `push` counts. A pattern counts
+// when its text before the first glob character can start an agent branch.
 function pushRuns(section: readonly string[]): boolean {
   const at = section.findIndex((line) => /^\s+push\s*:\s*$/.test(line))
-  if (at === -1) return PUSH.test(section.join("\n"))
+  if (at === -1) return PUSH.test(eventNames(section))
   const indent = /^\s*/.exec(section[at] ?? "")?.[0].length ?? 0
   const block: string[] = []
   for (const line of section.slice(at + 1)) {
@@ -83,11 +99,14 @@ function pushRuns(section: readonly string[]): boolean {
   if (/\bbranches-ignore\s*:/.test(text)) return true
   const branches = filterPatterns(block, "branches")
   if (branches === null) return !/\btags(?:-ignore)?\s*:/.test(text)
-  return branches.some(
-    (pattern) =>
-      !pattern.startsWith("!") &&
-      (/[*?[+]/.test(pattern) || pattern.startsWith(AGENT_BRANCH)),
-  )
+  return branches.some((pattern) => {
+    if (pattern.startsWith("!")) return false
+    const prefix = pattern.split(/[*?[+]/)[0] ?? ""
+    return (
+      prefix.startsWith(AGENT_BRANCH) ||
+      (prefix !== pattern && AGENT_BRANCH.startsWith(prefix))
+    )
+  })
 }
 
 const unquote = (value: string) => value.trim().replace(/^["']|["']$/g, "")

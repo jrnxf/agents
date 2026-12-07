@@ -208,9 +208,10 @@ export type ApiRepository = {
 export type RepositoriesResponse = { repositories: ApiRepository[] }
 // GET /api/repositories/:owner/:name/workflows: the workflow warning of the
 // start form (M4 6.15, S12). `secretWorkflows` names the files of
-// `.github/workflows/` on the default branch that run on push, pull_request
-// or pull_request_target and may name a secret other than GITHUB_TOKEN. A
-// text match, so it can warn too often. Sorted. Empty: no warning.
+// `.github/workflows/` on the default branch that run on pull_request,
+// pull_request_target, create, workflow_run, or a push that an agent/ branch
+// can match, and may name a secret other than GITHUB_TOKEN. A text match, so
+// it can warn too often. Sorted. Empty: no warning.
 export type RepositoryWorkflowsResponse = {
   repository: string
   // The head commit of the default branch that the scan read. Empty for an

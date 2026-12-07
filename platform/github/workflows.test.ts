@@ -92,6 +92,30 @@ jobs:
 `,
       warns: false,
     },
+    {
+      why: "a deploy secret on a push to a release glob",
+      text: `on:
+  push:
+    branches: [main, "release/**"]
+jobs:
+  deploy:
+    steps:
+      - run: ./deploy.sh
+        env:
+          KEY: \${{ secrets.DEPLOY_KEY }}
+`,
+      warns: false,
+    },
+    {
+      why: "a secret after a # in a run command, on push",
+      text: `on: push
+jobs:
+  deploy:
+    steps:
+      - run: echo "## Deploy" >> $GITHUB_STEP_SUMMARY && ./deploy --token \${{ secrets.DEPLOY_TOKEN }}
+`,
+      warns: true,
+    },
   ])("$why: warns $warns", ({ text, warns }) => {
     expect(mayUseSecrets(text)).toBe(warns)
   })
