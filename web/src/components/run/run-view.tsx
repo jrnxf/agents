@@ -53,6 +53,13 @@ import {
   MessageScrollerProvider,
   useMessageScroller,
 } from "@/components/ui/message-scroller"
+import {
+  Popover,
+  PopoverContent,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
@@ -136,34 +143,29 @@ function handoffOffer(run: ApiRun, state: ApiRunState): HandoffOffer | null {
   }
 }
 
-/** The result sentence of a run that passed, else its title. */
-function headTitle(run: ApiRun, state: ApiRunState) {
-  return state === "succeeded" && run.resultSentence !== null
-    ? run.resultSentence
-    : run.title
-}
-
 /**
- * The slim header of the mock: the state, the title, one line of facts, and
- * the chips and actions of the run.
+ * The run header. A phone shows two rows: the title of the thread on top,
+ * then the state with the sandbox and the actions. From the md width it is
+ * one row: the state, the title over a line of facts, and the actions.
+ * The title opens the facts of the run, which a phone leaves out.
  */
 function RunHeader({
   run,
+  title,
   state,
   view,
   model,
   now,
-  continues,
   followUp,
   docked,
 }: {
   run: ApiRun
+  /** The title of the thread: the same in every state and every run. */
+  title: string
   state: ApiRunState
   view: RunStream
   model: string | null
   now: number
-  /** The number of the run that this follow-up continues. */
-  continues: number | null
   followUp: boolean
   /** The phone dock shows the hand-off and the result link instead. */
   docked: boolean
@@ -179,39 +181,89 @@ function RunHeader({
     !view.ended && (live || state === "queued"),
   )
   const offer = handoffOffer(run, state)
+  const agentLink = (
+    <Link
+      to="/agents/$agentId"
+      params={{ agentId: run.agentId }}
+      className="rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      {run.agentId}
+    </Link>
+  )
   return (
     <header
       data-slot="run-header"
       className="@container/header shrink-0 border-b px-4 md:px-5"
     >
-      <div className="mx-auto flex min-h-14 w-full max-w-3xl items-center gap-2.5 py-2">
-        <SidebarButton />
-        <ResultIcon status={runStatusOf(state)} level={run.resultLevel} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <h1 className="truncate text-sm leading-5 font-medium tracking-[-0.005em] text-foreground">
-            {headTitle(run, state)}
-          </h1>
-          <p className="truncate text-xs leading-4 text-muted-foreground num">
-            <span className="font-medium text-foreground">{head.lead}</span>
-            {" · "}
-            <Link
-              to="/agents/$agentId"
-              params={{ agentId: run.agentId }}
-              className="rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+      <div className="mx-auto grid w-full max-w-3xl grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 pt-2 pb-2.5 [grid-template-areas:'menu_title_title'_'icon_facts_actions'] md:min-h-14 md:grid-cols-[auto_minmax(0,1fr)_auto] md:py-2 md:[grid-template-areas:'icon_title_actions'_'icon_facts_actions']">
+        <div className="[grid-area:menu] max-md:mb-1 md:hidden">
+          <SidebarButton />
+        </div>
+        <div className="flex justify-center [grid-area:icon] max-md:mt-1 max-md:-ml-1.5 max-md:w-7">
+          <ResultIcon status={runStatusOf(state)} level={run.resultLevel} />
+        </div>
+        <h1 className="min-w-0 text-base leading-snug font-medium text-foreground [grid-area:title] max-md:mb-1 md:self-end md:text-sm md:leading-5">
+          <Popover>
+            <PopoverTrigger
+              data-slot="run-facts"
+              render={
+                // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes the title as the text of the button
+                <button
+                  type="button"
+                  className="block max-w-full truncate rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                />
+              }
             >
-              {run.agentId}
-            </Link>
+              {title}
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              className="w-80 max-w-[calc(100vw-2rem)]"
+            >
+              <PopoverHeader>
+                <PopoverTitle>{title}</PopoverTitle>
+              </PopoverHeader>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs leading-5">
+                <dt className="text-muted-foreground">State</dt>
+                <dd>{head.lead}</dd>
+                <dt className="text-muted-foreground">Agent</dt>
+                <dd>{agentLink}</dd>
+                <dt className="text-muted-foreground">Run</dt>
+                <dd className="num">#{run.number}</dd>
+                {context !== null && (
+                  <>
+                    <dt className="text-muted-foreground">Context</dt>
+                    <dd className="num">{formatCount(context)} tokens</dd>
+                  </>
+                )}
+                <dt className="text-muted-foreground">Facts</dt>
+                <dd className="num">{head.parts.join(" · ")}</dd>
+              </dl>
+            </PopoverContent>
+          </Popover>
+        </h1>
+        <p className="min-w-0 truncate text-xs leading-4 text-muted-foreground num [grid-area:facts] max-md:mt-1 md:self-start">
+          <span className="font-medium text-foreground">{head.lead}</span>
+          {/* A phone keeps the time only. The title opens the rest. */}
+          {head.worked !== null && (
+            <span className="md:hidden">
+              {" · "}
+              {head.worked}
+            </span>
+          )}
+          <span className="max-md:hidden">
+            {" · "}
+            {agentLink}
             {" · "}run #{run.number}
-            {continues !== null && `, continues #${continues}`}
             {head.parts.map((part) => (
               <React.Fragment key={part}>
                 {" · "}
                 {part}
               </React.Fragment>
             ))}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
+          </span>
+        </p>
+        <div className="flex shrink-0 items-center gap-1 [grid-area:actions] max-md:mt-1">
           {sandbox !== null && (
             <SandboxChip
               sandbox={sandbox}
@@ -234,7 +286,7 @@ function RunHeader({
               onClick={() => cancel.mutate()}
             >
               <SquareIcon className="size-2.5 fill-current" />
-              Cancel run
+              Cancel<span className="max-md:sr-only"> run</span>
             </Button>
           )}
           {offer !== null && (
@@ -349,10 +401,10 @@ function RunViewInner({
           ),
           now,
         })
-  const continues =
-    run.continues === null
-      ? null
-      : (chain.find((entry) => entry.id === run.continues)?.number ?? null)
+  // The header names the thread: the title of its first run. With no chain,
+  // as on the approval screen, the run names itself.
+  const threadTitle =
+    chain.find((entry) => entry.id === run.chain)?.title ?? run.title
   // Only the tip of a chat takes a follow-up (interactive session 5.2). The
   // API names it: a later run that ended with no step of its own is not it.
   const tip =
@@ -499,11 +551,11 @@ function RunViewInner({
     >
       <RunHeader
         run={run}
+        title={threadTitle}
         state={state}
         view={view}
         model={model}
         now={now}
-        continues={continues}
         followUp={followUp}
         docked={docked}
       />

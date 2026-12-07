@@ -72,6 +72,7 @@ export function chainTip(db: Db, chain: string): Promise<string | null> {
 export type ChainRun = {
   id: string
   number: number
+  title: string
   state: RunState
   trigger: TriggerKind
   createdAt: Date
@@ -84,6 +85,7 @@ export async function listChain(db: Db, chain: string): Promise<ChainRun[]> {
       .select({
         id: runs.id,
         number: runs.number,
+        title: runs.title,
         state: runs.state,
         trigger: runs.triggerKind,
         createdAt: runs.createdAt,
