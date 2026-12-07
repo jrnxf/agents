@@ -1,3 +1,4 @@
+import { formatDuration } from "./duration"
 import {
   addDays,
   averageCost,
@@ -61,12 +62,7 @@ export function slotLabel(atMs: number, nowMs: number): string {
 export function inWords(atMs: number, nowMs: number): string {
   const minutes = Math.floor((atMs - nowMs) / 60_000)
   if (minutes < 1) return "in under 1m"
-  const days = Math.floor(minutes / 1440)
-  const hours = Math.floor((minutes % 1440) / 60)
-  const rest = minutes % 60
-  if (days > 0) return `in ${days}d ${hours}h`
-  if (hours > 0) return `in ${hours}h ${rest}m`
-  return `in ${rest}m`
+  return `in ${formatDuration(minutes * 60)}`
 }
 
 /** A typical length in round words: "about 4m", "about 40s". */

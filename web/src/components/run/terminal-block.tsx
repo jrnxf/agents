@@ -3,7 +3,8 @@ import * as React from "react"
 
 import { Meter } from "./status"
 import { WrapToggle } from "./wrap-toggle"
-import { formatLimit, type TerminalEnd, type TerminalView } from "@/api/steps"
+import { formatDuration } from "@/api/duration"
+import { type TerminalEnd, type TerminalView } from "@/api/steps"
 import { formatCount, formatStepDuration } from "@/api/transcript"
 import { Button } from "@/components/ui/button"
 import {
@@ -50,7 +51,7 @@ function EndPill({ end }: { end: TerminalEnd }) {
       return (
         <span className={cn(pill, "bg-attn-soft text-attn")}>
           <TimerIcon className="size-3" />
-          killed at {formatLimit(end.limitSec)}
+          killed at {formatDuration(end.limitSec)}
         </span>
       )
     case "background":
@@ -79,7 +80,7 @@ function EndPill({ end }: { end: TerminalEnd }) {
 function backgroundWords(limitSec: number | null): string {
   return limitSec === null
     ? "background"
-    : `background at ${formatLimit(limitSec)}`
+    : `background at ${formatDuration(limitSec)}`
 }
 
 /** The same words for the line of the step, which shows when it is closed. */
@@ -93,7 +94,9 @@ export function TerminalEndNote({ end }: { end: TerminalEnd }) {
       )
     case "timeout":
       return (
-        <span className="text-attn">killed at {formatLimit(end.limitSec)}</span>
+        <span className="text-attn">
+          killed at {formatDuration(end.limitSec)}
+        </span>
       )
     case "background":
       return <span>{backgroundWords(end.limitSec)}</span>
@@ -202,7 +205,7 @@ function TimeBar({
       />
       <span className="flex justify-between text-[0.6875rem] leading-4 num">
         <span>{formatStepDuration(elapsed)}</span>
-        <span>killed at {formatLimit(limitSec)}</span>
+        <span>killed at {formatDuration(limitSec)}</span>
       </span>
     </CodeBlockFooter>
   )

@@ -5,6 +5,7 @@
 
 import { statusOf } from "@platform/runs/error-status"
 
+import { formatDuration } from "./duration"
 import { modelName } from "./transcript"
 
 import type {
@@ -214,14 +215,11 @@ export function nearTime(iso: string, now: number): string {
   return `${date.getDate()} ${MONTHS[date.getMonth()]}`
 }
 
-/** "in 2h16m", "in 4d17h", "in 12m". Null for a time that passed. */
+/** "in 2h 16m", "in 4d 17h", "in 12m". Null for a time that passed. */
 function inTime(iso: string, now: number): string | null {
   const minutes = Math.round((Date.parse(iso) - now) / 60_000)
   if (minutes <= 0) return null
-  if (minutes < 60) return `in ${minutes}m`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `in ${hours}h${pad(minutes % 60)}m`
-  return `in ${Math.floor(hours / 24)}d${hours % 24}h`
+  return `in ${formatDuration(minutes * 60)}`
 }
 
 function amount(value: number, unit: ApiLimitRecord["unit"]): string {

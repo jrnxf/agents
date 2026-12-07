@@ -61,7 +61,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
 describe("liveDur", () => {
   test("counts from the start to the time given", () => {
     expect(liveDur(1_000, 73_400)).toBe("1m 12s")
-    expect(liveDur(5_000, 1_000)).toBe("0m 00s")
+    expect(liveDur(5_000, 1_000)).toBe("0s")
   })
 })
 

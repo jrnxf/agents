@@ -18,16 +18,6 @@ export function toolArgument(input: ApiJsonObject | null): string {
   return value === undefined ? "" : String(value)
 }
 
-const pad = (n: number) => String(n).padStart(2, "0")
-
-/** A time limit in seconds: "45s", "2m", "1m 30s". */
-export function formatLimit(sec: number): string {
-  const minutes = Math.floor(sec / 60)
-  const rest = sec % 60
-  if (minutes === 0) return `${rest}s`
-  return rest === 0 ? `${minutes}m` : `${minutes}m ${pad(rest)}s`
-}
-
 /* ------------------------------------------------------------------
    The terminal block
 ------------------------------------------------------------------ */

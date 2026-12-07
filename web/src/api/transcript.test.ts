@@ -311,7 +311,7 @@ describe("headLine", () => {
         waits: [{ from: 10_000, to: 70_000 }],
       }),
     )
-    expect(line.parts[0]).toBe("0m 30s")
+    expect(line.parts[0]).toBe("30s")
   })
 
   test("a run that passed with a tiny cost does not show zero", () => {
@@ -323,7 +323,7 @@ describe("headLine", () => {
       }),
       view({ steps: steps(1), state: "succeeded", ended: true }),
     )
-    expect(line.parts.slice(0, 2)).toEqual(["0m 02s", "<$0.001"])
+    expect(line.parts.slice(0, 2)).toEqual(["2s", "<$0.001"])
   })
 
   test("a cancelled run says the step it was cancelled at", () => {
@@ -611,7 +611,7 @@ describe("formats", () => {
     expect(formatStepDuration(0)).toBe("0.0s")
     expect(formatStepDuration(240)).toBe("0.2s")
     expect(formatStepDuration(31_020)).toBe("31.0s")
-    expect(formatStepDuration(59_960)).toBe("1m 00s")
+    expect(formatStepDuration(59_960)).toBe("1m")
     expect(formatStepDuration(132_400)).toBe("2m 12s")
     expect(formatStepDuration(1_289_000)).toBe("21m 29s")
   })
