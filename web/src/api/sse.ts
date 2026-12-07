@@ -12,6 +12,7 @@ import * as React from "react"
 
 import { keys } from "./keys"
 import { refresh } from "./refresh"
+import { workspaceChanged } from "./run-changed"
 
 import type {
   ApiClock,
@@ -906,13 +907,20 @@ export function reduceLiveRuns(
   }
 }
 
-const liveFrameTypes = new Set([
-  "snapshot",
-  "run",
-  "step",
-  "tickets",
-  "workspace",
-])
+// Each frame type of `/api/events`. EventSource hands the hook only the
+// frames whose name it listens to, so a type left out here is dropped with
+// no error. The `satisfies` fails the typecheck when one is missing.
+const liveFrames = {
+  snapshot: true,
+  run: true,
+  step: true,
+  tickets: true,
+  workspace: true,
+} as const satisfies Record<ApiLiveFrame["type"], true>
+
+const liveEventNames = Object.keys(liveFrames) as ApiLiveFrame["type"][]
+
+const liveFrameTypes = new Set<string>(liveEventNames)
 
 export function parseLiveFrame(
   event: string,
@@ -961,14 +969,6 @@ const runEventNames = [
   "thinking.delta",
   "tool.output",
   "end",
-] as const
-
-const liveEventNames = [
-  "snapshot",
-  "run",
-  "step",
-  "tickets",
-  "workspace",
 ] as const
 
 /** `not_found`: the service answered a 4xx that a new try will not change. */
@@ -1195,12 +1195,13 @@ export function useChainStreams(
 
 /**
  * The live runs: queued, running and waiting. `onRunChange` runs for each
- * `run` frame and each `workspace` frame, so the caller can refresh its
- * stored lists. `onResync` runs for each snapshot after the first: runs that
- * ended while the stream was down sent no `run` frame.
+ * `run` frame, so the caller can refresh its stored lists. A `workspace`
+ * frame refreshes the caches that show the workspace. `onResync` runs for
+ * each snapshot after the first: runs that ended while the stream was down
+ * sent no `run` frame.
  */
 export function useLiveRuns(
-  onRunChange?: (run: { id: string; agentId: string }) => void,
+  onRunChange?: (run: ApiLiveRun) => void,
   onResync?: () => void,
 ): {
   runs: ApiLiveRun[]
@@ -1227,9 +1228,13 @@ export function useLiveRuns(
         dispatch(frame)
         if (frame.type === "run") callback.current?.(frame.run)
         // The end kept the workspace after the `run` frame of the end, so
-        // the run row has its keep time only now.
+        // the run row has its keep time only now. Only the caches that show
+        // the workspace load again.
         if (frame.type === "workspace") {
-          callback.current?.({ id: frame.runId, agentId: frame.agentId })
+          workspaceChanged(client, {
+            runId: frame.runId,
+            agentId: frame.agentId,
+          })
         }
         // A write of the ticket loop: the Tickets card reads its lists again.
         if (frame.type === "tickets") void refresh(client, keys.tickets)
