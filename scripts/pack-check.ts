@@ -12,7 +12,6 @@
 
 import { $ } from "bun"
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
-import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 
@@ -61,13 +60,30 @@ async function inventory(dir: string): Promise<string[]> {
     .map((entry) => relative(root, join(entry.parentPath, entry.name)))
 }
 
-async function freePort(): Promise<number> {
-  const server = createServer()
-  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done))
-  const address = server.address()
-  await new Promise<void>((done) => server.close(() => done()))
-  if (address === null || typeof address === "string") fail("no free port")
-  return address.port
+/**
+ * Reads the output of `agents dev` until it names the url that it serves, for
+ * up to `ms` milliseconds. The service binds port 0, so only it knows its port.
+ */
+async function servedUrl(
+  stdout: ReadableStream<Uint8Array>,
+  ms: number,
+): Promise<string> {
+  const reader = stdout.getReader()
+  const decoder = new TextDecoder()
+  const timer = setTimeout(() => void reader.cancel(), ms)
+  let text = ""
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) fail(`agents dev named no url in ${ms} ms:\n${text}`)
+      text += decoder.decode(value, { stream: true })
+      const url = /^Service at (\S+)$/m.exec(text)?.[1]
+      if (url !== undefined) return url
+    }
+  } finally {
+    clearTimeout(timer)
+    reader.releaseLock()
+  }
 }
 
 /**
@@ -181,19 +197,20 @@ try {
   })
 
   await step("agents dev serves the console", async () => {
-    const port = await freePort()
     // The bin of the package, as the host doc runs it, with no `bun run`
     // between, so the stop signal reaches the service.
     const bin = join(project, "node_modules", ".bin", "agents")
     const dev = Bun.spawn(["bun", bin, "dev"], {
       cwd: project,
-      env: { ...process.env, LISTEN_PORT: String(port), FAKE_DELAY_MS: "0" },
+      env: { ...process.env, LISTEN_PORT: "0", FAKE_DELAY_MS: "0" },
       stdout: "pipe",
       stderr: "pipe",
     })
     try {
-      const origin = `http://127.0.0.1:${port}`
-      const page = await (await waitFor(`${origin}/`, 60_000, dev)).text()
+      // A port that a probe found and closed can go to another process before
+      // the service binds it, so the service picks its own.
+      const origin = await servedUrl(dev.stdout, 60_000)
+      const page = await (await waitFor(`${origin}/`, 5_000, dev)).text()
       if (!page.includes('<div id="root">')) {
         fail("the console page is not the built index.html")
       }
