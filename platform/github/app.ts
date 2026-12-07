@@ -119,7 +119,31 @@ export type GitHubClient = {
    * it starts (M4 spec 6.7). Throws when GitHub gives another answer.
    */
   installed: (repo: string, signal?: AbortSignal) => Promise<boolean>
+  /**
+   * Each repository that the App reaches, for the picker of the start form
+   * (M4 6.15): newest push first, with no archived repository, because
+   * GitHub refuses a new branch on one. The token of each installation has
+   * Metadata: read only and names no repository. Throws when GitHub gives
+   * another answer than a list.
+   */
+  repositories: (signal?: AbortSignal) => Promise<GitHubRepository[]>
 }
+
+/** A repository that the App reaches. */
+export type GitHubRepository = {
+  /** `owner/name`. */
+  fullName: string
+  private: boolean
+  description: string | null
+  /** ISO time of the last push, or null for an empty repository. */
+  pushedAt: string | null
+}
+
+// The size of a page of a list call. GitHub allows 100 at most.
+const PAGE = 100
+
+// The most pages of one list, a bound for an answer that never ends.
+const MAX_PAGES = 50
 
 /** One move of `moveBranch`: a branch name without `refs/heads/`. */
 export type BranchMove = { branch: string; before: string; after: string }
@@ -538,7 +562,118 @@ export function createGitHubClient(
       const both = signal ? AbortSignal.any([signal, limit]) : limit
       return (await installation(repo, both)) !== null
     },
+
+    async repositories(signal) {
+      const limit = AbortSignal.timeout(timeLimitMs)
+      const both = signal ? AbortSignal.any([signal, limit]) : limit
+      // Each page of a list, until a short one.
+      async function pages<T>(
+        url: (page: number) => string,
+        credential: string,
+        items: (body: unknown) => T[] | null,
+      ): Promise<T[]> {
+        const all: T[] = []
+        for (let page = 1; page <= MAX_PAGES; page++) {
+          const response = await fetch(url(page), {
+            headers: headers(credential),
+            redirect: "manual",
+            signal: both,
+          })
+          const body: unknown = await response.json().catch(() => null)
+          const found = response.ok ? items(body) : null
+          if (found === null) {
+            throw new GitHubError(
+              response.status,
+              `GitHub answered ${response.status} to the repository list.`,
+            )
+          }
+          all.push(...found)
+          if (found.length < PAGE) break
+        }
+        return all
+      }
+      const ids = await pages(
+        (page) => `${apiUrl}/app/installations?per_page=${PAGE}&page=${page}`,
+        appToken(app, now()),
+        (body) =>
+          Array.isArray(body)
+            ? body.flatMap((item: { id?: unknown }) =>
+                typeof item.id === "number" ? [item.id] : [],
+              )
+            : null,
+      )
+      const found: (GitHubRepository & { archived: boolean })[] = []
+      for (const id of ids) {
+        // Metadata: read and no repository: the token sees the names and
+        // nothing of the content.
+        const created = await fetch(
+          `${apiUrl}/app/installations/${id}/access_tokens`,
+          {
+            method: "POST",
+            headers: headers(appToken(app, now())),
+            body: JSON.stringify({ permissions: { metadata: "read" } }),
+            redirect: "manual",
+            signal: both,
+          },
+        )
+        const token = await field(created, "token")
+        if (!created.ok || typeof token !== "string") {
+          throw new GitHubError(
+            created.status,
+            `GitHub answered ${created.status} to the token request of the repository list.`,
+          )
+        }
+        found.push(
+          ...(await pages(
+            (page) =>
+              `${apiUrl}/installation/repositories?per_page=${PAGE}&page=${page}`,
+            token,
+            (body) => {
+              const list = (body as { repositories?: unknown } | null)
+                ?.repositories
+              return Array.isArray(list) ? list.flatMap(toRepository) : null
+            },
+          )),
+        )
+      }
+      const seen = new Set<string>()
+      return found
+        .filter((repository) => {
+          const key = repository.fullName.toLowerCase()
+          if (repository.archived || seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
+        .map((repository) => ({
+          fullName: repository.fullName,
+          private: repository.private,
+          description: repository.description,
+          pushedAt: repository.pushedAt,
+        }))
+        .toSorted((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""))
+    },
   }
+}
+
+// One repository of a list answer, or none for an item of another shape.
+function toRepository(
+  item: unknown,
+): (GitHubRepository & { archived: boolean })[] {
+  const value = item as Record<string, unknown> | null
+  const fullName = value?.full_name
+  if (typeof fullName !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(fullName)) {
+    return []
+  }
+  return [
+    {
+      fullName,
+      private: value?.private === true,
+      description:
+        typeof value?.description === "string" ? value.description : null,
+      pushedAt: typeof value?.pushed_at === "string" ? value.pushed_at : null,
+      archived: value?.archived === true,
+    },
+  ]
 }
 
 /** The read permissions of a token, such as `{ issues: "read" }`. */

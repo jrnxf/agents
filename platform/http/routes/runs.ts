@@ -22,7 +22,13 @@ import {
   listMissedSlots,
   type MissedSlots,
 } from "../../db/triggers"
-import { efforts, pickRunModel, RunModelError, type Agent } from "../../define"
+import {
+  efforts,
+  pickRunModel,
+  repositoryPattern,
+  RunModelError,
+  type Agent,
+} from "../../define"
 import {
   RunRejectedError,
   type Executor,
@@ -100,6 +106,8 @@ const startBody = z.strictObject({
   input: inputField.optional(),
   // Uploads for the first message (interactive session spec 5.5).
   attachments: z.array(z.uuid()).optional(),
+  // The repository of an agent with no fixed one, as "owner/name" (M4 6.15).
+  repository: z.string().regex(repositoryPattern).optional(),
   ...runModelFields,
 })
 
@@ -321,7 +329,10 @@ export function runRoutes(deps: {
   // A start that names uploads claims them in the transaction of its run
   // (spec 5.5). A refused claim rolls the run back, and nothing queues.
   async function submit(
-    input: Pick<SubmitInput, "agentId" | "input" | "model" | "effort">,
+    input: Pick<
+      SubmitInput,
+      "agentId" | "input" | "model" | "effort" | "repository"
+    >,
     ids: readonly string[],
   ): Promise<{ run: RunRecord; claimed: AttachmentRecord[] }> {
     if (ids.length === 0) {
@@ -388,6 +399,9 @@ export function runRoutes(deps: {
           input: text,
           ...(model === null ? {} : { model }),
           ...(body.effort === undefined ? {} : { effort: body.effort }),
+          ...(body.repository === undefined
+            ? {}
+            : { repository: body.repository }),
         },
         body.attachments ?? [],
       )
@@ -401,6 +415,9 @@ export function runRoutes(deps: {
       if (error instanceof RunModelError) throw runModelHttpError(error)
       // The registry check above makes this a race at most.
       if (error instanceof RunRejectedError) {
+        if (error.reason === "no_repository") {
+          throw new HttpError(400, "bad_request", error.message)
+        }
         const later =
           error.reason === "closed" || error.reason === "unavailable"
         throw new HttpError(

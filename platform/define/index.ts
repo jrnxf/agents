@@ -59,6 +59,7 @@ export {
   issueLabel,
   manual,
   parseDuration,
+  repositoryPattern,
   schedule,
   tickets,
   webhook,

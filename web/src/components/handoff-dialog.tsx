@@ -102,7 +102,14 @@ function HandoffForm({
     if (start.isPending) return
     const text = task.trim()
     start.mutate(
-      { agentId: handoff.agentId, ...(text ? { input: text } : {}) },
+      {
+        agentId: handoff.agentId,
+        ...(text ? { input: text } : {}),
+        // The new run works on the repository that the source run named.
+        ...(handoff.repository === null
+          ? {}
+          : { repository: handoff.repository }),
+      },
       {
         onSuccess: ({ run }) => {
           close()

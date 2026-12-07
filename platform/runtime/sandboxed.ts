@@ -3,6 +3,7 @@
 // them, so this file imports no SDK: the fake runner must load without it.
 
 import { resolveModel } from "../budget/prices"
+import { egressNetwork, type NetworkLevel } from "../sandbox/network"
 
 import type { Agent } from "../define"
 import type { AttachedProcess, AttachOptions } from "../sandbox/types"
@@ -65,6 +66,10 @@ export type RunContainer = {
   proxyEnv: Record<string, string>
   /** The branch of the run, for the prompt. */
   branch: string
+  /** The repository of the run, `owner/name`, for the prompt (M4 6.15). */
+  repository: string
+  /** The network level of this start of the sandbox, for the prompt. */
+  network: NetworkLevel
   /**
    * The pull request of the chat from the workspace row at the start of the
    * stream, for the prompt (interactive session 7). Null with none.
@@ -102,18 +107,25 @@ export const sandboxSessionLostMessage =
 /** The lines of the platform after the `claude_code` preset (M4 6.10). */
 export function sandboxPromptLines(
   agent: Agent,
-  branch: string,
+  container: Pick<
+    RunContainer,
+    "branch" | "repository" | "network" | "pullRequest"
+  >,
   interactive = false,
-  pullRequest: number | null = null,
 ): string {
   const workspace = agent.workspace
   if (workspace === undefined) {
     throw new Error(`The agent ${agent.id} has no workspace.`)
   }
+  const { branch, repository } = container
+  const pullRequest = container.pullRequest ?? null
+  const egress = egressNetwork(container.network, workspace.egress)
   const hosts =
-    workspace.egress.length === 0
-      ? "The network is closed. No host is open."
-      : `The network is closed but for these hosts: ${workspace.egress.join(", ")}.`
+    egress.level === "none"
+      ? "The network level is none. The network is closed, and no host is open."
+      : egress.level === "full"
+        ? "The network level is full. Each public host name is open on port 443, but not an IP address, a private address or the model API."
+        : `The network level is limited. Only these hosts are open, on port 443: ${egress.hosts.join(", ")}.`
   return [
     `You are the agent "${agent.id}": ${agent.description.replace(/\.+$/, "")}.`,
     ...runKindLines(interactive),
@@ -122,7 +134,7 @@ export function sandboxPromptLines(
           `The pull request #${pullRequest} of this chat uses the branch ${branch}. While it is open, pr.open adds your new commits to it as one commit. When it is merged or closed, pr.open fails, and the person starts a new run. pr.open cannot open a second pull request.`,
         ]
       : []),
-    `The repository ${workspace.repository} is in ${REPO_DIR}, on the branch ${branch}.`,
+    `The repository ${repository} is in ${REPO_DIR}, on the branch ${branch}.`,
     agent.tools.some((tool) => tool.name === "pr.open")
       ? "`git push` does not work. Commit your work, then call pr.open: it sends the commits of the run."
       : "`git push` does not work, and no tool of this run sends commits.",

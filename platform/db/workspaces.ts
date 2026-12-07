@@ -8,6 +8,7 @@ import { run, type Db } from "./pool"
 import { runs, workspaces } from "./schema"
 
 import type { RunState } from "../runs/lifecycle"
+import type { NetworkLevel } from "../sandbox/network"
 
 export type WorkspaceState = "live" | "kept" | "removed"
 
@@ -51,6 +52,11 @@ export type RunWorkspace = {
   pullRequest: number | null
   branchHead: string | null
   pushedCommit: string | null
+  /**
+   * The network level of the last start of the sandbox (M4 6.15). Null on a
+   * row from before migration 0051, and before the first start.
+   */
+  network: NetworkLevel | null
 }
 
 type WorkspaceRow = typeof workspaces.$inferSelect
@@ -71,6 +77,7 @@ export function toWorkspace(row: WorkspaceRow): RunWorkspace {
     pullRequest: row.pullRequest,
     branchHead: row.branchHead,
     pushedCommit: row.pushedCommit,
+    network: row.network as NetworkLevel | null,
   }
 }
 
@@ -110,6 +117,20 @@ export async function insertWorkspace(
       .returning(),
   )
   return toWorkspace(rows[0] as WorkspaceRow)
+}
+
+/** Records the network level of a start of the sandbox of a run (M4 6.15). */
+export async function setWorkspaceNetwork(
+  db: Db,
+  runId: string,
+  network: NetworkLevel,
+): Promise<void> {
+  await run(
+    db.orm
+      .update(workspaces)
+      .set({ network })
+      .where(eq(workspaces.runId, runId)),
+  )
 }
 
 export async function getWorkspace(

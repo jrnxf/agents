@@ -73,7 +73,8 @@ export type ApiTrigger =
       checksInput: boolean
       // The label and the repository of an issue label trigger (M4 6.13),
       // or null for another webhook.
-      issueLabel: { label: string; repository: string } | null
+      // `repository` null: the repository of each issue, of the owner.
+      issueLabel: { label: string; repository: string | null } | null
     }
   | {
       kind: "manual"
@@ -124,17 +125,23 @@ type ApiAgentBase = {
   missingEnv?: string[]
 }
 
+// What the sandbox of a run reaches (M4 6.15). `none`: nothing. `limited`:
+// the package registries and GitHub downloads. `full`: any public host.
+export type ApiNetworkLevel = "none" | "limited" | "full"
+
 export type ApiWorkspace = {
-  // "owner/name".
-  repository: string
+  // "owner/name". Null: each run gets its repository at its start (M4 6.15).
+  repository: string | null
   // The branch of a run, with `<run>` in place of the run number. An agent
   // with a tickets trigger also names the branch of a ticket run.
   branch: string
   // The rule of the call that opens the pull request of a run. Null for an
   // agent that opens none.
   pullRequest: "auto" | "ask" | null
-  // The hosts that the sandbox can reach. Empty: no outbound connection.
+  // The hosts that the agent file adds to the list of level `limited`.
   egress: string[]
+  // The highest network level that a run of the agent gets (M4 6.15).
+  maxNetwork: ApiNetworkLevel
   limits: {
     memoryMb: number
     cpus: number
@@ -185,6 +192,26 @@ export type WorkspaceToolsResponse = { tools: string[] | null }
 // slash, or that has the name of a built-in command, is not in the list.
 export type ApiSkill = { name: string; description: string }
 export type SkillsResponse = { commit: string; skills: ApiSkill[] }
+
+// A repository that the GitHub App reaches, for the picker (M4 6.15).
+export type ApiRepository = {
+  // "owner/name".
+  name: string
+  private: boolean
+  description: string | null
+  // The last push. ISO 8601. Null for an empty repository.
+  pushedAt: string | null
+  // The level that the owner set for the repository.
+  network: ApiNetworkLevel
+}
+// Newest push first. No archived repository.
+export type RepositoriesResponse = { repositories: ApiRepository[] }
+// PUT /api/repositories/:owner/:name/network. Only the owner sets a level.
+export type SetRepositoryNetworkRequest = { level: ApiNetworkLevel }
+export type SetRepositoryNetworkResponse = {
+  repository: string
+  network: ApiNetworkLevel
+}
 export type AgentSourceResponse = {
   path: string
   language: "typescript"
@@ -439,6 +466,11 @@ export type ApiRunWorkspace = {
   // agent, so its copy would fail at once. With both, only a retry from the
   // start can run.
   copy: "ok" | "gone" | "over_limit"
+  // "owner/name" of the chat. Null for a row from before its record.
+  repository: string | null
+  // The network level of the last start of the sandbox (M4 6.15). Null
+  // before the first start.
+  network: ApiNetworkLevel | null
 }
 
 export type ApiStep = {
@@ -469,6 +501,9 @@ export type StartRunRequest = {
   model?: string
   effort?: Effort
   attachments?: string[]
+  // "owner/name" for an agent with no fixed repository (M4 6.15). An agent
+  // with a fixed repository ignores it.
+  repository?: string
 }
 export type RunResponse = { run: ApiRun }
 // POST /hooks/:agent answers with a RunResponse, or with this when the filter

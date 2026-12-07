@@ -404,9 +404,17 @@ function NameCount({
 }
 
 const hostList = {
-  title: "Outbound hosts",
-  description: "The sandbox can open HTTPS to these hosts and to nothing else.",
+  title: "Added hosts",
+  description:
+    "At level limited, the sandbox can also open HTTPS to these hosts.",
 }
+
+// What each cap allows, as the Network row says it (M4 6.15).
+const capWords = {
+  none: "Closed: no outbound connection",
+  limited: "Up to limited: package registries and GitHub downloads",
+  full: "Up to full: any public host, if the repository allows it",
+} as const
 const toolList = {
   title: "Installed tools",
   description: "The agent can run these tools in the sandbox.",
@@ -483,6 +491,8 @@ export function WorkspacePanel({
   tools: React.ReactNode
 }) {
   const { hosts } = card
+  // Under a cap of full, a run at limited still gets the added hosts.
+  const joiner = card.maxNetwork === "full" ? "At limited, also" : "and"
   return (
     <Panel
       id="workspace"
@@ -496,9 +506,13 @@ export function WorkspacePanel({
           label="Repository"
           name="repository"
         >
-          <span className="min-w-0 font-mono font-medium wrap-anywhere">
-            {card.repository}
-          </span>
+          {card.repository === null ? (
+            <span>Picked at each start</span>
+          ) : (
+            <span className="min-w-0 font-mono font-medium wrap-anywhere">
+              {card.repository}
+            </span>
+          )}
         </WorkspaceRow>
         <WorkspaceRow icon={<GitBranchIcon />} label="Branch" name="branch">
           <span className="min-w-0 font-mono wrap-anywhere">{card.branch}</span>
@@ -519,23 +533,25 @@ export function WorkspacePanel({
       </dl>
       <dl className={cn(workspaceRows, "border-t")}>
         <WorkspaceRow icon={<GlobeLockIcon />} label="Network" name="network">
-          {hosts.length === 0 ? (
-            <span>Closed: no outbound connection</span>
-          ) : hosts.length <= INLINE_NAMES ? (
+          <span className="mr-0.5">
+            {capWords[card.maxNetwork]}
+            {card.maxNetwork === "full" && hosts.length > 0 ? "." : ""}
+          </span>
+          {/* The added hosts apply to each run at limited, also under a
+              cap of full. */}
+          {card.maxNetwork === "none" ||
+          hosts.length === 0 ? null : hosts.length <= INLINE_NAMES ? (
             <>
-              <span className="mr-0.5">
-                Outbound to <span className="num">{hosts.length}</span>{" "}
-                {hosts.length === 1 ? "host" : "hosts"}
-              </span>
+              <span className="mr-0.5 text-muted-foreground">{joiner}</span>
               {hosts.map((host) => (
                 <NameChip key={host}>{host}</NameChip>
               ))}
             </>
           ) : (
-            // The count sits in the text run, so the gap after "to" is one
+            // The count sits in the text run, so the gap after "and" is one
             // word space.
-            <span>
-              Outbound to <NameCount {...hostList} items={hosts} noun="hosts" />
+            <span className="text-muted-foreground">
+              {joiner} <NameCount {...hostList} items={hosts} noun="hosts" />
             </span>
           )}
         </WorkspaceRow>

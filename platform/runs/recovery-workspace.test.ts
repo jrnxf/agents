@@ -146,7 +146,8 @@ const coder = defineAgent({
   prompt: () => "Do the work.",
   workspace: {
     repository: "example/repo",
-    egress: [],
+    // The test has no egress proxy.
+    maxNetwork: "none",
     limits: { commandSec: limitSec },
   },
   tools: [command],

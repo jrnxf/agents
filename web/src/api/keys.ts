@@ -27,6 +27,8 @@ export const keys = {
   // list of a run is fixed at the base commit of its chat.
   agentSkills: (id: string) => ["skills", "agent", id] as const,
   runSkills: (id: string) => ["skills", "run", id] as const,
+  // The repositories that the GitHub App reaches, with their network levels.
+  repositories: ["repositories"] as const,
   machine: ["machine"] as const,
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,

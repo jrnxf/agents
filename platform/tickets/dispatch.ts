@@ -330,7 +330,11 @@ export async function dispatchTickets(
       const outcome: { result?: ClaimResult } = {}
       try {
         await deps.executor.submitWith(
-          { agentId: found.agent.id, input: runInput(claimFrom, item) as Json },
+          {
+            agentId: found.agent.id,
+            input: runInput(claimFrom, item) as Json,
+            repository,
+          },
           async (run) => {
             outcome.result = await claimTicket(db, {
               listId: claimFrom.id,

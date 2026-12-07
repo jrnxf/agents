@@ -2,11 +2,18 @@ import { z } from "zod"
 
 import { priceOf, resolveModel } from "../budget/prices"
 import { isEgressHost, MODEL_API_HOST } from "../sandbox/hosts"
+import {
+  DEFAULT_NETWORK,
+  isNetworkLevel,
+  type NetworkLevel,
+} from "../sandbox/network"
 import { schedulePeriodMs } from "../triggers/slots"
 import { agentIdPattern } from "./ids"
 import { assertToolName, type ToolName } from "./names"
 import {
+  fixIssueLabel,
   issueLabelTriggers,
+  repositoryPattern,
   ticketRepositories,
   type Trigger,
 } from "./triggers"
@@ -44,8 +51,9 @@ export type AgentResult = {
 
 /**
  * What a run gives to the start form of the agent in `handoff`: the task, and
- * the repository it is about. The form shows only when the repository is the
- * workspace repository of that agent.
+ * the repository it is about (M4 6.14, 6.15). A target with a fixed
+ * repository shows the form only for that repository. A target with no
+ * fixed repository picks this one in its form.
  */
 export type ResultHandoff = { task: string; repository?: string }
 
@@ -83,11 +91,23 @@ export type WorkspaceLimits = Omit<SandboxLimits, "diskMb"> & {
 
 // What the sandbox of each run of an agent holds (M4 7).
 export type WorkspaceDefinition = {
-  /** One repository, as "owner/name". */
-  repository: string
+  /**
+   * One fixed repository, as "owner/name". With none, each run gets its
+   * repository from where it starts: the start form, the issue of a label,
+   * a ticket or a handoff (M4 6.15).
+   */
+  repository?: string
   image?: string
-  /** The hosts the sandbox can reach. None by default (M4 6.8). */
+  /**
+   * Hosts that a run at the network level `limited` reaches, beside the
+   * platform list (M4 6.8, 6.15).
+   */
   egress?: readonly string[]
+  /**
+   * The highest network level of a run of the agent (M4 6.15). A run gets
+   * the lower of this and the level of its repository. Default: `limited`.
+   */
+  maxNetwork?: NetworkLevel
   limits?: Partial<WorkspaceLimits>
   /**
    * More models that the model proxy allows beside the model of the agent,
@@ -98,9 +118,11 @@ export type WorkspaceDefinition = {
 }
 
 export type Workspace = Readonly<{
-  repository: string
+  /** The fixed repository. None: each run names its own (M4 6.15). */
+  repository?: string
   image: string
   egress: readonly string[]
+  maxNetwork: NetworkLevel
   limits: Readonly<WorkspaceLimits>
   /** The model ids of `models`, with each alias resolved. */
   models: readonly string[]
@@ -243,9 +265,13 @@ function resolveWorkspace(
     image = defaultImage,
     egress = [],
     models = [],
+    maxNetwork = DEFAULT_NETWORK,
   } = workspace
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) {
+  if (repository !== undefined && !repositoryPattern.test(repository)) {
     fail(id, "workspace.repository", 'it must be "owner/name"')
+  }
+  if (!isNetworkLevel(maxNetwork)) {
+    fail(id, "workspace.maxNetwork", 'it must be "none", "limited" or "full"')
   }
   assertText(id, "workspace.image", image)
   for (const host of egress) {
@@ -277,9 +303,10 @@ function resolveWorkspace(
   ) as WorkspaceLimits
   for (const model of models) assertPricedModel(id, "workspace.models", model)
   return Object.freeze({
-    repository,
+    ...(repository === undefined ? {} : { repository }),
     image,
     egress: Object.freeze([...egress]),
+    maxNetwork,
     limits: Object.freeze(limits),
     models: Object.freeze([...new Set(models.map(resolveModel))]),
   })
@@ -468,9 +495,9 @@ export function defineAgent(definition: AgentDefinition): Agent {
       `the tool "${sandboxTool.name}" needs a sandbox, so the agent needs a workspace`,
     )
   }
-  // A ticket run works on the repository of its ticket (ticket loop spec 7),
-  // and a run clones the one repository of the workspace. So the trigger can
-  // name only that repository.
+  // A ticket run works on the repository of its ticket (ticket loop spec 7).
+  // An agent with a fixed repository clones only that one, so the trigger
+  // can name only that repository (M4 6.15).
   for (const repository of ticketRepositories(definition.triggers)) {
     if (!workspace) {
       fail(
@@ -479,7 +506,10 @@ export function defineAgent(definition: AgentDefinition): Agent {
         "the tickets trigger starts runs that change a repository, so the agent needs a workspace",
       )
     }
-    if (repository.toLowerCase() !== workspace.repository.toLowerCase()) {
+    if (
+      workspace.repository !== undefined &&
+      repository.toLowerCase() !== workspace.repository.toLowerCase()
+    ) {
       fail(
         id,
         "triggers",
@@ -499,7 +529,9 @@ export function defineAgent(definition: AgentDefinition): Agent {
       "an agent takes one webhook trigger (webhook or issueLabel), because a delivery goes only to the first one",
     )
   }
-  // The same holds for a run of an issue label (M4 6.13).
+  // The same holds for a run of an issue label (M4 6.13). A trigger that
+  // names no repository takes the repository of each event, and on an agent
+  // with a fixed repository it takes only that one (M4 6.15).
   for (const { repository } of issueLabelTriggers(definition.triggers)) {
     if (!workspace) {
       fail(
@@ -508,11 +540,31 @@ export function defineAgent(definition: AgentDefinition): Agent {
         "the issueLabel trigger starts runs that change a repository, so the agent needs a workspace",
       )
     }
-    if (repository.toLowerCase() !== workspace.repository.toLowerCase()) {
+    if (
+      repository !== undefined &&
+      workspace.repository !== undefined &&
+      repository.toLowerCase() !== workspace.repository.toLowerCase()
+    ) {
       fail(
         id,
         "triggers",
         `the issueLabel trigger names ${repository}, but a run works on ${workspace.repository}, the repository of the workspace`,
+      )
+    }
+  }
+  // A schedule or a plain webhook names no repository, so on an agent with
+  // no fixed repository it could never start a run (M4 6.15).
+  if (workspace && workspace.repository === undefined) {
+    const blind = definition.triggers.find(
+      (trigger) =>
+        trigger.kind === "schedule" ||
+        (trigger.kind === "webhook" && trigger.issueLabel === undefined),
+    )
+    if (blind) {
+      fail(
+        id,
+        "triggers",
+        `a ${blind.kind} trigger names no repository, so an agent with it needs workspace.repository`,
       )
     }
   }
@@ -552,7 +604,11 @@ export function defineAgent(definition: AgentDefinition): Agent {
   const agent = Object.freeze({
     ...definition,
     kind: "agent" as const,
-    triggers: Object.freeze([...definition.triggers]),
+    triggers: Object.freeze(
+      definition.triggers.map((trigger) =>
+        fixIssueLabel(trigger, workspace?.repository),
+      ),
+    ),
     tools: Object.freeze([...definition.tools]),
     limits: Object.freeze({
       ...definition.limits,
