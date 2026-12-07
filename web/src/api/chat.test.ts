@@ -125,6 +125,7 @@ const retry = apiRun({
 const chain: ApiChainRun[] = [first, followUp, retry].map((run) => ({
   id: run.id,
   number: run.number,
+  title: run.title,
   state: run.state,
   trigger: run.trigger.kind,
   createdAt: run.createdAt,
