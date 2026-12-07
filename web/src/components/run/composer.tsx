@@ -849,6 +849,7 @@ function PickMenu({
       value={value}
       onChange={onPick}
       next={next}
+      keeps={run.effort}
       className={cn("h-8 rounded-lg px-2 text-[0.8125rem] font-normal")}
     />
   )
