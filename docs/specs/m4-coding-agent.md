@@ -1,6 +1,6 @@
 # Spec: M4 - the coding agent
 
-Status: design A of this spec is built. On 2026-12-04 the owner changed decision D1 to design B: `claude` runs inside the sandbox. The text below is changed for design B. That part is a draft and is not built. On 2026-12-06 the owner gave the go for a repository for each run and a network level for each repository (6.15, 6.16). Those sections are a draft and are not built. The scratch test ran on 2026-12-04 and its six checks pass (3.1). The points that it found for the build are marked "Scratch test:" in the text.
+Status: design A of this spec is built. On 2026-12-04 the owner changed decision D1 to design B: `claude` runs inside the sandbox. The text below is changed for design B. That part is a draft and is not built. On 2026-12-06 the owner gave the go for a repository for each run and a network level for each repository (6.15, 6.16). Section 6.16 is built. The heading of 6.15 gives its own status. The scratch test ran on 2026-12-04 and its six checks pass (3.1). The points that it found for the build are marked "Scratch test:" in the text.
 Date: 2026-11-30. Changed for design B: 2026-12-04
 
 This is the delta spec for milestone M4 of `SPEC.md` (section 2). It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.6" means section 5.6 of `SPEC.md`.
@@ -901,7 +901,15 @@ It works when:
 
 ### 6.16 The GitHub reads of a coding agent
 
-Added on 2026-12-06. A draft, not built.
+Added on 2026-12-06. Built on 2026-12-06, in `platform/tools/github/repo.ts`. The build differs from the draft in these points:
+
+- `repo.checks` reads the check runs of the commit (`commits/{sha}/check-runs`) and the workflow runs of GitHub Actions for that commit (`actions/runs?head_sha=`). It does not start from a suite id. It reads the jobs of 10 failed workflow runs at most. A commit is a full SHA of 40 hex characters, because GitHub Actions finds runs only by the full SHA.
+- `github.repositories` makes one Contents: read token for each installation, with no repository list, for the README checks. It checks 8 repositories at a time, and keeps each answer until the next push to that repository. A status other than 200 or 404 gives `readme: null`. A run with no network level counts as `full`, so the list holds public repositories only.
+- The run row keeps the source run of every handoff, not only of a handoff to the agent itself. A handoff from another agent gets the line "The owner started this run from a suggestion of run #N of the agent "id". ..." A retry keeps the source run. A follow-up is a new request of the owner, so it names none.
+- The run page does not show the source run yet. Only the prompt and the run row hold it.
+- A failed README check, a failed token for it, or the time limit gives `readme: null` for that repository, and the list still goes back. A refusal of the GitHub Actions read gives the check runs of `repo.checks` with a note.
+- A handoff start must name the repository that the source run named. Else the start gets 409, as for a source run that offers no handoff.
+- Open point: a run at `limited` can list private repositories. If the owner then raises the level of its repository to `full`, the list stays in the session at the next resume or follow-up, because the level applies at the next resume (6.15). The fix belongs to the level change rules of 6.15.
 
 The sandbox holds no GitHub credential (G3), and it must keep none. A task such as "count my repositories with no README" or "why does the check of my pull request fail" needs GitHub. So the host reads GitHub for the run, with host tools. Each is a read (`effect: "read"`, `auto`).
 

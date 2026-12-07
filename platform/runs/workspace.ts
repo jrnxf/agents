@@ -619,6 +619,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         await checkClaude(sandbox, run.id, workspace.image)
       }
       const bound = bindSandbox(sandbox, run.id, workspace.limits.commandSec)
+      bound.network = network
       let baseCommit = row.baseCommit
       // No repository: the first stream, a new volume, or a clone that a stop
       // or a crash cut off.

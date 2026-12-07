@@ -7,6 +7,7 @@ import {
   countAllRunsByState,
   countRunsByState,
   createRunIn,
+  getRun,
   getRunWithSteps,
   inTransaction,
   listAllRuns,
@@ -41,6 +42,7 @@ import { ManualStartError, manualInput } from "../../triggers/manual"
 import { HttpError, json, type Route } from "../router"
 import { toolOutputFormat } from "../tool-output"
 import { attachmentHttpError, toApiAttachment } from "./attachments"
+import { handoffOf, type RunExtras } from "./run-extras"
 
 import type { AttachmentRecord } from "../../db/attachments"
 import type { Db } from "../../db/pool"
@@ -56,7 +58,6 @@ import type {
   RunListResponse,
   RunResponse,
 } from "../api-types"
-import type { RunExtras } from "./run-extras"
 
 // The run number is an integer column.
 const maxRunNumber = 2_147_483_647
@@ -108,6 +109,9 @@ const startBody = z.strictObject({
   attachments: z.array(z.uuid()).optional(),
   // The repository of an agent with no fixed one, as "owner/name" (M4 6.15).
   repository: z.string().regex(repositoryPattern).optional(),
+  // The run whose handoff button opened the form (M4 6.16). The new run
+  // keeps it, and its prompt names that run.
+  handoffFrom: z.uuid().optional(),
   ...runModelFields,
 })
 
@@ -331,7 +335,7 @@ export function runRoutes(deps: {
   async function submit(
     input: Pick<
       SubmitInput,
-      "agentId" | "input" | "model" | "effort" | "repository"
+      "agentId" | "input" | "model" | "effort" | "repository" | "handoffFrom"
     >,
     ids: readonly string[],
   ): Promise<{ run: RunRecord; claimed: AttachmentRecord[] }> {
@@ -392,6 +396,33 @@ export function runRoutes(deps: {
       throw error
     }
     const model = runModelOf(entry, body.model)
+    // A run names a source run only when that run offers a handoff to this
+    // agent now, so no start can claim a suggestion that no run made.
+    if (body.handoffFrom !== undefined) {
+      const source = await getRun(deps.db, body.handoffFrom)
+      const offer = source && handoffOf(source, deps.registry)
+      if (!offer || offer.agentId !== agentId) {
+        throw new HttpError(
+          409,
+          "conflict",
+          `The run ${body.handoffFrom} offers no handoff to the agent "${agentId}".`,
+        )
+      }
+      // The prompt of the new run names the source run, so the new run must
+      // work on the repository that the source run named. A refusal here is
+      // about the source run, not the task, so it is a 409: the start form
+      // shows it below the form, not at the task.
+      if (
+        offer.repository !== null &&
+        body.repository?.toLowerCase() !== offer.repository.toLowerCase()
+      ) {
+        throw new HttpError(
+          409,
+          "conflict",
+          `The run ${body.handoffFrom} offers a handoff for the repository ${offer.repository}, not for ${body.repository ?? "no repository"}.`,
+        )
+      }
+    }
     try {
       const { run, claimed } = await submit(
         {
@@ -402,6 +433,9 @@ export function runRoutes(deps: {
           ...(body.repository === undefined
             ? {}
             : { repository: body.repository }),
+          ...(body.handoffFrom === undefined
+            ? {}
+            : { handoffFrom: body.handoffFrom }),
         },
         body.attachments ?? [],
       )

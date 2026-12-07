@@ -27,6 +27,16 @@ export {
 } from "./fetch"
 export { kv, kvLimits, memoryStore } from "./kv"
 export { createPrOpenTool, findClosingKeyword, prLimits, prOpen } from "./pr"
+export {
+  createRepoChecksTool,
+  createRepoJobLogTool,
+  createRepoPullRequestTool,
+  createRepositoriesTool,
+  githubRepositories,
+  repo,
+  repoReads,
+  type RepoToolOptions,
+} from "./github/repo"
 
 /** The GitHub tools. They share one client, so also its tokens. */
 export const github = { ...githubChecks, ...githubContent, pullRequest }
