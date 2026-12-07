@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
+import { WorkflowLine, WorkflowLineSkeleton } from "@/components/workflow-line"
 import { useMinute } from "@/hooks/use-minute"
 
 import type { ApiNetworkLevel, ApiRepository } from "@platform/http/api-types"
@@ -78,6 +79,10 @@ export function useRepositoryPick(
     list,
     // When the runs fail to load, the picker starts empty.
     pending: list.isPending || (preferred === undefined && recent.isPending),
+    // Whether the form will open on a repository, so the skeleton holds its
+    // workflow line. While the runs load, most forms do.
+    expectsRepository:
+      wanted !== null || (preferred === undefined && recent.isPending),
     value,
     pick: (name: string | null) => {
       if (agentId !== undefined) setPicked({ agentId, name })
@@ -138,7 +143,7 @@ export function RepositoryField({
         Repository
       </Label>
       {pick.pending ? (
-        <FieldSkeleton />
+        <FieldSkeleton workflows={pick.expectsRepository} />
       ) : list.isError || repositories === undefined ? (
         <ListError list={list} />
       ) : (
@@ -182,6 +187,7 @@ export function RepositoryField({
             </ComboboxPopup>
           </Combobox>
           <NetworkLine repository={picked} cap={cap} />
+          {picked !== null && <WorkflowLine repository={picked.name} />}
           {note}
         </>
       )}
@@ -227,9 +233,12 @@ export function FixedRepositoryField({
         </span>
       </p>
       {list.isPending ? (
-        <div className="flex h-6 items-center">
-          <Skeleton className="h-3.5 w-56" />
-        </div>
+        <>
+          <div className="flex h-6 items-center">
+            <Skeleton className="h-3.5 w-56" />
+          </div>
+          <WorkflowLineSkeleton />
+        </>
       ) : list.isError || list.data === undefined ? (
         <ListError list={list} />
       ) : repository === null ? (
@@ -240,21 +249,26 @@ export function FixedRepositoryField({
           The GitHub App does not reach this repository, so a run will fail.
         </p>
       ) : (
-        <NetworkLine repository={repository} cap={cap} />
+        <>
+          <NetworkLine repository={repository} cap={cap} />
+          <WorkflowLine repository={repository.name} />
+        </>
       )}
     </div>
   )
 }
 
 /** The place of the picker and its network line while the list loads. */
-function FieldSkeleton() {
-  // The same height as the input and the network line.
+function FieldSkeleton({ workflows }: { workflows: boolean }) {
+  // The same height as the input, the network line and, when the form opens
+  // on a repository, the workflow line.
   return (
     <>
       <Skeleton className="h-8 rounded-lg" />
       <div className="flex h-6 items-center">
         <Skeleton className="h-3.5 w-56" />
       </div>
+      {workflows && <WorkflowLineSkeleton />}
     </>
   )
 }
