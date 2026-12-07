@@ -922,6 +922,8 @@ export type ApiRunEnd = {
 // - `tickets`: a write changed a ticket list, a claim or a blocker card
 //   (ticket loop spec 5.1). It holds no ticket text: the client reads the
 //   ticket routes again.
+// - `workspace`: the end of a run kept its workspace, after the `run` frame
+//   of the end. The client reads the run again for its keep time.
 export type ApiLiveRun = {
   id: string
   agentId: string
@@ -942,11 +944,17 @@ export type ApiLiveTickets = {
   type: "tickets"
   change: "list" | "claim" | "card"
 }
+export type ApiLiveWorkspace = {
+  type: "workspace"
+  runId: string
+  agentId: string
+}
 export type ApiLiveFrame =
   | ApiLiveSnapshot
   | ApiLiveRunChange
   | ApiLiveStep
   | ApiLiveTickets
+  | ApiLiveWorkspace
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.
