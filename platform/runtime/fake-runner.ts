@@ -456,11 +456,7 @@ function play(
         if (message.type === "system" && message.subtype === "init") {
           initSeen = true
           sessionId = forkId ?? message.session_id
-          const check = checkInitTools(
-            agent,
-            message.tools,
-            container !== undefined,
-          )
+          const check = checkInitTools(agent, message.tools, container?.network)
           if (container !== undefined && !isSessionId(sessionId)) {
             sessionId = null
             failure = {

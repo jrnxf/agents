@@ -15,7 +15,7 @@ import {
 import { buildChildEnv, type Credentials } from "./env"
 import { agentToolName, policyDecision, structuredOutputTool } from "./policy"
 import {
-  BUILTIN_TOOLS,
+  builtinTools,
   CLAUDE_PATH,
   containerEnv,
   fixedContainerEnv,
@@ -34,6 +34,7 @@ import type {
   SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk"
 
+import type { NetworkLevel } from "../sandbox/network"
 import type { JsonObject } from "./events"
 import type { CallApprovals, ToolLedger } from "./ledger"
 import type { StreamRun, ToolCall, ToolDecider } from "./runner"
@@ -110,10 +111,11 @@ export type PolicyControl = {
   /** Decides the calls of agent tools. The default is policyDecision. */
   decide?: ToolDecider
   /**
-   * True when `claude` runs in the sandbox with its built-in tools (M4 6.4):
-   * the hook allows them with no question.
+   * The network level of the run when `claude` runs in the sandbox with its
+   * built-in tools (M4 6.4): the hook allows the built-in tools of that
+   * level with no question.
    */
-  builtins?: boolean
+  builtins?: NetworkLevel
 }
 
 // The tool input comes from the child, so it passes a schema before a
@@ -137,7 +139,10 @@ export function policyHooks(
     }
     // Their effects end at the border of the sandbox (M4 6.3). The hook
     // keeps an honest `claude` to the list. It is not the border.
-    if (control.builtins === true && isBuiltinCall(input.tool_name)) {
+    if (
+      control.builtins !== undefined &&
+      isBuiltinCall(input.tool_name, control.builtins)
+    ) {
       return decision("allow")
     }
     // A call of an agent tool can wait for the owner or for the budget. The
@@ -281,7 +286,7 @@ export function buildSandboxQueryOptions(
     // setting of a user or of the host.
     settingSources: ["project"],
     strictMcpConfig: true,
-    tools: [...BUILTIN_TOOLS],
+    tools: builtinTools(container.network),
     // The Skill tool loads them. `skills` alone does not (M4 3.1).
     skills: "all",
     permissionMode: "default",
@@ -294,7 +299,7 @@ export function buildSandboxQueryOptions(
       approvals: input.approvals,
       onToolFailure: input.onToolFailure,
     }),
-    hooks: input.hooks ?? policyHooks(agent, { builtins: true }),
+    hooks: input.hooks ?? policyHooks(agent, { builtins: container.network }),
     abortController: input.abortController,
     systemPrompt: {
       type: "preset",

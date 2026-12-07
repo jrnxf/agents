@@ -494,7 +494,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // Before the container too: it mounts the folder of the socket, and
       // `claude` in it must not reach a closed socket.
       const proxyRun = inSandbox(agent)
-        ? modelProxyRun(agent, run.model ?? resolveModel(agent.model))
+        ? modelProxyRun(agent, run.model ?? resolveModel(agent.model), network)
         : undefined
       const model =
         proxyRun === undefined

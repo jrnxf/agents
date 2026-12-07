@@ -33,7 +33,7 @@ import {
 import { bundledCliVersion } from "../runtime/child-detail"
 import { createFakeRunner } from "../runtime/fake-runner"
 import {
-  BUILTIN_INIT_NAMES,
+  builtinInitNames,
   CLAUDE_HOME,
   CLAUDE_PATH,
   REPO_DIR,
@@ -86,7 +86,7 @@ beforeAll(async () => {
       .map((line) => {
         if (!line.includes('"subtype":"init"')) return line
         const init = JSON.parse(line) as { tools: string[] }
-        init.tools = [...init.tools, ...BUILTIN_INIT_NAMES]
+        init.tools = [...init.tools, ...builtinInitNames("none")]
         return JSON.stringify(init)
       })
     await writeFile(join(fixtureDir, name), lines.join("\n"))
@@ -267,6 +267,7 @@ describe("a run whose claude runs in its sandbox", () => {
       pool: "plan",
       models: [coder.model],
       maxUsd: 5,
+      network: "none",
     })
 
     const [approval] = await listApprovals(db, runId)
