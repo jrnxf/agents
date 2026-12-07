@@ -50,14 +50,17 @@ export const LIMITED_HOSTS: readonly string[] = [
   "release-assets.githubusercontent.com",
 ]
 
+/** The lower of two levels. */
+export function lowerNetwork(a: NetworkLevel, b: NetworkLevel): NetworkLevel {
+  return networkLevels.indexOf(a) < networkLevels.indexOf(b) ? a : b
+}
+
 /** The level of a run: the lower of the level of its repository and the cap of its agent. */
 export function runNetwork(
   repository: NetworkLevel,
   cap: NetworkLevel,
 ): NetworkLevel {
-  return networkLevels.indexOf(repository) < networkLevels.indexOf(cap)
-    ? repository
-    : cap
+  return lowerNetwork(repository, cap)
 }
 
 /**

@@ -429,7 +429,8 @@ export function buildTranscript(
         : [],
     )
 
-  // A resume at another network level shows as one line where it started.
+  // A start at another network level shows as one line where it started.
+  // The line names the level that the run uses from there (M4 6.15).
   const networksWhere = (at: (afterStep: number | null) => boolean) =>
     view.networkChanges.flatMap((n, index): TranscriptItem[] =>
       at(n.afterStep)
@@ -437,7 +438,7 @@ export function buildTranscript(
             {
               type: "marker",
               id: `network-${index}`,
-              text: `Network changed from ${n.from} to ${n.to}`,
+              text: `This run now uses the ${n.to} network, not ${n.from}`,
             },
           ]
         : [],
