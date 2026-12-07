@@ -1,11 +1,11 @@
 "use client"
 
 import { Toast as ToastPrimitive } from "@base-ui/react/toast"
-import { cn } from "cn"
 import { XIcon } from "lucide-react"
 import * as React from "react"
 
 import { buttonVariants } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 
 /**
  * The one toast manager of the app. Code outside React (a mutation callback)

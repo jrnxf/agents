@@ -822,7 +822,16 @@ It works when:
 
 ### 6.15 The repository and the network level of a run
 
-Added on 2026-12-06. The owner gave the go for this section on 2026-12-06. It is a draft and is not built.
+Added on 2026-12-06. The owner gave the go for this section on 2026-12-06. Built on 2026-12-06 and 2026-12-07, except the workflow warning below (S12), which is step 5 of 16.2 and is not built. Web search on a run at `full` (step 4) is built, and so are the GitHub reads of 6.16 (step 3). The build differs from the draft in these points:
+
+- A queued run keeps its repository in `runs.repository`, because it needs the repository before its sandbox starts.
+- A fixed `workspace.repository` wins over a repository that a start names, with no error. That holds at the start and at the open of the workspace.
+- An agent file with no fixed repository may not have a schedule trigger, or a webhook trigger with no `issueLabel`, because those name no repository. The agent fails to load.
+- An agent with no `egress` list runs at `limited` by default. Before, it had no network.
+- At `full`, the proxy also refuses a host name with no dot. Its route accepts a looser pattern than `platform/sandbox/hosts.ts`, because Envoy refuses a larger RE2 program. DNS and the address filter refuse the rest.
+- A handoff whose repository the owner changes in the picker starts a run that names no source run, because the source run suggested another repository (6.16).
+- The run page shows the repository of a run in the popover of its Sandbox chip, after the sandbox starts.
+- Open point: when the owner raises the level of a repository, a run that waits gets the new level at its next resume. The owner decides if a raise applies to new runs only.
 
 Before it, the builder agent worked on one fixed repository, and its network reached one host. A task for another repository, or a task that needed a host off the list, failed or ended with "no change". Labels on the issues of another repository started nothing. The owner wants one builder agent for all projects. This section builds D19 and gives each repository a network level.
 

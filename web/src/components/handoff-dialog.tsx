@@ -9,6 +9,11 @@ import {
   useOptionalHandoffDialog,
   type HandoffOffer,
 } from "@/app/handoff-dialog-state"
+import {
+  FixedRepositoryField,
+  RepositoryField,
+  useRepositoryPick,
+} from "@/components/repository-field"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -67,22 +72,31 @@ export function HandoffDialog() {
       modal="trap-focus"
     >
       {/* A new form for each open, so an earlier edit or error does not stay. */}
-      <HandoffForm key={dialog.opened} offer={shown} close={dialog.close} />
+      <HandoffForm
+        key={dialog.opened}
+        offer={shown}
+        open={offer !== null}
+        close={dialog.close}
+      />
     </Dialog>
   )
 }
 
 function HandoffForm({
   offer,
+  open,
   close,
 }: {
   offer: HandoffOffer
+  // False while the dialog closes. The form stays, but loads nothing.
+  open: boolean
   close: () => void
 }) {
   const navigate = useNavigate()
   const start = useStartRun()
   const { handoff, from } = offer
-  const target = useAgents().data?.find(
+  const agents = useAgents()
+  const target = agents.data?.find(
     (entry) => entry.kind === "agent" && entry.id === handoff.agentId,
   )
   const manual =
@@ -91,27 +105,80 @@ function HandoffForm({
       : undefined
   const [task, setTask] = React.useState(handoff.task)
   const taskRef = React.useRef<HTMLTextAreaElement>(null)
+  const repositoryRef = React.useRef<HTMLInputElement>(null)
+  // True after a start with no repository picked.
+  const [noRepository, setNoRepository] = React.useState(false)
 
-  // A refusal of the task shows at the field. Other failures show below.
-  const refused =
-    start.error instanceof ApiRequestError && start.error.status === 400
+  // A target with a workspace and no fixed repository gets the picker, with
+  // the repository of the source run in it. The owner can change it (M4
+  // 6.15). A fixed repository shows as a line that does not change.
+  const workspace = target?.kind === "agent" ? target.workspace : null
+  const fixed = workspace?.repository ?? null
+  const needsRepository = workspace !== null && fixed === null
+  const suggested = handoff.repository
+  const pick = useRepositoryPick(
+    needsRepository ? handoff.agentId : undefined,
+    suggested ?? undefined,
+    open,
+  )
+  // With no list, the start keeps the repository of the source run, as it
+  // did before the picker. The route checks it.
+  const repository = needsRepository
+    ? (pick.value ?? (pick.list.isError ? suggested : null))
+    : suggested
+  // The suggestion is not in the list when the GitHub App does not reach it.
+  const unreached =
+    needsRepository &&
+    suggested !== null &&
+    pick.list.isSuccess &&
+    !pick.list.data.some(
+      (entry) => entry.name.toLowerCase() === suggested.toLowerCase(),
+    )
+  // The new run names the source run only on the repository that the source
+  // run named, so its prompt stays true (6.16). On another one it is a
+  // start of the owner, and the route takes no source run for it.
+  const fromSource =
+    suggested === null ||
+    (repository !== null &&
+      repository.toLowerCase() === suggested.toLowerCase())
+
+  // A refusal of the repository shows at the picker, and a refusal of the
+  // task at its field. Other failures show below.
+  const failure = start.error instanceof ApiRequestError ? start.error : null
+  const atPicker =
+    needsRepository &&
+    failure !== null &&
+    ((failure.status === 400 && /repositor/i.test(failure.message)) ||
+      (repository !== null && failure.message.includes(repository)))
+  const refused = failure !== null && failure.status === 400 && !atPicker
   const fieldError = refused ? start.error?.message : undefined
-  const otherError = refused ? undefined : start.error?.message
+  const repositoryError = noRepository
+    ? "Pick a repository."
+    : atPicker
+      ? failure.message
+      : undefined
+  const otherError = refused || atPicker ? undefined : start.error?.message
+
+  // The form does not know the target, or its picker has not shown yet.
+  const waiting =
+    start.isPending || agents.isPending || (needsRepository && pick.pending)
 
   const submit = () => {
-    if (start.isPending) return
+    if (waiting) return
+    if (needsRepository && repository === null) {
+      setNoRepository(true)
+      repositoryRef.current?.focus()
+      return
+    }
     const text = task.trim()
     start.mutate(
       {
         agentId: handoff.agentId,
         ...(text ? { input: text } : {}),
-        // The new run works on the repository that the source run named.
-        ...(handoff.repository === null
-          ? {}
-          : { repository: handoff.repository }),
+        ...(repository === null ? {} : { repository }),
         // The new run names this run, and its prompt says that the task
         // came from a suggestion of it (M4 6.16).
-        handoffFrom: from.runId,
+        ...(fromSource ? { handoffFrom: from.runId } : {}),
       },
       {
         onSuccess: ({ run }) => {
@@ -134,17 +201,7 @@ function HandoffForm({
           <span className="font-mono">{handoff.agentId}</span>
         </DialogTitle>
         <DialogDescription>
-          {handoff.repository === null ? (
-            "A new chat starts with the task below."
-          ) : (
-            <>
-              A new chat starts in{" "}
-              <span className="font-mono text-foreground">
-                {handoff.repository}
-              </span>
-              .
-            </>
-          )}
+          A new chat starts with the task below.
         </DialogDescription>
       </DialogHeader>
       <form
@@ -178,6 +235,46 @@ function HandoffForm({
               </>
             )}
           </dl>
+          {needsRepository && workspace !== null && (
+            <RepositoryField
+              id="handoff-repository"
+              pick={pick}
+              cap={workspace.maxNetwork}
+              error={repositoryError}
+              inputRef={repositoryRef}
+              note={
+                repository !== null && !fromSource ? (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    The new run will not name {from.agentId} run #{from.number},
+                    because that run suggested{" "}
+                    <span className="font-mono text-foreground">
+                      {suggested}
+                    </span>
+                    .
+                  </p>
+                ) : repository === null && unreached ? (
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {from.agentId} run #{from.number} suggested{" "}
+                    <span className="font-mono text-foreground">
+                      {suggested}
+                    </span>
+                    , but the GitHub App does not reach it.
+                  </p>
+                ) : null
+              }
+              onPick={() => {
+                setNoRepository(false)
+                if (start.isError) start.reset()
+              }}
+            />
+          )}
+          {workspace !== null && fixed !== null && (
+            <FixedRepositoryField
+              name={fixed}
+              cap={workspace.maxNetwork}
+              enabled={open}
+            />
+          )}
           <div className="grid gap-1.5">
             <div className="flex items-baseline justify-between gap-2">
               <Label htmlFor="handoff-task" className="text-[0.8125rem]">
@@ -234,7 +331,7 @@ function HandoffForm({
           <Button type="button" variant="ghost" size="sm" onClick={close}>
             Cancel
           </Button>
-          <Button type="submit" size="sm" disabled={start.isPending}>
+          <Button type="submit" size="sm" disabled={waiting}>
             <WrenchIcon />
             {handoff.label}
             <Kbd className="ml-1 bg-primary-foreground/15 text-primary-foreground">

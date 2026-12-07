@@ -1,7 +1,6 @@
 "use client"
 
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs"
-import { cn } from "cn"
 import * as React from "react"
 
 import {
@@ -10,6 +9,7 @@ import {
   segmentedControlItemLayoutClassName,
   segmentedControlItemSizeClassNames,
 } from "@/components/ui/segmented-control"
+import { cn } from "@/lib/utils"
 
 type TabsVariant = "default" | "underline"
 type TabsSize = SegmentedControlSize

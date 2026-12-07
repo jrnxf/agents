@@ -1,4 +1,3 @@
-import { cn } from "cn"
 import { DownloadIcon, FileCode2Icon, WrapTextIcon } from "lucide-react"
 import * as React from "react"
 
@@ -20,6 +19,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { loadHighlighter } from "@/lib/highlighter"
+import { cn } from "@/lib/utils"
 
 /** Colored lines for the text, or null until the highlighter is ready. */
 function useHighlighted(text: string | undefined, language: string) {
