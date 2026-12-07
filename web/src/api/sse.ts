@@ -1017,6 +1017,12 @@ function openStream(options: {
   let stopped = false
   let delay = firstRetryMs
 
+  // The next try waits twice as long as the last, up to maxRetryMs.
+  function scheduleConnect(): void {
+    timer = setTimeout(connect, delay)
+    delay = Math.min(delay * 2, maxRetryMs)
+  }
+
   function connect(): void {
     const current = new EventSource(options.url())
     source = current
@@ -1044,18 +1050,14 @@ function openStream(options: {
       if (stopped) return
       options.onConnection("connecting")
       if (current.readyState !== EventSource.CLOSED) return
-      const schedule = () => {
-        timer = setTimeout(connect, delay)
-        delay = Math.min(delay * 2, maxRetryMs)
-      }
-      if (options.probe === undefined) return schedule()
+      if (options.probe === undefined) return scheduleConnect()
       void probeStatus(options.probe()).then((status) => {
         if (stopped) return
         if (reconnectAction(status) === "stop") {
           stopped = true
           options.onConnection("not_found")
         } else {
-          schedule()
+          scheduleConnect()
         }
       })
     })

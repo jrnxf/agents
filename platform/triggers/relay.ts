@@ -279,6 +279,10 @@ const callTexts: Record<
   },
 }
 
+function isoOrNull(time: number | null): string | null {
+  return time === null ? null : new Date(time).toISOString()
+}
+
 export function startRelayPuller(options: {
   relay: {
     accountId: string
@@ -598,14 +602,12 @@ export function startRelayPuller(options: {
 
   return {
     state() {
-      const iso = (time: number | null) =>
-        time === null ? null : new Date(time).toISOString()
       const refused = Object.values(refusals).flatMap((refusal) =>
         refusal === null ? [] : [refusal.since],
       )
       return {
         status: "on",
-        lastGoodPullAt: iso(lastGoodPullAt),
+        lastGoodPullAt: isoOrNull(lastGoodPullAt),
         lastHour: counts.total(),
         lastError:
           lastError === null
@@ -614,7 +616,9 @@ export function startRelayPuller(options: {
                 at: new Date(lastError.at).toISOString(),
                 text: lastError.text,
               },
-        refusedSince: iso(refused.length === 0 ? null : Math.min(...refused)),
+        refusedSince: isoOrNull(
+          refused.length === 0 ? null : Math.min(...refused),
+        ),
         pull:
           pullFailure !== null
             ? {

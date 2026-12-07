@@ -64,8 +64,11 @@ function bearerOf(header: string | null): string | null {
 // Digests have one length, so the compare takes the same time for each value
 // and tells nothing about the token.
 function sameToken(given: string, token: string): boolean {
-  const digest = (value: string) => createHash("sha256").update(value).digest()
-  return timingSafeEqual(digest(given), digest(token))
+  return timingSafeEqual(sha256(given), sha256(token))
+}
+
+function sha256(value: string): Buffer {
+  return createHash("sha256").update(value).digest()
 }
 
 function isJson(contentType: string | null): boolean {

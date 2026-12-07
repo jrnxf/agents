@@ -68,7 +68,8 @@ function match(pattern: string, path: string): Record<string, string> | null {
   if (wanted.length !== given.length) return null
   const params: Record<string, string> = {}
   for (const [index, segment] of wanted.entries()) {
-    const value = given[index]!
+    const value = given[index]
+    if (value === undefined) return null
     if (segment.startsWith(":")) {
       params[segment.slice(1)] = decodeURIComponent(value)
     } else if (segment !== value) return null
@@ -135,7 +136,8 @@ export function startFakeGitHub(
         // The id of an installation is the place of its repository plus 1.
         const first = installed[Number(create[1]) - 1]
         if (first === undefined) return notFound()
-        const owner = first.split("/")[0]!
+        const [owner] = first.split("/")
+        if (owner === undefined) return notFound()
         const { repositories, permissions = {} } = JSON.parse(body) as {
           repositories?: string[]
           permissions?: Record<string, string>

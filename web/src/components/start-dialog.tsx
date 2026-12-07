@@ -192,8 +192,10 @@ export function StartDialog() {
                             agents.length) %
                           agents.length
                 if (to === undefined) return
+                const next = agents[to]
+                if (next === undefined) return
                 e.preventDefault()
-                setAgentId(agents[to]!.id)
+                setAgentId(next.id)
                 setNoRepository(false)
                 start.reset()
                 const radios = e.currentTarget.querySelectorAll<HTMLElement>(

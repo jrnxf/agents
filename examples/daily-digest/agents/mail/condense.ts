@@ -69,8 +69,11 @@ export function gitHubRelease(link: string): GitHubRelease | null {
   }
   if (url.hostname !== "github.com") return null
   const match = /^\/([^/]+)\/([^/]+)\/releases\/tag\/(.+)$/.exec(url.pathname)
-  if (match === null) return null
-  return { repo: `${match[1]}/${match[2]}`, tag: decodedTag(match[3]!) }
+  const [, owner, name, tag] = match ?? []
+  if (owner === undefined || name === undefined || tag === undefined) {
+    return null
+  }
+  return { repo: `${owner}/${name}`, tag: decodedTag(tag) }
 }
 
 // A link can hold a % that starts no escape, and the decode then throws. The
@@ -90,8 +93,8 @@ const versionedTitle = /^([A-Za-z][\w.-]*)\s+v?\d+(?:\.\d+)*[\w.+-]*$/
 function projectKey(item: { title: string; link: string }): string | null {
   const release = gitHubRelease(item.link)
   if (release !== null) return `github:${release.repo.toLowerCase()}`
-  const match = versionedTitle.exec(item.title.trim())
-  return match === null ? null : `title:${match[1]!.toLowerCase()}`
+  const project = versionedTitle.exec(item.title.trim())?.[1]
+  return project === undefined ? null : `title:${project.toLowerCase()}`
 }
 
 const versionSegment = /^v?\d/
@@ -161,7 +164,7 @@ export function condenseDigest(content: DigestContent): CondensedDigest {
     groups.set(key, [...(groups.get(key) ?? []), item])
   }
 
-  const older: string[][] = content.top.map(() => [])
+  const top = content.top.map((entry) => ({ ...entry, older: [] as string[] }))
   const rows: ListRow[] = []
   const done = new Set<string>()
   for (const item of listed) {
@@ -173,36 +176,35 @@ export function condenseDigest(content: DigestContent): CondensedDigest {
       continue
     }
     if (topIndex !== undefined) {
-      older[topIndex]!.push(item.title)
+      top[topIndex]?.older.push(item.title)
       continue
     }
-    if (group.length === 1) {
+    const [newest] = group
+    if (group.length === 1 || newest === undefined) {
       rows.push({ kind: "item", ...item })
       continue
     }
     if (done.has(key)) continue
     done.add(key)
-    const release = gitHubRelease(group[0]!.link)
+    const release = gitHubRelease(newest.link)
+    const project = release?.repo ?? versionedTitle.exec(newest.title)?.[1]
+    // The key of the group came from this same link or title.
+    if (project === undefined) throw new Error(`no project in ${newest.title}`)
     rows.push({
       kind: "releases",
-      title: release
-        ? `${release.repo} releases`
-        : `${versionedTitle.exec(group[0]!.title)![1]} releases`,
+      title: `${project} releases`,
       link: release
         ? `https://github.com/${release.repo}/releases`
-        : group[0]!.link,
+        : newest.link,
       count: group.length,
       breakdown: breakdownOf(group.map((member) => member.link)),
-      newest: group[0]!.title,
+      newest: newest.title,
     })
   }
 
   return {
     count: links.size,
-    top: content.top.map((entry, index) => ({
-      ...entry,
-      older: older[index]!,
-    })),
+    top,
     rows,
   }
 }

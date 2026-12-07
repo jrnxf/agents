@@ -1221,7 +1221,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     let heldUsd = 0
     let holding = false
     let open = true
-    let ended: () => void = () => undefined
+    let ended: (() => void) | undefined
     const reply = new Promise<void>((resolve) => {
       ended = resolve
     })
@@ -1241,7 +1241,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         forget(ledger)
       }
       run.replies.delete(reply)
-      ended()
+      ended?.()
     }
     try {
       return await forward(
@@ -1306,7 +1306,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       const left = deadline - performance.now()
       if (left <= 0 || cut.aborted) return "busy"
       let timer: ReturnType<typeof setTimeout> | undefined
-      let onCut: () => void = () => undefined
+      let onCut: (() => void) | undefined
       // run.replies holds the promise of this request too. It ends only
       // after this wait, so only the others can make room.
       await Promise.race([
@@ -1318,7 +1318,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         }),
       ])
       clearTimeout(timer)
-      cut.removeEventListener("abort", onCut)
+      if (onCut !== undefined) cut.removeEventListener("abort", onCut)
     }
   }
 

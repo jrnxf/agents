@@ -96,6 +96,10 @@ async function store(args: readonly string[]): Promise<number> {
   }
 }
 
+function logError(line: string): void {
+  console.error(line)
+}
+
 async function tickets(args: readonly string[]): Promise<number> {
   const { loadConfig } = await import("./config")
   const { loadRegistry } = await import("./registry")
@@ -107,7 +111,6 @@ async function tickets(args: readonly string[]): Promise<number> {
   const config = loadConfig(process.env)
   const registry = await loadRegistry(agentsDirOf(process.cwd()))
   const db = createDb(config.databaseUrl)
-  const log = (line: string) => console.error(line)
   try {
     const result = await runTicketsCommand(args, {
       db,
@@ -116,8 +119,9 @@ async function tickets(args: readonly string[]): Promise<number> {
         config.githubApp &&
         createGitHubTicketReader(createGitHubGraphQL(config.githubApp)),
       channel:
-        config.push && createWebPushChannel({ db, vapid: config.push, log }),
-      log,
+        config.push &&
+        createWebPushChannel({ db, vapid: config.push, log: logError }),
+      log: logError,
     })
     const write = result.code === 0 ? console.log : console.error
     write(result.output)

@@ -70,6 +70,24 @@ export function planToken(): string | undefined {
   return value === undefined || value === "" ? undefined : value
 }
 
+// Runs git as the owner in `cwd`, and returns its output.
+const git = (cwd: string, args: string[]) => {
+  const result = spawnSync("git", args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Owner",
+      GIT_AUTHOR_EMAIL: "owner@example.com",
+      GIT_COMMITTER_NAME: "Owner",
+      GIT_COMMITTER_EMAIL: "owner@example.com",
+    },
+  })
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(" ")}: ${String(result.stderr)}`)
+  }
+  return String(result.stdout).trim()
+}
+
 /**
  * Makes the bare repository of `dir` with one commit on `main` that holds
  * `files`, by path.
@@ -80,22 +98,6 @@ export function makeBareRepository(
 ): string {
   const bare = join(dir, "github.git")
   const work = join(dir, "seed")
-  const git = (cwd: string, args: string[]) => {
-    const result = spawnSync("git", args, {
-      cwd,
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: "Owner",
-        GIT_AUTHOR_EMAIL: "owner@example.com",
-        GIT_COMMITTER_NAME: "Owner",
-        GIT_COMMITTER_EMAIL: "owner@example.com",
-      },
-    })
-    if (result.status !== 0) {
-      throw new Error(`git ${args.join(" ")}: ${String(result.stderr)}`)
-    }
-    return String(result.stdout).trim()
-  }
   mkdirSync(work, { recursive: true })
   git(dir, ["init", "--quiet", "--bare", "--initial-branch=main", bare])
   git(work, ["init", "--quiet", "--initial-branch=main"])

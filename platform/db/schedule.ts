@@ -156,12 +156,15 @@ export type LateScheduleRun = {
  * The runs of schedule slots that started late since `since`: the slots that
  * the queue ran after a restart.
  */
+// One field of the trigger detail of a run, as text.
+function detail(field: string) {
+  return sql<string>`${runs.triggerDetail}->>${field}`
+}
+
 export async function listLateScheduleRuns(
   db: Db,
   since: Date,
 ): Promise<LateScheduleRun[]> {
-  const detail = (field: string) =>
-    sql<string>`${runs.triggerDetail}->>${field}`
   const rows = await run(
     db.orm
       .select({

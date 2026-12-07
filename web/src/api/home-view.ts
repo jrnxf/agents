@@ -25,15 +25,19 @@ import type {
 
 const FINISHED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
+// The start of a run. A queued run has no start, so its createdAt stands in.
+function startStamp(run: ApiLiveRun): number {
+  return Date.parse(run.startedAt ?? run.createdAt)
+}
+
 /**
  * The order of the Now list: a run that waits for the owner first, then the
  * newest start. A queued run has no start, so its createdAt stands in.
  */
 export function nowListOrder(a: ApiLiveRun, b: ApiLiveRun): number {
-  const stamp = (run: ApiLiveRun) => Date.parse(run.startedAt ?? run.createdAt)
   return (
     Number(b.state === "waiting") - Number(a.state === "waiting") ||
-    stamp(b) - stamp(a)
+    startStamp(b) - startStamp(a)
   )
 }
 

@@ -162,7 +162,8 @@ export function createRunRepository(
   async function findPullRequest(
     state: "open" | "all",
   ): Promise<{ number: number; url: string } | null> {
-    const owner = name.split("/")[0]!
+    const [owner] = name.split("/")
+    if (owner === undefined) throw new Error(`${name} names no owner.`)
     const query = new URLSearchParams({
       head: `${owner}:${branch}`,
       state,
