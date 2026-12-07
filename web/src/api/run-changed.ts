@@ -9,6 +9,12 @@ export type RunChange = {
   runId?: string | undefined
   /** The agent of the run. With no id, it may be a run of any agent. */
   agentId?: string | undefined
+  /**
+   * The thread of the run: the id of its first run. The thread page reads
+   * the runs of the thread from that run, so a new run of the thread changes
+   * it.
+   */
+  chain?: string | undefined
 }
 
 /**
@@ -16,13 +22,17 @@ export type RunChange = {
  * a cache that shows data of a run gets its key here, and every caller has it.
  * An unknown id widens its part of the list to the prefix of the family.
  */
-function staleKeys({ runId, agentId }: RunChange): QueryKey[] {
+function staleKeys({ runId, agentId, chain }: RunChange): QueryKey[] {
   return [
-    // The run row, and the feeds of all agents. The prefix of all runs covers
+    // The run row, the first run of its thread, and the thread feeds. The prefix of all runs covers
     // the feeds too, and a second mark would load them a second time.
     ...(runId === undefined
       ? [keys.allRuns]
-      : [keys.run(runId), keys.allFeeds]),
+      : [
+          keys.run(runId),
+          ...(chain === undefined || chain === runId ? [] : [keys.run(chain)]),
+          keys.allFeeds,
+        ]),
     // The feeds and the newest runs of the agent.
     agentId === undefined ? keys.allAgentRuns : keys.agentRuns(agentId),
     // A run can write keys of the store of its agent.

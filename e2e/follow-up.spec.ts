@@ -30,9 +30,10 @@ test("a message after the pull request continues the session in the same chat", 
   await page.getByLabel("Message the agent").fill(message)
   await page.getByRole("button", { name: "Send", exact: true }).click()
 
-  // The follow-up is a new run, and the screen opens it.
-  await expect(page).not.toHaveURL(new RegExp(`/runs/${run.id}$`))
-  await expect(page).toHaveURL(/\/runs\/[0-9a-f-]{36}$/)
+  // The follow-up is a new run. The screen opens the thread, whose link is
+  // the first run, so it stays the same after each follow-up.
+  await expect(page).toHaveURL(new RegExp(`/threads/${run.id}$`))
+  await expect(view).not.toHaveAttribute("data-run-id", run.id)
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
 
   // The chat keeps one card of the same pull request, and the message of

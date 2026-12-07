@@ -704,6 +704,71 @@ export type AllRunsResponse = Omit<RunListResponse, "nextCursor"> & {
   nextCursor: string | null
 }
 
+// The thread feed of the Runs screen and the agent page. A thread is a first
+// run and its follow-ups: the runs that share `chain`. Its state is the state
+// of its newest run.
+// - `needs-you`: the newest run waits for the owner, or it failed after the
+//   owner last opened the thread.
+// - `pull-request`: a run of the thread opened a pull request.
+export type ApiThreadFilter =
+  | "all"
+  | "needs-you"
+  | "pull-request"
+  | ApiRunState
+  | "missed"
+
+// Counts of threads over the whole cut, not the page. `missed` counts missed
+// entries. `all` is the number of threads.
+export type ApiThreadCounts = Record<ApiThreadFilter, number>
+
+// The state from the last GitHub read. Null before the first read, or when
+// the service has no GitHub App.
+export type ApiThreadPullRequest = ApiPullRequest & {
+  repository: string
+  state: "open" | "closed" | "merged" | null
+}
+
+export type ApiThread = {
+  // The id of the first run. The thread page is /threads/<chain>.
+  chain: string
+  // The title of the first run.
+  title: string
+  // The newest run, which gives the state of the thread.
+  run: ApiRun
+  runs: number
+  costUsd: number
+  // The time of each run that ended, from its start to its end. The client
+  // adds the newest run while it has not ended.
+  endedMs: number
+  needsYou: boolean
+  pullRequest: ApiThreadPullRequest | null
+  // Why the newest run waits in the queue. Null when it is not queued.
+  queuedReason: string | null
+}
+
+export type ApiThreadEntry =
+  | { kind: "thread"; thread: ApiThread }
+  | { kind: "missed"; missed: ApiMissedSlots; reason: string }
+
+// GET /api/threads. The query holds `limit`, `before` (the cursor), `filter`
+// (as above), `agent` and `trigger` (both of the first run). The service
+// pages by thread, newest activity first, so one thread never splits across
+// two pages. `pinned` holds each thread that needs the owner, then each one
+// that runs: only the first page of the `all` filter has them, and the
+// client leaves them out of the days. The missed entries come as in
+// RunListResponse. `totals` covers the runs of all threads of the cut.
+export type ThreadFeedResponse = {
+  pinned: ApiThread[]
+  feed: ApiThreadEntry[]
+  counts: ApiThreadCounts
+  totals: { runs: number; costUsd: number }
+  nextCursor: string | null
+}
+
+// POST /api/threads/:chain/seen. The owner opened the thread, so a failed
+// thread leaves "Needs you" until a newer run fails.
+export type ThreadSeenResponse = { chain: string }
+
 // GET /api/usage (spec 5.10). Every dollar value is a sum of `total_cost_usd`,
 // which the SDK calls a client-side estimate (risk R8), so each one carries
 // `costIsEstimate`.
@@ -936,6 +1001,11 @@ export type ApiLiveRun = {
   startedAt: string | null
   // A queued run has no start yet, so this is its place in a sort.
   createdAt: string
+  // The thread of the run: its first run, the title of that run, and the
+  // number of runs of the thread up to this one.
+  chain: string
+  threadTitle: string
+  threadRuns: number
 }
 
 export type ApiLiveSnapshot = { type: "snapshot"; runs: ApiLiveRun[] }

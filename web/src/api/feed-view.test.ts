@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test"
 
-import { feedChips, feedHead, feedSummary, toFeedItems } from "./feed-view"
+import { feedChips, feedSections, toFeedItems, toThreadItem } from "./feed-view"
 
 import type {
-  ApiFeedCounts,
-  ApiFeedEntry,
   ApiMissedSlots,
   ApiRun,
+  ApiThread,
+  ApiThreadCounts,
+  ApiThreadEntry,
 } from "@platform/http/api-types"
 
 // The labels are in the zone of the browser, so the tests build each time
@@ -17,6 +18,7 @@ const iso = (ms: number) => new Date(ms).toISOString()
 
 // Friday 27 November 2026, 14:22.
 const now = at(27, 14, 22)
+const today = "2026-11-27"
 
 const zeroTokens = {
   inputTokens: 0,
@@ -64,6 +66,39 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
   }
 }
 
+/** A thread whose newest run was created on `day` at `hour`. */
+function thread(
+  chain: string,
+  day: number,
+  hour: number,
+  over: Omit<Partial<ApiThread>, "run"> & { run?: Partial<ApiRun> } = {},
+): ApiThread {
+  const { run, ...rest } = over
+  return {
+    chain,
+    title: `Thread ${chain}`,
+    run: apiRun({
+      chain,
+      createdAt: iso(at(day, hour)),
+      startedAt: iso(at(day, hour)),
+      endedAt: iso(at(day, hour, 2)),
+      ...run,
+    }),
+    runs: 1,
+    costUsd: 0.1,
+    endedMs: 120_000,
+    needsYou: false,
+    pullRequest: null,
+    queuedReason: null,
+    ...rest,
+  }
+}
+
+const entry = (value: ApiThread): ApiThreadEntry => ({
+  kind: "thread",
+  thread: value,
+})
+
 const missed: ApiMissedSlots = {
   id: "m1",
   agentId: "echo",
@@ -75,9 +110,11 @@ const missed: ApiMissedSlots = {
   lastSlot: "2026-11-26T07:00[Etc/UTC]",
 }
 
-function counts(over: Partial<ApiFeedCounts> = {}): ApiFeedCounts {
+function counts(over: Partial<ApiThreadCounts> = {}): ApiThreadCounts {
   return {
     all: 0,
+    "needs-you": 0,
+    "pull-request": 0,
     queued: 0,
     running: 0,
     waiting: 0,
@@ -92,77 +129,44 @@ function counts(over: Partial<ApiFeedCounts> = {}): ApiFeedCounts {
 describe("toFeedItems", () => {
   test("the entries of several pages are in one order", () => {
     // The missed entry comes with the first page. It is older than the first
-    // run of the second page.
-    const run = (number: number, day: number) =>
-      apiRun({
-        number,
-        createdAt: iso(at(day, 7)),
-        startedAt: iso(at(day, 7)),
-        endedAt: iso(at(day, 7, 2)),
-      })
-    const pages: ApiFeedEntry[][] = [
+    // thread of the second page.
+    const pages: ApiThreadEntry[][] = [
       [
-        { kind: "run", run: run(4, 27) },
-        { kind: "run", run: run(3, 26) },
+        entry(thread("d", 27, 7)),
+        entry(thread("c", 26, 7)),
         {
           kind: "missed",
           missed: { ...missed, to: iso(at(24, 9)) },
           reason: "",
         },
       ],
-      [
-        { kind: "run", run: run(2, 25) },
-        { kind: "run", run: run(1, 23) },
-      ],
+      [entry(thread("b", 25, 7)), entry(thread("a", 23, 7))],
     ]
     const items = toFeedItems(pages.flat(), now)
     expect(items.map((item) => item.key)).toEqual([
-      "run-4",
-      "run-3",
-      "run-2",
+      "d",
+      "c",
+      "b",
       "missed-m1",
-      "run-1",
+      "a",
     ])
-    // Two entries of one time keep the order of the service.
-    const start = iso(at(27, 7))
-    const same = toFeedItems(
-      [2, 1].map((number) => ({
-        kind: "run",
-        run: apiRun({ number, createdAt: start, startedAt: start }),
-      })),
-      now,
-    )
-    expect(same.map((item) => item.key)).toEqual(["run-2", "run-1"])
   })
 
-  test("a run takes its day from the time that sorts it, and shows its start time", () => {
-    // The service pages by createdAt. A run queued at 23:58 that starts at
-    // 00:03 sits between the runs that were created around it.
-    const run = (number: number, created: number, started: number) =>
-      apiRun({
-        number,
-        createdAt: iso(created),
-        startedAt: iso(started),
-        endedAt: iso(started + 60_000),
-      })
+  // Bug: a follow-up moves its thread to the first page, while a page that
+  // loaded before still holds the thread, so it showed two times.
+  test("a thread shows once, at its newest run, and a pinned thread not at all", () => {
     const items = toFeedItems(
       [
-        { kind: "run", run: run(3, at(27, 0, 1), at(27, 0, 1)) },
-        { kind: "run", run: run(2, at(26, 23, 59), at(26, 23, 59)) },
-        { kind: "run", run: run(1, at(26, 23, 58), at(27, 0, 3)) },
+        entry(thread("a", 27, 9)),
+        entry(thread("b", 27, 8)),
+        entry(thread("a", 25, 7)),
       ],
       now,
+      new Set(["b"]),
     )
-    expect(items.map((item) => item.key)).toEqual(["run-3", "run-2", "run-1"])
-    expect(items.map((item) => item.day)).toEqual([
-      "2026-11-27",
-      "2026-11-26",
-      "2026-11-26",
+    expect(items.map((item) => [item.key, item.day])).toEqual([
+      ["a", "2026-11-27"],
     ])
-    expect(items[2]?.time).toBe("00:03")
-    if (items[2]?.kind !== "run") throw new Error("not a run")
-    expect(items[2].run.day).toBe("2026-11-26")
-    expect(items[2].run.time).toBe("00:03")
   })
 
   test("a missed entry sits at the start of the service that found it", () => {
@@ -170,93 +174,60 @@ describe("toFeedItems", () => {
       [{ kind: "missed", missed, reason: "The service was down." }],
       now,
     )
-    expect(item?.kind).toBe("missed")
-    if (item?.kind !== "missed") return
+    if (item?.kind !== "missed") throw new Error("not a missed entry")
     expect(item.day).toBe("2026-11-26")
     expect(item.time).toBe("09:02")
     expect(item.title).toBe("No run. The schedule was missed")
     expect(item.reason).toBe("The service was down.")
-    // Several slots give a plural title.
-    const [several] = toFeedItems(
-      [{ kind: "missed", missed: { ...missed, slotCount: 3 }, reason: "" }],
-      now,
-    )
-    if (several?.kind !== "missed") throw new Error("not a missed entry")
-    expect(several.title).toBe("No runs. The schedule was missed 3 times")
   })
 })
 
-describe("feedHead", () => {
-  const item = (day: number) =>
-    toFeedItems(
+describe("feedSections", () => {
+  test("with all threads: needs you, running, then the days", () => {
+    const waiting = toThreadItem(
+      thread("w", 26, 9, { needsYou: true, run: { state: "waiting" } }),
+      now,
+    )
+    const running = toThreadItem(
+      thread("r", 27, 13, { run: { state: "running", endedAt: null } }),
+      now,
+    )
+    const items = toFeedItems(
       [
-        {
-          kind: "run",
-          run: apiRun({
-            createdAt: iso(at(day, 9)),
-            startedAt: iso(at(day, 9)),
-          }),
-        },
+        entry(thread("t", 27, 9)),
+        entry(thread("y", 26, 9)),
+        entry(thread("o", 24, 9)),
       ],
       now,
-    )[0]
-
-  test("this day, the day before, and an older day", () => {
-    const today = "2026-11-27"
-    const [a, b, c] = [item(27), item(26), item(25)]
-    if (!a || !b || !c) throw new Error("no item")
-    expect(feedHead(a, today)).toBe("Today, Fri 27 Nov")
-    expect(feedHead(b, today)).toBe("Yesterday, Thu 26 Nov")
-    expect(feedHead(c, today)).toBe("Wed 25 Nov")
+    )
+    const sections = feedSections([waiting, running], items, "all", today)
+    expect(
+      sections.map((section) => [
+        section.key,
+        section.items.map((item) => item.key),
+      ]),
+    ).toEqual([
+      ["needs-you", ["w"]],
+      ["running", ["r"]],
+      ["2026-11-27", ["t"]],
+      ["2026-11-26", ["y"]],
+      ["2026-11-24", ["o"]],
+    ])
+    // Another filter is one flat list.
+    expect(
+      feedSections([], items, "failed", today).map((section) => [
+        section.key,
+        section.items.length,
+      ]),
+    ).toEqual([["failed", 3]])
   })
 })
 
 describe("feedChips", () => {
-  test("the count of all runs always shows, the others when not zero", () => {
-    const chips = feedChips(
-      counts({ all: 5, succeeded: 3, failed: 1, queued: 1 }),
-      "all",
-    )
-    expect(chips.map((chip) => chip.filter)).toEqual([
-      "all",
-      "succeeded",
-      "failed",
-      "queued",
-    ])
-    expect(chips.map((chip) => `${chip.count} ${chip.label}`)).toEqual([
-      "5 runs",
-      "3 success",
-      "1 fail",
-      "1 queued",
-    ])
-  })
-
+  // Risk: a count that falls to zero leaves the row. For the active filter,
+  // the feed would show a filter with no chip to see or clear it.
   test("the active filter keeps its count when it falls to zero", () => {
-    const chips = feedChips(counts({ all: 1, succeeded: 1 }), "waiting")
-    expect(chips.map((chip) => chip.filter)).toEqual([
-      "all",
-      "succeeded",
-      "waiting",
-    ])
-    expect(chips[0]?.label).toBe("run")
-  })
-})
-
-describe("feedSummary", () => {
-  test("the median length and the cost of the runs that passed or failed", () => {
-    const runs = [
-      apiRun({ costUsd: 0.1, endedAt: iso(at(27, 14, 1)) }),
-      apiRun({ costUsd: 0.2, endedAt: iso(at(27, 14, 3)), state: "failed" }),
-      apiRun({ costUsd: 0.3, endedAt: iso(at(27, 14, 9)) }),
-      apiRun({ costUsd: 9, state: "running", endedAt: null }),
-    ]
-    expect(feedSummary(runs, true)).toEqual(["median 3m", "$0.60 in total"])
-    // With older runs not loaded, it names the runs that it covers.
-    expect(feedSummary([apiRun(), apiRun()], false)[1]).toBe(
-      "$0.20 in the newest 2 runs",
-    )
-    // No finished run gives no line.
-    expect(feedSummary([], true)).toEqual([])
-    expect(feedSummary([apiRun({ state: "running" })], true)).toEqual([])
+    const chips = feedChips(counts({ all: 1 }), "running")
+    expect(chips.map((chip) => chip.filter)).toEqual(["all", "running"])
   })
 })

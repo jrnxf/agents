@@ -67,8 +67,8 @@ function NowRow({
       : ""
   return (
     <Link
-      to="/runs/$runId"
-      params={{ runId: run.id }}
+      to="/threads/$threadId"
+      params={{ threadId: run.chain }}
       data-run={run.id}
       data-state={run.state}
       className={cn(
@@ -82,10 +82,12 @@ function NowRow({
           <Mono className="truncate">{run.agentId}</Mono>
           <span className="shrink-0 text-xs text-muted-foreground num">
             run #{run.number}
+            {run.threadRuns > 1 && ` · ${run.threadRuns} runs`}
           </span>
         </span>
+        {/* The title of the thread: a follow-up has the message as its own. */}
         <span className="mt-0.5 block truncate text-[0.8125rem] leading-5 text-muted-foreground">
-          {run.title}
+          {run.threadTitle}
         </span>
       </span>
       <span className="min-w-28 text-right">

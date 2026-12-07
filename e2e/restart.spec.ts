@@ -102,6 +102,6 @@ test("every run and every step is still in the UI after a restart", async ({
   }
   await page.goto(`${service.url}/agents/echo`)
   for (const id of runs) {
-    await expect(page.locator(`a[href="/runs/${id}"]`).first()).toBeVisible()
+    await expect(page.locator(`a[href="/threads/${id}"]`).first()).toBeVisible()
   }
 })
