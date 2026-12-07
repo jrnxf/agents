@@ -16,12 +16,13 @@
 // ticket until the owner approves a new list.
 
 import { count, inArray, isNotNull, sql } from "drizzle-orm"
-import type { PgTable } from "drizzle-orm/pg-core"
 
 import { migrate } from "./migrate"
 import { run, type Db } from "./pool"
 import { inTransaction, ormOf } from "./runs"
 import * as schema from "./schema"
+
+import type { PgTable } from "drizzle-orm/pg-core"
 
 export const resetUsage = `Usage:
   agents reset [--all] [--yes]`
@@ -52,7 +53,7 @@ async function countRows(db: Db): Promise<Map<string, number>> {
   const counts = new Map<string, number>()
   for (const table of historyTables) {
     const [row] = await run(
-      db.orm.select({ count: count() }).from(history[table] as PgTable)
+      db.orm.select({ count: count() }).from(history[table] as PgTable),
     )
     counts.set(table, row?.count ?? 0)
   }
@@ -70,7 +71,7 @@ async function liveRuns(db: Db): Promise<number> {
     db.orm
       .select({ count: count() })
       .from(schema.runs)
-      .where(inArray(schema.runs.state, liveStates))
+      .where(inArray(schema.runs.state, liveStates)),
   )
   return row?.count ?? 0
 }
@@ -87,13 +88,13 @@ async function resetHistory(db: Db): Promise<void> {
       tx
         .update(schema.scheduleSlots)
         .set({ runId: null, claimedAt: "infinity" })
-        .where(isNotNull(schema.scheduleSlots.runId))
+        .where(isNotNull(schema.scheduleSlots.runId)),
     )
     await run(
       tx
         .update(schema.webhookDeliveries)
         .set({ runId: null })
-        .where(isNotNull(schema.webhookDeliveries.runId))
+        .where(isNotNull(schema.webhookDeliveries.runId)),
     )
     // A claim always has its run (ON DELETE RESTRICT). The tickets and the
     // blocker cards of a list go with the list (ON DELETE CASCADE).
@@ -106,8 +107,8 @@ async function resetHistory(db: Db): Promise<void> {
     await run(
       tx.execute(
         sql`TRUNCATE ${schema.sessionEntries}, ${schema.agentRunCounters},
-          ${schema.missedSlots}, ${schema.machineSamples} RESTART IDENTITY`
-      )
+          ${schema.missedSlots}, ${schema.machineSamples} RESTART IDENTITY`,
+      ),
     )
   })
 }
@@ -119,7 +120,7 @@ async function serviceIsUp(db: Db): Promise<boolean> {
       .select({
         up: sql<boolean>`${schema.serviceHeartbeat.beatAt} > now() - interval '1 minute'`,
       })
-      .from(schema.serviceHeartbeat)
+      .from(schema.serviceHeartbeat),
   )
   return row?.up === true
 }
@@ -136,7 +137,7 @@ async function resetAll(db: Db, databaseUrl: string): Promise<string[]> {
 
 export async function runReset(
   args: readonly string[],
-  deps: { db: Db; databaseUrl: string }
+  deps: { db: Db; databaseUrl: string },
 ): Promise<ResetResult> {
   const known = new Set(["--all", "--yes"])
   if (args.some((arg) => !known.has(arg))) {

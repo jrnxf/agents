@@ -4,6 +4,15 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { join } from "node:path"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { listRuns } from "../db/runs"
+import { createFakeModelProxy } from "../model-proxy/fake"
+import { createExecutor, type Executor } from "../runs/executor"
+import { bundledCliVersion } from "../runtime/child-detail"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { createFakeSandbox } from "../sandbox"
+import { startServer, type HttpServer } from "./server"
 import { loadConfig } from "@/platform/config"
 import { defineAgent, manual, type Agent } from "@/platform/define"
 import {
@@ -13,17 +22,8 @@ import {
 } from "@/platform/testing/postgres"
 import { fakeMirrors } from "@/tests/support/mirrors"
 
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { listRuns } from "../db/runs"
-import { createFakeModelProxy } from "../model-proxy/fake"
 import type { Registry } from "../registry"
-import { createExecutor, type Executor } from "../runs/executor"
-import { bundledCliVersion } from "../runtime/child-detail"
-import { createFakeRunner } from "../runtime/fake-runner"
-import { createFakeSandbox } from "../sandbox"
 import type { ApiError, RunResponse } from "./api-types"
-import { startServer, type HttpServer } from "./server"
 
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",

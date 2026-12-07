@@ -42,7 +42,7 @@ export type SseOptions = {
 export function sseResponse(
   context: RouteContext,
   options: SseOptions,
-  open: (stream: SseStream) => Promise<void>
+  open: (stream: SseStream) => Promise<void>,
 ): Response {
   // The server closes a connection that sends nothing for its idle timeout.
   // A stream is quiet between events, so this request gets no timeout.
@@ -102,7 +102,7 @@ export function sseResponse(
       write(": open\n\n")
       keepalive = setInterval(
         () => write(": keepalive\n\n"),
-        options.keepaliveMs
+        options.keepaliveMs,
       )
       context.request.signal.addEventListener("abort", finish, { once: true })
       open(stream).catch((error: unknown) => {

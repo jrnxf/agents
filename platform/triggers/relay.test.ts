@@ -4,32 +4,12 @@
 // queue time take no wall time. Each test waits for the puller to sleep, which
 // is the end of a pull, its messages and its acknowledge call.
 
-import { createHmac, randomUUID } from "node:crypto"
-
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-
-import { hookedDb } from "@/tests/support/faulty-db"
-import type { Agent } from "@/platform/define"
-import type { RelayMessage } from "@/relay/src/index"
-import selectAgent from "@/tests/fixtures/agents/select-agent"
-import webhookAgent from "@/tests/fixtures/agents/webhook-agent"
-import {
-  createTestClock,
-  startFakeQueue,
-  type FakeQueue,
-  type TestClock,
-} from "@/tests/support/fake-queue"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
+import { createHmac, randomUUID } from "node:crypto"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { claimDelivery, deliveryClaimExpiryMs } from "../db/triggers"
-import type { Notification } from "../notify/channel"
-import type { Registry } from "../registry"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
 import {
@@ -39,6 +19,25 @@ import {
   type RelayPuller,
 } from "./relay"
 import { receiveDelivery } from "./webhook"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import selectAgent from "@/tests/fixtures/agents/select-agent"
+import webhookAgent from "@/tests/fixtures/agents/webhook-agent"
+import {
+  createTestClock,
+  startFakeQueue,
+  type FakeQueue,
+  type TestClock,
+} from "@/tests/support/fake-queue"
+import { hookedDb } from "@/tests/support/faulty-db"
+
+import type { Notification } from "../notify/channel"
+import type { Registry } from "../registry"
+import type { Agent } from "@/platform/define"
+import type { RelayMessage } from "@/relay/src/index"
 
 const agents: Agent[] = [webhookAgent, selectAgent]
 const registry: Registry = {
@@ -85,7 +84,7 @@ function relayMessage(
     event?: string
     key?: string
     headers?: Record<string, string>
-  } = {}
+  } = {},
 ): RelayMessage {
   const agentId = options.agentId ?? "webhook-agent"
   const body = options.body ?? JSON.stringify({ event: "pushed" })
@@ -111,7 +110,7 @@ function relayMessage(
 async function runsOf(deliveryId: string): Promise<number> {
   const rows = await db.query<{ n: string }>(
     "SELECT count(*) AS n FROM runs WHERE trigger_detail->>'deliveryId' = $1",
-    [deliveryId]
+    [deliveryId],
   )
   return Number(rows[0]?.n)
 }
@@ -143,7 +142,7 @@ function realReceive(over: { db?: Db; log?: (line: string) => void } = {}) {
         webhookSecrets: secrets,
         log: over.log ?? (() => undefined),
       },
-      delivery
+      delivery,
     )
 }
 
@@ -155,7 +154,7 @@ function startHarness(
     receive?: (delivery: RelayDelivery) => ReturnType<typeof receiveDelivery>
     ready?: () => Promise<unknown>
     maxAttempts?: number
-  } = {}
+  } = {},
 ): Harness {
   const clock = over.clock ?? createTestClock()
   const queue = over.queue ?? startFakeQueue({ clock })
@@ -181,7 +180,7 @@ function startHarness(
 async function wakeUntil(
   harness: Harness,
   done: () => boolean | Promise<boolean>,
-  turns = 200
+  turns = 200,
 ): Promise<void> {
   for (let turn = 0; turn < turns; turn++) {
     await harness.clock.sleeping()
@@ -220,7 +219,7 @@ describe("the puller", () => {
         queue.sendRaw("not a relay message"),
         // `new Headers()` throws on a value with a line break.
         ...queue.sendRelay(
-          relayMessage({ headers: { "x-github-event": "a\nb" } })
+          relayMessage({ headers: { "x-github-event": "a\nb" } }),
         ),
       ]
       ids.busy = queue.sendRelay(relayMessage({ delivery: busyId }))
@@ -243,16 +242,16 @@ describe("the puller", () => {
       ids.busy![0]!,
     ])
     expect(harness.queue.retries[0]?.delaySeconds).toBeGreaterThan(
-      deliveryClaimExpiryMs / 1000
+      deliveryClaimExpiryMs / 1000,
     )
     expect(await runsOf(started.headers["x-delivery-id"]!)).toBe(1)
     // One log line for each rejected message, with its reason and no body.
     const rejectedLines = harness.log.filter((line) =>
-      line.includes("was rejected")
+      line.includes("was rejected"),
     )
     expect(rejectedLines).toHaveLength(3)
     expect(rejectedLines.some((line) => line.includes("unauthorized"))).toBe(
-      true
+      true,
     )
     // One line for each delivery that reached the receive steps: the agent,
     // the delivery id and the outcome.
@@ -331,7 +330,7 @@ describe("the puller", () => {
           `UPDATE webhook_deliveries
            SET claimed_at = now() - make_interval(secs => $2)
            WHERE delivery_id = $1 AND run_id IS NULL`,
-          [deliveryId, (clock.now() - claimedAt) / 1000]
+          [deliveryId, (clock.now() - claimedAt) / 1000],
         )
         return receive(delivery)
       },
@@ -411,7 +410,7 @@ describe("the puller", () => {
       {
         receive: realReceive({ db: flaky }),
         ready: () => flaky.query("SELECT 1"),
-      }
+      },
     )
     const start = harness.clock.now()
 
@@ -420,7 +419,7 @@ describe("the puller", () => {
     expect(during.status === "on" && during.lastHour.error).toBe(3)
     down = false
     await wakeUntil(harness, () =>
-      harness.queue.messages().every((m) => m.acked)
+      harness.queue.messages().every((m) => m.acked),
     )
 
     for (const message of harness.queue.messages()) {
@@ -452,13 +451,13 @@ describe("the puller", () => {
           return receive(delivery)
         },
         ready: () => Promise.resolve(),
-      }
+      },
     )
     const start = harness.clock.now()
 
     await wakeUntil(
       harness,
-      () => harness.queue.messages().at(-1)?.acked === true
+      () => harness.queue.messages().at(-1)?.acked === true,
     )
 
     // Three batches of bad messages, with the first delay after each one.
@@ -481,7 +480,7 @@ describe("the puller", () => {
       const harness = startHarness(
         () => {
           id = queue.sendRelay(
-            relayMessage({ body: JSON.stringify({ event: marker }) })
+            relayMessage({ body: JSON.stringify({ event: marker }) }),
           )[0]!
         },
         {
@@ -490,7 +489,7 @@ describe("the puller", () => {
           maxAttempts,
           receive: () => Promise.reject(new Error(`Could not read ${marker}`)),
           ready: () => Promise.resolve(),
-        }
+        },
       )
       const attempts = () => harness.queue.messages()[0]!.attempts
 
@@ -508,9 +507,9 @@ describe("the puller", () => {
       expect(note).toContain(id)
       expect(note).not.toContain(marker)
       expect(
-        harness.log.some((line) => line.includes(harness.sent[0]!.title))
+        harness.log.some((line) => line.includes(harness.sent[0]!.title)),
       ).toBe(true)
-    }
+    },
   )
 
   test("a message that is busy on its last attempt sends one notification", async () => {
@@ -528,7 +527,7 @@ describe("the puller", () => {
         queue,
         receive: () => Promise.resolve({ kind: "busy" }),
         ready: () => Promise.resolve(),
-      }
+      },
     )
     const attempts = () => harness.queue.messages()[0]!.attempts
 
@@ -574,7 +573,7 @@ describe("the puller", () => {
     await wakeUntil(harness, () => harness.sent.length === 2)
     const works = harness.puller.state()
     expect(works.status === "on" && works.lastGoodPullAt).toBe(
-      new Date(harness.clock.now()).toISOString()
+      new Date(harness.clock.now()).toISOString(),
     )
     expect(works.status === "on" && works.pull).toEqual({ state: "working" })
 
@@ -605,15 +604,15 @@ describe("the puller", () => {
     expect(harness.sent).toHaveLength(1)
     expect(harness.sent[0]?.body).toContain("The queue refused the acknowledge")
     expect(harness.sent[0]?.body).not.toContain(
-      "CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN"
+      "CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN",
     )
     const refused = harness.puller.state()
     if (refused.status !== "on") throw new Error(refused.status)
     expect(refused.lastError?.text).toContain(
-      "The queue refused the acknowledge"
+      "The queue refused the acknowledge",
     )
     expect(refused.lastGoodPullAt).toBe(
-      new Date(harness.clock.now()).toISOString()
+      new Date(harness.clock.now()).toISOString(),
     )
     expect(refused.refusedSince).not.toBeNull()
     expect(refused.pull).toEqual({ state: "working" })

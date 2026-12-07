@@ -1,17 +1,18 @@
 import { z } from "zod"
 
 import { priceOf, resolveModel } from "../budget/prices"
+import { isEgressHost, MODEL_API_HOST } from "../sandbox/hosts"
+import { schedulePeriodMs } from "../triggers/slots"
 import { agentIdPattern } from "./ids"
 import { assertToolName, type ToolName } from "./names"
-import type { AnyTool } from "./tool"
-import { isEgressHost, MODEL_API_HOST } from "../sandbox/hosts"
-import type { SandboxLimits } from "../sandbox/types"
-import { schedulePeriodMs } from "../triggers/slots"
 import {
   issueLabelTriggers,
   ticketRepositories,
   type Trigger,
 } from "./triggers"
+
+import type { SandboxLimits } from "../sandbox/types"
+import type { AnyTool } from "./tool"
 
 export type Pool = "plan" | "api"
 export type PolicyRule = "auto" | "ask"
@@ -162,7 +163,8 @@ export type Agent = Readonly<
     workspace?: Workspace
     handoff?: Readonly<HandoffDefinition>
   } & (
-      { pool: "plan"; budget: PlanBudget } | { pool: "api"; budget: ApiBudget }
+      | { pool: "plan"; budget: PlanBudget }
+      | { pool: "api"; budget: ApiBudget }
     )
 >
 
@@ -188,7 +190,7 @@ function assertId(id: string): void {
     fail(
       id,
       "id",
-      "use kebab-case: lowercase letters and digits with single - between groups"
+      "use kebab-case: lowercase letters and digits with single - between groups",
     )
   }
 }
@@ -209,7 +211,7 @@ function resolveLimit(
   id: string,
   field: string,
   value: number | undefined,
-  bound: Bound
+  bound: Bound,
 ): number {
   if (value === undefined) return bound.default
   if (!Number.isInteger(value) || value < 1 || value > bound.max) {
@@ -227,14 +229,14 @@ function assertPricedModel(id: string, field: string, model: unknown): void {
     fail(
       id,
       field,
-      `the model ${JSON.stringify(model)} has no price in the platform, so the model proxy of a sandbox cannot allow it`
+      `the model ${JSON.stringify(model)} has no price in the platform, so the model proxy of a sandbox cannot allow it`,
     )
   }
 }
 
 function resolveWorkspace(
   id: string,
-  workspace: WorkspaceDefinition
+  workspace: WorkspaceDefinition,
 ): Workspace {
   const {
     repository,
@@ -251,14 +253,14 @@ function resolveWorkspace(
       fail(
         id,
         "workspace.egress",
-        `${JSON.stringify(host)} is not a plain host name. The list takes host names only, not IP addresses, patterns or ports`
+        `${JSON.stringify(host)} is not a plain host name. The list takes host names only, not IP addresses, patterns or ports`,
       )
     }
     if (host.toLowerCase() === MODEL_API_HOST) {
       fail(
         id,
         "workspace.egress",
-        `${MODEL_API_HOST} is the model API. Model requests pass the model proxy, which holds the spend cap of the run`
+        `${MODEL_API_HOST} is the model API. Model requests pass the model proxy, which holds the spend cap of the run`,
       )
     }
   }
@@ -269,9 +271,9 @@ function resolveWorkspace(
         id,
         `workspace.limits.${name}`,
         workspace.limits?.[name as keyof WorkspaceLimits],
-        bound
+        bound,
       ),
-    ])
+    ]),
   ) as WorkspaceLimits
   for (const model of models) assertPricedModel(id, "workspace.models", model)
   return Object.freeze({
@@ -308,14 +310,14 @@ function assertCatchUp(id: string, triggers: readonly Trigger[]): void {
       fail(
         id,
         `triggers[${index}].catchUp`,
-        `"${trigger.catchUp}" must be shorter than the period of the schedule ("${trigger.cron}" in ${trigger.timeZone} has a shortest gap of ${Math.round(period / 60_000)} minutes)`
+        `"${trigger.catchUp}" must be shorter than the period of the schedule ("${trigger.cron}" in ${trigger.timeZone} has a shortest gap of ${Math.round(period / 60_000)} minutes)`,
       )
     }
   }
 }
 
 function resolvePolicy(
-  definition: AgentDefinition
+  definition: AgentDefinition,
 ): Record<ToolName, PolicyRule> {
   const { id } = definition
   const policy: Record<string, PolicyRule> = {}
@@ -340,7 +342,7 @@ function resolvePolicy(
       fail(
         id,
         `policy["${name}"]`,
-        'the tool needs the owner at each call, so it must be "ask"'
+        'the tool needs the owner at each call, so it must be "ask"',
       )
     }
     policy[name] = rule
@@ -354,7 +356,7 @@ function resolvePolicy(
  * default. The API needs an object at the root, so a union is not allowed.
  */
 export function resultJsonSchema(
-  result: z.ZodType<AgentResult>
+  result: z.ZodType<AgentResult>,
 ): Record<string, unknown> {
   return z.toJSONSchema(result, { target: "draft-7" })
 }
@@ -370,7 +372,7 @@ function assertResult(id: string, result: z.ZodType<AgentResult>): void {
     fail(
       id,
       "result",
-      "its JSON schema must have an object at the root, not a union. Use one z.object and check the pairs with a refine"
+      "its JSON schema must have an object at the root, not a union. Use one z.object and check the pairs with a refine",
     )
   }
 }
@@ -382,7 +384,7 @@ const handoffLabelLimit = 24
 function resolveHandoff(
   id: string,
   handoff: HandoffDefinition,
-  definition: AgentDefinition
+  definition: AgentDefinition,
 ): Readonly<HandoffDefinition> {
   if (
     typeof handoff.agent !== "string" ||
@@ -399,7 +401,7 @@ function resolveHandoff(
     fail(
       id,
       "handoff.label",
-      `it must be ${handoffLabelLimit} characters or fewer`
+      `it must be ${handoffLabelLimit} characters or fewer`,
     )
   }
   // The button reads its task from `result.handoff`. With no such field, it
@@ -415,7 +417,7 @@ function resolveHandoff(
     fail(
       id,
       "result",
-      "the handoff button reads its task from result.handoff, so the result schema needs a handoff field"
+      "the handoff button reads its task from result.handoff, so the result schema needs a handoff field",
     )
   }
   return Object.freeze({ agent: handoff.agent, label })
@@ -442,7 +444,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
     id,
     "limits.maxMinutes",
     definition.limits.maxMinutes,
-    runMinutes
+    runMinutes,
   )
   const workspace =
     definition.workspace && resolveWorkspace(id, definition.workspace)
@@ -453,7 +455,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
       fail(
         id,
         "limits.maxUsd",
-        "only the model proxy of a sandbox holds this cap, so the agent needs a workspace"
+        "only the model proxy of a sandbox holds this cap, so the agent needs a workspace",
       )
     }
     assertPositive(id, "limits.maxUsd", maxUsd)
@@ -463,7 +465,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
     fail(
       id,
       "workspace",
-      `the tool "${sandboxTool.name}" needs a sandbox, so the agent needs a workspace`
+      `the tool "${sandboxTool.name}" needs a sandbox, so the agent needs a workspace`,
     )
   }
   // A ticket run works on the repository of its ticket (ticket loop spec 7),
@@ -474,14 +476,14 @@ export function defineAgent(definition: AgentDefinition): Agent {
       fail(
         id,
         "workspace",
-        "the tickets trigger starts runs that change a repository, so the agent needs a workspace"
+        "the tickets trigger starts runs that change a repository, so the agent needs a workspace",
       )
     }
     if (repository.toLowerCase() !== workspace.repository.toLowerCase()) {
       fail(
         id,
         "triggers",
-        `the tickets trigger names ${repository}, but a run works on ${workspace.repository}, the repository of the workspace`
+        `the tickets trigger names ${repository}, but a run works on ${workspace.repository}, the repository of the workspace`,
       )
     }
   }
@@ -494,7 +496,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
     fail(
       id,
       "triggers",
-      "an agent takes one webhook trigger (webhook or issueLabel), because a delivery goes only to the first one"
+      "an agent takes one webhook trigger (webhook or issueLabel), because a delivery goes only to the first one",
     )
   }
   // The same holds for a run of an issue label (M4 6.13).
@@ -503,14 +505,14 @@ export function defineAgent(definition: AgentDefinition): Agent {
       fail(
         id,
         "workspace",
-        "the issueLabel trigger starts runs that change a repository, so the agent needs a workspace"
+        "the issueLabel trigger starts runs that change a repository, so the agent needs a workspace",
       )
     }
     if (repository.toLowerCase() !== workspace.repository.toLowerCase()) {
       fail(
         id,
         "triggers",
-        `the issueLabel trigger names ${repository}, but a run works on ${workspace.repository}, the repository of the workspace`
+        `the issueLabel trigger names ${repository}, but a run works on ${workspace.repository}, the repository of the workspace`,
       )
     }
   }
@@ -529,7 +531,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
       fail(
         id,
         "result",
-        "the tickets trigger reads the pull request from result.url, so the result schema needs a url field"
+        "the tickets trigger reads the pull request from result.url, so the result schema needs a url field",
       )
     }
   }
@@ -570,7 +572,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
 }
 
 export function definePlaceholder(
-  definition: PlaceholderDefinition
+  definition: PlaceholderDefinition,
 ): Placeholder {
   assertId(definition.id)
   assertText(definition.id, "description", definition.description)
@@ -605,14 +607,14 @@ export function effectiveInputSchema(agent: Agent, tool: AnyTool): z.ZodType {
     fail(
       agent.id,
       "tools",
-      `"${tool.name}" needs approval, so its input must be a Zod object to take a reason field`
+      `"${tool.name}" needs approval, so its input must be a Zod object to take a reason field`,
     )
   }
   if ("reason" in tool.input.shape) {
     fail(
       agent.id,
       "tools",
-      `"${tool.name}" needs approval and already has an input field "reason"`
+      `"${tool.name}" needs approval and already has an input field "reason"`,
     )
   }
   const schema = tool.input.extend({ reason: reasonField })

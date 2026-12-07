@@ -19,7 +19,12 @@
 //   (platform/budget/rules.ts).
 
 export type Json =
-  null | boolean | number | string | Json[] | { [key: string]: Json }
+  | null
+  | boolean
+  | number
+  | string
+  | Json[]
+  | { [key: string]: Json }
 
 export type JsonObject = { [key: string]: Json }
 
@@ -401,7 +406,10 @@ export type SandboxState = "starting" | "running" | "stopped"
 
 /** A line that the service writes into the stream of a live run. */
 export type ServiceLineEvent =
-  ModelRefusalEvent | ModelSpendEvent | RateLimitSampleEvent | SandboxEvent
+  | ModelRefusalEvent
+  | ModelSpendEvent
+  | RateLimitSampleEvent
+  | SandboxEvent
 
 export type StoredEventBody =
   | RunStartEvent

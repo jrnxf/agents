@@ -1,3 +1,11 @@
+import {
+  Logger,
+  makeWorkerUtils,
+  parseCrontab,
+  run,
+  type Runner,
+  type WorkerEvents,
+} from "graphile-worker"
 // The queue (graphile-worker) inside the service (spec 5.5, 5.9). It runs
 // in this process through the library API, with one worker. It starts the
 // cron lines of the schedules, backfills the slots of a short stop, and runs
@@ -19,15 +27,6 @@
 //    still sees the whole outage. The stop writes one only after this step.
 import { EventEmitter } from "node:events"
 
-import {
-  Logger,
-  makeWorkerUtils,
-  parseCrontab,
-  run,
-  type Runner,
-  type WorkerEvents,
-} from "graphile-worker"
-
 import { createDb, type Db } from "../db/pool"
 import {
   listJobLockers,
@@ -36,8 +35,6 @@ import {
   writeHeartbeat,
   type MissedSlots,
 } from "../db/triggers"
-import type { Registry } from "../registry"
-import type { Executor } from "../runs/executor"
 import {
   DISPATCH_TASK,
   dispatchCrontab,
@@ -50,6 +47,9 @@ import {
   recordMissedSlots,
   SCHEDULE_TASK,
 } from "./schedule"
+
+import type { Registry } from "../registry"
+import type { Executor } from "../runs/executor"
 
 const DEFAULT_HEARTBEAT_MS = 15_000
 const DEFAULT_POLL_MS = 2_000
@@ -97,7 +97,7 @@ function describeError(error: unknown): string {
 }
 
 export async function startTriggers(
-  options: TriggerOptions
+  options: TriggerOptions,
 ): Promise<Triggers> {
   const { db, registry, executor, tickets } = options
   const log = options.log ?? ((message: string) => console.warn(message))
@@ -108,12 +108,12 @@ export async function startTriggers(
   const lock = await tryServiceLock(options.databaseUrl, LOCK_APP, () => {
     log("The queue lock connection ended, so the queue stops.")
     void stop().catch((error: unknown) =>
-      log(`The stop of the queue failed: ${describeError(error)}`)
+      log(`The stop of the queue failed: ${describeError(error)}`),
     )
   })
   if (!lock) {
     throw new Error(
-      "Another service instance holds the queue lock on this database."
+      "Another service instance holds the queue lock on this database.",
     )
   }
   // Five connections are enough: one worker, the cron loop and the listener.
@@ -124,7 +124,7 @@ export async function startTriggers(
   const { pool } = queueDb
   // The queue checks for this listener. Without it a client error crashes.
   pool.on("connect", (client) =>
-    client.on("error", (error) => log(`Queue client error: ${error.message}`))
+    client.on("error", (error) => log(`Queue client error: ${error.message}`)),
   )
   let runner: Runner | undefined
   let timer: ReturnType<typeof setInterval> | undefined
@@ -194,13 +194,13 @@ export async function startTriggers(
       parsedCronItems: parseCrontab(
         [crontabFor(registry), tickets ? dispatchCrontab : ""]
           .filter((line) => line !== "")
-          .join("\n")
+          .join("\n"),
       ),
       taskList: {
         [SCHEDULE_TASK]: async (payload) => {
           await handleSlot(
             { db, registry, submit: (input) => executor.submit(input) },
-            payload
+            payload,
           )
         },
         [DISPATCH_TASK]: () => {
@@ -219,7 +219,7 @@ export async function startTriggers(
             .then(
               () => undefined,
               (error: unknown) =>
-                log(`The ticket dispatcher failed: ${describeError(error)}`)
+                log(`The ticket dispatcher failed: ${describeError(error)}`),
             )
             .finally(() => {
               lastSaid = said
@@ -235,7 +235,7 @@ export async function startTriggers(
       new Promise<never>((_, reject) => {
         startTimer = setTimeout(
           () => reject(new Error("The queue cron did not start in time.")),
-          CRON_START_TIMEOUT_MS
+          CRON_START_TIMEOUT_MS,
         )
       }),
     ]).finally(() => clearTimeout(startTimer))
@@ -249,8 +249,8 @@ export async function startTriggers(
     timer = setInterval(() => {
       beating = beating.then(() =>
         writeHeartbeat(db, new Date()).catch((error: unknown) =>
-          log(`The heartbeat failed: ${describeError(error)}`)
-        )
+          log(`The heartbeat failed: ${describeError(error)}`),
+        ),
       )
     }, heartbeatMs)
 

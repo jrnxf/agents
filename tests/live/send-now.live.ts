@@ -16,19 +16,6 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { createSteerer, type Steerer } from "@/platform/controls/steer"
-import { migrate } from "@/platform/db/migrate"
-import { createDb, type Db } from "@/platform/db/pool"
-import { getRun, readEventsAfter, type RunRecord } from "@/platform/db/runs"
-import { defineAgent, manual } from "@/platform/define"
-import type { StoredEvent } from "@/platform/runtime/events"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-import { until } from "@/tests/support/service-process"
-import { testInstance } from "@/tests/support/sandbox"
 import {
   startFakeModelApi,
   type FakeModelApi,
@@ -41,6 +28,20 @@ import {
   startHarness,
   type Harness,
 } from "./sandbox-harness"
+import { createSteerer, type Steerer } from "@/platform/controls/steer"
+import { migrate } from "@/platform/db/migrate"
+import { createDb, type Db } from "@/platform/db/pool"
+import { getRun, readEventsAfter, type RunRecord } from "@/platform/db/runs"
+import { defineAgent, manual } from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { testInstance } from "@/tests/support/sandbox"
+import { until } from "@/tests/support/service-process"
+
+import type { StoredEvent } from "@/platform/runtime/events"
 
 const agent = defineAgent({
   id: "live-send-now",
@@ -108,7 +109,7 @@ const settled = (runId: string): Promise<RunRecord> =>
         ? run
         : null
     },
-    180_000
+    180_000,
   )
 
 /** The whole request body as text, to find a word in any block. */
@@ -120,9 +121,9 @@ function toolResults(request: FakeRequest): Record<string, unknown>[] {
   return messages.flatMap((message) =>
     Array.isArray(message.content)
       ? (message.content as Record<string, unknown>[]).filter(
-          (block) => block.type === "tool_result"
+          (block) => block.type === "tool_result",
         )
-      : []
+      : [],
   )
 }
 
@@ -137,9 +138,9 @@ test("Send now during a tool call ends the turn, and the queued steers run next"
     "the Bash call starts",
     async () =>
       (await events(runId)).some(
-        (event) => event.type === "tool.input" && event.toolName === "Bash"
+        (event) => event.type === "tool.input" && event.toolName === "Bash",
       ) || null,
-    120_000
+    120_000,
   )
   const one = await steerer.steer(runId, "STEER-ONE: say one.")
   const two = await steerer.steer(runId, "STEER-TWO: say two.")
@@ -159,10 +160,10 @@ test("Send now during a tool call ends the turn, and the queued steers run next"
         n: call.n,
         afterSendNow: call.at - sentAt,
         steers: ["STEER-ONE", "STEER-TWO"].filter((word) =>
-          bodyText(call).includes(word)
+          bodyText(call).includes(word),
         ),
-      }))
-    )
+      })),
+    ),
   )
 
   expect(run.state).toBe("succeeded")
@@ -190,7 +191,7 @@ test("Send now during a tool call ends the turn, and the queued steers run next"
     held: [],
   })
   const read = log.flatMap((event) =>
-    event.type === "steer.read" ? [event.id] : []
+    event.type === "steer.read" ? [event.id] : [],
   )
   expect(read).toEqual([one.id, two.id])
   expect(types.filter((type) => type === "run.start")).toHaveLength(1)

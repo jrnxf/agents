@@ -1,11 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createAgentStore } from "../db/store"
@@ -13,6 +7,11 @@ import { defineAgent, manual, type ToolContext } from "../define"
 import { createToolCaller, memoryLedger, prepareCall } from "../runtime/ledger"
 import { createFetchTool, fetchPage } from "./fetch"
 import { kv, kvLimits, memoryStore } from "./kv"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
 
 let postgres: TestPostgres
 let db: Db
@@ -49,7 +48,7 @@ describe("the store of an agent", () => {
     const second = await store.get("seen")
     expect(second?.value).toEqual({ count: 3 })
     expect(second!.updatedAt.getTime()).toBeGreaterThanOrEqual(
-      first!.updatedAt.getTime()
+      first!.updatedAt.getTime(),
     )
   })
 })
@@ -83,13 +82,14 @@ describe("kv tools", () => {
   test("reject a key or a value over the limit", () => {
     expect(kv.get.input.safeParse({ key: "" }).success).toBe(false)
     expect(
-      kv.get.input.safeParse({ key: "k".repeat(kvLimits.keyChars + 1) }).success
+      kv.get.input.safeParse({ key: "k".repeat(kvLimits.keyChars + 1) })
+        .success,
     ).toBe(false)
     expect(
       kv.set.input.safeParse({
         key: "k",
         value: "v".repeat(kvLimits.valueBytes + 1),
-      }).success
+      }).success,
     ).toBe(false)
   })
 
@@ -171,7 +171,7 @@ describe("fetch tool", () => {
   test("returns status, type and body", async () => {
     const result = await createFetchTool(local).handler(
       { url: `${base}/page` },
-      context
+      context,
     )
     expect(result).toEqual({
       status: 200,
@@ -184,7 +184,7 @@ describe("fetch tool", () => {
   test("returns a non-2xx status as a result", async () => {
     const result = await createFetchTool(local).handler(
       { url: `${base}/missing` },
-      context
+      context,
     )
     expect(result).toMatchObject({ status: 404, body: "nope" })
   })
@@ -192,7 +192,7 @@ describe("fetch tool", () => {
   test("cuts a body at the size limit", async () => {
     const result = await createFetchTool({ ...local, maxBytes: 100 }).handler(
       { url: `${base}/big` },
-      context
+      context,
     )
     expect(result.body).toBe("x".repeat(100))
     expect(result.truncated).toBe(true)
@@ -203,8 +203,8 @@ describe("fetch tool", () => {
     await expect(
       createFetchTool({ ...local, timeoutMs: 100 }).handler(
         { url: `${base}/slow` },
-        context
-      )
+        context,
+      ),
     ).rejects.toThrow(/did not answer within/)
     expect(Date.now() - started).toBeLessThan(900)
   })
@@ -212,17 +212,17 @@ describe("fetch tool", () => {
   test("accepts only http and https URLs", () => {
     const tool = createFetchTool()
     expect(tool.input.safeParse({ url: "file:///etc/passwd" }).success).toBe(
-      false
+      false,
     )
     expect(tool.input.safeParse({ url: "not a url" }).success).toBe(false)
     expect(tool.input.safeParse({ url: "https://example.com/a" }).success).toBe(
-      true
+      true,
     )
   })
 
   test("the default tool allows no host", async () => {
     await expect(
-      fetchPage.handler({ url: `${base}/page` }, context)
+      fetchPage.handler({ url: `${base}/page` }, context),
     ).rejects.toThrow(/private or loopback/)
   })
 
@@ -239,12 +239,12 @@ describe("fetch tool", () => {
       await expect(
         createFetchTool(local).handler(
           { url: `http://127.0.0.1:${toBlocked.port}/` },
-          context
-        )
+          context,
+        ),
       ).rejects.toThrow(/192\.168\.1\.20 resolves to 192\.168\.1\.20/)
       const result = await createFetchTool(local).handler(
         { url: `http://127.0.0.1:${toAllowed.port}/` },
-        context
+        context,
       )
       expect(result.body).toBe("hello page")
     } finally {

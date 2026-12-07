@@ -200,13 +200,13 @@ export type OpenCall = { toolUseId: string; command: string; at: number }
 export function matchCall(
   shell: string,
   calls: readonly OpenCall[],
-  mode: "exact" | "loose" | "alone" = "loose"
+  mode: "exact" | "loose" | "alone" = "loose",
 ): string | undefined {
   const forms = commandForms(shell)
   const oldest = (match: (call: OpenCall) => boolean) =>
     calls
       .filter((call) => call.command !== "" && match(call))
-      .sort((a, b) => a.at - b.at)[0]
+      .toSorted((a, b) => a.at - b.at)[0]
   const found =
     oldest((call) => forms.includes(call.command)) ??
     (mode === "exact"
@@ -315,7 +315,7 @@ export function createLiveOutputFollower(deps: {
     toRemove.clear()
     for (const [id, file] of files) {
       args.push(
-        file.toolUseId === undefined ? `${id}:skip` : `${id}:${file.offset}`
+        file.toolUseId === undefined ? `${id}:skip` : `${id}:${file.offset}`,
       )
     }
     const output = await read(args)
@@ -335,7 +335,7 @@ export function createLiveOutputFollower(deps: {
     // open call with the same command can own the file, so it is not old.
     const forms = commandForms(shell)
     const open = [...calls.values()].some((call) =>
-      forms.includes(call.command)
+      forms.includes(call.command),
     )
     const old =
       gone.has(id) ||
@@ -346,7 +346,7 @@ export function createLiveOutputFollower(deps: {
             call.file === undefined &&
             ms >= call.at - EARLY_MS &&
             ms <= (call.endedAt ?? 0) &&
-            forms.includes(call.command)
+            forms.includes(call.command),
         ))
     if (old) {
       drop(id)
@@ -400,19 +400,19 @@ export function createLiveOutputFollower(deps: {
   // ten, it goes.
   function assign(): void {
     const pending = [...files].filter(
-      ([, file]) => file.toolUseId === undefined
+      ([, file]) => file.toolUseId === undefined,
     )
-    for (const [id, file] of pending.sort(([a], [b]) => (a < b ? -1 : 1))) {
+    for (const [id, file] of pending.toSorted(([a], [b]) => (a < b ? -1 : 1))) {
       const open = [...calls.values()].filter(
         (call) =>
-          call.file === undefined && file.startedMs >= call.at - EARLY_MS
+          call.file === undefined && file.startedMs >= call.at - EARLY_MS,
       )
       // The call of the same command can come a poll late, so a command
       // that only holds the command of a call waits one poll for it.
       const toolUseId = matchCall(
         file.shell,
         open,
-        file.misses >= 2 ? "alone" : file.misses >= 1 ? "loose" : "exact"
+        file.misses >= 2 ? "alone" : file.misses >= 1 ? "loose" : "exact",
       )
       const call = toolUseId === undefined ? undefined : calls.get(toolUseId)
       if (call !== undefined) {
@@ -443,7 +443,7 @@ export function createLiveOutputFollower(deps: {
             "live-output",
             ...args,
           ],
-          { env: {}, cwd: "/" }
+          { env: {}, cwd: "/" },
         )
       } catch {
         resolve("")
@@ -460,7 +460,7 @@ export function createLiveOutputFollower(deps: {
         const text = Buffer.concat(chunks).toString("utf8")
         // A read cut at MAX_READ keeps its whole lines only.
         resolve(
-          size > MAX_READ ? text.slice(0, text.lastIndexOf("\n") + 1) : text
+          size > MAX_READ ? text.slice(0, text.lastIndexOf("\n") + 1) : text,
         )
       }
       const stop = () => {

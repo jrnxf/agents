@@ -34,7 +34,7 @@ export type SessionEntry = {
 export async function insertSessionEntries(
   db: Db,
   key: SessionEntryKey,
-  entries: readonly SessionEntry[]
+  entries: readonly SessionEntry[],
 ): Promise<void> {
   if (entries.length === 0) return
   // One multi-row INSERT keeps the order of the batch in the identity column.
@@ -50,12 +50,12 @@ export async function insertSessionEntries(
   })
   // The only conflict is the unique uuid index, so a repeated entry is a
   // no-op.
-  // eslint-disable-next-line agents/no-raw-sql -- Drizzle sends 5 params per row, see above
+  // oxlint-disable-next-line agents/no-raw-sql -- Drizzle sends 5 params per row, see above
   await db.query(
     `INSERT INTO session_entries (project_key, session_id, subpath, uuid, entry)
      VALUES ${rows.join(", ")}
      ON CONFLICT DO NOTHING`,
-    values
+    values,
   )
 }
 
@@ -64,21 +64,21 @@ function sameKey(key: SessionEntryKey) {
   return and(
     eq(sessionEntries.projectKey, key.projectKey),
     eq(sessionEntries.sessionId, key.sessionId),
-    sql`${sessionEntries.subpath} IS NOT DISTINCT FROM ${key.subpath ?? null}`
+    sql`${sessionEntries.subpath} IS NOT DISTINCT FROM ${key.subpath ?? null}`,
   )
 }
 
 /** Returns the entries of one key in append order, or null if none exist. */
 export async function selectSessionEntries(
   db: Db,
-  key: SessionEntryKey
+  key: SessionEntryKey,
 ): Promise<SessionEntry[] | null> {
   const rows = await run(
     db.orm
       .select({ entry: sessionEntries.entry })
       .from(sessionEntries)
       .where(sameKey(key))
-      .orderBy(sessionEntries.id)
+      .orderBy(sessionEntries.id),
   )
   return rows.length > 0 ? rows.map((row) => row.entry as SessionEntry) : null
 }
@@ -86,7 +86,7 @@ export async function selectSessionEntries(
 /** Lists the main transcripts of one project with their last write time. */
 export async function selectSessions(
   db: Db,
-  projectKey: string
+  projectKey: string,
 ): Promise<{ sessionId: string; mtime: number }[]> {
   const mtime = max(sessionEntries.createdAt)
   const rows = await run(
@@ -96,11 +96,11 @@ export async function selectSessions(
       .where(
         and(
           eq(sessionEntries.projectKey, projectKey),
-          isNull(sessionEntries.subpath)
-        )
+          isNull(sessionEntries.subpath),
+        ),
       )
       .groupBy(sessionEntries.sessionId)
-      .orderBy(desc(mtime))
+      .orderBy(desc(mtime)),
   )
   // The timestamp becomes a Date, which drops the microseconds. So the value
   // is whole milliseconds, as the contract asks.
@@ -116,11 +116,11 @@ export async function selectSessions(
  */
 export async function deleteSessionEntries(
   db: Db,
-  key: SessionEntryKey
+  key: SessionEntryKey,
 ): Promise<void> {
   const session = and(
     eq(sessionEntries.projectKey, key.projectKey),
-    eq(sessionEntries.sessionId, key.sessionId)
+    eq(sessionEntries.sessionId, key.sessionId),
   )
   await run(
     db.orm
@@ -128,15 +128,15 @@ export async function deleteSessionEntries(
       .where(
         key.subpath === undefined
           ? session
-          : and(session, eq(sessionEntries.subpath, key.subpath))
-      )
+          : and(session, eq(sessionEntries.subpath, key.subpath)),
+      ),
   )
 }
 
 /** Lists the subpaths (subagent transcripts) of one session. */
 export async function selectSessionSubpaths(
   db: Db,
-  key: { projectKey: string; sessionId: string }
+  key: { projectKey: string; sessionId: string },
 ): Promise<string[]> {
   const rows = await run(
     db.orm
@@ -146,9 +146,9 @@ export async function selectSessionSubpaths(
         and(
           eq(sessionEntries.projectKey, key.projectKey),
           eq(sessionEntries.sessionId, key.sessionId),
-          isNotNull(sessionEntries.subpath)
-        )
-      )
+          isNotNull(sessionEntries.subpath),
+        ),
+      ),
   )
   return rows.map((row) => row.subpath as string)
 }

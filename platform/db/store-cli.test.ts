@@ -1,17 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { resolve } from "node:path"
 
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { loadRegistry, type Registry } from "../registry"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { listStore } from "./store"
 import { runStoreCommand } from "./store-cli"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
 
 let postgres: TestPostgres
 let db: Db
@@ -22,7 +21,7 @@ beforeAll(async () => {
   await migrate(postgres.url)
   db = createDb(postgres.url)
   registry = await loadRegistry(
-    resolve(import.meta.dir, "../../tests/fixtures/agents")
+    resolve(import.meta.dir, "../../tests/fixtures/agents"),
   )
 }, POSTGRES_START_TIMEOUT_MS)
 
@@ -58,7 +57,7 @@ describe("the store command", () => {
     await run("set", "fixture-agent", "by-owner", "1")
     await run("set", "fixture-agent", "by-owner", "2")
     const entry = (await listStore(db, "fixture-agent")).find(
-      (stored) => stored.key === "by-owner"
+      (stored) => stored.key === "by-owner",
     )
     expect(entry?.writtenBy).toBe("owner")
     expect(entry?.value).toBe(2)
@@ -78,7 +77,7 @@ describe("the store command", () => {
       code: 1,
     })
     expect(
-      (await listStore(db, "fixture-agent")).map((entry) => entry.key)
+      (await listStore(db, "fixture-agent")).map((entry) => entry.key),
     ).not.toContain("bad")
   })
 })

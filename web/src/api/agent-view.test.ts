@@ -1,10 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import type {
-  ApiAgent,
-  ApiAgentBudget,
-  ApiRun,
-  ApiSchedule,
-} from "@platform/http/api-types"
 
 import {
   budgetCard,
@@ -14,6 +8,13 @@ import {
   triggerCard,
   triggerRows,
 } from "./agent-view"
+
+import type {
+  ApiAgent,
+  ApiAgentBudget,
+  ApiRun,
+  ApiSchedule,
+} from "@platform/http/api-types"
 
 const at = (day: number, hour: number, minute = 0) =>
   new Date(2026, 10, day, hour, minute).getTime()
@@ -149,7 +150,7 @@ describe("triggerRows", () => {
     // Only the paused schedule says so.
     expect(row?.detail).not.toContain("paused")
     expect(
-      triggerRows(daily, [schedule({ paused: true })])[0]?.detail
+      triggerRows(daily, [schedule({ paused: true })])[0]?.detail,
     ).toContain("paused")
   })
 
@@ -168,7 +169,7 @@ describe("triggerRows", () => {
           },
         ],
       },
-      []
+      [],
     )
     expect(row?.kind).toBe("event")
   })
@@ -260,7 +261,7 @@ describe("budgetCard", () => {
     expect(budgetCard(plan, week).limit).toBe("$12.00 each week")
     expect(budgetCard(plan, week).used).toContain("plan window")
     expect(
-      budgetCard(plan, { ...week, periodFollowsPlan: false }).used
+      budgetCard(plan, { ...week, periodFollowsPlan: false }).used,
     ).toContain("last 7 days")
   })
 })
@@ -270,7 +271,7 @@ describe("storeValue", () => {
     const ids = Array.from({ length: 1284 }, (_, index) => `id-${index}`)
     expect(storeValue(ids)).toMatch(/^1,284 items, \d+ kB$/)
     const fields = Object.fromEntries(
-      Array.from({ length: 30 }, (_, index) => [`key-${index}`, index])
+      Array.from({ length: 30 }, (_, index) => [`key-${index}`, index]),
     )
     expect(storeValue(fields)).toMatch(/^30 fields, \d+ B$/)
     expect(storeValue("x".repeat(200))).toMatch(/^"x{40}…", 202 B$/)
@@ -301,7 +302,7 @@ describe("storeRows", () => {
         },
         { key: "old", value: 1, updatedAt: iso(at(25, 8, 0)), writtenBy: null },
       ],
-      now
+      now,
     )
     expect(rows.map((row) => row.agentNote)).toEqual([
       "The agent wrote this key at 07:04. Its next run can replace your value.",

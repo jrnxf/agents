@@ -104,7 +104,7 @@ export type TicketReader = {
    */
   readIssues(
     repository: string,
-    numbers: readonly number[]
+    numbers: readonly number[],
   ): Promise<Map<number, IssueRead | null>>
   /**
    * Reads issues and pull requests of one repository, in one query for up to
@@ -113,7 +113,7 @@ export type TicketReader = {
   readTick(
     repository: string,
     issues: readonly number[],
-    pullRequests: readonly number[]
+    pullRequests: readonly number[],
   ): Promise<TickRead>
   /**
    * The open pull requests into the repository whose head is one of these
@@ -121,7 +121,7 @@ export type TicketReader = {
    */
   openPullRequests(
     repository: string,
-    branches: readonly string[]
+    branches: readonly string[],
   ): Promise<OpenTicketPullRequest[]>
 }
 
@@ -180,12 +180,12 @@ function tickQuery(issues: number, pullRequests: number): string {
   const fields = [
     ...Array.from(
       { length: issues },
-      (_, i) => `i${i}: issue(number: $n${i}) { ${issueFields} }`
+      (_, i) => `i${i}: issue(number: $n${i}) { ${issueFields} }`,
     ),
     ...Array.from(
       { length: pullRequests },
       (_, i) =>
-        `p${i}: pullRequest(number: $p${i}) { number state merged headRefName }`
+        `p${i}: pullRequest(number: $p${i}) { number state merged headRefName }`,
     ),
   ]
   return `query Tickets($owner: String!, $name: String!, ${variables.join(", ")}) {
@@ -200,7 +200,7 @@ function branchesQuery(count: number): string {
   const fields = Array.from(
     { length: count },
     (_, i) =>
-      `b${i}: pullRequests(states: OPEN, headRefName: $b${i}, first: 1) { nodes { number url headRefName } }`
+      `b${i}: pullRequests(states: OPEN, headRefName: $b${i}, first: 1) { nodes { number url headRefName } }`,
   )
   return `query TicketBranches($owner: String!, $name: String!, ${variables.join(", ")}) {
   repository(owner: $owner, name: $name) { ${fields.join("\n")} }
@@ -308,7 +308,7 @@ function toBlockers(nodes: RawBlocker[]): BlockerRead[] {
             stateReason: node.stateReason,
             closer: toCloser(node),
           },
-        ]
+        ],
   )
 }
 
@@ -337,7 +337,7 @@ function checkErrors(errors: GraphQLError[], repository: string): void {
     throw new Error(
       `GitHub failed the issue read of ${repository}: ${error.type ?? "error"}${
         path.length > 0 ? ` at ${path.join(".")}` : ""
-      }.`
+      }.`,
     )
   }
 }
@@ -346,13 +346,13 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
   async function morePages(
     repository: string,
     nodeId: string,
-    after: string
+    after: string,
   ): Promise<RawConnection> {
     const { data, errors } = await graphql.query(
       repository,
       ticketReadPermissions,
       morePagesQuery,
-      { id: nodeId, after }
+      { id: nodeId, after },
     )
     checkErrors(errors, repository)
     const connection = (data as { node?: { blockedBy?: RawConnection } } | null)
@@ -367,7 +367,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
   async function query(
     repository: string,
     issues: readonly number[],
-    pullRequests: readonly number[]
+    pullRequests: readonly number[],
   ): Promise<Record<string, RawIssue | RawPullRequest>> {
     const [owner, name] = repository.split("/")
     const variables: Record<string, unknown> = { owner, name }
@@ -381,7 +381,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
       repository,
       ticketReadPermissions,
       tickQuery(issues.length, pullRequests.length),
-      variables
+      variables,
     )
     checkErrors(errors, repository)
     const found = (
@@ -397,7 +397,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
 
   async function toIssue(
     repository: string,
-    issue: NonNullable<RawIssue>
+    issue: NonNullable<RawIssue>,
   ): Promise<IssueRead> {
     let connection = issue.blockedBy
     const blockers: BlockerRead[] = []
@@ -419,7 +419,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
       title: issue.title,
       body: issue.body,
       labels: (issue.labels?.nodes ?? []).flatMap((label) =>
-        label ? [label.name] : []
+        label ? [label.name] : [],
       ),
       readyLabeledBy: readyLabeledBy(issue),
       blockedBy: blockers,
@@ -431,7 +431,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
   async function readTick(
     repository: string,
     issueNumbers: readonly number[],
-    pullRequestNumbers: readonly number[]
+    pullRequestNumbers: readonly number[],
   ): Promise<TickRead> {
     const issues = [...new Set(issueNumbers)]
     const pulls = chunks([...new Set(pullRequestNumbers)], pullRequestsPerQuery)
@@ -439,7 +439,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
     if (issues.length === 0 && pulls.length === 0) return read
     if (issues.length > maxIssuesPerRead) {
       throw new Error(
-        `One read takes ${maxIssuesPerRead} issues at most, not ${issues.length}.`
+        `One read takes ${maxIssuesPerRead} issues at most, not ${issues.length}.`,
       )
     }
     // The issues go with the first page of pull requests.
@@ -461,7 +461,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
                 merged: pr.merged,
                 headRefName: pr.headRefName,
               }
-            : null
+            : null,
         )
       }
     }
@@ -485,7 +485,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
           repository,
           ticketReadPermissions,
           branchesQuery(page.length),
-          variables
+          variables,
         )
         checkErrors(errors, repository)
         const found = (

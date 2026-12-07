@@ -7,17 +7,6 @@
 // start a run in the console for that.
 
 import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  test,
-} from "bun:test"
-
-import type { Json, ToolContext } from "@jrnxf/agents/define"
-import {
   decodedMail,
   POSTGRES_START_TIMEOUT_MS,
   smtpTestAuth,
@@ -29,6 +18,15 @@ import {
   type TestPostgres,
   type TestSmtpServer,
 } from "@jrnxf/agents/testing"
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test"
 
 import dailyDigest, { createDailyDigest } from "./daily-digest"
 import {
@@ -40,6 +38,8 @@ import {
   quietSentence,
 } from "./digest-prompt"
 import { createMailSendTool } from "./tools/mail"
+
+import type { Json, ToolContext } from "@jrnxf/agents/define"
 
 const context: ToolContext = {
   run: { id: "run-1" },
@@ -60,7 +60,7 @@ describe("daily-digest network tools", () => {
       const tool = toolOf(dailyDigest, name)
       const input = tool.input.parse({ url: "http://127.0.0.1:9/feed" })
       await expect(tool.handler(input as never, context)).rejects.toThrow(
-        /does not read private or loopback addresses/
+        /does not read private or loopback addresses/,
       )
     }
   })
@@ -72,7 +72,7 @@ describe("daily-digest network tools", () => {
       const input = tool.input.parse({ url: "http://127.0.0.1:9/feed" })
       // The guard lets the request through, so the port that nobody uses fails.
       await expect(tool.handler(input as never, context)).rejects.not.toThrow(
-        /private or loopback/
+        /private or loopback/,
       )
     }
   })
@@ -90,7 +90,7 @@ function feedXml(): string {
   const items = feedItems
     .map(
       (item) =>
-        `<item><title>${item.title}</title><link>https://example.com/${item.id}</link><guid isPermaLink="false">${item.id}</guid><pubDate>Mon, 24 Nov 2025 08:30:00 GMT</pubDate></item>`
+        `<item><title>${item.title}</title><link>https://example.com/${item.id}</link><guid isPermaLink="false">${item.id}</guid><pubDate>Mon, 24 Nov 2025 08:30:00 GMT</pubDate></item>`,
     )
     .join("")
   return `<?xml version="1.0"?><rss version="2.0"><channel><title>Example News</title><link>https://example.com/</link><description>News.</description>${items}</channel></rss>`
@@ -148,7 +148,7 @@ function valueOf(read: unknown): unknown {
 // is the result of the run, which the platform checks against the schema.
 async function followPrompt({ call }: ScriptTurn): Promise<Json> {
   const feeds = strings(
-    valueOf(await call("kv.get", { key: digestKeys.feeds }))
+    valueOf(await call("kv.get", { key: digestKeys.feeds })),
   )
   const seen = strings(valueOf(await call("kv.get", { key: digestKeys.seen })))
   const fresh: { id: string; title: string; link: string }[] = []
@@ -223,7 +223,7 @@ describe("the daily-digest prompt", () => {
     // The end card of the failed run offers the first code span to copy.
     const text = digestPrompt(null, new Date(firstSlot))
     expect(text).toContain(
-      `\`agents store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\``
+      `\`agents store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\``,
     )
     expect(text).toContain("give no result")
   })
@@ -250,7 +250,7 @@ describe("a schedule slot", () => {
     const text = decodedMail(sent?.raw ?? "")
     expect(text).toContain("daily-digest / run #1")
     expect(text).toContain(
-      `Open the run: https://agents.example.com/runs/${run?.id}`
+      `Open the run: https://agents.example.com/runs/${run?.id}`,
     )
 
     expect(await stored(digestKeys.seen)).toEqual(["post-1", "post-2"])

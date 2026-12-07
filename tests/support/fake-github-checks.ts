@@ -97,7 +97,7 @@ export type CheckRoutesOptions = {
 
 export function addCheckRoutes(
   github: FakeGitHub,
-  options: CheckRoutesOptions = {}
+  options: CheckRoutesOptions = {},
 ) {
   const end = timeline.findIndex((entry) => entry.suite === options.until)
   /** Newest first, as GitHub lists them. */
@@ -109,7 +109,7 @@ export function addCheckRoutes(
   function suiteOf(id: string) {
     const other = Number(id) === buildsSuiteId
     const entry = timeline.find((one) =>
-      other ? one.commit === 2 : one.suite === Number(id)
+      other ? one.commit === 2 : one.suite === Number(id),
     )
     if (!entry) return null
     const checkRun = other ? buildsCheckRun(entry) : ciCheckRun(entry)
@@ -153,14 +153,14 @@ export function addCheckRoutes(
     const id = Number(query.get("check_suite_id"))
     return list(
       "workflow_runs",
-      timeline.filter((entry) => entry.suite === id).map(workflowRun)
+      timeline.filter((entry) => entry.suite === id).map(workflowRun),
     )
   })
 
   // Each CI run has a job that passed and the job of the check.
   github.route("actions/runs/:id/jobs", ({ params }) => {
     const entry = timeline.find(
-      (one) => ids[one.commit]!.run === Number(params.id)
+      (one) => ids[one.commit]!.run === Number(params.id),
     )
     if (!entry) return notFound()
     const failed = entry.ci === "failure"
@@ -189,7 +189,7 @@ export function addCheckRoutes(
     const wanted = query.get("branch") ?? "main"
     return list(
       "workflow_runs",
-      history.map(workflowRun).filter((run) => run.head_branch === wanted)
+      history.map(workflowRun).filter((run) => run.head_branch === wanted),
     )
   })
 
@@ -203,9 +203,9 @@ export function addCheckRoutes(
             parents: history
               .slice(at + 1, at + 2)
               .map((parent) => ({ sha: sha(parent.commit) })),
-          }))
+          })),
         )
-      : notFound()
+      : notFound(),
   )
 
   github.route("commits/:ref/check-runs", ({ params, query }) => {
@@ -215,8 +215,8 @@ export function addCheckRoutes(
     return list(
       "check_runs",
       [ciCheckRun(entry), buildsCheckRun(entry)].filter(
-        (run) => name === null || run.name === name
-      )
+        (run) => name === null || run.name === name,
+      ),
     )
   })
 }

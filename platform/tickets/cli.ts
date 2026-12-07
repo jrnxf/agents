@@ -7,12 +7,13 @@
 //
 // platform/cli.ts runs them.
 
-import type { Db } from "../db/pool"
 import { listTicketLists, type TicketList } from "../db/tickets"
+import { proposeTicketList } from "./propose"
+
+import type { Db } from "../db/pool"
 import type { NotificationChannel } from "../notify/channel"
 import type { Registry } from "../registry"
 import type { TicketReader } from "./github"
-import { proposeTicketList } from "./propose"
 
 export const ticketsUsage = `Usage:
   agents tickets propose <owner/repo> <spec issue> <issue>...
@@ -39,7 +40,7 @@ function describe(list: TicketList): string {
     const blockers = item.blockedBy.map((blocker) =>
       blocker.repository.toLowerCase() === list.repository.toLowerCase()
         ? `#${blocker.number}`
-        : `${blocker.repository}#${blocker.number}`
+        : `${blocker.repository}#${blocker.number}`,
     )
     const after = blockers.length > 0 ? `  (after ${blockers.join(", ")})` : ""
     const cancelled = item.cancelledAt ? "  cancelled" : ""
@@ -60,7 +61,7 @@ export async function runTicketsCommand(
     reader?: TicketReader
     channel?: NotificationChannel
     log?: (message: string) => void
-  }
+  },
 ): Promise<TicketsCommandResult> {
   const [command, ...rest] = args
 
@@ -91,13 +92,13 @@ export async function runTicketsCommand(
     }
     if (deps.reader === undefined) {
       return fail(
-        "The GitHub App is not set up, so the service cannot read the issues."
+        "The GitHub App is not set up, so the service cannot read the issues.",
       )
     }
     const [specIssue, ...ticketNumbers] = numbers as number[]
     const result = await proposeTicketList(
       { ...deps, reader: deps.reader },
-      { repository, specIssue: specIssue as number, issues: ticketNumbers }
+      { repository, specIssue: specIssue as number, issues: ticketNumbers },
     )
     if (!result.proposed) {
       return fail(["The list is refused:", ...result.reasons].join("\n"))

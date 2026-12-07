@@ -2,7 +2,6 @@
 // compares one pinned ticket of an approved list with its live read from
 // GitHub. It makes no read and no write: the dispatcher does both.
 
-import type { TicketItem } from "../db/tickets"
 import {
   closedByMerge,
   labelEventPage,
@@ -11,6 +10,8 @@ import {
   type IssueRead,
 } from "./github"
 import { ticketRevision } from "./revision"
+
+import type { TicketItem } from "../db/tickets"
 
 /**
  * What the dispatcher does with a ticket at this tick.
@@ -68,7 +69,7 @@ function sameBlockers(item: TicketItem, issue: IssueRead): boolean {
 export function ticketStatus(
   item: TicketItem,
   issue: IssueRead | null,
-  context: ReadyContext
+  context: ReadyContext,
 ): TicketStatus {
   if (issue === null || issue.nodeId !== item.nodeId) {
     return {
@@ -101,11 +102,11 @@ export function ticketStatus(
   const label = context.skipLabel ? null : labelStatus(issue, context)
   if (label !== null) return label
   const open = issue.blockedBy.filter(
-    (blocker) => !blockerDone(blocker, context.released)
+    (blocker) => !blockerDone(blocker, context.released),
   )
   if (open.length > 0) {
     const names = open.map((blocker) =>
-      blockerName(blocker, context.repository)
+      blockerName(blocker, context.repository),
     )
     return {
       kind: "waiting",
@@ -118,7 +119,7 @@ export function ticketStatus(
 // The ready label is on the issue, and its last add is from the owner.
 function labelStatus(
   issue: IssueRead,
-  context: ReadyContext
+  context: ReadyContext,
 ): TicketStatus | null {
   // GitHub label names do not depend on case.
   if (!issue.labels.some((label) => label.toLowerCase() === readyLabel)) {

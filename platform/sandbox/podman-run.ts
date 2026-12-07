@@ -31,7 +31,7 @@ export type PodmanResult = {
 export async function runPodman(
   binary: string,
   args: string[],
-  { stdin, timeLimitMs }: { stdin?: Uint8Array; timeLimitMs?: number } = {}
+  { stdin, timeLimitMs }: { stdin?: Uint8Array; timeLimitMs?: number } = {},
 ): Promise<PodmanResult> {
   const child = Bun.spawn([binary, ...args], {
     // The monitor of an exec writes the file `oom` into this folder when
@@ -64,8 +64,8 @@ export async function runPodman(
     late.reject(
       new SandboxError(
         "no_answer",
-        `podman ${args[0]} did not answer in ${timeLimitMs / 1000}s, so it was killed.`
-      )
+        `podman ${args[0]} did not answer in ${timeLimitMs / 1000}s, so it was killed.`,
+      ),
     )
   }, timeLimitMs)
   try {

@@ -12,29 +12,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
-import {
-  defineAgent,
-  defineTool,
-  manual,
-  type Agent,
-  type ToolContext,
-} from "@/platform/define"
-import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
+import { createApprovals } from "../controls/approvals"
+import { createCanceller } from "../controls/cancel"
 import { listApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { getRun } from "../db/runs"
 import { getWorkspace } from "../db/workspaces"
-import { createApprovals } from "../controls/approvals"
-import { createCanceller } from "../controls/cancel"
-import type { Registry } from "../registry"
-import type { Mirrors } from "../repo/mirror"
 import { createFakeRunner, defaultFixtureDir } from "../runtime/fake-runner"
 import {
   createFakeSandbox,
@@ -44,6 +28,22 @@ import {
   type Sandbox,
 } from "../sandbox"
 import { createExecutor, type Executor } from "./executor"
+import {
+  defineAgent,
+  defineTool,
+  manual,
+  type Agent,
+  type ToolContext,
+} from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
+
+import type { Registry } from "../registry"
+import type { Mirrors } from "../repo/mirror"
 
 let postgres: TestPostgres
 let db: Db
@@ -244,7 +244,7 @@ function setup(
     delayMs?: number
     sandbox?: Sandbox
     mirrors?: Mirrors
-  } = {}
+  } = {},
 ) {
   const spy = spySandbox(options.script)
   const egress = spyEgress()
@@ -349,7 +349,7 @@ describe("the workspace of a run", () => {
     })
     await waitFor(
       async () => (await getRun(db, submitted.id))?.state === "succeeded",
-      "the resumed run to succeed"
+      "the resumed run to succeed",
     )
     await executor.idle()
 
@@ -380,7 +380,7 @@ describe("the workspace of a run", () => {
     expect(
       (await fake.list())
         .filter((entry) => entry.runId === run.id)
-        .map((entry) => entry.kind)
+        .map((entry) => entry.kind),
     ).toEqual(["volume"])
     expect(await getWorkspace(db, run.id)).toMatchObject({
       state: "kept",
@@ -397,7 +397,7 @@ describe("the workspace of a run", () => {
       create: async () => {
         throw new SandboxError(
           "no_image",
-          "The sandbox image agents-sandbox:2 is not on this machine. Build it with: agents sandbox ensure"
+          "The sandbox image agents-sandbox:2 is not on this machine. Build it with: agents sandbox ensure",
         )
       },
     }
@@ -441,7 +441,7 @@ async function approveToEnd(executor: Executor, runId: string) {
   })
   await waitFor(
     async () => (await getRun(db, runId))?.state === "succeeded",
-    "the resumed run to succeed"
+    "the resumed run to succeed",
   )
   await executor.idle()
 }
@@ -453,7 +453,7 @@ describe("the result link of a run with a workspace", () => {
     const dir = mkdtempSync(join(tmpdir(), "forged-link-"))
     const lines = readFileSync(
       join(defaultFixtureDir, "structured-output.jsonl"),
-      "utf8"
+      "utf8",
     )
       .split("\n")
       .filter((line) => line.trim() !== "")
@@ -507,7 +507,7 @@ describe("the repository of a run", () => {
       },
     ])
     expect((await getWorkspace(db, run.id))?.baseCommit).toBe(
-      "1".padStart(40, "0")
+      "1".padStart(40, "0"),
     )
   })
 
@@ -668,7 +668,7 @@ describe("the time limit of a run", () => {
     })
     await waitFor(
       async () => (await getRun(db, submitted.id))?.state === "failed",
-      "the run to fail"
+      "the run to fail",
     )
     await executor.idle()
 
@@ -725,7 +725,7 @@ describe("the disk limit of a run", () => {
     const submitted = await executor.submit({ agentId: "ws-disker", trigger })
     await waitFor(
       async () => (await getRun(db, submitted.id))?.state === "waiting",
-      "the first stream to defer"
+      "the first stream to defer",
     )
 
     fake.grow(submitted.id, -2 * 1024 ** 3)

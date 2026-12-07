@@ -99,7 +99,7 @@ function guard(
   options: {
     fetch?: (url: string, init: unknown) => Promise<Response>
     allowHosts?: string[]
-  } = {}
+  } = {},
 ) {
   const resolve = resolverOf({
     "example.com": ["93.184.216.34"],
@@ -132,7 +132,7 @@ describe("createGuardedFetch", () => {
   test("refuses a host name that resolves to a private address", async () => {
     const { guarded, seen } = guard()
     await expect(
-      guarded("http://internal.example.com/", signal())
+      guarded("http://internal.example.com/", signal()),
     ).rejects.toThrow(/private or loopback/)
     expect(seen).toEqual([])
   })
@@ -140,7 +140,7 @@ describe("createGuardedFetch", () => {
   test("refuses when any resolved address is blocked", async () => {
     const { guarded, seen } = guard()
     await expect(
-      guarded("http://mixed.example.com/", signal())
+      guarded("http://mixed.example.com/", signal()),
     ).rejects.toThrow(/mixed\.example\.com resolves to 10\.0\.0\.5/)
     expect(seen).toEqual([])
   })
@@ -148,13 +148,13 @@ describe("createGuardedFetch", () => {
   test("checks an IP literal as it is, with no lookup", async () => {
     const { guarded, resolve, seen } = guard()
     await expect(guarded("http://127.0.0.1:8080/", signal())).rejects.toThrow(
-      /127\.0\.0\.1 resolves to 127\.0\.0\.1/
+      /127\.0\.0\.1 resolves to 127\.0\.0\.1/,
     )
     await expect(guarded("http://[::1]/", signal())).rejects.toThrow(
-      /::1 resolves to ::1/
+      /::1 resolves to ::1/,
     )
     await expect(
-      guarded("http://[::ffff:10.0.0.1]/", signal())
+      guarded("http://[::ffff:10.0.0.1]/", signal()),
     ).rejects.toThrow(/private or loopback/)
     expect(resolve.calls).toEqual([])
     expect(seen).toEqual([])
@@ -173,7 +173,7 @@ describe("createGuardedFetch", () => {
       "http://0177.0.0.1/",
     ]) {
       await expect(guarded(url, signal())).rejects.toThrow(
-        /private or loopback/
+        /private or loopback/,
       )
     }
   })
@@ -192,14 +192,14 @@ describe("createGuardedFetch", () => {
   test("an allowed host does not allow another host", async () => {
     const { guarded } = guard({ allowHosts: ["192.168.1.20"] })
     await expect(guarded("http://10.0.0.1/", signal())).rejects.toThrow(
-      /private or loopback/
+      /private or loopback/,
     )
   })
 
   test("a failed lookup refuses the request", async () => {
     const { guarded, seen } = guard()
     await expect(
-      guarded("http://nowhere.example.com/", signal())
+      guarded("http://nowhere.example.com/", signal()),
     ).rejects.toThrow()
     expect(seen).toEqual([])
   })
@@ -232,7 +232,7 @@ describe("createGuardedFetch", () => {
           new Response(null, { status: 301, headers: { location } }),
       })
       await expect(guarded("https://example.com/", signal())).rejects.toThrow(
-        /private or loopback/
+        /private or loopback/,
       )
       expect(seen).toHaveLength(1)
     }
@@ -247,7 +247,7 @@ describe("createGuardedFetch", () => {
         }),
     })
     await expect(guarded("https://example.com/", signal())).rejects.toThrow(
-      /only http and https/
+      /only http and https/,
     )
   })
 
@@ -272,7 +272,7 @@ describe("createGuardedFetch", () => {
 
     const six = hops(6)
     await expect(six.guarded("https://example.com/", signal())).rejects.toThrow(
-      /more than 5 redirects/
+      /more than 5 redirects/,
     )
     expect(six.seen).toHaveLength(6)
   })
@@ -293,7 +293,7 @@ describe("createGuardedFetch", () => {
       },
     })
     await expect(
-      guarded("https://example.com/", { signal: controller.signal })
+      guarded("https://example.com/", { signal: controller.signal }),
     ).rejects.toThrow()
     expect(count).toBe(1)
   })
@@ -303,7 +303,7 @@ describe("createGuardedFetch", () => {
     const controller = new AbortController()
     controller.abort()
     await expect(
-      guarded("https://example.com/", { signal: controller.signal })
+      guarded("https://example.com/", { signal: controller.signal }),
     ).rejects.toThrow()
     expect(seen).toEqual([])
   })

@@ -1,18 +1,19 @@
-import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { TriangleAlertIcon } from "lucide-react"
-import type {
-  PushDevicesResponse,
-  PushKeyResponse,
-  PushSubscribeResponse,
-  PushUnsubscribeResponse,
-} from "@platform/http/api-types"
+import * as React from "react"
 
 import { api } from "@/api/client"
 import { refresh } from "@/api/refresh"
 import { SettingRow } from "@/components/settings-row"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
+
+import type {
+  PushDevicesResponse,
+  PushKeyResponse,
+  PushSubscribeResponse,
+  PushUnsubscribeResponse,
+} from "@platform/http/api-types"
 
 /** The VAPID key is base64url text. `subscribe` wants its bytes. */
 export function keyBytes(text: string): Uint8Array<ArrayBuffer> {
@@ -74,7 +75,7 @@ async function postSubscription(subscription: PushSubscription) {
   // toJSON() has the endpoint and the two keys that the route reads.
   await api.post<PushSubscribeResponse>(
     "/api/push/subscriptions",
-    subscription.toJSON()
+    subscription.toJSON(),
   )
 }
 
@@ -89,7 +90,8 @@ async function dropSubscription(subscription: PushSubscription) {
 }
 
 type SubscriptionState =
-  { kind: "unavailable" } | { kind: "ready"; on: boolean }
+  | { kind: "unavailable" }
+  | { kind: "ready"; on: boolean }
 
 /**
  * The state of this browser, made to match the service. A subscription with
@@ -161,7 +163,7 @@ export function NotificationsSetting() {
     retry: false,
   })
   const [denied, setDenied] = React.useState(
-    () => supported && Notification.permission === "denied"
+    () => supported && Notification.permission === "denied",
   )
 
   const turnOn = useMutation({

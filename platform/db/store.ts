@@ -2,12 +2,13 @@
 // in platform/tools/kv.ts. The owner writes through the store command and the
 // store routes, with the checks in ./store-checks.ts.
 
-import type { StoreEntry, ToolStore } from "../define"
-import type { Json } from "../runtime/events"
 import { and, asc, eq, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import { agentStore } from "./schema"
+
+import type { StoreEntry, ToolStore } from "../define"
+import type { Json } from "../runtime/events"
 
 /** Who wrote a value last. Null for a row from before migration 0018. */
 export type StoreWriter = "owner" | "agent"
@@ -56,10 +57,10 @@ function toEntry(row: StoreRow): OwnerStoreEntry {
 async function getEntry(
   db: Db,
   agentId: string,
-  key: string
+  key: string,
 ): Promise<OwnerStoreEntry | null> {
   const rows = await run(
-    db.orm.select(columns).from(agentStore).where(keyOf(agentId, key))
+    db.orm.select(columns).from(agentStore).where(keyOf(agentId, key)),
   )
   const row = rows[0]
   return row === undefined ? null : toEntry(row)
@@ -68,14 +69,14 @@ async function getEntry(
 /** Every entry of one agent, by key. */
 export async function listStore(
   db: Db,
-  agentId: string
+  agentId: string,
 ): Promise<OwnerStoreEntry[]> {
   const rows = await run(
     db.orm
       .select(columns)
       .from(agentStore)
       .where(eq(agentStore.agentId, agentId))
-      .orderBy(asc(agentStore.key))
+      .orderBy(asc(agentStore.key)),
   )
   return rows.map(toEntry)
 }
@@ -85,7 +86,7 @@ async function upsert(
   agentId: string,
   key: string,
   value: Json,
-  writer: StoreWriter
+  writer: StoreWriter,
 ): Promise<OwnerStoreEntry> {
   const rows = await run(
     db.orm
@@ -99,7 +100,7 @@ async function upsert(
           updatedAt: nextUpdate,
         },
       })
-      .returning(columns)
+      .returning(columns),
   )
   return toEntry(rows[0] as StoreRow)
 }
@@ -144,7 +145,7 @@ export async function setOwnerValue(
   agentId: string,
   key: string,
   value: Json,
-  expected?: { updatedAt: ExpectedUpdate }
+  expected?: { updatedAt: ExpectedUpdate },
 ): Promise<OwnerWriteResult> {
   if (expected === undefined) {
     return {
@@ -166,7 +167,7 @@ export async function setOwnerValue(
             .onConflictDoNothing({
               target: [agentStore.agentId, agentStore.key],
             })
-            .returning(columns)
+            .returning(columns),
         )
       : await run(
           db.orm
@@ -177,7 +178,7 @@ export async function setOwnerValue(
               updatedAt: nextUpdate,
             })
             .where(and(keyOf(agentId, key), sameUpdate(expected.updatedAt)))
-            .returning(columns)
+            .returning(columns),
         )
   const row = rows[0]
   if (row !== undefined) return { kind: "done", entry: toEntry(row) }
@@ -192,13 +193,13 @@ export async function deleteOwnerValue(
   db: Db,
   agentId: string,
   key: string,
-  expectedUpdatedAt: string
+  expectedUpdatedAt: string,
 ): Promise<OwnerWriteResult> {
   const rows = await run(
     db.orm
       .delete(agentStore)
       .where(and(keyOf(agentId, key), sameUpdate(expectedUpdatedAt)))
-      .returning({ key: agentStore.key })
+      .returning({ key: agentStore.key }),
   )
   if (rows.length > 0) return { kind: "done", entry: null }
   const current = await getEntry(db, agentId, key)

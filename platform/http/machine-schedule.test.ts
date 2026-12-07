@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { takeSample } from "../machine/health"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { startServer, type HttpServer } from "./server"
 import { loadConfig } from "@/platform/config"
 import { defineAgent, manual, schedule, type Agent } from "@/platform/define"
 import {
@@ -8,12 +14,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { takeSample } from "../machine/health"
 import type { Registry } from "../registry"
-import { createExecutor, type Executor } from "../runs/executor"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type {
   ApiError,
   MachineResponse,
@@ -21,7 +22,6 @@ import type {
   ScheduleResponse,
   ScheduleRunResponse,
 } from "./api-types"
-import { startServer, type HttpServer } from "./server"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -203,7 +203,7 @@ describe("the schedule routes", () => {
       for (const action of ["pause", "run"]) {
         const response = await fetch(
           `${base}/api/schedule/digest-s1/${action}`,
-          { method: "POST", headers }
+          { method: "POST", headers },
         )
         expect(response.status).toBe(403)
       }

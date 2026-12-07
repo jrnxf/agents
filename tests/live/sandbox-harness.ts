@@ -12,8 +12,8 @@
 // the host. No log line, recording or container gets it. A check on a fake
 // model API (modelUpstream) needs no token.
 
-import { generateKeyPairSync } from "node:crypto"
 import { spawnSync } from "node:child_process"
+import { generateKeyPairSync } from "node:crypto"
 import {
   existsSync,
   mkdirSync,
@@ -28,18 +28,14 @@ import {
   type Attachments,
 } from "@/platform/attachments/service"
 import { createAttachmentStore } from "@/platform/attachments/store"
-import type { Agent } from "@/platform/define"
 import {
   createGitHubClient,
   type GitHubApp,
   type GitHubClient,
 } from "@/platform/github/app"
 import { createModelProxy, type ModelProxy } from "@/platform/model-proxy"
-import type { Db } from "@/platform/db/pool"
-import type { Registry } from "@/platform/registry"
 import { createMirrors, type MirrorOptions } from "@/platform/repo/mirror"
 import { createExecutor, type Executor } from "@/platform/runs/executor"
-import type { Runner } from "@/platform/runtime/runner"
 import {
   createSdkRunner,
   type SdkRunnerDeps,
@@ -53,6 +49,11 @@ import {
 } from "@/platform/sandbox"
 import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
 import { addGitRoutes, type GitGitHub } from "@/tests/support/git-github"
+
+import type { Db } from "@/platform/db/pool"
+import type { Agent } from "@/platform/define"
+import type { Registry } from "@/platform/registry"
+import type { Runner } from "@/platform/runtime/runner"
 
 export const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 export const planFileVariable = "AGENTS_LIVE_PLAN_TOKEN_FILE"
@@ -75,7 +76,7 @@ export function planToken(): string | undefined {
  */
 export function makeBareRepository(
   dir: string,
-  files: Record<string, string>
+  files: Record<string, string>,
 ): string {
   const bare = join(dir, "github.git")
   const work = join(dir, "seed")
@@ -158,7 +159,7 @@ export function startHarness(options: HarnessOptions): Harness {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
   const client = createGitHubClient(
     { appId: 1, privateKey },
-    { apiUrl: github.url }
+    { apiUrl: github.url },
   )
   const service = startService(options, client, {
     remoteUrl: () => options.bare,
@@ -171,7 +172,7 @@ export function startHarness(options: HarnessOptions): Harness {
  * mirror fetches from github.com with a read token of the App.
  */
 export function startGitHubHarness(
-  options: ServiceOptions & { app: GitHubApp }
+  options: ServiceOptions & { app: GitHubApp },
 ): ServiceHarness & { client: GitHubClient } {
   const client = createGitHubClient(options.app)
   const service = startService(options, client, {
@@ -186,7 +187,7 @@ export function startGitHubHarness(
 function startService(
   options: ServiceOptions,
   client: GitHubClient,
-  fetch: Pick<MirrorOptions, "token" | "refused" | "remoteUrl">
+  fetch: Pick<MirrorOptions, "token" | "refused" | "remoteUrl">,
 ): ServiceHarness {
   const token =
     options.modelUpstream === undefined ? planToken() : "fake-plan-token"
@@ -311,7 +312,7 @@ export function mirrorTree(dataDir: string, commit: string): string {
  * nothing, so the rule of M4 6.2 does not apply.
  */
 export function probePodman(args: string[]) {
-  // eslint-disable-next-line no-restricted-syntax -- a read, see above
+  // oxlint-disable-next-line agents/podman-boundary -- a read, see above
   return spawnSync("podman", args, { cwd: "/" })
 }
 

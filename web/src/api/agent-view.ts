@@ -1,16 +1,3 @@
-// What the Settings and the Store tabs of the agent page show, from
-// GET /api/agents/:id, GET /api/schedule, GET /api/usage, the newest runs and
-// GET /api/agents/:id/store.
-import type {
-  ApiAgent,
-  ApiAgentBudget,
-  ApiLiveRun,
-  ApiPlaceholder,
-  ApiRun,
-  ApiSchedule,
-  ApiStoreEntry,
-} from "@platform/http/api-types"
-
 import { aboutDuration, averageSeconds, homeAgentRow } from "./home-view"
 import { memoryWords } from "./machine-view"
 import {
@@ -23,6 +10,19 @@ import {
   type Pool,
   type TriggerKind,
 } from "./view"
+
+// What the Settings and the Store tabs of the agent page show, from
+// GET /api/agents/:id, GET /api/schedule, GET /api/usage, the newest runs and
+// GET /api/agents/:id/store.
+import type {
+  ApiAgent,
+  ApiAgentBudget,
+  ApiLiveRun,
+  ApiPlaceholder,
+  ApiRun,
+  ApiSchedule,
+  ApiStoreEntry,
+} from "@platform/http/api-types"
 
 export type TriggerRow = {
   key: string
@@ -51,7 +51,7 @@ const KIND_WORD = {
 /** The triggers of an agent, in the order of its file. */
 export function triggerRows(
   entry: ApiAgent,
-  schedules: ApiSchedule[]
+  schedules: ApiSchedule[],
 ): TriggerRow[] {
   return entry.triggers.map((trigger, index): TriggerRow => {
     const key = `${trigger.kind}-${index}`
@@ -123,7 +123,7 @@ export function triggerCard(
     runs: ApiRun[]
     live: ApiLiveRun[]
     nowMs: number
-  }
+  },
 ): TriggerCard {
   const triggers = triggerRows(entry, input.schedules)
   // The Home row of the agent has the same "next run" words.
@@ -209,7 +209,7 @@ function periodWords(budget: ApiAgentBudget): string {
 /** `budget` is the entry of the agent in GET /api/usage, when it has one. */
 export function budgetCard(
   entry: ApiAgent,
-  budget: ApiAgentBudget | undefined
+  budget: ApiAgentBudget | undefined,
 ): BudgetCard {
   return {
     pool: entry.pool,
@@ -300,7 +300,7 @@ export function storeValue(value: unknown): string {
 /** The keys of the store, in the order of the service. */
 export function storeRows(
   entries: readonly ApiStoreEntry[],
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
 ): StoreRow[] {
   const today = localDay(new Date(nowMs))
   return entries.map((entry) => {

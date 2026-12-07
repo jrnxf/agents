@@ -1,3 +1,4 @@
+import { query, type Options } from "@anthropic-ai/claude-agent-sdk"
 // The service process of tests/live/kill-resume.live.ts: platform/main.ts
 // with the agents of tests/live/agents. The test kills it with SIGKILL and
 // starts it again on the same database and data dir.
@@ -7,7 +8,6 @@
 // and the query takes the credential and the config dir out of the env of
 // the child.
 import { join } from "node:path"
-import { query, type Options } from "@anthropic-ai/claude-agent-sdk"
 
 import { startService, stopOnSignals } from "@/platform/main"
 import { configDirVariable } from "@/platform/runtime/env"

@@ -78,6 +78,7 @@ export function TicketsSkeleton({ className }: { className?: string }) {
 export function HomeSkeleton() {
   return (
     <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
+      {/* oxlint-disable-next-line react/purity -- the skeleton shows the day of this render */}
       <PageHeader title="Home" sub={nowLabel(new Date())} />
       <div className="min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
         <SectionLabel>Now</SectionLabel>
@@ -95,7 +96,7 @@ export function HomeSkeleton() {
             <div
               className={cn(
                 agentGrid,
-                "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground"
+                "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground",
               )}
             >
               <span>Agent</span>
@@ -161,7 +162,7 @@ function Ghost({
       className={cn(
         "relative whitespace-nowrap select-none",
         className,
-        "text-transparent"
+        "text-transparent",
       )}
     >
       {children}
@@ -253,10 +254,10 @@ export function ScheduleSkeleton() {
   const schedules = known?.reduce(
     (sum, agent) =>
       sum + agent.triggers.filter((t) => t.kind === "schedule").length,
-    0
+    0,
   )
   const none = known?.filter(
-    (agent) => !agent.triggers.some((t) => t.kind === "schedule")
+    (agent) => !agent.triggers.some((t) => t.kind === "schedule"),
   )
   return (
     <div
@@ -264,6 +265,7 @@ export function ScheduleSkeleton() {
       aria-busy
       className="flex h-full min-h-0 flex-col"
     >
+      {/* oxlint-disable-next-line react/purity -- the skeleton shows the day of this render */}
       <PageHeader title="Schedule" sub={nowLabel(new Date())} />
       <div className="@container/schedule min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
         <SectionLabel>Up next</SectionLabel>
@@ -341,7 +343,7 @@ export function MachineSkeleton() {
   // in before this screen in most cases, so the card holds its place.
   const { data: agents } = useAgents()
   const sandboxes = agents?.some(
-    (agent) => agent.kind === "agent" && agent.workspace !== null
+    (agent) => agent.kind === "agent" && agent.workspace !== null,
   )
   return (
     <div
@@ -432,7 +434,7 @@ export function MachineSkeleton() {
                       <Skeleton
                         className={cn(
                           sandboxesCard.meter,
-                          "h-1.5 rounded-full"
+                          "h-1.5 rounded-full",
                         )}
                       />
                     </div>

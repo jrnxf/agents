@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
-import { loadConfig } from "@/platform/config"
-
 import { checkRequest, guardPolicy } from "./guards"
+import { loadConfig } from "@/platform/config"
 
 function policyFor(listenHost: string) {
   const config = loadConfig({
@@ -52,9 +51,9 @@ describe("the ticket API token", () => {
       }),
       guardPolicy(
         loadConfig({ ...base, TICKETS_API_TOKEN: ticketToken }),
-        3000
+        3000,
       ),
-      { acceptsTicketToken: true }
+      { acceptsTicketToken: true },
     )?.status
 
   test("takes only the token that is set, in place of the Origin", () => {

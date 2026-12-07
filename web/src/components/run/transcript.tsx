@@ -1,5 +1,10 @@
-import { cn } from "@/lib/utils"
-import type { ApprovalCardState, TranscriptItem } from "@/api/transcript"
+import { AgentMessage, type ReplyTurn } from "./agent-message"
+import { CallSheetProvider } from "./call-sheet"
+import { PrCard } from "./chat-parts"
+import { StartFailure } from "./failure-view"
+import { MarkerRow } from "./markers"
+import { useAnchorRef } from "./pinned-bar"
+import { RetryCard, type FailureContext } from "./retry-card"
 import {
   Conversation,
   ConversationContent,
@@ -7,13 +12,9 @@ import {
 } from "@/components/ai/conversation"
 import { Message, MessageContent } from "@/components/ai/message"
 import { Shimmer } from "@/components/ai/shimmer"
-import { AgentMessage, type ReplyTurn } from "./agent-message"
-import { CallSheetProvider } from "./call-sheet"
-import { PrCard } from "./chat-parts"
-import { MarkerRow } from "./markers"
-import { useAnchorRef } from "./pinned-bar"
-import { StartFailure } from "./failure-view"
-import { RetryCard, type FailureContext } from "./retry-card"
+import { cn } from "@/lib/utils"
+
+import type { ApprovalCardState, TranscriptItem } from "@/api/transcript"
 
 type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
 
@@ -127,7 +128,7 @@ export function Transcript({
   // request card of the run sits after it. A message of the owner after
   // that reply starts a new one.
   const at = rows.findLastIndex(
-    (row) => (row.type === "reply" && !row.past) || row.type === "user"
+    (row) => (row.type === "reply" && !row.past) || row.type === "user",
   )
   const last = rows[at]?.type === "reply" ? rows[at] : undefined
   const thinkingAlone = thinking && last === undefined

@@ -53,7 +53,7 @@ export function createFakeModelProxy(): FakeModelProxy {
         const agents = new Set(
           [...runs.values()]
             .filter((run) => run.pool === pool)
-            .map((run) => run.agentId)
+            .map((run) => run.agentId),
         )
         let sum = 0
         for (const agentId of agents) sum += pendingUsd.get(agentId) ?? 0

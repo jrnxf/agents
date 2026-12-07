@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import type { ApiMissedSlot, ApiSchedule } from "@platform/http/api-types"
 
 import { missedRows, scheduleRows } from "./schedule-view"
+
+import type { ApiMissedSlot, ApiSchedule } from "@platform/http/api-types"
 
 // The labels are in the zone of the browser, so the tests build each time
 // from local fields. They pass in every zone.
@@ -115,7 +116,7 @@ describe("missedRows", () => {
     // Many slots give a count and the first and last.
     const [many] = missedRows(
       [{ ...notRun, slotCount: 3, lastSlot: "2026-11-26T09:00[Etc/UTC]" }],
-      now
+      now,
     )
     expect(many?.slot).toBe("Thu 07:00")
     expect(many?.title).toBe("No run for 3 slots, until Thu 09:00")

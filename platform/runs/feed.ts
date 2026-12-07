@@ -104,7 +104,7 @@ export function buildFeed(input: FeedInput): Feed {
         reason: missedReason(entry),
       } as ApiFeedEntry,
     })),
-  ].sort((a, b) => b.at - a.at || b.number - a.number)
+  ].toSorted((a, b) => b.at - a.at || b.number - a.number)
 
   const entries = timed
     .map((item) => item.entry)
@@ -125,7 +125,7 @@ function matches(entry: ApiFeedEntry, filter: ApiFeedFilter): boolean {
 
 function countOf(
   runs: readonly ApiRun[],
-  missed: readonly ApiMissedSlots[]
+  missed: readonly ApiMissedSlots[],
 ): ApiFeedCounts {
   const counts = emptyCounts()
   counts.all = runs.length

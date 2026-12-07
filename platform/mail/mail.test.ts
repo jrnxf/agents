@@ -25,17 +25,17 @@ describe("agent mail", () => {
         "",
         "Open the run: https://agents.example.com/runs/r-1",
         "",
-      ].join("\n")
+      ].join("\n"),
     )
   })
 
   test("the text part leaves out what it does not know", () => {
     const text = agentMailText(
       { ...frame, runNumber: undefined, runUrl: undefined },
-      "Body"
+      "Body",
     )
     expect(text).toBe(
-      "daily-digest / run\nDigest sent, 4 items\n2025-11-29 · 07:00 UTC\n\nBody\n"
+      "daily-digest / run\nDigest sent, 4 items\n2025-11-29 · 07:00 UTC\n\nBody\n",
     )
   })
 
@@ -44,8 +44,9 @@ describe("agent mail", () => {
       createElement(AgentMail, {
         ...frame,
         preview: "One · Two",
+        // oxlint-disable-next-line react/no-children-prop -- AgentMail types children as a prop
         children: "The body",
-      })
+      }),
     )
     expect(html).toContain("run #3")
     expect(html).toContain("Digest sent, 4 items")
@@ -58,15 +59,16 @@ describe("agent mail", () => {
         ...frame,
         runUrl: undefined,
         preview: "P",
+        // oxlint-disable-next-line react/no-children-prop -- AgentMail types children as a prop
         children: "The body",
-      })
+      }),
     )
     expect(bare).not.toMatch(/<a[\s>]/)
   })
 
   test("a run link matches the route of the run view", () => {
     expect(runLink("https://agents.example.com", "a b/c")).toBe(
-      "https://agents.example.com/runs/a%20b%2Fc"
+      "https://agents.example.com/runs/a%20b%2Fc",
     )
   })
 })

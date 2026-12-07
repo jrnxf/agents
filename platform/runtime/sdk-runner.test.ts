@@ -17,19 +17,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
-import type { SDKMessage, SessionStore } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod"
-
-import {
-  defineAgent,
-  defineTool,
-  manual,
-  type AgentDefinition,
-  type ToolContext,
-} from "@/platform/define"
-import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
-import { until } from "@/tests/support/service-process"
-import { recordedSteps } from "@/tests/support/fake-claude-steps"
 
 import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import { createEventMapper, type MapperState } from "./map-events"
@@ -41,9 +29,22 @@ import {
   type Runner,
 } from "./runner"
 import { runnerContract, type Scenario } from "./runner-contract"
-import type { AttachedProcess } from "../sandbox/types"
 import { CLAUDE_PATH, type RunContainer } from "./sandboxed"
 import { createSdkRunner, type SdkRunnerDeps } from "./sdk-runner"
+import {
+  defineAgent,
+  defineTool,
+  manual,
+  type AgentDefinition,
+  type ToolContext,
+} from "@/platform/define"
+import { recordedSteps } from "@/tests/support/fake-claude-steps"
+import { until } from "@/tests/support/service-process"
+
+import type { SDKMessage, SessionStore } from "@anthropic-ai/claude-agent-sdk"
+
+import type { AttachedProcess } from "../sandbox/types"
+import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 const fakePath = join(import.meta.dir, "..", "..", "tests", "support")
@@ -150,7 +151,7 @@ function fake(steps: FakeStep[], options: { lifecycle?: boolean } = {}) {
   writeFileSync(scriptPath, JSON.stringify(script))
   writeFileSync(
     executable,
-    `#!/bin/sh\nexec "${process.execPath}" "${join(fakePath, "fake-claude.ts")}" "${scriptPath}" "$@"\n`
+    `#!/bin/sh\nexec "${process.execPath}" "${join(fakePath, "fake-claude.ts")}" "${scriptPath}" "$@"\n`,
   )
   chmodSync(executable, 0o755)
   return {
@@ -182,7 +183,7 @@ function fake(steps: FakeStep[], options: { lifecycle?: boolean } = {}) {
             throw error
           }
         },
-        5_000
+        5_000,
       )
     },
   }
@@ -190,7 +191,7 @@ function fake(steps: FakeStep[], options: { lifecycle?: boolean } = {}) {
 
 function runner(
   fakeClaude: ReturnType<typeof fake>,
-  deps: Partial<SdkRunnerDeps> = {}
+  deps: Partial<SdkRunnerDeps> = {},
 ) {
   return createSdkRunner({
     sessionStore: store,
@@ -206,7 +207,7 @@ function runner(
 // Reads every event, and calls `onEvent` on each one as it comes.
 async function drain(
   handle: RunHandle,
-  onEvent: (event: PlatformEvent) => void = () => {}
+  onEvent: (event: PlatformEvent) => void = () => {},
 ): Promise<{ events: PlatformEvent[]; outcome: RunOutcome }> {
   const events: PlatformEvent[] = []
   for await (const event of handle.events) {
@@ -226,7 +227,7 @@ const steerTypes = new Set(["steer", "steer.read", "steer.remove"])
 function lastResult(events: PlatformEvent[]): ResultEvent & { seq: number } {
   const results = events.filter(
     (event): event is ResultEvent & { seq: number } =>
-      isStored(event) && event.type === "result"
+      isStored(event) && event.type === "result",
   )
   const last = results.at(-1)
   if (!last) throw new Error("no result event")
@@ -273,10 +274,10 @@ const readGroceries: FakeStep = {
 function lineOf(
   name: string,
   match: (message: SDKMessage) => boolean,
-  nth = 0
+  nth = 0,
 ): number {
   const lines = load(name).flatMap((message, at) =>
-    match(message) ? [at] : []
+    match(message) ? [at] : [],
   )
   const at = lines[nth]
   if (at === undefined) throw new Error(`${name} has no such line`)
@@ -321,7 +322,7 @@ function scenarioScript(scenario: Scenario): {
         start: held(
           "text",
           lineOf("text", (message) => message.type === "result"),
-          { type: "wait_queued" }
+          { type: "wait_queued" },
         ),
       }
     case "answer-cut":
@@ -418,7 +419,7 @@ describe("SdkRunner and the CLI", () => {
         decide: () => ({ decision: "allow" }),
         sessionId: first.outcome.sessionId ?? "",
         mapperState: first.outcome.mapperState,
-      })
+      }),
     )
     // The handler gets the input without the reason that the model gave.
     expect(calls.map((call) => call.input)).toEqual([
@@ -442,7 +443,7 @@ describe("SdkRunner and the CLI", () => {
         sessionId: first.outcome.sessionId ?? "",
         mapperState: first.outcome.mapperState,
         forkSession: true,
-      })
+      }),
     )
     expect(resumed?.log()[0]?.argv).toContain("--fork-session")
   }, 10_000)
@@ -479,11 +480,11 @@ describe("SdkRunner and the CLI", () => {
       await acting
       const log = claude.log()
       expect(
-        log.filter((entry) => entry.kind === "control").map((e) => e.subtype)
+        log.filter((entry) => entry.kind === "control").map((e) => e.subtype),
       ).toContain("cancel_async_message")
       expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
     },
-    10_000
+    10_000,
   )
 
   test("two interrupts at once send the child one interrupt request and start one grace timer, and the child ends with no abort", async () => {
@@ -510,7 +511,7 @@ describe("SdkRunner and the CLI", () => {
       expect(timers).toHaveLength(1)
       const log = claude.log()
       expect(log.filter((entry) => entry.subtype === "interrupt")).toHaveLength(
-        1
+        1,
       )
       expect(log.at(-2)).toEqual({ kind: "eof" })
       expect(log.at(-1)).toEqual({ kind: "exit", code: 0 })
@@ -534,7 +535,7 @@ describe("SdkRunner", () => {
         agent: demoAgent,
         run: { id: "run-0002" },
         context,
-      })
+      }),
     )
     expect(outcome.status).toBe("finished")
     expect(calls).toEqual([
@@ -570,7 +571,7 @@ describe("SdkRunner", () => {
       { type: "fixture", file: "tool-call.jsonl", from: 1 },
     ])
     const { events, outcome } = await drain(
-      runner(claude).start({ agent, run: { id: "run-0003" }, context })
+      runner(claude).start({ agent, run: { id: "run-0003" }, context }),
     )
     expect(calls).toEqual([])
     expect(claude.log().some((entry) => entry.kind === "tool")).toBe(false)
@@ -600,10 +601,10 @@ describe("SdkRunner", () => {
         agent: plainAgent,
         run: { id: "run-0005" },
         context,
-      })
+      }),
     )
     expect(
-      events.filter((event) => event.type === "mirror_error")
+      events.filter((event) => event.type === "mirror_error"),
     ).toHaveLength(2)
     expect(events).toEqual(mapped("mirror-error"))
     expect(outcome.status).toBe("finished")
@@ -626,7 +627,7 @@ describe("SdkRunner", () => {
         agent: plainAgent,
         run: { id: "run-0006" },
         context,
-      })
+      }),
     )
     expect(outcome.status).toBe("finished")
     const kinds = claude.log().map((entry) => entry.kind)
@@ -652,7 +653,7 @@ describe("SdkRunner", () => {
         agent: plainAgent,
         run: { id: "run-0035" },
         context,
-      })
+      }),
     )
     expect(outcome.status).toBe("failed")
     if (outcome.status !== "failed") return
@@ -686,7 +687,7 @@ describe("SdkRunner", () => {
         agent: plainAgent,
         run: { id: "run-0036" },
         context,
-      })
+      }),
     )
     expect(outcome.status).toBe("failed")
     if (outcome.status !== "failed") return
@@ -741,7 +742,7 @@ describe("SdkRunner", () => {
       expect(outcome.status).toBe("interrupted")
       await claude.gone()
     },
-    10_000
+    10_000,
   )
 
   // Bug: a defer while a background subagent worked did not pause the run.
@@ -783,10 +784,10 @@ describe("SdkRunner", () => {
           agent: demoAgent,
           run: { id: "run-0039" },
           context,
-        })
+        }),
       )
       expect(outcome.status).toBe("deferred")
-    }
+    },
   )
 
   // Bug: the start result of a background Agent call ended the live output
@@ -868,20 +869,20 @@ describe("SdkRunner", () => {
         run: { id: "run-0037" },
         context,
         container,
-      })
+      }),
     )
     expect(outcome.status).toBe("finished")
     const step = events.find(
       (event) =>
-        event.type === "step.start" && event.toolUseId === "toolu_fixture_09"
+        event.type === "step.start" && event.toolUseId === "toolu_fixture_09",
     )
     expect(step).toBeDefined()
     expect(
       events.filter(
         (event) =>
           event.type === "tool.output" &&
-          event.step === (step as { step: number }).step
-      )
+          event.step === (step as { step: number }).step,
+      ),
     ).not.toEqual([])
   })
 
@@ -898,7 +899,7 @@ describe("SdkRunner", () => {
         agent: demoAgent,
         run: { id: "run-0007" },
         context,
-      })
+      }),
     )
     expect(outcome.status).toBe("failed")
     if (outcome.status !== "failed") return
@@ -921,7 +922,7 @@ describe("SdkRunner", () => {
         agent: plainAgent,
         run: { id: "run-0008" },
         context,
-      })
+      }),
     )
     expect(outcome.status).toBe("failed")
     if (outcome.status !== "failed") return
@@ -945,7 +946,7 @@ describe("SdkRunner", () => {
         agent: plainAgent,
         run: { id: "run-0009" },
         context,
-      })
+      }),
     )
     expect(outcome.status).toBe("failed")
     if (outcome.status !== "failed" || outcome.failure.kind !== "process") {
@@ -968,13 +969,13 @@ describe("SdkRunner", () => {
         agent: plainAgent,
         run: { id: "run-0048" },
         context,
-      })
+      }),
     )
     if (outcome.status !== "failed" || outcome.failure.kind !== "process") {
       throw new Error(`expected a process failure, got ${outcome.status}`)
     }
     expect(outcome.failure.detail).toMatch(
-      /^Claude Code: \d+\.\d+\.\d+, bundled with the Agent SDK$/m
+      /^Claude Code: \d+\.\d+\.\d+, bundled with the Agent SDK$/m,
     )
   })
 
@@ -1014,7 +1015,7 @@ describe("SdkRunner", () => {
         agent: demoAgent,
         run: { id: "run-0023" },
         context,
-      })
+      }),
     )
     // The failure stays the reason, and the run is not marked interrupted.
     expect(outcome.status).toBe("failed")
@@ -1027,14 +1028,14 @@ describe("SdkRunner", () => {
       facts: { layer: "tool", status: null },
     })
     const steps = events.flatMap((event) =>
-      "step" in event && typeof event.step === "number" ? [event.step] : []
+      "step" in event && typeof event.step === "number" ? [event.step] : [],
     )
     expect(Math.max(...steps)).toBe(1)
     expect(events.filter((event) => event.type === "step.start")).toHaveLength(
-      1
+      1,
     )
     expect(
-      events.find((event) => event.type === "step.end" && event.step === 1)
+      events.find((event) => event.type === "step.end" && event.step === 1),
     ).toMatchObject({ status: "error" })
     expect(events.find((event) => event.type === "tool.result")).toMatchObject({
       step: 1,
@@ -1042,7 +1043,7 @@ describe("SdkRunner", () => {
     })
     expect(outcome.mapperState.nextStep).toBe(2)
     expect(
-      claude.log().filter((entry) => entry.kind === "control")
+      claude.log().filter((entry) => entry.kind === "control"),
     ).toContainEqual({ kind: "control", subtype: "interrupt" })
   })
 
@@ -1070,7 +1071,7 @@ describe("SdkRunner", () => {
         { type: "wait_user" },
         { type: "fixture", file: "text.jsonl", from: 2 },
       ],
-      { lifecycle: false }
+      { lifecycle: false },
     )
     const handle = runner(claude).start({
       agent: plainAgent,
@@ -1088,7 +1089,7 @@ describe("SdkRunner", () => {
       seq: expect.any(Number),
     })
     expect(types.indexOf("steer.read")).toBeLessThan(
-      types.indexOf("step.start")
+      types.indexOf("step.start"),
     )
   })
 
@@ -1134,7 +1135,7 @@ describe("SdkRunner", () => {
           ? [entry.label]
           : entry.kind === "user"
             ? userTexts([entry])
-            : []
+            : [],
       )
     expect(order).toEqual([
       "Read the note groceries.",
@@ -1143,7 +1144,7 @@ describe("SdkRunner", () => {
       "Also the sea.",
     ])
     expect(events.filter((event) => event.type === "steer.read")).toHaveLength(
-      2
+      2,
     )
   })
 
@@ -1194,7 +1195,7 @@ describe("SdkRunner", () => {
           ? [entry.label]
           : entry.kind === "user"
             ? userTexts([entry])
-            : []
+            : [],
       )
     expect(order).toEqual([
       "Read the note groceries.",
@@ -1204,8 +1205,8 @@ describe("SdkRunner", () => {
     ])
     const slash = claude.log().filter((entry) => entry.kind === "user")[1]
     const blocks = (
-      slash?.message as { message: { content: { type: string }[] } }
-    ).message.content.map((block) => block.type)
+      slash?.message as { message: { content: { type: string }[] } } | undefined
+    )?.message.content.map((block) => block.type)
     expect(blocks).toEqual(["image", "text"])
   })
 
@@ -1269,13 +1270,13 @@ describe("SdkRunner", () => {
       expect(outcome.status).toBe("interrupted")
       expect(outcome.result).toBeNull()
       expect(
-        claude.log().filter((entry) => entry.subtype === "interrupt")
+        claude.log().filter((entry) => entry.subtype === "interrupt"),
       ).toHaveLength(1)
       // The run ends when the output of the child ends. Its parent takes
       // the dead child out of the process table a moment later.
       await claude.gone()
     },
-    10_000
+    10_000,
   )
 
   test("a stop for a deploy kills the child at once, with no SDK interrupt", async () => {
@@ -1301,7 +1302,7 @@ describe("SdkRunner", () => {
     // No interrupt request, so the CLI writes no end of the turn into the
     // transcript, and the next start resumes the session as it was.
     expect(
-      claude.log().filter((entry) => entry.subtype === "interrupt")
+      claude.log().filter((entry) => entry.subtype === "interrupt"),
     ).toHaveLength(0)
     expect(() => handle.steer("too late")).toThrow(RunNotLiveError)
   }, 10_000)
@@ -1450,7 +1451,7 @@ describe("SdkRunner steer waits", () => {
     const closed = await Promise.race([
       script.promptEnded.then(() => true),
       new Promise<boolean>((resolve) =>
-        setTimeout(() => resolve(false), 3_000)
+        setTimeout(() => resolve(false), 3_000),
       ),
     ])
     script.end()
@@ -1504,7 +1505,7 @@ describe("SdkRunner model and effort", () => {
     const mapperState = createEventMapper({ now }).state()
     await drain(sdk.start(input))
     await drain(
-      sdk.resume({ ...input, sessionId: fixtureSession, mapperState })
+      sdk.resume({ ...input, sessionId: fixtureSession, mapperState }),
     )
     await drain(
       sdk.resume({
@@ -1513,7 +1514,7 @@ describe("SdkRunner model and effort", () => {
         mapperState,
         forkSession: true,
         prompt: "Now add a test.",
-      })
+      }),
     )
     expect(
       seen.map((options) => ({
@@ -1521,7 +1522,7 @@ describe("SdkRunner model and effort", () => {
         effort: options.effort,
         small: options.env?.ANTHROPIC_SMALL_FAST_MODEL,
         fork: options.forkSession === true,
-      }))
+      })),
     ).toEqual([
       {
         model: "claude-sonnet-5-5",

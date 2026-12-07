@@ -1,7 +1,6 @@
+import { expect, test, type APIRequestContext } from "@playwright/test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-
-import { expect, test, type APIRequestContext } from "@playwright/test"
 
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
@@ -14,7 +13,7 @@ const planStart = "Here is the plan for the week."
 function finalText(): string {
   const lines = readFileSync(
     join(import.meta.dirname, "../tests/fixtures/sdk/notes-plan.jsonl"),
-    "utf8"
+    "utf8",
   )
     .split("\n")
     .filter((line) => line !== "")
@@ -74,7 +73,7 @@ test("text shows while the model writes it", async ({ page, request }) => {
   })
   await expect(text).toHaveText(finalText())
   await expect(
-    page.locator("[data-slot=run-header]").getByText("Run finished")
+    page.locator("[data-slot=run-header]").getByText("Run finished"),
   ).toBeVisible()
 })
 

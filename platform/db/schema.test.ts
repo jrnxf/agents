@@ -51,11 +51,11 @@ test.each(tables.map((table) => [getTableConfig(table).name, table]))(
        WHERE a.attrelid = to_regclass($1) AND a.attnum > 0
          AND NOT a.attisdropped
        ORDER BY a.attname`,
-      [`public.${name}`]
+      [`public.${name}`],
     )
     const config = getTableConfig(table as PgTable)
     const keyed = new Set(
-      config.primaryKeys.flatMap((key) => key.columns.map((c) => c.name))
+      config.primaryKeys.flatMap((key) => key.columns.map((c) => c.name)),
     )
     const declared = config.columns
       .map((column) => ({
@@ -68,9 +68,9 @@ test.each(tables.map((table) => [getTableConfig(table).name, table]))(
         not_null: column.notNull,
         primary: column.primary || keyed.has(column.name),
       }))
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .toSorted((a, b) => a.name.localeCompare(b.name))
     expect(declared).toEqual(
-      rows.map((row) => ({ ...row, type: row.type.replaceAll(" ", "") }))
+      rows.map((row) => ({ ...row, type: row.type.replaceAll(" ", "") })),
     )
-  }
+  },
 )

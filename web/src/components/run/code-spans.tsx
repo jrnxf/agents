@@ -18,6 +18,6 @@ export function CodeSpans({ text }: { text: string }) {
       </code>
     ) : (
       <Fragment key={i}>{part}</Fragment>
-    )
+    ),
   )
 }

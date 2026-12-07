@@ -13,13 +13,6 @@
 // ensureSchema), the table name is fixed, entries are json and not jsonb, and
 // a repeated uuid is stored once. The migration says why.
 
-import type {
-  SessionKey,
-  SessionStore,
-  SessionStoreEntry,
-} from "@anthropic-ai/claude-agent-sdk"
-
-import type { Db } from "../db/pool"
 import {
   deleteSessionEntries,
   insertSessionEntries,
@@ -27,6 +20,14 @@ import {
   selectSessions,
   selectSessionSubpaths,
 } from "../db/sessions"
+
+import type {
+  SessionKey,
+  SessionStore,
+  SessionStoreEntry,
+} from "@anthropic-ai/claude-agent-sdk"
+
+import type { Db } from "../db/pool"
 
 /**
  * Pass it as `sessionStore` to `query()` with `sessionStoreFlush: "eager"`.
@@ -48,7 +49,7 @@ export class PostgresSessionStore implements SessionStore {
   }
 
   async listSessions(
-    projectKey: string
+    projectKey: string,
   ): Promise<Array<{ sessionId: string; mtime: number }>> {
     return selectSessions(this.db, projectKey)
   }

@@ -5,8 +5,6 @@
 
 import cronstrue from "cronstrue"
 
-import type { ScheduleTrigger } from "../define"
-import { listMissedSlots } from "../db/triggers"
 import {
   addScheduleSkip,
   listLateScheduleRuns,
@@ -15,10 +13,7 @@ import {
   removeScheduleSkip,
   setSchedulePaused,
 } from "../db/schedule"
-import type { RunRecord } from "../db/runs"
-import type { Db } from "../db/pool"
-import type { Registry } from "../registry"
-import type { Executor } from "../runs/executor"
+import { listMissedSlots } from "../db/triggers"
 import {
   parseScheduleId,
   scheduleId,
@@ -26,6 +21,12 @@ import {
   slotsBetween,
   type ScheduleItem,
 } from "./schedule"
+
+import type { Db } from "../db/pool"
+import type { RunRecord } from "../db/runs"
+import type { ScheduleTrigger } from "../define"
+import type { Registry } from "../registry"
+import type { Executor } from "../runs/executor"
 import type { LocalSlot } from "./slots"
 
 const MINUTE = 60_000
@@ -127,7 +128,7 @@ export function cronInWords(trigger: {
 export function upcomingSlots(
   trigger: ScheduleTrigger,
   from: number,
-  count: number
+  count: number,
 ): LocalSlot[] {
   let found: LocalSlot[] = []
   for (const days of [2, 30, 366]) {
@@ -170,12 +171,12 @@ export function createScheduleControls(deps: {
         : scheduleItems(deps.registry).find(
             (candidate) =>
               candidate.agentId === parsed.agentId &&
-              candidate.index === parsed.index
+              candidate.index === parsed.index,
           )
     if (item === undefined) {
       throw new ScheduleControlError(
         "not_found",
-        `No schedule with id "${id}".`
+        `No schedule with id "${id}".`,
       )
     }
     return item
@@ -200,7 +201,7 @@ export function createScheduleControls(deps: {
   function viewOf(
     item: ScheduleItem,
     state: { paused: Set<string>; skips: Map<string, Set<string>> },
-    at: Date
+    at: Date,
   ): ScheduleView {
     const id = scheduleId(item)
     const skipped = state.skips.get(id) ?? new Set<string>()
@@ -298,7 +299,7 @@ export function createScheduleControls(deps: {
           .map((agent) => ({
             agentId: agent.id,
             triggers: agent.triggers.flatMap((trigger) =>
-              trigger.kind === "schedule" ? [] : [trigger.kind]
+              trigger.kind === "schedule" ? [] : [trigger.kind],
             ),
           })),
         missed,
@@ -324,12 +325,12 @@ export function createScheduleControls(deps: {
       const slot = upcomingSlots(
         item.trigger,
         now().getTime(),
-        skipped.size + 1
+        skipped.size + 1,
       ).find((candidate) => !skipped.has(candidate.key))
       if (slot === undefined) {
         throw new ScheduleControlError(
           "no_slot",
-          "This schedule has no slot to skip."
+          "This schedule has no slot to skip.",
         )
       }
       await addScheduleSkip(deps.db, item, slot.key)
@@ -341,7 +342,7 @@ export function createScheduleControls(deps: {
       if (!(await removeScheduleSkip(deps.db, item, slotKey))) {
         throw new ScheduleControlError(
           "no_skip",
-          "This slot has no skip to take back. It may have passed."
+          "This slot has no skip to take back. It may have passed.",
         )
       }
       return viewById(id)

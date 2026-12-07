@@ -1,11 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { createRun } from "./runs"
@@ -17,6 +11,11 @@ import {
   setDeliveryRun,
   setSlotRun,
 } from "./triggers"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
 
 let postgres: TestPostgres
 let db: Db
@@ -37,14 +36,14 @@ const unique = (name: string) => `${name}-${++counter}`
 
 function newRun(
   agentId: string,
-  trigger: { kind: "schedule" | "webhook"; detail: Record<string, string> }
+  trigger: { kind: "schedule" | "webhook"; detail: Record<string, string> },
 ) {
   return createRun(db, { agentId, trigger, title: "T", pool: "api" })
 }
 
 const takeOver = (table: "schedule_slots" | "webhook_deliveries") =>
   db.query(
-    `UPDATE ${table} SET claimed_at = now() - interval '1 hour' WHERE run_id IS NULL`
+    `UPDATE ${table} SET claimed_at = now() - interval '1 hour' WHERE run_id IS NULL`,
   )
 
 describe("the claim of a schedule slot", () => {
@@ -55,7 +54,7 @@ describe("the claim of a schedule slot", () => {
     // The claim is old and has no run, so the next job takes it over.
     await db.query(
       "UPDATE schedule_slots SET claimed_at = now() - interval '1 hour' WHERE agent_id = $1",
-      [agent]
+      [agent],
     )
     const newToken = await claimSlot(db, agent, "2026-06-10T07:00[UTC]")
     expect(newToken).not.toBeNull()
@@ -77,7 +76,7 @@ describe("the claim of a schedule slot", () => {
     await releaseSlot(db, agent, "k", token ?? "")
     const rows = await db.query(
       "SELECT 1 FROM schedule_slots WHERE agent_id = $1",
-      [agent]
+      [agent],
     )
     expect(rows).toHaveLength(1)
   })
@@ -96,7 +95,7 @@ describe("the claim of a schedule slot", () => {
     const run = await newRun(agent, { kind: "schedule", detail: { slot: "k" } })
     await setSlotRun(db, agent, "k", run.id)
     await expect(
-      db.query("DELETE FROM runs WHERE id = $1", [run.id])
+      db.query("DELETE FROM runs WHERE id = $1", [run.id]),
     ).rejects.toMatchObject({ code: "23503" })
     expect(await claimSlot(db, agent, "k")).toBeNull()
   })
@@ -145,7 +144,7 @@ describe("the claim of a webhook delivery", () => {
     })
     await setDeliveryRun(db, agent, "d1", run.id)
     await expect(
-      db.query("DELETE FROM runs WHERE id = $1", [run.id])
+      db.query("DELETE FROM runs WHERE id = $1", [run.id]),
     ).rejects.toMatchObject({ code: "23503" })
     expect(await claimDelivery(db, agent, "d1")).toEqual({
       claimed: false,

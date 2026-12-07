@@ -3,9 +3,8 @@
 // or link-local address, so a model cannot read services on the network of the
 // host or a cloud metadata address. An agent file can allow single hosts.
 
-import { lookup } from "node:dns/promises"
-
 import ipaddr from "ipaddr.js"
+import { lookup } from "node:dns/promises"
 
 import type { FetchFunction } from "./fetch"
 
@@ -101,7 +100,7 @@ function isRedirect(status: number): boolean {
  * still pass.
  */
 export function createGuardedFetch(
-  options: GuardedFetchOptions
+  options: GuardedFetchOptions,
 ): FetchFunction {
   const doFetch = options.fetch ?? globalThis.fetch
   const resolve = options.resolve ?? defaultResolver
@@ -109,13 +108,13 @@ export function createGuardedFetch(
     (options.allowHosts ?? []).map((host) => {
       const lower = host.toLowerCase()
       return lower.startsWith("[") ? lower.slice(1, -1) : lower
-    })
+    }),
   )
 
   async function check(url: URL): Promise<void> {
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new Error(
-        `${options.tool} reads only http and https URLs: ${url.protocol} is not allowed.`
+        `${options.tool} reads only http and https URLs: ${url.protocol} is not allowed.`,
       )
     }
     const host = hostOf(url)
@@ -124,7 +123,7 @@ export function createGuardedFetch(
     const bad = addresses.find(isBlockedAddress)
     if (bad !== undefined) {
       throw new Error(
-        `${options.tool} does not read private or loopback addresses: ${host} resolves to ${bad}. An agent can allow a host with allowHosts.`
+        `${options.tool} does not read private or loopback addresses: ${host} resolves to ${bad}. An agent can allow a host with allowHosts.`,
       )
     }
   }
@@ -143,7 +142,7 @@ export function createGuardedFetch(
       await response.body?.cancel()
       if (hops >= redirectLimit) {
         throw new Error(
-          `${options.tool} followed more than ${redirectLimit} redirects from ${start}.`
+          `${options.tool} followed more than ${redirectLimit} redirects from ${start}.`,
         )
       }
       url = new URL(location, url)

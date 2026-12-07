@@ -23,7 +23,7 @@ export type Db = {
    */
   query: <Row extends QueryResultRow>(
     text: string,
-    values?: unknown[]
+    values?: unknown[],
   ) => Promise<Row[]>
   /** Ends the pool. It returns when every connection is closed. */
   close: () => Promise<void>
@@ -36,7 +36,7 @@ export function createDb(
   options: {
     onError?: (error: Error) => void
     pool?: Pick<PoolConfig, "application_name" | "max">
-  } = {}
+  } = {},
 ): Db {
   const pool = new Pool({ ...options.pool, connectionString: databaseUrl })
   // An idle client can fail when the server restarts. Without a listener the
@@ -59,8 +59,8 @@ export function createDb(
     orm: drizzle({ client: pool, schema }),
     query: async <Row extends QueryResultRow>(
       text: string,
-      values?: unknown[]
-      // eslint-disable-next-line agents/no-raw-sql -- the db.query helper
+      values?: unknown[],
+      // oxlint-disable-next-line agents/no-raw-sql -- the db.query helper
     ) => (await pool.query<Row>(text, values)).rows,
     close: async () => {
       await pool.end()

@@ -39,7 +39,7 @@ export type GitHubWrite = WriteKey & {
 /** The GitHub record of the workspace row of a run, or null with no row. */
 export async function readGitHubRecord(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<GitHubRecord | null> {
   const rows = await run(
     db.orm
@@ -51,7 +51,7 @@ export async function readGitHubRecord(
         pushedCommit: workspaces.pushedCommit,
       })
       .from(workspaces)
-      .where(eq(workspaces.runId, runId))
+      .where(eq(workspaces.runId, runId)),
   )
   return rows[0] ?? null
 }
@@ -73,7 +73,7 @@ function toWrite(row: typeof githubWrites.$inferSelect): GitHubWrite {
 /** Stores the write record of a move before the move (step 7). */
 export async function insertGitHubWrite(
   db: Db,
-  write: Omit<GitHubWrite, "done">
+  write: Omit<GitHubWrite, "done">,
 ): Promise<void> {
   await run(
     db.orm.insert(githubWrites).values({
@@ -85,14 +85,14 @@ export async function insertGitHubWrite(
       importCommit: write.importCommit,
       beforeOid: write.beforeOid,
       afterOid: write.afterOid,
-    })
+    }),
   )
 }
 
 /** The write record of one call attempt, or null. */
 export async function getGitHubWrite(
   db: Db,
-  key: WriteKey
+  key: WriteKey,
 ): Promise<GitHubWrite | null> {
   const rows = await run(
     db.orm
@@ -102,9 +102,9 @@ export async function getGitHubWrite(
         and(
           eq(githubWrites.runId, key.runId),
           eq(githubWrites.toolUseId, key.toolUseId),
-          eq(githubWrites.attempt, key.attempt)
-        )
-      )
+          eq(githubWrites.attempt, key.attempt),
+        ),
+      ),
   )
   return rows[0] === undefined ? null : toWrite(rows[0])
 }
@@ -116,7 +116,7 @@ export async function getGitHubWrite(
  */
 export async function findLateWrite(
   db: Db,
-  target: { repository: string; branch: string; afterOid: string }
+  target: { repository: string; branch: string; afterOid: string },
 ): Promise<GitHubWrite | null> {
   const rows = await run(
     db.orm
@@ -127,11 +127,11 @@ export async function findLateWrite(
           eq(githubWrites.repository, target.repository),
           eq(githubWrites.branch, target.branch),
           eq(githubWrites.afterOid, target.afterOid),
-          isNull(githubWrites.doneAt)
-        )
+          isNull(githubWrites.doneAt),
+        ),
       )
       .orderBy(desc(githubWrites.createdAt))
-      .limit(1)
+      .limit(1),
   )
   return rows[0] === undefined ? null : toWrite(rows[0])
 }
@@ -146,7 +146,7 @@ export async function landGitHubWrite(
   db: Db,
   runId: string,
   write: GitHubWrite,
-  options: { keepPushedCommit: boolean } = { keepPushedCommit: false }
+  options: { keepPushedCommit: boolean } = { keepPushedCommit: false },
 ): Promise<void> {
   await inTransaction(db, async (client) => {
     const tx = ormOf(client)
@@ -159,9 +159,9 @@ export async function landGitHubWrite(
             eq(githubWrites.runId, write.runId),
             eq(githubWrites.toolUseId, write.toolUseId),
             eq(githubWrites.attempt, write.attempt),
-            isNull(githubWrites.doneAt)
-          )
-        )
+            isNull(githubWrites.doneAt),
+          ),
+        ),
     )
     await run(
       tx
@@ -173,7 +173,7 @@ export async function landGitHubWrite(
             : { pushedCommit: write.importCommit }),
           repository: sql`coalesce(${workspaces.repository}, ${write.repository})`,
         })
-        .where(eq(workspaces.runId, runId))
+        .where(eq(workspaces.runId, runId)),
     )
   })
 }
@@ -182,12 +182,12 @@ export async function landGitHubWrite(
 export async function setPullRequest(
   db: Db,
   runId: string,
-  pullRequest: number
+  pullRequest: number,
 ): Promise<void> {
   await run(
     db.orm
       .update(workspaces)
       .set({ pullRequest })
-      .where(eq(workspaces.runId, runId))
+      .where(eq(workspaces.runId, runId)),
   )
 }

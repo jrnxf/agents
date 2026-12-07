@@ -1,6 +1,5 @@
-import * as React from "react"
 import { useNavigate } from "@tanstack/react-router"
-import type { RetryRunRequest } from "@platform/http/api-types"
+import * as React from "react"
 
 import {
   approvalNote,
@@ -9,6 +8,9 @@ import {
   type NoteBaseline,
 } from "@/api/approval-note"
 import { useAnswerApproval, useRetryRun } from "@/api/queries"
+
+import type { RetryRunRequest } from "@platform/http/api-types"
+
 import type { StreamStep } from "@/api/sse"
 
 export type Decision = "approve" | "deny"
@@ -74,7 +76,7 @@ export function RunControlsProvider({
         { approvalId, decision, ...(note === null ? {} : { note }) },
         // The composer keeps its text when the answer fails, and when the
         // text was not a note.
-        { onSuccess: () => note !== null && setDraft("") }
+        { onSuccess: () => note !== null && setDraft("") },
       )
     },
     answering:
@@ -98,7 +100,7 @@ export function RunControlsProvider({
         {
           onSuccess: ({ run }) =>
             void navigate({ to: "/runs/$runId", params: { runId: run.id } }),
-        }
+        },
       )
     },
     retrying: retry.isPending ? (retry.variables?.from ?? null) : null,

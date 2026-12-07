@@ -24,30 +24,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { Subprocess } from "bun"
 
-import { createApprovals } from "@/platform/controls/approvals"
-import { createCanceller } from "@/platform/controls/cancel"
-import { listApprovals } from "@/platform/db/approvals"
-import { migrate } from "@/platform/db/migrate"
-import { readModelSpend } from "@/platform/db/model-requests"
-import { getWorkspace } from "@/platform/db/workspaces"
-import { createDb, type Db } from "@/platform/db/pool"
-import {
-  createRun,
-  getRun,
-  readEventsAfter,
-  type RunRecord,
-} from "@/platform/db/runs"
-import type { StoredEvent } from "@/platform/runtime/events"
-import { CLAUDE_CONFIG_DIR, CLAUDE_HOME } from "@/platform/runtime/sandboxed"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-import { spawnService, until } from "@/tests/support/service-process"
-import { testInstance } from "@/tests/support/sandbox"
 import {
   babelAgent,
   backgroundEndAgent,
@@ -69,6 +46,31 @@ import {
   type Peaks,
   type SandboxStep,
 } from "./sandbox-harness"
+import { createApprovals } from "@/platform/controls/approvals"
+import { createCanceller } from "@/platform/controls/cancel"
+import { listApprovals } from "@/platform/db/approvals"
+import { migrate } from "@/platform/db/migrate"
+import { readModelSpend } from "@/platform/db/model-requests"
+import { createDb, type Db } from "@/platform/db/pool"
+import {
+  createRun,
+  getRun,
+  readEventsAfter,
+  type RunRecord,
+} from "@/platform/db/runs"
+import { getWorkspace } from "@/platform/db/workspaces"
+import { CLAUDE_CONFIG_DIR, CLAUDE_HOME } from "@/platform/runtime/sandboxed"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { testInstance } from "@/tests/support/sandbox"
+import { spawnService, until } from "@/tests/support/service-process"
+
+import type { Subprocess } from "bun"
+
+import type { StoredEvent } from "@/platform/runtime/events"
 
 const token = planToken()
 const live = token === undefined ? describe.skip : describe
@@ -157,7 +159,7 @@ afterAll(async () => {
 
 async function totalSpend(): Promise<number> {
   const rows = await db.query<{ usd: string | null }>(
-    "SELECT sum(cost_usd) AS usd FROM model_requests"
+    "SELECT sum(cost_usd) AS usd FROM model_requests",
   )
   return Number(rows[0]?.usd ?? 0)
 }
@@ -165,7 +167,7 @@ async function totalSpend(): Promise<number> {
 async function settled(
   runId: string,
   states: string[],
-  ms = 300_000
+  ms = 300_000,
 ): Promise<RunRecord> {
   return until(
     `the run ${runId} in ${states.join(" or ")}`,
@@ -173,7 +175,7 @@ async function settled(
       const run = await getRun(db, runId)
       return run !== null && states.includes(run.state) ? run : null
     },
-    ms
+    ms,
   )
 }
 
@@ -190,7 +192,7 @@ const eventsOf = (runId: string) => readEventsAfter(db, runId, 0)
 
 function calls(events: StoredEvent[], name: RegExp) {
   return events.filter(
-    (event) => event.type === "tool.input" && name.test(event.toolName)
+    (event) => event.type === "tool.input" && name.test(event.toolName),
   )
 }
 
@@ -208,10 +210,10 @@ async function report(name: string, runId: string, extra = "") {
             ? `Bash(${String(event.input.command).slice(0, 60)})`
             : event.toolName,
         ]
-      : []
+      : [],
   )
   console.log(
-    `${name}: ${spend.usd.toFixed(4)} USD in ${spend.requests} requests${extra}, tools ${JSON.stringify(tools)}`
+    `${name}: ${spend.usd.toFixed(4)} USD in ${spend.requests} requests${extra}, tools ${JSON.stringify(tools)}`,
   )
 }
 
@@ -244,14 +246,14 @@ live("the sandbox path of design B, live", () => {
     expect(harness.repo.pulls).toEqual([])
     await createApprovals({ db, executor: harness.executor }).answer(
       approval?.id ?? "",
-      { decision: "approve" }
+      { decision: "approve" },
     )
     const run = await settled(id, ["succeeded", "failed"])
     const found: Peaks = peaks.stop()
     await report(
       "coder",
       id,
-      `, pids.peak ${found.pidsPeak}, memory.peak ${found.memoryPeakMb} MiB`
+      `, pids.peak ${found.pidsPeak}, memory.peak ${found.memoryPeakMb} MiB`,
     )
     expect(run.failureMessage ?? null).toBeNull()
     expect(run.state).toBe("succeeded")
@@ -266,7 +268,7 @@ live("the sandbox path of design B, live", () => {
     // The approved commit is in the mirror of the service. pr.open makes
     // one new commit with its tree on GitHub.
     expect(harness.repo.git(["rev-parse", `${head}^{tree}`])).toBe(
-      mirrorTree(dataDir, approval?.commit ?? "")
+      mirrorTree(dataDir, approval?.commit ?? ""),
     )
     expect(harness.repo.git(["show", `${head}:src/sum.ts`])).toContain("a + b")
     expect(found.pidsPeak).toBeLessThan(512)
@@ -278,17 +280,17 @@ live("the sandbox path of design B, live", () => {
     await report("cap", id)
     expect(run.state).toBe("failed")
     expect(run.failureMessage).toBe(
-      "The run reached its model spend limit of 0.01 USD."
+      "The run reached its model spend limit of 0.01 USD.",
     )
     const refused = await db.query<{ refusal: string }>(
       "SELECT refusal FROM model_requests WHERE run_id = $1 AND refusal = 'cap'",
-      [id]
+      [id],
     )
     expect(refused.length).toBeGreaterThan(0)
     // The run row holds the cost of the records of the proxy.
     expect((await getRun(db, id))?.costUsd).toBeCloseTo(
       (await readModelSpend(db, id)).usd,
-      6
+      6,
     )
   }, 300_000)
 
@@ -309,9 +311,9 @@ live("the sandbox path of design B, live", () => {
         calls(await eventsOf(id), /^Bash$/).some(
           (event) =>
             event.type === "tool.input" &&
-            String(event.input.command).includes("Bun.sleep(90000)")
+            String(event.input.command).includes("Bun.sleep(90000)"),
         ) || null,
-      240_000
+      240_000,
     )
     await Bun.sleep(3000)
     const before = processesOf(id)
@@ -320,16 +322,16 @@ live("the sandbox path of design B, live", () => {
       .catch((error: unknown) => console.log(`cancel: ${String(error)}`))
     const run = await settled(id, ["cancelled", "failed", "succeeded"])
     const results = (await eventsOf(id)).flatMap((event) =>
-      event.type === "tool.result" ? [event.output.slice(0, 160)] : []
+      event.type === "tool.result" ? [event.output.slice(0, 160)] : [],
     )
     await report(
       "background at a cancel",
       id,
-      `, results ${JSON.stringify(results)}`
+      `, results ${JSON.stringify(results)}`,
     )
     const steps = seen.filter((one) => one.runId === id)
     console.log(
-      `background at a cancel: before ${JSON.stringify(before)}, steps ${JSON.stringify(steps)}`
+      `background at a cancel: before ${JSON.stringify(before)}, steps ${JSON.stringify(steps)}`,
     )
     expect(run.state).toBe("cancelled")
   }, 300_000)
@@ -369,9 +371,9 @@ live("a hard kill of the service during a command (6.5)", () => {
         calls(await eventsOf(id), /^Bash$/).some(
           (event) =>
             event.type === "tool.input" &&
-            String(event.input.command).includes("Bun.sleep(25000)")
+            String(event.input.command).includes("Bun.sleep(25000)"),
         ) || null,
-      240_000
+      240_000,
     )
     await Bun.sleep(3000)
     const sessionBefore = (await getWorkspace(db, id))?.sessionId
@@ -386,7 +388,7 @@ live("a hard kill of the service during a command (6.5)", () => {
     await report(
       "kill",
       id,
-      `, left after the kill ${JSON.stringify(left)}, order ${JSON.stringify(order)}`
+      `, left after the kill ${JSON.stringify(left)}, order ${JSON.stringify(order)}`,
     )
     second.process.kill("SIGTERM")
     await second.process.exited
@@ -430,7 +432,7 @@ const hasBabel =
       await harness.sandbox.copyVolume(
         "bench-golden-babel",
         run.id,
-        workspace.image
+        workspace.image,
       )
       const { memoryMb, cpus, pids, diskGb } = workspace.limits
       await harness.sandbox.create(run.id, {
@@ -453,7 +455,7 @@ const hasBabel =
                 `mkdir -p ${CLAUDE_HOME} ${CLAUDE_CONFIG_DIR} && exec "$0" "$@"`,
                 ...command,
               ],
-              options
+              options,
             ),
           proxyEnv: model.env,
           branch: "main",
@@ -468,14 +470,14 @@ const hasBabel =
       await report(
         "babel",
         run.id,
-        `, memory.peak ${found.memoryPeakMb} MiB, max anon ${found.maxAnonMb} MiB, pids.peak ${found.pidsPeak}, oom_kill ${found.oomKills}, ${found.samples} samples, outcome ${outcome.status}, text ${JSON.stringify(text.slice(0, 200))}`
+        `, memory.peak ${found.memoryPeakMb} MiB, max anon ${found.maxAnonMb} MiB, pids.peak ${found.pidsPeak}, oom_kill ${found.oomKills}, ${found.samples} samples, outcome ${outcome.status}, text ${JSON.stringify(text.slice(0, 200))}`,
       )
       await harness.modelProxy.close(run.id)
       await harness.sandbox.remove(run.id)
       expect(outcome.status).toBe("finished")
       expect(found.oomKills).toBe(0)
     }, 900_000)
-  }
+  },
 )
 
 // A last guard: the token is in no event of any run.

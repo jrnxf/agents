@@ -2,13 +2,11 @@
 // Atom feed and returns its items with a stable id, a title, a link and a
 // date. It has a read effect and shares the size and time limits of `fetch`.
 
-import { createHash } from "node:crypto"
-
-import { parseFeed } from "feedsmith"
-import { z } from "zod"
-
 import { defineTool } from "@jrnxf/agents/define"
 import { createGuardedFetch, fetchLimits, readBody } from "@jrnxf/agents/tools"
+import { parseFeed } from "feedsmith"
+import { createHash } from "node:crypto"
+import { z } from "zod"
 
 export const rssLimits = {
   defaultItems: 20,
@@ -45,7 +43,7 @@ const input = z.object({
     .max(rssLimits.maxItems)
     .default(rssLimits.defaultItems)
     .describe(
-      `The most items to return. The default is ${rssLimits.defaultItems}. The feed order is kept.`
+      `The most items to return. The default is ${rssLimits.defaultItems}. The feed order is kept.`,
     ),
 })
 
@@ -74,7 +72,7 @@ function makeId(
   explicit: string | null,
   link: string | null,
   title: string | null,
-  date: string | null
+  date: string | null,
 ): string | null {
   if (explicit !== null) return explicit
   if (link !== null) return link
@@ -89,7 +87,7 @@ function item(
   explicit: string | undefined,
   link: string | undefined,
   title: string | undefined,
-  date: unknown
+  date: unknown,
 ): FeedItem | null {
   const linkText = clean(link)
   const titleText = clean(title)
@@ -111,7 +109,7 @@ function parse(body: string, url: string): Parsed {
   } catch (error) {
     throw new Error(
       `${url} is not a valid RSS or Atom feed: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error }
+      { cause: error },
     )
   }
   if (parsed.format === "rss") {
@@ -127,7 +125,7 @@ function parse(body: string, url: string): Parsed {
           entry.guid?.value,
           entry.link,
           entry.title,
-          entry.pubDate
+          entry.pubDate,
         )
         return made ? [made] : []
       }),
@@ -146,23 +144,23 @@ function parse(body: string, url: string): Parsed {
           entry.id,
           pickLink(entry.links),
           entry.title?.value,
-          entry.published ?? entry.updated
+          entry.published ?? entry.updated,
         )
         return made ? [made] : []
       }),
     }
   }
   throw new Error(
-    `${url} is a ${parsed.format} feed. This tool reads RSS and Atom only.`
+    `${url} is a ${parsed.format} feed. This tool reads RSS and Atom only.`,
   )
 }
 
 // The alternate link points at the page. A link with no rel means the same.
 function pickLink(
-  links: readonly { href?: string; rel?: string }[] | undefined
+  links: readonly { href?: string; rel?: string }[] | undefined,
 ): string | undefined {
   const page = links?.find(
-    (link) => link.href && (link.rel === undefined || link.rel === "alternate")
+    (link) => link.href && (link.rel === undefined || link.rel === "alternate"),
   )
   return page?.href
 }
@@ -197,7 +195,7 @@ export function createRssFetchTool(options: RssFetchToolOptions = {}) {
         if (signal.aborted) {
           throw new Error(
             `${args.url} did not answer within ${timeoutMs} ms.`,
-            { cause: error }
+            { cause: error },
           )
         }
         throw error

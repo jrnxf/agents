@@ -1,7 +1,3 @@
-// The Schedule screen (spec 7): what runs when. "Up next" lists each
-// schedule with the wait, the cron in words and its controls. Under it are
-// the slots that the service missed in the last 7 days.
-import * as React from "react"
 import { Link, useNavigate } from "@tanstack/react-router"
 import {
   CirclePlayIcon,
@@ -10,9 +6,11 @@ import {
   PlayIcon,
   SkipForwardIcon,
 } from "lucide-react"
+// The Schedule screen (spec 7): what runs when. "Up next" lists each
+// schedule with the wait, the cron in words and its controls. Under it are
+// the slots that the service missed in the last 7 days.
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type { ApiUnscheduled } from "@platform/http/api-types"
 import { nowLabel } from "@/api/home-view"
 import {
   useAgents,
@@ -44,6 +42,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useMinute } from "@/hooks/use-minute"
+import { cn } from "@/lib/utils"
+
+import type { ApiUnscheduled } from "@platform/http/api-types"
 
 /** The columns of a row: the time, the words, the buttons. */
 export const scheduleGrid =
@@ -147,7 +148,7 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
           className={cn(
             "block truncate font-medium num",
             row.paused && "font-normal text-muted-foreground",
-            row.broken && "text-destructive"
+            row.broken && "text-destructive",
           )}
         >
           {row.countdown}
@@ -167,7 +168,7 @@ function ScheduleLine({ row }: { row: ScheduleRow }) {
           <span
             className={cn(
               "shrink-0 font-mono",
-              row.skipNote && "hidden @xl/schedule:inline"
+              row.skipNote && "hidden @xl/schedule:inline",
             )}
           >
             {row.cron}
@@ -272,7 +273,7 @@ function NoScheduleLine({ entry }: { entry: ApiUnscheduled }) {
   const { agentId, triggers } = entry
   const broken = useAgents().data?.some(
     (agent) =>
-      agent.kind === "agent" && agent.id === agentId && agent.missingEnv
+      agent.kind === "agent" && agent.id === agentId && agent.missingEnv,
   )
   return (
     <div
@@ -314,7 +315,7 @@ function MissedLine({ row }: { row: MissedRow }) {
         <span
           className={cn(
             "block truncate font-medium",
-            row.kind === "skipped" ? "text-muted-foreground" : "text-attn"
+            row.kind === "skipped" ? "text-muted-foreground" : "text-attn",
           )}
         >
           {row.label}

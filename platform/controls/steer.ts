@@ -6,7 +6,6 @@
 
 import { randomUUID, type UUID } from "node:crypto"
 
-import type { Attachments } from "../attachments/service"
 import { toRef, type AttachmentRecord } from "../db/attachments"
 import {
   getRun,
@@ -14,12 +13,14 @@ import {
   RunNotInStateError,
   type RunRecord,
 } from "../db/runs"
-import type { Db } from "../db/pool"
 import { readHeldSteer, readSteerIds } from "../db/steers"
-import type { Executor } from "../runs/executor"
 import { isTerminalState } from "../runs/lifecycle"
-import type { NoteEvent } from "../runtime/events"
 import { RunNotLiveError } from "../runtime/runner"
+
+import type { Attachments } from "../attachments/service"
+import type { Db } from "../db/pool"
+import type { Executor } from "../runs/executor"
+import type { NoteEvent } from "../runtime/events"
 
 export type SteerFailure =
   | "bad_request"
@@ -59,7 +60,7 @@ export type Steerer = {
   steer(
     runId: string,
     text: string,
-    attachments?: readonly string[]
+    attachments?: readonly string[],
   ): Promise<SteerResult>
   /**
    * Takes a steer back before the model reads it. A repeat after a remove
@@ -123,7 +124,7 @@ export function createSteerer(deps: {
   // The id of the steer comes first, so its rows name it.
   async function claim(
     run: RunRecord,
-    ids: readonly string[]
+    ids: readonly string[],
   ): Promise<{ id: UUID; records: AttachmentRecord[] } | null> {
     if (ids.length === 0) return null
     if (deps.attachments === undefined) {
@@ -138,7 +139,7 @@ export function createSteerer(deps: {
   // it wrote leave the sandbox, so the agent cannot read them (spec 5.5).
   async function release(
     runId: string,
-    claimed: { id: string } | null
+    claimed: { id: string } | null,
   ): Promise<void> {
     if (claimed === null) return
     await deps.attachments?.release(runId, [claimed.id])
@@ -152,7 +153,7 @@ export function createSteerer(deps: {
     if (isTerminalState(run.state)) {
       return new SteerError(
         "not_live",
-        `The run already ended as ${run.state}.`
+        `The run already ended as ${run.state}.`,
       )
     }
     return new SteerError("not_live", "The run takes no more messages.")
@@ -175,7 +176,7 @@ export function createSteerer(deps: {
       if (text.length > maxSteerLength) {
         throw new SteerError(
           "bad_request",
-          `The message is longer than ${maxSteerLength} characters.`
+          `The message is longer than ${maxSteerLength} characters.`,
         )
       }
       for (let round = 0; round < maxRounds; round++) {
@@ -188,7 +189,7 @@ export function createSteerer(deps: {
               text,
               claimed === null
                 ? undefined
-                : { id: claimed.id, attachments: claimed.records.map(toRef) }
+                : { id: claimed.id, attachments: claimed.records.map(toRef) },
             )
             return { id: note.id, kind: "note" }
           } catch (error) {
@@ -205,7 +206,7 @@ export function createSteerer(deps: {
             text,
             claimed === null || service === undefined
               ? undefined
-              : () => service.forSteer(run, claimed.id, claimed.records)
+              : () => service.forSteer(run, claimed.id, claimed.records),
           )
           if (accepted === null) throw notLive(run)
           return { id: accepted.id, kind: "steer" }
@@ -237,7 +238,7 @@ export function createSteerer(deps: {
         case "dropped":
           throw new SteerError(
             "dropped",
-            "The run gave its last answer before the model read the message."
+            "The run gave its last answer before the model read the message.",
           )
         case "not_found":
           throw new SteerError("not_found", `No steer with id "${steerId}".`)
@@ -268,7 +269,7 @@ export function createSteerer(deps: {
           if (imagesOnly && images.length === 0) {
             throw new SteerError(
               "files_gone",
-              "The images of this message are gone, so it cannot go again."
+              "The images of this message are gone, so it cannot go again.",
             )
           }
           answer = await executor.sendNow(runId, steerId, {
@@ -289,12 +290,12 @@ export function createSteerer(deps: {
         case "dropped":
           throw new SteerError(
             "dropped",
-            "The run gave its last answer before the model read the message."
+            "The run gave its last answer before the model read the message.",
           )
         case "in_flight":
           throw new SteerError(
             "in_flight",
-            "Another Send now waits for the turn in flight to stop."
+            "Another Send now waits for the turn in flight to stop.",
           )
         case "not_live":
           throw new SteerError("not_live", "The run takes no more messages.")

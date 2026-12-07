@@ -193,7 +193,7 @@ test("an answer that only a zod refine rejects ends the run as in production", a
 test("an answer passes or fails the result check as it does in the CLI", async () => {
   const priced = (
     id: string,
-    result: z.ZodType<{ sentence: string; price: number }>
+    result: z.ZodType<{ sentence: string; price: number }>,
   ) =>
     defineAgent({
       id,
@@ -223,7 +223,7 @@ test("an answer passes or fails the result check as it does in the CLI", async (
   })
   try {
     const runs = await Promise.all(
-      agents.map((agent) => platform.start(agent.id))
+      agents.map((agent) => platform.start(agent.id)),
     )
     expect(runs.map((run) => run.state)).toEqual([
       "succeeded",
@@ -281,7 +281,7 @@ test("a script can start a run and wait for it, and fails at once with no free s
     })
     crowd = 4
     const crowdRuns = await Promise.all(
-      Array.from({ length: crowd }, () => platform.start(parent.id))
+      Array.from({ length: crowd }, () => platform.start(parent.id)),
     )
     for (const run of crowdRuns) {
       expect(run.state).toBe("failed")
@@ -360,13 +360,13 @@ test("starts from scripts take the free slots one by one, and a run that ended f
       resultSentence: "succeeded succeeded",
     })
     const parents = await Promise.all(
-      Array.from({ length: 3 }, () => platform.start(parent.id))
+      Array.from({ length: 3 }, () => platform.start(parent.id)),
     )
-    const sentences = parents.map((run) => run.resultSentence ?? "").sort()
+    const sentences = parents.map((run) => run.resultSentence ?? "").toSorted()
     expect(sentences).toHaveLength(3)
     expect(sentences.filter((s) => s === "succeeded")).toHaveLength(1)
     expect(
-      sentences.filter((s) => s.includes("No run slot is free"))
+      sentences.filter((s) => s.includes("No run slot is free")),
     ).toHaveLength(2)
   } finally {
     release()
@@ -381,7 +381,7 @@ test("starts from scripts take the free slots one by one, and a run that ended f
 test("a start cannot take the slot of a run that a script fires", async () => {
   const agent = (
     id: string,
-    triggers: Parameters<typeof defineAgent>[0]["triggers"]
+    triggers: Parameters<typeof defineAgent>[0]["triggers"],
   ) =>
     defineAgent({
       id,
@@ -434,7 +434,7 @@ test("a start cannot take the slot of a run that a script fires", async () => {
     await firing
     const all = Promise.all([...first, platform.start(holder.id)])
     const stalled = new Promise<"stalled">((resolve) =>
-      setTimeout(() => resolve("stalled"), 3000)
+      setTimeout(() => resolve("stalled"), 3000),
     )
     const runs = await Promise.race([all, stalled])
     expect(runs).not.toBe("stalled")
@@ -484,7 +484,7 @@ test("a slot with a bad date throws and takes no run slot", async () => {
   try {
     for (let i = 0; i < 3; i += 1) {
       await expect(platform.runSlot(dated.id, "not a date")).rejects.toThrow(
-        'The slot time "not a date" is not a valid date.'
+        'The slot time "not a date" is not a valid date.',
       )
     }
     const run = await platform.start(parent.id)
@@ -577,7 +577,7 @@ test("close stops runs whose script never ends, settles their starts, and their 
   const gate = new Promise<void>((resolve) => (release = resolve))
   let report: (value: { call: Promise<unknown> }) => void = () => {}
   const later = new Promise<{ call: Promise<unknown> }>(
-    (resolve) => (report = resolve)
+    (resolve) => (report = resolve),
   )
   const platform = await startTestPlatform({
     postgres,
@@ -593,10 +593,10 @@ test("close stops runs whose script never ends, settles their starts, and their 
   })
   const starts = Array.from({ length: 5 }, () => platform.start(stuck.id))
   const settled = starts.map(() => false)
-  starts.forEach((start, index) => {
+  for (const [index, start] of starts.entries()) {
     const mark = () => (settled[index] = true)
     start.then(mark, mark)
-  })
+  }
   try {
     await live
     await platform.close()

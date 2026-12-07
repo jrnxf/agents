@@ -13,39 +13,15 @@ import {
   test,
 } from "bun:test"
 
-import { loadConfig } from "@/platform/config"
-import {
-  defineAgent,
-  manual as manualTrigger,
-  type Agent,
-} from "@/platform/define"
-import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool"
-import { fakeMirrors } from "@/tests/support/mirrors"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { listChain } from "../db/chains"
 import { beginToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, readEventsAfter, type RunRecord } from "../db/runs"
 import { getWorkspace, markWorkspaceRemoved } from "../db/workspaces"
-import type { ApiError } from "../http/api-types"
 import { startServer } from "../http/server"
-import type { Registry } from "../registry"
-import type { Mirrors } from "../repo/mirror"
 import { createExecutor, type Executor } from "../runs/executor"
-import type { PlatformEvent } from "../runtime/events"
 import { createFakeRunner } from "../runtime/fake-runner"
-import type {
-  ResumeRunInput,
-  RunHandle,
-  RunOutcome,
-  Runner,
-} from "../runtime/runner"
 import {
   createFakeSandbox,
   type Egress,
@@ -55,6 +31,30 @@ import {
 import { sweep, type SweeperDeps } from "../sandbox/sweeper"
 import { ChatRefusedError, createFollowUps } from "./follow-up"
 import { createRetrier } from "./retry"
+import { loadConfig } from "@/platform/config"
+import {
+  defineAgent,
+  manual as manualTrigger,
+  type Agent,
+} from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool"
+import { fakeMirrors } from "@/tests/support/mirrors"
+
+import type { ApiError } from "../http/api-types"
+import type { Registry } from "../registry"
+import type { Mirrors } from "../repo/mirror"
+import type { PlatformEvent } from "../runtime/events"
+import type {
+  ResumeRunInput,
+  RunHandle,
+  RunOutcome,
+  Runner,
+} from "../runtime/runner"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -185,7 +185,7 @@ function chatSetup(options: ChatOptions = {}) {
         await fake.writeFile(
           runId,
           work,
-          new TextEncoder().encode(`made by ${runId}`)
+          new TextEncoder().encode(`made by ${runId}`),
         )
       }
       world.seen.set(runId, text(await fake.readFile(runId, work)))
@@ -264,7 +264,7 @@ function chatSetup(options: ChatOptions = {}) {
 // interrupts it, as a stop of the service in the first turn leaves it.
 function stalled(
   input: ResumeRunInput,
-  at: "run.start" | "step.start"
+  at: "run.start" | "step.start",
 ): RunHandle {
   const sessionId = crypto.randomUUID()
   const { nextStep } = input.mapperState
@@ -323,7 +323,7 @@ async function mustGet(runId: string): Promise<RunRecord> {
 /** A run of the chat agent to its end. A note makes it fail at step 4. */
 async function endedRun(
   executor: Executor,
-  failingNote: string | null = null
+  failingNote: string | null = null,
 ): Promise<RunRecord> {
   failOn.note = failingNote
   const run = await executor.submit({
@@ -360,7 +360,7 @@ describe("a follow-up", () => {
 
     const queued = await chat.followUps.followUp(
       source.id,
-      "  Add a test for the plan.  "
+      "  Add a test for the plan.  ",
     )
     expect(queued).toMatchObject({
       trigger: { kind: "followup", detail: null },
@@ -468,10 +468,10 @@ describe("a follow-up", () => {
         other(),
       ])
       const created = results.flatMap((result) =>
-        result.status === "fulfilled" ? [result.value.id] : []
+        result.status === "fulfilled" ? [result.value.id] : [],
       )
       const refused = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : []
+        result.status === "rejected" ? [result.reason] : [],
       )
       expect(created).toHaveLength(1)
       expect(refused).toHaveLength(1)
@@ -490,7 +490,7 @@ describe("a follow-up", () => {
     // A keep time that ends in a minute.
     await db.query(
       "UPDATE workspaces SET keep_until = now() + interval '1 minute' WHERE run_id = $1",
-      [source.id]
+      [source.id],
     )
     const first = await chat.followUps.followUp(source.id, "Do this.")
     await chat.executor.idle()
@@ -498,7 +498,7 @@ describe("a follow-up", () => {
     expect(failed.state).toBe("failed")
     const kept = await getWorkspace(db, source.id)
     expect(kept).toMatchObject({ state: "kept", heldBy: null })
-    const dayAfterEnd = (failed.endedAt?.getTime() ?? 0) + 24 * 3600_000
+    const dayAfterEnd = (failed.endedAt?.getTime() ?? 0) + 24 * 3_600_000
     expect(kept?.keepUntil?.getTime()).toBeGreaterThanOrEqual(dayAfterEnd)
 
     const second = await chat.followUps.followUp(source.id, "Do this again.")
@@ -553,7 +553,7 @@ describe("the source of a follow-up", () => {
     const source = await endedRun(chat.executor)
     await db.query(
       "UPDATE workspaces SET keep_until = now() - interval '1 day' WHERE run_id = $1",
-      [source.id]
+      [source.id],
     )
     chat.refs.push(source.id)
 
@@ -581,9 +581,9 @@ describe("the source of a follow-up", () => {
     await waitFor(
       async () =>
         (await readEventsAfter(db, queued.id, 0)).some(
-          (event) => event.type === "run.start"
+          (event) => event.type === "run.start",
         ),
-      "the start of the fork"
+      "the start of the fork",
     )
     expect(await first.executor.suspend()).toEqual([queued.id])
 
@@ -618,9 +618,9 @@ describe("the source of a follow-up", () => {
     await waitFor(
       async () =>
         (await readEventsAfter(db, queued.id, 0)).some(
-          (event) => event.type === "run.start"
+          (event) => event.type === "run.start",
         ),
-      "the start of the fork"
+      "the start of the fork",
     )
     // The handler wrote its call, and the stop came before the stream stored
     // its step.
@@ -657,7 +657,7 @@ describe("the source of a follow-up", () => {
     const queued = await first.followUps.followUp(source.id, "Do this.")
     await waitFor(
       async () => (await getWorkspace(db, source.id))?.state === "removed",
-      "the cleanup at the checkpoint"
+      "the cleanup at the checkpoint",
     )
     expect(await first.executor.suspend()).toEqual([queued.id])
 
@@ -702,7 +702,7 @@ describe("the follow-up route", () => {
             "content-type": "application/json",
           },
           body: JSON.stringify({ text: "Go on." }),
-        }
+        },
       )
       expect(response.status).toBe(409)
       return ((await response.json()) as ApiError).error.code
@@ -740,7 +740,7 @@ describe("the follow-up route", () => {
       // A row from before the service recorded its repository.
       await db.query(
         "UPDATE workspaces SET repository = NULL WHERE run_id = $1",
-        [moved.id]
+        [moved.id],
       )
       expect(await refusalOf(moved.id)).toBe("repository_changed")
 

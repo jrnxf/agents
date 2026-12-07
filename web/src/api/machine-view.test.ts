@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import type { ApiMachineSample } from "@platform/http/api-types"
 
 import {
   diskState,
@@ -9,6 +8,8 @@ import {
   uptimeLine,
   uptimeWords,
 } from "./machine-view"
+
+import type { ApiMachineSample } from "@platform/http/api-types"
 
 const GIB = 1024 ** 3
 const MIB = 1024 ** 2
@@ -69,7 +70,7 @@ describe("sparkline", () => {
         sample(60, { load1: 1 }),
       ],
       (s) => s.load1,
-      { ...span, buckets: 3, zero: true }
+      { ...span, buckets: 3, zero: true },
     )
     // The parts stand from left to right. The line keeps 4 from each edge.
     expect(path.line).toBe("M0.0 36.0L50.0 4.0L100.0 20.0")
@@ -78,7 +79,7 @@ describe("sparkline", () => {
   test("many samples that jump give a calm line, not a comb", () => {
     // 5 minutes apart, low and high in turn: each part keeps its peak.
     const samples = Array.from({ length: 13 }, (_, i) =>
-      sample(i * 5, { load1: i % 2 ? 2 : 0.2 })
+      sample(i * 5, { load1: i % 2 ? 2 : 0.2 }),
     )
     const path = sparkline(samples, (s) => s.load1, {
       ...span,
@@ -95,10 +96,10 @@ describe("sparkline", () => {
     ]
     const options = { ...span, buckets: 2, zero: true }
     expect(sparkline(two, (s) => s.load1, options).line).toBe(
-      "M0.0 4.0L100.0 14.7"
+      "M0.0 4.0L100.0 14.7",
     )
     expect(
-      sparkline(two, (s) => s.load1, { ...options, keep: "min" }).line
+      sparkline(two, (s) => s.load1, { ...options, keep: "min" }).line,
     ).toBe("M0.0 4.0L100.0 20.0")
   })
 
@@ -122,7 +123,7 @@ describe("sparkline", () => {
     const zeros = sparkline(
       [sample(0, { load1: 0 }), sample(59, { load1: 0 })],
       (s) => s.load1,
-      { ...span, buckets: 2, zero: true }
+      { ...span, buckets: 2, zero: true },
     )
     expect(zeros.line).toBe("M0.0 36.0L100.0 36.0")
     // A trend that changes by under a tenth stays near the middle.
@@ -133,7 +134,7 @@ describe("sparkline", () => {
           sample(59, { freeMemoryBytes: second }),
         ],
         (s) => s.freeMemoryBytes,
-        { ...span, buckets: 2 }
+        { ...span, buckets: 2 },
       ).line
     expect(memory(101)).toBe("M0.0 21.6L100.0 18.4")
     // A change over a tenth takes the whole box.
@@ -142,7 +143,7 @@ describe("sparkline", () => {
     const low = sparkline(
       [sample(0, { load1: 0.5 }), sample(59, { load1: 0.5 })],
       (s) => s.load1,
-      { ...span, buckets: 2, zero: true, top: 1 }
+      { ...span, buckets: 2, zero: true, top: 1 },
     )
     expect(low.line).toBe("M0.0 20.0L100.0 20.0")
   })
@@ -151,7 +152,7 @@ describe("sparkline", () => {
     const path = sparkline(
       [sample(0), sample(10), sample(40), sample(50)],
       (s) => s.load1,
-      { ...span, buckets: 6 }
+      { ...span, buckets: 6 },
     )
     expect(path.line).toBe("M0.0 20.0L20.0 20.0M80.0 20.0L100.0 20.0")
     const nulls = sparkline(
@@ -161,7 +162,7 @@ describe("sparkline", () => {
         sample(50, { diskFreeBytes: 3 }),
       ],
       (s) => s.diskFreeBytes,
-      { ...span, buckets: 3 }
+      { ...span, buckets: 3 },
     )
     expect(nulls.line.match(/M/g)?.length).toBe(2)
     // No sample gives no path.
@@ -227,26 +228,26 @@ describe("uptimeLine", () => {
   test("the line drops from the last sample to the start of the service", () => {
     const samples = [...each5(0, 10), ...each5(40, 60)]
     expect(uptimeLine(samples, { ...span, startedAtMs: minute(38) })).toBe(
-      "M0.0 8L16.7 8L19.7 32L60.3 32L63.3 8L100.0 8"
+      "M0.0 8L16.7 8L19.7 32L60.3 32L63.3 8L100.0 8",
     )
     // With no start in the window, the gap in the samples is the stop.
     expect(uptimeLine(samples, { ...span, startedAtMs: longAgo })).toBe(
-      "M0.0 8L16.7 8L19.7 32L63.7 32L66.7 8L100.0 8"
+      "M0.0 8L16.7 8L19.7 32L63.7 32L66.7 8L100.0 8",
     )
     // No stop is one flat line in the middle.
     expect(uptimeLine(each5(0, 60), { ...span, startedAtMs: longAgo })).toBe(
-      "M0.0 20L100.0 20"
+      "M0.0 20L100.0 20",
     )
     // A start after the last sample ends the stop.
     expect(uptimeLine(each5(0, 30), { ...span, startedAtMs: minute(50) })).toBe(
-      "M0.0 8L50.0 8L53.0 32L80.3 32L83.3 8L100.0 8"
+      "M0.0 8L50.0 8L53.0 32L80.3 32L83.3 8L100.0 8",
     )
     // The time before the first start has no line.
     expect(
-      uptimeLine(each5(30, 60), { ...span, startedAtMs: minute(28) })
+      uptimeLine(each5(30, 60), { ...span, startedAtMs: minute(28) }),
     ).toBe("M46.7 20L100.0 20")
     expect(uptimeLine([], { ...span, startedAtMs: minute(45) })).toBe(
-      "M75.0 20L100.0 20"
+      "M75.0 20L100.0 20",
     )
     // No sample and no start in the window give no line.
     expect(uptimeLine([], { ...span, startedAtMs: longAgo })).toBe("")
@@ -254,7 +255,7 @@ describe("uptimeLine", () => {
 
   test("a restart with no hole in the samples still shows as a dip", () => {
     expect(uptimeLine(each5(0, 60), { ...span, startedAtMs: minute(32) })).toBe(
-      "M0.0 8L47.7 8L50.7 32L52.7 32L55.7 8L100.0 8"
+      "M0.0 8L47.7 8L50.7 32L52.7 32L55.7 8L100.0 8",
     )
   })
 })

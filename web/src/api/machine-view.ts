@@ -88,7 +88,7 @@ function byPart(
   samples: ApiMachineSample[],
   pick: (sample: ApiMachineSample) => number | null,
   { endMs, windowMs, buckets }: Window & { buckets: number },
-  keep: "max" | "min"
+  keep: "max" | "min",
 ): (number | null)[] {
   const start = endMs - windowMs
   const parts: (number | null)[] = Array.from({ length: buckets }, () => null)
@@ -98,7 +98,7 @@ function byPart(
     if (value === null || at < start || at > endMs) continue
     const index = Math.min(
       buckets - 1,
-      Math.floor(((at - start) / windowMs) * buckets)
+      Math.floor(((at - start) / windowMs) * buckets),
     )
     const before = parts[index] ?? null
     parts[index] =
@@ -122,7 +122,7 @@ function byPart(
 export function sparkline(
   samples: ApiMachineSample[],
   pick: (sample: ApiMachineSample) => number | null,
-  { keep = "max", zero = false, top = 0, ...span }: SparkOptions
+  { keep = "max", zero = false, top = 0, ...span }: SparkOptions,
 ): { line: string; area: string } {
   const parts = byPart(samples, pick, span, keep)
   const values = parts.flatMap((value) => (value === null ? [] : [value]))
@@ -147,11 +147,11 @@ export function sparkline(
     span.buckets === 1 ? 100 : (index / (span.buckets - 1)) * 100
 
   const pieces: { x: number; y: number }[][] = []
-  parts.forEach((value, index) => {
-    if (value === null) return
+  for (const [index, value] of parts.entries()) {
+    if (value === null) continue
     if (index === 0 || parts[index - 1] === null) pieces.push([])
-    pieces[pieces.length - 1]?.push({ x: x(index), y: y(value) })
-  })
+    pieces.at(-1)?.push({ x: x(index), y: y(value) })
+  }
   const line = pieces
     .map((piece) => {
       const first = piece[0]
@@ -165,7 +165,7 @@ export function sparkline(
   const area = pieces
     .map((piece) => {
       const first = piece[0]
-      const end = piece[piece.length - 1]
+      const end = piece.at(-1)
       if (!first || !end) return ""
       return `M${f(first.x)} 40.0${piece.map((p) => `L${f(p.x)} ${f(p.y)}`).join("")}L${f(end.x)} 40.0Z`
     })
@@ -183,12 +183,12 @@ export function sparkline(
 export function sparkBars(
   samples: ApiMachineSample[],
   pick: (sample: ApiMachineSample) => number | null,
-  { top = 1, ...span }: Window & { buckets: number; top?: number }
+  { top = 1, ...span }: Window & { buckets: number; top?: number },
 ): (number | null)[] {
   const peaks = byPart(samples, pick, span, "max")
   const highest = Math.max(top, ...peaks.map((peak) => peak ?? 0))
   return peaks.map((peak) =>
-    peak === null ? null : highest === 0 ? 0 : peak / highest
+    peak === null ? null : highest === 0 ? 0 : peak / highest,
   )
 }
 
@@ -216,7 +216,7 @@ export function uptimeLine(
     windowMs,
     gapMs,
     startedAtMs,
-  }: Window & { gapMs: number; startedAtMs: number }
+  }: Window & { gapMs: number; startedAtMs: number },
 ): string {
   const start = endMs - windowMs
   const times = samples
@@ -225,7 +225,7 @@ export function uptimeLine(
   // The stretches in which the service ran, as [from, to] in ms.
   const runs: [number, number][] = []
   for (const at of times) {
-    const run = runs[runs.length - 1]
+    const run = runs.at(-1)
     // The service started between the sample before and this one.
     const started =
       startedAtMs <= at && (run ? run[1] < startedAtMs : start <= startedAtMs)
@@ -235,7 +235,7 @@ export function uptimeLine(
       run[1] = at
     }
   }
-  const last = runs[runs.length - 1]
+  const last = runs.at(-1)
   if (last === undefined) {
     if (startedAtMs < start || startedAtMs > endMs) return ""
     runs.push([startedAtMs, endMs])
@@ -263,7 +263,7 @@ export function uptimeLine(
       if (left - down < LEAST_DIP) {
         const middle = Math.min(
           100 - LEAST_DIP / 2,
-          Math.max(LEAST_DIP / 2, (down + left) / 2)
+          Math.max(LEAST_DIP / 2, (down + left) / 2),
         )
         down = middle - LEAST_DIP / 2
         left = middle + LEAST_DIP / 2

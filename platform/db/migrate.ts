@@ -1,6 +1,5 @@
-import { fileURLToPath } from "node:url"
-
 import { runner } from "node-pg-migrate"
+import { fileURLToPath } from "node:url"
 
 const migrationsDir = fileURLToPath(new URL("./migrations", import.meta.url))
 

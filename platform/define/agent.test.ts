@@ -62,7 +62,7 @@ describe("defineAgent", () => {
 
   test("a policy key without a tool fails and names agent and field", () => {
     const message = failure(() =>
-      defineAgent({ ...base, policy: { "kv.get": "auto" } })
+      defineAgent({ ...base, policy: { "kv.get": "auto" } }),
     )
     expect(message).toContain("daily-digest")
     expect(message).toContain("policy")
@@ -71,7 +71,7 @@ describe("defineAgent", () => {
 
   test("two tools with one name fail", () => {
     const message = failure(() =>
-      defineAgent({ ...base, tools: [rssFetch, rssFetch] })
+      defineAgent({ ...base, tools: [rssFetch, rssFetch] }),
     )
     expect(message).toContain("daily-digest")
     expect(message).toContain("tools")
@@ -86,7 +86,7 @@ describe("defineAgent", () => {
       z.object({ sentence: z.literal("b") }),
     ])
     expect(() => defineAgent({ ...base, result })).toThrow(
-      'Invalid agent "daily-digest", field result'
+      'Invalid agent "daily-digest", field result',
     )
   })
 
@@ -128,7 +128,7 @@ describe("defineAgent", () => {
     ]
     for (const [field, patch] of cases) {
       const message = failure(() =>
-        defineAgent({ ...base, ...patch } as unknown as typeof base)
+        defineAgent({ ...base, ...patch } as unknown as typeof base),
       )
       expect(message).toContain("daily-digest")
       expect(message).toContain(field)
@@ -143,10 +143,10 @@ describe("defineAgent", () => {
     const workspace = { repository: "example/project" }
     const result = z.object({ sentence: z.string(), url: z.string() })
     expect(defineAgent({ ...base, triggers, workspace, result }).id).toBe(
-      "daily-digest"
+      "daily-digest",
     )
     expect(failure(() => defineAgent({ ...base, triggers, result }))).toContain(
-      "workspace"
+      "workspace",
     )
     expect(
       failure(() =>
@@ -155,11 +155,11 @@ describe("defineAgent", () => {
           triggers,
           workspace: { repository: "example/other" },
           result,
-        })
-      )
+        }),
+      ),
     ).toContain("triggers")
     expect(
-      failure(() => defineAgent({ ...base, triggers, workspace }))
+      failure(() => defineAgent({ ...base, triggers, workspace })),
     ).toContain("result.url")
   })
 
@@ -174,10 +174,10 @@ describe("defineAgent", () => {
         ...base,
         triggers,
         workspace: { repository: "example/project" },
-      }).id
+      }).id,
     ).toBe("daily-digest")
     expect(failure(() => defineAgent({ ...base, triggers }))).toContain(
-      "workspace"
+      "workspace",
     )
     expect(
       failure(() =>
@@ -185,8 +185,8 @@ describe("defineAgent", () => {
           ...base,
           triggers,
           workspace: { repository: "example/other" },
-        })
-      )
+        }),
+      ),
     ).toContain("triggers")
     // Bug: a second webhook trigger loads, shows in the console, and never
     // gets a delivery.
@@ -199,8 +199,8 @@ describe("defineAgent", () => {
             issueLabel({ label: "agent", repository: "example/project" }),
           ],
           workspace: { repository: "example/project" },
-        })
-      )
+        }),
+      ),
     ).toContain("one webhook trigger")
   })
 
@@ -209,7 +209,7 @@ describe("defineAgent", () => {
       defineAgent({
         ...base,
         budget: { usdPerWeek: 5, atBudget: "ask" },
-      } as unknown as typeof base)
+      } as unknown as typeof base),
     )
     expect(apiWithWeek).toContain("usdPerMonth")
     const plan = defineAgent({
@@ -219,7 +219,7 @@ describe("defineAgent", () => {
     } as unknown as typeof base)
     expect(plan.budget).toEqual({ usdPerWeek: 5, atBudget: "ask" })
     const planWithMonth = failure(() =>
-      defineAgent({ ...base, pool: "plan" } as unknown as typeof base)
+      defineAgent({ ...base, pool: "plan" } as unknown as typeof base),
     )
     expect(planWithMonth).toContain("usdPerWeek")
   })
@@ -281,7 +281,7 @@ describe("defineAgent workspace", () => {
           : {
               ...base,
               workspace: { ...workspace, limits: { [field]: value } },
-            }
+            },
       )
     const maxima = {
       memoryMb: 8192,
@@ -306,8 +306,8 @@ describe("definePlaceholder", () => {
     for (const order of [0, 1.5]) {
       expect(
         failure(() =>
-          definePlaceholder({ id: "later", description: "x", order })
-        )
+          definePlaceholder({ id: "later", description: "x", order }),
+        ),
       ).toContain("order")
     }
   })
@@ -318,7 +318,8 @@ describe("effectiveInputSchema", () => {
     const agent = defineAgent(base)
     const schema = effectiveInputSchema(agent, mailSend)
     expect(
-      schema.safeParse({ subject: "Hi", reason: "The digest is ready" }).success
+      schema.safeParse({ subject: "Hi", reason: "The digest is ready" })
+        .success,
     ).toBe(true)
     expect(schema.safeParse({ subject: "Hi" }).success).toBe(false)
     expect(schema.safeParse({ subject: "Hi", reason: "" }).success).toBe(false)
@@ -354,7 +355,7 @@ describe("effectiveInputSchema", () => {
       handler: async () => null,
     })
     expect(failure(() => defineAgent({ ...base, tools: [clash] }))).toContain(
-      "reason"
+      "reason",
     )
   })
 })
@@ -365,7 +366,7 @@ describe("defineAgent hardening", () => {
       defineAgent({
         ...base,
         policy: { toString: "auto" } as unknown as Record<string, "auto">,
-      })
+      }),
     )
     expect(message).toContain("policy")
   })
@@ -378,10 +379,10 @@ describe("schedule catch-up window", () => {
   test("a window as long as the shortest gap fails and names agent and field", () => {
     // The spring day is 23 hours long in this zone.
     expect(() =>
-      defineAgent({ ...base, triggers: [daily("22h")] })
+      defineAgent({ ...base, triggers: [daily("22h")] }),
     ).not.toThrow()
     const message = failure(() =>
-      defineAgent({ ...base, triggers: [manual(), daily("23h")] })
+      defineAgent({ ...base, triggers: [manual(), daily("23h")] }),
     )
     expect(message).toContain("daily-digest")
     expect(message).toContain("triggers[1].catchUp")
@@ -408,19 +409,19 @@ describe("triggers", () => {
   test("schedule rejects bad input and names the field", () => {
     const ok = { cron: "0 7 * * *", timeZone: "Etc/UTC", catchUp: "12h" }
     expect(failure(() => schedule({ ...ok, cron: "0 7 * *" }))).toContain(
-      "cron"
+      "cron",
     )
     expect(failure(() => schedule({ ...ok, timeZone: "Mars/Base" }))).toContain(
-      "timeZone"
+      "timeZone",
     )
     expect(failure(() => schedule({ ...ok, cron: "0 25 * * *" }))).toContain(
-      "outside"
+      "outside",
     )
     expect(failure(() => schedule({ ...ok, catchUp: "soon" }))).toContain(
-      "catchUp"
+      "catchUp",
     )
     expect(
-      failure(() => manual({ input: { label: " ", required: false } }))
+      failure(() => manual({ input: { label: " ", required: false } })),
     ).toContain("input.label")
   })
 })

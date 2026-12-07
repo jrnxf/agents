@@ -1,4 +1,10 @@
 import {
+  decodedMail,
+  smtpTestAuth,
+  startSmtpServer,
+  type TestSmtpServer,
+} from "@jrnxf/agents/testing"
+import {
   afterAll,
   beforeAll,
   beforeEach,
@@ -7,15 +13,9 @@ import {
   test,
 } from "bun:test"
 
-import type { ToolContext } from "@jrnxf/agents/define"
-import {
-  decodedMail,
-  smtpTestAuth,
-  startSmtpServer,
-  type TestSmtpServer,
-} from "@jrnxf/agents/testing"
-
 import { createMailSendTool, mailMessageId, type MailConfig } from "./mail"
+
+import type { ToolContext } from "@jrnxf/agents/define"
 
 let smtp: TestSmtpServer
 
@@ -55,7 +55,7 @@ function makeTool(overrides: Partial<MailConfig> = {}) {
 function context(
   run = "run-1",
   call = "toolu_01",
-  number?: number
+  number?: number,
 ): ToolContext {
   return {
     run: { id: run, number },
@@ -93,7 +93,7 @@ describe("mail.send", () => {
     const tool = makeTool()
     const result = await tool.handler(
       tool.input.parse(digest),
-      context("run-1", "toolu_01", 12)
+      context("run-1", "toolu_01", 12),
     )
 
     expect(smtp.mails).toHaveLength(1)
@@ -154,7 +154,7 @@ describe("mail.send", () => {
     expect(mail.raw).not.toContain("other@example.com")
     expect(mail.raw).not.toContain("bcc@example.com")
     // The schema has no recipient field and no free HTML.
-    expect(Object.keys(tool.input.def.shape).sort()).toEqual([
+    expect(Object.keys(tool.input.def.shape).toSorted()).toEqual([
       "items",
       "subject",
       "top",
@@ -208,7 +208,7 @@ describe("mail.send", () => {
 
   test("builds a Message-ID that is safe in a header", () => {
     expect(mailMessageId("a b<c>", "x\r\ny", "Agents <a@example.com>")).toBe(
-      "<a-b-c-.x--y@example.com>"
+      "<a-b-c-.x--y@example.com>",
     )
     expect(mailMessageId("r", "c", "no-address")).toBe("<r.c@agents.invalid>")
   })

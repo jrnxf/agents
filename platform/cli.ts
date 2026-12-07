@@ -59,7 +59,7 @@ async function check(): Promise<number> {
   }
   for (const entry of entries) {
     console.log(
-      entry.kind === "placeholder" ? `${entry.id} (placeholder)` : entry.id
+      entry.kind === "placeholder" ? `${entry.id} (placeholder)` : entry.id,
     )
   }
   return 0
@@ -73,7 +73,7 @@ async function migrateCommand(): Promise<number> {
   console.log(
     applied.length > 0
       ? `Applied: ${applied.join(", ")}`
-      : "No migrations to apply"
+      : "No migrations to apply",
   )
   return 0
 }
@@ -162,7 +162,7 @@ async function sandboxEnsure(): Promise<number> {
       agents = (await loadRegistry(dir)).agents()
     } catch (error) {
       console.error(
-        `The load of the agents failed: ${error instanceof Error ? error.message : String(error)}. Run it by hand: agents check`
+        `The load of the agents failed: ${error instanceof Error ? error.message : String(error)}. Run it by hand: agents check`,
       )
       return 1
     }
@@ -170,7 +170,7 @@ async function sandboxEnsure(): Promise<number> {
   const customImages = agents.flatMap((agent) =>
     agent.workspace === undefined || agent.workspace.image === defaultImage
       ? []
-      : [agent.workspace.image]
+      : [agent.workspace.image],
   )
   return ensureSandbox(podmanEnsureDeps(), { customImages })
 }

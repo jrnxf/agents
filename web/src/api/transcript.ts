@@ -1,3 +1,6 @@
+import { activeMs, buildTurns, placeSteps, type Turn } from "./turns"
+import { formatCost } from "./view"
+
 // The transcript of the run view as plain data (spec 7): the model turns,
 // where the markers and the messages of the owner sit, the head line, and
 // how the numbers read. No React and no DOM, so `bun test`
@@ -11,8 +14,6 @@ import type {
 } from "@platform/http/api-types"
 
 import type { RunView, StreamStep } from "./sse"
-import { activeMs, buildTurns, placeSteps, type Turn } from "./turns"
-import { formatCost } from "./view"
 
 export { toolArgument, toolResultLine } from "./turns"
 export { placeSteps, type SubagentStep } from "./turns"
@@ -56,7 +57,7 @@ export type ApprovalCardState = "open" | "answered"
  * call after a dropped one says it: that call runs only after the resume.
  */
 export function approvalCards(
-  steps: StreamStep[]
+  steps: StreamStep[],
 ): Map<number, ApprovalCardState> {
   const cards = new Map<number, ApprovalCardState>()
   if (!steps.some((s) => s.approval?.state === "pending")) return cards
@@ -72,7 +73,7 @@ export function approvalCards(
       cards.set(step.step, "answered")
     }
   }
-  return new Map([...cards].reverse())
+  return new Map([...cards].toReversed())
 }
 
 /**
@@ -230,7 +231,7 @@ function reusedWords(steps: number[]): string | null {
 function retryMarker(
   detail: ApiRetryDetail,
   startedAt: string,
-  now: number
+  now: number,
 ): string {
   const from =
     detail.step === null ? "the start" : `step ${String(detail.step)}`
@@ -257,7 +258,7 @@ export function minutesLabel(ms: number): string {
 export function workedMs(
   run: ApiRun,
   view: RunView,
-  now: number
+  now: number,
 ): number | null {
   const ended = run.endedAt === null ? null : Date.parse(run.endedAt)
   if (view.startedAt !== null) {
@@ -265,7 +266,7 @@ export function workedMs(
       view.startedAt,
       view.endedAt ?? ended ?? now,
       view.waits,
-      now
+      now,
     )
   }
   if (run.startedAt === null) return null
@@ -330,12 +331,12 @@ export function headLine(input: {
     if (slot.late && run.startedAt !== null) {
       const started = new Date(run.startedAt)
       parts.push(
-        `started late at ${pad(started.getHours())}:${pad(started.getMinutes())}`
+        `started late at ${pad(started.getHours())}:${pad(started.getMinutes())}`,
       )
     }
   } else {
     parts.push(
-      `${TRIGGER_NAMES[run.trigger.kind]} ${timeLabel(run.startedAt ?? run.createdAt, now)}`
+      `${TRIGGER_NAMES[run.trigger.kind]} ${timeLabel(run.startedAt ?? run.createdAt, now)}`,
     )
   }
   return { lead: leadWords(state, view.cancelledAtStep), parts }
@@ -373,7 +374,7 @@ export function runTurns(input: TranscriptInput): Turn[] {
 }
 
 export function buildTranscript(
-  input: TranscriptInput & { turns?: Turn[] }
+  input: TranscriptInput & { turns?: Turn[] },
 ): TranscriptItem[] {
   const { run, view, now } = input
   const state = runStateOf(run, view)
@@ -399,7 +400,7 @@ export function buildTranscript(
   // the model never got it. A held steer is in the session history, with
   // no answer: a Send now cut its turn during a tool call.
   const shown = view.steers.filter(
-    (s) => s.status === "read" || s.status === "dropped" || s.status === "held"
+    (s) => s.status === "read" || s.status === "dropped" || s.status === "held",
   )
   const steersWhere = (at: (afterStep: number | null) => boolean) =>
     shown
@@ -425,14 +426,14 @@ export function buildTranscript(
               text: `Model request refused · ${r.message}`,
             },
           ]
-        : []
+        : [],
     )
 
   items.push(...steersWhere((after) => after === null))
   items.push(...refusalsWhere((after) => after === null))
   let sawFailed = false
   const turns = input.turns ?? runTurns(input)
-  turns.forEach((turn, i) => {
+  for (const [i, turn] of turns.entries()) {
     const first = turn.steps[0]?.step ?? 0
     // A message after a step of this turn, or after a step the stream
     // has not shown yet, sits after the turn.
@@ -449,7 +450,7 @@ export function buildTranscript(
     })
     items.push(...steersWhere(inTurn))
     items.push(...refusalsWhere(inTurn))
-  })
+  }
 
   if (state === "failed" && !sawFailed && run.failureMessage !== null) {
     items.push({ type: "failure", id: "failure", message: run.failureMessage })
@@ -495,7 +496,7 @@ export function formatCount(n: number): string {
  * later block has `input` 0 and shows its output alone.
  */
 export function stepTokenLabel(
-  tokens: ApiTokens | null
+  tokens: ApiTokens | null,
 ): { input: number; text: string } | null {
   if (tokens === null) return null
   const input =
@@ -523,7 +524,7 @@ export function contextTokens(steps: StreamStep[]): number | null {
  */
 export function liveTotals(
   run: ApiRun,
-  view: RunView
+  view: RunView,
 ): { tokens: number; costUsd: number } {
   const stepTokens = view.steps.reduce((sum, s) => sum + tokenSum(s.tokens), 0)
   return {

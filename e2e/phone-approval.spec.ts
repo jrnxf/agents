@@ -21,7 +21,7 @@ type Started = { id: string; number: number }
 async function startRun(
   request: APIRequestContext,
   agentId: string,
-  input?: string
+  input?: string,
 ): Promise<Started> {
   // The service accepts a state change only with its own Origin.
   const response = await request.post("/api/runs", {
@@ -39,7 +39,7 @@ type Stored = { seq: number; type: string; state?: string; note?: string }
 // `end` and closes.
 async function storedEvents(
   request: APIRequestContext,
-  runId: string
+  runId: string,
 ): Promise<Stored[]> {
   const response = await request.get(`/api/runs/${runId}/events`)
   expect(response.status()).toBe(200)
@@ -79,15 +79,15 @@ test("the screen shows the call at 390 px, and Approve changes it to the run vie
 
   // The question, the agent, the run and the tool.
   await expect(
-    screen.getByRole("heading", { name: 'Save the note "trip"?' })
+    screen.getByRole("heading", { name: 'Save the note "trip"?' }),
   ).toBeVisible()
   await expect(screen.locator("[data-status=waiting]")).toHaveText(
-    "Waiting for approval"
+    "Waiting for approval",
   )
   await expect(
     screen.getByText(
-      `ask-agent run #${run.number} wants to call demo.save_note`
-    )
+      `ask-agent run #${run.number} wants to call demo.save_note`,
+    ),
   ).toBeVisible()
   // The effect in plain words, and the reason of the agent.
   const effect = screen.getByRole("list", { name: "What it will do" })
@@ -96,7 +96,7 @@ test("the screen shows the call at 390 px, and Approve changes it to the run vie
   ])
   await expect(screen.getByText("Why the agent asks")).toBeVisible()
   await expect(
-    screen.getByText(/^"User asked me to save a note titled "trip"/)
+    screen.getByText(/^"User asked me to save a note titled "trip"/),
   ).toBeVisible()
   // The fields, and the start of the body.
   await expect(screen.getByRole("term")).toHaveText(["Title", "Body"])
@@ -127,7 +127,7 @@ test("the screen shows the call at 390 px, and Approve changes it to the run vie
   await expect(
     runView
       .locator("[data-slot=turn-text]")
-      .getByText(/^I saved the note "trip"/)
+      .getByText(/^I saved the note "trip"/),
   ).toBeVisible()
   await expect(page.locator("[data-slot=sidebar]")).toHaveCount(0)
   expect(await answers(request, run.id)).toEqual([

@@ -4,7 +4,7 @@ import type { UsageSample } from "@/platform/db/usage"
 /** The samples of one run, in the order of its event log. For tests. */
 export async function listRunSamples(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<UsageSample[]> {
   const rows = await db.query<{
     run_id: string

@@ -13,7 +13,7 @@ test("keeps a failed read for its shorter time, then reads again", async () => {
       throw new Error("Podman did not answer")
     },
     60_000,
-    { failMs: 10_000, now: () => time }
+    { failMs: 10_000, now: () => time },
   )
   await expect(read("")).rejects.toThrow()
   time = 9_000
@@ -36,7 +36,7 @@ test("starts no second read while the first has no answer", async () => {
       return answer.promise
     },
     60_000,
-    { now: () => time }
+    { now: () => time },
   )
   const first = read("")
   time = 120_000

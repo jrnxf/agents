@@ -10,7 +10,7 @@ import { dirname } from "node:path"
  * exists is the disk that the folder will use.
  */
 export async function readDisk(
-  path: string
+  path: string,
 ): Promise<{ totalBytes: number; freeBytes: number } | null> {
   let current = path
   for (;;) {

@@ -1,20 +1,18 @@
-import * as React from "react"
 import { Link, Outlet, useRouterState } from "@tanstack/react-router"
 import { BotIcon, PlusIcon, SearchIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
 import { useAgents, useRun } from "@/api/queries"
 import { runStatusOf, startableAgents, toViewAgent } from "@/api/view"
-import { LiveRunsProvider, useLive } from "@/app/live-runs"
 import { HandoffDialogProvider } from "@/app/handoff-dialog-state"
+import { LiveRunsProvider, useLive } from "@/app/live-runs"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
-import { Toaster } from "@/components/ui/toast"
 import { CommandMenu } from "@/components/command-menu"
+import { HandoffDialog } from "@/components/handoff-dialog"
 import { menuChord, screens, settingsScreen } from "@/components/nav"
 import { usePushState } from "@/components/notifications-setting"
 import { SectionLabel, SidebarSheetContext } from "@/components/page"
 import { StatusIcon } from "@/components/run/status"
-import { HandoffDialog } from "@/components/handoff-dialog"
 import { StartDialog } from "@/components/start-dialog"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -25,12 +23,14 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Toaster } from "@/components/ui/toast"
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { UsageNavLink } from "@/components/usage-ring"
+import { cn } from "@/lib/utils"
 
 const navRow =
   "group/nav flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium"
@@ -69,10 +69,11 @@ function Sidebar({
   const apiAgents = useAgents().data
   const agents = React.useMemo(
     () => (apiAgents ?? []).map(toViewAgent),
-    [apiAgents]
+    [apiAgents],
   )
   const waiting = live.filter((r) => r.state === "waiting").length
   return (
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- it hears the clicks of its links, which are the controls
     <div
       data-slot="sidebar"
       className={cn("flex min-h-0 flex-col bg-sidebar", className)}
@@ -154,7 +155,7 @@ function Sidebar({
                 </span>
               )}
             </Link>
-          )
+          ),
         )}
       </nav>
       <SectionLabel className="mt-5 shrink-0 px-4">Agents</SectionLabel>

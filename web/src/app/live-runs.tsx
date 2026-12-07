@@ -1,9 +1,10 @@
-import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import type { ApiLiveRun } from "@platform/http/api-types"
+import * as React from "react"
 
 import { runChanged } from "@/api/run-changed"
 import { useLiveRuns } from "@/api/sse"
+
+import type { ApiLiveRun } from "@platform/http/api-types"
 
 const LiveRunsContext = React.createContext<ApiLiveRun[]>([])
 
@@ -17,7 +18,7 @@ export function LiveRunsProvider({ children }: { children: React.ReactNode }) {
   const { runs } = useLiveRuns(
     (run) => runChanged(client, { runId: run.id, agentId: run.agentId }),
     // A snapshot after a gap: any run may have ended unseen.
-    () => runChanged(client)
+    () => runChanged(client),
   )
   return (
     <LiveRunsContext.Provider value={runs}>{children}</LiveRunsContext.Provider>

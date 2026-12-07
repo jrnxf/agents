@@ -2,6 +2,20 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { z } from "zod"
 
+import { githubAppVariables } from "../config"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
+import { startNotifier } from "../notify/notifier"
+import { loadRegistry, type Registry } from "../registry"
+import { isStored, type PlatformEvent } from "../runtime/events"
+import { createFakeRunner } from "../runtime/fake-runner"
+import {
+  createExecutor,
+  RunRejectedError,
+  type Executor,
+  type ExecutorNotice,
+} from "./executor"
 import {
   defineAgent,
   defineTool,
@@ -9,24 +23,15 @@ import {
   manual,
   type Agent,
 } from "@/platform/define"
-import echo from "@/tests/fixtures/agents/echo"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-
-import { githubAppVariables } from "../config"
-import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
-import { migrate } from "../db/migrate"
+import echo from "@/tests/fixtures/agents/echo"
 import { hookedDb } from "@/tests/support/faulty-db"
 
-import { createDb, type Db } from "../db/pool"
 import type { Notification } from "../notify/channel"
-import { startNotifier } from "../notify/notifier"
-import { loadRegistry, type Registry } from "../registry"
-import { isStored, type PlatformEvent } from "../runtime/events"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type {
   ResumeRunInput,
   RunHandle,
@@ -35,12 +40,6 @@ import type {
   StartRunInput,
 } from "../runtime/runner"
 import type { SkillLists } from "./skills"
-import {
-  createExecutor,
-  RunRejectedError,
-  type Executor,
-  type ExecutorNotice,
-} from "./executor"
 
 let postgres: TestPostgres
 let db: Db
@@ -206,7 +205,7 @@ function makeExecutor(
     liveRunLimit?: number
     log?: (line: string) => void
     skills?: SkillLists
-  } = {}
+  } = {},
 ): Executor {
   return createExecutor({
     db,
@@ -269,12 +268,12 @@ describe("a finished run", () => {
 
     const events = await readEventsAfter(db, run.id, 0)
     expect(events.map((event) => event.seq)).toEqual(
-      events.map((_, index) => index + 1)
+      events.map((_, index) => index + 1),
     )
     expect(events[0]?.type).toBe("run.start")
     expect(events.at(-1)?.type).toBe("result")
     expect(
-      events.some((event) => (event.type as string).endsWith("delta"))
+      events.some((event) => (event.type as string).endsWith("delta")),
     ).toBe(false)
 
     expect(steps.length).toBeGreaterThanOrEqual(2)
@@ -365,11 +364,11 @@ describe("a finished run", () => {
 
     const stored = await readEventsAfter(db, run.id, 0)
     expect(heard.filter(isStored).map((event) => event.seq)).toEqual(
-      stored.map((event) => event.seq)
+      stored.map((event) => event.seq),
     )
     expect(heard.some((event) => event.type === "text.delta")).toBe(true)
     expect(
-      stored.some((event) => event.type === ("text.delta" as string))
+      stored.some((event) => event.type === ("text.delta" as string)),
     ).toBe(false)
     // The listener of one run hears no other run.
     const other = await executor.submit({
@@ -380,12 +379,12 @@ describe("a finished run", () => {
     stop()
     expect(heard).toHaveLength(ofFirstRun)
     expect(all.some((n) => n.type === "event" && n.runId === other.id)).toBe(
-      true
+      true,
     )
     expect(
       all
         .filter((n) => n.type === "state" && n.run.id === run.id)
-        .map((n) => (n.type === "state" ? n.run.state : null))
+        .map((n) => (n.type === "state" ? n.run.state : null)),
     ).toEqual(["running", "succeeded"])
   })
 
@@ -550,7 +549,7 @@ describe("a run that does not succeed", () => {
     expect(steps.map((s) => [s.step, s.status])).toEqual([[1, "stopped"]])
     const log = await readEventsAfter(db, run.id, 0)
     expect(
-      log.filter((e) => e.type === "step.end").map((e) => [e.step, e.status])
+      log.filter((e) => e.type === "step.end").map((e) => [e.step, e.status]),
     ).toEqual([[1, "stopped"]])
   })
 
@@ -679,13 +678,13 @@ describe("steers that the model never read", () => {
          width, height, bytes, sha256)
        VALUES ($1, $2, 'a.png', 'image', 'image/png', 1, 1, 3, 'x')
        RETURNING id`,
-      [run.id, steerId]
+      [run.id, steerId],
     )
     open()
     await executor.idle()
 
     expect(
-      await db.query("SELECT run_id FROM attachments WHERE id = $1", [row?.id])
+      await db.query("SELECT run_id FROM attachments WHERE id = $1", [row?.id]),
     ).toEqual([{ run_id: run.id }])
   })
 })
@@ -762,7 +761,7 @@ describe("submit", () => {
     const executor = makeExecutor(fakeRunner())
     await executor.close()
     await expect(
-      executor.submit({ agentId: "plain", trigger: manualTrigger })
+      executor.submit({ agentId: "plain", trigger: manualTrigger }),
     ).rejects.toMatchObject({ name: "RunRejectedError", reason: "closed" })
     await executor.idle()
   })
@@ -810,8 +809,8 @@ describe("submit", () => {
     expect(
       await db.query(
         "SELECT count(*)::int AS n FROM runs WHERE agent_id = $1",
-        [coder.id]
-      )
+        [coder.id],
+      ),
     ).toEqual([{ n: 0 }])
   })
 
@@ -862,7 +861,7 @@ describe("recover", () => {
     expect(report.requeued).toEqual(queued)
     expect(report.recovered).toContain(crashed.id)
     const order = watch.starts.filter(
-      (id) => id === crashed.id || queued.includes(id)
+      (id) => id === crashed.id || queued.includes(id),
     )
     expect(order).toEqual([crashed.id, ...queued])
     for (const id of [crashed.id, ...queued])
@@ -890,7 +889,7 @@ describe("an agent whose tool needs a credential that is not set", () => {
     // One variable is set. Each other variable of the two shipped tools is not.
     const loaded = await loadRegistry(
       join(import.meta.dir, "../../tests/fixtures/broken-agents"),
-      { CLOUDFLARE_ACCOUNT_ID: "example" }
+      { CLOUDFLARE_ACCOUNT_ID: "example" },
     )
     expect(loaded.missingEnv?.("ci-reader")).toEqual([
       ...githubAppVariables,
@@ -905,10 +904,10 @@ describe("an agent whose tool needs a credential that is not set", () => {
       log: () => undefined,
     })
     await expect(
-      executor.submit({ agentId: "ci-reader", trigger: manualTrigger })
+      executor.submit({ agentId: "ci-reader", trigger: manualTrigger }),
     ).rejects.toMatchObject({ reason: "missing_env" })
     const rows = await db.query(
-      "SELECT id FROM runs WHERE agent_id = 'ci-reader'"
+      "SELECT id FROM runs WHERE agent_id = 'ci-reader'",
     )
     expect(rows).toEqual([])
   })
@@ -949,7 +948,7 @@ describe("the slash rule of a run", () => {
   async function slashRun(
     open: ReadonlySet<string> | null,
     input: string,
-    names: () => Promise<ReadonlySet<string>> = async () => open ?? new Set()
+    names: () => Promise<ReadonlySet<string>> = async () => open ?? new Set(),
   ) {
     const skills: SkillLists = {
       ofAgent: () => Promise.reject(new Error("Not in this test.")),

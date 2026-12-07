@@ -50,17 +50,18 @@ import {
   resolveModel,
   type ReplyTokens,
 } from "../budget/prices"
-import type { LiveSpend } from "../budget/rules"
 import {
   insertModelRequest,
   readModelSpend,
   type ModelRefusal,
   type ModelRequestRecord,
 } from "../db/model-requests"
-import type { Db } from "../db/pool"
-import { MODEL_API_HOST } from "../sandbox/hosts"
 import { runModels, type Agent, type Pool } from "../define"
 import { MissingCredentialError, type Credentials } from "../runtime/env"
+import { MODEL_API_HOST } from "../sandbox/hosts"
+
+import type { LiveSpend } from "../budget/rules"
+import type { Db } from "../db/pool"
 import type { RateLimitSampleEvent, ServiceLineEvent } from "../runtime/events"
 
 /** The file name of the socket of the model proxy in the socket folder. */
@@ -321,7 +322,7 @@ export type ModelProxyRun = {
  */
 export function modelProxyRun(
   agent: Agent,
-  model: string
+  model: string,
 ): ModelProxyRun | undefined {
   const { workspace, limits } = agent
   if (workspace === undefined || limits.maxUsd === undefined) return undefined
@@ -361,7 +362,7 @@ export type ModelProxyEnd = {
   spendUsd: number | null
 }
 
-export interface ModelProxy {
+export type ModelProxy = {
   /**
    * Opens the socket of a run. A run that has records already, after a
    * restart of the service, keeps its spend, so the cap still holds. An
@@ -465,7 +466,7 @@ type CacheWrites = { total: number; fiveMinutes: number; oneHour: number }
 function takeUsage(
   tokens: ReplyTokens,
   writes: CacheWrites,
-  usage: unknown
+  usage: unknown,
 ): void {
   if (typeof usage !== "object" || usage === null) return
   const u = usage as Record<string, unknown>
@@ -479,18 +480,18 @@ function takeUsage(
   writes.total = Math.max(writes.total, count(u.cache_creation_input_tokens))
   writes.fiveMinutes = Math.max(
     writes.fiveMinutes,
-    count(split?.ephemeral_5m_input_tokens)
+    count(split?.ephemeral_5m_input_tokens),
   )
   writes.oneHour = Math.max(
     writes.oneHour,
-    count(split?.ephemeral_1h_input_tokens)
+    count(split?.ephemeral_1h_input_tokens),
   )
   // From the largest counts, in any order of the events: the part of the
   // total that no split names counts at the 1-hour rate, so it errs high.
   tokens.cacheWrite5mTokens = writes.fiveMinutes
   tokens.cacheWrite1hTokens = Math.max(
     writes.oneHour,
-    writes.total - writes.fiveMinutes
+    writes.total - writes.fiveMinutes,
   )
 }
 
@@ -630,7 +631,7 @@ function query(url: URL): string {
  */
 function blockedFeature(
   body: Record<string, unknown>,
-  betas: readonly string[]
+  betas: readonly string[],
 ): string | null {
   for (const field of ["mcp_servers", "container"]) {
     if (body[field] !== undefined && body[field] !== null) return field
@@ -657,7 +658,7 @@ function blockedFeature(
     }
   }
   const beta = betas.find((name) =>
-    BLOCKED_BETAS.some((blocked) => name.startsWith(blocked))
+    BLOCKED_BETAS.some((blocked) => name.startsWith(blocked)),
   )
   if (beta !== undefined) return `the beta ${beta}`
   const source = remoteSource([body.system, body.messages])
@@ -736,7 +737,7 @@ export function errorTypeOf(body: string): string | null {
 function apiError(status: number, type: string, message: string): Response {
   return Response.json(
     { type: "error", error: { type, message } },
-    { status, headers: status === 429 ? { "retry-after": "1" } : {} }
+    { status, headers: status === 429 ? { "retry-after": "1" } : {} },
   )
 }
 
@@ -831,7 +832,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       requestId: string
       path: string
       status: number
-    }
+    },
   ): void {
     const { ledger } = run
     const record: ModelRequestRecord = {
@@ -860,7 +861,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
     const write = insertWithRetry(record).then(written, (error: unknown) => {
       log(
-        `The record of a model request of the run ${run.runId} failed: ${redact(run, describe(error))}`
+        `The record of a model request of the run ${run.runId} failed: ${redact(run, describe(error))}`,
       )
       // A record with no cost and no tokens changes no figure.
       if (record.costUsd === 0 && record.inputTokens === 0) {
@@ -870,7 +871,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       // After the stop, no loop writes the queue again.
       if (isPermanent(error) || stopped) {
         log(
-          `The cost of ${record.costUsd} USD of the run ${run.runId} is lost.`
+          `The cost of ${record.costUsd} USD of the run ${run.runId} is lost.`,
         )
         written()
         return
@@ -950,14 +951,14 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         if (isPermanent(error)) {
           queue.shift()
           log(
-            `The cost of ${next.record.costUsd} USD of the run ${next.record.runId} is lost: ${describe(error)}`
+            `The cost of ${next.record.costUsd} USD of the run ${next.record.runId} is lost: ${describe(error)}`,
           )
           next.written()
           continue
         }
         queueWaitMs = Math.min(queueWaitMs * 2, QUEUE_RETRY_MAX_MS)
         log(
-          `${queue.length} records of model requests wait for the database: ${describe(error)}`
+          `${queue.length} records of model requests wait for the database: ${describe(error)}`,
         )
         return
       }
@@ -972,6 +973,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   // goes into the log.
   async function flush(): Promise<void> {
     // A write that is in its tries now ends in the database or in the queue.
+    // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the map
     for (const runId of [...writes.keys()]) await settled(runId)
     stopped = true
     if (queueTimer !== null) {
@@ -983,7 +985,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     if (queue.length > 0) {
       const usd = queue.reduce((sum, one) => sum + one.record.costUsd, 0)
       log(
-        `${queue.length} records of model requests with ${usd} USD could not be written before the stop, so that cost is lost.`
+        `${queue.length} records of model requests with ${usd} USD could not be written before the stop, so that cost is lost.`,
       )
     }
   }
@@ -1007,7 +1009,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       model: string | null
     },
     message: string,
-    started: number
+    started: number,
   ): Response {
     if (note.reason === "cap") run.ledger.capRefused = true
     const first = !run.refusalKinds.has(note.reason)
@@ -1086,7 +1088,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           model: null,
         },
         "The model proxy allows only POST /v1/messages and POST /v1/messages/count_tokens.",
-        started
+        started,
       )
     }
     // A request takes its place before its body is read, so a sandbox
@@ -1105,7 +1107,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           model: null,
         },
         `The run has ${MAX_IN_FLIGHT} model requests open. Try again when one ends.`,
-        started
+        started,
       )
     }
     run.inFlight += 1
@@ -1152,7 +1154,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           ledger.capRefused = false
           ledger.tooLarge = false
           report(ledger)
-        }
+        },
       )
     } catch (error) {
       release()
@@ -1176,7 +1178,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     run: Live,
     worstUsd: number,
     signal: AbortSignal,
-    take: () => void
+    take: () => void,
   ): Promise<"room" | "cap" | "busy" | "full" | "gone"> {
     const { ledger } = run
     const cut = AbortSignal.any([signal, run.abort.signal])
@@ -1220,7 +1222,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     requestId: string,
     started: number,
     release: () => void,
-    hold: (usd: number) => void
+    hold: (usd: number) => void,
   ): Promise<Response> {
     const path = url.pathname
     const { ledger } = run
@@ -1231,13 +1233,13 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         type: string
         model: string | null
       },
-      message: string
+      message: string,
     ) => {
       const response = refuse(
         run,
         { ...note, requestId, path },
         message,
-        started
+        started,
       )
       release()
       return response
@@ -1252,7 +1254,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       return apiError(
         413,
         "request_too_large",
-        `The request is larger than the ${MAX_BODY_BYTES / 1024 ** 2} MiB cap of the model proxy.`
+        `The request is larger than the ${MAX_BODY_BYTES / 1024 ** 2} MiB cap of the model proxy.`,
       )
     }
     let model: string | null = null
@@ -1271,7 +1273,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     if (!allowed(run, model)) {
       return refused(
         { reason: "model", status: 402, type: "invalid_request_error", model },
-        `The model ${model?.slice(0, MAX_NAME_CHARS) ?? "(none)"} is not allowed for this run. It may use: ${run.models.join(", ")}.`
+        `The model ${model?.slice(0, MAX_NAME_CHARS) ?? "(none)"} is not allowed for this run. It may use: ${run.models.join(", ")}.`,
       )
     }
 
@@ -1283,20 +1285,20 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
     const headers = new Headers()
     const betas: string[] = []
-    request.headers.forEach((value, name) => {
+    for (const [name, value] of request.headers) {
       const key = name.toLowerCase()
-      if (DROPPED_HEADERS.has(key)) return
+      if (DROPPED_HEADERS.has(key)) continue
       if (key === "anthropic-beta") {
         betas.push(
           ...value
             .split(",")
             .map((beta) => beta.trim())
-            .filter(Boolean)
+            .filter(Boolean),
         )
-        return
+        continue
       }
       headers.set(key, value)
-    })
+    }
     const feature = blockedFeature(fields, betas)
     if (feature !== null) {
       return refused(
@@ -1306,7 +1308,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           type: "invalid_request_error",
           model,
         },
-        `The model proxy does not allow ${feature} in a request of this run.`
+        `The model proxy does not allow ${feature} in a request of this run.`,
       )
     }
 
@@ -1336,19 +1338,19 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     if (room === "cap") {
       return refused(
         { reason: "cap", status: 402, type: "invalid_request_error", model },
-        `The run reached its model spend limit of ${run.maxUsd} USD.`
+        `The run reached its model spend limit of ${run.maxUsd} USD.`,
       )
     }
     if (room === "busy") {
       return refused(
         { reason: "busy", status: 429, type: "rate_limit_error", model },
-        "The open model requests of the run may reach its spend limit. Try again when one ends."
+        "The open model requests of the run may reach its spend limit. Try again when one ends.",
       )
     }
     if (room === "full") {
       return refused(
         { reason: "busy", status: 429, type: "rate_limit_error", model },
-        "The service cannot store the cost of model requests now. Try again later."
+        "The service cannot store the cost of model requests now. Try again later.",
       )
     }
 
@@ -1378,7 +1380,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       const message = redact(run, describe(error))
       if (!run.abort.signal.aborted) {
         log(
-          `The model proxy of the run ${run.runId} could not reach the model API: ${message}`
+          `The model proxy of the run ${run.runId} could not reach the model API: ${message}`,
         )
       }
       // A request that the close of the proxy cut may have cost its input.
@@ -1406,7 +1408,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       return apiError(
         502,
         "api_error",
-        "The model proxy could not reach the model API."
+        "The model proxy could not reach the model API.",
       )
     }
 
@@ -1420,7 +1422,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       const text = redact(run, await reply.text().catch(() => ""))
       if (reply.status >= 400) {
         log(
-          `The model API answered ${reply.status} to a request of the run ${run.runId}: ${text.slice(0, 500)}`
+          `The model API answered ${reply.status} to a request of the run ${run.runId}: ${text.slice(0, 500)}`,
         )
       }
       record(run, {
@@ -1438,7 +1440,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
 
     const streamed = (reply.headers.get("content-type") ?? "").includes(
-      "text/event-stream"
+      "text/event-stream",
     )
     const meter = new UsageMeter(streamed)
     const finish = (error: string | null) => {
@@ -1452,12 +1454,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
         if (!meter.started) {
           tokens.inputTokens = Math.max(
             tokens.inputTokens,
-            estimateTokens(body.byteLength)
+            estimateTokens(body.byteLength),
           )
         }
         tokens.outputTokens = Math.max(
           tokens.outputTokens,
-          estimateTokens(meter.outputBytes)
+          estimateTokens(meter.outputBytes),
         )
         if (error === null) {
           log(`A reply of the model API to the run ${run.runId} had no usage.`)
@@ -1500,10 +1502,10 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
           sandbox = null
         },
       },
-      new ByteLengthQueuingStrategy({ highWaterMark: 0 })
+      new ByteLengthQueuingStrategy({ highWaterMark: 0 }),
     )
     const toSandbox = (
-      send: (c: ReadableStreamDefaultController<Uint8Array>) => void
+      send: (c: ReadableStreamDefaultController<Uint8Array>) => void,
     ) => {
       if (sandbox === null) return
       try {
@@ -1541,7 +1543,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       if (cut === null) toSandbox((c) => c.close())
       else
         toSandbox((c) =>
-          c.error(new Error("The reply of the model API was cut."))
+          c.error(new Error("The reply of the model API was cut.")),
         )
     })()
     return new Response(passed, { status: reply.status, headers: out })
@@ -1601,7 +1603,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
 
   async function openNow(
     runId: string,
-    input: ModelProxyRun
+    input: ModelProxyRun,
   ): Promise<OpenModelProxy> {
     // A reopen closes the old server first, also when a check below
     // refuses the new input.
@@ -1611,7 +1613,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     const socket = join(socketDir, MODEL_SOCKET)
     if (Buffer.byteLength(socket) > MAX_SOCKET_PATH_BYTES) {
       throw new Error(
-        `The socket path of the model proxy of the run ${runId} is longer than ${MAX_SOCKET_PATH_BYTES} bytes. Use a shorter DATA_DIR.`
+        `The socket path of the model proxy of the run ${runId} is longer than ${MAX_SOCKET_PATH_BYTES} bytes. Use a shorter DATA_DIR.`,
       )
     }
     const value =
@@ -1619,12 +1621,12 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     if (value === undefined || value === "") {
       throw new MissingCredentialError(
         input.pool,
-        input.pool === "plan" ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY"
+        input.pool === "plan" ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY",
       )
     }
     if (!(Number.isFinite(input.maxUsd) && input.maxUsd > 0)) {
       throw new Error(
-        `The spend cap of the run ${runId} must be a number above 0, not ${input.maxUsd}.`
+        `The spend cap of the run ${runId} must be a number above 0, not ${input.maxUsd}.`,
       )
     }
     const models = [...new Set(input.models.map(resolveModel))]
@@ -1634,7 +1636,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     for (const model of models) {
       if (priceOf(model) === null) {
         throw new Error(
-          `The model ${model} has no price in platform/budget/prices.ts, so the model proxy cannot allow it.`
+          `The model ${model} has no price in platform/budget/prices.ts, so the model proxy cannot allow it.`,
         )
       }
     }
@@ -1713,7 +1715,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       fetch: (request) => handle(run, request),
       error: (error) => {
         log(
-          `The model proxy of the run ${runId} failed on a request: ${redact(run, describe(error))}`
+          `The model proxy of the run ${runId} failed on a request: ${redact(run, describe(error))}`,
         )
         return apiError(500, "api_error", "The model proxy failed.")
       },

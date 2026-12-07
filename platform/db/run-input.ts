@@ -11,7 +11,7 @@ import { runs } from "./schema"
 export async function setRunInput(
   db: Db,
   runId: string,
-  input: string
+  input: string,
 ): Promise<void> {
   await run(db.orm.update(runs).set({ input }).where(eq(runs.id, runId)))
 }

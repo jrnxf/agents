@@ -10,10 +10,20 @@ import {
 } from "../../controls/follow-up"
 import { createRetrier, RetryError } from "../../controls/retry"
 import { createSteerer, SteerError } from "../../controls/steer"
+import { RunRejectedError, type Executor } from "../../runs/executor"
+import { HttpError, json, type Route } from "../router"
+import { attachmentHttpError } from "./attachments"
+import {
+  parseBody,
+  readBody,
+  runModelFields,
+  toApiRun,
+  uuidPattern,
+} from "./runs"
+
 import type { ApprovalRecord } from "../../db/approvals"
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
-import { RunRejectedError, type Executor } from "../../runs/executor"
 import type { Sandbox } from "../../sandbox"
 import type {
   AnswerApprovalResponse,
@@ -26,15 +36,6 @@ import type {
   SendNowResponse,
   SteerRunResponse,
 } from "../api-types"
-import { HttpError, json, type Route } from "../router"
-import { attachmentHttpError } from "./attachments"
-import {
-  parseBody,
-  readBody,
-  runModelFields,
-  toApiRun,
-  uuidPattern,
-} from "./runs"
 
 const steerBody = z.strictObject({
   text: z.string(),
@@ -211,7 +212,7 @@ export function controlRoutes(deps: {
           throw new HttpError(
             409,
             "conflict",
-            "The run is not queued, or no budget limit holds it now."
+            "The run is not queued, or no budget limit holds it now.",
           )
         }
         const body: BudgetOverrideResponse = { run: toApiRun(answer.run) }
@@ -225,7 +226,7 @@ export function controlRoutes(deps: {
         const id = runId(params)
         const { from, ...choice } = parseBody(
           retryBody,
-          await readBody(request)
+          await readBody(request),
         )
         try {
           const run = await retrier.retry(id, from, choice)
@@ -258,14 +259,14 @@ export function controlRoutes(deps: {
         const id = runId(params)
         const { text, attachments, ...choice } = parseBody(
           followUpBody,
-          await readBody(request)
+          await readBody(request),
         )
         try {
           const run = await followUps.followUp(
             id,
             text,
             choice,
-            attachments ?? []
+            attachments ?? [],
           )
           const body: FollowUpResponse = { run: toApiRun(run) }
           return json(body, { status: 201 })
@@ -300,13 +301,13 @@ export function controlRoutes(deps: {
         const id = runId(params)
         const { text, attachments } = parseBody(
           steerBody,
-          await readBody(request)
+          await readBody(request),
         )
         try {
           const body: SteerRunResponse = await steerer.steer(
             id,
             text,
-            attachments
+            attachments,
           )
           return json(body)
         } catch (error) {

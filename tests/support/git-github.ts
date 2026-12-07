@@ -24,7 +24,7 @@ export type GitGitHub = {
   git: (
     args: string[],
     input?: string | Uint8Array,
-    env?: Record<string, string>
+    env?: Record<string, string>,
   ) => string
 }
 
@@ -41,14 +41,14 @@ const created = (sha: string) => Response.json({ sha }, { status: 201 })
 export function addGitRoutes(
   github: FakeGitHub,
   bare: string,
-  repository: string
+  repository: string,
 ): GitGitHub {
   const pulls: GitPullRequest[] = []
 
   function git(
     args: string[],
     input?: string | Uint8Array,
-    env: Record<string, string> = {}
+    env: Record<string, string> = {},
   ): string {
     const result = spawnSync("git", [`--git-dir=${bare}`, ...args], {
       input,
@@ -65,10 +65,10 @@ export function addGitRoutes(
     ({ body }) => {
       const { content } = body as { content: string }
       return created(
-        git(["hash-object", "-w", "--stdin"], Buffer.from(content, "base64"))
+        git(["hash-object", "-w", "--stdin"], Buffer.from(content, "base64")),
       )
     },
-    "POST"
+    "POST",
   )
 
   github.route(
@@ -96,13 +96,13 @@ export function addGitRoutes(
               `${entry.mode},${entry.sha},${entry.path}`,
             ],
             undefined,
-            index
+            index,
           )
         }
       }
       return created(git(["write-tree"], undefined, index))
     },
-    "POST"
+    "POST",
   )
 
   github.route(
@@ -123,7 +123,7 @@ export function addGitRoutes(
       for (const parent of parents) args.push("-p", parent)
       return created(git(args, undefined, author))
     },
-    "POST"
+    "POST",
   )
 
   github.route(
@@ -134,14 +134,14 @@ export function addGitRoutes(
         git(["rev-parse", "--verify", "--quiet", ref])
         return Response.json(
           { message: "Reference already exists" },
-          { status: 422 }
+          { status: 422 },
         )
       } catch {
         git(["update-ref", ref, sha])
         return Response.json({ ref, object: { sha } }, { status: 201 })
       }
     },
-    "POST"
+    "POST",
   )
 
   // A branch of a run has two or three parts after `heads/`.
@@ -172,7 +172,7 @@ export function addGitRoutes(
   })
 
   github.route("", () =>
-    Response.json({ default_branch: "main", node_id: NODE_ID })
+    Response.json({ default_branch: "main", node_id: NODE_ID }),
   )
 
   const pullOf = (pull: GitPullRequest, index: number) => ({
@@ -191,7 +191,7 @@ export function addGitRoutes(
       .filter(
         (pull) =>
           (head === undefined || pull.head.ref === head) &&
-          (!open || pull.state === "open")
+          (!open || pull.state === "open"),
       )
       .toReversed()
     return Response.json(found)
@@ -213,13 +213,13 @@ export function addGitRoutes(
       if (pulls.some((p) => p.head === pull.head && p.state === "open")) {
         return Response.json(
           { message: "Validation Failed", errors: ["A pull request exists"] },
-          { status: 422 }
+          { status: 422 },
         )
       }
       pulls.push(pull)
       return Response.json(pullOf(pull, pulls.length - 1), { status: 201 })
     },
-    "POST"
+    "POST",
   )
 
   // `updateRefs` as GitHub runs it: each ref moves only from its `beforeOid`,

@@ -14,19 +14,21 @@ import {
   sql,
   sum,
 } from "drizzle-orm"
+
+import { isFollowUpKind, isStepRetry } from "../runs/chain"
+import { run, type Db, type Orm } from "./pool"
+import { ormOf, type TriggerKind } from "./runs"
+import { attachments, runEvents, runs, workspaces } from "./schema"
+
 import type { PoolClient } from "pg"
 
 import type { ImageType } from "../attachments/sniff"
-import { isFollowUpKind, isStepRetry } from "../runs/chain"
 import type {
   AttachmentRef,
   Json,
   NoteEvent,
   SteerEvent,
 } from "../runtime/events"
-import { run, type Db, type Orm } from "./pool"
-import { ormOf, type TriggerKind } from "./runs"
-import { attachments, runEvents, runs, workspaces } from "./schema"
 
 export type AttachmentKind = "image" | "file"
 
@@ -91,10 +93,10 @@ export async function insertAttachment(
     width: number | null
     height: number | null
     sha256: string
-  }
+  },
 ): Promise<AttachmentRecord> {
   const [inserted] = await run(
-    db.orm.insert(attachments).values(row).returning()
+    db.orm.insert(attachments).values(row).returning(),
   )
   if (inserted === undefined)
     throw new Error("The attachment row was not written.")
@@ -103,10 +105,10 @@ export async function insertAttachment(
 
 export async function getAttachment(
   db: Db,
-  id: string
+  id: string,
 ): Promise<AttachmentRecord | null> {
   const [row] = await run(
-    db.orm.select().from(attachments).where(eq(attachments.id, id))
+    db.orm.select().from(attachments).where(eq(attachments.id, id)),
   )
   return row === undefined ? null : toAttachment(row)
 }
@@ -114,14 +116,14 @@ export async function getAttachment(
 /** The rows of these ids, in the order of the ids. A missing id is left out. */
 export async function listAttachments(
   db: Db,
-  ids: readonly string[]
+  ids: readonly string[],
 ): Promise<AttachmentRecord[]> {
   if (ids.length === 0) return []
   const rows = await run(
     db.orm
       .select()
       .from(attachments)
-      .where(inArray(attachments.id, [...ids]))
+      .where(inArray(attachments.id, [...ids])),
   )
   const byId = new Map(rows.map((row) => [row.id, toAttachment(row)]))
   return ids.flatMap((id) => byId.get(id) ?? [])
@@ -133,7 +135,7 @@ export async function unsentBytes(db: Db): Promise<number> {
     db.orm
       .select({ total: sum(attachments.bytes).mapWith(Number) })
       .from(attachments)
-      .where(and(isNull(attachments.runId), isNull(attachments.removedAt)))
+      .where(and(isNull(attachments.runId), isNull(attachments.removedAt))),
   )
   return row?.total ?? 0
 }
@@ -154,7 +156,7 @@ export type ChatScope = { runs: string[]; firstOf: string[] }
  */
 export async function lockChatIn(
   client: PoolClient,
-  runId: string
+  runId: string,
 ): Promise<ChatScope> {
   const orm = ormOf(client)
   const scope: ChatScope = { runs: [], firstOf: [] }
@@ -170,7 +172,7 @@ export async function lockChatIn(
           .select({ id: runs.id })
           .from(runs)
           .where(eq(runs.id, row.chain))
-          .for("update")
+          .for("update"),
       )
     }
     scope.runs.push(row.id)
@@ -198,7 +200,7 @@ async function chatRun(orm: Orm, id: string) {
         chain: runs.chain,
       })
       .from(runs)
-      .where(eq(runs.id, id))
+      .where(eq(runs.id, id)),
   )
   if (row === undefined) return undefined
   return {
@@ -219,7 +221,7 @@ async function retryOrigin(orm: Orm, runId: string): Promise<string> {
         SELECT r.id, r.retry_of, up.depth + 1
         FROM up JOIN ${runs} r ON r.id = up.retry_of
       )
-      SELECT id FROM up ORDER BY depth DESC LIMIT 1`)
+      SELECT id FROM up ORDER BY depth DESC LIMIT 1`),
   )
   return result.rows[0]?.id ?? runId
 }
@@ -232,7 +234,7 @@ async function retryOrigin(orm: Orm, runId: string): Promise<string> {
 export async function claimAttachmentsIn(
   client: PoolClient,
   ids: readonly string[],
-  message: { runId: string; steerId: string | null }
+  message: { runId: string; steerId: string | null },
 ): Promise<AttachmentRecord[]> {
   if (ids.length === 0) return []
   const rows = await run(
@@ -247,10 +249,10 @@ export async function claimAttachmentsIn(
         and(
           inArray(attachments.id, [...ids]),
           isNull(attachments.runId),
-          isNull(attachments.removedAt)
-        )
+          isNull(attachments.removedAt),
+        ),
       )
-      .returning()
+      .returning(),
   )
   const byId = new Map(rows.map((row) => [row.id, toAttachment(row)]))
   return ids.flatMap((id) => byId.get(id) ?? [])
@@ -265,7 +267,7 @@ export type ChatTotals = {
 /** What the messages of these runs sent, for the limits of a chat. */
 export async function chatTotalsIn(
   client: PoolClient,
-  scope: ChatScope
+  scope: ChatScope,
 ): Promise<ChatTotals> {
   if (scope.runs.length === 0 && scope.firstOf.length === 0) {
     return { images: 0, imageBytes: 0, fileBytes: 0 }
@@ -279,7 +281,7 @@ export async function chatTotalsIn(
       : [
           and(
             inArray(attachments.runId, scope.firstOf),
-            isNull(attachments.steerId)
+            isNull(attachments.steerId),
           ),
         ]),
   ]
@@ -292,7 +294,7 @@ export async function chatTotalsIn(
       })
       .from(attachments)
       .where(or(...held))
-      .groupBy(attachments.kind)
+      .groupBy(attachments.kind),
   )
   const image = rows.find((row) => row.kind === "image")
   const file = rows.find((row) => row.kind === "file")
@@ -311,7 +313,7 @@ export async function chatTotalsIn(
 export async function releaseAttachments(
   db: Db,
   runId: string,
-  steerIds: readonly string[]
+  steerIds: readonly string[],
 ): Promise<number> {
   if (steerIds.length === 0) return 0
   const rows = await run(
@@ -327,10 +329,10 @@ export async function releaseAttachments(
         and(
           eq(attachments.runId, runId),
           inArray(attachments.steerId, [...steerIds]),
-          isNull(attachments.removedAt)
-        )
+          isNull(attachments.removedAt),
+        ),
       )
-      .returning({ id: attachments.id })
+      .returning({ id: attachments.id }),
   )
   return rows.length
 }
@@ -343,7 +345,7 @@ export async function releaseAttachments(
  */
 export async function firstMessageAttachments(
   db: Db,
-  runIds: readonly string[]
+  runIds: readonly string[],
 ): Promise<Map<string, AttachmentRecord[]>> {
   const found = new Map<string, AttachmentRecord[]>()
   if (runIds.length === 0) return found
@@ -357,7 +359,7 @@ export async function firstMessageAttachments(
         SELECT up.start, r.id, r.retry_of
         FROM up JOIN ${runs} r ON r.id = up.retry_of
       )
-      SELECT start, id AS origin FROM up WHERE retry_of IS NULL`)
+      SELECT start, id AS origin FROM up WHERE retry_of IS NULL`),
   )
   const originIds = [...new Set(origins.rows.map((row) => row.origin))]
   if (originIds.length === 0) return found
@@ -366,13 +368,13 @@ export async function firstMessageAttachments(
       .select()
       .from(attachments)
       .where(
-        and(inArray(attachments.runId, originIds), isNull(attachments.steerId))
+        and(inArray(attachments.runId, originIds), isNull(attachments.steerId)),
       )
       .orderBy(
         asc(attachments.position),
         asc(attachments.createdAt),
-        asc(attachments.id)
-      )
+        asc(attachments.id),
+      ),
   )
   const byOrigin = new Map<string, AttachmentRecord[]>()
   for (const row of rows) {
@@ -393,7 +395,7 @@ export async function firstMessageAttachments(
  */
 export async function unreadNoteRefs(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<AttachmentRef[]> {
   const started = sql`(SELECT COALESCE(MAX(${runEvents.seq}), 0)
     FROM ${runEvents} WHERE ${runEvents.runId} = ${runId}
@@ -406,10 +408,10 @@ export async function unreadNoteRefs(
         and(
           eq(runEvents.runId, runId),
           eq(runEvents.type, "note"),
-          gt(runEvents.seq, started)
-        )
+          gt(runEvents.seq, started),
+        ),
       )
-      .orderBy(asc(runEvents.seq))
+      .orderBy(asc(runEvents.seq)),
   )
   return rows.flatMap((row) => (row.event as NoteEvent).attachments ?? [])
 }
@@ -421,7 +423,7 @@ export async function unreadNoteRefs(
  */
 export async function keptSteerRefs(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<AttachmentRef[]> {
   const rows = await run(
     db.orm
@@ -435,10 +437,10 @@ export async function keptSteerRefs(
             "note",
             "steer.remove",
             "steer.drop",
-          ])
-        )
+          ]),
+        ),
       )
-      .orderBy(asc(runEvents.seq))
+      .orderBy(asc(runEvents.seq)),
   )
   const kept = new Map<string, AttachmentRef[]>()
   const gone = new Set<string>()
@@ -467,10 +469,10 @@ export async function removeUnsent(db: Db, before: Date): Promise<string[]> {
         and(
           isNull(attachments.runId),
           isNull(attachments.removedAt),
-          lt(attachments.unsentSince, before)
-        )
+          lt(attachments.unsentSince, before),
+        ),
       )
-      .returning({ id: attachments.id })
+      .returning({ id: attachments.id }),
   )
   return rows.map((row) => row.id)
 }
@@ -494,13 +496,13 @@ export async function removeSent(db: Db, keepDays: number): Promise<string[]> {
     .select({
       chain: runs.chain,
       live: sql<boolean>`bool_or(${runs.state} IN ('queued', 'running', 'waiting'))`.as(
-        "live"
+        "live",
       ),
       kept: sql<boolean>`coalesce(bool_or(${workspaces.state} IN ('live', 'kept')), false)`.as(
-        "kept"
+        "kept",
       ),
       hadWorkspace: sql<boolean>`bool_or(${workspaces.runId} IS NOT NULL)`.as(
-        "had_workspace"
+        "had_workspace",
       ),
       lastEnd: sql<Date | null>`max(${runs.endedAt})`.as("last_end"),
     })
@@ -523,11 +525,14 @@ export async function removeSent(db: Db, keepDays: number): Promise<string[]> {
           sql`NOT ${verdict.kept}`,
           or(
             sql`${verdict.hadWorkspace}`,
-            lt(verdict.lastEnd, sql`now() - make_interval(days => ${keepDays})`)
-          )
-        )
+            lt(
+              verdict.lastEnd,
+              sql`now() - make_interval(days => ${keepDays})`,
+            ),
+          ),
+        ),
       )
-      .returning({ id: attachments.id })
+      .returning({ id: attachments.id }),
   )
   return rows.map((row) => row.id)
 }
@@ -535,7 +540,7 @@ export async function removeSent(db: Db, keepDays: number): Promise<string[]> {
 /** The ids among `ids` that have a row that is not removed. */
 export async function keptIds(
   db: Db,
-  ids: readonly string[]
+  ids: readonly string[],
 ): Promise<Set<string>> {
   if (ids.length === 0) return new Set()
   const rows = await run(
@@ -543,8 +548,8 @@ export async function keptIds(
       .select({ id: attachments.id })
       .from(attachments)
       .where(
-        and(inArray(attachments.id, [...ids]), isNull(attachments.removedAt))
-      )
+        and(inArray(attachments.id, [...ids]), isNull(attachments.removedAt)),
+      ),
   )
   return new Set(rows.map((row) => row.id))
 }

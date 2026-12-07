@@ -4,10 +4,11 @@
 
 import { z } from "zod"
 
-import type { AgentResult, ResultHandoff, ResultLevel } from "../define"
 import { maxManualInputLength } from "../triggers/manual"
-import type { FailureCause } from "./failure-cause"
 import { safeResultUrl } from "./result-url"
+
+import type { AgentResult, ResultHandoff, ResultLevel } from "../define"
+import type { FailureCause } from "./failure-cause"
 
 export const runStates = [
   "queued",
@@ -102,20 +103,20 @@ export class InvalidRunMoveError extends Error {
 export function transition(
   from: RunState,
   to: RunState,
-  detail: MoveDetail = {}
+  detail: MoveDetail = {},
 ): Transition {
   if (!canMove(from, to)) {
     const reason = isTerminalState(from)
       ? `The run is ${from}, which is a final state.`
       : `A ${from} run moves to ${allowedMoves[from].join(" or ")}.`
     throw new InvalidRunMoveError(
-      `A run cannot move from ${from} to ${to}. ${reason}`
+      `A run cannot move from ${from} to ${to}. ${reason}`,
     )
   }
   if (to !== "failed") {
     if (detail.failure !== undefined) {
       throw new InvalidRunMoveError(
-        `Only a failed run has a failure, not a run that moves to ${to}.`
+        `Only a failed run has a failure, not a run that moves to ${to}.`,
       )
     }
     return { state: to, failure: null }
@@ -123,7 +124,7 @@ export function transition(
   const { failure } = detail
   if (failure === undefined) {
     throw new InvalidRunMoveError(
-      "A failed run must name its failed step and give a message."
+      "A failed run must name its failed step and give a message.",
     )
   }
   if (failure.message.trim() === "") {
@@ -134,7 +135,7 @@ export function transition(
     !(Number.isInteger(failure.step) && failure.step >= 1)
   ) {
     throw new InvalidRunMoveError(
-      `The failed step must be a whole number from 1, or null. Got ${failure.step}.`
+      `The failed step must be a whole number from 1, or null. Got ${failure.step}.`,
     )
   }
   return { state: to, failure }
@@ -186,7 +187,7 @@ const repositoryPattern = /^[\w.-]+\/[\w.-]+$/
  * that is not "owner/name" is dropped, so it never matches a workspace.
  */
 function storedHandoff(
-  handoff: ResultHandoff | undefined
+  handoff: ResultHandoff | undefined,
 ): StoredHandoff | null {
   if (handoff === undefined) return null
   // The manual start counts UTF-16 units, so the cut does too, and it never
@@ -240,7 +241,7 @@ export function deriveResult(input: {
 }): DerivedResult {
   if (input.structuredOutput !== null && input.structuredOutput !== undefined) {
     const parsed = (input.schema ?? defaultResultSchema).safeParse(
-      input.structuredOutput
+      input.structuredOutput,
     )
     if (parsed.success) {
       return {

@@ -6,25 +6,25 @@
 
 import pLimit from "p-limit"
 
-import type { Registry } from "../../registry"
-
 import { overDiskLimit } from "../../controls/retry"
 import { firstMessageAttachments } from "../../db/attachments"
-import type { Db } from "../../db/pool"
 import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
+import { remember } from "../../remember"
+import { isTerminalState } from "../../runs/lifecycle"
 import { MEASURE_LIMIT_MS, SandboxError, type Sandbox } from "../../sandbox"
+import { toApiAttachment } from "./attachments"
+import { toApiCause, toApiRun } from "./runs"
+
+import type { Db } from "../../db/pool"
+import type { Registry } from "../../registry"
+import type { Executor } from "../../runs/executor"
 import type {
   ApiPullRequest,
   ApiRun,
   ApiRunHandoff,
   ApiRunWorkspace,
 } from "../api-types"
-import { remember } from "../../remember"
-import type { Executor } from "../../runs/executor"
-import { isTerminalState } from "../../runs/lifecycle"
-import { toApiAttachment } from "./attachments"
-import { toApiCause, toApiRun } from "./runs"
 
 // The volume of an ended run does not change, so its size is read once in
 // this time, and not at each load of a list.
@@ -58,7 +58,7 @@ export type RunExtrasDeps = {
  */
 export function handoffOf(
   run: RunRecord,
-  registry: Pick<Registry, "getAgent" | "missingEnv">
+  registry: Pick<Registry, "getAgent" | "missingEnv">,
 ): ApiRunHandoff | null {
   if (run.state !== "succeeded" || run.handoff === null) return null
   const offer = registry.getAgent(run.agentId)?.handoff
@@ -117,7 +117,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   }
   const volumeBytes = remember(
     (runId: string) => inTurn(measure, runId),
-    SIZE_MS
+    SIZE_MS,
   )
   // The measures with no answer yet that a request waited for until its
   // `late`. A later request does not wait for one again, so a hung Podman or a long queue costs one
@@ -130,7 +130,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
   async function copyOf(
     run: RunRecord,
     row: RunWorkspace,
-    late: Promise<null>
+    late: Promise<null>,
   ): Promise<ApiRunWorkspace["copy"]> {
     if (row.state === "removed") return "gone"
     if (run.state !== "failed") return "ok"
@@ -139,7 +139,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
     const answer = await Promise.race([
       read.then(
         (bytes) => ({ bytes }),
-        () => ({ bytes: null })
+        () => ({ bytes: null }),
       ),
       late,
     ])
@@ -167,13 +167,13 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
       db,
       [...rows.values()]
         .filter((row) => row.state === "live")
-        .map((row) => row.runId)
+        .map((row) => row.runId),
     )
     // One wait for the whole list, so the measures that queue do not add up.
     const late = Promise.withResolvers<null>()
     const timer = setTimeout(
       () => late.resolve(null),
-      deps.listWaitMs ?? LIST_WAIT_MS
+      deps.listWaitMs ?? LIST_WAIT_MS,
     )
     const filled = Promise.all(
       runs.map(async (run) => {
@@ -204,7 +204,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
                   copy: await copyOf(run, row, late.promise),
                 },
         }
-      })
+      }),
     )
     return filled.finally(() => clearTimeout(timer))
   }

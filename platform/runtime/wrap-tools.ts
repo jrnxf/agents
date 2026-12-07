@@ -5,7 +5,6 @@ import {
   tool as sdkTool,
   type McpSdkServerConfigWithInstance,
 } from "@anthropic-ai/claude-agent-sdk"
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { z } from "zod"
 
 import {
@@ -24,6 +23,9 @@ import {
   type ToolCaller,
   type ToolLedger,
 } from "./ledger"
+
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+
 import type { ToolFailureFacts } from "./tool-failure"
 
 // The CLI puts the tool_use_id of the model call in the `_meta` of each MCP
@@ -86,7 +88,7 @@ function wrapTool(input: WrapToolsInput, callTool: ToolCaller, tool: AnyTool) {
   // tools/list result needs.
   if (!(schema instanceof z.ZodObject)) {
     throw new Error(
-      `The input of "${tool.name}" must be a Zod object to become an SDK tool.`
+      `The input of "${tool.name}" must be a Zod object to become an SDK tool.`,
     )
   }
 
@@ -106,7 +108,7 @@ function wrapTool(input: WrapToolsInput, callTool: ToolCaller, tool: AnyTool) {
       if (toolUseId === null) {
         return failRun(
           null,
-          `The call of ${tool.name} came without a tool_use_id in _meta.`
+          `The call of ${tool.name} came without a tool_use_id in _meta.`,
         )
       }
       const prepared = prepareCall(agent, tool, toolUseId, args)
@@ -124,7 +126,7 @@ function wrapTool(input: WrapToolsInput, callTool: ToolCaller, tool: AnyTool) {
         })
       }
       return text(result.text, result.isError)
-    }
+    },
   )
 }
 
@@ -132,7 +134,7 @@ function wrapTool(input: WrapToolsInput, callTool: ToolCaller, tool: AnyTool) {
 // mcp__<server key>__<tool>, so this keeps the SDK name equal to
 // `toSdkName(tool.name)`.
 export function wrapTools(
-  input: WrapToolsInput
+  input: WrapToolsInput,
 ): Record<string, McpSdkServerConfigWithInstance> {
   const callTool = createToolCaller({
     ledger: input.ledger,

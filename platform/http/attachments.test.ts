@@ -9,15 +9,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
-import { loadConfig } from "@/platform/config"
-import { defineAgent, defineTool, manual, type Agent } from "@/platform/define"
-import echo from "@/tests/fixtures/agents/echo"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-
 import { createAttachments } from "../attachments/service"
 import { createAttachmentStore } from "../attachments/store"
 import { createApprovals } from "../controls/approvals"
@@ -32,12 +23,23 @@ import {
   readEventsAfter,
   setRunSession,
 } from "../db/runs"
-import type { Registry } from "../registry"
 import { TOO_LARGE_MESSAGE } from "../model-proxy"
 import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { createFakeSandbox } from "../sandbox/fake"
+import { startServer, type HttpServer } from "./server"
+import { loadConfig } from "@/platform/config"
+import { defineAgent, defineTool, manual, type Agent } from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import echo from "@/tests/fixtures/agents/echo"
+
+import type { Registry } from "../registry"
 import type { RunState } from "../runs/lifecycle"
 import type { PlatformEvent } from "../runtime/events"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type {
   ImageBlock,
   ResumeRunInput,
@@ -46,7 +48,6 @@ import type {
   StartRunInput,
   SteerMessage,
 } from "../runtime/runner"
-import { createFakeSandbox } from "../sandbox/fake"
 import type {
   AllRunsResponse,
   ApiAttachment,
@@ -56,7 +57,6 @@ import type {
   SteerRunResponse,
   UploadAttachmentResponse,
 } from "./api-types"
-import { startServer, type HttpServer } from "./server"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -185,7 +185,7 @@ beforeAll(async () => {
           end?.reached()
           await end?.hold
         },
-      })
+      }),
     ),
   })
   executor.subscribeAll((notice) => {
@@ -235,7 +235,7 @@ const block = (bytes: Uint8Array): ImageBlock => ({
 function post(
   path: string,
   body: RequestInit["body"],
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
 ): Promise<Response> {
   return fetch(`${base}${path}`, {
     method: "POST",
@@ -252,7 +252,7 @@ const uploadPath = (name: string) =>
 
 async function upload(
   bytes: Uint8Array,
-  name = "shot.png"
+  name = "shot.png",
 ): Promise<ApiAttachment> {
   const response = await post(uploadPath(name), bytes)
   expect(response.status).toBe(201)
@@ -283,7 +283,7 @@ async function headOnly(name: string, length: number, head: Uint8Array) {
     },
   })
   socket.write(
-    `POST ${uploadPath(name)} HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: ${origin}\r\nContent-Length: ${length}\r\n\r\n`
+    `POST ${uploadPath(name)} HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: ${origin}\r\nContent-Length: ${length}\r\n\r\n`,
   )
   socket.write(head)
   const status = Number((await promise).split(" ")[1])
@@ -338,7 +338,7 @@ describe("POST /api/attachments", () => {
   test("refuses an upload past a limit of one file", async () => {
     // Bug: an upload past a limit fills the disk of the host.
     expect(
-      await errorOf(await post(uploadPath("empty.txt"), new Uint8Array(0)))
+      await errorOf(await post(uploadPath("empty.txt"), new Uint8Array(0))),
     ).toEqual([400, "bad_request"])
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -347,15 +347,19 @@ describe("POST /api/attachments", () => {
       },
     })
     expect(await errorOf(await post(uploadPath("stream.txt"), stream))).toEqual(
-      [411, "length_required"]
+      [411, "length_required"],
     )
     // The first bytes show an image, so the image limit holds.
     expect(await headOnly("big.png", 5 * MIB + 1, png(4, 4, 24))).toBe(413)
     expect(
-      await headOnly("big.bin", 25 * MIB + 1, new TextEncoder().encode("plain"))
+      await headOnly(
+        "big.bin",
+        25 * MIB + 1,
+        new TextEncoder().encode("plain"),
+      ),
     ).toBe(413)
     expect(
-      await errorOf(await post(uploadPath("wide.png"), png(8001, 10)))
+      await errorOf(await post(uploadPath("wide.png"), png(8001, 10))),
     ).toEqual([422, "unprocessable_entity"])
   }, 20_000)
 
@@ -363,7 +367,7 @@ describe("POST /api/attachments", () => {
     // Bug: a chat grows past the 32 MiB cap of the model proxy, so its next
     // model request fails.
     const six = await Promise.all(
-      Array.from({ length: 6 }, () => upload(png(4, 4)))
+      Array.from({ length: 6 }, () => upload(png(4, 4))),
     )
     const sixIds = six.map((attachment) => attachment.id)
     expect(
@@ -372,8 +376,8 @@ describe("POST /api/attachments", () => {
           agentId: "echo",
           input: "plan",
           attachments: sixIds,
-        })
-      )
+        }),
+      ),
     ).toEqual([409, "attachment_limit"])
     expect(await unsent(sixIds)).toBe(true)
 
@@ -383,19 +387,19 @@ describe("POST /api/attachments", () => {
       expect((await steer(chat.id, "Look.", message)).status).toBe(200)
     }
     const four = await Promise.all(
-      Array.from({ length: 4 }, () => upload(png(4, 4)))
+      Array.from({ length: 4 }, () => upload(png(4, 4))),
     )
     const fourIds = four.map((attachment) => attachment.id)
     expect((await steer(chat.id, "Look.", fourIds)).status).toBe(200)
     const eleventh = await upload(png(4, 4))
     expect(await errorOf(await steer(chat.id, "Look.", [eleventh.id]))).toEqual(
-      [409, "attachment_limit"]
+      [409, "attachment_limit"],
     )
     expect(await unsent([eleventh.id])).toBe(true)
 
     // Four images of 4.1 MiB in one message of a new chat.
     const big = await Promise.all(
-      Array.from({ length: 4 }, () => upload(png(4, 4, Math.ceil(4.1 * MIB))))
+      Array.from({ length: 4 }, () => upload(png(4, 4, Math.ceil(4.1 * MIB)))),
     )
     const bigIds = big.map((attachment) => attachment.id)
     const other = await waitingRun()
@@ -419,7 +423,7 @@ describe("GET /api/attachments/:id", () => {
     expect(read.headers.get("content-disposition")).toStartWith("attachment;")
     expect(read.headers.get("x-content-type-options")).toBe("nosniff")
     expect(read.headers.get("content-security-policy")).toBe(
-      "default-src 'none'; sandbox"
+      "default-src 'none'; sandbox",
     )
     expect(await read.text()).toBe(page)
 
@@ -449,7 +453,7 @@ describe("the image of a message", () => {
     await waitFor(
       () =>
         events.some((e) => e.runId === run.id && e.event.type === "tool.input"),
-      "the tool call"
+      "the tool call",
     )
     const steered = await steer(run.id, "Also this one.", [two.id])
     const accepted = (await steered.json()) as SteerRunResponse
@@ -551,7 +555,7 @@ describe("the file of a steer", () => {
     await waitFor(
       () =>
         events.some((e) => e.runId === run.id && e.event.type === "tool.input"),
-      "the tool call"
+      "the tool call",
     )
     const file = await upload(new TextEncoder().encode("private\n"), "a.txt")
     const steered = await steer(run.id, "Read this.", [file.id])
@@ -631,7 +635,7 @@ describe("the file of a steer", () => {
       expect((await steer(next.id, "Read this.", [file.id])).status).toBe(200)
       expect((await getAttachment(db, file.id))?.runId).toBe(next.id)
       expect(await sandbox.readFile(next.id, path)).toEqual(
-        new TextEncoder().encode("private\n")
+        new TextEncoder().encode("private\n"),
       )
     } finally {
       nextEnd.resolve()
@@ -674,12 +678,12 @@ describe("a follow-up", () => {
     const source = await endedEcho()
     await db.query(
       "UPDATE runs SET state = 'failed', failure_message = $2 WHERE id = $1",
-      [source, TOO_LARGE_MESSAGE]
+      [source, TOO_LARGE_MESSAGE],
     )
     expect(
       await errorOf(
-        await postJson(`/api/runs/${source}/follow-up`, { text: "Go on." })
-      )
+        await postJson(`/api/runs/${source}/follow-up`, { text: "Go on." }),
+      ),
     ).toEqual([409, "too_large"])
   }, 20_000)
 })

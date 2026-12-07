@@ -11,12 +11,13 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
-import type { Agent, WebhookTrigger } from "../define"
+import { getRun, type RunRecord } from "../db/runs"
+import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
 import { isGroupedInput } from "../define/triggers"
 import { webhookAgents, type Registry } from "../registry"
-import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
-import { getRun, type RunRecord } from "../db/runs"
+
 import type { Db } from "../db/pool"
+import type { Agent, WebhookTrigger } from "../define"
 import type { Executor } from "../runs/executor"
 import type { Json } from "../runtime/events"
 
@@ -50,7 +51,7 @@ const loggable = /^[A-Za-z0-9._:-]{1,200}$/
 function outcomeLine(
   agentId: string,
   deliveryId: string | null,
-  outcome: ReceiveOutcome["kind"] | "error"
+  outcome: ReceiveOutcome["kind"] | "error",
 ): string {
   const shown = (id: string) => (loggable.test(id) ? id : "(not shown)")
   return `Delivery: agent ${shown(agentId)}, id ${shown(deliveryId ?? "")}, outcome ${outcome}.`
@@ -64,7 +65,7 @@ export function signBody(secret: string, body: Uint8Array): string {
 export function verifySignature(
   secret: string,
   body: Uint8Array,
-  header: string | null
+  header: string | null,
 ): boolean {
   if (header === null || !header.startsWith(prefix)) return false
   const given = header.slice(prefix.length)
@@ -77,7 +78,7 @@ export function verifySignature(
 
 export function webhookTrigger(agent: Agent): WebhookTrigger | undefined {
   return agent.triggers.find(
-    (item): item is WebhookTrigger => item.kind === "webhook"
+    (item): item is WebhookTrigger => item.kind === "webhook",
   )
 }
 
@@ -120,7 +121,7 @@ export type DeliveryResult = Extract<
 
 export function validateDeliveryId(
   trigger: WebhookTrigger,
-  value: string | null
+  value: string | null,
 ): string | DeliveryProblem {
   const id = value?.trim() ?? ""
   if (id === "" || id.length > maxDeliveryIdLength) {
@@ -135,7 +136,7 @@ export function validateDeliveryId(
 /** Checks the parsed body against the input schema of the trigger. */
 export function checkInput(
   trigger: WebhookTrigger,
-  body: unknown
+  body: unknown,
 ): DeliveryProblem | null {
   if (trigger.input === undefined) return null
   const parsed = trigger.input.safeParse(body)
@@ -196,7 +197,7 @@ export async function deliver(deps: {
     await setDeliveryRun(db, agentId, deliveryId, run.id)
   } catch (error) {
     log(
-      `The run ${run.id} started, but its delivery id was not stored: ${errorText(error)}`
+      `The run ${run.id} started, but its delivery id was not stored: ${errorText(error)}`,
     )
   }
   return { kind: "started", run }
@@ -256,7 +257,7 @@ function combine(outcomes: readonly ReceiveOutcome[]): ReceiveOutcome {
  */
 export async function receiveDelivery(
   deps: ReceiveDeps,
-  delivery: Delivery
+  delivery: Delivery,
 ): Promise<ReceiveOutcome> {
   const log = deps.log ?? warn
   const { agentId: name, headers } = delivery
@@ -284,7 +285,7 @@ export async function receiveDelivery(
   const signed = verifySignature(
     real ? secret : unknownSecret,
     delivery.body,
-    headers.get(first?.signatureHeader ?? defaultSignatureHeader)
+    headers.get(first?.signatureHeader ?? defaultSignatureHeader),
   )
   if (!signed || !real) {
     line(name, "rejected")
@@ -298,7 +299,7 @@ export async function receiveDelivery(
   // The agents of one source share the headers, as the registry checks.
   const deliveryId = validateDeliveryId(
     first,
-    headers.get(first.deliveryIdHeader)
+    headers.get(first.deliveryIdHeader),
   )
   if (typeof deliveryId !== "string") {
     line(name, "rejected")
@@ -356,7 +357,7 @@ async function agentSteps(
     event: string | null
     body: unknown
     receivedAt: Date
-  }
+  },
 ): Promise<ReceiveOutcome> {
   const { agentId, trigger, deliveryId, event, body, receivedAt } = delivery
   const log = deps.log ?? warn
@@ -395,7 +396,7 @@ async function agentSteps(
       const name =
         error instanceof Error ? error.name : "a value that is not an Error"
       log(
-        `The select of the agent ${agentId} failed on the delivery ${deliveryId}: ${name}`
+        `The select of the agent ${agentId} failed on the delivery ${deliveryId}: ${name}`,
       )
       return {
         kind: "rejected",

@@ -1,9 +1,9 @@
 "use client"
 
-import * as React from "react"
 import { Toast as ToastPrimitive } from "@base-ui/react/toast"
-import { XIcon } from "lucide-react"
 import { cn } from "cn"
+import { XIcon } from "lucide-react"
+import * as React from "react"
 
 import { buttonVariants } from "@/components/ui/button"
 
@@ -23,7 +23,7 @@ function ToastList() {
       className={cn(
         "pointer-events-auto flex w-full items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5 text-[0.8125rem] leading-5 text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden",
         "transition-[opacity,translate] duration-150 data-ending-style:translate-y-2 data-ending-style:opacity-0 data-starting-style:translate-y-2 data-starting-style:opacity-0",
-        "data-limited:hidden"
+        "data-limited:hidden",
       )}
     >
       <ToastPrimitive.Content className="min-w-0 flex-1">

@@ -1,8 +1,3 @@
-// The Store tab: the keys of the agent, and the editor of one key. A click on
-// a row opens the editor under it, at the full width of the card. The Add key
-// row at the end opens an editor for a new key. A new key asks for the type of
-// its value first. Each type has its own input.
-import * as React from "react"
 import { Toggle } from "@base-ui/react/toggle"
 import { ToggleGroup } from "@base-ui/react/toggle-group"
 import {
@@ -26,6 +21,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
+import { useQueryClient } from "@tanstack/react-query"
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -36,9 +32,12 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react"
+// The Store tab: the keys of the agent, and the editor of one key. A click on
+// a row opens the editor under it, at the full width of the card. The Add key
+// row at the end opens an editor for a new key. A new key asks for the type of
+// its value first. Each type has its own input.
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type { StoreRow } from "@/api/agent-view"
 import { ApiRequestError } from "@/api/client"
 import { keys } from "@/api/keys"
 import { useDeleteStoreValue, useSetStoreValue } from "@/api/queries"
@@ -59,8 +58,6 @@ import {
   type StoreJson,
   type ValueType,
 } from "@/api/store-edit"
-import type { StoreResponse } from "@platform/http/api-types"
-import { useQueryClient } from "@tanstack/react-query"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -73,6 +70,11 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
+import { cn } from "@/lib/utils"
+
+import type { StoreResponse } from "@platform/http/api-types"
+
+import type { StoreRow } from "@/api/agent-view"
 
 /** The columns of a row: key, value, time and the chevron. */
 export const storeGrid =
@@ -113,13 +115,13 @@ export function StoreRows({
   const [kept, setKept] = React.useState<StoreRow | null>(() =>
     initialKey === undefined
       ? null
-      : (rows.find((row) => row.key === initialKey) ?? null)
+      : (rows.find((row) => row.key === initialKey) ?? null),
   )
 
   React.useEffect(() => {
     if (initialKey !== undefined) onKeyUsed?.()
     // The key is used once, at the first render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- see above
   }, [])
 
   React.useEffect(() => {
@@ -185,7 +187,7 @@ export function StoreRows({
                     storeGrid,
                     "w-full cursor-pointer text-left text-xs leading-4 outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
                     isOpen && "bg-selected hover:bg-selected",
-                    saved === row.key && "animate-saved-tint"
+                    saved === row.key && "animate-saved-tint",
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-2 font-mono text-foreground">
@@ -205,7 +207,7 @@ export function StoreRows({
                   <span
                     className={cn(
                       "flex items-center justify-end gap-1.25 whitespace-nowrap text-muted-foreground num",
-                      saved === row.key && "text-pass"
+                      saved === row.key && "text-pass",
                     )}
                   >
                     {saved === row.key && (
@@ -216,7 +218,7 @@ export function StoreRows({
                   <span
                     className={cn(
                       "flex text-muted-foreground",
-                      isOpen && "text-foreground"
+                      isOpen && "text-foreground",
                     )}
                     aria-hidden
                   >
@@ -292,7 +294,7 @@ const toItems = (texts: readonly string[]): Item[] =>
   (texts.length === 0 ? [""] : texts).map((text) => ({ id: nextId++, text }))
 const toFields = (entries: readonly [string, string][]): Field[] =>
   (entries.length === 0 ? [["", ""] as const] : entries).map(
-    ([name, value]) => ({ id: nextId++, name, value })
+    ([name, value]) => ({ id: nextId++, name, value }),
   )
 
 /** The draft: the type, and the input of each type. */
@@ -437,7 +439,7 @@ function KeyEditor({
   const [focusItem, setFocusItem] = React.useState<number | null>(() =>
     focusEmpty && draft.type === "array" && !draft.json
       ? (draft.items.at(-1)?.id ?? null)
-      : null
+      : null,
   )
   const rootRef = React.useRef<HTMLDivElement>(null)
   const keyRef = React.useRef<HTMLInputElement>(null)
@@ -538,7 +540,7 @@ function KeyEditor({
         : Object.fromEntries(
             draft.fields
               .filter((field) => field.name !== "")
-              .map((field) => [field.name, field.value])
+              .map((field) => [field.name, field.value]),
           ))
     update({ json: true, text: prettyJson(shown) })
     focusNext.current = "[data-slot=store-raw]"
@@ -604,7 +606,7 @@ function KeyEditor({
       {
         onSuccess: () => onSaved(target),
         onError: (error) => onError("save", error),
-      }
+      },
     )
   }
 
@@ -615,7 +617,7 @@ function KeyEditor({
       {
         onSuccess: () => onSaved(null),
         onError: (error) => onError("delete", error),
-      }
+      },
     )
   }
 
@@ -650,7 +652,7 @@ function KeyEditor({
 
   // Escape in an empty String or Number input goes back to the types.
   const escapeToTypes = (
-    event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>
+    event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
   ) => {
     if (event.key === "Escape" && event.currentTarget.value === "") {
       event.preventDefault()
@@ -701,7 +703,7 @@ function KeyEditor({
               onKeyDown={escapeToTypes}
               className={cn(
                 field,
-                "block field-sizing-content max-h-60 min-h-8 resize-none px-2.5 py-1 break-all sm:py-1.25"
+                "block field-sizing-content max-h-60 min-h-8 resize-none px-2.5 py-1 break-all sm:py-1.25",
               )}
             />
           </OneRow>
@@ -724,7 +726,7 @@ function KeyEditor({
               onKeyDown={escapeToTypes}
               className={cn(
                 field,
-                "block min-h-8 max-w-55 px-2.5 py-1 sm:py-1.25"
+                "block min-h-8 max-w-55 px-2.5 py-1 sm:py-1.25",
               )}
             />
           </OneRow>
@@ -866,13 +868,14 @@ function KeyEditor({
   }
 
   return (
+    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- a key shortcut for the fields inside
     <div
       ref={rootRef}
       id={id}
       data-slot="store-editor"
       className={cn(
         "border-t bg-subtle px-3.5 pt-2.5 pb-3",
-        joined && "border-t-0"
+        joined && "border-t-0",
       )}
       onKeyDown={(event) => {
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -917,7 +920,7 @@ function KeyEditor({
         <div
           className={cn(
             "grid min-h-8 min-w-0 content-center justify-items-start gap-1",
-            !isNew && "max-sm:order-last"
+            !isNew && "max-sm:order-last",
           )}
         >
           {isNew ? (
@@ -974,7 +977,7 @@ function KeyEditor({
               data-slot="store-meta"
               className={cn(
                 "mt-1.5 text-xs leading-4.5 text-muted-foreground num",
-                meta.error && "text-destructive"
+                meta.error && "text-destructive",
               )}
             >
               {meta.text}
@@ -1135,7 +1138,7 @@ function FieldsEditor({
               onChange={(event) => set(f.id, { name: event.target.value })}
               className={cn(
                 field,
-                "min-h-8 max-w-55 flex-none basis-[34%] px-2.5 py-1 sm:py-1.25"
+                "min-h-8 max-w-55 flex-none basis-[34%] px-2.5 py-1 sm:py-1.25",
               )}
             />
             <textarea
@@ -1150,7 +1153,7 @@ function FieldsEditor({
               onChange={(event) => set(f.id, { value: event.target.value })}
               className={cn(
                 field,
-                "field-sizing-content max-h-60 min-h-8 resize-none px-2.5 py-1 break-all sm:py-1.25"
+                "field-sizing-content max-h-60 min-h-8 resize-none px-2.5 py-1 break-all sm:py-1.25",
               )}
             />
             <Button
@@ -1208,7 +1211,7 @@ function ListEditor({
     useSensor(PointerSensor),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
-    })
+    }),
   )
 
   React.useEffect(() => {
@@ -1221,7 +1224,7 @@ function ListEditor({
     if (focusItem === null) return
     inputs.current.get(focusItem)?.focus()
     onFocused()
-  }, [focusItem, onFocused])
+  }, [focusItem, onFocused, inputs])
 
   function move(from: number, to: number) {
     if (to < 0 || to >= items.length) return
@@ -1273,8 +1276,8 @@ function ListEditor({
                   const one = text.replace(/[\r\n]+/g, "")
                   onChange(
                     items.map((old) =>
-                      old.id === item.id ? { ...old, text: one } : old
-                    )
+                      old.id === item.id ? { ...old, text: one } : old,
+                    ),
                   )
                   return
                 }
@@ -1391,7 +1394,7 @@ function ListItem({
           className={cn(
             field,
             "field-sizing-content min-h-8 resize-none px-2.5 py-1 break-all sm:py-1.25",
-            isDragging && "bg-background shadow-md dark:bg-card"
+            isDragging && "bg-background shadow-md dark:bg-card",
           )}
         />
         <Button
@@ -1427,7 +1430,7 @@ function UrlWords({ text }: { text: string }) {
       </span>
     ) : (
       part
-    )
+    ),
   )
 }
 
@@ -1472,7 +1475,7 @@ function RawEditor({
         aria-hidden
         className={cn(
           box,
-          "overflow-hidden border-transparent text-transparent dark:bg-input/30"
+          "overflow-hidden border-transparent text-transparent dark:bg-input/30",
         )}
       >
         {mark === null ? (
@@ -1506,7 +1509,7 @@ function RawEditor({
         }}
         className={cn(
           box,
-          "field-sizing-content resize-none overflow-auto border-input bg-transparent text-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20"
+          "field-sizing-content resize-none overflow-auto border-input bg-transparent text-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20",
         )}
       />
     </div>

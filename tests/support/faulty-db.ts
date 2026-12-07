@@ -5,21 +5,23 @@
 // query or a query object such as a cursor goes past it.
 
 import { drizzle } from "drizzle-orm/node-postgres"
+
+import * as schema from "@/platform/db/schema"
+
 import type { Pool, PoolClient, QueryConfig } from "pg"
 
 import type { Db } from "@/platform/db/pool"
-import * as schema from "@/platform/db/schema"
 
 export type StatementHook = (
   text: string,
-  values: readonly unknown[] | undefined
+  values: readonly unknown[] | undefined,
 ) => Promise<void> | void
 
 /** Runs around one statement: `send` runs it and gives its result. */
 export type StatementWrap = <T>(
   text: string,
   values: readonly unknown[] | undefined,
-  send: () => Promise<T>
+  send: () => Promise<T>,
 ) => Promise<T>
 
 type Query = (config: string | QueryConfig, values?: unknown[]) => unknown
@@ -41,7 +43,7 @@ function wrapped(query: Query, wrap: StatementWrap): Query {
 // A proxy that keeps every member of `target` and replaces some.
 function replacing<T extends object>(
   target: T,
-  replace: Partial<Record<keyof T, unknown>>
+  replace: Partial<Record<keyof T, unknown>>,
 ): T {
   return new Proxy(target, {
     get(inner, prop) {

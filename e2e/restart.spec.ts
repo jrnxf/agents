@@ -1,11 +1,10 @@
-import { join } from "node:path"
-
 import {
   expect,
   test,
   type APIRequestContext,
   type Page,
 } from "@playwright/test"
+import { join } from "node:path"
 
 import { startFakeService, type FakeService } from "../scripts/fake-service"
 import { delayMs, deltaDelayMs, recording } from "./support/service"
@@ -49,7 +48,7 @@ async function openTimelines(page: Page): Promise<void> {
 async function waitForState(
   request: APIRequestContext,
   runId: string,
-  state: string
+  state: string,
 ): Promise<void> {
   await expect
     .poll(
@@ -58,7 +57,7 @@ async function waitForState(
         const { run } = (await response.json()) as { run: { state: string } }
         return run.state
       },
-      { timeout: 30_000 }
+      { timeout: 30_000 },
     )
     .toBe(state)
 }
@@ -89,7 +88,7 @@ test("every run and every step is still in the UI after a restart", async ({
     await page.goto(`${service.url}/runs/${id}`)
     await expect(page.locator("[data-slot=run-view]")).toHaveAttribute(
       "data-run-state",
-      "succeeded"
+      "succeeded",
     )
     await openTimelines(page)
     // The same read as before the restart, so the texts compare as equals.

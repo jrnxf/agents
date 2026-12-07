@@ -3,12 +3,13 @@
 // message, and sends the bytes to POST /api/attachments. The service checks
 // every limit again: the composer is not the border.
 import { attachmentLimits, formatBytes } from "@platform/attachments/limits"
+
+import { ApiRequestError } from "./client"
+
 import type {
   ApiAttachment,
   UploadAttachmentResponse,
 } from "@platform/http/api-types"
-
-import { ApiRequestError } from "./client"
 
 /**
  * The limits of spec 8 that the composer checks before a send. They are the
@@ -39,7 +40,7 @@ export type Sized = { kind: "image" | "file"; bytes: number }
 export function limitProblem(
   message: Sized[],
   chat: Sized[],
-  next: Sized
+  next: Sized,
 ): string | null {
   if (message.length >= uploadLimits.filesPerMessage) {
     return `A message can hold ${uploadLimits.filesPerMessage} files at most.`
@@ -96,7 +97,7 @@ export function shrinkTarget(
   type: string,
   bytes: number,
   width: number,
-  height: number
+  height: number,
 ): { width: number; height: number } | null {
   if (!SHRINK_TYPES.has(type)) return null
   const edge = Math.max(width, height)
@@ -113,7 +114,7 @@ export function shrinkTarget(
 function encode(
   canvas: HTMLCanvasElement,
   type: string,
-  quality?: number
+  quality?: number,
 ): Promise<Blob> {
   return new Promise((resolve, reject) =>
     canvas.toBlob(
@@ -122,8 +123,8 @@ function encode(
           ? reject(new UploadRefused("The browser could not draw the image."))
           : resolve(blob),
       type,
-      quality
-    )
+      quality,
+    ),
   )
 }
 
@@ -140,13 +141,13 @@ function jpegName(name: string): string {
  * limit, is refused with the limit.
  */
 export async function prepareUpload(
-  file: File
+  file: File,
 ): Promise<{ blob: Blob; name: string; kind: "image" | "file" }> {
   const kind = attachmentKind(file.type)
   if (kind === "file") {
     if (file.size > uploadLimits.fileBytes) {
       throw new UploadRefused(
-        `${file.name} is ${sizeLabel(file.size)}. A file can be ${sizeLabel(uploadLimits.fileBytes)} at most.`
+        `${file.name} is ${sizeLabel(file.size)}. A file can be ${sizeLabel(uploadLimits.fileBytes)} at most.`,
       )
     }
     return { blob: file, name: file.name, kind }
@@ -169,7 +170,7 @@ export async function prepareUpload(
     bitmap?.close()
     if (file.size > uploadLimits.imageBytes) {
       throw new UploadRefused(
-        `${file.name} is ${sizeLabel(file.size)}. An image can be ${sizeLabel(uploadLimits.imageBytes)} at most.`
+        `${file.name} is ${sizeLabel(file.size)}. An image can be ${sizeLabel(uploadLimits.imageBytes)} at most.`,
       )
     }
     return { blob: file, name: file.name, kind }
@@ -202,7 +203,7 @@ export async function prepareUpload(
   }
   if (blob.size > uploadLimits.imageBytes) {
     throw new UploadRefused(
-      `${file.name} is still ${sizeLabel(blob.size)} after the shrink. An image can be ${sizeLabel(uploadLimits.imageBytes)} at most.`
+      `${file.name} is still ${sizeLabel(blob.size)} after the shrink. An image can be ${sizeLabel(uploadLimits.imageBytes)} at most.`,
     )
   }
   return { blob, name, kind }
@@ -220,7 +221,7 @@ function errorOf(xhr: XMLHttpRequest): ApiRequestError {
       return new ApiRequestError(
         body.error.code as ApiRequestError["code"],
         body.error.message,
-        xhr.status
+        xhr.status,
       )
     }
   } catch {
@@ -229,7 +230,7 @@ function errorOf(xhr: XMLHttpRequest): ApiRequestError {
   return new ApiRequestError(
     "internal",
     `The service answered ${xhr.status} with an unexpected body.`,
-    xhr.status
+    xhr.status,
   )
 }
 
@@ -242,19 +243,19 @@ export function uploadAttachment(
   blob: Blob,
   name: string,
   onProgress: (fraction: number) => void,
-  signal: AbortSignal
+  signal: AbortSignal,
 ): Promise<ApiAttachment> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open("POST", `/api/attachments?name=${encodeURIComponent(name)}`)
     xhr.withCredentials = true
     xhr.responseType = "text"
-    xhr.upload.onprogress = (event) => {
+    xhr.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable && event.total > 0) {
         onProgress(Math.min(event.loaded / event.total, 0.99))
       }
-    }
-    xhr.onload = () => {
+    })
+    xhr.addEventListener("load", () => {
       if (xhr.status !== 201) {
         reject(errorOf(xhr))
         return
@@ -268,20 +269,23 @@ export function uploadAttachment(
           new ApiRequestError(
             "internal",
             "The service answered with a body that is not JSON.",
-            xhr.status
-          )
+            xhr.status,
+          ),
         )
       }
-    }
-    xhr.onerror = () =>
+    })
+    xhr.addEventListener("error", () =>
       reject(
         new ApiRequestError(
           "network",
           "The service did not answer. Check the connection.",
-          0
-        )
-      )
-    xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"))
+          0,
+        ),
+      ),
+    )
+    xhr.addEventListener("abort", () =>
+      reject(new DOMException("Aborted", "AbortError")),
+    )
     signal.addEventListener("abort", () => xhr.abort(), { once: true })
     xhr.send(blob)
   })

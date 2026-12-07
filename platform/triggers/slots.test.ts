@@ -10,7 +10,7 @@ function minutesOfDay(startIso: string, days = 1): Date[] {
   const start = at(startIso).getTime()
   return Array.from(
     { length: days * 1440 },
-    (_, index) => new Date(start + index * 60_000)
+    (_, index) => new Date(start + index * 60_000),
   )
 }
 
@@ -27,13 +27,13 @@ describe("matchSlot, plain days", () => {
   test("matches the local minute and nothing else", () => {
     const cron = "0 9 * * *"
     expect(matchSlot(cron, "Asia/Kolkata", at("2026-01-05T03:30:00Z"))).toEqual(
-      { key: "2026-01-05T09:00[Asia/Kolkata]", late: false }
+      { key: "2026-01-05T09:00[Asia/Kolkata]", late: false },
     )
     expect(
-      matchSlot(cron, "Asia/Kolkata", at("2026-01-05T09:00:00Z"))
+      matchSlot(cron, "Asia/Kolkata", at("2026-01-05T09:00:00Z")),
     ).toBeNull()
     expect(
-      matchSlot(cron, "Asia/Kolkata", at("2026-01-05T03:31:00Z"))
+      matchSlot(cron, "Asia/Kolkata", at("2026-01-05T03:31:00Z")),
     ).toBeNull()
   })
 
@@ -41,7 +41,7 @@ describe("matchSlot, plain days", () => {
     // 23:30 Sunday in New York is 04:30 Monday in UTC.
     const cron = "30 23 * * 0"
     expect(
-      matchSlot(cron, "America/New_York", at("2026-01-12T04:30:00Z"))?.key
+      matchSlot(cron, "America/New_York", at("2026-01-12T04:30:00Z"))?.key,
     ).toBe("2026-01-11T23:30[America/New_York]")
     expect(matchSlot(cron, "UTC", at("2026-01-12T04:30:00Z"))).toBeNull()
   })
@@ -68,7 +68,7 @@ describe("DST: Europe/Lisbon", () => {
       },
     ])
     expect(
-      matchSlot("30 1 * * *", zone, at("2026-03-29T01:00:00Z"))?.late
+      matchSlot("30 1 * * *", zone, at("2026-03-29T01:00:00Z"))?.late,
     ).toBe(true)
   })
 
@@ -104,7 +104,7 @@ describe("DST: Europe/Lisbon", () => {
           at: "2026-10-25T01:30:00.000Z",
           key: "2026-10-25T01:30[Europe/Lisbon]",
         },
-      ]
+      ],
     )
     expect(new Set(found.map((entry) => entry.key)).size).toBe(found.length - 1)
   })
@@ -130,7 +130,7 @@ describe("half-hour offsets", () => {
       "15 6 * * *",
       "Asia/Kolkata",
       "2026-03-29T00:00:00Z",
-      2
+      2,
     )
     expect(found.map((entry) => entry.at)).toEqual([
       "2026-03-29T00:45:00.000Z",
@@ -144,7 +144,7 @@ describe("half-hour offsets", () => {
       "30 2 * * *",
       "Australia/Adelaide",
       "2026-10-03T00:00:00Z",
-      2
+      2,
     )
     expect(found).toEqual([
       {
@@ -164,7 +164,7 @@ describe("half-hour offsets", () => {
       "30 2 * * *",
       "Australia/Adelaide",
       "2026-04-04T00:00:00Z",
-      1
+      1,
     )
     expect(found).toEqual([
       {
@@ -192,7 +192,7 @@ describe("utcCandidateLine", () => {
     ]
     for (const [cron, zone, start] of cases) {
       const minutes = new Set(
-        utcCandidateLine(cron, zone).split(" ")[0]?.split(",").map(Number)
+        utcCandidateLine(cron, zone).split(" ")[0]?.split(",").map(Number),
       )
       const found = keysOverRange(cron, zone, start, 3)
       expect(found.length).toBeGreaterThan(0)
@@ -212,7 +212,7 @@ describe("schedulePeriodMs", () => {
 
   test("a skipped time that collapses onto the change is not a gap", () => {
     expect(schedulePeriodMs("0,30 2 * * *", "America/New_York")).toBe(
-      30 * 60_000
+      30 * 60_000,
     )
   })
 

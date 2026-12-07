@@ -61,7 +61,7 @@ describe("parseDraft", () => {
     const first = parseDraft('{"a": 1 "b": 2}\n// x')
     expect(first).toMatchObject({ ok: false, line: 1, column: 9 })
     expect(first.ok ? null : first.cause).toBe(
-      "a comma is missing before this item"
+      "a comma is missing before this item",
     )
   })
 
@@ -114,24 +114,24 @@ describe("draftValue", () => {
       object([
         { name: "a", value: "1" },
         { name: "", value: "" },
-      ])
+      ]),
     ).toEqual({ ok: true, value: { a: "1" } })
     expect(object([{ name: "", value: "x" }])).toMatchObject({ ok: false })
     expect(
       object([
         { name: "a", value: "1" },
         { name: "a", value: "2" },
-      ])
+      ]),
     ).toEqual({ ok: false, issue: "Two fields have the name a." })
   })
 
   test("JSON of the wrong type, no type and empty items", () => {
     expect(
-      draftValue({ ...draft, type: "object", json: true, text: "[1]" })
+      draftValue({ ...draft, type: "object", json: true, text: "[1]" }),
     ).toEqual({ ok: false, issue: "This JSON is not an object." })
     expect(draftValue(draft).ok).toBe(false)
     expect(
-      draftValue({ ...draft, type: "array", items: ["a", "", "b"] })
+      draftValue({ ...draft, type: "array", items: ["a", "", "b"] }),
     ).toEqual({ ok: true, value: ["a", "b"] })
   })
 })
@@ -180,10 +180,10 @@ describe("keyIssue", () => {
     expect(keyIssue("feeds", [])).toBeNull()
     expect(keyIssue("", [])).toBe("Give the key a name.")
     expect(keyIssue("k".repeat(201), [])).toBe(
-      "The key is longer than 200 characters."
+      "The key is longer than 200 characters.",
     )
     expect(keyIssue("feeds", ["feeds"])).toBe(
-      "The store has this key. Open its row to change it."
+      "The store has this key. Open its row to change it.",
     )
   })
 })

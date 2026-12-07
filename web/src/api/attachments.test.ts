@@ -24,7 +24,7 @@ describe("shrinkTarget", () => {
   ] as const)("%s", (_, type, bytes, width, height, expected) => {
     const target = shrinkTarget(type, bytes, width, height)
     expect(target === null ? null : [target.width, target.height]).toEqual(
-      expected === null ? null : [...expected]
+      expected === null ? null : [...expected],
     )
   })
 })

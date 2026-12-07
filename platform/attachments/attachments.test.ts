@@ -8,14 +8,6 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { defineAgent, manual, type Agent } from "@/platform/define"
-import {
-  POSTGRES_START_TIMEOUT_MS,
-  startPostgres,
-  type TestPostgres,
-} from "@/platform/testing/postgres"
-import { wrappedDb } from "@/tests/support/faulty-db"
-
 import { getAttachment, toRef, unsentBytes } from "../db/attachments"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -27,7 +19,6 @@ import {
   setRunSession,
 } from "../db/runs"
 import { insertWorkspace, markWorkspaceRemoved } from "../db/workspaces"
-import type { Registry } from "../registry"
 import { recoverRun } from "../runs/recovery"
 import { createFakeSandbox } from "../sandbox"
 import { AttachmentError, createAttachments } from "./service"
@@ -37,6 +28,15 @@ import {
   type AttachmentStore,
 } from "./store"
 import { sweepAttachments } from "./sweep"
+import { defineAgent, manual, type Agent } from "@/platform/define"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { wrappedDb } from "@/tests/support/faulty-db"
+
+import type { Registry } from "../registry"
 
 const base = {
   description: "An agent for the attachment tests.",
@@ -129,7 +129,7 @@ function newRun(agentId: string) {
 async function refusal(work: Promise<unknown>): Promise<unknown> {
   return work.then(
     () => null,
-    (error: unknown) => error
+    (error: unknown) => error,
   )
 }
 
@@ -160,7 +160,7 @@ describe("the store", () => {
         body: gated(new Uint8Array(100), gate),
       })
       const second = await refusal(
-        upload(new Uint8Array(100), "second.txt", one)
+        upload(new Uint8Array(100), "second.txt", one),
       )
       expect(second).toBeInstanceOf(UploadError)
       expect((second as UploadError).status).toBe(507)
@@ -231,11 +231,13 @@ describe("the claim", () => {
     ])
 
     expect(
-      results.filter((result) => result.status === "fulfilled")
+      results.filter((result) => result.status === "fulfilled"),
     ).toHaveLength(1)
     const lost = results.find((result) => result.status === "rejected")
     expect(lost?.reason).toBeInstanceOf(AttachmentError)
-    expect((lost?.reason as AttachmentError).reason).toBe("attachment_taken")
+    expect((lost?.reason as AttachmentError | undefined)?.reason).toBe(
+      "attachment_taken",
+    )
     const winner = results[0]?.status === "fulfilled" ? one : two
     const leftOver = winner === one ? c : a
     expect((await getAttachment(db, b.id))?.runId).toBe(winner.id)
@@ -250,7 +252,7 @@ describe("the chat limit", () => {
     const service = createAttachments({ db, store, registry })
     const images = (count: number) =>
       Promise.all(
-        Array.from({ length: count }, (_, i) => upload(png(4, 4), `${i}.png`))
+        Array.from({ length: count }, (_, i) => upload(png(4, 4), `${i}.png`)),
       )
     const ids = async (count: number) =>
       (await images(count)).map((one) => one.id)
@@ -266,7 +268,7 @@ describe("the chat limit", () => {
       chain: full.id,
     })
     const over = await refusal(
-      service.claim(await ids(1), { run: followUp, steerId: null })
+      service.claim(await ids(1), { run: followUp, steerId: null }),
     )
     expect((over as AttachmentError).reason).toBe("attachment_limit")
 
@@ -325,10 +327,10 @@ describe("the delivery", () => {
       "Attached: /work/attachments/notes-2.txt (23 B)",
     ])
     expect(
-      await sandbox.readFile(run.id, "/work/attachments/notes-2.txt")
+      await sandbox.readFile(run.id, "/work/attachments/notes-2.txt"),
     ).toEqual(notes)
     expect(
-      await sandbox.readFile(run.id, "/work/attachments/notes.txt")
+      await sandbox.readFile(run.id, "/work/attachments/notes.txt"),
     ).toEqual(mine)
     // A retry from the step has the message in its copied session.
     expect(await service.forStream(run, "fork")).toBeUndefined()
@@ -356,7 +358,7 @@ describe("the delivery", () => {
     const steerId = randomUUID()
     const [image] = await service.claim(
       [(await upload(picture, "map.png")).id],
-      { run: followUp, steerId }
+      { run: followUp, steerId },
     )
     const runStart = (seq: number) => ({
       type: "run.start" as const,
@@ -398,7 +400,7 @@ describe("the sweep", () => {
     const old = await upload(utf8("old"))
     await db.query(
       "UPDATE attachments SET unsent_since = now() - interval '25 hours' WHERE id = $1",
-      [old.id]
+      [old.id],
     )
     const fresh = await upload(utf8("fresh"))
     const ended = await newRun("coder")
@@ -428,7 +430,7 @@ describe("the sweep", () => {
     }
     expect(await store.read(lost)).toBeNull()
     expect(
-      await Bun.file(join(dataDir, "attachments", "tmp", temp)).exists()
+      await Bun.file(join(dataDir, "attachments", "tmp", temp)).exists(),
     ).toBe(false)
   })
 

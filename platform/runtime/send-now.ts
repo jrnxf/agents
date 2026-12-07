@@ -30,7 +30,7 @@ export function abortReason(result: SDKResultMessage): AbortReason | null {
  */
 export function cutTurn(
   reason: AbortReason,
-  members: readonly string[]
+  members: readonly string[],
 ): Pick<SteerNowEvent, "cut" | "resent" | "held"> {
   if (members.length === 0) {
     return {

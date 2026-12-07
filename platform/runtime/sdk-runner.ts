@@ -31,7 +31,6 @@
 // system:init is the deferred call of a resume, which the owner answered,
 // so the gate lets the waiting tools of the saved state pass.
 
-import { randomUUID, type UUID } from "node:crypto"
 import {
   query,
   type Options,
@@ -40,25 +39,21 @@ import {
   type SDKUserMessage,
   type SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
+import { randomUUID, type UUID } from "node:crypto"
 
-import type { Credentials } from "./env"
-import type { AttachmentRef, PlatformEvent, ResultEvent } from "./events"
 import { bundledCliVersion, childFailureDetail } from "./child-detail"
 import { checkInitTools } from "./init-check"
-import { createLiveOutputFollower } from "./live-output"
-import { messageContent, type UserContent } from "./message"
 import { memoryLedger } from "./ledger"
+import { createLiveOutputFollower } from "./live-output"
 import { createEventMapper } from "./map-events"
+import { messageContent, type UserContent } from "./message"
 import {
   buildQueryOptions,
   buildSandboxQueryOptions,
   policyHooks,
   prepareRunDirs,
 } from "./options"
-import { CLAUDE_PATH, isSessionId } from "./sandboxed"
-import type { ToolFailure } from "./wrap-tools"
 import { policyDecision } from "./policy"
-import { abortReason, cutTurn, type AbortReason } from "./send-now"
 import {
   createEventChannel,
   type ImageBlock,
@@ -76,6 +71,12 @@ import {
   type ToolDecider,
   type UndeliveredSteer,
 } from "./runner"
+import { CLAUDE_PATH, isSessionId } from "./sandboxed"
+import { abortReason, cutTurn, type AbortReason } from "./send-now"
+
+import type { Credentials } from "./env"
+import type { AttachmentRef, PlatformEvent, ResultEvent } from "./events"
+import type { ToolFailure } from "./wrap-tools"
 
 export type SdkRunnerDeps = {
   sessionStore: SessionStore
@@ -227,7 +228,7 @@ function backgroundAgentTasks(message: object): Set<string> {
   const tasks = frameField(message, "tasks")
   if (!Array.isArray(tasks)) return new Set()
   const ids = new Set<string>()
-  tasks.forEach((task: unknown, index) => {
+  for (const [index, task] of (tasks as unknown[]).entries()) {
     if (
       typeof task === "object" &&
       task !== null &&
@@ -236,13 +237,13 @@ function backgroundAgentTasks(message: object): Set<string> {
       const id: unknown = Reflect.get(task, "task_id")
       ids.add(typeof id === "string" ? id : `#${index}`)
     }
-  })
+  }
   return ids
 }
 
 function userMessage(
   content: UserContent,
-  extra: Partial<SDKUserMessage> = {}
+  extra: Partial<SDKUserMessage> = {},
 ): SDKUserMessage {
   return {
     type: "user",
@@ -260,7 +261,7 @@ function firstLine(error: unknown): string {
 function launch(
   deps: SdkRunnerDeps,
   input: StartRunInput,
-  resume: ResumeRunInput | null
+  resume: ResumeRunInput | null,
 ): RunHandle {
   const { agent } = input
   const channel = createEventChannel<PlatformEvent>()
@@ -333,7 +334,7 @@ function launch(
   let settleInit: (ok: boolean) => void = () => {}
   const initVerdict = new Promise<boolean>((resolve) => (settleInit = resolve))
   const answered = new Set(
-    resume?.mapperState.waitingTools.map((tool) => tool.toolUseId) ?? []
+    resume?.mapperState.waitingTools.map((tool) => tool.toolUseId) ?? [],
   )
 
   const closeInput = () => {
@@ -342,6 +343,7 @@ function launch(
   }
 
   const changed = () => {
+    // oxlint-disable-next-line unicorn/no-useless-spread -- a snapshot, as the loop changes the set
     for (const watcher of [...watchers]) watcher()
   }
 
@@ -384,7 +386,7 @@ function launch(
   // channel takes no event, so a late change must not claim a new state.
   const settle = (
     steer: Steer,
-    state: "read" | "removed" | "dropped"
+    state: "read" | "removed" | "dropped",
   ): boolean => {
     if (ended) return false
     if (!openStates.has(steer.state) && steer.state !== "waiting") return false
@@ -488,7 +490,7 @@ function launch(
         (steer) =>
           steer.state !== "read" &&
           steer.state !== "removed" &&
-          steer.state !== "held"
+          steer.state !== "held",
       )
       .map(({ id, text, attachments }) => ({
         id,
@@ -513,7 +515,7 @@ function launch(
         (steer.state === "sent" ||
           steer.state === "queued" ||
           steer.state === "removing") &&
-        steer.afterTurn
+        steer.afterTurn,
     )
 
   const hasOpenSteer = () =>
@@ -597,9 +599,9 @@ function launch(
       userMessage(
         messageContent(
           resume ? (resume.prompt ?? "") : agent.prompt(input.context),
-          input.attachments
-        )
-      )
+          input.attachments,
+        ),
+      ),
     )
     run = (deps.query ?? query)({ prompt: prompt.iterable, options })
   } catch (error) {
@@ -650,7 +652,7 @@ function launch(
     resume?.mapperState.waitingTools.map((tool) => [
       tool.step,
       tool.toolUseId,
-    ]) ?? []
+    ]) ?? [],
   )
 
   const pump = async (): Promise<unknown> => {
@@ -661,7 +663,7 @@ function launch(
           const check = checkInitTools(
             agent,
             message.tools,
-            container !== undefined
+            container !== undefined,
           )
           if (container !== undefined && !isSessionId(message.session_id)) {
             // The id comes from the sandbox, and a resume passes it to a
@@ -730,7 +732,7 @@ function launch(
             const command = event.input.command
             live.start(
               event.toolUseId,
-              typeof command === "string" ? command : ""
+              typeof command === "string" ? command : "",
             )
           } else if (event.type === "step.end") {
             const toolUseId = callOfStep.get(event.step)
@@ -914,7 +916,7 @@ function launch(
             ? {}
             : { attachments: attachments.attachments }),
           ...lines,
-        })
+        }),
       )
       // "next" lets the current tool calls end, and the message starts the
       // next model call (spec 5.8). Behind an open `/` steer, it waits.
@@ -1093,7 +1095,7 @@ function launch(
     }
     const turn = cutTurn(
       reason,
-      members.map((steer) => steer.id)
+      members.map((steer) => steer.id),
     )
     channel.push(mapper.record({ type: "steer.now", id, ...turn }))
     for (const steer of members) {
@@ -1135,7 +1137,7 @@ function launch(
         clearTimeout(timer)
         sendNowTimer = null
         cancelForSendNow()
-      }
+      },
     )
   }
 
@@ -1154,7 +1156,7 @@ function launch(
     const method: unknown = Reflect.get(run, "cancelAsyncMessage")
     if (typeof method !== "function") {
       throw new Error(
-        "The Agent SDK has no cancelAsyncMessage, so a steer cannot be taken back."
+        "The Agent SDK has no cancelAsyncMessage, so a steer cannot be taken back.",
       )
     }
     const answer: unknown = await Reflect.apply(method, run, [id])
@@ -1178,7 +1180,7 @@ function launch(
 
   async function withdrawOpen(): Promise<void> {
     const open = [...steers.values()].filter(
-      (steer) => steer.state === "sent" || steer.state === "queued"
+      (steer) => steer.state === "sent" || steer.state === "queued",
     )
     // A remove in flight also ends before the input closes, but only for
     // the time of a cancel. A remove that waits for a sign after a cancel
@@ -1192,8 +1194,8 @@ function launch(
         await Promise.race([
           Promise.all(
             [...removals.values()].map((removal) =>
-              removal.catch(() => undefined)
-            )
+              removal.catch(() => undefined),
+            ),
           ),
           late,
         ])

@@ -1,6 +1,7 @@
 import { readMachine, type MachineDeps } from "../../machine/health"
-import type { MachineResponse } from "../api-types"
 import { json, type Route } from "../router"
+
+import type { MachineResponse } from "../api-types"
 
 // GET /api/machine (spec 7): the host, Postgres, the runs and the samples of
 // the last 24 hours. It reads the host at each request, so the cards show

@@ -1,14 +1,14 @@
-import * as React from "react"
 import { ChevronRightIcon, WrenchIcon } from "lucide-react"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
+import { panelMotion } from "./panel-motion"
+import { Shimmer } from "./shimmer"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import { panelMotion } from "./panel-motion"
-import { Shimmer } from "./shimmer"
+import { cn } from "@/lib/utils"
 
 /**
  * The states of a tool call in the `ai` package, kept local. Two are new:
@@ -97,7 +97,7 @@ export function ToolHeader({
             "shrink-0 rounded-full px-1.5 text-[0.6875rem] leading-[1.125rem] font-medium",
             state === "output-error"
               ? "bg-destructive/10 text-destructive"
-              : "bg-muted text-muted-foreground group-hover/tool:bg-background"
+              : "bg-muted text-muted-foreground group-hover/tool:bg-background",
           )}
         >
           {pill}
@@ -120,7 +120,7 @@ export function ToolHeader({
       className={cn(
         shape,
         "group/tool transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 data-[panel-open]:bg-muted/60",
-        className
+        className,
       )}
       {...props}
     >
@@ -179,7 +179,7 @@ function Block({
       <pre
         className={cn(
           "max-h-56 scroll-fade-xy overflow-auto px-3 pt-1 pb-2.5 font-mono text-xs leading-5 whitespace-pre",
-          tone === "error" ? "text-destructive" : "text-foreground"
+          tone === "error" ? "text-destructive" : "text-foreground",
         )}
       >
         {children}

@@ -2,8 +2,6 @@
 // machine is in platform/runs/lifecycle.ts. The functions here call it, so no
 // caller moves a run in a way that spec 5.3 forbids.
 
-import { randomUUID } from "node:crypto"
-
 import {
   and,
   count,
@@ -24,10 +22,14 @@ import {
   type PgColumn,
   type PgUpdateSetSource,
 } from "drizzle-orm/pg-core"
-import type { PoolClient } from "pg"
-import type { z } from "zod"
+import { randomUUID } from "node:crypto"
 
-import type { AgentResult, Effort, ResultLevel } from "../define"
+import {
+  factsOf,
+  type FailureCause,
+  type FailureFacts,
+  type FailureLayer,
+} from "../runs/failure-cause"
 import {
   deriveResult,
   isRunState,
@@ -39,6 +41,14 @@ import {
   type RunState,
   type StoredHandoff,
 } from "../runs/lifecycle"
+import { run, type Db, type Orm } from "./pool"
+import * as schema from "./schema"
+import { agentRunCounters, runEvents, runs, runSteps } from "./schema"
+
+import type { PoolClient } from "pg"
+import type { z } from "zod"
+
+import type { AgentResult, Effort, ResultLevel } from "../define"
 import type {
   ApprovalEvent,
   ApprovalUpdateEvent,
@@ -54,18 +64,14 @@ import type {
   StoredEvent,
   TokenCounts,
 } from "../runtime/events"
-import {
-  factsOf,
-  type FailureCause,
-  type FailureFacts,
-  type FailureLayer,
-} from "../runs/failure-cause"
-import { run, type Db, type Orm } from "./pool"
-import * as schema from "./schema"
-import { agentRunCounters, runEvents, runs, runSteps } from "./schema"
 
 export type TriggerKind =
-  "schedule" | "webhook" | "manual" | "retry" | "ticket" | "followup"
+  | "schedule"
+  | "webhook"
+  | "manual"
+  | "retry"
+  | "ticket"
+  | "followup"
 export type RunTrigger = { kind: TriggerKind; detail?: Json }
 export type RunPool = "plan" | "api"
 
@@ -311,20 +317,20 @@ function jsonValue(value: Json): SQL {
 /** Runs `work` in one transaction on one client of the pool. */
 export async function inTransaction<T>(
   db: Db,
-  work: (client: PoolClient) => Promise<T>
+  work: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await db.pool.connect()
   // BEGIN, COMMIT and ROLLBACK wrap the Drizzle queries of `work`. Drizzle's
   // own transaction() would hand `work` a builder, not this pool client.
   try {
-    // eslint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
     await client.query("BEGIN")
     const result = await work(client)
-    // eslint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
     await client.query("COMMIT")
     return result
   } catch (error) {
-    // eslint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
     await client.query("ROLLBACK").catch(() => undefined)
     throw error
   } finally {
@@ -356,7 +362,7 @@ export async function createRun(db: Db, newRun: NewRun): Promise<RunRecord> {
  */
 export async function createRunIn(
   client: PoolClient,
-  newRun: NewRun
+  newRun: NewRun,
 ): Promise<RunRecord> {
   const tx = ormOf(client)
   // The upsert takes a row lock until the commit, so two creates for one
@@ -369,7 +375,7 @@ export async function createRunIn(
         target: agentRunCounters.agentId,
         set: { lastNumber: sql`${agentRunCounters.lastNumber} + 1` },
       })
-      .returning({ lastNumber: agentRunCounters.lastNumber })
+      .returning({ lastNumber: agentRunCounters.lastNumber }),
   )
   if (!counter) throw new Error("The run counter returned no row.")
   // The id is made here, so the first run of a chat can name itself.
@@ -398,7 +404,7 @@ export async function createRunIn(
         model: newRun.model ?? null,
         effort: newRun.effort ?? null,
       })
-      .returning()
+      .returning(),
   )
   if (!row) throw new Error("The insert of the run returned no row.")
   if (newRun.fork !== undefined) {
@@ -422,16 +428,16 @@ export async function isGroupKeyTaken(db: Db, runId: string): Promise<boolean> {
       .from(runs)
       .innerJoin(
         other,
-        and(eq(other.agentId, runs.agentId), eq(other.groupKey, runs.groupKey))
+        and(eq(other.agentId, runs.agentId), eq(other.groupKey, runs.groupKey)),
       )
       .where(
         and(
           eq(runs.id, runId),
           ne(other.id, runs.id),
-          sql`${other.state} IN ('running', 'waiting')`
-        )
+          sql`${other.state} IN ('running', 'waiting')`,
+        ),
       )
-      .limit(1)
+      .limit(1),
   )
   return rows.length > 0
 }
@@ -455,7 +461,7 @@ export async function listRetries(db: Db, runId: string): Promise<RetryLink[]> {
       .select({ id: runs.id, number: runs.number, state: runs.state })
       .from(runs)
       .where(eq(runs.retryOf, runId))
-      .orderBy(runs.number)
+      .orderBy(runs.number),
   )
   return rows.map((row) => {
     if (!isRunState(row.state)) {
@@ -472,7 +478,7 @@ export async function getRun(db: Db, runId: string): Promise<RunRecord | null> {
 
 export async function getRunWithSteps(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<{ run: RunRecord; steps: StepRecord[] } | null> {
   const found = await getRun(db, runId)
   if (!found) return null
@@ -481,7 +487,7 @@ export async function getRunWithSteps(
       .select()
       .from(runSteps)
       .where(eq(runSteps.runId, runId))
-      .orderBy(runSteps.step)
+      .orderBy(runSteps.step),
   )
   return { run: found, steps: rows.map(toStep) }
 }
@@ -495,7 +501,7 @@ export async function moveRun(
   db: Db,
   runId: string,
   to: RunState,
-  detail: MoveDetail = {}
+  detail: MoveDetail = {},
 ): Promise<RunRecord> {
   return inTransaction(db, (client) => moveRunIn(client, runId, to, detail))
 }
@@ -503,11 +509,11 @@ export async function moveRun(
 /** Locks the row of a run until the end of the transaction of `client`. */
 export async function lockRunIn(
   client: PoolClient,
-  runId: string
+  runId: string,
 ): Promise<RunRecord> {
   const tx = ormOf(client)
   const [row] = await run(
-    tx.select().from(runs).where(eq(runs.id, runId)).for("update")
+    tx.select().from(runs).where(eq(runs.id, runId)).for("update"),
   )
   if (!row) throw new RunNotFoundError(runId)
   return toRun(row)
@@ -518,7 +524,7 @@ export async function moveRunIn(
   client: PoolClient,
   runId: string,
   to: RunState,
-  detail: MoveDetail = {}
+  detail: MoveDetail = {},
 ): Promise<RunRecord> {
   const from = (await lockRunIn(client, runId)).state
   const next = transition(from, to, detail)
@@ -548,7 +554,7 @@ export async function moveRunIn(
         resultSentence: sql`COALESCE(${runs.resultSentence}, ${message}::text)`,
       })
       .where(eq(runs.id, runId))
-      .returning()
+      .returning(),
   )
   if (!updated) throw new RunNotFoundError(runId)
   return toRun(updated)
@@ -572,7 +578,7 @@ export async function storeRunResult(
      * opened, or null (M4 6.7).
      */
     url?: string | null
-  }
+  },
 ): Promise<DerivedResult> {
   const derived = {
     ...deriveResult(result),
@@ -595,14 +601,14 @@ type UpdateValues = PgUpdateSetSource<typeof runs>
 async function updateRun(
   db: Db,
   runId: string,
-  values: UpdateValues
+  values: UpdateValues,
 ): Promise<void> {
   const rows = await run(
     db.orm
       .update(runs)
       .set(values)
       .where(eq(runs.id, runId))
-      .returning({ id: runs.id })
+      .returning({ id: runs.id }),
   )
   if (rows.length === 0) throw new RunNotFoundError(runId)
 }
@@ -611,7 +617,7 @@ async function updateRun(
 export async function setRunSession(
   db: Db,
   runId: string,
-  session: { sessionId: string | null; mapperState: Json }
+  session: { sessionId: string | null; mapperState: Json },
 ): Promise<void> {
   await updateRun(db, runId, {
     sessionId: session.sessionId,
@@ -623,7 +629,7 @@ export async function setRunSession(
 export async function setRunUsage(
   db: Db,
   runId: string,
-  usage: { costUsd: number; tokens: TokenCounts }
+  usage: { costUsd: number; tokens: TokenCounts },
 ): Promise<void> {
   await updateRun(db, runId, {
     costUsd: usage.costUsd,
@@ -642,7 +648,7 @@ export async function setRunUsage(
 export async function addRunCost(
   db: Db,
   runId: string,
-  costUsd: number
+  costUsd: number,
 ): Promise<void> {
   await updateRun(db, runId, {
     costUsd: sql`${runs.costUsd} + ${costUsd}`,
@@ -655,7 +661,7 @@ export async function getRunningMs(db: Db, runId: string): Promise<number> {
     db.orm
       .select({ runningMs: runs.runningMs })
       .from(runs)
-      .where(eq(runs.id, runId))
+      .where(eq(runs.id, runId)),
   )
   if (row === undefined) throw new RunNotFoundError(runId)
   return row.runningMs
@@ -670,7 +676,7 @@ export async function markRunningSince(db: Db, runId: string): Promise<void> {
 export async function addRunningMs(
   db: Db,
   runId: string,
-  ms: number
+  ms: number,
 ): Promise<void> {
   await updateRun(db, runId, {
     runningMs: sql`${runs.runningMs} + ${Math.max(0, Math.round(ms))}`,
@@ -694,7 +700,7 @@ export async function addCutRunningMs(db: Db, runId: string): Promise<void> {
           COALESCE(${lastEvent}, ${runs.runningSince}) - ${runs.runningSince})))::bigint`,
         runningSince: null,
       })
-      .where(and(eq(runs.id, runId), isNotNull(runs.runningSince)))
+      .where(and(eq(runs.id, runId), isNotNull(runs.runningSince))),
   )
 }
 
@@ -705,7 +711,7 @@ export async function addCutRunningMs(db: Db, runId: string): Promise<void> {
 export async function upsertStep(
   db: Db,
   runId: string,
-  step: StepWrite
+  step: StepWrite,
 ): Promise<void> {
   await upsertStepWith(db.orm, runId, step)
 }
@@ -718,7 +724,7 @@ function newOrKept(column: PgColumn): SQL {
 async function upsertStepWith(
   orm: Orm,
   runId: string,
-  step: StepWrite
+  step: StepWrite,
 ): Promise<void> {
   const tokens = step.tokens
   await run(
@@ -756,7 +762,7 @@ async function upsertStepWith(
           thinkingTokens: newOrKept(runSteps.thinkingTokens),
           costUsd: newOrKept(runSteps.costUsd),
         },
-      })
+      }),
   )
 }
 
@@ -768,7 +774,7 @@ async function upsertStepWith(
 export async function appendStepEnd(
   db: Db,
   runId: string,
-  event: Extract<StoredEvent, { type: "step.end" }>
+  event: Extract<StoredEvent, { type: "step.end" }>,
 ): Promise<void> {
   await inTransaction(db, async (client) => {
     const tx = ormOf(client)
@@ -793,7 +799,7 @@ export async function appendStepEnd(
  */
 export async function stopOpenStepsIn(
   client: PoolClient,
-  runId: string
+  runId: string,
 ): Promise<StoredEvent[]> {
   const tx = ormOf(client)
   const ended = alias(runEvents, "ended")
@@ -817,13 +823,13 @@ export async function stopOpenStepsIn(
                 and(
                   eq(ended.runId, runId),
                   eq(ended.type, "step.end"),
-                  sql`${ended.event}->>'step' = ${runEvents.event}->>'step'`
-                )
-              )
-          )
-        )
+                  sql`${ended.event}->>'step' = ${runEvents.event}->>'step'`,
+                ),
+              ),
+          ),
+        ),
       )
-      .orderBy(runEvents.seq)
+      .orderBy(runEvents.seq),
   )
   if (starts.length === 0) return []
   const [bounds] = await run(
@@ -832,11 +838,11 @@ export async function stopOpenStepsIn(
         lastAt: max(runEvents.createdAt),
         streamAt:
           sql`max(${runEvents.createdAt}) FILTER (WHERE ${runEvents.type} = 'run.start')`.mapWith(
-            runEvents.createdAt
+            runEvents.createdAt,
           ),
       })
       .from(runEvents)
-      .where(eq(runEvents.runId, runId))
+      .where(eq(runEvents.runId, runId)),
   )
   const lastMs = bounds?.lastAt?.getTime() ?? 0
   const streamMs = bounds?.streamAt?.getTime() ?? 0
@@ -849,7 +855,7 @@ export async function stopOpenStepsIn(
     status: "stopped",
     durationMs: Math.min(
       MAX_INTEGER,
-      Math.max(0, lastMs - Math.max(at.getTime(), streamMs))
+      Math.max(0, lastMs - Math.max(at.getTime(), streamMs)),
     ),
   }))
   const events = await appendServiceEventsIn(client, runId, ends)
@@ -881,7 +887,7 @@ export async function addStepMetrics(
   db: Db,
   runId: string,
   step: number,
-  metrics: { tokens?: TokenCounts; costUsd?: number }
+  metrics: { tokens?: TokenCounts; costUsd?: number },
 ): Promise<boolean> {
   const tokens = metrics.tokens
   const rows = await run(
@@ -892,20 +898,20 @@ export async function addStepMetrics(
         outputTokens: givenOrKept(tokens?.outputTokens, runSteps.outputTokens),
         cacheReadTokens: givenOrKept(
           tokens?.cacheReadTokens,
-          runSteps.cacheReadTokens
+          runSteps.cacheReadTokens,
         ),
         cacheCreationTokens: givenOrKept(
           tokens?.cacheCreationTokens,
-          runSteps.cacheCreationTokens
+          runSteps.cacheCreationTokens,
         ),
         thinkingTokens: givenOrKept(
           tokens?.thinkingTokens,
-          runSteps.thinkingTokens
+          runSteps.thinkingTokens,
         ),
         costUsd: givenOrKept(metrics.costUsd, runSteps.costUsd),
       })
       .where(and(eq(runSteps.runId, runId), eq(runSteps.step, step)))
-      .returning({ step: runSteps.step })
+      .returning({ step: runSteps.step }),
   )
   return rows.length > 0
 }
@@ -920,7 +926,7 @@ export async function listLiveRuns(db: Db): Promise<RunRecord[]> {
       .select()
       .from(runs)
       .where(sql`${runs.state} IN ('queued', 'running', 'waiting')`)
-      .orderBy(runs.createdAt, runs.number, runs.id)
+      .orderBy(runs.createdAt, runs.number, runs.id),
   )
   return rows.map(toRun)
 }
@@ -928,14 +934,14 @@ export async function listLiveRuns(db: Db): Promise<RunRecord[]> {
 /** The runs in one state, oldest first: the order of a queue. */
 export async function listRunsInState(
   db: Db,
-  state: RunState
+  state: RunState,
 ): Promise<RunRecord[]> {
   const rows = await run(
     db.orm
       .select()
       .from(runs)
       .where(eq(runs.state, state))
-      .orderBy(runs.createdAt, runs.number, runs.id)
+      .orderBy(runs.createdAt, runs.number, runs.id),
   )
   return rows.map(toRun)
 }
@@ -947,7 +953,7 @@ export async function listRunsInState(
 export async function appendEvents(
   db: Db,
   runId: string,
-  events: readonly StoredEvent[]
+  events: readonly StoredEvent[],
 ): Promise<number> {
   return (await appendEventsWith(db.orm, runId, events)).size
 }
@@ -981,7 +987,7 @@ export function loggedAt(event: StoredEvent): Date | undefined {
 export async function appendEvent(
   db: Db,
   runId: string,
-  event: StoredEvent
+  event: StoredEvent,
 ): Promise<Date | undefined> {
   const logged = await appendEventsWith(db.orm, runId, [event])
   const at = logged.get(event.seq)
@@ -990,7 +996,7 @@ export async function appendEvent(
     db.orm
       .select({ type: runEvents.type, at: runEvents.createdAt })
       .from(runEvents)
-      .where(and(eq(runEvents.runId, runId), eq(runEvents.seq, event.seq)))
+      .where(and(eq(runEvents.runId, runId), eq(runEvents.seq, event.seq))),
   )
   if (row === undefined || row.type !== event.type) return undefined
   loggedTimes.set(event, row.at)
@@ -1006,7 +1012,7 @@ export async function nextEventSeq(db: Db, runId: string): Promise<number> {
     db.orm
       .select({ seq: sql<number>`COALESCE(MAX(${runEvents.seq}), 0)` })
       .from(runEvents)
-      .where(eq(runEvents.runId, runId))
+      .where(eq(runEvents.runId, runId)),
   )
   return Number(last?.seq ?? 0) + 1
 }
@@ -1020,22 +1026,22 @@ export async function nextEventSeq(db: Db, runId: string): Promise<number> {
  */
 export async function lastSandboxStates(
   db: Db,
-  runIds: readonly string[]
+  runIds: readonly string[],
 ): Promise<Map<string, SandboxEvent["state"]>> {
   const states = await Promise.all(
-    runIds.map((runId) => lastSandboxState(db, runId))
+    runIds.map((runId) => lastSandboxState(db, runId)),
   )
   const found = new Map<string, SandboxEvent["state"]>()
-  runIds.forEach((runId, index) => {
+  for (const [index, runId] of runIds.entries()) {
     const state = states[index]
     if (state !== undefined) found.set(runId, state)
-  })
+  }
   return found
 }
 
 async function lastSandboxState(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<SandboxEvent["state"] | undefined> {
   const [row] = await run(
     db.orm
@@ -1043,7 +1049,7 @@ async function lastSandboxState(
       .from(runEvents)
       .where(and(eq(runEvents.runId, runId), eq(runEvents.type, "sandbox")))
       .orderBy(desc(runEvents.seq))
-      .limit(1)
+      .limit(1),
   )
   return (row?.event as SandboxEvent | undefined)?.state
 }
@@ -1052,10 +1058,10 @@ async function lastSandboxState(
 async function appendEventsWith(
   orm: Orm,
   runId: string,
-  events: readonly StoredEvent[]
+  events: readonly StoredEvent[],
 ): Promise<Map<number, Date>> {
   if (events.length === 0) return new Map()
-  const sorted = [...events].sort((a, b) => a.seq - b.seq)
+  const sorted = [...events].toSorted((a, b) => a.seq - b.seq)
   for (const [index, event] of sorted.entries()) {
     if (!Number.isInteger(event.seq) || event.seq < 1) {
       throw new Error(`An event needs a seq of 1 or more. Got ${event.seq}.`)
@@ -1079,11 +1085,11 @@ async function appendEventsWith(
           AS t(seq, type, event)
         ORDER BY t.seq
         ON CONFLICT (run_id, seq) DO NOTHING
-        RETURNING seq, created_at`
-    )
+        RETURNING seq, created_at`,
+    ),
   )
   const logged = new Map(
-    inserted.rows.map((row) => [Number(row.seq), new Date(row.created_at)])
+    inserted.rows.map((row) => [Number(row.seq), new Date(row.created_at)]),
   )
   for (const event of sorted) {
     const at = logged.get(event.seq)
@@ -1100,7 +1106,7 @@ async function appendEventsWith(
 export async function appendCancelMarker(
   db: Db,
   runId: string,
-  from: RunCancelEvent["from"]
+  from: RunCancelEvent["from"],
 ): Promise<StoredEvent> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
@@ -1110,7 +1116,7 @@ export async function appendCancelMarker(
         .select({ id: runs.id })
         .from(runs)
         .where(eq(runs.id, runId))
-        .for("update")
+        .for("update"),
     )
     if (locked.length === 0) throw new RunNotFoundError(runId)
     const [last] = await run(
@@ -1122,7 +1128,7 @@ export async function appendCancelMarker(
             FROM ${runSteps} WHERE ${runSteps.runId} = ${runId})`,
         })
         .from(runs)
-        .where(eq(runs.id, runId))
+        .where(eq(runs.id, runId)),
     )
     const seq = (last?.seq ?? 0) + 1
     const event: StoredEvent = {
@@ -1135,7 +1141,7 @@ export async function appendCancelMarker(
       tx
         .insert(runEvents)
         .values({ runId, seq, type: event.type, event, createdAt: loggedNow })
-        .returning({ at: runEvents.createdAt })
+        .returning({ at: runEvents.createdAt }),
     )
     if (row !== undefined) loggedTimes.set(event, row.at)
     return event
@@ -1163,10 +1169,10 @@ export async function appendServiceEvents(
   db: Db,
   runId: string,
   bodies: readonly ServiceEventBody[],
-  options: { inState?: RunState } = {}
+  options: { inState?: RunState } = {},
 ): Promise<StoredEvent[]> {
   return inTransaction(db, (client) =>
-    appendServiceEventsIn(client, runId, bodies, options)
+    appendServiceEventsIn(client, runId, bodies, options),
   )
 }
 
@@ -1175,7 +1181,7 @@ export async function appendServiceEventsIn(
   client: PoolClient,
   runId: string,
   bodies: readonly ServiceEventBody[],
-  options: { inState?: RunState } = {}
+  options: { inState?: RunState } = {},
 ): Promise<StoredEvent[]> {
   const tx = ormOf(client)
   // The row lock orders this write against a move of the run and against
@@ -1185,7 +1191,7 @@ export async function appendServiceEventsIn(
       .select({ state: runs.state, mapperState: runs.mapperState })
       .from(runs)
       .where(eq(runs.id, runId))
-      .for("update")
+      .for("update"),
   )
   if (row === undefined) throw new RunNotFoundError(runId)
   if (!isRunState(row.state)) {
@@ -1199,7 +1205,7 @@ export async function appendServiceEventsIn(
     tx
       .select({ seq: sql<number>`COALESCE(MAX(${runEvents.seq}), 0)` })
       .from(runEvents)
-      .where(eq(runEvents.runId, runId))
+      .where(eq(runEvents.runId, runId)),
   )
   const mapperState = row.mapperState as Json | null
   const savedNext =
@@ -1225,7 +1231,7 @@ export async function appendServiceEventsIn(
           event,
           createdAt: loggedNow,
         })
-        .returning({ at: runEvents.createdAt })
+        .returning({ at: runEvents.createdAt }),
     )
     if (row !== undefined) loggedTimes.set(event, row.at)
   }
@@ -1240,7 +1246,7 @@ export async function appendServiceEventsIn(
         .set({
           mapperState: { ...mapperState, nextSeq: first + events.length },
         })
-        .where(eq(runs.id, runId))
+        .where(eq(runs.id, runId)),
     )
   }
   return events
@@ -1253,7 +1259,7 @@ export async function appendServiceEventsIn(
  */
 export async function readPendingNotes(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<(NoteEvent & { seq: number })[]> {
   const client = await db.pool.connect()
   try {
@@ -1266,7 +1272,7 @@ export async function readPendingNotes(
 /** readPendingNotes in the transaction of `client`. */
 export async function readPendingNotesIn(
   client: PoolClient,
-  runId: string
+  runId: string,
 ): Promise<(NoteEvent & { seq: number })[]> {
   const tx = ormOf(client)
   const answered = sql`(SELECT COALESCE(MAX(${runEvents.seq}), 0)
@@ -1280,10 +1286,10 @@ export async function readPendingNotesIn(
         and(
           eq(runEvents.runId, runId),
           eq(runEvents.type, "note"),
-          gt(runEvents.seq, answered)
-        )
+          gt(runEvents.seq, answered),
+        ),
       )
-      .orderBy(runEvents.seq)
+      .orderBy(runEvents.seq),
   )
   return rows.map((row) => row.event as NoteEvent & { seq: number })
 }
@@ -1293,7 +1299,7 @@ export async function readEventsAfter(
   db: Db,
   runId: string,
   afterSeq: number,
-  options: { limit?: number } = {}
+  options: { limit?: number } = {},
 ): Promise<StoredEvent[]> {
   const log = await readEventLog(db, runId, { ...options, afterSeq })
   return log.map((entry) => entry.event)
@@ -1309,18 +1315,18 @@ export type LoggedEvent = { event: StoredEvent; at: Date }
 export async function readEventLog(
   db: Db,
   runId: string,
-  options: { afterSeq?: number; limit?: number } = {}
+  options: { afterSeq?: number; limit?: number } = {},
 ): Promise<LoggedEvent[]> {
   const query = db.orm
     .select({ event: runEvents.event, at: runEvents.createdAt })
     .from(runEvents)
     .where(
-      and(eq(runEvents.runId, runId), gt(runEvents.seq, options.afterSeq ?? 0))
+      and(eq(runEvents.runId, runId), gt(runEvents.seq, options.afterSeq ?? 0)),
     )
     .orderBy(runEvents.seq)
     .$dynamic()
   const rows = await run(
-    options.limit === undefined ? query : query.limit(options.limit)
+    options.limit === undefined ? query : query.limit(options.limit),
   )
   return rows.map((row) => {
     const event = row.event as StoredEvent
@@ -1339,7 +1345,7 @@ const maxPageSize = 200
 export async function listRuns(
   db: Db,
   agentId: string,
-  options: { limit?: number; before?: number } = {}
+  options: { limit?: number; before?: number } = {},
 ): Promise<{ runs: RunRecord[]; nextCursor: number | null }> {
   const limit = options.limit ?? defaultPageSize
   if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize) {
@@ -1354,14 +1360,14 @@ export async function listRuns(
           eq(runs.agentId, agentId),
           options.before === undefined
             ? undefined
-            : lt(runs.number, options.before)
-        )
+            : lt(runs.number, options.before),
+        ),
       )
       .orderBy(desc(runs.number))
-      .limit(limit + 1)
+      .limit(limit + 1),
   )
   const page = rows.slice(0, limit).map(toRun)
-  const last = page[page.length - 1]
+  const last = page.at(-1)
   return {
     runs: page,
     nextCursor: rows.length > limit && last ? last.number : null,
@@ -1370,7 +1376,7 @@ export async function listRuns(
 
 // The count of each state, with 0 for a state with no run.
 function countByState(
-  rows: readonly { state: string; count: number }[]
+  rows: readonly { state: string; count: number }[],
 ): Record<RunState, number> {
   const counts: Record<RunState, number> = {
     queued: 0,
@@ -1389,7 +1395,7 @@ function countByState(
 /** The number of runs of one agent in each state. A state with none is 0. */
 export async function countRunsByState(
   db: Db,
-  agentId: string
+  agentId: string,
 ): Promise<Record<RunState, number>> {
   return countAllRunsByState(db, { agentId })
 }
@@ -1413,7 +1419,7 @@ function allRunsWhere(filter: AllRunsFilter): SQL | undefined {
     filter.agentId === undefined ? undefined : eq(runs.agentId, filter.agentId),
     filter.trigger === undefined
       ? undefined
-      : eq(runs.triggerKind, filter.trigger)
+      : eq(runs.triggerKind, filter.trigger),
   )
 }
 
@@ -1423,7 +1429,7 @@ function allRunsWhere(filter: AllRunsFilter): SQL | undefined {
  */
 export async function listAllRuns(
   db: Db,
-  options: AllRunsFilter & { limit?: number; before?: AllRunsCursor } = {}
+  options: AllRunsFilter & { limit?: number; before?: AllRunsCursor } = {},
 ): Promise<{ runs: RunRecord[]; nextCursor: AllRunsCursor | null }> {
   const limit = options.limit ?? defaultPageSize
   if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize) {
@@ -1439,14 +1445,14 @@ export async function listAllRuns(
           allRunsWhere(options),
           before === undefined
             ? undefined
-            : sql`(${stamp}, ${runs.id}) < (${new Date(before.ms).toISOString()}::timestamptz, ${before.id}::uuid)`
-        )
+            : sql`(${stamp}, ${runs.id}) < (${new Date(before.ms).toISOString()}::timestamptz, ${before.id}::uuid)`,
+        ),
       )
       .orderBy(desc(stamp), desc(runs.id))
-      .limit(limit + 1)
+      .limit(limit + 1),
   )
   const page = rows.slice(0, limit).map(toRun)
-  const last = page[page.length - 1]
+  const last = page.at(-1)
   return {
     runs: page,
     nextCursor:
@@ -1459,14 +1465,14 @@ export async function listAllRuns(
 /** The number of runs in each state over all agents, or the agent and trigger. */
 export async function countAllRunsByState(
   db: Db,
-  filter: AllRunsFilter = {}
+  filter: AllRunsFilter = {},
 ): Promise<Record<RunState, number>> {
   const rows = await run(
     db.orm
       .select({ state: runs.state, count: count() })
       .from(runs)
       .where(allRunsWhere(filter))
-      .groupBy(runs.state)
+      .groupBy(runs.state),
   )
   return countByState(rows)
 }

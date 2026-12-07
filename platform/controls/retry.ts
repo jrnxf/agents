@@ -37,9 +37,7 @@ import {
   type StepRecord,
   type StepWrite,
 } from "../db/runs"
-import type { Db } from "../db/pool"
 import { pickRunModel, RunModelError, type Effort } from "../define"
-import type { Registry } from "../registry"
 import { savedMapperState } from "../runs/approvals"
 import {
   RunRejectedError,
@@ -47,8 +45,6 @@ import {
   type SubmitInput,
   type SubmitLock,
 } from "../runs/executor"
-import type { Json, StoredEvent } from "../runtime/events"
-import type { Sandbox } from "../sandbox"
 import {
   ChatRefusedError,
   checkRepository,
@@ -65,6 +61,11 @@ import {
   gigabytes,
   type CopyRefusal,
 } from "./workspace-copy"
+
+import type { Db } from "../db/pool"
+import type { Registry } from "../registry"
+import type { Json, StoredEvent } from "../runtime/events"
+import type { Sandbox } from "../sandbox"
 
 export { overDiskLimit } from "./workspace-copy"
 
@@ -107,7 +108,7 @@ export type Retrier = {
   retry(
     runId: string,
     from: RetryFrom,
-    choice?: RetryChoice
+    choice?: RetryChoice,
   ): Promise<RunRecord>
 }
 
@@ -126,7 +127,7 @@ export type RetryChoice = { model?: string; effort?: Effort }
  */
 export function reusedEvents(
   events: readonly StoredEvent[],
-  failedStep: number
+  failedStep: number,
 ): StoredEvent[] {
   const copied: StoredEvent[] = []
   for (const event of events) {
@@ -157,7 +158,7 @@ export function reusedEvents(
 /** The rows of the reused steps, with no tokens and no cost (see above). */
 export function reusedStepRows(
   steps: readonly StepRecord[],
-  failedStep: number
+  failedStep: number,
 ): StepWrite[] {
   return steps
     .filter((step) => step.step < failedStep)
@@ -180,7 +181,7 @@ function retryModelError(error: unknown): unknown {
   if (!(error instanceof RunModelError)) return error
   return new RetryError(
     error.reason === "not_allowed" ? "bad_request" : "conflict",
-    error.message
+    error.message,
   )
 }
 
@@ -202,7 +203,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
   const gone = () =>
     new ChatRefusedError(
       "workspace_gone",
-      "The workspace of the run is gone, so its work cannot be copied. Retry it from the start, which makes a new workspace."
+      "The workspace of the run is gone, so its work cannot be copied. Retry it from the start, which makes a new workspace.",
     )
 
   // The refusal of a copy in the words of a retry from the step.
@@ -213,12 +214,12 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       case "over_limit":
         return new RetryError(
           "conflict",
-          `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Retry it from the start, or raise workspace.limits.diskGb.`
+          `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Retry it from the start, or raise workspace.limits.diskGb.`,
         )
       case "unavailable":
         return new RetryError(
           "unavailable",
-          `The workspace of the failed run could not be checked: ${refusal.detail}`
+          `The workspace of the failed run could not be checked: ${refusal.detail}`,
         )
     }
   }
@@ -254,7 +255,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
     choice: { model: string | null; effort?: Effort },
     detail: RetryDetail,
     chat: SubmitLock & Pick<SubmitInput, "continues" | "chain">,
-    fork?: RunFork
+    fork?: RunFork,
   ): Promise<RunRecord> {
     const { continues, chain, ...lock } = chat
     const { model } = choice
@@ -274,8 +275,8 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           continues,
           chain,
         },
-        lock
-      )
+        lock,
+      ),
     )
   }
 
@@ -306,12 +307,12 @@ export function createRetrier(deps: RetrierDeps): Retrier {
   async function retryFollowUp(
     failed: RunRecord & { continues: string },
     choice: { model: string | null; effort?: Effort },
-    detail: RetryDetail
+    detail: RetryDetail,
   ): Promise<RunRecord> {
     const goneSource = () =>
       new ChatRefusedError(
         "workspace_gone",
-        "The workspace that this follow-up continued is gone, as the follow-up made a step. Retry it from the failed step."
+        "The workspace that this follow-up continued is gone, as the follow-up made a step. Retry it from the failed step.",
       )
     const source = await getRun(db, failed.continues)
     if (source === null) throw goneSource()
@@ -329,12 +330,12 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         case "over_limit":
           throw new RetryError(
             "conflict",
-            `The workspace that this follow-up continued holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Raise workspace.limits.diskGb.`
+            `The workspace that this follow-up continued holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Raise workspace.limits.diskGb.`,
           )
         case "unavailable":
           throw new RetryError(
             "unavailable",
-            `The workspace that this follow-up continued could not be checked: ${refusal.detail}`
+            `The workspace that this follow-up continued could not be checked: ${refusal.detail}`,
           )
       }
     }
@@ -347,7 +348,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           retryOf: failed.id,
           ...(choice.model === null ? {} : { model: choice.model }),
           ...(effort === undefined ? {} : { effort }),
-        })
+        }),
       )
     } catch (error) {
       if (
@@ -372,7 +373,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       if (failed.state !== "failed") {
         throw new RetryError(
           "conflict",
-          `Only a failed run can be retried. This run is ${failed.state}.`
+          `Only a failed run can be retried. This run is ${failed.state}.`,
         )
       }
       // A ticket run has one claim, and the claim names one run (ticket
@@ -381,7 +382,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       if (failed.trigger.kind === "ticket") {
         throw new RetryError(
           "conflict",
-          "This run is a ticket run. Retry it from its ticket, which checks the ticket and its pull requests first."
+          "This run is a ticket run. Retry it from its ticket, which checks the ticket and its pull requests first.",
         )
       }
       // Before the copy check, which can take seconds: a bad model gets
@@ -398,7 +399,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           return retryFollowUp(
             { ...failed, continues: failed.continues },
             picked,
-            detail
+            detail,
           )
         }
         // A new chat: the failed run stays the tip of its own.
@@ -418,14 +419,14 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       ) {
         throw new RetryError(
           "conflict",
-          "The run failed before a step it can go on from. Retry it from the start."
+          "The run failed before a step it can go on from. Retry it from the start.",
         )
       }
       await checkTip(db, failed)
       await checkCopy(failed)
       const events = reusedEvents(
         await readEventsAfter(db, failed.id, 0),
-        failedStep
+        failedStep,
       )
       const rows = reusedStepRows(steps, failedStep)
       let held: string | null = null
@@ -448,7 +449,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
               registry,
               current,
               row,
-              "Retry it from the start, which makes a new workspace."
+              "Retry it from the start, which makes a new workspace.",
             )
             held = row === null ? null : current.id
           },
@@ -471,7 +472,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           },
           events,
           steps: rows,
-        }
+        },
       )
     },
   }

@@ -41,10 +41,10 @@ import {
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
 import { MachineScreen } from "@/routes/machine"
-import { SettingsScreen } from "@/routes/settings"
 import { RunPage } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
+import { SettingsScreen } from "@/routes/settings"
 import { UsageScreen } from "@/routes/usage"
 
 const rootRoute = createRootRoute({ component: Outlet })
@@ -71,8 +71,8 @@ const homeRoute = createRoute({
     ])
     await Promise.all(
       agents.agents.map((agent) =>
-        queryClient.ensureQueryData(recentQuery(agent.id))
-      )
+        queryClient.ensureQueryData(recentQuery(agent.id)),
+      ),
     )
   },
   pendingComponent: HomeSkeleton,
@@ -96,7 +96,7 @@ const agentRoute = createRoute({
   // is the default and has no value. A key opens the Store tab with that key
   // ready to fill, for the fix of a failed run.
   validateSearch: (
-    search: Record<string, unknown>
+    search: Record<string, unknown>,
   ): { tab?: AgentTab; key?: string } => {
     const tab = parseAgentTab(search.tab)
     const key =
@@ -325,6 +325,7 @@ export const router = createRouter({
 })
 
 declare module "@tanstack/react-router" {
+  // oxlint-disable-next-line typescript/consistent-type-definitions -- module augmentation needs an interface
   interface Register {
     router: typeof router
   }

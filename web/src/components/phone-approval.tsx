@@ -1,10 +1,8 @@
-import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { ChevronLeftIcon } from "lucide-react"
-import type { ApiRun, ApiRunState } from "@platform/http/api-types"
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
 import { ApiRequestError } from "@/api/client"
 import { useAgents, useAnswerApproval, useRun } from "@/api/queries"
 import { runChanged } from "@/api/run-changed"
@@ -23,13 +21,16 @@ import {
   workedMs,
 } from "@/api/transcript"
 import { runStatusOf } from "@/api/view"
+import { ApprovalBody } from "@/components/run/approval-card"
+import { RunView } from "@/components/run/run-view"
+import { StatusBadge } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { RunView } from "@/components/run/run-view"
-import { StatusBadge } from "@/components/run/status"
-import { ApprovalBody } from "@/components/run/approval-card"
+import { cn } from "@/lib/utils"
+
+import type { ApiRun, ApiRunState } from "@platform/http/api-types"
 
 type Decision = "approve" | "deny"
 
@@ -67,7 +68,7 @@ function TopBar() {
       <div
         className={cn(
           column,
-          "grid h-11 grid-cols-[1fr_auto_1fr] items-center px-2"
+          "grid h-11 grid-cols-[1fr_auto_1fr] items-center px-2",
         )}
       >
         <Link
@@ -158,7 +159,7 @@ function Loading() {
         <div
           className={cn(
             column,
-            "px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+            "px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]",
           )}
         >
           <Skeleton className="h-11 rounded-xl" />
@@ -212,7 +213,7 @@ function NothingWaits({
           params={{ runId: run.id }}
           className={cn(
             buttonVariants({ variant: "outline" }),
-            "mt-5 h-12 w-full rounded-xl text-base"
+            "mt-5 h-12 w-full rounded-xl text-base",
           )}
         >
           Open the run
@@ -266,7 +267,7 @@ function Ask({
   const [note, setNote] = React.useState("")
   const effectId = React.useId()
   const effect = effectLines(approval.effect)
-  const hasFacts = approval.fields.length > 0 || !!approval.body
+  const hasFacts = approval.fields.length > 0 || Boolean(approval.body)
   return (
     <Screen>
       <TopBar />
@@ -346,7 +347,7 @@ function Ask({
         <div
           className={cn(
             column,
-            "px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+            "px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]",
           )}
         >
           {error !== null && (
@@ -518,7 +519,7 @@ export function PhoneApproval({ runId }: { runId: string }) {
           { approvalId: id, decision, ...(text === "" ? {} : { note: text }) },
           {
             onSuccess: () => setAnswered((before) => new Set(before).add(id)),
-          }
+          },
         )
       }}
     />

@@ -6,7 +6,11 @@
 // the repeated hour of an autumn change.
 import { z } from "zod"
 
-import type { Agent, ScheduleTrigger } from "../define"
+import {
+  isSchedulePaused,
+  listPausedSchedules,
+  takeScheduleSkip,
+} from "../db/schedule"
 import {
   claimSlot,
   claimedSlotKeys,
@@ -17,20 +21,17 @@ import {
   setSlotRun,
   type MissedSlots,
 } from "../db/triggers"
-import type { Db } from "../db/pool"
-import {
-  isSchedulePaused,
-  listPausedSchedules,
-  takeScheduleSkip,
-} from "../db/schedule"
-import type { Registry } from "../registry"
-import type { Executor } from "../runs/executor"
 import {
   matchSlot,
   slotsInRange,
   utcCandidateLine,
   type LocalSlot,
 } from "./slots"
+
+import type { Db } from "../db/pool"
+import type { Agent, ScheduleTrigger } from "../define"
+import type { Registry } from "../registry"
+import type { Executor } from "../runs/executor"
 
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
@@ -77,7 +78,7 @@ export function scheduleId(item: { agentId: string; index: number }): string {
 
 /** The parts of a schedule id, or null when the text is not one. */
 export function parseScheduleId(
-  id: string
+  id: string,
 ): { agentId: string; index: number } | null {
   const match = /^(.+)-s(\d+)$/.exec(id)
   if (!match?.[1] || match[2] === undefined) return null
@@ -134,7 +135,7 @@ export type SlotDeps = {
 function scheduleOf(
   registry: Registry,
   agentId: string,
-  index: number
+  index: number,
 ): { agent: Agent; trigger: ScheduleTrigger } | null {
   const agent = registry.getAgent(agentId)
   const trigger = agent?.triggers[index]
@@ -157,7 +158,7 @@ function scheduleOf(
  */
 export async function handleSlot(
   deps: SlotDeps,
-  rawPayload: unknown
+  rawPayload: unknown,
 ): Promise<SlotOutcome> {
   const payload = slotPayload.parse(rawPayload)
   const found = scheduleOf(deps.registry, payload.agentId, payload.index)
@@ -238,12 +239,12 @@ type SlotAt = LocalSlot
 export function slotsBetween(
   trigger: ScheduleTrigger,
   from: number,
-  before: number
+  before: number,
 ): SlotAt[] {
   const first = Math.floor(from / MINUTE) * MINUTE + MINUTE
   const start = Math.max(
     first,
-    Math.ceil((before - MAX_SCAN_MS) / MINUTE) * MINUTE
+    Math.ceil((before - MAX_SCAN_MS) / MINUTE) * MINUTE,
   )
   return slotsInRange(trigger.cron, trigger.timeZone, start, before)
 }
@@ -260,13 +261,13 @@ async function pendingSlotKeys(deps: {
     const found = scheduleOf(
       deps.registry,
       parsed.data.agentId,
-      parsed.data.index
+      parsed.data.index,
     )
     if (!found) continue
     const match = matchSlot(
       found.trigger.cron,
       found.trigger.timeZone,
-      new Date(parsed.data._cron.ts)
+      new Date(parsed.data._cron.ts),
     )
     if (!match) continue
     const forAgent = keys.get(parsed.data.agentId) ?? new Set<string>()
@@ -290,12 +291,12 @@ async function pendingSlotKeys(deps: {
  */
 export async function recordMissedSlots(
   deps: { db: Db; registry: Registry },
-  range: { lastBeat: Date; now: Date }
+  range: { lastBeat: Date; now: Date },
 ): Promise<MissedSlots[]> {
   const waiting = await pendingSlotKeys(deps)
   // A paused schedule misses nothing: the owner stopped it.
   const paused = new Set(
-    (await listPausedSchedules(deps.db)).map((key) => scheduleId(key))
+    (await listPausedSchedules(deps.db)).map((key) => scheduleId(key)),
   )
   const byAgent = new Map<string, SlotAt[]>()
   for (const item of scheduleItems(deps.registry)) {
@@ -309,7 +310,7 @@ export async function recordMissedSlots(
     const taken = await claimedSlotKeys(
       deps.db,
       agentId,
-      slots.map((slot) => slot.key)
+      slots.map((slot) => slot.key),
     )
     // The repeated hour of an autumn change gives one key twice.
     const missed = new Map<string, SlotAt>()
@@ -324,7 +325,7 @@ export async function recordMissedSlots(
     }
     const keys = [...missed.keys()]
     const firstSlot = keys[0]
-    const lastSlot = keys[keys.length - 1]
+    const lastSlot = keys.at(-1)
     if (firstSlot === undefined || lastSlot === undefined) continue
     entries.push(
       await insertMissedSlots(deps.db, {
@@ -334,7 +335,7 @@ export async function recordMissedSlots(
         slotCount: keys.length,
         firstSlot,
         lastSlot,
-      })
+      }),
     )
   }
   return entries

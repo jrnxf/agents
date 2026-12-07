@@ -25,12 +25,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { migrate } from "../platform/db/migrate"
+import { readModelSpend } from "../platform/db/model-requests"
 import { createDb } from "../platform/db/pool"
 import { getRun, readEventsAfter } from "../platform/db/runs"
-import { readModelSpend } from "../platform/db/model-requests"
 import { sandboxName } from "../platform/sandbox"
 import { startPostgres } from "../platform/testing/postgres"
-import { testInstance } from "../tests/support/sandbox"
 import { builtinsAgent, builtinsFiles } from "../tests/live/sandbox-agents"
 import {
   makeBareRepository,
@@ -38,6 +37,7 @@ import {
   probePodman,
   startHarness,
 } from "../tests/live/sandbox-harness"
+import { testInstance } from "../tests/support/sandbox"
 import { createScrubber, findLeaks } from "./scrub"
 
 const name = "sandbox-builtins"
@@ -47,7 +47,7 @@ const fixture = join(
   "tests",
   "fixtures",
   "sdk",
-  `${name}.jsonl`
+  `${name}.jsonl`,
 )
 const rawAt = process.argv.indexOf("--raw")
 const rawDir = rawAt >= 0 ? process.argv[rawAt + 1] : undefined
@@ -55,7 +55,7 @@ const rawDir = rawAt >= 0 ? process.argv[rawAt + 1] : undefined
 const token = planToken()
 if (token === undefined) {
   console.error(
-    "Set AGENTS_LIVE_PLAN_TOKEN_FILE to the path of the plan token file."
+    "Set AGENTS_LIVE_PLAN_TOKEN_FILE to the path of the plan token file.",
   )
   process.exit(1)
 }
@@ -122,7 +122,7 @@ try {
   }
   const events = await readEventsAfter(db, run.id, 0)
   const tools = events.flatMap((event) =>
-    event.type === "tool.input" ? [event.toolName] : []
+    event.type === "tool.input" ? [event.toolName] : [],
   )
   const spend = await readModelSpend(db, run.id)
   console.log(`tools ${JSON.stringify(tools)}`)
@@ -133,7 +133,7 @@ try {
     mkdirSync(rawDir, { recursive: true })
     writeFileSync(
       join(rawDir, `${name}.jsonl`),
-      messages.map((message) => JSON.stringify(message)).join("\n") + "\n"
+      messages.map((message) => JSON.stringify(message)).join("\n") + "\n",
     )
   }
   const scrub = createScrubber({

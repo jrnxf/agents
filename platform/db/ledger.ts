@@ -2,14 +2,16 @@
 // platform/runtime/ledger.ts and platform/runs/interrupted.ts.
 
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm"
-import type { PoolClient } from "pg"
 
-import type { ToolEffect } from "../define"
-import type { JsonObject, StoredEvent } from "../runtime/events"
 import { openApprovalsIn, type NewApproval } from "./approvals"
 import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf, type RunRecord } from "./runs"
 import { approvals as approvalRows, toolCalls } from "./schema"
+
+import type { PoolClient } from "pg"
+
+import type { ToolEffect } from "../define"
+import type { JsonObject, StoredEvent } from "../runtime/events"
 import type { ToolFailureFacts } from "../runtime/tool-failure"
 
 export type ToolCallState =
@@ -111,7 +113,7 @@ const nextAttempt = {
  */
 export async function beginToolCall(
   db: Db,
-  call: NewToolCall
+  call: NewToolCall,
 ): Promise<{ begun: boolean; call: ToolCallRecord }> {
   const inserted = await run(
     db.orm
@@ -124,7 +126,7 @@ export async function beginToolCall(
         input: call.input,
       })
       .onConflictDoNothing({ target: [toolCalls.runId, toolCalls.toolUseId] })
-      .returning()
+      .returning(),
   )
   const begun = first(inserted)
   if (begun !== null) return { begun: true, call: begun }
@@ -142,7 +144,7 @@ export async function restartReadCall(
   db: Db,
   runId: string,
   toolUseId: string,
-  attempt: number
+  attempt: number,
 ): Promise<ToolCallRecord | null> {
   const rows = await run(
     db.orm
@@ -153,10 +155,10 @@ export async function restartReadCall(
           callIs(runId, toolUseId),
           eq(toolCalls.attempt, attempt),
           eq(toolCalls.effect, "read"),
-          inArray(toolCalls.state, ["started", "interrupted"])
-        )
+          inArray(toolCalls.state, ["started", "interrupted"]),
+        ),
       )
-      .returning()
+      .returning(),
   )
   return first(rows)
 }
@@ -170,7 +172,7 @@ export async function finishToolCall(
   runId: string,
   toolUseId: string,
   attempt: number,
-  end: ToolCallEnd
+  end: ToolCallEnd,
 ): Promise<ToolCallRecord | null> {
   const rows = await run(
     db.orm
@@ -187,10 +189,10 @@ export async function finishToolCall(
         and(
           callIs(runId, toolUseId),
           eq(toolCalls.attempt, attempt),
-          eq(toolCalls.state, "started")
-        )
+          eq(toolCalls.state, "started"),
+        ),
       )
-      .returning()
+      .returning(),
   )
   return first(rows)
 }
@@ -198,10 +200,10 @@ export async function finishToolCall(
 export async function getToolCall(
   db: Db,
   runId: string,
-  toolUseId: string
+  toolUseId: string,
 ): Promise<ToolCallRecord | null> {
   const rows = await run(
-    db.orm.select().from(toolCalls).where(callIs(runId, toolUseId))
+    db.orm.select().from(toolCalls).where(callIs(runId, toolUseId)),
   )
   return first(rows)
 }
@@ -211,7 +213,7 @@ export async function getToolCall(
 async function listCalls(
   db: Db,
   runId: string,
-  state?: ToolCallState
+  state?: ToolCallState,
 ): Promise<ToolCallRecord[]> {
   const rows = await run(
     db.orm
@@ -220,10 +222,10 @@ async function listCalls(
       .where(
         and(
           eq(toolCalls.runId, runId),
-          state === undefined ? undefined : eq(toolCalls.state, state)
-        )
+          state === undefined ? undefined : eq(toolCalls.state, state),
+        ),
       )
-      .orderBy(toolCalls.startedAt, toolCalls.toolUseId)
+      .orderBy(toolCalls.startedAt, toolCalls.toolUseId),
   )
   return rows.map(toToolCall)
 }
@@ -242,7 +244,7 @@ const FORKED_FROM = sql.raw(`CASE WHEN trigger_kind = 'retry'
  */
 export async function openedPullRequest(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<string | null> {
   // Drizzle has no recursive CTE, so the query is SQL.
   const { rows } = await run(
@@ -256,8 +258,8 @@ export async function openedPullRequest(
           SELECT output FROM tool_calls
           WHERE run_id IN (SELECT id FROM chain) AND tool_name = 'pr.open'
             AND state = 'done' AND NOT is_error AND output IS NOT NULL
-          ORDER BY ended_at DESC LIMIT 1`
-    )
+          ORDER BY ended_at DESC LIMIT 1`,
+    ),
   )
   const output = rows[0]?.output
   if (output === undefined) return null
@@ -272,7 +274,7 @@ export async function openedPullRequest(
 /** The calls of a run, in the order of their first start. */
 export async function listToolCalls(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<ToolCallRecord[]> {
   return listCalls(db, runId)
 }
@@ -283,7 +285,7 @@ export async function listToolCalls(
  */
 export async function listOpenToolCalls(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<ToolCallRecord[]> {
   return listCalls(db, runId, "started")
 }
@@ -298,7 +300,7 @@ export async function settleToolCall(
   db: Db,
   runId: string,
   toolUseId: string,
-  to: { state: "interrupted" | "not_applied" } | ToolCallEnd
+  to: { state: "interrupted" | "not_applied" } | ToolCallEnd,
 ): Promise<ToolCallRecord | null> {
   const end =
     to.state === "done" || to.state === "failed"
@@ -316,7 +318,7 @@ export async function settleToolCall(
         endedAt: sql`now()`,
       })
       .where(and(callIs(runId, toolUseId), eq(toolCalls.state, "started")))
-      .returning()
+      .returning(),
   )
   return first(rows)
 }
@@ -324,7 +326,7 @@ export async function settleToolCall(
 async function askIn(
   client: PoolClient,
   runId: string,
-  toolUseId: string
+  toolUseId: string,
 ): Promise<void> {
   const tx = ormOf(client)
   const rows = await run(
@@ -335,10 +337,10 @@ async function askIn(
         and(
           callIs(runId, toolUseId),
           eq(toolCalls.state, "started"),
-          eq(toolCalls.effect, "write")
-        )
+          eq(toolCalls.effect, "write"),
+        ),
       )
-      .returning({ toolUseId: toolCalls.toolUseId })
+      .returning({ toolUseId: toolCalls.toolUseId }),
   )
   if (rows.length !== 1) {
     throw new Error(`The call ${toolUseId} has no open start to ask about.`)
@@ -353,13 +355,13 @@ async function askIn(
 export async function askToRerun(
   db: Db,
   runId: string,
-  approvals: readonly Omit<NewApproval, "kind">[]
+  approvals: readonly Omit<NewApproval, "kind">[],
 ): Promise<{ run: RunRecord; events: StoredEvent[] }> {
   return inTransaction(db, async (client) => {
     const opened = await openApprovalsIn(
       client,
       runId,
-      approvals.map((approval) => ({ ...approval, kind: "rerun" as const }))
+      approvals.map((approval) => ({ ...approval, kind: "rerun" as const })),
     )
     for (const approval of approvals) {
       await askIn(client, runId, approval.toolUseId)
@@ -373,7 +375,7 @@ function takeRerun(
   tx: Orm,
   runId: string,
   toolUseId: string,
-  state: "approved" | "denied"
+  state: "approved" | "denied",
 ) {
   return run(
     tx
@@ -385,15 +387,15 @@ function takeRerun(
           eq(approvalRows.toolUseId, toolUseId),
           eq(approvalRows.kind, "rerun"),
           eq(approvalRows.state, state),
-          eq(approvalRows.uses, 0)
-        )
+          eq(approvalRows.uses, 0),
+        ),
       )
       .returning({
         input: approvalRows.input,
         commitSha: approvalRows.commitSha,
         target: approvalRows.target,
         note: approvalRows.note,
-      })
+      }),
   )
 }
 
@@ -405,7 +407,7 @@ function takeRerun(
 export async function claimRerun(
   db: Db,
   runId: string,
-  toolUseId: string
+  toolUseId: string,
 ): Promise<{
   call: ToolCallRecord
   approved: {
@@ -424,7 +426,7 @@ export async function claimRerun(
         .update(toolCalls)
         .set(nextAttempt)
         .where(and(callIs(runId, toolUseId), eq(toolCalls.state, "asked")))
-        .returning()
+        .returning(),
     )
     const call = first(rows)
     if (call === null) {
@@ -449,7 +451,7 @@ export async function claimRerun(
 export async function abandonToolCall(
   db: Db,
   runId: string,
-  toolUseId: string
+  toolUseId: string,
 ): Promise<ToolCallRecord | null> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
@@ -460,7 +462,7 @@ export async function abandonToolCall(
         .update(toolCalls)
         .set({ state: "abandoned", note: answer.note, endedAt: sql`now()` })
         .where(and(callIs(runId, toolUseId), eq(toolCalls.state, "asked")))
-        .returning()
+        .returning(),
     )
     const call = first(rows)
     if (call === null) {
@@ -473,7 +475,7 @@ export async function abandonToolCall(
 /** The calls of a run that wait for the answer of the owner on a rerun. */
 export async function listAskedToolCalls(
   db: Db,
-  runId: string
+  runId: string,
 ): Promise<ToolCallRecord[]> {
   return listCalls(db, runId, "asked")
 }

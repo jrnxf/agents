@@ -62,7 +62,7 @@ const saveNote = defineTool({
     logCall("notes.save", context.toolCall.id)
     appendFileSync(
       join(dir(), "notes.jsonl"),
-      `${JSON.stringify({ toolUseId: context.toolCall.id, title: input.title })}\n`
+      `${JSON.stringify({ toolUseId: context.toolCall.id, title: input.title })}\n`,
     )
     if (process.env.KILL_RESUME_HANG === "1") {
       writeFileSync(join(dir(), "entered"), context.toolCall.id)

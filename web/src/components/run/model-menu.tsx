@@ -4,8 +4,6 @@
 // retry.
 import { ChevronDownIcon } from "lucide-react"
 
-import { cn } from "@/lib/utils"
-import type { Effort } from "@platform/http/api-types"
 import { useSuspenseAgent } from "@/api/queries"
 import { DEFAULT_EFFORT, modelLabel, type RunPick } from "@/api/run-pick"
 import { formatCost } from "@/api/view"
@@ -20,6 +18,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { InputGroupButton } from "@/components/ui/input-group"
+import { cn } from "@/lib/utils"
+
+import type { Effort } from "@platform/http/api-types"
 
 export type ModelMenuProps = {
   agentId: string
@@ -63,7 +64,7 @@ export function ModelMenu({
             aria-label="Model and effort"
             className={cn(
               "min-w-0 gap-1 text-muted-foreground data-popup-open:bg-muted data-popup-open:text-foreground",
-              className
+              className,
             )}
           />
         }

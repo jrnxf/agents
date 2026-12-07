@@ -7,21 +7,20 @@
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { tickets } from "../define/triggers"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { defaultRoutes, startServer, type HttpServer } from "./server"
 import { loadConfig } from "@/platform/config"
-import type { Agent } from "@/platform/define"
-import type { Registry } from "@/platform/registry"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
-import { tickets } from "../define/triggers"
 import type { Notification } from "../notify/channel"
-import { createExecutor, type Executor } from "../runs/executor"
-import { createFakeRunner } from "../runtime/fake-runner"
 import type { IssueRead, TicketReader } from "../tickets/github"
 import type {
   ApiError,
@@ -29,7 +28,8 @@ import type {
   ProposeTicketListResponse,
   TicketListsResponse,
 } from "./api-types"
-import { defaultRoutes, startServer, type HttpServer } from "./server"
+import type { Agent } from "@/platform/define"
+import type { Registry } from "@/platform/registry"
 
 const token = "0123456789abcdef".repeat(4)
 
@@ -81,7 +81,7 @@ const reader: TicketReader = {
           hiddenBlockers: 0,
           subIssues: 0,
         },
-      ])
+      ]),
     )
   },
 }
@@ -135,7 +135,7 @@ function call(
   method: string,
   path: string,
   body?: unknown,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
 ) {
   return fetch(`http://127.0.0.1:${server.port}${path}`, {
     method,
@@ -174,7 +174,7 @@ test("a proposed list waits for the owner, and a newer approval closes the open 
   expect(pushes.at(-1)?.title).toBe("Approve 2 tickets for acme/shop?")
   const pending = await call("GET", "/api/ticket-lists?state=pending")
   expect(
-    ((await pending.json()) as TicketListsResponse).lists.map((l) => l.id)
+    ((await pending.json()) as TicketListsResponse).lists.map((l) => l.id),
   ).toEqual([first.id])
 
   const approved = await answer(first, {
@@ -241,7 +241,7 @@ test("the token reads and answers a list with no Origin, with the 409 of a stale
   const list = await propose([7])
   const read = await machine("GET", "/api/ticket-lists?state=pending")
   expect(
-    ((await read.json()) as TicketListsResponse).lists.map((l) => l.id)
+    ((await read.json()) as TicketListsResponse).lists.map((l) => l.id),
   ).toEqual([list.id])
 
   const path = `/api/ticket-lists/${list.id}/answer`
@@ -264,7 +264,7 @@ test("of all routes of the service, only the four of the spec take the token", a
     { registry, db, executor },
     config,
     // No handler runs here, so the streams are never read.
-    { liveBuffer: undefined as never, keepaliveMs: 1 }
+    { liveBuffer: undefined as never, keepaliveMs: 1 },
   )
   const taken: string[] = []
   for (const route of routes) {
@@ -277,12 +277,12 @@ test("of all routes of the service, only the four of the spec take the token", a
       route.method,
       path,
       route.method === "GET" ? undefined : {},
-      { authorization: `Bearer ${token}` }
+      { authorization: `Bearer ${token}` },
     )
     if (response.status !== 403) taken.push(`${route.method} ${route.path}`)
     await response.body?.cancel()
   }
-  expect(taken.sort()).toEqual([
+  expect(taken.toSorted()).toEqual([
     "GET /api/ticket-cards",
     "GET /api/ticket-lists",
     "POST /api/ticket-cards/:id/answer",

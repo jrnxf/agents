@@ -10,13 +10,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { ToolError, type ToolSandbox } from "../define"
-import type { CommandStatus } from "../sandbox"
 import {
   createMirrors,
   hasClone,
   MissingCommitError,
   type Mirrors,
 } from "./mirror"
+
+import type { CommandStatus } from "../sandbox"
 
 const repository = "example/repo"
 
@@ -113,7 +114,7 @@ const run = (runId: string, baseCommit: string | null = null) => ({
 async function cloneRun(
   mirrors: Mirrors,
   runId: string,
-  baseCommit: string | null = null
+  baseCommit: string | null = null,
 ) {
   const host = hostSandbox(runId)
   const checkout = await mirrors.prepare(run(runId, baseCommit))
@@ -130,7 +131,7 @@ const localMirrors = () =>
 async function failureOf(work: Promise<unknown>): Promise<string> {
   const error = await work.then(
     () => undefined,
-    (caught: unknown) => caught
+    (caught: unknown) => caught,
   )
   expect(error).toBeInstanceOf(Error)
   return (error as Error).message
@@ -155,7 +156,10 @@ describe("the clone of a run", () => {
     expect(await Bun.file(join(late.repo, "notes.txt")).text()).toBe("two")
     expect(git(late.repo, "status", "--porcelain")).toBe("")
     // The bundle went away after the clone.
-    expect((await readdir(late.dir)).sort()).toEqual([".repo-cloned", "repo"])
+    expect((await readdir(late.dir)).toSorted()).toEqual([
+      ".repo-cloned",
+      "repo",
+    ])
 
     const origin = git(late.repo, "remote", "get-url", "origin")
     expect(existsSync(origin)).toBe(false)
@@ -202,7 +206,7 @@ describe("the clone of a run", () => {
       remote.bare,
       "update-ref",
       "refs/heads/trunk",
-      await remote.commit("two")
+      await remote.commit("two"),
     )
     git(join(root, "author"), "reset", "--quiet", "--hard", "HEAD~1")
     git(join(root, "author"), "commit", "--quiet", "--amend", "-m", "other")
@@ -212,7 +216,7 @@ describe("the clone of a run", () => {
       "--quiet",
       "--force",
       remote.bare,
-      "trunk"
+      "trunk",
     )
     await rm(join(root, "mirrors"), { recursive: true })
     await rm(join(root, "sandboxes"), { recursive: true })
@@ -237,12 +241,15 @@ describe("the clone of a run", () => {
     const checkout = await localMirrors().prepare(run("1"))
     expect(await checkout.clone(host.sandbox)).toBe(true)
     expect(await hasClone(host.sandbox)).toBe(true)
-    expect((await readdir(host.dir)).sort()).toEqual([".repo-cloned", "repo"])
+    expect((await readdir(host.dir)).toSorted()).toEqual([
+      ".repo-cloned",
+      "repo",
+    ])
 
     await Bun.write(join(host.repo, "notes.txt"), "agent work")
     expect(await checkout.clone(host.sandbox)).toBe(false)
     expect(await Bun.file(join(host.repo, "notes.txt")).text()).toBe(
-      "agent work"
+      "agent work",
     )
     // The agent owns the repository, and its .git too. A resume must not
     // take a repository with no .git for a clone that was cut off.
@@ -258,10 +265,10 @@ describe("the clone of a run", () => {
     const mirrors = localMirrors()
 
     const clones = await Promise.all(
-      ["1", "2", "3", "4"].map((id) => cloneRun(mirrors, id))
+      ["1", "2", "3", "4"].map((id) => cloneRun(mirrors, id)),
     )
     expect(clones.map((clone) => clone.baseCommit)).toEqual(
-      Array(4).fill(commit)
+      Array(4).fill(commit),
     )
   })
 })
@@ -278,7 +285,7 @@ describe("the token of the mirror", () => {
     const texts = await Promise.all(
       entries
         .filter((entry) => entry.isFile())
-        .map((entry) => readFile(join(entry.parentPath, entry.name), "latin1"))
+        .map((entry) => readFile(join(entry.parentPath, entry.name), "latin1")),
     )
     return texts.join("\n")
   }
@@ -295,7 +302,7 @@ describe("the token of the mirror", () => {
           return new Response("no", { status: 401 })
         }
         const file = Bun.file(
-          join(root, "github", new URL(request.url).pathname)
+          join(root, "github", new URL(request.url).pathname),
         )
         return (await file.exists())
           ? new Response(file)
@@ -371,8 +378,8 @@ describe("the token of the mirror", () => {
       (authorization) =>
         new Response(
           `refused ${authorization} and ${Buffer.from(authorization.slice(6), "base64")}`,
-          { status: 403, headers: { "content-type": "text/plain" } }
-        )
+          { status: 403, headers: { "content-type": "text/plain" } },
+        ),
     )
     try {
       const message = await failureOf(mirrorsOf(server.port).prepare(run("1")))
@@ -419,7 +426,7 @@ describe("the token of the mirror", () => {
     })
     try {
       const message = await failureOf(
-        mirrorsOf(silent.port, 500).prepare(run("1"))
+        mirrorsOf(silent.port, 500).prepare(run("1")),
       )
       expect(message).toContain("time limit")
     } finally {
@@ -442,7 +449,7 @@ const hasUserScope =
       },
       stdout: "ignore",
       stderr: "ignore",
-    }
+    },
   ).success
 
 describe("the intake of a bundle", () => {
@@ -468,7 +475,7 @@ describe("the intake of a bundle", () => {
         "create",
         "--quiet",
         join(clone.dir, "work.bundle"),
-        `${clone.baseCommit}..HEAD`
+        `${clone.baseCommit}..HEAD`,
       )
       return Bun.file(join(clone.dir, "work.bundle")).bytes()
     }
@@ -491,10 +498,12 @@ describe("the intake of a bundle", () => {
     expect(later.head).not.toBe(first.head)
     // The base is in the mirror, but no receive of the run imported it.
     expect(await failureOf(mirrors.imported(base, clone.baseCommit))).toContain(
-      "imported no commit"
+      "imported no commit",
     )
     expect(
-      await failureOf(mirrors.imported({ ...base, runId: "run-2" }, first.head))
+      await failureOf(
+        mirrors.imported({ ...base, runId: "run-2" }, first.head),
+      ),
     ).toContain("imported no commit")
   })
 
@@ -509,7 +518,7 @@ describe("the intake of a bundle", () => {
     const large = new Uint8Array(16 * 1024 * 1024 + 1)
     large.set(bundle)
     expect(await failureOf(mirrors.receive(key("large"), large))).toContain(
-      "over the limit of 16777216"
+      "over the limit of 16777216",
     )
 
     // The same bundle, with a pack header that counts 20 001 objects.
@@ -517,12 +526,12 @@ describe("the intake of a bundle", () => {
     const pack = Buffer.from(many).indexOf("\n\nPACK") + 2
     new DataView(many.buffer).setUint32(pack + 8, 20_001)
     expect(await failureOf(mirrors.receive(key("many"), many))).toContain(
-      "20001 objects, over the limit of 20000"
+      "20001 objects, over the limit of 20000",
     )
 
     const mirror = join(root, "mirrors", "example", "repo.git")
     expect(git(root, `--git-dir=${mirror}`, "for-each-ref", "refs/calls")).toBe(
-      ""
+      "",
     )
   })
 
@@ -542,10 +551,10 @@ describe("the intake of a bundle", () => {
       const bundle = await work("zeros.bin", new Uint8Array(200_000_000))
       expect(bundle.byteLength).toBeLessThan(1024 * 1024)
       expect(await failureOf(mirrors.receive(key("zeros"), bundle))).toContain(
-        "memory over its limit of 64M"
+        "memory over its limit of 64M",
       )
     },
-    30_000
+    30_000,
   )
 })
 
@@ -573,7 +582,7 @@ describe("the work of a run", () => {
       git(work, "bundle", "create", "--quiet", file, `${base}..HEAD`)
       return mirrors.receive(
         { repository, runId: "1", callId, base },
-        await Bun.file(file).bytes()
+        await Bun.file(file).bytes(),
       )
     }
 
@@ -581,7 +590,7 @@ describe("the work of a run", () => {
     expect(fits.files.map((file) => file.path)).toEqual(["small.bin"])
     const error = await receive("call-2", "large.bin", 1025).then(
       () => undefined,
-      (caught: unknown) => caught
+      (caught: unknown) => caught,
     )
     expect(error).toBeInstanceOf(ToolError)
     expect((error as Error).message).toContain("large.bin")
@@ -610,14 +619,14 @@ describe("the refs of a run", () => {
       git(work, "bundle", "create", "--quiet", file, `${base}..HEAD`)
       const received = await mirrors.receive(
         { repository, runId, callId: "call-1", base },
-        await Bun.file(file).bytes()
+        await Bun.file(file).bytes(),
       )
       imports.set(runId, received.head)
     }
     const asked: string[][] = []
 
     const removed = await mirrors.forget(async (runIds) => {
-      asked.push([...runIds].sort())
+      asked.push([...runIds].toSorted())
       return new Set(["kept"])
     })
 
@@ -627,7 +636,7 @@ describe("the refs of a run", () => {
     expect(
       git(root, `--git-dir=${mirror}`, "for-each-ref", "--format=%(refname)")
         .split("\n")
-        .sort()
+        .toSorted(),
     ).toEqual([
       "refs/calls/kept/call-1",
       `refs/imports/kept/${imports.get("kept")}`,
@@ -636,13 +645,13 @@ describe("the refs of a run", () => {
     const kept = { repository, runId: "kept", base }
     expect(
       (await mirrors.imported(kept, imports.get("kept")!)).files.map(
-        (file) => file.path
-      )
+        (file) => file.path,
+      ),
     ).toEqual(["kept"])
     expect(
       await failureOf(
-        mirrors.imported({ ...kept, runId: "ended" }, imports.get("ended")!)
-      )
+        mirrors.imported({ ...kept, runId: "ended" }, imports.get("ended")!),
+      ),
     ).toContain("imported no commit")
   })
 })
@@ -658,13 +667,13 @@ describe("the skills of a repository", () => {
     await remote.commit("before the skills")
     await skill(
       "marker",
-      "---\nname: marker\ndescription: >-\n  Gives the project\n  marker word.\n---\n\nThe body.\n"
+      "---\nname: marker\ndescription: >-\n  Gives the project\n  marker word.\n---\n\nThe body.\n",
     )
     // No name: the name of its folder.
     await skill("deploy-notes", "---\ndescription: Writes the notes.\n---\n")
     await skill(
       "huge",
-      `---\nname: huge\ndescription: Too large.\n---\n${"x".repeat(64 * 1024)}`
+      `---\nname: huge\ndescription: Too large.\n---\n${"x".repeat(64 * 1024)}`,
     )
     await skill("Bad_Name", "---\nname: Bad_Name\ndescription: Bad.\n---\n")
     // The name of a built-in command of `claude`.
@@ -674,7 +683,7 @@ describe("the skills of a repository", () => {
     for (let level = 0; level < 9; level++) {
       const from = level === 0 ? "a" : `b${level - 1}`
       bomb.push(
-        `b${level}: &b${level} [${Array(10).fill(`*${from}`).join(", ")}]`
+        `b${level}: &b${level} [${Array(10).fill(`*${from}`).join(", ")}]`,
       )
     }
     await skill("bomb", `---\nname: bomb\n${bomb.join("\n")}\n---\n`)
@@ -700,7 +709,7 @@ describe("the skills of a repository", () => {
     await mirrors.head(repository)
 
     await expect(
-      mirrors.skills(repository, "1".repeat(40))
+      mirrors.skills(repository, "1".repeat(40)),
     ).rejects.toBeInstanceOf(MissingCommitError)
   })
 })

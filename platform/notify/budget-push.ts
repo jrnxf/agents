@@ -6,9 +6,10 @@
 // one push. The text holds names and numbers only.
 
 import { percentText, usdText, windowName } from "../budget/hold"
+import { approvalUrl, runUrl } from "./urls"
+
 import type { BudgetNotice } from "../budget/enforce"
 import type { LimitRecord } from "../runs/failure-cause"
-import { approvalUrl, runUrl } from "./urls"
 
 export type BudgetPush = { title: string; body: string; url: string }
 
@@ -28,7 +29,7 @@ function namesText(names: string[]): string {
   const rest = names.length - shown.length
   const items = rest > 0 ? [...shown, `${rest} more agents`] : shown
   if (items.length <= 1) return items.join("")
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`
 }
 
 function runText(runNumber: number | undefined): string {
@@ -72,7 +73,7 @@ export function resetText(iso: string, now: Date, timeZone?: string): string {
 function periodMonth(end: string | null, now: Date, timeZone?: string): string {
   const inPeriod = end === null ? now : new Date(new Date(end).getTime() - 1)
   return new Intl.DateTimeFormat("en-US", { timeZone, month: "long" }).format(
-    inPeriod
+    inPeriod,
   )
 }
 
@@ -90,7 +91,7 @@ function ownBudgetFine(limits: LimitRecord[] | undefined): boolean {
  */
 export function budgetPushText(
   runs: HeldRun[],
-  options: { now: Date; timeZone?: string }
+  options: { now: Date; timeZone?: string },
 ): BudgetPush {
   const [first] = runs
   if (first === undefined) throw new Error("A budget push needs a run.")
@@ -223,7 +224,7 @@ export function createBudgetPusher(options: {
         ...(options.timeZone === undefined
           ? {}
           : { timeZone: options.timeZone }),
-      })
+      }),
     )
   }
 
@@ -261,7 +262,7 @@ export function createBudgetPusher(options: {
           done !== undefined &&
           claim(
             key,
-            done.runs.map((held) => held.runId)
+            done.runs.map((held) => held.runId),
           )
         ) {
           send(done.runs)

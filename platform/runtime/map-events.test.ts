@@ -2,6 +2,15 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
+import { causeOf, failureClass, runFailureFacts } from "../runs/failure-cause"
+import {
+  createEventMapper,
+  costWeight,
+  initialMapperState,
+  type MapperState,
+} from "./map-events"
+import { streamOutcome } from "./runner"
+
 import type { SDKMessage, TerminalReason } from "@anthropic-ai/claude-agent-sdk"
 
 import type {
@@ -14,14 +23,6 @@ import type {
   StoredEvent,
   ToolResultEvent,
 } from "./events"
-import {
-  createEventMapper,
-  costWeight,
-  initialMapperState,
-  type MapperState,
-} from "./map-events"
-import { streamOutcome } from "./runner"
-import { causeOf, failureClass, runFailureFacts } from "../runs/failure-cause"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 
@@ -56,10 +57,10 @@ function stored(events: PlatformEvent[]): StoredEvent[] {
 
 function ofType<T extends PlatformEvent["type"]>(
   events: PlatformEvent[],
-  type: T
+  type: T,
 ): Extract<PlatformEvent, { type: T }>[] {
   return events.filter(
-    (e): e is Extract<PlatformEvent, { type: T }> => e.type === type
+    (e): e is Extract<PlatformEvent, { type: T }> => e.type === type,
   )
 }
 
@@ -135,14 +136,14 @@ describe("every recording", () => {
       const started = starts(events).map((e) => e.step)
       expect(started).toEqual(started.map((_, i) => i + 1))
       const ended = ends(events).map((e) => e.step)
-      expect([...ended].sort((a, b) => a - b)).toEqual(started)
+      expect([...ended].toSorted((a, b) => a - b)).toEqual(started)
     })
 
     test(`${label}: the step costs sum to the run cost`, () => {
       const { events } = play(...names)
       expect(stepCostSum(events)).toBeCloseTo(
         finalResult(events).totalCostUsd ?? Number.NaN,
-        12
+        12,
       )
     })
 
@@ -151,10 +152,10 @@ describe("every recording", () => {
       const steps = starts(events).map((e) => e.step)
       const withUsage = ofType(events, "step.usage").map((e) => e.step)
       const withCost = ofType(events, "cost").flatMap((e) =>
-        e.steps.map((s) => s.step)
+        e.steps.map((s) => s.step),
       )
-      expect([...new Set(withUsage)].sort((a, b) => a - b)).toEqual(steps)
-      expect([...new Set(withCost)].sort((a, b) => a - b)).toEqual(steps)
+      expect([...new Set(withUsage)].toSorted((a, b) => a - b)).toEqual(steps)
+      expect([...new Set(withCost)].toSorted((a, b) => a - b)).toEqual(steps)
     })
   }
 })
@@ -244,7 +245,7 @@ describe("thinking", () => {
   test("the thinking tokens go to the thinking step, and the result holds them", () => {
     const usage = ofType(events, "step.usage")
     expect(
-      usage.map((u) => [u.step, u.outputTokens, u.thinkingTokens])
+      usage.map((u) => [u.step, u.outputTokens, u.thinkingTokens]),
     ).toEqual([
       [1, 16, 16],
       [2, 3, 0],
@@ -294,10 +295,10 @@ describe("tool call", () => {
     const types = stored(events).map((e) =>
       e.type === "step.end" || e.type === "step.usage"
         ? `${e.type}:${e.step}`
-        : e.type
+        : e.type,
     )
     expect(types.indexOf("step.end:1")).toBeGreaterThan(
-      types.indexOf("step.usage:1")
+      types.indexOf("step.usage:1"),
     )
     expect(types.indexOf("step.end:1")).toBe(types.indexOf("tool.result") + 1)
   })
@@ -412,7 +413,7 @@ describe("defer, then resume with deny and a note", () => {
     const [denied] = toolResults(resume)
     expect(denied).toMatchObject({ step: 1, isError: true })
     expect(denied?.output).toContain(
-      "Note from the owner: not now, the trip is cancelled."
+      "Note from the owner: not now, the trip is cancelled.",
     )
     expect(ends(resume)[0]).toMatchObject({ step: 1, status: "error" })
   })
@@ -422,7 +423,7 @@ describe("two ask calls in one turn", () => {
   const { streams, events } = play(
     "ask-two.start",
     "ask-two.resume",
-    "ask-two.resume-2"
+    "ask-two.resume-2",
   )
   const [start = [], resume = [], resume2 = []] = streams
 
@@ -471,7 +472,7 @@ describe("three ask calls in one turn", () => {
   const { streams, events } = play(
     "ask-three.start",
     "ask-three.resume",
-    "ask-three.resume-2"
+    "ask-three.resume-2",
   )
   const [start = [], resume = [], resume2 = []] = streams
 
@@ -492,7 +493,7 @@ describe("three ask calls in one turn", () => {
     expect(
       ends(resume)
         .filter((e) => e.status === "dropped")
-        .map((e) => e.step)
+        .map((e) => e.step),
     ).toEqual([5])
   })
 
@@ -550,7 +551,7 @@ describe("error result", () => {
 function errorResultOutcome(
   text: string,
   terminalReason: TerminalReason,
-  status: number | null = null
+  status: number | null = null,
 ) {
   const frame = load("text").find((message) => message.type === "result")
   if (frame?.type !== "result" || frame.subtype !== "success") {
@@ -631,7 +632,7 @@ test.each([
       errorType: frame.errorType,
     })
     expect(failureClass(cause)).toBe(frame.class)
-  }
+  },
 )
 
 describe("mirror error", () => {
@@ -718,13 +719,13 @@ test("a stream from the sandbox gives no tokens, no cost and no plan sample", ()
 describe("a subagent in the sandbox", () => {
   const mapper = createEventMapper({ now: () => 0, trusted: false })
   const events = load("sandbox-builtins").flatMap((message) =>
-    mapper.map(message)
+    mapper.map(message),
   )
   const agentCall = "toolu_fixture_07"
 
   test("its calls are steps under the Agent call, each with its input and result", () => {
     const children = starts(events).filter(
-      (e) => e.parentToolUseId === agentCall
+      (e) => e.parentToolUseId === agentCall,
     )
     expect(children.map((e) => [e.kind, e.toolName])).toEqual([
       ["tool", "Glob"],
@@ -733,7 +734,7 @@ describe("a subagent in the sandbox", () => {
     // A model call of the subagent is no turn of the main model.
     expect(children.map((e) => e.turn)).toEqual([undefined, undefined])
     const ids = children.flatMap((e) =>
-      e.kind === "tool" ? [e.toolUseId] : []
+      e.kind === "tool" ? [e.toolUseId] : [],
     )
     const inputs = ofType(events, "tool.input").map((e) => e.toolUseId)
     expect(ids.every((id) => inputs.includes(id))).toBe(true)
@@ -752,7 +753,7 @@ describe("a subagent in the sandbox", () => {
       (m) =>
         m.type === "assistant" &&
         m.parent_tool_use_id === agentCall &&
-        m.message.content.some((c) => c.type === "tool_use")
+        m.message.content.some((c) => c.type === "tool_use"),
     )
     if (child?.type !== "assistant") {
       throw new Error("no subagent call in fixture")
@@ -772,7 +773,7 @@ describe("a subagent in the sandbox", () => {
         message: {
           ...child.message,
           content: child.message.content.map((c) =>
-            c.type === "tool_use" ? { ...c, id: `${c.id}_${parent}` } : c
+            c.type === "tool_use" ? { ...c, id: `${c.id}_${parent}` } : c,
           ),
         },
       }) as SDKMessage
@@ -805,11 +806,11 @@ describe("a subagent in the sandbox", () => {
                         run_in_background: true,
                       },
                     }
-                  : c
+                  : c,
               ),
             },
           }
-        : m
+        : m,
     )
   }
 
@@ -829,18 +830,18 @@ describe("a subagent in the sandbox", () => {
                       name: "Agent",
                       input: { prompt: "go", run_in_background: true },
                     }
-                  : c
+                  : c,
               ),
             },
           } as SDKMessage)
-        : m
+        : m,
     )
     const fresh = createEventMapper({ now: () => 0, trusted: false })
     const mapped = nested.flatMap((message) => fresh.map(message))
     expect(
       ofType(mapped, "tool.input").some(
-        (e) => e.toolName === "Agent" && e.input.run_in_background === true
-      )
+        (e) => e.toolName === "Agent" && e.input.run_in_background === true,
+      ),
     ).toBe(true)
     expect(fresh.state().backgroundAgents).toBeUndefined()
   })
@@ -864,15 +865,15 @@ describe("a subagent in the sandbox", () => {
         m.type === "user" &&
         m.parent_tool_use_id === agentCall &&
         Array.isArray(m.message.content) &&
-        m.message.content.some((c) => c.type === "tool_result")
+        m.message.content.some((c) => c.type === "tool_result"),
     )
     const agentResult = frames.find(
       (m) =>
         m.type === "user" &&
         Array.isArray(m.message.content) &&
         m.message.content.some(
-          (c) => c.type === "tool_result" && c.tool_use_id === agentCall
-        )
+          (c) => c.type === "tool_result" && c.tool_use_id === agentCall,
+        ),
     )
     if (childResult < 0 || agentResult === undefined) {
       throw new Error("no subagent result in fixture")
@@ -948,7 +949,7 @@ describe("a subagent in the sandbox", () => {
   // subagent that still worked, so its Bash call lost its live output.
   test("the result of the main turn stops no call of a background subagent", () => {
     expect(cutChild({ background: true, notified: true, mainEnds: true })).toBe(
-      "stopped"
+      "stopped",
     )
   })
 
@@ -956,7 +957,7 @@ describe("a subagent in the sandbox", () => {
   // under a run that had ended.
   test("the end of the stream stops the open calls of a background subagent", () => {
     expect(
-      cutChild({ background: true, mainEnds: true, streamEnds: true })
+      cutChild({ background: true, mainEnds: true, streamEnds: true }),
     ).toBe("stopped")
   })
 
@@ -965,7 +966,7 @@ describe("a subagent in the sandbox", () => {
   test("after a resume, the calls of a background subagent still map", () => {
     expect(cutChild({ background: true, resume: true })).toBeUndefined()
     expect(cutChild({ background: true, resume: true, notified: true })).toBe(
-      "stopped"
+      "stopped",
     )
   })
 
@@ -983,7 +984,7 @@ describe("a subagent in the sandbox", () => {
     expect(counts(notified.endBackground())).toEqual([])
     // The end of `claude` ends a subagent with no notification.
     const end = frames.findIndex(
-      (m) => m.type === "system" && m.subtype === "task_notification"
+      (m) => m.type === "system" && m.subtype === "task_notification",
     )
     const cut = createEventMapper({ now: () => 0, trusted: false })
     expect(counts(frames.slice(0, end).flatMap((m) => cut.map(m)))).toEqual([1])
@@ -1000,8 +1001,8 @@ describe("a subagent in the sandbox", () => {
       (m) =>
         m.type === "assistant" &&
         m.message.content.some(
-          (c) => c.type === "tool_use" && c.id === agentCall
-        )
+          (c) => c.type === "tool_use" && c.id === agentCall,
+        ),
     )
     const failed = {
       type: "user",
@@ -1021,7 +1022,7 @@ describe("a subagent in the sandbox", () => {
     } as SDKMessage
     const fresh = createEventMapper({ now: () => 0, trusted: false })
     const mapped = [...frames.slice(0, call + 1), failed].flatMap((m) =>
-      fresh.map(m)
+      fresh.map(m),
     )
     expect(counts(mapped)).toEqual([1, 0])
     expect(counts(fresh.endBackground())).toEqual([])
@@ -1045,7 +1046,7 @@ describe("a subagent in the sandbox", () => {
     expect(
       ends(events)
         .map((e) => e.step)
-        .sort((a, b) => a - b)
+        .toSorted((a, b) => a - b),
     ).toEqual(started)
   })
 })

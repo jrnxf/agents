@@ -44,7 +44,7 @@ export function readCliVersion(): CliVersion {
   let manifest: string
   try {
     const entry = fileURLToPath(
-      import.meta.resolve("@anthropic-ai/claude-agent-sdk")
+      import.meta.resolve("@anthropic-ai/claude-agent-sdk"),
     )
     manifest = join(dirname(entry), "manifest.json")
   } catch (error) {
@@ -81,7 +81,7 @@ function firstLine(error: unknown): string {
 export function childFailureDetail(
   error: unknown,
   options: Options | null,
-  facts: { cliVersion: string | null; executable?: string }
+  facts: { cliVersion: string | null; executable?: string },
 ): string {
   const text = (error instanceof Error ? error.message : String(error)).trim()
   // The failure message shows the first line, so the detail starts after it.
@@ -90,7 +90,7 @@ export function childFailureDetail(
   lines.push(
     facts.executable
       ? `Claude Code: ${facts.executable}`
-      : `Claude Code: ${facts.cliVersion ?? "unknown version"}, bundled with the Agent SDK`
+      : `Claude Code: ${facts.cliVersion ?? "unknown version"}, bundled with the Agent SDK`,
   )
   if (options !== null) {
     if (options.model) lines.push(`Model: ${options.model}`)
@@ -99,7 +99,7 @@ export function childFailureDetail(
     const format = options.outputFormat
     if (format?.type === "json_schema") {
       lines.push(
-        `Result schema (--json-schema): ${JSON.stringify(format.schema)}`
+        `Result schema (--json-schema): ${JSON.stringify(format.schema)}`,
       )
     }
   }

@@ -22,9 +22,6 @@ import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { resolveModel } from "../budget/prices"
-import type { Agent } from "../define"
-import type { AttachedProcess } from "../sandbox/types"
-import type { PlatformEvent, ResultEvent } from "./events"
 import { checkInitTools } from "./init-check"
 import {
   createToolCaller,
@@ -54,6 +51,10 @@ import {
   isSessionId,
   REPO_DIR,
 } from "./sandboxed"
+
+import type { Agent } from "../define"
+import type { AttachedProcess } from "../sandbox/types"
+import type { PlatformEvent, ResultEvent } from "./events"
 
 // The message type of the mapper, so that this file needs no SDK import.
 type SdkMessage = Parameters<EventMapper["map"]>[0]
@@ -125,7 +126,7 @@ export const defaultFixtureDir = join(
   "..",
   "tests",
   "fixtures",
-  "sdk"
+  "sdk",
 )
 
 // The resume count lives in the runner, so a new runner (for example after
@@ -161,7 +162,7 @@ async function load(dir: string, name: string): Promise<SdkMessage[]> {
 // nothing here, so the total stays at the saved baseline.
 function interruptResult(
   template: ResultMessage,
-  totalCostUsd: number
+  totalCostUsd: number,
 ): ResultMessage {
   return {
     ...template,
@@ -183,7 +184,7 @@ function isResultOf(message: SdkMessage, toolUseId: string): boolean {
   return (
     Array.isArray(content) &&
     content.some(
-      (part) => part.type === "tool_result" && part.tool_use_id === toolUseId
+      (part) => part.type === "tool_result" && part.tool_use_id === toolUseId,
     )
   )
 }
@@ -205,7 +206,7 @@ function failedResult(message: SdkMessage): SdkMessage {
               is_error: true,
               content: [{ type: "text", text: failedText }],
             }
-          : part
+          : part,
       ),
     },
   }
@@ -222,7 +223,7 @@ function play(
   deps: FakeRunnerDeps,
   input: StartRunInput,
   resume: ResumeRunInput | null,
-  recording: string | null
+  recording: string | null,
 ): RunHandle {
   const { agent } = input
   const channel = createEventChannel<PlatformEvent>()
@@ -290,7 +291,7 @@ function play(
   const decideOne = async (
     name: string,
     id: string,
-    input: unknown
+    input: unknown,
   ): Promise<ToolCall | null> => {
     const toolName = agentToolName(agent, name)
     if (toolName === null) return null
@@ -393,12 +394,12 @@ function play(
               {},
               fixedContainerEnv(
                 commandSec,
-                resolveModel(input.run.model ?? agent.model)
+                resolveModel(input.run.model ?? agent.model),
               ),
-              container.proxyEnv
+              container.proxyEnv,
             ),
             cwd: REPO_DIR,
-          }
+          },
         )
         child.once("exit", () => {
           childGone = true
@@ -458,7 +459,7 @@ function play(
           const check = checkInitTools(
             agent,
             message.tools,
-            container !== undefined
+            container !== undefined,
           )
           if (container !== undefined && !isSessionId(sessionId)) {
             sessionId = null
@@ -504,7 +505,7 @@ function play(
       }
       if (interrupted && template !== null) {
         push(
-          mapper.map(interruptResult(template, mapper.state().costBaselineUsd))
+          mapper.map(interruptResult(template, mapper.state().costBaselineUsd)),
         )
       }
       return null
@@ -531,7 +532,7 @@ function play(
       deferred,
       undeliveredSteers: [...steers],
       thrown,
-    })
+    }),
   )
 
   return {

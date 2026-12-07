@@ -1,9 +1,3 @@
-// The chat composer of a run (interactive session spec 5.3 to 5.6). One
-// field for every message to the agent: a steer while the run works, a note
-// while it waits for an answer, and a follow-up after it ended. It uploads
-// files before the send, mounts the skill menu and the model menu, and shows
-// the queue of messages that the agent did not read yet.
-import * as React from "react"
 import { useNavigate } from "@tanstack/react-router"
 import {
   CornerDownLeftIcon,
@@ -17,10 +11,25 @@ import {
   ZapIcon,
   ArrowUpIcon,
 } from "lucide-react"
-import type { ApiAttachment, ApiRun, ApiSkill } from "@platform/http/api-types"
+// The chat composer of a run (interactive session spec 5.3 to 5.6). One
+// field for every message to the agent: a steer while the run works, a note
+// while it waits for an answer, and a follow-up after it ended. It uploads
+// files before the send, mounts the skill menu and the model menu, and shows
+// the queue of messages that the agent did not read yet.
+import * as React from "react"
 
-import { cn } from "@/lib/utils"
-import type { RunSteer, RunView as RunStream } from "@/api/sse"
+import { useRunControls } from "./controls"
+import { ModelMenu } from "./model-menu"
+import { SkillMenu, type SkillMenuHandle } from "./skill-menu"
+import {
+  UploadRefused,
+  attachmentKind,
+  limitProblem,
+  prepareUpload,
+  sizeLabel,
+  uploadAttachment,
+  type Sized,
+} from "@/api/attachments"
 import { ApiRequestError } from "@/api/client"
 import {
   useCancelRun,
@@ -31,15 +40,6 @@ import {
   useSuspenseAgent,
 } from "@/api/queries"
 import { defaultPick, type RunPick } from "@/api/run-pick"
-import {
-  UploadRefused,
-  attachmentKind,
-  limitProblem,
-  prepareUpload,
-  sizeLabel,
-  uploadAttachment,
-  type Sized,
-} from "@/api/attachments"
 import { useOptionalStartDialog } from "@/app/start-dialog-state"
 import {
   PromptInput,
@@ -78,9 +78,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
-import { useRunControls } from "./controls"
-import { ModelMenu } from "./model-menu"
-import { SkillMenu, type SkillMenuHandle } from "./skill-menu"
+import { cn } from "@/lib/utils"
+
+import type { ApiAttachment, ApiRun, ApiSkill } from "@platform/http/api-types"
+
+import type { RunSteer, RunView as RunStream } from "@/api/sse"
 
 /**
  * What a message of the composer does. `steer`: the run works, and the
@@ -123,7 +125,7 @@ function chatFiles(run: ApiRun, view: RunStream, live: boolean): Sized[] {
   const kept = view.steers.filter(
     (s) =>
       s.status === "read" ||
-      (live && (s.status === "queued" || s.status === "held"))
+      (live && (s.status === "queued" || s.status === "held")),
   )
   return [
     ...run.attachments,
@@ -167,7 +169,7 @@ export function Composer({
       current.current = change(current.current)
       setUploads(current.current)
     },
-    []
+    [],
   )
   // One batch of files at a time, in the order the owner added them.
   const adding = React.useRef<Promise<void>>(Promise.resolve())
@@ -240,7 +242,7 @@ export function Composer({
     if (live) {
       steer.mutate(
         { text: message, ...(ids.length > 0 ? { attachments: ids } : {}) },
-        { onSuccess: clear }
+        { onSuccess: clear },
       )
       return
     }
@@ -260,7 +262,7 @@ export function Composer({
           clear()
           void navigate({ to: "/runs/$runId", params: { runId: next.id } })
         },
-      }
+      },
     )
   }
 
@@ -283,7 +285,7 @@ export function Composer({
       if (run.workspace === null && attachmentKind(file.type) === "file") {
         // The service has no /work for such an agent (spec 5.5).
         setRefusal(
-          `${file.name}: this agent has no workspace, so it takes images only.`
+          `${file.name}: this agent has no workspace, so it takes images only.`,
         )
         continue
       }
@@ -302,7 +304,7 @@ export function Composer({
         setRefusal(
           reason instanceof UploadRefused
             ? reason.message
-            : `${file.name} could not be read.`
+            : `${file.name} could not be read.`,
         )
         continue
       }
@@ -328,13 +330,13 @@ export function Composer({
       changeUploads((all) => [...all, upload])
       const patch = (change: Partial<Upload>) =>
         changeUploads((all) =>
-          all.map((u) => (u.key === upload.key ? { ...u, ...change } : u))
+          all.map((u) => (u.key === upload.key ? { ...u, ...change } : u)),
         )
       uploadAttachment(
         prepared.blob,
         prepared.name,
         (progress) => patch({ progress }),
-        upload.abort.signal
+        upload.abort.signal,
       ).then(
         (attachment) => patch({ attachment, progress: 1 }),
         (reason: unknown) => {
@@ -342,9 +344,9 @@ export function Composer({
           dropPreview(url)
           changeUploads((all) => all.filter((u) => u.key !== upload.key))
           setRefusal(
-            `${prepared.name}: ${reason instanceof Error ? reason.message : "the upload failed."}`
+            `${prepared.name}: ${reason instanceof Error ? reason.message : "the upload failed."}`,
           )
-        }
+        },
       )
     }
   }
@@ -377,7 +379,7 @@ export function Composer({
       setMenu(null)
       node?.focus()
     },
-    [setText, text]
+    [setText, text],
   )
   const closeMenu = React.useCallback(() => setMenu(null), [])
 
