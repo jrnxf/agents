@@ -45,3 +45,30 @@ test("stop ends a live run before it closes the pool", async () => {
     error.mockRestore()
   }
 }, 30_000)
+
+// Bug: a restart that cannot bind its port again left the stopped app in
+// place, so stop closed its pool a second time and threw before it stopped
+// Postgres and removed the fixture folder.
+test("stop after a failed restart stops cleanly", async () => {
+  const service = await startFakeService({
+    recording: "echo-read",
+    delayMs: 0,
+  })
+  const port = Number(new URL(service.url).port)
+  const restart = service.restart()
+  // Another process takes the port as soon as the old server lets it go.
+  let rival: ReturnType<typeof Bun.serve> | undefined
+  while (rival === undefined) {
+    try {
+      rival = Bun.serve({ port, fetch: () => new Response("") })
+    } catch {
+      await Bun.sleep(1)
+    }
+  }
+  try {
+    await expect(restart).rejects.toThrow()
+    await service.stop()
+  } finally {
+    await rival.stop(true)
+  }
+}, 30_000)

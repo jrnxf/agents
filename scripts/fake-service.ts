@@ -348,18 +348,24 @@ async function startApp(
     throw error
   }
   const running = { server, db, executor, triggers, ticketChanges }
+  // A second stop gets the first one: the pool rejects a second close. After
+  // a failed restart, the stopped app stays in place and stops again.
+  let stopped: Promise<void> | undefined
   return {
     url: running.server.url,
     port: running.server.port,
-    async stop() {
-      // The queue stops first, so no slot starts a run during the stop.
-      await running.triggers.stop()
-      // The live runs end first: they write to the pool. A new run gets 503
-      // once the executor is closed. The pool closes after the server.
-      await running.executor.close()
-      await running.server.stop()
-      await running.ticketChanges.stop()
-      await running.db.close()
+    stop() {
+      stopped ??= (async () => {
+        // The queue stops first, so no slot starts a run during the stop.
+        await running.triggers.stop()
+        // The live runs end first: they write to the pool. A new run gets 503
+        // once the executor is closed. The pool closes after the server.
+        await running.executor.close()
+        await running.server.stop()
+        await running.ticketChanges.stop()
+        await running.db.close()
+      })()
+      return stopped
     },
   }
 }
@@ -396,9 +402,16 @@ export async function startFakeService(
       app = await startApp(postgres.url, port, fixtureDir, options)
     },
     async stop() {
-      await app.stop()
-      await postgres.stop()
-      await rm(fixtureDir, { recursive: true, force: true })
+      // Postgres and the folder go even when the app fails to stop.
+      try {
+        await app.stop()
+      } finally {
+        try {
+          await postgres.stop()
+        } finally {
+          await rm(fixtureDir, { recursive: true, force: true })
+        }
+      }
     },
   }
 }
