@@ -116,11 +116,13 @@ Each run gets one network level. It is the lower of the level of its repository 
 | `limited` | Port 443 of the platform list (the package registries of npm, Rust, Python, Go and Ruby, and the GitHub downloads), and the hosts of `egress`. |
 | `full` | Port 443 of any public host name. The proxy refuses an IP address, a name that resolves to a private, loopback or link-local address, and the model API host. |
 
+A run at `full` also gets the `WebSearch` tool, and each search adds 0.01 USD to the run spend. Web fetch stays off at every level.
+
 A service with no egress proxy runs only the level `none`. A run at another level then fails at its start.
 
 #### The tools in the sandbox
 
-`claude` has these built-in tools, and each one runs in the sandbox: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, `Agent` (a subagent), `Skill`, `TaskCreate`, `TaskGet`, `TaskList` and `TaskUpdate`. They need no approval. `commandSec` is the longest time limit of a `Bash` command. The run page shows the output of a command while it runs. The tools in `tools` run in the service, on the host. The platform refuses each other tool.
+`claude` has these built-in tools, and each one runs in the sandbox: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, `Agent` (a subagent), `Skill`, `TaskCreate`, `TaskGet`, `TaskList` and `TaskUpdate`. A run at the network level `full` also has `WebSearch`. They need no approval. `commandSec` is the longest time limit of a `Bash` command. The run page shows the output of a command while it runs. The tools in `tools` run in the service, on the host. The platform refuses each other tool.
 
 `claude` reads the project settings of the repository: its `CLAUDE.md`, its subagents and its skills.
 

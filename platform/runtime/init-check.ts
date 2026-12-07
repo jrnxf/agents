@@ -5,19 +5,24 @@
 
 import { toSdkName, type Agent } from "../define"
 import { structuredOutputTool } from "./policy"
-import { BUILTIN_INIT_NAMES } from "./sandboxed"
+import { builtinInitNames } from "./sandboxed"
+
+import type { NetworkLevel } from "../sandbox/network"
 
 export type InitCheck =
   | { ok: true }
   | { ok: false; missing: string[]; extra: string[]; message: string }
 
 /**
- * With `builtins`, the child runs in the sandbox, and its built-in tools
- * are on too (M4 6.3).
+ * With `builtins`, the network level of the run, the child runs in the
+ * sandbox, and the built-in tools of that level are on too (M4 6.3).
  */
-export function expectedSdkTools(agent: Agent, builtins = false): string[] {
+export function expectedSdkTools(
+  agent: Agent,
+  builtins?: NetworkLevel,
+): string[] {
   const names = agent.tools.map((tool) => toSdkName(tool.name))
-  if (builtins) names.push(...BUILTIN_INIT_NAMES)
+  if (builtins !== undefined) names.push(...builtinInitNames(builtins))
   if (agent.result) names.push(structuredOutputTool)
   return [...new Set(names)].toSorted()
 }
@@ -25,11 +30,15 @@ export function expectedSdkTools(agent: Agent, builtins = false): string[] {
 export function checkInitTools(
   agent: Agent,
   tools: readonly string[],
-  builtins = false,
+  builtins?: NetworkLevel,
 ): InitCheck {
   const expected = new Set(expectedSdkTools(agent, builtins))
   const actual = new Set(tools)
-  const missing = [...expected].filter((name) => !actual.has(name)).toSorted()
+  // A child that leaves out WebSearch at `full` only loses search. Its
+  // other tools are still those of the agent (M4 6.11).
+  const missing = [...expected]
+    .filter((name) => !actual.has(name) && name !== "WebSearch")
+    .toSorted()
   const extra = [...actual].filter((name) => !expected.has(name)).toSorted()
   if (missing.length === 0 && extra.length === 0) return { ok: true }
   const parts = [
