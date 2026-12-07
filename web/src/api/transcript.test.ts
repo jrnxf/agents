@@ -310,7 +310,7 @@ describe("headLine", () => {
         waits: [{ from: 10_000, to: 70_000 }],
       }),
     )
-    expect(line.parts[0]).toBe("0m 30s")
+    expect(line.parts[0]).toBe("30s")
   })
 
   test("a run that passed with a tiny cost does not show zero", () => {
@@ -322,7 +322,7 @@ describe("headLine", () => {
       }),
       view({ steps: steps(1), state: "succeeded", ended: true }),
     )
-    expect(line.parts.slice(0, 2)).toEqual(["0m 02s", "<$0.001"])
+    expect(line.parts.slice(0, 2)).toEqual(["2s", "<$0.001"])
   })
 
   test("a cancelled run says the step it was cancelled at", () => {

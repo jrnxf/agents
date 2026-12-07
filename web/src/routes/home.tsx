@@ -88,7 +88,7 @@ function NowRow({
           {run.title}
         </span>
       </span>
-      <span className="text-right">
+      <span className="min-w-28 text-right">
         <StatusText
           status={status}
           className="justify-end [&>*:first-child]:hidden"

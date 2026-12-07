@@ -224,7 +224,7 @@ function waitLine(run: ApiRun, stream: RunStream): string {
   const active = workedMs(run, stream, Date.now() + stream.clockOffsetMs) ?? 0
   const cost = liveTotals(run, stream).costUsd
   const parts = [
-    // Less than a second of work reads as "0:00", so it has no part.
+    // Less than a second of work reads as "0s", so it has no part.
     active >= 1000 ? `${formatDuration(active / 1000)} active` : null,
     cost > 0
       ? // The cost of a run on the plan is an estimate at API prices.

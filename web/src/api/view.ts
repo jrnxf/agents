@@ -1,7 +1,8 @@
-import { formatDuration } from "./duration"
-
 // Adapters from the API shapes to the shapes the screens draw. They keep the
 // look of the settled UI while the data comes from the service.
+
+import { formatDuration } from "./duration"
+
 import type {
   ApiAgent,
   ApiAgentEntry,

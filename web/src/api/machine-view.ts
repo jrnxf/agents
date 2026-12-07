@@ -1,9 +1,10 @@
-import { formatDuration } from "./duration"
-
 // What the Machine screen shows, from GET /api/machine: sizes in words and
 // the shapes of the 24 h sparklines. A measured value (load, memory, disk,
 // database) is a line. A count (live runs, the queue) is a row of bars. The
 // uptime is a line that drops where the service did not run.
+
+import { formatDuration } from "./duration"
+
 import type {
   ApiMachineSample,
   ApiSandboxes,
