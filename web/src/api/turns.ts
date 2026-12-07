@@ -141,6 +141,11 @@ export type Turn = {
   outputTokens: number
   /** A step of the turn runs now. */
   live: boolean
+  /**
+   * The result sentence of a run that passed, on its last turn. Null on any
+   * other turn.
+   */
+  result: string | null
 }
 
 /* ------------------------------------------------------------------
@@ -530,8 +535,33 @@ export function buildTurns(input: TurnsInput): Turn[] {
         0,
       ),
       live: turnLive,
+      result: last ? resultSentence(steps, input.finished) : null,
     }
   })
+}
+
+/**
+ * The result sentence of the run. The run row cuts it to 200 characters, so
+ * the StructuredOutput call of the turn gives the whole of it. The call
+ * counts only when the run row holds its sentence: the service can refuse
+ * the output with the result schema of the agent, and then keeps the text.
+ */
+function resultSentence(
+  steps: readonly StreamStep[],
+  finished: string | null,
+): string | null {
+  if (finished === null) return null
+  const call = steps.findLast(
+    (s) =>
+      s.toolName === "StructuredOutput" && s.status === "done" && !s.isError,
+  )
+  const said = call?.input?.sentence
+  if (typeof said !== "string") return finished
+  const whole = said.trim()
+  const cut = finished.endsWith("...") ? finished.slice(0, -3) : null
+  const kept =
+    whole === finished || (cut !== null && cut !== "" && whole.startsWith(cut))
+  return kept ? whole : finished
 }
 
 /**
@@ -584,4 +614,41 @@ export function toolResultLine(output: string | null): string {
   return line.length > RESULT_LINE_MAX
     ? `${line.slice(0, RESULT_LINE_MAX - 1)}…`
     : line
+}
+
+/* ------------------------------------------------------------------
+   Reply
+------------------------------------------------------------------ */
+
+/** One turn of a reply, with the step where the run failed in it. */
+export type ReplyTurn = { turn: Turn; failedStep: number | null }
+
+/**
+ * What shows as the reply, outside the timeline, once the run has no next
+ * turn on its way:
+ * - `turn`: the last turn, when it holds text and no calls;
+ * - `result`: the result sentence of the run, when its last turn made calls
+ *   (as a run that ends with a StructuredOutput call). The turn then stays
+ *   in the timeline with its calls.
+ */
+export type Reply =
+  | { kind: "turn"; item: ReplyTurn }
+  | { kind: "result"; text: string }
+
+export function replyOf(
+  turns: readonly ReplyTurn[],
+  thinking: boolean,
+): { work: readonly ReplyTurn[]; reply: Reply | null } {
+  const none = { work: turns, reply: null }
+  const last = turns.at(-1)
+  if (last === undefined || thinking) return none
+  const { turn, failedStep } = last
+  if (failedStep !== null || turn.steps.every((s) => s.reused)) return none
+  if (turn.calls.length === 0 && turn.text !== "") {
+    return { work: turns.slice(0, -1), reply: { kind: "turn", item: last } }
+  }
+  if (turn.result !== null) {
+    return { work: turns, reply: { kind: "result", text: turn.result } }
+  }
+  return none
 }

@@ -1,4 +1,4 @@
-import { AgentMessage, type ReplyTurn } from "./agent-message"
+import { AgentMessage } from "./agent-message"
 import { CallSheetProvider } from "./call-sheet"
 import { PrCard } from "./chat-parts"
 import { StartFailure } from "./failure-view"
@@ -15,6 +15,7 @@ import { Shimmer } from "@/components/ai/shimmer"
 import { cn } from "@/lib/utils"
 
 import type { ApprovalCardState, TranscriptItem } from "@/api/transcript"
+import type { ReplyTurn } from "@/api/turns"
 
 type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
 
