@@ -585,6 +585,8 @@ export type ApiRetryLink = { id: string; number: number; state: ApiRunState }
 export type ApiChainRun = {
   id: string
   number: number
+  // The title of the run. The first run of the chain names the thread.
+  title: string
   state: ApiRunState
   trigger: ApiTriggerKind
   // ISO 8601, in UTC.

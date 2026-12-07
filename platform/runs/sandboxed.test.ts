@@ -344,7 +344,7 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(await container()).toBeNull()
   })
 
-  // Bug: at the end of a run, the sandbox chip says "Sandbox kept" with no
+  // Bug: at the end of a run, the sandbox chip says "Kept" with no
   // time until a reload. The end notice comes before the end keeps the row,
   // so the page needs a second notice to read the keep time.
   test("says when the end kept the workspace, after the end of the run", async () => {

@@ -284,7 +284,7 @@ describe("the sweeper", () => {
     expect([...proxies.left]).toEqual([])
   })
 
-  // Bug: an open run page showed "Sandbox kept" after the sweeper removed the
+  // Bug: an open run page showed the sandbox as kept after the sweeper removed the
   // volume, until a reload.
   test("tells the run page of each workspace that it ends or removes, and of no other", async () => {
     const ended = await newRun("succeeded")
