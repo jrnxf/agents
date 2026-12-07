@@ -20,6 +20,7 @@ import * as React from "react"
 
 import { useRunControls } from "./controls"
 import { ModelMenu } from "./model-menu"
+import { SkillChip } from "./skill-chip"
 import { SkillMenu, type SkillMenuHandle } from "./skill-menu"
 import {
   UploadRefused,
@@ -583,12 +584,11 @@ export function Composer({
               className="*:shrink-0 max-sm:no-scrollbar max-sm:scroll-fade-x max-sm:flex-nowrap max-sm:overflow-x-auto"
             >
               {skill !== null && (
-                <span
+                <SkillChip
+                  name={skill}
                   data-slot="composer-skill"
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-muted pr-1 pl-2 font-mono text-xs font-normal text-foreground"
+                  className="pr-1"
                 >
-                  <SparklesIcon className="size-3 text-muted-foreground" />
-                  {skill}
                   <InputGroupButton
                     size="icon-xs"
                     aria-label="Remove the skill"
@@ -600,7 +600,7 @@ export function Composer({
                   >
                     <XIcon />
                   </InputGroupButton>
-                </span>
+                </SkillChip>
               )}
               {uploads.map((u) => (
                 <PromptInputAttachment

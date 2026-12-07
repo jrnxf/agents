@@ -1,3 +1,6 @@
+import { useQuery } from "@tanstack/react-query"
+import * as React from "react"
+
 import { AgentMessage } from "./agent-message"
 import { CallSheetProvider } from "./call-sheet"
 import { PrCard } from "./chat-parts"
@@ -5,16 +8,29 @@ import { StartFailure } from "./failure-view"
 import { MarkerRow } from "./markers"
 import { useAnchorRef } from "./pinned-bar"
 import { RetryCard, type FailureContext } from "./retry-card"
+import { SkillChip } from "./skill-chip"
+import { sizeLabel } from "@/api/attachments"
+import { skillsQuery } from "@/api/queries"
+import {
+  skillCall,
+  type ApprovalCardState,
+  type SentFile,
+  type TranscriptItem,
+} from "@/api/transcript"
 import {
   Conversation,
   ConversationContent,
   ConversationItem,
 } from "@/components/ai/conversation"
-import { Message, MessageContent } from "@/components/ai/message"
+import {
+  Message,
+  MessageAttachment,
+  MessageAttachments,
+  MessageContent,
+} from "@/components/ai/message"
 import { Shimmer } from "@/components/ai/shimmer"
 import { cn } from "@/lib/utils"
 
-import type { ApprovalCardState, TranscriptItem } from "@/api/transcript"
 import type { ReplyTurn } from "@/api/turns"
 
 type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
@@ -51,16 +67,98 @@ function rowsOf(items: readonly TranscriptItem[]): Row[] {
   return rows
 }
 
-/** The task of the run, or a message that the owner steered in. */
-function UserMessage({ text, note }: { text: string; note?: string }) {
+/** One file of a sent message. An image that does not load shows as removed. */
+function SentAttachment({ file }: { file: SentFile }) {
+  const [gone, setGone] = React.useState(file.removed === true)
+  const image = file.kind === "image" && !gone
+  return (
+    <MessageAttachment
+      data={{
+        type: "file",
+        url: image ? `/api/attachments/${encodeURIComponent(file.id)}` : null,
+        mediaType: image ? "image/*" : "",
+        filename: file.name,
+      }}
+      onImageError={() => setGone(true)}
+      note={
+        gone
+          ? "Removed"
+          : `${sizeLabel(file.bytes)} · ${
+              file.kind === "image" ? "as an image" : "to /work/attachments"
+            }`
+      }
+    />
+  )
+}
+
+/**
+ * The task of the run, or a message that the owner steered in. Its images
+ * and files show above the text, and a skill call shows as a chip.
+ */
+function UserMessage({
+  text,
+  note,
+  files,
+  skills,
+}: {
+  text: string
+  note?: string
+  files?: SentFile[]
+  skills: ReadonlySet<string>
+}) {
+  const call = skillCall(text, skills)
+  const body = call === null ? text : call.rest
   return (
     <Message from="user">
-      <MessageContent className="whitespace-pre-wrap">{text}</MessageContent>
+      {files !== undefined && (
+        <MessageAttachments>
+          {files.map((file) => (
+            <SentAttachment key={file.id} file={file} />
+          ))}
+        </MessageAttachments>
+      )}
+      {(call !== null || body.trim() !== "") && (
+        <MessageContent className="whitespace-pre-wrap">
+          {call !== null ? (
+            <span>
+              <SkillChip
+                name={call.name}
+                className="mr-1.5 -ml-1.5 h-6 bg-background align-middle dark:bg-background"
+              />
+              {body}
+            </span>
+          ) : (
+            body
+          )}
+        </MessageContent>
+      )}
       {note !== undefined && (
         <p className="text-xs text-muted-foreground">{note}</p>
       )}
     </Message>
   )
+}
+
+const NO_SKILLS: ReadonlySet<string> = new Set()
+
+/**
+ * The skill names of the run, for the chips of the sent messages. It reads
+ * the list only when a message starts with `/`. Until the list comes, or
+ * when it cannot be read, the message shows as text.
+ */
+function useSkillNames(
+  runId: string,
+  items: readonly TranscriptItem[],
+): ReadonlySet<string> {
+  const slash = items.some(
+    (item) => item.type === "user" && item.text.startsWith("/"),
+  )
+  const { data } = useQuery({
+    ...skillsQuery({ runId }),
+    enabled: slash,
+    select: (list) => new Set(list.skills.map((s) => s.name)),
+  })
+  return data ?? NO_SKILLS
 }
 
 function FailureRow({
@@ -100,6 +198,7 @@ function FailureRow({
  * scrolls up.
  */
 export function Transcript({
+  runId,
   items,
   cards,
   failure,
@@ -109,6 +208,8 @@ export function Transcript({
   tail,
   className,
 }: {
+  /** The run of the page. Its skill list gives the chips (spec 5.4). */
+  runId: string
   items: TranscriptItem[]
   /** The calls of a waiting run that show an approval card, by step number. */
   cards: ReadonlyMap<number, ApprovalCardState>
@@ -133,6 +234,7 @@ export function Transcript({
   )
   const last = rows[at]?.type === "reply" ? rows[at] : undefined
   const thinkingAlone = thinking && last === undefined
+  const skills = useSkillNames(runId, items)
   return (
     <Conversation className={cn("@container/tr", className)}>
       <ConversationContent label="Run transcript">
@@ -141,7 +243,12 @@ export function Transcript({
             {row.type === "marker" ? (
               <MarkerRow text={row.text} link={row.link} />
             ) : row.type === "user" ? (
-              <UserMessage text={row.text} note={row.note} />
+              <UserMessage
+                text={row.text}
+                note={row.note}
+                files={row.files}
+                skills={skills}
+              />
             ) : row.type === "pr" ? (
               <PrCard pr={row.pr} />
             ) : row.type === "failure" ? (

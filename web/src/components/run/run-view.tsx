@@ -506,6 +506,7 @@ function RunViewInner({
       <CallSheetProvider turns={turns}>
         <div className="relative flex min-h-0 flex-1 flex-col">
           <Transcript
+            runId={run.id}
             items={items}
             cards={cards}
             failure={failure}
