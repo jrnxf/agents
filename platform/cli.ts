@@ -181,7 +181,8 @@ async function sandboxEnsure(): Promise<number> {
 
 // The fake service of the UI work. Optional variables change what a run of
 // the `echo` fixture agent plays:
-//   LISTEN_PORT     the port (the default is 3000).
+//   LISTEN_PORT     the port (the default is 3000). 0 picks a free port, and
+//                   the line "Service at <url>" names it.
 //   FAKE_RECORDING  a recording of tests/fixtures/sdk with the tools of that
 //                   agent. `echo-read` (the default) is 2 steps, `notes-plan`
 //                   is 12 steps, enough to fold the earlier ones.
@@ -194,7 +195,7 @@ async function dev(): Promise<void> {
   const { startFakeService } = await import("../scripts/fake-service")
   const env = z
     .object({
-      LISTEN_PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+      LISTEN_PORT: z.coerce.number().int().min(0).max(65_535).default(3000),
       FAKE_RECORDING: z
         .string()
         .regex(/^[a-z0-9.-]+$/)
