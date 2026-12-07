@@ -50,25 +50,25 @@ test("stop ends a live run before it closes the pool", async () => {
 // place, so stop closed its pool a second time and threw before it stopped
 // Postgres and removed the fixture folder.
 test("stop after a failed restart stops cleanly", async () => {
-  const service = await startFakeService({
-    recording: "echo-read",
-    delayMs: 0,
-  })
-  const port = Number(new URL(service.url).port)
-  const restart = service.restart()
-  // Another process takes the port as soon as the old server lets it go.
+  const service = await startFakeService({ recording: "echo-read", delayMs: 0 })
   let rival: ReturnType<typeof Bun.serve> | undefined
-  while (rival === undefined) {
-    try {
-      rival = Bun.serve({ port, fetch: () => new Response("") })
-    } catch {
-      await Bun.sleep(1)
-    }
-  }
   try {
+    const { hostname, port } = new URL(service.url)
+    let settled = false
+    const restart = service.restart().finally(() => {
+      settled = true
+    })
+    // Another process takes the port as soon as the old server lets it go.
+    while (rival === undefined && !settled) {
+      try {
+        rival = Bun.serve({ hostname, port, fetch: () => new Response("") })
+      } catch {
+        await Bun.sleep(1)
+      }
+    }
     await expect(restart).rejects.toThrow()
-    await service.stop()
   } finally {
-    await rival.stop(true)
+    await service.stop()
+    await rival?.stop(true)
   }
 }, 30_000)

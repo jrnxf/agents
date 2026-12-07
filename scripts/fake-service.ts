@@ -355,18 +355,35 @@ async function startApp(
     url: running.server.url,
     port: running.server.port,
     stop() {
-      stopped ??= (async () => {
+      stopped ??= stopAll([
         // The queue stops first, so no slot starts a run during the stop.
-        await running.triggers.stop()
+        () => running.triggers.stop(),
         // The live runs end first: they write to the pool. A new run gets 503
         // once the executor is closed. The pool closes after the server.
-        await running.executor.close()
-        await running.server.stop()
-        await running.ticketChanges.stop()
-        await running.db.close()
-      })()
+        () => running.executor.close(),
+        () => running.server.stop(),
+        () => running.ticketChanges.stop(),
+        () => running.db.close(),
+      ])
       return stopped
     },
+  }
+}
+
+// Runs each step in order, also after one fails, so a failed step leaves
+// nothing else open. Then throws the failure, or all of them.
+async function stopAll(steps: (() => Promise<unknown>)[]): Promise<void> {
+  const errors: unknown[] = []
+  for (const step of steps) {
+    try {
+      await step()
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "The fake service did not stop cleanly.")
   }
 }
 
@@ -401,17 +418,12 @@ export async function startFakeService(
       await app.stop()
       app = await startApp(postgres.url, port, fixtureDir, options)
     },
-    async stop() {
-      // Postgres and the folder go even when the app fails to stop.
-      try {
-        await app.stop()
-      } finally {
-        try {
-          await postgres.stop()
-        } finally {
-          await rm(fixtureDir, { recursive: true, force: true })
-        }
-      }
+    stop() {
+      return stopAll([
+        () => app.stop(),
+        () => postgres.stop(),
+        () => rm(fixtureDir, { recursive: true, force: true }),
+      ])
     },
   }
 }
