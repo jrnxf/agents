@@ -35,6 +35,7 @@ import type { Config } from "../config"
 import type { Db } from "../db/pool"
 import type { GitHubClient } from "../github/app"
 import type { NotificationChannel } from "../notify/channel"
+import type { RunWatchers } from "../notify/watchers"
 import type { Registry } from "../registry"
 import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
@@ -63,6 +64,9 @@ export type ServerDeps = {
   ticketReader?: TicketReader
   // The push of a proposed ticket list. With none, push is off.
   channel?: NotificationChannel
+  // The run pages in view, which the push channel skips. With none, the
+  // report route keeps nothing.
+  watchers?: RunWatchers
   // The uploads of the owner and their claim by a send (interactive session
   // spec 5.5). The service passes the one that its executor and its sweep
   // use. With none, the upload and read routes are off, and a send that
@@ -181,7 +185,11 @@ export function defaultRoutes(
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
     ...repositoryRoutes(deps),
-    ...pushRoutes({ db: deps.db, push: config.push }),
+    ...pushRoutes({
+      db: deps.db,
+      push: config.push,
+      watchers: deps.watchers,
+    }),
     ...ticketRoutes(deps),
     ...machineRoutes({
       db: deps.db,

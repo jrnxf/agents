@@ -176,7 +176,7 @@ test("the runs of a chat become one transcript in order, with a marker at each f
     "user: Fix the flaky cart test",
     "turn 1",
     "pr #128",
-    "marker: Run #5 continues run #4 · Sat 14:00",
+    "marker: Follow-up · Run #5 · Sat 14:00",
     "user: Also fix the checkout test",
     "turn 1",
     "turn 2",
