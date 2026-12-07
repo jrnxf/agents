@@ -1,6 +1,6 @@
 # Spec: M4 - the coding agent
 
-Status: design A of this spec is built. On 2026-12-04 the owner changed decision D1 to design B: `claude` runs inside the sandbox. The text below is changed for design B. That part is a draft and is not built. On 2026-12-06 the owner gave the go for a repository for each run and a network level for each repository (6.15, 6.16). Section 6.16 is built. The heading of 6.15 gives its own status. The scratch test ran on 2026-12-04 and its six checks pass (3.1). The points that it found for the build are marked "Scratch test:" in the text.
+Status: built. Design A was built first. On 2026-12-04 the owner changed decision D1 to design B: `claude` runs inside the sandbox. The text below is changed for design B, and design B is built (PR 79). The live checks of the build passed on 2026-12-05. On 2026-12-06 the owner gave the go for a repository for each run and a network level for each repository (6.15, 6.16). Both sections are built. The heading of 6.15 says where the build differs from the draft. The scratch test ran on 2026-12-04 and its six checks pass (3.1). The points that it found for the build are marked "Scratch test:" in the text.
 Date: 2026-11-30. Changed for design B: 2026-12-04
 
 This is the delta spec for milestone M4 of `SPEC.md` (section 2). It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.6" means section 5.6 of `SPEC.md`.
