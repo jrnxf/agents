@@ -224,3 +224,7 @@ bun run test:live   # calls the real model and costs tokens
 This repository has no `agents/` folder. Run the service from a project such as `examples/starter`. To see the console during work on the app, run `bun run build`, then `bun platform/cli.ts dev`.
 
 The service is one Bun process next to Postgres. The Claude Agent SDK is the only agent loop, graphile-worker is the queue and the cron, and the UI is React with TanStack Router, TanStack Query and Base UI.
+
+*One wheel turning,
+balance held by a thin thread—
+I ride, wobble, laugh.*
