@@ -10,6 +10,7 @@ import { useAnchorRef } from "./pinned-bar"
 import { RetryCard, type FailureContext } from "./retry-card"
 import { SkillChip } from "./skill-chip"
 import { sizeLabel } from "@/api/attachments"
+import { ApiRequestError } from "@/api/client"
 import { skillsQuery } from "@/api/queries"
 import {
   skillCall,
@@ -67,10 +68,14 @@ function rowsOf(items: readonly TranscriptItem[]): Row[] {
   return rows
 }
 
-/** One file of a sent message. An image that does not load shows as removed. */
+/**
+ * One file of a sent message. An image that does not load shows as a file
+ * chip. Only the run detail knows that the sweep removed a file.
+ */
 function SentAttachment({ file }: { file: SentFile }) {
-  const [gone, setGone] = React.useState(file.removed === true)
-  const image = file.kind === "image" && !gone
+  const removed = file.removed === true
+  const [failed, setFailed] = React.useState(false)
+  const image = file.kind === "image" && !removed && !failed
   return (
     <MessageAttachment
       data={{
@@ -79,13 +84,15 @@ function SentAttachment({ file }: { file: SentFile }) {
         mediaType: image ? "image/*" : "",
         filename: file.name,
       }}
-      onImageError={() => setGone(true)}
+      onImageError={() => setFailed(true)}
       note={
-        gone
+        removed
           ? "Removed"
-          : `${sizeLabel(file.bytes)} · ${
-              file.kind === "image" ? "as an image" : "to /work/attachments"
-            }`
+          : failed
+            ? "The image could not load."
+            : `${sizeLabel(file.bytes)} · ${
+                file.kind === "image" ? "as an image" : "to /work/attachments"
+              }`
       }
     />
   )
@@ -141,13 +148,19 @@ function UserMessage({
 
 const NO_SKILLS: ReadonlySet<string> = new Set()
 
+// A run gets its base commit when its workspace opens. Until then the list
+// answers 409, so the read tries again for about 30s (1, 2, 4, 8 and 16s).
+const NO_COMMIT_TRIES = 5
+
 /**
  * The skill names of the run, for the chips of the sent messages. It reads
- * the list only when a message starts with `/`. Until the list comes, or
- * when it cannot be read, the message shows as text.
+ * the list only when a message starts with `/`, and not while the run is
+ * queued, as it has no base commit then. Until the list comes, or when it
+ * cannot be read, the message shows as text.
  */
 function useSkillNames(
   runId: string,
+  queued: boolean,
   items: readonly TranscriptItem[],
 ): ReadonlySet<string> {
   const slash = items.some(
@@ -155,7 +168,16 @@ function useSkillNames(
   )
   const { data } = useQuery({
     ...skillsQuery({ runId }),
-    enabled: slash,
+    enabled: slash && !queued,
+    retry: (count, error) =>
+      error instanceof ApiRequestError && error.status === 409
+        ? count < NO_COMMIT_TRIES
+        : count < 2 &&
+          !(
+            error instanceof ApiRequestError &&
+            error.status >= 400 &&
+            error.status < 500
+          ),
     select: (list) => new Set(list.skills.map((s) => s.name)),
   })
   return data ?? NO_SKILLS
@@ -199,6 +221,7 @@ function FailureRow({
  */
 export function Transcript({
   runId,
+  queued,
   items,
   cards,
   failure,
@@ -210,6 +233,8 @@ export function Transcript({
 }: {
   /** The run of the page. Its skill list gives the chips (spec 5.4). */
   runId: string
+  /** The run waits in the queue, so it has no skill list yet. */
+  queued: boolean
   items: TranscriptItem[]
   /** The calls of a waiting run that show an approval card, by step number. */
   cards: ReadonlyMap<number, ApprovalCardState>
@@ -234,7 +259,7 @@ export function Transcript({
   )
   const last = rows[at]?.type === "reply" ? rows[at] : undefined
   const thinkingAlone = thinking && last === undefined
-  const skills = useSkillNames(runId, items)
+  const skills = useSkillNames(runId, queued, items)
   return (
     <Conversation className={cn("@container/tr", className)}>
       <ConversationContent label="Run transcript">

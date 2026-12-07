@@ -507,6 +507,7 @@ function RunViewInner({
         <div className="relative flex min-h-0 flex-1 flex-col">
           <Transcript
             runId={run.id}
+            queued={state === "queued"}
             items={items}
             cards={cards}
             failure={failure}

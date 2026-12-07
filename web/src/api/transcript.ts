@@ -384,8 +384,7 @@ export function runTurns(input: TranscriptInput): Turn[] {
 
 /**
  * A file that a message of the owner sent. `removed`: the sweep took its
- * bytes (spec 5.5). Only the first message of a run knows that. A steer
- * knows it when the image does not load.
+ * bytes (spec 5.5). Only the first message of a run knows that.
  */
 export type SentFile = {
   id: string
@@ -423,7 +422,8 @@ export function skillCall(
 ): { name: string; rest: string } | null {
   const name = /^\/(\S+)/.exec(text)?.[1]
   if (name === undefined || !skills.has(name)) return null
-  return { name, rest: text.slice(name.length + 1).trimStart() }
+  // The composer puts one space after the name. The rest stays as sent.
+  return { name, rest: text.slice(name.length + 1).replace(/^ /, "") }
 }
 
 export function buildTranscript(

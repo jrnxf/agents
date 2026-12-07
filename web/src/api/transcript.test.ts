@@ -744,6 +744,10 @@ test("only a skill of the list at the start of the text is a skill call", () => 
     rest: "Buy eggs.",
   })
   expect(skillCall("/add-note", skills)).toEqual({ name: "add-note", rest: "" })
+  expect(skillCall("/add-note\n  - eggs", skills)).toEqual({
+    name: "add-note",
+    rest: "\n  - eggs",
+  })
   expect(skillCall(" /add-note Buy eggs.", skills)).toBeNull()
   expect(skillCall("/clear", skills)).toBeNull()
   expect(skillCall("/add-notes", skills)).toBeNull()
