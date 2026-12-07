@@ -101,6 +101,7 @@ import {
 } from "../sandbox/image-fit"
 import {
   egressNetwork,
+  lowerNetwork,
   runNetwork,
   type NetworkLevel,
 } from "../sandbox/network"
@@ -473,11 +474,25 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         )
       }
       // Read at each start and each resume, so a lower level applies at the
-      // next resume of a run that waits.
-      const network = runNetwork(
+      // next resume of a run that waits. A raise applies only to a new run
+      // (M4 6.15, D26): a resume, a retry or a follow-up keeps at most the
+      // level of the run before it, so a chat never gets more network than
+      // it had. The run before is this run (a resume), the run that it
+      // copies (a step retry or a follow-up), or the run that it retries
+      // from the start.
+      const before =
+        known ??
+        source ??
+        (run.retryOf === null ? null : await getWorkspace(db, run.retryOf))
+      const level = runNetwork(
         await getRepositoryNetwork(db, repository),
         workspace.maxNetwork,
       )
+      const network =
+        before?.network != null &&
+        before.repository?.toLowerCase() === repository.toLowerCase()
+          ? lowerNetwork(level, before.network)
+          : level
       if (egress === undefined && network !== "none") {
         throw new Error(
           `The service has no egress proxy, so a run at network level ${network} cannot run.`,

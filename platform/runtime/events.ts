@@ -408,8 +408,9 @@ export type SandboxState = "starting" | "running" | "stopped"
 
 /**
  * A start of the sandbox at another network level than the start before it
- * (M4 6.15): the owner changed the level of the repository while the run
- * waited. The service writes it from the host, as `sandbox`.
+ * (M4 6.15): the owner lowered the level of the repository while the run
+ * waited. A raise applies only to a new run, so a resume never goes up. The
+ * service writes it from the host, as `sandbox`.
  */
 export type SandboxNetworkEvent = {
   type: "sandbox.network"
