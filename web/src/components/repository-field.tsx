@@ -48,37 +48,54 @@ export type RepositoryPick = ReturnType<typeof useRepositoryPick>
 
 /**
  * The repository of a start, for an agent with a workspace and no fixed
- * repository (M4 6.15). With no pick, it is the repository of the newest run
- * of the agent, when the list still has it. `agentId` is undefined when the
- * picked agent needs no picker, and then nothing loads.
+ * repository (M4 6.15). With no pick, it is `preferred` (the repository that
+ * a handoff names), else the repository of the newest run of the agent, when
+ * the list still has it. `agentId` is undefined when the picked agent needs
+ * no picker, and then nothing loads.
  */
-export function useRepositoryPick(agentId: string | undefined) {
+export function useRepositoryPick(
+  agentId: string | undefined,
+  preferred?: string,
+) {
   const list = useRepositories(agentId !== undefined)
-  const recent = useRecentAgentRuns(agentId)
+  // A handoff names its repository, so the runs of the agent do not count.
+  const recent = useRecentAgentRuns(
+    preferred === undefined ? agentId : undefined,
+  )
   const [picked, setPicked] = React.useState<{
     agentId: string
     name: string | null
   } | null>(null)
   const repositories = list.data
-  const last = lastRepository(recent.data?.runs ?? [])
+  const wanted = preferred ?? lastRepository(recent.data?.runs ?? [])
   const value =
     picked !== null && picked.agentId === agentId
       ? picked.name
-      : // A ticket run records the name in lower case, so case does not
-        // count. The pick takes the name of the list.
-        (repositories?.find(
-          (r) => last !== null && r.name.toLowerCase() === last.toLowerCase(),
-        )?.name ?? null)
+      : (findRepository(repositories, wanted)?.name ?? null)
   return {
     list,
     // When the runs fail to load, the picker starts empty.
-    pending: list.isPending || recent.isPending,
+    pending: list.isPending || (preferred === undefined && recent.isPending),
     value,
     pick: (name: string | null) => {
       if (agentId !== undefined) setPicked({ agentId, name })
     },
     reset: () => setPicked(null),
   }
+}
+
+/**
+ * The repository of the list with this name. A ticket run records the name
+ * in lower case, and GitHub names do not count case, so case does not count
+ * here. The caller takes the name of the list.
+ */
+function findRepository(
+  repositories: readonly ApiRepository[] | undefined,
+  name: string | null,
+): ApiRepository | undefined {
+  if (name === null) return undefined
+  const key = name.toLowerCase()
+  return repositories?.find((r) => r.name.toLowerCase() === key)
 }
 
 const LEVEL_NAMES: Record<ApiNetworkLevel, string> = {
@@ -88,17 +105,23 @@ const LEVEL_NAMES: Record<ApiNetworkLevel, string> = {
 }
 
 export function RepositoryField({
+  id = "start-repository",
   pick,
   cap,
   error,
+  note,
   onPick,
   inputRef,
 }: {
+  /** The id of the input. Its error line takes this id with `-error`. */
+  id?: string
   pick: RepositoryPick
   /** The highest level that the agent allows. */
   cap: ApiNetworkLevel
   /** A refusal of the repository, from the form or the service. */
   error: string | undefined
+  /** A line under the network line, such as what a pick changes. */
+  note?: React.ReactNode
   onPick: () => void
   inputRef?: React.Ref<HTMLInputElement>
 }) {
@@ -109,33 +132,13 @@ export function RepositoryField({
 
   return (
     <div className="grid gap-1.5" data-slot="repository-field">
-      <Label htmlFor="start-repository" className="text-[0.8125rem]">
+      <Label htmlFor={id} className="text-ui">
         Repository
       </Label>
       {pick.pending ? (
-        // The same height as the input and the network line.
-        <>
-          <Skeleton className="h-8 rounded-lg" />
-          <div className="flex h-6 items-center">
-            <Skeleton className="h-3.5 w-56" />
-          </div>
-        </>
+        <FieldSkeleton />
       ) : list.isError || repositories === undefined ? (
-        <div
-          role="alert"
-          className="flex min-h-8 items-center justify-between gap-2 rounded-lg border border-dashed px-2.5 py-1 text-xs leading-5 text-muted-foreground"
-        >
-          GitHub did not give the repository list. Try again soon.
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={list.isFetching}
-            onClick={() => void list.refetch()}
-          >
-            Try again
-          </Button>
-        </div>
+        <ListError list={list} />
       ) : (
         <>
           <Combobox<ApiRepository>
@@ -150,14 +153,12 @@ export function RepositoryField({
             autoHighlight
           >
             <ComboboxInput
-              id="start-repository"
+              id={id}
               ref={inputRef}
               placeholder="Search repositories"
-              className="font-mono text-[0.8125rem] placeholder:font-sans"
+              className="font-mono text-ui placeholder:font-sans"
               aria-invalid={error !== undefined}
-              aria-describedby={
-                error === undefined ? undefined : "start-repository-error"
-              }
+              aria-describedby={error === undefined ? undefined : `${id}-error`}
             />
             <ComboboxPopup>
               <ComboboxEmpty>
@@ -179,16 +180,99 @@ export function RepositoryField({
             </ComboboxPopup>
           </Combobox>
           <NetworkLine repository={picked} cap={cap} />
+          {note}
         </>
       )}
       {/* The live region stays in the page, so a new message is read. */}
       <p
-        id="start-repository-error"
+        id={`${id}-error`}
         role="alert"
         className="text-xs leading-5 text-destructive empty:hidden"
       >
         {error}
       </p>
+    </div>
+  )
+}
+
+/**
+ * The repository of an agent that fixes one, as a line that does not change
+ * (M4 6.15), with the network line of that repository. The level shows and
+ * changes here too. `enabled` is false while the form is closed, and then
+ * nothing loads.
+ */
+export function FixedRepositoryField({
+  name,
+  cap,
+  enabled,
+}: {
+  name: string
+  /** The highest level that the agent allows. */
+  cap: ApiNetworkLevel
+  enabled: boolean
+}) {
+  const list = useRepositories(enabled)
+  const repository = findRepository(list.data, name) ?? null
+  return (
+    <div className="grid gap-1.5" data-slot="fixed-repository-field">
+      <p className="text-ui leading-none font-medium">Repository</p>
+      <p className="flex h-8 items-center justify-between gap-2 rounded-lg border bg-muted/40 px-2.5">
+        <span className="truncate font-mono text-ui">
+          {repository?.name ?? name}
+        </span>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          Set by the agent
+        </span>
+      </p>
+      {list.isPending ? (
+        <div className="flex h-6 items-center">
+          <Skeleton className="h-3.5 w-56" />
+        </div>
+      ) : list.isError || list.data === undefined ? (
+        <ListError list={list} />
+      ) : repository === null ? (
+        <p
+          role="alert"
+          className="flex min-h-6 items-center text-xs leading-5 text-destructive"
+        >
+          The GitHub App does not reach this repository, so a run cannot start.
+        </p>
+      ) : (
+        <NetworkLine repository={repository} cap={cap} />
+      )}
+    </div>
+  )
+}
+
+/** The place of the picker and its network line while the list loads. */
+function FieldSkeleton() {
+  // The same height as the input and the network line.
+  return (
+    <>
+      <Skeleton className="h-8 rounded-lg" />
+      <div className="flex h-6 items-center">
+        <Skeleton className="h-3.5 w-56" />
+      </div>
+    </>
+  )
+}
+
+function ListError({ list }: { list: ReturnType<typeof useRepositories> }) {
+  return (
+    <div
+      role="alert"
+      className="flex min-h-8 items-center justify-between gap-2 rounded-lg border border-dashed px-2.5 py-1 text-xs leading-5 text-muted-foreground"
+    >
+      GitHub did not give the repository list. Try again soon.
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        disabled={list.isFetching}
+        onClick={() => void list.refetch()}
+      >
+        Try again
+      </Button>
     </div>
   )
 }
@@ -203,9 +287,7 @@ function RepositoryRow({
   return (
     <span className="flex min-w-0 flex-1 flex-col py-0.5">
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate font-mono text-[0.8125rem]">
-          {repository.name}
-        </span>
+        <span className="truncate font-mono text-ui">{repository.name}</span>
         {repository.private && (
           <>
             <LockIcon aria-hidden className="size-3 shrink-0 opacity-60" />
