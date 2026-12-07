@@ -70,19 +70,34 @@ async function servedUrl(
 ): Promise<string> {
   const reader = stdout.getReader()
   const decoder = new TextDecoder()
-  const timer = setTimeout(() => void reader.cancel(), ms)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    void reader.cancel()
+  }, ms)
   let text = ""
   try {
     for (;;) {
       const { value, done } = await reader.read()
-      if (done) fail(`agents dev named no url in ${ms} ms:\n${text}`)
+      if (done && timedOut)
+        fail(`agents dev named no url in ${ms} ms:\n${text}`)
+      if (done) fail(`agents dev exited before it named a url:\n${text}`)
       text += decoder.decode(value, { stream: true })
-      const url = /^Service at (\S+)$/m.exec(text)?.[1]
-      if (url !== undefined) return url
+      // A whole line: a read can end inside the url.
+      const url = /^Service at (\S+)\r?\n/m.exec(text)?.[1]
+      if (url === undefined) continue
+      // The rest of the output goes nowhere, so a full pipe never blocks
+      // the service.
+      void (async () => {
+        for (;;) {
+          const next = await reader.read().catch(() => null)
+          if (next === null || next.done) return
+        }
+      })()
+      return url
     }
   } finally {
     clearTimeout(timer)
-    reader.releaseLock()
   }
 }
 
