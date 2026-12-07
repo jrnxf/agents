@@ -10,6 +10,7 @@ import type { Agent } from "node:https"
 
 import type { Db } from "../db/pool"
 import type { Notification, NotificationChannel } from "./channel"
+import type { RunWatchers } from "./watchers"
 
 export type VapidDetails = {
   publicKey: string
@@ -106,6 +107,8 @@ export function createWebPushChannel(options: {
   /** A custom https agent. The tests trust a self-signed certificate. */
   agent?: Agent
   log?: (line: string) => void
+  /** The devices that show a run now. A push about that run skips them. */
+  watchers?: RunWatchers
 }): NotificationChannel {
   const { db, vapid } = options
   const log = options.log ?? ((line: string) => console.warn(line))
@@ -122,8 +125,21 @@ export function createWebPushChannel(options: {
         )
         return
       }
+      const { runId } = notification
+      const targets =
+        runId === undefined || options.watchers === undefined
+          ? subscriptions
+          : subscriptions.filter(
+              (subscription) =>
+                !options.watchers?.watched(subscription.endpoint, runId),
+            )
+      if (targets.length < subscriptions.length) {
+        log(
+          `A Web Push send skipped ${subscriptions.length - targets.length} of ${subscriptions.length} devices: they show the run now. ${notification.title}`,
+        )
+      }
       await Promise.all(
-        subscriptions.map(async (subscription) => {
+        targets.map(async (subscription) => {
           try {
             await webpush.sendNotification(subscription, payload, {
               vapidDetails: vapid,

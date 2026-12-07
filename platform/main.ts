@@ -34,7 +34,7 @@ import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { startNotifier, type Notifier } from "./notify/notifier"
-import { createRunWatchers, quietWhileWatched } from "./notify/watchers"
+import { createRunWatchers } from "./notify/watchers"
 import { createWebPushChannel } from "./notify/web-push"
 import { loadRegistry } from "./registry"
 import { createMirrors } from "./repo/mirror"
@@ -236,11 +236,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     const channel: NotificationChannel | undefined =
       config.push === undefined
         ? undefined
-        : quietWhileWatched(
-            createWebPushChannel({ db, vapid: config.push, log }),
-            watchers,
-            log,
-          )
+        : createWebPushChannel({ db, vapid: config.push, log, watchers })
     if (channel !== undefined) {
       notifier = startNotifier({ source: executor, channel, log })
     }

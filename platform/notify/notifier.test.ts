@@ -124,6 +124,7 @@ describe("the notifier", () => {
         title: "Approval needed: digest",
         body: "Send the weekly mail? (demo.send_mail)",
         url: "/approve/run-1",
+        runId: "run-1",
       },
     ])
     expect(approvalUrl("run-1")).toBe("/approve/run-1")
@@ -228,6 +229,7 @@ describe("the notifier", () => {
         title: "Run failed: digest",
         body: "Run 7 of digest failed at step 3.",
         url: "/runs/run-9",
+        runId: "run-9",
       },
     ])
   })
@@ -244,6 +246,7 @@ describe("the notifier", () => {
         title: "Check of example/app",
         body: "example/app: test failed on main: a missing file",
         url: "/runs/run-11",
+        runId: "run-11",
       },
     ])
   })

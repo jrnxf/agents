@@ -1,63 +1,37 @@
-// Bug: "an Approval needed push covers the run header while I have that run
-// open on the phone". The channel must skip a push about a run in view, and
-// must send it again once the page leaves or stops reporting.
+// Bug: "a page that left the run, or stopped reporting, still holds back the
+// push of that run". The device-level skip itself is proved in
+// web-push.test.ts.
 import { describe, expect, test } from "bun:test"
 
-import { approvalUrl, runUrl } from "./urls"
-import { createRunWatchers, quietWhileWatched, watchTtlMs } from "./watchers"
-
-import type { Notification, NotificationChannel } from "./channel"
+import { createRunWatchers, watchTtlMs } from "./watchers"
 
 function setup() {
   let clock = 1_000_000
-  const sent: Notification[] = []
-  const inner: NotificationChannel = {
-    name: "fake",
-    async send(notification) {
-      sent.push(notification)
-    },
-  }
-  const watchers = createRunWatchers(() => clock)
-  const channel = quietWhileWatched(inner, watchers, () => {})
-  const push = (url: string) =>
-    channel.send({ title: "Approval needed: a", body: "b", url })
   return {
-    watchers,
-    push,
-    sent,
+    watchers: createRunWatchers(() => clock),
     tick: (ms: number) => {
       clock += ms
     },
   }
 }
 
-describe("quietWhileWatched", () => {
-  test("skips a push about the run in view, and sends any other", async () => {
-    const { watchers, push, sent } = setup()
-    watchers.report("phone", "run-1")
-    await push(approvalUrl("run-1"))
-    await push(runUrl("run-1"))
-    await push(approvalUrl("run-2"))
-    await push("/tickets")
-    expect(sent.map((n) => n.url)).toEqual([approvalUrl("run-2"), "/tickets"])
-  })
-
-  test("sends again when the page leaves the run", async () => {
-    const { watchers, push, sent } = setup()
-    watchers.report("phone", "run-1")
-    watchers.report("phone", null)
-    await push(approvalUrl("run-1"))
-    expect(sent).toHaveLength(1)
-  })
-
-  test("sends again when the page stops reporting", async () => {
-    const { watchers, push, sent, tick } = setup()
-    watchers.report("phone", "run-1")
+describe("createRunWatchers", () => {
+  test("a report holds for its time, then runs out", () => {
+    const { watchers, tick } = setup()
+    watchers.report({ endpoint: "phone", runId: "r", seq: 1, page: "p" })
     tick(watchTtlMs - 1)
-    await push(approvalUrl("run-1"))
-    expect(sent).toHaveLength(0)
+    expect(watchers.watched("phone", "r")).toBe(true)
     tick(1)
-    await push(approvalUrl("run-1"))
-    expect(sent).toHaveLength(1)
+    expect(watchers.watched("phone", "r")).toBe(false)
+  })
+
+  test("an older report that arrives late does not undo a newer one", () => {
+    const { watchers } = setup()
+    watchers.report({ endpoint: "phone", runId: null, seq: 2, page: "p" })
+    watchers.report({ endpoint: "phone", runId: "r", seq: 1, page: "p" })
+    expect(watchers.watched("phone", "r")).toBe(false)
+    // A new page load counts from 1 again.
+    watchers.report({ endpoint: "phone", runId: "r", seq: 1, page: "q" })
+    expect(watchers.watched("phone", "r")).toBe(true)
   })
 })

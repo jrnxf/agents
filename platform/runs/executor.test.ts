@@ -345,7 +345,12 @@ describe("a finished run", () => {
     })
     const { run } = await finished(executor, "notifying")
     expect(sent).toEqual([
-      { title: "Demo run", body: "A check failed", url: `/runs/${run.id}` },
+      {
+        title: "Demo run",
+        body: "A check failed",
+        url: `/runs/${run.id}`,
+        runId: run.id,
+      },
     ])
   })
 
