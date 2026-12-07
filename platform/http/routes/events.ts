@@ -252,6 +252,12 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
   function handle(notice: ExecutorNotice): void {
     if (notice.type === "state") {
       send({ type: "run", run: toApiLiveRun(notice.run, liveBuffer) })
+    } else if (notice.type === "workspace") {
+      send({
+        type: "workspace",
+        runId: notice.runId,
+        agentId: notice.agentId,
+      })
     } else if (
       notice.type === "event" &&
       notice.event.type === "step.start" &&
