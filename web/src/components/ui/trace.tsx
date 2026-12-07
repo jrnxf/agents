@@ -1,4 +1,3 @@
-import { cn } from "cn"
 import { ChevronRightIcon } from "lucide-react"
 import * as React from "react"
 
@@ -7,6 +6,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import { cn } from "@/lib/utils"
 
 function Trace({ className, ...props }: React.ComponentProps<"div">) {
   return (

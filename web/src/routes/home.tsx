@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router"
-import { cn } from "cn"
 import { Suspense } from "react"
 
 import {
@@ -30,6 +29,7 @@ import {
 import { TicketsBoundary, TicketsSection } from "@/components/tickets-card"
 import { useMinute } from "@/hooks/use-minute"
 import { useNow } from "@/hooks/use-now"
+import { cn } from "@/lib/utils"
 
 import type { ApiAgentEntry, ApiLiveRun } from "@platform/http/api-types"
 
