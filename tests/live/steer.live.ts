@@ -124,10 +124,12 @@ function setup(): Setup {
   }
 }
 
+function keyOf(key: { projectKey: string; sessionId: string }): string {
+  return `${key.projectKey}/${key.sessionId}`
+}
+
 function memoryStore(): SessionStore {
   const entries = new Map<string, SessionStoreEntry[]>()
-  const keyOf = (key: { projectKey: string; sessionId: string }) =>
-    `${key.projectKey}/${key.sessionId}`
   return {
     append: async (key, added) => {
       entries.set(keyOf(key), [...(entries.get(keyOf(key)) ?? []), ...added])

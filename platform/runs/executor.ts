@@ -690,6 +690,52 @@ function clip(text: string, max: number): string {
 /** The tries of the recovery of one run at one start. */
 const recoveryAttempts = 3
 
+// The step that a failure belongs to. A run that failed before its first
+// step (no credential, tools that do not match) has none.
+function failedStep(failure: RunFailure, stream: StreamState): number | null {
+  switch (failure.kind) {
+    case "start":
+    case "init_tools":
+      return null
+    case "tool":
+      return (
+        (failure.toolUseId === null
+          ? undefined
+          : stream.stepOfTool.get(failure.toolUseId)) ?? stream.lastStep
+      )
+    case "result":
+    case "model_api":
+    case "process":
+      return stream.lastStep
+  }
+}
+
+type Resume = Pick<
+  ResumeRunInput,
+  "sessionId" | "mapperState" | "prompt" | "forkSession"
+>
+
+// A run that has a session before its first start is a retry from the
+// failed step (spec 5.8), or a follow-up (interactive session 5.2):
+// createRun stored the session and the mapper state to go on from. The
+// first message of a follow-up is the text of the owner.
+function forkOf(run: RunRecord): Resume | string {
+  if (run.sessionId === null) return "The run has no session to fork."
+  const mapperState = savedMapperState(run.mapperState)
+  if (mapperState === null) return "The run has no valid saved stream state."
+  // The failed stream stopped its background subagents, as a pause does.
+  return {
+    sessionId: run.sessionId,
+    mapperState: resumedMapperState(mapperState),
+    prompt: isFollowUpKind(run)
+      ? followUpText(run.input)
+      : [retryPrompt, stoppedSubagentsPrompt(mapperState)]
+          .filter((part) => part !== "")
+          .join("\n\n"),
+    forkSession: true,
+  }
+}
+
 export function createExecutor(deps: ExecutorDeps): Executor {
   const { db, runner, registry, liveRunLimit } = deps
   const clock = deps.now ?? (() => new Date())
@@ -1149,26 +1195,6 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
-  // The step that a failure belongs to. A run that failed before its first
-  // step (no credential, tools that do not match) has none.
-  function failedStep(failure: RunFailure, stream: StreamState): number | null {
-    switch (failure.kind) {
-      case "start":
-      case "init_tools":
-        return null
-      case "tool":
-        return (
-          (failure.toolUseId === null
-            ? undefined
-            : stream.stepOfTool.get(failure.toolUseId)) ?? stream.lastStep
-        )
-      case "result":
-      case "model_api":
-      case "process":
-        return stream.lastStep
-    }
-  }
-
   async function fail(
     run: RunRecord,
     message: string,
@@ -1555,10 +1581,6 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     return cancelled
   }
 
-  type Resume = Pick<
-    ResumeRunInput,
-    "sessionId" | "mapperState" | "prompt" | "forkSession"
-  >
   type Claimed = {
     run: RunRecord
     entry: Agent
@@ -1567,27 +1589,6 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     usageBase: Usage | null
     /** True for a run that an earlier process left in `running`. */
     recovered?: boolean
-  }
-
-  // A run that has a session before its first start is a retry from the
-  // failed step (spec 5.8), or a follow-up (interactive session 5.2):
-  // createRun stored the session and the mapper state to go on from. The
-  // first message of a follow-up is the text of the owner.
-  function forkOf(run: RunRecord): Resume | string {
-    if (run.sessionId === null) return "The run has no session to fork."
-    const mapperState = savedMapperState(run.mapperState)
-    if (mapperState === null) return "The run has no valid saved stream state."
-    // The failed stream stopped its background subagents, as a pause does.
-    return {
-      sessionId: run.sessionId,
-      mapperState: resumedMapperState(mapperState),
-      prompt: isFollowUpKind(run)
-        ? followUpText(run.input)
-        : [retryPrompt, stoppedSubagentsPrompt(mapperState)]
-            .filter((part) => part !== "")
-            .join("\n\n"),
-      forkSession: true,
-    }
   }
 
   // A fork, and each resume of a fork after an approval, reports totals

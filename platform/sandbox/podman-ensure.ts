@@ -313,9 +313,12 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function podman(args: string[]) {
+  return runPodman("podman", args)
+}
+
 /** The deps of `ensureSandbox` on this machine's Podman. */
 export function podmanEnsureDeps(): EnsureDeps {
-  const podman = (args: string[]) => runPodman("podman", args)
   return {
     async readLabels(image) {
       const result = await podman([

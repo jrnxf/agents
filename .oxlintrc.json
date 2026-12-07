@@ -59,7 +59,7 @@
     "unicorn/no-empty-file": "off",
     "unicorn/no-array-for-each": "error",
     "unicorn/no-array-sort": "error",
-    "unicorn/consistent-function-scoping": "warn",
+    "unicorn/consistent-function-scoping": "error",
     "unicorn/prefer-date-now": "error",
     "unicorn/prefer-array-flat-map": "error",
     "unicorn/prefer-at": "error",

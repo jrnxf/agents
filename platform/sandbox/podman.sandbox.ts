@@ -84,6 +84,7 @@ const spec: SandboxSpec = {
 const instance = testInstance()
 const sandbox = createPodmanSandbox({ instance })
 const TIMEOUT_MS = 60_000
+const text = (value: string) => new TextEncoder().encode(value)
 
 beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
@@ -153,7 +154,6 @@ test(
   "a write keeps the mode of a file, goes through a link, and stays in /work",
   async () => {
     const runId = testRunId()
-    const text = (value: string) => new TextEncoder().encode(value)
     try {
       await sandbox.create(runId, spec)
       await sandbox.writeFile(runId, "repo/run.sh", text("echo one\n"))
@@ -195,7 +195,6 @@ test(
   "writeNewFile follows no link and never replaces an entry",
   async () => {
     const runId = testRunId()
-    const text = (value: string) => new TextEncoder().encode(value)
     const dir = "/work/attachments"
     try {
       await sandbox.create(runId, spec)

@@ -105,14 +105,18 @@ export const noResultText =
   "The feeds key is empty, so there is nothing to read. Add feed URLs with `agents store set failing-tool feeds '[...]'`, then start the run again."
 const noResult = "no-result"
 
+function isDelta(m: Record<string, unknown>): boolean {
+  return (
+    m.type === "stream_event" &&
+    (m.event as { type?: string }).type === "content_block_delta"
+  )
+}
+
 async function writeNoResult(dir: string): Promise<void> {
   const [init] = await recordedLines(dir, "notes-plan")
   const text = (await recordedLines(dir, "text")).map(
     (line) => JSON.parse(line) as Record<string, unknown>,
   )
-  const isDelta = (m: Record<string, unknown>) =>
-    m.type === "stream_event" &&
-    (m.event as { type?: string }).type === "content_block_delta"
   const firstDelta = text.findIndex(isDelta)
   const recorded = text[firstDelta]
   if (recorded === undefined)

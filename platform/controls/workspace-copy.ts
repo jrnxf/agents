@@ -56,6 +56,23 @@ export type CopyCheckDeps = {
   limits?: { listMs: number; measureMs: number }
 }
 
+function gone(): CopyCheckError {
+  return new CopyCheckError({ reason: "gone" })
+}
+
+// A Podman error, or no answer in time, says nothing about the volume.
+async function podman<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work()
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error)
+    throw new CopyCheckError({
+      reason: "unavailable",
+      detail: text.split("\n")[0] ?? text,
+    })
+  }
+}
+
 /**
  * Throws CopyCheckError when the workspace of the run cannot be copied. A run
  * with no workspace passes, when its agent has none either.
@@ -67,20 +84,6 @@ export function createCopyCheck(
   const limits = deps.limits ?? {
     listMs: LIST_LIMIT_MS,
     measureMs: MEASURE_LIMIT_MS,
-  }
-  const gone = () => new CopyCheckError({ reason: "gone" })
-
-  // A Podman error, or no answer in time, says nothing about the volume.
-  async function podman<T>(work: () => Promise<T>): Promise<T> {
-    try {
-      return await work()
-    } catch (error) {
-      const text = error instanceof Error ? error.message : String(error)
-      throw new CopyCheckError({
-        reason: "unavailable",
-        detail: text.split("\n")[0] ?? text,
-      })
-    }
   }
 
   return async (run) => {
