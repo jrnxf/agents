@@ -344,6 +344,45 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(await container()).toBeNull()
   })
 
+  // Bug: at the end of a run, the sandbox chip says "Sandbox kept" with no
+  // time until a reload. The end notice comes before the end keeps the row,
+  // so the page needs a second notice to read the keep time.
+  test("says when the end kept the workspace, after the end of the run", async () => {
+    const { executor } = setup()
+    const extras = createRunExtras({ registry, db })
+    const seen: string[] = []
+    let keptRead: Promise<string | null | undefined> | undefined
+    const stop = executor.subscribeAll((notice) => {
+      if (notice.type === "state") seen.push(`state ${notice.run.state}`)
+      if (notice.type !== "workspace") return
+      seen.push(`workspace ${notice.agentId}`)
+      // What the page reads when the notice comes.
+      keptRead = getRun(db, notice.runId).then(async (run) => {
+        if (run === null) return undefined
+        const [api] = await extras([run])
+        return api?.workspace?.keepUntil
+      })
+    })
+    try {
+      const submitted = await executor.submit({ agentId: coder.id, trigger })
+      await executor.idle()
+      const [approval] = await listApprovals(db, submitted.id)
+      if (approval === undefined) throw new Error("The run has no approval.")
+      await createApprovals({ db, executor }).answer(approval.id, {
+        decision: "approve",
+      })
+      await waitFor(
+        async () => (await getRun(db, submitted.id))?.state === "succeeded",
+        "the resumed run to succeed",
+      )
+      await executor.idle()
+    } finally {
+      stop()
+    }
+    expect(seen.slice(-2)).toEqual(["state succeeded", `workspace ${coder.id}`])
+    expect(typeof (await keptRead)).toBe("string")
+  })
+
   // A record of the model proxy, as the real proxy writes it.
   function proxyRecord(runId: string, costUsd: number) {
     return {

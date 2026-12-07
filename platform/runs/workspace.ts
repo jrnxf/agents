@@ -263,9 +263,9 @@ export type Workspaces = {
   /**
    * Removes what the end of a run leaves (M4 6.6), and keeps its volume for
    * the keep time. A run with no workspace costs one query. Never throws: the
-   * run has ended already.
+   * run has ended already. True when it kept the workspace row.
    */
-  end(runId: string): Promise<void>
+  end(runId: string): Promise<boolean>
   /** Kills every command of a run, before a cancel. Never throws. */
   kill(runId: string): Promise<void>
 }
@@ -801,7 +801,8 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     },
 
     async end(runId) {
-      if (sandbox === undefined) return
+      if (sandbox === undefined) return false
+      let kept = false
       await quietly(
         `The end of the workspace of the run ${runId}`,
         async () => {
@@ -817,12 +818,14 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
             runId,
             new Date(now().getTime() + keepDays * dayMs),
           )
+          kept = true
         },
       )
       // After the sandbox: its container mounts the folder of the socket.
       // Also for a run whose open failed before its row, as the proxy opens
       // first. A run with no open socket is no error.
       await closeModel(runId)
+      return kept
     },
 
     async kill(runId) {
