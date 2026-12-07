@@ -286,9 +286,10 @@ export type ExecutorNotice =
       budget: BudgetNotice
     }
   /**
-   * The end of a run kept its workspace row, with its keep time. The state
-   * notice of the end comes first, while the row is still live (interactive
-   * session spec 5.7).
+   * The workspace row of a run changed. The end of a run kept it, with its
+   * keep time: the state notice of the end comes first, while the row is
+   * still live (interactive session spec 5.7). A lease can move the keep
+   * time, and the sweeper or a follow-up can remove the row.
    */
   | { type: "workspace"; runId: string; agentId: string }
 
@@ -443,6 +444,11 @@ export type Executor = {
   subscribe(runId: string, listener: (event: PlatformEvent) => void): () => void
   /** Hears the events and the state changes of all runs. Returns the stop. */
   subscribeAll(listener: (notice: ExecutorNotice) => void): () => void
+  /**
+   * Tells the listeners that the workspace row of a run changed outside the
+   * executor, as when the sweeper removes a kept volume. Never throws.
+   */
+  workspaceChanged(runId: string): Promise<void>
   /**
    * Stops the process of a run that this executor runs, and resolves when
    * the run has ended. False when it has no such run, as a `waiting` run or
@@ -865,20 +871,33 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     egress: deps.egress,
     now: clock,
     log,
+    onWorkspaceChange: workspaceChanged,
   })
+  function noticeWorkspace(run: { id: string; agentId: string }): void {
+    const notice: ExecutorNotice = {
+      type: "workspace",
+      runId: run.id,
+      agentId: run.agentId,
+    }
+    for (const listener of allListeners) guarded(() => listener(notice))
+  }
+  // A change from outside knows only the run, so this reads its agent.
+  async function workspaceChanged(runId: string): Promise<void> {
+    try {
+      const run = await getRun(db, runId)
+      if (run !== null) noticeWorkspace(run)
+    } catch (error) {
+      log(
+        `The workspace notice of the run ${runId} could not go: ${describeError(error)}`,
+      )
+    }
+  }
   // The end of the workspace of a run, and of the lease that the run holds.
   async function endWorkspace(run: {
     id: string
     agentId: string
   }): Promise<void> {
-    if (await workspaces.end(run.id)) {
-      const notice: ExecutorNotice = {
-        type: "workspace",
-        runId: run.id,
-        agentId: run.agentId,
-      }
-      for (const listener of allListeners) guarded(() => listener(notice))
-    }
+    if (await workspaces.end(run.id)) noticeWorkspace(run)
     await leases.settle(run.id)
   }
   // The live runs whose sandbox runs, for the kill of a cancel.
@@ -2600,6 +2619,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         allListeners.delete(listener)
       }
     },
+
+    workspaceChanged,
 
     async interrupt(runId) {
       const done = active.get(runId)

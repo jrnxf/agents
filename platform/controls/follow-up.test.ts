@@ -406,6 +406,29 @@ describe("a follow-up", () => {
     await chat.executor.close()
   })
 
+  // Bug: the open page of the source run showed "Sandbox kept" after the
+  // follow-up took its volume, until a reload.
+  test("tells the page of its source when it takes the volume of the source", async () => {
+    const chat = chatSetup()
+    const source = await endedRun(chat.executor)
+    const heard: string[] = []
+    const stop = chat.executor.subscribeAll((notice) => {
+      if (notice.type === "workspace") heard.push(notice.runId)
+    })
+
+    const queued = await chat.followUps.followUp(source.id, "Go on.")
+    await chat.executor.idle()
+    await waitFor(
+      async () => heard.includes(source.id),
+      "the workspace notice of the source",
+    )
+
+    expect((await getWorkspace(db, source.id))?.removedReason).toBe("follow_up")
+    expect(heard).toContain(queued.id)
+    stop()
+    await chat.executor.close()
+  })
+
   // Bug: the owner drops the fixed repository of the agent. A chat from
   // before migration 0051 has its repository only in its workspace row, so
   // its follow-up was refused for no repository.
