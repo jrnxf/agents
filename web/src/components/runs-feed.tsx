@@ -415,7 +415,8 @@ function ResultChip({ link }: { link: ResultLink }) {
 
 /**
  * The hand-off of a passed run as a small chip, beside the chip of its result
- * (M4 6.14). It opens the start form of the other agent, filled in.
+ * (M4 6.14). It opens the start form of its target agent, which can be the
+ * agent itself, filled in.
  */
 function HandoffChip({ run }: { run: Run }) {
   const dialog = useOptionalHandoffDialog()

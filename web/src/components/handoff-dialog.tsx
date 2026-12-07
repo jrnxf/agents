@@ -23,9 +23,9 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 
 /**
- * The button of a passed run that opens the start form of another agent,
- * filled in (M4 6.14). It shows nothing outside the shell, such as on
- * the phone approval screen.
+ * The button of a passed run that opens the start form of an agent, filled
+ * in (M4 6.14). The agent can be the agent of the run (6.16). It shows
+ * nothing outside the shell, such as on the phone approval screen.
  */
 export function HandoffButton({
   offer,
@@ -109,6 +109,9 @@ function HandoffForm({
         ...(handoff.repository === null
           ? {}
           : { repository: handoff.repository }),
+        // The new run names this run, and its prompt says that the task
+        // came from a suggestion of it (M4 6.16).
+        handoffFrom: from.runId,
       },
       {
         onSuccess: ({ run }) => {
@@ -132,10 +135,10 @@ function HandoffForm({
         </DialogTitle>
         <DialogDescription>
           {handoff.repository === null ? (
-            "A run starts with the task below."
+            "A new chat starts with the task below."
           ) : (
             <>
-              A run starts in{" "}
+              A new chat starts in{" "}
               <span className="font-mono text-foreground">
                 {handoff.repository}
               </span>

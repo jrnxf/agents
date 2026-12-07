@@ -41,6 +41,67 @@ const pullAnswer = z.object({
   deletions: z.int().nullish(),
 })
 
+/**
+ * One pull request as `github.pull_request` and `repo.pull_request` give it,
+ * cut to the size of one result.
+ */
+export async function readPullRequest(
+  client: GitHubReader | undefined,
+  repo: string,
+  number: number,
+): Promise<string> {
+  if (!client) {
+    throw new Error(
+      "The GitHub App is not set up. Set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY.",
+    )
+  }
+  const what = `pull request ${number} of ${repo}`
+  const response = await client.request(repo, `pulls/${number}`, {
+    permission: "pull_requests",
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    // The error says the status only. No text of an error answer goes on.
+    throw new GitHubError(
+      response.status,
+      response.status === 403
+        ? `GitHub refused to read ${what} (HTTP 403). The App lacks Pull requests: read, or a rate limit is reached.`
+        : `GitHub answered HTTP ${response.status} to the read of ${what}.`,
+    )
+  }
+  const answer = pullAnswer.safeParse(await response.json().catch(() => null))
+  if (!answer.success) {
+    throw new Error(`GitHub gave an answer that the tool cannot read: ${what}.`)
+  }
+  const pull = answer.data
+  const body = pull.body ?? ""
+  const result = (part: string) => ({
+    number: pull.number,
+    title: pull.title,
+    state: pull.merged ? "merged" : pull.state,
+    draft: pull.draft ?? false,
+    author: pull.user?.login ?? null,
+    labels: (pull.labels ?? []).map((label) => label.name),
+    head: pull.head,
+    base: pull.base,
+    changedFiles: pull.changed_files ?? null,
+    additions: pull.additions ?? null,
+    deletions: pull.deletions ?? null,
+    note:
+      part === body
+        ? undefined
+        : `The body is cut after ${part.length} of ${body.length} characters.`,
+    body: part,
+  })
+  return JSON.stringify(
+    cutToFit(body, {
+      keep: startOf,
+      make: result,
+      size: (made) => JSON.stringify(made).length,
+    }),
+  )
+}
+
 export function createPullRequestTool(options: PullRequestToolOptions = {}) {
   const getClient = options.client ?? configClient
 
@@ -55,63 +116,7 @@ export function createPullRequestTool(options: PullRequestToolOptions = {}) {
     }),
     // Errors go back to the model, which can go on without the pull request.
     returnErrors: true,
-    handler: async ({ repo, number }) => {
-      const client = getClient()
-      if (!client) {
-        throw new Error(
-          "The GitHub App is not set up. Set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY.",
-        )
-      }
-      const what = `pull request ${number} of ${repo}`
-      const response = await client.request(repo, `pulls/${number}`, {
-        permission: "pull_requests",
-      })
-      if (!response.ok) {
-        await response.body?.cancel()
-        // The error says the status only. No text of an error answer goes on.
-        throw new GitHubError(
-          response.status,
-          response.status === 403
-            ? `GitHub refused to read ${what} (HTTP 403). The App lacks Pull requests: read, or a rate limit is reached.`
-            : `GitHub answered HTTP ${response.status} to the read of ${what}.`,
-        )
-      }
-      const answer = pullAnswer.safeParse(
-        await response.json().catch(() => null),
-      )
-      if (!answer.success) {
-        throw new Error(
-          `GitHub gave an answer that the tool cannot read: ${what}.`,
-        )
-      }
-      const pull = answer.data
-      const body = pull.body ?? ""
-      const result = (part: string) => ({
-        number: pull.number,
-        title: pull.title,
-        state: pull.merged ? "merged" : pull.state,
-        draft: pull.draft ?? false,
-        author: pull.user?.login ?? null,
-        labels: (pull.labels ?? []).map((label) => label.name),
-        head: pull.head,
-        base: pull.base,
-        changedFiles: pull.changed_files ?? null,
-        additions: pull.additions ?? null,
-        deletions: pull.deletions ?? null,
-        note:
-          part === body
-            ? undefined
-            : `The body is cut after ${part.length} of ${body.length} characters.`,
-        body: part,
-      })
-      return JSON.stringify(
-        cutToFit(body, {
-          keep: startOf,
-          make: result,
-          size: (made) => JSON.stringify(made).length,
-        }),
-      )
-    },
+    handler: ({ repo, number }) => readPullRequest(getClient(), repo, number),
   })
 }
 
