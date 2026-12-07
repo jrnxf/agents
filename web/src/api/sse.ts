@@ -1201,7 +1201,7 @@ export function useChainStreams(
  * sent no `run` frame.
  */
 export function useLiveRuns(
-  onRunChange?: (run: { id: string; agentId: string }) => void,
+  onRunChange?: (run: ApiLiveRun) => void,
   onResync?: () => void,
 ): {
   runs: ApiLiveRun[]
