@@ -98,7 +98,7 @@ export function createPullStates(deps: {
               time - row.checkedAt.getTime() >= staleMs)
           return old && time - (tried.get(key) ?? -Infinity) >= staleMs
         })
-        const waits = stale.flatMap(([key]) => {
+        const waits = [...unique.keys()].flatMap((key) => {
           const running = reading.get(key)
           return running === undefined ? [] : [running]
         })

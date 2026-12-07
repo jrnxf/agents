@@ -37,8 +37,10 @@ test("a pull request state reads GitHub at most once a minute, and a merged stat
   const answers: PullState[] = ["open", "merged"]
   const reads: number[][] = []
   let fail = false
+  let slowMs = 0
   const read: PullReader = async (_repository, numbers) => {
     reads.push([...numbers])
+    await Bun.sleep(slowMs)
     if (fail) throw new Error("GitHub is down")
     return new Map(
       numbers.map((number) => [number, answers[number - 1] ?? null]),
@@ -80,4 +82,17 @@ test("a pull request state reads GitHub at most once a minute, and a merged stat
   clock += 30_000
   expect(await shown()).toEqual(["open", "merged"])
   expect(reads).toHaveLength(2)
+
+  // Bug: a second load during a read did not wait for it, so it showed no
+  // state. Two loads at once share one read, and both show its state.
+  fail = false
+  slowMs = 100
+  const late = [{ repository: "octo/other", number: 1 }]
+  const [first, second] = await Promise.all([
+    states.states(late),
+    states.states(late),
+  ])
+  expect([...first.values()]).toEqual(["open"])
+  expect([...second.values()]).toEqual(["open"])
+  expect(reads).toHaveLength(3)
 })
