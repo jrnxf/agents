@@ -455,8 +455,9 @@ type ApiSkill = { name: string; description: string }
 //   container: "starting" | "running" | "stopped" | null
 //   removedReason: "keep_time" | "disk" | "follow_up" | null
 // RunDetailResponse gains:
-//   chain: { id: string; number: number; state: ApiRunState;
-//            trigger: TriggerKind; createdAt: string }[] // in order
+//   chain: { id: string; number: number; title: string; state: ApiRunState;
+//            trigger: TriggerKind; createdAt: string }[] // in order.
+//            The title of the first run names the thread in the header.
 //   tip: string | null // the run that takes the next follow-up (5.2)
 ```
 
