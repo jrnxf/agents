@@ -9,6 +9,7 @@ import {
   setRepositoryNetwork,
 } from "../../db/repository-networks"
 import { repositoryPattern } from "../../define"
+import { createWorkflowScanner } from "../../github/workflows"
 import { remember } from "../../remember"
 import { networkLevels, type NetworkLevel } from "../../sandbox/network"
 import { HttpError, json, type Route } from "../router"
@@ -16,7 +17,11 @@ import { parseBody, readBody } from "./runs"
 
 import type { Db } from "../../db/pool"
 import type { GitHubClient, GitHubRepository } from "../../github/app"
-import type { ApiRepository, RepositoriesResponse } from "../api-types"
+import type {
+  ApiRepository,
+  RepositoriesResponse,
+  RepositoryWorkflowsResponse,
+} from "../api-types"
 
 // No data supports 1m: it trades a new repository that shows late against
 // one GitHub call for each open of the form. A failure is not kept, so
@@ -30,9 +35,10 @@ const networkBody = z.strictObject({
 export function repositoryRoutes(deps: {
   db: Db
   /** With none, the GitHub App is not set up, and the list gets 503. */
-  github?: Pick<GitHubClient, "repositories">
+  github?: Pick<GitHubClient, "repositories" | "request">
 }): Route[] {
   const { github } = deps
+  const scan = github === undefined ? undefined : createWorkflowScanner(github)
   const list = remember(
     async () => {
       if (github === undefined) throw notSetUp()
@@ -74,23 +80,55 @@ export function repositoryRoutes(deps: {
       },
     },
     {
+      // The workflow warning of the start form (S12). The form shows no
+      // warning on a failure, and says that the check failed.
+      method: "GET",
+      path: "/api/repositories/:owner/:name/workflows",
+      async handler({ params }) {
+        const repository = repositoryParam(params)
+        if (scan === undefined) throw notSetUp()
+        try {
+          const { commit, files } = await scan(repository)
+          const body: RepositoryWorkflowsResponse = {
+            repository,
+            commit,
+            secretWorkflows: files,
+          }
+          return json(body)
+        } catch (error) {
+          // The form gives no cause, so the log of the host keeps it.
+          console.warn(`The workflow scan of ${repository} failed:`, error)
+          throw new HttpError(
+            503,
+            "unavailable",
+            "GitHub did not give the workflows of the repository. Try again soon.",
+          )
+        }
+      },
+    },
+    {
       method: "PUT",
       path: "/api/repositories/:owner/:name/network",
       async handler({ params, request }) {
-        const repository = `${params.owner ?? ""}/${params.name ?? ""}`
-        if (!repositoryPattern.test(repository)) {
-          throw new HttpError(
-            400,
-            "bad_request",
-            `"${repository}" is not a repository name (owner/name).`,
-          )
-        }
+        const repository = repositoryParam(params)
         const { level } = parseBody(networkBody, await readBody(request))
         await setRepositoryNetwork(deps.db, repository, level)
         return json({ repository, network: level })
       },
     },
   ]
+}
+
+function repositoryParam(params: Record<string, string | undefined>): string {
+  const repository = `${params.owner ?? ""}/${params.name ?? ""}`
+  if (!repositoryPattern.test(repository)) {
+    throw new HttpError(
+      400,
+      "bad_request",
+      `"${repository}" is not a repository name (owner/name).`,
+    )
+  }
+  return repository
 }
 
 function notSetUp(): HttpError {

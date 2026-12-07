@@ -38,6 +38,7 @@ import type {
   WorkspaceToolsResponse,
   RemoveSteerResponse,
   RepositoriesResponse,
+  RepositoryWorkflowsResponse,
   RetryRunRequest,
   RetryRunResponse,
   RunDetailResponse,
@@ -475,6 +476,30 @@ export const repositoriesQuery = queryOptions({
  */
 export function useRepositories(enabled: boolean) {
   return useQuery({ ...repositoriesQuery, enabled })
+}
+
+/**
+ * The workflows of one repository that may run with secrets on a pull
+ * request of the agent (M4 6.15, S12). The service keeps the answer for each
+ * head commit, so a read in a minute costs at most two GitHub calls. It
+ * rests with no repository.
+ */
+export function useRepositoryWorkflows(name: string | null) {
+  return useQuery({
+    queryKey: keys.repositoryWorkflows(name ?? ""),
+    queryFn: ({ signal }) => {
+      const [owner = "", repo = ""] = (name ?? "").split("/")
+      return api.get<RepositoryWorkflowsResponse>(
+        `/api/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/workflows`,
+        signal,
+      )
+    },
+    select: (data) => data.secretWorkflows,
+    enabled: name !== null,
+    staleTime: 60_000,
+    // The warning never blocks a start, so one failure shows at once.
+    retry: 1,
+  })
 }
 
 /** The newest runs of one agent, with no Suspense. It rests with no id. */
