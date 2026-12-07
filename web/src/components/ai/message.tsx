@@ -152,11 +152,14 @@ export function MessageAttachments({
 export function MessageAttachment({
   data,
   onRemove,
+  onImageError,
   note,
   className,
 }: {
   data: FilePart
   onRemove?: () => void
+  /** The thumbnail did not load, as for a file that the sweep removed. */
+  onImageError?: () => void
   /** One line in the hover card, under the name. */
   note?: React.ReactNode
   className?: string
@@ -184,6 +187,7 @@ export function MessageAttachment({
           <img
             src={data.url ?? ""}
             alt={data.filename}
+            onError={onImageError}
             className="size-full object-cover"
           />
         ) : (

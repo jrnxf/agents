@@ -359,6 +359,9 @@ function RunViewInner({
     chat?.tip == null
       ? chain.length === 0 || chain.at(-1)?.id === run.id
       : chat.tip === run.id
+  // All runs of a chat share one skill list, from the base commit of the chat
+  // (interactive session 5.4). So read it from the first run that left the queue.
+  const skillRun = chain.find((entry) => entry.state !== "queued")
 
   const cards = state === "waiting" ? approvalCards(view.steps) : NO_CARDS
   // The stream can say the run failed before the run row does.
@@ -506,6 +509,8 @@ function RunViewInner({
       <CallSheetProvider turns={turns}>
         <div className="relative flex min-h-0 flex-1 flex-col">
           <Transcript
+            runId={skillRun?.id ?? run.id}
+            queued={skillRun === undefined && state === "queued"}
             items={items}
             cards={cards}
             failure={failure}
