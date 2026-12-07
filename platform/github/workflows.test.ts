@@ -112,7 +112,7 @@ jobs:
 jobs:
   deploy:
     steps:
-      - run: echo "## Deploy" >> $GITHUB_STEP_SUMMARY && ./deploy --token \${{ secrets.DEPLOY_TOKEN }}
+      - run: ./deploy --note "release #3" --token \${{ secrets.DEPLOY_TOKEN }}
 `,
       warns: true,
     },
