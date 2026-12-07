@@ -247,8 +247,7 @@ function retryMarker(
 
 /** "4m 12s", as the run feed writes it. */
 export function minutesLabel(ms: number): string {
-  const secs = Math.max(0, Math.round(ms / 1000))
-  return `${Math.floor(secs / 60)}m ${pad(secs % 60)}s`
+  return formatDuration(ms / 1000)
 }
 
 /**
