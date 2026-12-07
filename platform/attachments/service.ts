@@ -185,19 +185,19 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
     if (totals.images > limits.chatImages) {
       throw new AttachmentError(
         "attachment_limit",
-        `A chat can hold at most ${limits.chatImages} images.`,
+        `A thread can hold at most ${limits.chatImages} images.`,
       )
     }
     if (totals.imageBytes > limits.chatImageBytes) {
       throw new AttachmentError(
         "attachment_limit",
-        `The images of a chat can be at most ${formatBytes(limits.chatImageBytes)} in all.`,
+        `The images of a thread can be at most ${formatBytes(limits.chatImageBytes)} in all.`,
       )
     }
     if (totals.fileBytes > limits.chatFileBytes) {
       throw new AttachmentError(
         "attachment_limit",
-        `The files of a chat can be at most ${formatBytes(limits.chatFileBytes)} in all.`,
+        `The files of a thread can be at most ${formatBytes(limits.chatFileBytes)} in all.`,
       )
     }
     return claimed

@@ -18,7 +18,7 @@ import {
   workspaceToolsQuery,
   useSuspenseAgent,
   useSuspenseWorkspaceTools,
-  useSuspenseAgentFeed,
+  useSuspenseThreadFeed,
   useSuspenseAgentStore,
   useSuspenseSchedule,
   useSuspenseUsage,
@@ -55,7 +55,7 @@ import { cn } from "@/lib/utils"
 import type {
   ApiAgent,
   ApiAgentEntry,
-  ApiFeedFilter,
+  ApiThreadFilter,
   ApiPlaceholder,
 } from "@platform/http/api-types"
 
@@ -178,10 +178,10 @@ function TabSkeleton({ tab }: { tab: AgentTab }) {
 ------------------------------------------------------------------ */
 
 function RunsTab({ agentId }: { agentId: string }) {
-  const useFeed = (filter: ApiFeedFilter) =>
+  const useFeed = (filter: ApiThreadFilter) =>
     // oxlint-disable-next-line react/hooks -- FeedPanel calls it as a hook, on each render
-    useSuspenseAgentFeed(agentId, filter)
-  return <FeedPanel useFeed={useFeed} empty="This agent has no run yet." />
+    useSuspenseThreadFeed(filter, { agent: agentId, trigger: "" })
+  return <FeedPanel useFeed={useFeed} empty="This agent has no thread yet." />
 }
 
 /* ------------------------------------------------------------------

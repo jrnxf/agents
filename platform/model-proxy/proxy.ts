@@ -103,7 +103,7 @@ const MAX_BODY_BYTES = 32 * 1024 * 1024
  * carry the same history, so the chat cannot go on.
  */
 export const TOO_LARGE_MESSAGE =
-  "The chat is too large for one model request (over 32 MiB). Start a new chat."
+  "The thread is too large for one model request (over 32 MiB). Start a new thread."
 
 // A reply that is not streamed is parsed whole for its usage.
 const MAX_PLAIN_REPLY_BYTES = 16 * 1024 * 1024

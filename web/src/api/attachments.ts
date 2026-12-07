@@ -50,15 +50,15 @@ export function limitProblem(
   const sum = (files: Sized[]) => files.reduce((n, f) => n + f.bytes, 0)
   if (next.kind === "image") {
     if (images.length > uploadLimits.chatImages) {
-      return `A chat can hold ${uploadLimits.chatImages} images at most. Start a new run for more.`
+      return `A thread can hold ${uploadLimits.chatImages} images at most. Start a new run for more.`
     }
     if (sum(images) > uploadLimits.chatImageBytes) {
-      return `A chat can hold ${sizeLabel(uploadLimits.chatImageBytes)} of images at most. Start a new run for more.`
+      return `A thread can hold ${sizeLabel(uploadLimits.chatImageBytes)} of images at most. Start a new run for more.`
     }
     return null
   }
   if (sum(all.filter((f) => f.kind === "file")) > uploadLimits.chatFileBytes) {
-    return `A chat can hold ${sizeLabel(uploadLimits.chatFileBytes)} of files at most. Start a new run for more.`
+    return `A thread can hold ${sizeLabel(uploadLimits.chatFileBytes)} of files at most. Start a new run for more.`
   }
   return null
 }

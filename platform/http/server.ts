@@ -4,6 +4,7 @@ import { resolve, sep } from "node:path"
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
 import { remember } from "../remember"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
+import { createPullStates, type PullState } from "../runs/pull-states"
 import { createSkillLists, type SkillLists } from "../runs/skills"
 import { checkRequest, guardPolicy } from "./guards"
 import {
@@ -25,6 +26,7 @@ import { createRunExtras } from "./routes/run-extras"
 import { runRoutes } from "./routes/runs"
 import { scheduleRoutes } from "./routes/schedule"
 import { skillRoutes } from "./routes/skills"
+import { threadRoutes } from "./routes/threads"
 import { ticketRoutes } from "./routes/tickets"
 import { usageRoutes } from "./routes/usage"
 
@@ -36,6 +38,7 @@ import type { NotificationChannel } from "../notify/channel"
 import type { Registry } from "../registry"
 import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
+import type { PullRequestRead } from "../tickets/claim-moves"
 import type { TicketReader } from "../tickets/github"
 import type { ApiRelay } from "./api-types"
 
@@ -98,6 +101,11 @@ export type HttpServer = {
   stop(): Promise<void>
 }
 
+function pullStateOf(pull: PullRequestRead): PullState {
+  if (pull.merged || pull.state === "MERGED") return "merged"
+  return pull.state === "CLOSED" ? "closed" : "open"
+}
+
 // One line for each route module. A later task adds its factory here and
 // edits nothing else.
 export function defaultRoutes(
@@ -127,6 +135,24 @@ export function defaultRoutes(
     return sandbox.storage()
   }, PODMAN_READ_MS)
   const { attachments } = deps
+  const runExtras = createRunExtras(deps)
+  // The ticket reader holds the GitHub App reads, so the pull request states
+  // share its tokens.
+  const { ticketReader } = deps
+  const pullStates = createPullStates({
+    db: deps.db,
+    read:
+      ticketReader &&
+      (async (repository, numbers) => {
+        const read = await ticketReader.readTick(repository, [], numbers)
+        return new Map(
+          [...read.pullRequests].map(([number, pull]) => [
+            number,
+            pull === null ? null : pullStateOf(pull),
+          ]),
+        )
+      }),
+  })
   return [
     ...agentRoutes({
       ...deps,
@@ -136,7 +162,8 @@ export function defaultRoutes(
         tools: (image) => imageTools(image).catch(() => null),
       },
     }),
-    ...runRoutes({ ...deps, runExtras: createRunExtras(deps) }),
+    ...runRoutes({ ...deps, runExtras }),
+    ...threadRoutes({ ...deps, runExtras, pullStates }),
     ...controlRoutes(deps),
     ...(attachments === undefined
       ? []

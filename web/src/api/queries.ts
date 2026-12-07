@@ -18,10 +18,9 @@ import { runChanged } from "./run-changed"
 
 import type {
   AgentListResponse,
-  AllRunsResponse,
   AgentSourceResponse,
   AnswerApprovalRequest,
-  ApiFeedFilter,
+  ApiThreadFilter,
   AnswerApprovalResponse,
   BudgetOverrideResponse,
   MachineResponse,
@@ -63,6 +62,8 @@ import type {
   TicketClaimRequest,
   TicketClaimResponse,
   TicketListsResponse,
+  ThreadFeedResponse,
+  ThreadSeenResponse,
 } from "@platform/http/api-types"
 
 import type { TicketsData } from "./tickets-view"
@@ -184,49 +185,27 @@ export const storeQuery = (id: string) =>
 /** The runs of one page of the feed. */
 export const FEED_PAGE = 50
 
-function runsPath(
-  agentId: string,
-  limit: number,
-  before: number | null,
-  filter: ApiFeedFilter = "all",
-) {
+function runsPath(agentId: string, limit: number) {
   const query = new URLSearchParams({ limit: String(limit) })
-  if (before !== null) query.set("before", String(before))
-  if (filter !== "all") query.set("filter", filter)
   return `/api/agents/${encodeURIComponent(agentId)}/runs?${query}`
 }
 
-/**
- * The feed of one agent, newest first. The service adds the missed slots and
- * cuts the entries to the filter. Its counts cover all runs of the agent with
- * every filter.
- */
-export const feedQuery = (agentId: string, filter: ApiFeedFilter = "all") =>
-  infiniteQueryOptions({
-    queryKey: keys.feed(agentId, filter),
-    initialPageParam: null as number | null,
-    queryFn: ({ pageParam, signal }) =>
-      api.get<RunListResponse>(
-        runsPath(agentId, FEED_PAGE, pageParam, filter),
-        signal,
-      ),
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
-  })
+/** The agent and the trigger of the first run that cut a feed. "" is no cut. */
+export type ThreadCut = { agent: string; trigger: string }
 
-/** The agent and the trigger that cut the feed of all agents. "" is no cut. */
-export type AllFeedCut = { agent: string; trigger: string }
+export const noCut: ThreadCut = { agent: "", trigger: "" }
 
 /**
- * The feed of all agents, newest first. The service adds the missed slots and
- * cuts the entries to the filter. Its counts cover all runs of the agent and
- * the trigger, with every filter.
+ * The thread feed, newest activity first. The service pages by thread, adds
+ * the missed slots and cuts the threads to the filter. Its counts cover all
+ * threads of the cut with every filter.
  */
-export const allFeedQuery = (
-  filter: ApiFeedFilter = "all",
-  cut: AllFeedCut = { agent: "", trigger: "" },
+export const threadFeedQuery = (
+  filter: ApiThreadFilter = "all",
+  cut: ThreadCut = noCut,
 ) =>
   infiniteQueryOptions({
-    queryKey: keys.allFeed(filter, cut.agent, cut.trigger),
+    queryKey: keys.threads(filter, cut.agent, cut.trigger),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
       const query = new URLSearchParams({ limit: String(FEED_PAGE) })
@@ -234,7 +213,7 @@ export const allFeedQuery = (
       if (filter !== "all") query.set("filter", filter)
       if (cut.agent !== "") query.set("agent", cut.agent)
       if (cut.trigger !== "") query.set("trigger", cut.trigger)
-      return api.get<AllRunsResponse>(`/api/runs?${query}`, signal)
+      return api.get<ThreadFeedResponse>(`/api/threads?${query}`, signal)
     },
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   })
@@ -248,7 +227,7 @@ export const recentQuery = (agentId: string) =>
   queryOptions({
     queryKey: keys.recent(agentId),
     queryFn: ({ signal }) =>
-      api.get<RunListResponse>(runsPath(agentId, RECENT_LIMIT, null), signal),
+      api.get<RunListResponse>(runsPath(agentId, RECENT_LIMIT), signal),
   })
 
 export const runQuery = (runId: string) =>
@@ -338,14 +317,24 @@ export function useDeleteStoreValue(agentId: string) {
   })
 }
 
-/** The feed of one agent under one filter, with a cursor for older runs. */
-export function useSuspenseAgentFeed(agentId: string, filter: ApiFeedFilter) {
-  return useSuspenseInfiniteQuery(feedQuery(agentId, filter))
+/** The thread feed under one filter and cut, with a cursor for older threads. */
+export function useSuspenseThreadFeed(filter: ApiThreadFilter, cut: ThreadCut) {
+  return useSuspenseInfiniteQuery(threadFeedQuery(filter, cut))
 }
 
-/** The feed of all agents under one filter, agent and trigger. */
-export function useSuspenseAllFeed(filter: ApiFeedFilter, cut: AllFeedCut) {
-  return useSuspenseInfiniteQuery(allFeedQuery(filter, cut))
+/**
+ * Marks a thread as seen: a failed thread then leaves "Needs you" until a
+ * newer run fails. The feeds load again for the new counts.
+ */
+export function useMarkThreadSeen() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (chain: string) =>
+      api.post<ThreadSeenResponse>(
+        `/api/threads/${encodeURIComponent(chain)}/seen`,
+      ),
+    onSettled: () => refresh(client, keys.allFeeds),
+  })
 }
 
 /** The host and its samples. The cards show now, so they load each 15 s. */
@@ -623,7 +612,11 @@ export function useFollowUp(runId: string) {
     // A refused follow-up (409) means the screen is out of date, so a
     // failure refreshes too.
     onSettled: (data) =>
-      runChanged(client, { runId, agentId: data?.run.agentId }),
+      runChanged(client, {
+        runId,
+        agentId: data?.run.agentId,
+        chain: data?.run.chain,
+      }),
   })
 }
 
@@ -667,7 +660,11 @@ export function useRetryRun(runId: string) {
     // A refused retry (409) means the screen is out of date, so a failure
     // refreshes too.
     onSettled: (data) =>
-      runChanged(client, { runId, agentId: data?.run.agentId }),
+      runChanged(client, {
+        runId,
+        agentId: data?.run.agentId,
+        chain: data?.run.chain,
+      }),
   })
 }
 

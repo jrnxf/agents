@@ -4,6 +4,7 @@ import {
   readEventLog,
   type RunRecord,
 } from "../../db/runs"
+import { threadOfRun } from "../../db/threads"
 import {
   subscribeTicketChanges,
   type TicketChangeKind,
@@ -70,7 +71,59 @@ function lastEventId({ request, url }: RouteContext): number {
   return Number(raw)
 }
 
-function toApiLiveRun(run: RunRecord, liveBuffer: LiveBuffer): ApiLiveRun {
+type ThreadOf = (
+  run: RunRecord,
+) => Promise<{ chain: string; title: string; runs: number }>
+
+// The most follow-ups that the cache of the thread of a run holds.
+const threadCacheSize = 500
+
+/**
+ * The thread of a run, for the live stream. A first run names its own
+ * thread. A follow-up reads the title of its first run and its place once:
+ * neither changes, so all streams share the answer.
+ */
+function createThreadOf(db: Db): ThreadOf {
+  const cache = new Map<
+    string,
+    Promise<{ chain: string; title: string; runs: number }>
+  >()
+  return (run) => {
+    if (run.id === run.chain) {
+      return Promise.resolve({ chain: run.chain, title: run.title, runs: 1 })
+    }
+    const kept = cache.get(run.id)
+    if (kept !== undefined) return kept
+    // A failed or empty read shows the run as its own thread, and the next
+    // frame of the run reads again.
+    const fallback = { chain: run.chain, title: run.title, runs: 1 }
+    const found = threadOfRun(db, run.id).then(
+      (thread) => {
+        if (thread !== null) return thread
+        cache.delete(run.id)
+        return fallback
+      },
+      (error: unknown) => {
+        cache.delete(run.id)
+        logError("thread read")(error)
+        return fallback
+      },
+    )
+    cache.set(run.id, found)
+    if (cache.size > threadCacheSize) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    return found
+  }
+}
+
+async function toApiLiveRun(
+  run: RunRecord,
+  liveBuffer: LiveBuffer,
+  threadOf: ThreadOf,
+): Promise<ApiLiveRun> {
+  const thread = await threadOf(run)
   return {
     id: run.id,
     agentId: run.agentId,
@@ -80,6 +133,9 @@ function toApiLiveRun(run: RunRecord, liveBuffer: LiveBuffer): ApiLiveRun {
     step: liveBuffer.step(run.id),
     startedAt: run.startedAt?.toISOString() ?? null,
     createdAt: run.createdAt.toISOString(),
+    chain: thread.chain,
+    threadTitle: thread.title,
+    threadRuns: thread.runs,
   }
 }
 
@@ -238,20 +294,33 @@ function streamRun(
   })()
 }
 
-function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
+function streamLive(
+  deps: EventRouteDeps,
+  threadOf: ThreadOf,
+  stream: SseStream,
+): Promise<void> {
   const { db, executor, liveBuffer } = deps
   const buffered: ExecutorNotice[] = []
   let following = false
+  // A run frame waits for the thread of its run. Each frame waits for the
+  // frame before it, so the client gets them in the order of the notices.
+  let last: Promise<void> = Promise.resolve()
 
-  function send(frame: ApiLiveFrame): void {
-    stream.send({ event: frame.type, data: frame })
+  function send(frame: ApiLiveFrame | Promise<ApiLiveFrame>): void {
+    last = last
+      .then(async () => {
+        const ready = await frame
+        stream.send({ event: ready.type, data: ready })
+      })
+      .catch(logError("live"))
   }
 
   // A buffered change can be older than the snapshot. The buffer holds the
   // changes in order up to the newest, so the client ends on the newest.
   function handle(notice: ExecutorNotice): void {
     if (notice.type === "state") {
-      send({ type: "run", run: toApiLiveRun(notice.run, liveBuffer) })
+      const run = toApiLiveRun(notice.run, liveBuffer, threadOf)
+      send(run.then((ready) => ({ type: "run", run: ready })))
     } else if (notice.type === "workspace") {
       send({
         type: "workspace",
@@ -288,7 +357,9 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
     const runs = await listLiveRuns(db)
     send({
       type: "snapshot",
-      runs: runs.map((run) => toApiLiveRun(run, liveBuffer)),
+      runs: await Promise.all(
+        runs.map((run) => toApiLiveRun(run, liveBuffer, threadOf)),
+      ),
     })
     following = true
     for (const notice of buffered.splice(0)) handle(notice)
@@ -298,6 +369,7 @@ function streamLive(deps: EventRouteDeps, stream: SseStream): Promise<void> {
 }
 
 export function eventRoutes(deps: EventRouteDeps): Route[] {
+  const threadOf = createThreadOf(deps.db)
   const options = (what: string) => ({
     keepaliveMs: deps.keepaliveMs,
     onError: logError(what),
@@ -324,7 +396,7 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
       path: "/api/events",
       handler: (context) =>
         sseResponse(context, options("live"), (stream) =>
-          streamLive(deps, stream),
+          streamLive(deps, threadOf, stream),
         ),
     },
   ]

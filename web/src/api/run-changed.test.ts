@@ -10,10 +10,9 @@ import { runChanged, type RunChange } from "./run-changed"
 const cached = {
   run: keys.run("r1"),
   otherRun: keys.run("r2"),
-  agentFeed: keys.feed("echo", "failed"),
   agentRecent: keys.recent("echo"),
-  otherAgentFeed: keys.feed("digest", "all"),
-  allFeed: keys.allFeed("all", "echo", "schedule"),
+  otherAgentRecent: keys.recent("digest"),
+  threads: keys.threads("all", "echo", "schedule"),
   store: keys.store("echo"),
   otherStore: keys.store("digest"),
   schedule: keys.schedule,
@@ -44,7 +43,14 @@ describe("a changed run marks stale each cache that can show it", () => {
     [
       "a run and its agent",
       { runId: "r1", agentId: "echo" },
-      ["otherRun", "otherAgentFeed", "otherStore"],
+      ["otherRun", "otherAgentRecent", "otherStore"],
+    ],
+    // Bug: after a follow-up, the thread page reads the runs of the thread
+    // from its first run, so it kept the run before the follow-up.
+    [
+      "a follow-up of the thread of r1",
+      { runId: "r3", agentId: "echo", chain: "r1" },
+      ["otherRun", "otherAgentRecent", "otherStore"],
     ],
     // A refused cancel or answer (409) names no agent: it can be any agent.
     ["a run with no agent", { runId: "r1" }, ["otherRun"]],

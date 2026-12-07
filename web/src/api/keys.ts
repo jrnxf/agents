@@ -1,4 +1,4 @@
-import type { ApiFeedFilter } from "@platform/http/api-types"
+import type { ApiThreadFilter } from "@platform/http/api-types"
 
 /** The keys of the query caches. A shorter key is the prefix of a family. */
 export const keys = {
@@ -9,19 +9,17 @@ export const keys = {
   store: (id: string) => ["agents", "store", id] as const,
   // All run lists of one agent share this prefix, so one call refreshes them.
   agentRuns: (id: string) => ["agents", "runs", id] as const,
-  // One feed for each filter. The service cuts the feed to the filter.
-  feed: (id: string, filter: ApiFeedFilter) =>
-    ["agents", "runs", id, "feed", filter] as const,
   recent: (id: string) => ["agents", "runs", id, "recent"] as const,
   run: (id: string) => ["runs", id] as const,
   // The prefixes of all stored run data, for a refresh after a gap.
   allAgentRuns: ["agents", "runs"] as const,
   allStores: ["agents", "store"] as const,
   allRuns: ["runs"] as const,
-  // One feed of all agents for each filter, agent and trigger.
+  // The prefix of every thread feed. A changed run refreshes it.
   allFeeds: ["runs", "feed"] as const,
-  allFeed: (filter: ApiFeedFilter, agent: string, trigger: string) =>
-    ["runs", "feed", filter, agent, trigger] as const,
+  // One thread feed for each filter, agent and trigger. "" is no cut.
+  threads: (filter: ApiThreadFilter, agent: string, trigger: string) =>
+    ["runs", "feed", "threads", filter, agent, trigger] as const,
   // The skills of a repository (interactive session spec 5.4). Apart from
   // the run keys, so a refresh of a run does not read its list again: the
   // list of a run is fixed at the base commit of its chat.

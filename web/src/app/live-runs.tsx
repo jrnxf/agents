@@ -16,7 +16,12 @@ const LiveRunsContext = React.createContext<ApiLiveRun[]>([])
 export function LiveRunsProvider({ children }: { children: React.ReactNode }) {
   const client = useQueryClient()
   const { runs } = useLiveRuns(
-    (run) => runChanged(client, { runId: run.id, agentId: run.agentId }),
+    (run) =>
+      runChanged(client, {
+        runId: run.id,
+        agentId: run.agentId,
+        chain: run.chain,
+      }),
     // A snapshot after a gap: any run may have ended unseen.
     () => runChanged(client),
   )
