@@ -1,7 +1,7 @@
+import { formatDuration } from "./duration"
 import {
   addDays,
   dayLabel,
-  fmtDur,
   formatCost,
   localDay,
   localTime,
@@ -236,7 +236,7 @@ export function feedSummary(
   const median = lengths[Math.floor(lengths.length / 2)]
   const cost = formatCost(done.reduce((sum, run) => sum + run.costUsd, 0))
   return [
-    median === undefined ? "" : `median ${fmtDur(Math.round(median))}`,
+    median === undefined ? "" : `median ${formatDuration(median)}`,
     complete ? `${cost} in total` : `${cost} in the newest ${runs.length} runs`,
   ].filter(Boolean)
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import { LIVE_OUTPUT_CHARS, type StreamStep } from "./sse"
-import { commandLine, diffView, formatLimit, terminalView } from "./steps"
+import { commandLine, diffView, terminalView } from "./steps"
 
 // A long output as the block reads it: the first 10 000 and the last 20 000
 // characters, with the cut line between them.
@@ -207,13 +207,4 @@ describe("diffView", () => {
     expect(diffView(tool({ format: "diff", output }))).toBeNull()
     expect(diffView(tool({ format: "diff", output: null }))).toBeNull()
   })
-})
-
-test("formatLimit writes a time limit with no zero part", () => {
-  expect([45, 60, 90, 600].map(formatLimit)).toEqual([
-    "45s",
-    "1m",
-    "1m 30s",
-    "10m",
-  ])
 })

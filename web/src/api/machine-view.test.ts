@@ -29,7 +29,7 @@ describe("uptimeWords", () => {
   test("says the two largest units, from each boundary", () => {
     expect(uptimeWords(59)).toBe("59s")
     expect(uptimeWords(60)).toBe("1m")
-    expect(uptimeWords(3600)).toBe("1h 0m")
+    expect(uptimeWords(3600)).toBe("1h")
     expect(uptimeWords(2 * 86_400 + 3 * 3600 + 59)).toBe("2d 3h")
   })
 })

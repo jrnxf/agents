@@ -572,7 +572,7 @@ describe("formats", () => {
     expect(formatStepDuration(0)).toBe("0.0s")
     expect(formatStepDuration(240)).toBe("0.2s")
     expect(formatStepDuration(31_020)).toBe("31.0s")
-    expect(formatStepDuration(59_960)).toBe("1m 00s")
+    expect(formatStepDuration(59_960)).toBe("1m")
     expect(formatStepDuration(132_400)).toBe("2m 12s")
     expect(formatStepDuration(1_289_000)).toBe("21m 29s")
   })

@@ -26,7 +26,7 @@ export function ChainOfThought({
   )
 }
 
-/** The line that opens the timeline: "Worked for 1m 01s · 5 calls". */
+/** The line that opens the timeline: "Worked for 1m 1s · 5 calls". */
 export function ChainOfThoughtHeader({
   children,
   meta,

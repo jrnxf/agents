@@ -1,3 +1,5 @@
+import { formatDuration } from "./duration"
+
 // Adapters from the API shapes to the shapes the screens draw. They keep the
 // look of the settled UI while the data comes from the service.
 import type {
@@ -169,12 +171,9 @@ export function startedLabel(day: string, time: string, today: string) {
   return distance < 7 ? `${weekday(day)} ${time}` : `${dayMonth(day)} ${time}`
 }
 
-export const fmtDur = (secs: number) =>
-  `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`
-
 /** The duration of a run that has not ended, at `nowMs`. */
 export const liveDur = (since: number, nowMs: number) =>
-  fmtDur(Math.max(0, Math.round((nowMs - since) / 1000)))
+  formatDuration((nowMs - since) / 1000)
 
 const toStrip: Record<Exclude<RunStatus, "scheduled">, StripState> = {
   succeeded: "ok",
@@ -240,7 +239,7 @@ export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {
     title: run.title,
     trigger: TRIGGER_WORD[run.trigger.kind],
     started: startedLabel(day, time, localDay(new Date(nowMs))),
-    dur: run.startedAt ? fmtDur(secs) : "",
+    dur: run.startedAt ? formatDuration(secs) : "",
     cost: formatCost(run.costUsd),
     costUsd: run.costUsd,
     tokens: String(tokens),
