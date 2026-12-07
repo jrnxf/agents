@@ -346,4 +346,36 @@ describe("the approval check of the pr.open handler", () => {
       KnownResult,
     )
   })
+
+  // Bug: a follow-up adds a commit to the pull request of its chat, and the
+  // run says "Opened pull request #7", because the result was the same URL
+  // as an open.
+  test("says if the call opened the pull request or updated it", async () => {
+    const { context, state } = fakeContext()
+    const repository = context.sandbox.repository as Record<string, unknown>
+    const tool = createPrOpenTool()
+    const call = async () => {
+      const card = await tool.approval!(text, context)
+      return tool.handler(text, {
+        ...context,
+        approvedCall: {
+          toolUseId: "original",
+          input: text,
+          commit: card.commit!,
+          target: card.target!,
+        },
+      })
+    }
+    expect(await call()).toMatchObject({ action: "opened" })
+
+    const recorded = "8".repeat(40)
+    state.record = {
+      ...state.record,
+      pullRequest: 7,
+      branchHead: recorded,
+      pushedCommit: "9".repeat(40),
+    }
+    repository.branchHead = async () => ({ commit: recorded, tree: "7" })
+    expect(await call()).toMatchObject({ action: "updated" })
+  })
 })

@@ -106,8 +106,16 @@ export type PullRequestTarget = {
 /** One run of the handler of a call: the call id and its attempt. */
 export type CallAttempt = { toolUseId: string; attempt: number }
 
-/** The result of `pr.open`. `note` says what the model must know. */
-export type PullRequestResult = { url: string; note?: string }
+/**
+ * The result of `pr.open`. `note` says what the model must know. `action`
+ * says if the call opened the pull request or added a commit to it. The
+ * handler sets it. The result of a reconcile after a crash has none.
+ */
+export type PullRequestResult = {
+  url: string
+  note?: string
+  action?: "opened" | "updated"
+}
 
 /** A pull request as `pr.open` checks it. */
 export type PullRequestState = {

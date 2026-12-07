@@ -270,6 +270,7 @@ test("a run that opened its pull request and then failed, retried from the faile
   expect(updated.card.body).not.toContain("`one.txt`")
   expect(updated.result).toEqual({
     url: "https://github.com/example/coding/pull/1",
+    action: "updated",
   })
   expect(remote.pulls).toHaveLength(1)
   const head = remote.git(["rev-parse", `refs/heads/${branch}`])
