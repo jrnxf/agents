@@ -48,3 +48,24 @@ function staleKeys({ runId, agentId }: RunChange): QueryKey[] {
 export function runChanged(client: QueryClient, change: RunChange = {}): void {
   for (const queryKey of staleKeys(change)) void refresh(client, queryKey)
 }
+
+/**
+ * Marks stale what a change of the workspace row of a run can show in: the
+ * run (with the runs of its chat, as each has its own query), the feeds,
+ * whose failed rows say if a retry can copy the volume, and the machine,
+ * which lists the live sandboxes and the disk. The state, the cost and the
+ * store of the run did not change, so the rest of `runChanged` stays.
+ */
+export function workspaceChanged(
+  client: QueryClient,
+  { runId, agentId }: { runId: string; agentId: string },
+): void {
+  for (const queryKey of [
+    keys.run(runId),
+    keys.allFeeds,
+    keys.agentRuns(agentId),
+    keys.machine,
+  ]) {
+    void refresh(client, queryKey)
+  }
+}
