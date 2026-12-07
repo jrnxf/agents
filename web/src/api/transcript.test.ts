@@ -12,6 +12,7 @@ import {
   liveTotals,
   runStateOf,
   stepTokenLabel,
+  skillCall,
   type TranscriptItem,
 } from "./transcript"
 import { formatCost } from "./view"
@@ -393,6 +394,44 @@ describe("buildTranscript", () => {
     })
   })
 
+  // Bug: the live check sent an image with a first message, a steer and a
+  // follow-up, and no message showed its image.
+  test("a sent message keeps its files, also one with no text", () => {
+    const image = { id: "i1", name: "a.png", kind: "image" as const, bytes: 9 }
+    const items = build(
+      apiRun({
+        input: "",
+        attachments: [
+          {
+            ...image,
+            mediaType: "image/png",
+            width: 1,
+            height: 1,
+            removed: true,
+          },
+        ],
+      }),
+      view({
+        steps: steps(1),
+        steers: [
+          {
+            id: "a",
+            text: "See this.",
+            afterStep: 1,
+            status: "read",
+            attachments: [{ ...image, id: "i2" }],
+          },
+        ],
+      }),
+    )
+    expect(items[0]).toMatchObject({
+      id: "task",
+      text: "",
+      files: [{ ...image, removed: true }],
+    })
+    expect(items[2]).toMatchObject({ files: [{ ...image, id: "i2" }] })
+  })
+
   test("a failed run marks the turn of its failed step", () => {
     const items = build(
       apiRun({
@@ -694,4 +733,22 @@ describe("header numbers", () => {
     )
     expect(totals.costUsd).toBe(0.5)
   })
+})
+
+// Bug: an escaped `/clear` (spec 5.4) shows as a skill chip, though the model
+// got it as plain text.
+test("only a skill of the list at the start of the text is a skill call", () => {
+  const skills = new Set(["add-note"])
+  expect(skillCall("/add-note Buy eggs.", skills)).toEqual({
+    name: "add-note",
+    rest: "Buy eggs.",
+  })
+  expect(skillCall("/add-note", skills)).toEqual({ name: "add-note", rest: "" })
+  expect(skillCall("/add-note\n  - eggs", skills)).toEqual({
+    name: "add-note",
+    rest: "\n  - eggs",
+  })
+  expect(skillCall(" /add-note Buy eggs.", skills)).toBeNull()
+  expect(skillCall("/clear", skills)).toBeNull()
+  expect(skillCall("/add-notes", skills)).toBeNull()
 })
