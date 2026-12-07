@@ -12,6 +12,7 @@
     "nursery": "off"
   },
   "ignorePatterns": [
+    "web/src/lib/cn-tables.ts",
     "dist/",
     "build/",
     "coverage/",
@@ -108,6 +109,18 @@
       { "allow": ["is-user", "is-assistant", "cn-font-heading"] }
     ],
     "shadcn/require-static-classes": "warn",
+
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "cn",
+            "message": "Import cn from @/lib/utils. Its tables know the tokens of the theme."
+          }
+        ]
+      }
+    ],
 
     "agents/drizzle-run": "error",
     "agents/podman-boundary": "error"

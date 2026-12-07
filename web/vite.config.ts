@@ -1,5 +1,6 @@
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
+import { cn as cnTables } from "cn/vite"
 import { resolve } from "node:path"
 import { defineConfig } from "vite"
 
@@ -9,7 +10,13 @@ const service = `http://127.0.0.1:${process.env.LISTEN_PORT ?? "3000"}`
 
 export default defineConfig({
   root: import.meta.dirname,
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    // Writes the merge tables of cn from the theme. All class groups stay,
+    // so the tables change only with the theme, not with the sources.
+    cnTables({ full: true, css: "src/index.css", out: "src/lib/cn-tables.ts" }),
+    react(),
+    tailwindcss(),
+  ],
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "src"),

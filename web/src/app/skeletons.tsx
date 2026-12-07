@@ -2,8 +2,6 @@
 // (the header, the paddings, the borders) and puts skeleton blocks where the
 // data goes, so nothing moves when the data comes in.
 
-import { cn } from "cn"
-
 import { nowLabel } from "@/api/home-view"
 import { keys } from "@/api/keys"
 import { queryClient, useAgents } from "@/api/queries"
@@ -11,6 +9,7 @@ import { showTickets, type TicketsData } from "@/api/tickets-view"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { RunsFeedSkeleton } from "@/components/runs-feed"
 import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
 import { agentGrid, recentGrid } from "@/routes/home"
 import {
   heroGrid,

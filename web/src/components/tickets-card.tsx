@@ -1,7 +1,6 @@
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { useQueryClient } from "@tanstack/react-query"
 import { CatchBoundary, Link } from "@tanstack/react-router"
-import { cn } from "cn"
 import {
   ArrowUpRightIcon,
   ChevronDownIcon,
@@ -49,6 +48,7 @@ import {
 } from "@/components/ui/collapsible"
 import { Textarea } from "@/components/ui/textarea"
 import { useMinute } from "@/hooks/use-minute"
+import { cn } from "@/lib/utils"
 
 import type { ApiTicket } from "@platform/http/api-types"
 
