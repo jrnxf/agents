@@ -58,7 +58,12 @@ import {
   setPullRequest,
 } from "../db/github-writes"
 import { getRepositoryNetwork } from "../db/repository-networks"
-import { appendServiceEvents, type RunRecord, type RunTicket } from "../db/runs"
+import {
+  appendServiceEvents,
+  getRun,
+  type RunRecord,
+  type RunTicket,
+} from "../db/runs"
 import {
   getWorkspace,
   insertWorkspace,
@@ -100,10 +105,13 @@ import {
   type ExpectedImage,
 } from "../sandbox/image-fit"
 import {
+  DEFAULT_NETWORK,
   egressNetwork,
+  lowerNetwork,
   runNetwork,
   type NetworkLevel,
 } from "../sandbox/network"
+import { copySourceOf } from "./chain"
 
 import type { Db } from "../db/pool"
 import type { Agent, ToolSandbox } from "../define"
@@ -111,6 +119,31 @@ import type { GitHubClient } from "../github/app"
 import type { SandboxEvent, SandboxState, StoredEvent } from "../runtime/events"
 
 const dayMs = 24 * 60 * 60 * 1000
+
+/**
+ * The level that caps a run with this row, or null when the row is of
+ * another repository. A row from before its level ran at the default.
+ */
+function rowLevel(row: RunWorkspace, repository: string): NetworkLevel | null {
+  if (
+    row.repository !== null &&
+    row.repository.toLowerCase() !== repository.toLowerCase()
+  ) {
+    return null
+  }
+  return row.network ?? DEFAULT_NETWORK
+}
+
+/** The runs just before a run: the run that it copies and the run that it retries. */
+function runsBefore(
+  run: Pick<RunRecord, "trigger" | "retryOf" | "continues">,
+): string[] {
+  const ids: string[] = []
+  for (const id of [copySourceOf(run), run.retryOf]) {
+    if (id !== null && !ids.includes(id)) ids.push(id)
+  }
+  return ids
+}
 
 /** The sandbox of one run, as a tool sees it (M4 6.4). */
 export function bindSandbox(
@@ -440,6 +473,35 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     }
   }
 
+  /**
+   * The lowest level of the runs before a run with no row (M4 6.15, D26):
+   * the run that it copies (a step retry or a follow-up) and the run that it
+   * retries. A run before that wrote no row passes the walk on to the runs
+   * before it. Null for a new chat.
+   */
+  async function levelBefore(
+    run: Pick<RunRecord, "id" | "trigger" | "retryOf" | "continues">,
+    repository: string,
+  ): Promise<NetworkLevel | null> {
+    let cap: NetworkLevel | null = null
+    const seen = new Set<string>([run.id])
+    const queue = runsBefore(run)
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      const row = await getWorkspace(db, id)
+      if (row !== null) {
+        const level = rowLevel(row, repository)
+        if (level !== null)
+          cap = cap === null ? level : lowerNetwork(cap, level)
+        continue
+      }
+      const earlier = await getRun(db, id)
+      if (earlier !== null) queue.push(...runsBefore(earlier))
+    }
+    return cap
+  }
+
   return {
     async open(run, agent, options = {}) {
       const { workspace } = agent
@@ -473,11 +535,19 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         )
       }
       // Read at each start and each resume, so a lower level applies at the
-      // next resume of a run that waits.
-      const network = runNetwork(
+      // next resume of a run that waits. A raise applies only to a new run
+      // (M4 6.15, D26): a resume, a retry or a follow-up keeps at most the
+      // level of the run before it, so a chat never gets more network than
+      // it had.
+      const level = runNetwork(
         await getRepositoryNetwork(db, repository),
         workspace.maxNetwork,
       )
+      const cap =
+        known === null
+          ? await levelBefore(run, repository)
+          : rowLevel(known, repository)
+      const network = cap === null ? level : lowerNetwork(level, cap)
       if (egress === undefined && network !== "none") {
         throw new Error(
           `The service has no egress proxy, so a run at network level ${network} cannot run.`,
@@ -531,6 +601,9 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
             ? { sessionId: source.sessionId }
             : {}),
           ...(recorded === null ? {} : { github: recorded }),
+          // With the row, so a stop before the next write cannot lose the
+          // cap of the next resume.
+          network,
         })
       }
       if (row.network !== network) {
