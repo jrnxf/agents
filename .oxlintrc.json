@@ -50,7 +50,7 @@
       "error",
       { "fixStyle": "inline-type-imports" }
     ],
-    "typescript/no-non-null-assertion": "warn",
+    "typescript/no-non-null-assertion": "error",
     "typescript/no-explicit-any": "error",
     "typescript/ban-ts-comment": "error",
     "typescript/prefer-for-of": "error",

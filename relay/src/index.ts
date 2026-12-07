@@ -99,8 +99,8 @@ async function isSigned(
     false,
     ["verify"],
   )
-  const signature = Uint8Array.from(hex.match(/../g)!, (pair) =>
-    Number.parseInt(pair, 16),
+  const signature = Uint8Array.from({ length: hex.length / 2 }, (_, at) =>
+    Number.parseInt(hex.slice(at * 2, at * 2 + 2), 16),
   )
   // `verify` compares in constant time. A comparison of two strings does not.
   const matches = await crypto.subtle.verify("HMAC", key, signature, body)

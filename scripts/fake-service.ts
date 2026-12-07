@@ -114,7 +114,10 @@ async function writeNoResult(dir: string): Promise<void> {
     m.type === "stream_event" &&
     (m.event as { type?: string }).type === "content_block_delta"
   const firstDelta = text.findIndex(isDelta)
-  const delta = structuredClone(text[firstDelta]!) as {
+  const recorded = text[firstDelta]
+  if (recorded === undefined)
+    throw new Error("The text recording has no delta.")
+  const delta = structuredClone(recorded) as {
     event: { delta: { text: string } }
   }
   delta.event.delta.text = noResultText

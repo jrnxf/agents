@@ -1168,9 +1168,9 @@ function parseRaw(output: string): ChangedFile[] {
   const parts = output.split("\0")
   const files: ChangedFile[] = []
   for (let index = 0; index + 1 < parts.length; index += 2) {
-    const meta = parts[index]!
-    const path = parts[index + 1]!
-    if (meta === "") continue
+    const meta = parts[index]
+    const path = parts[index + 1]
+    if (meta === undefined || path === undefined || meta === "") continue
     const [oldMode, newMode, , blob, letter] = meta.slice(1).split(" ")
     if (oldMode === SUBMODULE || newMode === SUBMODULE) {
       throw new ToolError(
@@ -1206,10 +1206,20 @@ function parseNumstat(
     { added: number | null; removed: number | null }
   >()
   for (const entry of output.split("\0")) {
-    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(entry)
-    if (!match) continue
-    const count = (value: string) => (value === "-" ? null : Number(value))
-    lines.set(match[3]!, { added: count(match[1]!), removed: count(match[2]!) })
+    const [, added, removed, path] =
+      /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(entry) ?? []
+    if (added === undefined || removed === undefined || path === undefined) {
+      continue
+    }
+    lines.set(path, {
+      added: numstatCount(added),
+      removed: numstatCount(removed),
+    })
   }
   return lines
+}
+
+// A count of `--numstat`, or null for the `-` of a binary file.
+function numstatCount(value: string): number | null {
+  return value === "-" ? null : Number(value)
 }
