@@ -831,7 +831,7 @@ Added on 2026-12-06. The owner gave the go for this section on 2026-12-06. Built
 - At `full`, the proxy also refuses a host name with no dot. Its route accepts a looser pattern than `platform/sandbox/hosts.ts`, because Envoy refuses a larger RE2 program. DNS and the address filter refuse the rest.
 - A handoff whose repository the owner changes in the picker starts a run that names no source run, because the source run suggested another repository (6.16).
 - The run page shows the repository of a run in the popover of its Sandbox chip, after the sandbox starts.
-- Open point: when the owner raises the level of a repository, a run that waits gets the new level at its next resume. The owner decides if a raise applies to new runs only.
+- A raise of the level of a repository applies only to a new run. A resume, a retry or a follow-up keeps at most the level of the run before it (D26).
 
 Before it, the builder agent worked on one fixed repository, and its network reached one host. A task for another repository, or a task that needed a host off the list, failed or ended with "no change". Labels on the issues of another repository started nothing. The owner wants one builder agent for all projects. This section builds D19 and gives each repository a network level.
 
