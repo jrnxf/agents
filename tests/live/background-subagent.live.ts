@@ -93,17 +93,19 @@ function marker(runId: string): string {
   return String(found.stdout).trim().replace(/\n/g, " | ")
 }
 
+// A hook that logs each call.
+const logHook = async (hook: { hook_event_name: string }) => {
+  const one = hook as Record<string, unknown>
+  trace.push(
+    `${at()} hook ${hook.hook_event_name} ${String(one.tool_name ?? "")} agent=${String(one.agent_id ?? "-")}`,
+  )
+  return {}
+}
+
 // The query of the SDK with a hook that logs each call, and a log of each
 // raw message.
 const traced: typeof query = (input) => {
   const options: Options = input.options ?? {}
-  const logHook = async (hook: { hook_event_name: string }) => {
-    const one = hook as Record<string, unknown>
-    trace.push(
-      `${at()} hook ${hook.hook_event_name} ${String(one.tool_name ?? "")} agent=${String(one.agent_id ?? "-")}`,
-    )
-    return {}
-  }
   const hooks = { ...options.hooks }
   for (const name of ["PreToolUse", "PostToolUse", "SubagentStop"] as const) {
     hooks[name] = [...(hooks[name] ?? []), { hooks: [logHook] }]

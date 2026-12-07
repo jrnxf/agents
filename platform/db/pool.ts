@@ -49,10 +49,10 @@ export function createDb(
   // `pool.end` returns before its connections are closed. A server that stops
   // then ends them itself, and the pool reports an error for each.
   let connections = 0
-  let allClosed: () => void = () => undefined
+  let allClosed: (() => void) | undefined
   pool.on("connect", () => connections++)
   pool.on("remove", () => {
-    if (--connections === 0) allClosed()
+    if (--connections === 0) allClosed?.()
   })
   return {
     pool,

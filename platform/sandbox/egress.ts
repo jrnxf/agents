@@ -281,6 +281,11 @@ export type Egress = {
 
 type Result = { exitCode: number; stdout: string; stderr: string }
 
+// The name of the Envoy container of a run.
+function proxyName(runId: string): string {
+  return `${EGRESS_PREFIX}${runId}`
+}
+
 export function createEgress(options: EgressOptions): Egress {
   const binary = options.binary ?? "podman"
   const instanceLabel = `${INSTANCE_LABEL}=${checkInstance(options.instance)}`
@@ -310,21 +315,19 @@ export function createEgress(options: EgressOptions): Egress {
     return join(options.dir, runId)
   }
 
-  const name = (runId: string) => `${EGRESS_PREFIX}${runId}`
-
   async function running(runId: string): Promise<boolean> {
     const result = await podman([
       "container",
       "inspect",
       "--format",
       "{{.State.Running}}",
-      name(runId),
+      proxyName(runId),
     ])
     return result.exitCode === 0 && result.stdout.trim() === "true"
   }
 
   async function removeContainer(runId: string): Promise<void> {
-    await ok(runId, ["rm", "--force", "--ignore", "--time=0", name(runId)])
+    await ok(runId, ["rm", "--force", "--ignore", "--time=0", proxyName(runId)])
   }
 
   /** Waits for the socket, or for the container to end. */
@@ -337,7 +340,7 @@ export function createEgress(options: EgressOptions): Egress {
       if (Date.now() > deadline) break
       await Bun.sleep(50)
     }
-    const logs = await podman(["logs", "--tail=20", name(runId)])
+    const logs = await podman(["logs", "--tail=20", proxyName(runId)])
     await removeContainer(runId)
     throw new Error(
       `The egress proxy of run ${runId} did not start: ${(logs.stdout + logs.stderr).trim()}`,
@@ -379,7 +382,7 @@ export function createEgress(options: EgressOptions): Egress {
       await ok(runId, [
         "run",
         "--detach",
-        `--name=${name(runId)}`,
+        `--name=${proxyName(runId)}`,
         "--label",
         instanceLabel,
         "--network=host",

@@ -252,7 +252,7 @@ function play(
   // runner.
   const steers: UndeliveredSteer[] = []
   const settled = new Map<string, "read" | "removed">()
-  let wake: () => void = () => {}
+  let wake: (() => void) | undefined
   let interrupting: Promise<void> | null = null
   const { container } = input
   let child: AttachedProcess | null = null
@@ -403,7 +403,7 @@ function play(
         )
         child.once("exit", () => {
           childGone = true
-          wake()
+          wake?.()
         })
       }
       const results = messages.filter((m) => m.type === "result")
@@ -568,7 +568,7 @@ function play(
       if (!live) return Promise.resolve()
       live = false
       interrupted = true
-      wake()
+      wake?.()
       interrupting = done.then(() => {})
       return interrupting
     },

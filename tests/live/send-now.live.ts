@@ -169,11 +169,12 @@ test("Send now during a tool call ends the turn, and the queued steers run next"
   expect(run.state).toBe("succeeded")
   // The cut ended the turn long before the 15 s sleep of the tool.
   const next = calls.find((call) => bodyText(call).includes("STEER-ONE"))
-  expect(next).toBeDefined()
-  expect(next!.at - sentAt).toBeLessThan(10_000)
+  if (next === undefined) throw new Error("No call holds the first steer.")
+  expect(next.at - sentAt).toBeLessThan(10_000)
   // The steers run in the session of the cut turn, in order, and the tool
   // never gave its output.
-  const last = calls.at(-1)!
+  const last = calls.at(-1)
+  if (last === undefined) throw new Error("The model got no call.")
   const text = bodyText(last)
   expect(text).toContain("TOOLSLOW")
   expect(text.indexOf("STEER-ONE")).toBeLessThan(text.indexOf("STEER-TWO"))

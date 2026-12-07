@@ -53,8 +53,12 @@ function outcomeLine(
   deliveryId: string | null,
   outcome: ReceiveOutcome["kind"] | "error",
 ): string {
-  const shown = (id: string) => (loggable.test(id) ? id : "(not shown)")
-  return `Delivery: agent ${shown(agentId)}, id ${shown(deliveryId ?? "")}, outcome ${outcome}.`
+  return `Delivery: agent ${shownId(agentId)}, id ${shownId(deliveryId ?? "")}, outcome ${outcome}.`
+}
+
+// An id goes into the log only when it has a safe form.
+function shownId(id: string): string {
+  return loggable.test(id) ? id : "(not shown)"
 }
 
 export function signBody(secret: string, body: Uint8Array): string {

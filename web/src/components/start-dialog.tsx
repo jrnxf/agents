@@ -150,8 +150,10 @@ export function StartDialog() {
                             agents.length) %
                           agents.length
                 if (to === undefined) return
+                const next = agents[to]
+                if (next === undefined) return
                 e.preventDefault()
-                setAgentId(agents[to]!.id)
+                setAgentId(next.id)
                 start.reset()
                 const radios = e.currentTarget.querySelectorAll<HTMLElement>(
                   "[role=radio]:not(:disabled)",

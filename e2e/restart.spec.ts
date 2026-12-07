@@ -67,7 +67,11 @@ test("every run and every step is still in the UI after a restart", async ({
   request,
 }) => {
   test.setTimeout(90_000)
-  const runs = await Promise.all([startRun(request), startRun(request)])
+  const [first, second] = await Promise.all([
+    startRun(request),
+    startRun(request),
+  ])
+  const runs = [first, second]
   await Promise.all(runs.map((id) => waitForState(request, id, "succeeded")))
 
   // What the UI shows before the restart: the turns of each run, and the
@@ -80,7 +84,7 @@ test("every run and every step is still in the UI after a restart", async ({
     await expect(steps.first()).toBeVisible()
     before.set(id, await steps.allInnerTexts())
   }
-  expect(before.get(runs[0]!)!.length).toBeGreaterThan(1)
+  expect(before.get(first)?.length).toBeGreaterThan(1)
 
   await service.restart()
 

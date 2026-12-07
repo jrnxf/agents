@@ -395,7 +395,11 @@ function fitDiff(allCommits: Commit[], total: number, allFiles: File[]) {
 
   const files: { path: string; status: string; patch?: string }[] = []
   // The patches that can get more room than the mark of a cut.
-  const patches: { at: number; patch: string; more: number }[] = []
+  const patches: {
+    file: { patch?: string }
+    patch: string
+    more: number
+  }[] = []
   for (const file of allFiles) {
     const entry = {
       path: file.filename,
@@ -407,7 +411,7 @@ function fitDiff(allCommits: Commit[], total: number, allFiles: File[]) {
     room -= jsonSize(entry) + 1
     if (file.patch != null) {
       patches.push({
-        at: files.length,
+        file: entry,
         patch: file.patch,
         more: jsonSize(file.patch) - jsonSize(patchMark),
       })
@@ -417,10 +421,10 @@ function fitDiff(allCommits: Commit[], total: number, allFiles: File[]) {
 
   let cutPatches = 0
   patches.sort((a, b) => a.more - b.more)
-  for (const [index, { at, patch, more }] of patches.entries()) {
+  for (const [index, { file, patch, more }] of patches.entries()) {
     const share = Math.floor(room / (patches.length - index))
     const whole = more <= share
-    files[at]!.patch = whole ? patch : startThatFits(patch, share) + patchMark
+    file.patch = whole ? patch : startThatFits(patch, share) + patchMark
     room -= whole ? more : share
     if (!whole) cutPatches++
   }
@@ -459,6 +463,10 @@ const ref = z
   .max(200)
   .regex(/^(?!.*\.\.)[^\s:]+$/, "must be one commit id, branch or tag")
 
+function unreadableAnswer(): Error {
+  return new Error("GitHub gave an answer that the tool cannot read.")
+}
+
 export function createDiffTool(options: GitHubContentToolOptions = {}) {
   const getClient = clientOf(options)
 
@@ -485,15 +493,13 @@ export function createDiffTool(options: GitHubContentToolOptions = {}) {
         throw refusal(response.status, `${range} in ${repo}`)
       }
       const body: unknown = await response.json().catch(() => null)
-      const unreadable = () =>
-        new Error("GitHub gave an answer that the tool cannot read.")
       if (base === undefined) {
         const answer = oneCommitAnswer.safeParse(body)
-        if (!answer.success) throw unreadable()
+        if (!answer.success) throw unreadableAnswer()
         return fitDiff([answer.data], 1, answer.data.files)
       }
       const answer = compareAnswer.safeParse(body)
-      if (!answer.success) throw unreadable()
+      if (!answer.success) throw unreadableAnswer()
       const { commits, total_commits, files } = answer.data
       return fitDiff(commits, total_commits, files)
     },
