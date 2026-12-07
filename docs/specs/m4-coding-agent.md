@@ -822,7 +822,7 @@ It works when:
 
 ### 6.15 The repository and the network level of a run
 
-Added on 2026-12-06. The owner gave the go for this section on 2026-12-06. Built on 2026-12-06 and 2026-12-07, except the workflow warning below (S12), which is step 5 of 16.2 and is not built. Web search on a run at `full` (step 4) is built, and so are the GitHub reads of 6.16 (step 3). The build differs from the draft in these points:
+Added on 2026-12-06. The owner gave the go for this section on 2026-12-06. Built on 2026-12-06 and 2026-12-07, with the workflow warning below (S12) as step 5 of 16.2. Web search on a run at `full` (step 4) is built, and so are the GitHub reads of 6.16 (step 3). The build differs from the draft in these points:
 
 - A queued run keeps its repository in `runs.repository`, because it needs the repository before its sandbox starts.
 - A fixed `workspace.repository` wins over a repository that a start names, with no error. That holds at the start and at the open of the workspace.
@@ -898,7 +898,7 @@ Who sets it. Only the owner, in the web app. No route lets a run or a tool chang
 
 When it applies. The service reads the level at each start and each resume of the sandbox. So a lower level applies at the next resume of a run that waits. A run that starts from `issueLabel` or a ticket uses the level of its repository, as a start from the form does. The workspace row keeps the level of the last start, and the run page shows it beside the repository. When a resume changes the level, the transcript gets one line. The network line of the prompt (6.10) names the level.
 
-The workflow warning (S12). When the form picks a repository, it warns when that repository has a workflow that runs on `push`, `pull_request` or `pull_request_target` and names a secret other than `GITHUB_TOKEN`. A pull request of the agent comes from a branch of the same repository, so those workflows run with their secrets before the owner reviews. The warning names the files: "2 workflows of `owner/name` run with secrets on a pull request: `ci.yml`, `deploy.yml`." It does not block the start. The service reads the files of `.github/workflows/` on the default branch with a Contents: read token, and scans the text. No model reads them. The scan is a text match, not a YAML parse, so it can warn too often, and the warning says "may". The service keeps the answer for each repository and head commit.
+The workflow warning (S12). When the form picks a repository, it warns when that repository has a workflow that runs on `push`, `pull_request`, `pull_request_target`, `create` or `workflow_run` and names a secret other than `GITHUB_TOKEN`. A pull request of the agent comes from a branch of the same repository, so those workflows run with their secrets before the owner reviews. A `push` with a `branches` filter that no `agent/` branch matches does not count, so a deploy on `main` does not warn. The warning is a line under the network line: "Workflows: 2 may use secrets on a pull request." The first file and a count of the others sit at its end, and a popover lists all the files. It does not block the start. When no workflow warns, the line says so. When GitHub fails, the line says that the check failed, with "Try again". The service reads the files of `.github/workflows/` on the default branch with a Contents: read token, and scans the text. No model reads them. The scan is a text match, not a YAML parse, so it can warn too often, and the warning says "may". The service keeps the answer for each repository and head commit, in memory.
 
 It works when:
 

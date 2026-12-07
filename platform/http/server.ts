@@ -68,9 +68,9 @@ export type ServerDeps = {
   // The skill lists, shared with the executor for the lists of live runs.
   // With none, the routes have no mirror and answer 503.
   skills?: SkillLists
-  // The repository list of the start form (M4 6.15). With none, the GitHub
-  // App is not set up, and the list gets 503.
-  github?: Pick<GitHubClient, "repositories">
+  // The repository list and the workflow warning of the start form (M4
+  // 6.15). With none, the GitHub App is not set up, and both get 503.
+  github?: Pick<GitHubClient, "repositories" | "request">
 }
 
 export type ServerOptions = {
