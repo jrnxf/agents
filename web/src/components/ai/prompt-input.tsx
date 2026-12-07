@@ -71,7 +71,10 @@ export function PromptInputTextarea({
       name="message"
       rows={1}
       className={cn(
-        "field-sizing-content max-h-48 min-h-12 px-4 pt-3.5 pb-1 text-[0.9375rem] leading-6 placeholder:text-muted-foreground/80",
+        // The base field is 16px, and 14px from md. A touch screen keeps
+        // 16px at every width: iOS zooms the page when a field under 16px
+        // takes the focus, and the zoom stays after the keyboard goes.
+        "field-sizing-content max-h-48 min-h-12 px-4 pt-3.5 pb-1 leading-6 placeholder:text-muted-foreground/80 md:text-base pointer-fine:md:text-sm",
         className,
       )}
       onKeyDown={(e) => {

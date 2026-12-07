@@ -19,9 +19,26 @@ import { RunView } from "@/components/run/run-view"
 const EARLIER_WAIT_MS = 3_000
 
 /** The run screen. It reads the run row from the API and the steps from the stream. */
-export function RunPage({ runId }: { runId: string }) {
+export function RunPage({
+  runId,
+  outgoing = false,
+  onReady,
+}: {
+  runId: string
+  /** The thread moves on to a newer run, which loads behind this one. */
+  outgoing?: boolean
+  /** Runs once the page shows the run, not its skeleton. */
+  onReady?: () => void
+}) {
   // The stream keeps its state, so a new run id needs a new component.
-  return <RunPageBody key={runId} runId={runId} />
+  return (
+    <RunPageBody
+      key={runId}
+      runId={runId}
+      outgoing={outgoing}
+      onReady={onReady}
+    />
+  )
 }
 
 /**
@@ -32,11 +49,46 @@ export function RunPage({ runId }: { runId: string }) {
  */
 export function ThreadPage({ threadId }: { threadId: string }) {
   const first = useSuspenseRun(threadId)
+  const tip = threadRunOf(first.data, threadId)
+  // The run on screen. When the thread moves on (a follow-up), the new run
+  // loads behind it, and the swap waits until the new run can show. So the
+  // page never drops to a skeleton, and the composer never goes away.
+  const [shown, setShown] = React.useState({ threadId, runId: tip })
+  const current = shown.threadId === threadId ? shown.runId : tip
+  const runIds = current === tip ? [tip] : [current, tip]
   return (
-    // The row of a new run loads after the move, so its skeleton shows.
-    <React.Suspense fallback={<RunSkeleton />}>
-      <RunPage runId={threadRunOf(first.data, threadId)} />
-    </React.Suspense>
+    <div className="relative h-full min-h-0">
+      {runIds.map((runId) => {
+        const behind = runId !== current
+        return (
+          // One key per run, so the run that loaded behind keeps its state
+          // when it comes to the front.
+          <div
+            key={runId}
+            inert={runId !== tip}
+            aria-hidden={behind || undefined}
+            className={behind ? "invisible absolute inset-0" : "h-full min-h-0"}
+          >
+            <React.Suspense fallback={behind ? null : <RunSkeleton />}>
+              <RunPage
+                runId={runId}
+                outgoing={runId !== tip}
+                onReady={
+                  behind
+                    ? () =>
+                        setShown((now) =>
+                          now.threadId === threadId && now.runId === runId
+                            ? now
+                            : { threadId, runId },
+                        )
+                    : undefined
+                }
+              />
+            </React.Suspense>
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
@@ -52,7 +104,15 @@ export function threadRunOf(
   return first.tip ?? first.chain.at(-1)?.id ?? threadId
 }
 
-function RunPageBody({ runId }: { runId: string }) {
+function RunPageBody({
+  runId,
+  outgoing,
+  onReady,
+}: {
+  runId: string
+  outgoing: boolean
+  onReady: (() => void) | undefined
+}) {
   const client = useQueryClient()
   // The route loader fetched both, so these do not suspend on a normal open.
   const run = useSuspenseRun(runId)
@@ -99,16 +159,6 @@ function RunPageBody({ runId }: { runId: string }) {
     if (spendUsd > 0) void refresh(client, keys.run(runId))
   }, [spendUsd, client, runId])
 
-  if (connection === "not_found") {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <PageHeader title="Run" />
-        <p className="px-6 py-5 text-[0.8125rem] text-muted-foreground">
-          This run was not found.
-        </p>
-      </div>
-    )
-  }
   // The steps come from the stream. Until its first frame, the transcript
   // would be empty and then jump, so the skeleton holds the place.
   // An earlier run sends all its events, then `end`. The chat shows once
@@ -122,12 +172,25 @@ function RunPageBody({ runId }: { runId: string }) {
       stream?.view.ended === true || stream?.connection === "not_found"
     return rowDone && streamDone
   })
-  if (
-    (connection === "connecting" && view.lastSeq === 0) ||
-    (!earlierReady && !waited)
-  ) {
-    return <RunSkeleton />
+  const loading =
+    connection !== "not_found" &&
+    ((connection === "connecting" && view.lastSeq === 0) ||
+      (!earlierReady && !waited))
+  React.useEffect(() => {
+    if (!loading) onReady?.()
+  }, [loading, onReady])
+
+  if (connection === "not_found") {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <PageHeader title="Run" />
+        <p className="px-6 py-5 text-[0.8125rem] text-muted-foreground">
+          This run was not found.
+        </p>
+      </div>
+    )
   }
+  if (loading) return <RunSkeleton />
   const earlier = new Map(
     earlierIds.flatMap((id, index) => {
       const stream = streams.get(id)
@@ -147,7 +210,13 @@ function RunPageBody({ runId }: { runId: string }) {
         view={view}
         agentModel={agent?.kind === "agent" ? agent.model : null}
         connection={connection}
-        chat={{ chain: run.data.chain, tip: run.data.tip, earlier }}
+        // A run that the thread leaves keeps its composer until the swap, so
+        // the bottom of the page does not move.
+        chat={{
+          chain: run.data.chain,
+          tip: outgoing ? runId : run.data.tip,
+          earlier,
+        }}
       />
     </div>
   )
