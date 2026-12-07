@@ -66,16 +66,6 @@ export type FakeService = {
   stop(): Promise<void>
 }
 
-// The origin check of the service needs the port in the config, so the port
-// must be known before the server starts. A short bind finds a free one.
-async function freePort(): Promise<number> {
-  const probe = Bun.serve({ port: 0, fetch: () => new Response("") })
-  const port = probe.port
-  if (port === undefined) throw new Error("No free port")
-  await probe.stop(true)
-  return port
-}
-
 async function recordedLines(dir: string, name: string): Promise<string[]> {
   const text = await readFile(join(dir, `${name}.jsonl`), "utf8")
   return text.split("\n").filter((line) => line.trim() !== "")
@@ -287,6 +277,8 @@ function fixtureRunner(
 
 type App = {
   readonly url: string
+  /** The bound port: the system picks it when the start asked for 0. */
+  readonly port: number
   stop(): Promise<void>
 }
 
@@ -306,8 +298,9 @@ async function startApp(
   try {
     const config = loadConfig({
       DATABASE_URL: databaseUrl,
-      PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
-      LISTEN_PORT: String(port),
+      // The origin check takes the local hosts at the bound port, so the
+      // public origin is a name that no request uses.
+      PUBLIC_ORIGIN: "http://fake-service.invalid",
       // The Usage screen needs a cap to show the agent plan dollars against.
       AGENT_PLAN_USD_PER_WEEK: "20",
     })
@@ -330,8 +323,12 @@ async function startApp(
       ),
       liveRunLimit: config.liveRunLimit,
     })
+    // The server binds the port itself. A port that a probe found and closed
+    // can go to another process before the bind, as to the Postgres of the
+    // same start or to a parallel browser worker.
     server = startServer({
       config,
+      port,
       deps: { registry, db, executor },
       staticDir: options.staticDir ?? join(import.meta.dir, "../web/dist"),
     })
@@ -353,6 +350,7 @@ async function startApp(
   const running = { server, db, executor, triggers, ticketChanges }
   return {
     url: running.server.url,
+    port: running.server.port,
     async stop() {
       // The queue stops first, so no slot starts a run during the stop.
       await running.triggers.stop()
@@ -369,7 +367,6 @@ async function startApp(
 export async function startFakeService(
   options: FakeServiceOptions,
 ): Promise<FakeService> {
-  const port = options.port ?? (await freePort())
   // The recordings, plus the streams that this file writes next to them.
   const fixtureDir = await mkdtemp(join(tmpdir(), "fake-service-"))
   const postgres = await startPostgres().catch(async (error: unknown) => {
@@ -382,7 +379,7 @@ export async function startFakeService(
     await writeTwoApproved(fixtureDir)
     await writeNoResult(fixtureDir)
     await writePrAgent(fixtureDir)
-    app = await startApp(postgres.url, port, fixtureDir, options)
+    app = await startApp(postgres.url, options.port ?? 0, fixtureDir, options)
   } catch (error) {
     await postgres.stop()
     await rm(fixtureDir, { recursive: true, force: true })
@@ -391,6 +388,10 @@ export async function startFakeService(
   return {
     url: app.url,
     async restart() {
+      // The same port, so an open page and its url stay right. Another process
+      // can still take the port between the stop and the new bind, as with a
+      // restart of the real service. That window is short and rare.
+      const { port } = app
       await app.stop()
       app = await startApp(postgres.url, port, fixtureDir, options)
     },
