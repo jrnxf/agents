@@ -870,7 +870,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     egress: deps.egress,
     now: clock,
     log,
-    onWorkspaceChange: (runId) => void workspaceChanged(runId),
+    onWorkspaceChange: workspaceChanged,
   })
   function noticeWorkspace(run: { id: string; agentId: string }): void {
     const notice: ExecutorNotice = {
