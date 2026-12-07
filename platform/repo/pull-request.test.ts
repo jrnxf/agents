@@ -345,6 +345,7 @@ describe("a stop during the GitHub writes of pr.open", () => {
     )
     expect(await repo.openPullRequest(work, text, call, stop.signal)).toEqual({
       url: "https://github.com/example/repo/pull/5",
+      action: "opened",
     })
   })
 })

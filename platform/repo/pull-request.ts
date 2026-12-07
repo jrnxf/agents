@@ -458,7 +458,7 @@ export function createRunRepository(
         `The pull request #${opened.number} opened, but the branch has a commit that this chat did not make. Tell the owner.`,
       )
     }
-    return { url: opened.url }
+    return { url: opened.url, action: "opened" }
   }
 
   // The create mode (M4 6.7, with the write record of 5.8). It never moves a
