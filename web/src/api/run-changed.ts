@@ -51,9 +51,10 @@ export function runChanged(client: QueryClient, change: RunChange = {}): void {
 
 /**
  * Marks stale what a change of the workspace row of a run can show in: the
- * run (with the runs of its chat, as each has its own query), the feeds,
- * whose failed rows say if a retry can copy the volume, and the machine,
- * which lists the live sandboxes and the disk. The state, the cost and the
+ * row of that run, the feeds, whose failed rows say if a retry can copy the
+ * volume, and the machine, which lists the live sandboxes and the disk. A
+ * chat page reads each of its runs with the query of that run, so the row
+ * of a source run loads again there too. The state, the cost and the
  * store of the run did not change, so the rest of `runChanged` stays.
  */
 export function workspaceChanged(

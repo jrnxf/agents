@@ -1196,8 +1196,9 @@ export function useChainStreams(
 /**
  * The live runs: queued, running and waiting. `onRunChange` runs for each
  * `run` frame, so the caller can refresh its stored lists. A `workspace`
- * frame refreshes the caches that show the workspace. `onResync` runs for each snapshot after the first: runs that
- * ended while the stream was down sent no `run` frame.
+ * frame refreshes the caches that show the workspace. `onResync` runs for
+ * each snapshot after the first: runs that ended while the stream was down
+ * sent no `run` frame.
  */
 export function useLiveRuns(
   onRunChange?: (run: { id: string; agentId: string }) => void,
