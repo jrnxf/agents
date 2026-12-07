@@ -520,6 +520,26 @@ function mirrorPath(dir: string, repository: string): string {
   return resolve(dir, owner, `${name}.git`)
 }
 
+// A git failure after the fetch, such as a kill for memory, reaches the
+// model with its reason, so it can make the change smaller.
+function readFailed(error: unknown): never {
+  if (error instanceof GitError) {
+    throw new ToolError(
+      `The service could not read the commits of the workspace: ${error.message}`,
+    )
+  }
+  throw error
+}
+
+// The ref of the work of one call. A later call of the run gets its own.
+const callRef = ({ runId, callId }: ReceiveKey) =>
+  `refs/calls/${runId}/${callId}`
+
+// The ref of each commit that the run imported. The approval names a
+// commit, and this ref keeps it in the mirror whatever a later call does.
+const importRef = (runId: string, commit: string) =>
+  `refs/imports/${runId}/${commit}`
+
 export function createMirrors(options: MirrorOptions): Mirrors {
   const {
     dir,
@@ -677,14 +697,6 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         { timeoutMs, signal, scope, ...(input === undefined ? {} : { input }) },
       )
 
-  // The ref of the work of one call. A later call of the run gets its own.
-  const callRef = ({ runId, callId }: ReceiveKey) =>
-    `refs/calls/${runId}/${callId}`
-  // The ref of each commit that the run imported. The approval names a
-  // commit, and this ref keeps it in the mirror whatever a later call does.
-  const importRef = (runId: string, commit: string) =>
-    `refs/imports/${runId}/${commit}`
-
   async function receive(
     key: ReceiveKey,
     bundle: Uint8Array,
@@ -727,17 +739,6 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     } catch (error) {
       return readFailed(error)
     }
-  }
-
-  // A git failure after the fetch, such as a kill for memory, reaches the
-  // model with its reason, so it can make the change smaller.
-  function readFailed(error: unknown): never {
-    if (error instanceof GitError) {
-      throw new ToolError(
-        `The service could not read the commits of the workspace: ${error.message}`,
-      )
-    }
-    throw error
   }
 
   // Step 3: what the service itself sees in the mirror. Nothing here runs in

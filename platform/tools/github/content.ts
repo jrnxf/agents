@@ -463,6 +463,10 @@ const ref = z
   .max(200)
   .regex(/^(?!.*\.\.)[^\s:]+$/, "must be one commit id, branch or tag")
 
+function unreadableAnswer(): Error {
+  return new Error("GitHub gave an answer that the tool cannot read.")
+}
+
 export function createDiffTool(options: GitHubContentToolOptions = {}) {
   const getClient = clientOf(options)
 
@@ -489,15 +493,13 @@ export function createDiffTool(options: GitHubContentToolOptions = {}) {
         throw refusal(response.status, `${range} in ${repo}`)
       }
       const body: unknown = await response.json().catch(() => null)
-      const unreadable = () =>
-        new Error("GitHub gave an answer that the tool cannot read.")
       if (base === undefined) {
         const answer = oneCommitAnswer.safeParse(body)
-        if (!answer.success) throw unreadable()
+        if (!answer.success) throw unreadableAnswer()
         return fitDiff([answer.data], 1, answer.data.files)
       }
       const answer = compareAnswer.safeParse(body)
-      if (!answer.success) throw unreadable()
+      if (!answer.success) throw unreadableAnswer()
       const { commits, total_commits, files } = answer.data
       return fitDiff(commits, total_commits, files)
     },

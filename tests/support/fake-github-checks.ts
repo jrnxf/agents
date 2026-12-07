@@ -101,6 +101,18 @@ export type CheckRoutesOptions = {
   until?: 900000001 | 900000002 | 900000003
 }
 
+const workflowRun = ({ commit, ci, time }: Entry) => ({
+  id: idsOf(commit).run,
+  workflow_id: ciWorkflowId,
+  name: "CI",
+  head_branch: "main",
+  head_sha: sha(commit),
+  status: "completed",
+  conclusion: ci,
+  updated_at: time,
+  head_repository: { full_name: checkRepo },
+})
+
 export function addCheckRoutes(
   github: FakeGitHub,
   options: CheckRoutesOptions = {},
@@ -132,18 +144,6 @@ export function addCheckRoutes(
       checkRuns: [checkRun],
     }
   }
-
-  const workflowRun = ({ commit, ci, time }: Entry) => ({
-    id: idsOf(commit).run,
-    workflow_id: ciWorkflowId,
-    name: "CI",
-    head_branch: "main",
-    head_sha: sha(commit),
-    status: "completed",
-    conclusion: ci,
-    updated_at: time,
-    head_repository: { full_name: checkRepo },
-  })
 
   github.route("check-suites/:id", ({ params }) => {
     const found = params.id === undefined ? null : suiteOf(params.id)
