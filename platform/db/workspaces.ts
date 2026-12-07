@@ -97,6 +97,8 @@ export async function insertWorkspace(
     repository?: string
     /** The GitHub record of the run that a copy continues or retries. */
     github?: Pick<RunWorkspace, "pullRequest" | "branchHead" | "pushedCommit">
+    /** The network level of the first start (M4 6.15). */
+    network?: NetworkLevel
   },
 ): Promise<RunWorkspace> {
   const rows = await run(
@@ -113,6 +115,7 @@ export async function insertWorkspace(
         pullRequest: workspace.github?.pullRequest ?? null,
         branchHead: workspace.github?.branchHead ?? null,
         pushedCommit: workspace.github?.pushedCommit ?? null,
+        network: workspace.network ?? null,
       })
       .returning(),
   )
