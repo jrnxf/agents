@@ -284,7 +284,7 @@ A run has a model and an effort. The start, the follow-up and the retry bodies c
 - The route allows an effort of `EffortLevel` (3.2).
 - `modelProxyRun` puts the run model first in the model list of the proxy, and `fixedContainerEnv` takes it.
 - `buildSandboxQueryOptions` sets `model` and `effort` from the run on every query: the start, the resume after a wait, the recovery and the follow-up. The effort does not stay in the session (spike 3).
-- A run with no effort sends none, and `claude` 2.1.332 then sends `medium`. The menu shows "medium (default)".
+- A run with no effort sends none, and `claude` 2.1.332 then sends `medium`. The menu shows "medium (default)" when the run before sent no effort. When it sent one, a follow-up or a retry keeps it, so the menu marks that effort "(this run)".
 - The menu of a live run shows its model and effort. A pick there applies to the next follow-up (the owner's answer to the model question).
 
 ### 5.7 Sandbox state
