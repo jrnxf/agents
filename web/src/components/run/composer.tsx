@@ -261,7 +261,10 @@ export function Composer({
       {
         onSuccess: ({ run: next }) => {
           clear()
-          void navigate({ to: "/runs/$runId", params: { runId: next.id } })
+          void navigate({
+            to: "/threads/$threadId",
+            params: { threadId: next.chain },
+          })
         },
       },
     )
@@ -749,7 +752,7 @@ export function Composer({
               variant="outline"
               onClick={() => startDialog.openFor(run.agentId)}
             >
-              Start a new chat
+              Start a new thread
             </Button>
           )}
         </p>

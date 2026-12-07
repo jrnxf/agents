@@ -3,7 +3,12 @@ import * as React from "react"
 
 import { earlierRuns } from "@/api/chat"
 import { keys } from "@/api/keys"
-import { runQuery, useSuspenseAgents, useSuspenseRun } from "@/api/queries"
+import {
+  runQuery,
+  useMarkThreadSeen,
+  useSuspenseAgents,
+  useSuspenseRun,
+} from "@/api/queries"
 import { refresh } from "@/api/refresh"
 import { useChainStreams, useRunStream } from "@/api/sse"
 import { RunSkeleton } from "@/app/skeletons"
@@ -17,6 +22,34 @@ const EARLIER_WAIT_MS = 3_000
 export function RunPage({ runId }: { runId: string }) {
   // The stream keeps its state, so a new run id needs a new component.
   return <RunPageBody key={runId} runId={runId} />
+}
+
+/**
+ * The thread screen: the tip of the thread, with the earlier runs above it.
+ * The id is the first run, and its row lists the runs of the thread. A new
+ * run of the thread refreshes that row, so the page moves to the new run and
+ * the link stays the same.
+ */
+export function ThreadPage({ threadId }: { threadId: string }) {
+  const first = useSuspenseRun(threadId)
+  return (
+    // The row of a new run loads after the move, so its skeleton shows.
+    <React.Suspense fallback={<RunSkeleton />}>
+      <RunPage runId={threadRunOf(first.data, threadId)} />
+    </React.Suspense>
+  )
+}
+
+/**
+ * The run that the thread page shows: the tip, which takes the next
+ * follow-up. A later run that ended with no step of its own is not the tip,
+ * as the composer shows only on the tip.
+ */
+export function threadRunOf(
+  first: { chain: readonly { id: string }[]; tip: string | null },
+  threadId: string,
+): string {
+  return first.tip ?? first.chain.at(-1)?.id ?? threadId
 }
 
 function RunPageBody({ runId }: { runId: string }) {
@@ -39,6 +72,18 @@ function RunPageBody({ runId }: { runId: string }) {
     const timer = setTimeout(() => setWaited(true), EARLIER_WAIT_MS)
     return () => clearTimeout(timer)
   }, [])
+  // The owner sees the thread after the newest run failed, so the thread
+  // leaves "Needs you" until a newer run fails. The page of the tip counts:
+  // a newest run that failed before its first step is not the tip.
+  const { mutate: markSeen } = useMarkThreadSeen()
+  const chain = run.data.run.chain
+  const newest = run.data.chain.at(-1)
+  const seesFailure =
+    newest?.state === "failed" &&
+    (newest.id === runId || run.data.tip === runId)
+  React.useEffect(() => {
+    if (seesFailure) markSeen(chain)
+  }, [seesFailure, chain, markSeen])
   const ended = view.ended
   React.useEffect(() => {
     // The run row holds the end time, the cost and the failed step. The live

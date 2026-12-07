@@ -122,7 +122,7 @@ function copyable(row: RunWorkspace | null): boolean {
 export function notNewest(): ChatRefusedError {
   return new ChatRefusedError(
     "not_newest",
-    "A later run of this chat goes on from it. Send the message to the newest run of the chat.",
+    "A later run of this thread goes on from it. Send the message to the newest run of the thread.",
   )
 }
 
@@ -159,7 +159,7 @@ export function checkRepository(
   if (row.repository === null || !worksOn(registry, run, row.repository)) {
     throw new ChatRefusedError(
       "repository_changed",
-      `The agent works on another repository now than this chat, or the chat is from before the service recorded its repository. ${next}`,
+      `The agent works on another repository now than this thread, or the thread is from before the service recorded its repository. ${next}`,
     )
   }
 }
@@ -208,7 +208,7 @@ function followUpRefusal(refusal: CopyRefusal): Error {
 function workspaceGone(): ChatRefusedError {
   return new ChatRefusedError(
     "workspace_gone",
-    "The workspace of the run is gone, so the chat cannot go on. Start a new run.",
+    "The workspace of the run is gone, so the thread cannot go on. Start a new run.",
   )
 }
 
@@ -234,7 +234,7 @@ export async function checkFollowUpIn(
   if (source.sessionId === null) {
     throw new ChatRefusedError(
       "no_session",
-      "The run failed before its session started, so the chat cannot go on. Start a new run.",
+      "The run failed before its session started, so the thread cannot go on. Start a new run.",
     )
   }
   return row

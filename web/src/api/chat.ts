@@ -200,7 +200,7 @@ export function chatTranscript(input: {
         id: own ? "followup" : `${run.id}:followup`,
         text: [
           continues === undefined
-            ? `Run #${run.number} continues the chat`
+            ? `Run #${run.number} continues the thread`
             : `Run #${run.number} continues run #${continues}`,
           timeLabel(run.startedAt ?? run.createdAt, now),
         ].join(" · "),
@@ -236,7 +236,7 @@ export function chatTranscript(input: {
     items.push({
       type: "marker",
       id: "chat-goes-on",
-      text: `The chat goes on in run #${goesOn.number}`,
+      text: `The thread goes on in run #${goesOn.number}`,
       link: { runId: goesOn.id, number: goesOn.number },
     })
   }

@@ -175,7 +175,7 @@ export function toApiRun(run: RunRecord): ApiRun {
   }
 }
 
-function toApiMissed(entry: MissedSlots): ApiMissedSlots {
+export function toApiMissed(entry: MissedSlots): ApiMissedSlots {
   return {
     id: entry.id,
     agentId: entry.agentId,
@@ -269,7 +269,11 @@ export function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
   )
 }
 
-function positiveInteger(name: string, value: string | null, max: number) {
+export function positiveInteger(
+  name: string,
+  value: string | null,
+  max: number,
+) {
   if (value === null) return undefined
   const number = Number(value)
   if (!/^\d+$/.test(value) || number < 1 || number > max) {
@@ -282,7 +286,7 @@ function positiveInteger(name: string, value: string | null, max: number) {
   return number
 }
 
-const triggerKinds: readonly TriggerKind[] = [
+export const triggerKinds: readonly TriggerKind[] = [
   "schedule",
   "webhook",
   "manual",

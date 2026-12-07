@@ -98,8 +98,12 @@ export function RunControlsProvider({
       sendRetry(
         { from },
         {
+          // The retry is in the same thread, so the link stays the same.
           onSuccess: ({ run }) =>
-            void navigate({ to: "/runs/$runId", params: { runId: run.id } }),
+            void navigate({
+              to: "/threads/$threadId",
+              params: { threadId: run.chain },
+            }),
         },
       )
     },

@@ -183,7 +183,10 @@ function HandoffForm({
       {
         onSuccess: ({ run }) => {
           close()
-          void navigate({ to: "/runs/$runId", params: { runId: run.id } })
+          void navigate({
+            to: "/threads/$threadId",
+            params: { threadId: run.chain },
+          })
         },
       },
     )
@@ -201,7 +204,7 @@ function HandoffForm({
           <span className="font-mono">{handoff.agentId}</span>
         </DialogTitle>
         <DialogDescription>
-          A new chat starts with the task below.
+          A new thread starts with the task below.
         </DialogDescription>
       </DialogHeader>
       <form

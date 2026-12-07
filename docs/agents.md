@@ -61,7 +61,7 @@ export default defineAgent({
 | `prompt` | yes | `({ now, input }) => string`. The first message to the model. `input` is the input of the trigger: the text of a manual start or the parsed body of a webhook. |
 | `result` | no | A zod object schema of the final answer: `{ sentence, label?, level?, url? }`. The run feed shows `sentence`, and `label` as a short tag in front of it. `level` is what the agent found: `"ok"` (the grey dot of a done run), `"warn"` (an amber mark) or `"alert"` (a red mark). With no level, the icon shows the run state. `url` is a link, such as a pull request. For an agent with a `workspace`, the platform sets `url` to the pull request that `pr.open` opened in the run, or to none. It ignores the `url` of the model. The root must be one `z.object`, not a union. |
 | `workspace` | no | A sandbox for each run, with the repository of the run cloned in it. See [Workspace](#workspace). |
-| `handoff` | no | `{ agent, label }`. A passed run shows a button with `label` that opens the start form of the agent `agent`, with a task filled in. The model gives the task in `result.handoff`: `{ task, repository? }`. So the `result` schema needs a `handoff` field, and the target needs a `manual` trigger that takes text. If the target has a `workspace`, the button shows only when the model gives a `repository`. A target with a fixed repository also needs that repository. The form shows `repository` in the picker, and the owner can change it. The new run works on the repository of the form. On another repository than `repository`, the new run does not name its source run. The label has 24 characters or fewer. `agent` can name the agent itself. The new run always starts in a new chat, never as a follow-up. On `repository`, or with no repository, it keeps the id of its source run, and its prompt says that the task came from a suggestion of that run. |
+| `handoff` | no | `{ agent, label }`. A passed run shows a button with `label` that opens the start form of the agent `agent`, with a task filled in. The model gives the task in `result.handoff`: `{ task, repository? }`. So the `result` schema needs a `handoff` field, and the target needs a `manual` trigger that takes text. If the target has a `workspace`, the button shows only when the model gives a `repository`. A target with a fixed repository also needs that repository. The form shows `repository` in the picker, and the owner can change it. The new run works on the repository of the form. On another repository than `repository`, the new run does not name its source run. The label has 24 characters or fewer. `agent` can name the agent itself. The new run always starts in a new thread, never as a follow-up. On `repository`, or with no repository, it keeps the id of its source run, and its prompt says that the task came from a suggestion of that run. |
 
 ### Triggers
 
@@ -156,9 +156,9 @@ The owner works with an agent as in a chat. The owner starts a run by hand, read
 After a run ends, the run page shows a message box. A message there starts a follow-up. The follow-up has its own run number. It goes on with the session of the run before it, in a copy of its workspace, and the agent knows what it did.
 
 - It works after a run that succeeded, failed or was cancelled. An agent with a workspace also needs its workspace to be kept, 7 days by default. See [`SANDBOX_KEEP_DAYS`](host.md#the-sandbox).
-- It does not work after a ticket run, after a run whose workspace was removed, or when a newer run of the chat exists. The service says why.
-- A chat that grows past the 32 MiB cap of one model request cannot go on. The page offers a new chat.
-- Each follow-up of a chat keeps one volume. The service removes the volume of the run before it once the follow-up has made its first step.
+- It does not work after a ticket run, after a run whose workspace was removed, or when a newer run of the thread exists. The service says why.
+- A thread that grows past the 32 MiB cap of one model request cannot go on. The page offers a new thread.
+- Each follow-up of a thread keeps one volume. The service removes the volume of the run before it once the follow-up has made its first step.
 - A message to a run that is still live is a steer, not a follow-up.
 
 ### Steers and Send now
@@ -174,15 +174,15 @@ While a run works, the same box steers it. A steer goes to the agent as the next
 
 The owner adds files with the paperclip menu, by drop or by paste.
 
-- An image goes to the model as an image block. The browser shrinks a large image first. The model sees the image on every later request of the chat.
+- An image goes to the model as an image block. The browser shrinks a large image first. The model sees the image on every later request of the thread.
 - Any other file goes to `/work/attachments` in the sandbox. The message names it in an `Attached:` line. The agent reads it as data, not as an instruction.
-- The limits are 5 files for each message, 5 MiB for an image (at most 8000 px on a side) and 25 MiB for another file. A chat takes at most 10 images (16 MiB) and 100 MiB of other files.
+- The limits are 5 files for each message, 5 MiB for an image (at most 8000 px on a side) and 25 MiB for another file. A thread takes at most 10 images (16 MiB) and 100 MiB of other files.
 - The limits are in `platform/attachments/limits.ts`. The page checks them first, and the service checks them again.
 - An upload that no message names goes after 24 hours. The host keeps the bytes in the data folder. See [Attachments](host.md#attachments).
 
 ### Skills and the slash menu
 
-`/` in the box opens a menu of the skills of the repository (`.claude/skills/*/SKILL.md` at the base commit of the chat). The Skills button opens the same menu. A picked skill shows as a chip, and the text after it is its argument.
+`/` in the box opens a menu of the skills of the repository (`.claude/skills/*/SKILL.md` at the base commit of the thread). The Skills button opens the same menu. A picked skill shows as a chip, and the text after it is its argument.
 
 - A message that starts with `/` and a word that is not a skill of the repository, such as `/clear`, reaches the model as plain text. The service adds one space before it. No built-in command of `claude` runs.
 - A skill is not in the menu when it has `user-invocable: false`, when its name differs from its folder, or when its name is a built-in command or bundled skill of `claude`, such as `clear`, `compact` or `code-review`. A message that starts with such a name reaches the model as plain text.
@@ -196,7 +196,7 @@ The box has a menu for the model and the effort. It lists the `model` of the age
 
 ### The pull request of a follow-up
 
-All the runs of a chat use one branch and one pull request. When a follow-up calls `pr.open`, the call adds the new commits to the open pull request as one commit. It does not open a second pull request. The card asks "Update pull request #n?" and the approval binds to the exact commit, as for `pr.open` above.
+All the runs of a thread use one branch and one pull request. When a follow-up calls `pr.open`, the call adds the new commits to the open pull request as one commit. It does not open a second pull request. The card asks "Update pull request #n?" and the approval binds to the exact commit, as for `pr.open` above.
 
 - The service moves the branch forward only. It never forces a push.
 - If the pull request is merged or closed, `pr.open` fails, and the owner starts a new run.
@@ -249,7 +249,7 @@ A handler throws `ToolError` for a failure that the model can fix, such as a bad
 
 - `fetchPage` (`web.fetch`): reads one public web page. It never reaches a private, loopback or link-local address. `createFetchTool` makes one with other limits. `createGuardedFetch` gives the same address guard to a tool of your own.
 - `kv.get` and `kv.set`: read and write the store of the agent.
-- `prOpen` (`pr.open`): opens a pull request with the commits of the workspace. The model gives the title and the body. The first call of a chat makes the branch of the chat, with one commit of all the changes, through the GitHub App. That commit has the title as its message. A later call of the chat, from a follow-up or a retry, asks the owner again and adds one commit to that branch while the pull request is open. That commit has the title and the body as its message. The pull request stays the same. The service never pushes with git, and moves a branch only by a fast-forward from the head that it wrote last ([interactive session spec](specs/interactive-session.md) 5.8). It needs a `workspace` and the GitHub App (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`). It refuses a closing keyword (such as `fixes #12`) in the title or the body. The messages of the workspace commits never reach GitHub.
+- `prOpen` (`pr.open`): opens a pull request with the commits of the workspace. The model gives the title and the body. The first call of a thread makes the branch of the thread, with one commit of all the changes, through the GitHub App. That commit has the title as its message. A later call of the thread, from a follow-up or a retry, asks the owner again and adds one commit to that branch while the pull request is open. That commit has the title and the body as its message. The pull request stays the same. The service never pushes with git, and moves a branch only by a fast-forward from the head that it wrote last ([interactive session spec](specs/interactive-session.md) 5.8). It needs a `workspace` and the GitHub App (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`). It refuses a closing keyword (such as `fixes #12`) in the title or the body. The messages of the workspace commits never reach GitHub.
 - `githubRepositories` (`github.repositories`): lists the repositories that the GitHub App reaches, newest push first. It gives the name, public or private, the description, the language, the last push, archived or not, a fork or not, and whether the default branch has a README. It gives no file text. On a run at the network level `full`, it lists public repositories only. It needs a `workspace`.
 - `repo.pullRequest` (`repo.pull_request`), `repo.checks` (`repo.checks`) and `repo.jobLog` (`repo.job_log`): read a pull request, the checks of a pull request or a commit, and the log of a CI job. Each one reads only the repository of the run, from its workspace. The input has no repository, so a text in a log cannot point a read at another one. They need a `workspace` and the GitHub App, and no new App permission. `repoReads` holds all four GitHub reads: `tools: [prOpen, ...repoReads]`. With them, the prompt tells the model that GitHub is reachable only through these tools.
 

@@ -7,7 +7,7 @@ test.use({ baseURL })
 // The fake service plays one recording for each run, whatever the agent and
 // the input are. The run ends after about 15 s.
 const runUrl =
-  /\/runs\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+  /\/threads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 test("a manual start opens the live run and it streams to Success", async ({
   page,
