@@ -1231,9 +1231,16 @@ export type PushUnsubscribeResponse = { removed: boolean }
 export type PushDevicesResponse = { count: number }
 
 // POST /api/push/watching: the run that a page has visible and focused, or
-// null when it has none. A page reports again while it keeps the run in view.
-// The service sends no push about a run in view.
-export type PushWatchingRequest = { client: string; runId: string | null }
+// null when it has none, with the push endpoint of its device. A page reports
+// again while it keeps the run in view. That device gets no push about the
+// run. `seq` counts the reports of one page load (`page`), so an older report
+// that arrives late is ignored.
+export type PushWatchingRequest = {
+  endpoint: string
+  runId: string | null
+  seq: number
+  page: string
+}
 export type PushWatchingResponse = { ok: true }
 
 // The ticket loop (ticket loop spec 8). A list holds no body text: the card

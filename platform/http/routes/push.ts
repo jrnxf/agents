@@ -32,8 +32,10 @@ const subscribeBody = z.object({
 })
 const unsubscribeBody = z.object({ endpoint: z.string().min(1).max(2048) })
 const watchingBody = z.object({
-  client: z.string().min(1).max(64),
+  endpoint: z.string().min(1).max(2048),
   runId: z.string().min(1).max(64).nullable(),
+  seq: z.number().int().nonnegative(),
+  page: z.string().min(1).max(64),
 })
 
 // The Web Push routes (spec 5.12, 5.14). Without VAPID keys push is off: the
@@ -99,16 +101,13 @@ export function pushRoutes(deps: {
       },
     },
     {
-      // The run page that a page has in view, so no push covers it. It works
-      // with push off too: then nothing reads the report.
+      // The run that a page has in view, with the push endpoint of its
+      // device, so no push covers the page there. It works with push off
+      // too: then nothing reads the report.
       method: "POST",
       path: "/api/push/watching",
       handler: async ({ request }) => {
-        const { client, runId } = parseBody(
-          watchingBody,
-          await readBody(request),
-        )
-        deps.watchers?.report(client, runId)
+        deps.watchers?.report(parseBody(watchingBody, await readBody(request)))
         const body: PushWatchingResponse = { ok: true }
         return json(body)
       },
