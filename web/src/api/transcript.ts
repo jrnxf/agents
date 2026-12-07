@@ -6,12 +6,14 @@ import { formatCost } from "./view"
 // how the numbers read. No React and no DOM, so `bun test`
 // covers it.
 import type {
+  ApiAttachment,
   ApiJson,
   ApiRetryDetail,
   ApiRun,
   ApiRunState,
   ApiTokens,
 } from "@platform/http/api-types"
+import type { AttachmentRef } from "@platform/runtime/events"
 
 import type { RunView, StreamStep } from "./sse"
 
@@ -99,7 +101,14 @@ export type TranscriptItem =
    * The task of the run, or a message that the owner steered in. `note`
    * says why the model did not get the message.
    */
-  | { type: "user"; id: string; text: string; note?: string }
+  | {
+      type: "user"
+      id: string
+      text: string
+      note?: string
+      /** The files that the message sent, in order. Unset for none. */
+      files?: SentFile[]
+    }
   /**
    * One model call and its tool calls. `failedStep` is in the turn. `past`
    * marks a turn of an earlier run of the chat: it shows no live card.
@@ -373,6 +382,50 @@ export function runTurns(input: TranscriptInput): Turn[] {
   })
 }
 
+/**
+ * A file that a message of the owner sent. `removed`: the sweep took its
+ * bytes (spec 5.5). Only the first message of a run knows that. A steer
+ * knows it when the image does not load.
+ */
+export type SentFile = {
+  id: string
+  name: string
+  kind: "image" | "file"
+  bytes: number
+  removed?: true
+}
+
+/** The files of a message, as a field to spread. None gives no field. */
+function filesField(
+  files: readonly (AttachmentRef | ApiAttachment)[] | undefined,
+): { files?: SentFile[] } {
+  if (files === undefined || files.length === 0) return {}
+  return {
+    files: files.map((f) => ({
+      id: f.id,
+      name: f.name,
+      kind: f.kind,
+      bytes: f.bytes,
+      ...("removed" in f && f.removed ? { removed: true as const } : {}),
+    })),
+  }
+}
+
+/**
+ * The skill that a message calls (spec 5.4): the text starts with `/name`,
+ * and `name` is in the list of the run. The service puts one space before
+ * every other `/`, so an escaped text never matches and stays text.
+ * `rest` is the text after the name.
+ */
+export function skillCall(
+  text: string,
+  skills: ReadonlySet<string>,
+): { name: string; rest: string } | null {
+  const name = /^\/(\S+)/.exec(text)?.[1]
+  if (name === undefined || !skills.has(name)) return null
+  return { name, rest: text.slice(name.length + 1).trimStart() }
+}
+
 export function buildTranscript(
   input: TranscriptInput & { turns?: Turn[] },
 ): TranscriptItem[] {
@@ -391,8 +444,15 @@ export function buildTranscript(
         : {}),
     })
   }
-  if (typeof run.input === "string" && run.input.trim() !== "") {
-    items.push({ type: "user", id: "task", text: run.input })
+  // A message can carry images and no text (spec 5.5).
+  const task = typeof run.input === "string" ? run.input : ""
+  if (task.trim() !== "" || run.attachments.length > 0) {
+    items.push({
+      type: "user",
+      id: "task",
+      text: task,
+      ...filesField(run.attachments),
+    })
   }
 
   // A queued steer shows in the composer until the model reads it, and a
@@ -409,6 +469,7 @@ export function buildTranscript(
         type: "user",
         id: `steer-${s.id}`,
         text: s.text,
+        ...filesField(s.attachments),
         ...(s.status === "dropped"
           ? { note: "Not delivered. The run ended first." }
           : s.status === "held"
