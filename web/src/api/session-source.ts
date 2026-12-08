@@ -345,8 +345,9 @@ function isNotEnded(error: unknown): boolean {
   return error instanceof ApiRequestError && error.code === "not_ended"
 }
 
-function isConflict(error: unknown): boolean {
-  return error instanceof ApiRequestError && error.status === 409
+/** The service refused a steer because the run takes no message now. */
+function isNotLive(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.code === "not_live"
 }
 
 /**
@@ -378,31 +379,38 @@ export function chainSource(chain: ChainRuns): SessionSource {
       // The service checks the state of the run with the write, so the page
       // asks for a follow-up and steers only when the run is still live. A
       // read of the state before the write can be old by then.
-      const steer = async () => {
-        const sent = await api.post<SteerRunResponse>(
-          `${runPath(runId)}/steer`,
-          request,
-        )
-        if (how === "interrupt") {
-          await api.post<SendNowResponse>(
-            `${runPath(runId)}/steer/${encodeURIComponent(sent.id)}/now`,
-          )
-        }
-      }
       const followUp = () =>
         api.post<FollowUpResponse>(`${runPath(runId)}/follow-up`, request)
       try {
         await followUp()
+        return
       } catch (error) {
         if (!isNotEnded(error)) throw error
+      }
+      let sent: SteerRunResponse
+      try {
+        sent = await api.post<SteerRunResponse>(
+          `${runPath(runId)}/steer`,
+          request,
+        )
+      } catch (steerError) {
+        // The run ended between the two writes, so the message starts a
+        // follow-up. A run that is neither live nor ended (queued, or left
+        // with no process) refuses both: the steer says why.
+        if (!isNotLive(steerError)) throw steerError
         try {
-          await steer()
-        } catch (steerError) {
-          // The run ended between the two writes. A queued run never gets
-          // here: it is not ended, and it takes no steer yet.
-          if (!isConflict(steerError)) throw steerError
           await followUp()
+          return
+        } catch (error) {
+          throw isNotEnded(error) ? steerError : error
         }
+      }
+      // The steer is in the run now. A refused Send now leaves it there, as
+      // a steer that waits for its turn, so no other write sends it again.
+      if (how === "interrupt") {
+        await api.post<SendNowResponse>(
+          `${runPath(runId)}/steer/${encodeURIComponent(sent.id)}/now`,
+        )
       }
     },
     async cancel() {
