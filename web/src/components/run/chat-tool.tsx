@@ -160,6 +160,17 @@ function Summary({ step }: { step: StreamStep }) {
       </>
     )
   }
+  // The input of a call comes after its start. A bar holds the place of the
+  // argument until then, so the line keeps its shape.
+  if (step.input === null && step.status === "running") {
+    return (
+      <span
+        aria-hidden
+        data-slot="summary-placeholder"
+        className="inline-block h-3 w-28 animate-pulse rounded-sm bg-muted align-middle motion-reduce:animate-none"
+      />
+    )
+  }
   const argument =
     step.format === "terminal"
       ? commandLine(commandOf(step.input))

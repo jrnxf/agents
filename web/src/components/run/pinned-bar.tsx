@@ -1,5 +1,5 @@
 import {
-  ArrowDownToLineIcon,
+  ArrowDownIcon,
   CircleXIcon,
   RotateCcwIcon,
   ShieldQuestionIcon,
@@ -113,8 +113,9 @@ export function useLeftView(anchors: Anchors): boolean {
 
 /**
  * Custom: the compact bar that takes over when the buttons of a waiting
- * approval or a failed step leave the frame. Its buttons do what the buttons
- * at the step do.
+ * approval or a failed step leave the frame. For an approval it is one chip
+ * that brings the card back, as the answer belongs at the card. For a failed
+ * run it keeps the retry, as the step has no card to read first.
  */
 export function PinnedBar({
   target,
@@ -123,15 +124,75 @@ export function PinnedBar({
   target: PinnedTarget
   onJump: () => void
 }) {
+  if (target.kind === "approval") {
+    return <ApprovalChip target={target} onJump={onJump} />
+  }
+  return <FailedBar target={target} onJump={onJump} />
+}
+
+function ApprovalChip({
+  target,
+  onJump,
+}: {
+  target: PinnedTarget & { kind: "approval" }
+  onJump: () => void
+}) {
   const controls = useRunControls()
-  const { kind, stepNumber } = target
-  const approvalId = target.kind === "approval" ? target.approvalId : null
   const error =
-    target.kind === "failed"
-      ? controls.retryError
-      : controls.answerError?.approvalId === approvalId
-        ? (controls.answerError?.message ?? null)
-        : null
+    controls.answerError !== null &&
+    controls.answerError.approvalId === target.approvalId
+      ? controls.answerError.message
+      : null
+  const where =
+    target.stepNumber === null ? "the end" : `step ${target.stepNumber}`
+  // The name of the button is its text, then where it goes. The error also
+  // goes to an alert outside the button, as a button reads its content as
+  // plain text and drops the alert role inside it.
+  return (
+    <>
+      <button
+        type="button"
+        data-slot="pinned-bar"
+        onClick={onJump}
+        className="bar-in mb-2 flex h-10 w-full items-center gap-2 rounded-full border bg-card pr-3 pl-2 text-left shadow-sm transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-attn-soft text-attn [&_svg]:size-3.5">
+          <ShieldQuestionIcon aria-hidden />
+        </span>
+        <span className="min-w-0 truncate text-ui font-medium">
+          {target.title}
+        </span>
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-xs whitespace-nowrap",
+            error === null ? "text-muted-foreground" : "text-destructive",
+          )}
+        >
+          {error ?? "Waits for you"}
+        </span>
+        <span className="sr-only">Go to {where}</span>
+        <ArrowDownIcon
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+      </button>
+      <span role="alert" className="sr-only">
+        {error}
+      </span>
+    </>
+  )
+}
+
+function FailedBar({
+  target,
+  onJump,
+}: {
+  target: PinnedTarget & { kind: "failed" }
+  onJump: () => void
+}) {
+  const controls = useRunControls()
+  const { stepNumber } = target
+  const error = controls.retryError
   const jump =
     stepNumber === null ? "Jump to the end" : `Jump to step ${stepNumber}`
   return (
@@ -139,18 +200,11 @@ export function PinnedBar({
       data-slot="pinned-bar"
       className="bar-in mb-2 flex items-center gap-2.5 rounded-xl border bg-card py-2 pr-2 pl-3 shadow-sm"
     >
-      <span
-        className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
-          kind === "approval"
-            ? "bg-attn-soft text-attn"
-            : "bg-destructive/10 text-destructive",
-        )}
-      >
-        {kind === "approval" ? <ShieldQuestionIcon /> : <CircleXIcon />}
+      <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-destructive/10 text-destructive [&_svg]:size-4">
+        <CircleXIcon />
       </span>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[0.8125rem] leading-5 font-medium">
+        <div className="truncate text-ui leading-5 font-medium">
           {target.title}
         </div>
         {error !== null ? (
@@ -173,43 +227,19 @@ export function PinnedBar({
         aria-label={jump}
         onClick={onJump}
       >
-        <ArrowDownToLineIcon />
+        <ArrowDownIcon />
         <span className="hidden @md/composer:inline">{jump}</span>
       </Button>
-      {target.kind === "approval" ? (
-        <>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={approvalId === null || controls.answering !== null}
-            onClick={() =>
-              approvalId !== null && controls.answer(approvalId, "deny")
-            }
-          >
-            Deny
-          </Button>
-          <Button
-            size="sm"
-            disabled={approvalId === null || controls.answering !== null}
-            onClick={() =>
-              approvalId !== null && controls.answer(approvalId, "approve")
-            }
-          >
-            Approve
-          </Button>
-        </>
-      ) : (
-        <Button
-          size="sm"
-          disabled={controls.retrying !== null}
-          onClick={() => controls.retry(target.from)}
-        >
-          <RotateCcwIcon />
-          {target.from === "start"
-            ? "Retry from the start"
-            : `Retry from step ${stepNumber}`}
-        </Button>
-      )}
+      <Button
+        size="sm"
+        disabled={controls.retrying !== null}
+        onClick={() => controls.retry(target.from)}
+      >
+        <RotateCcwIcon />
+        {target.from === "start"
+          ? "Retry from the start"
+          : `Retry from step ${stepNumber}`}
+      </Button>
     </div>
   )
 }

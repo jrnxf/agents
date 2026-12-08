@@ -37,6 +37,7 @@ import {
   ReasoningTrigger,
 } from "@/components/ai/reasoning"
 import { Shimmer } from "@/components/ai/shimmer"
+import { ThinkingLabel } from "@/components/ai/thinking"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { cn } from "@/lib/utils"
 
@@ -176,6 +177,20 @@ function CallStep({
   )
 }
 
+/** When the turn began, on the service clock. */
+function turnStart(turn: ReplyTurn["turn"]): number | null {
+  const [first] = turn.steps
+  return first === undefined ? null : (first.openedAt ?? first.startedAt)
+}
+
+/** When the thinking of the turn that runs now began. */
+function thinkStart(turn: ReplyTurn["turn"]): number | null {
+  const step = turn.steps.find(
+    (s) => s.kind === "thinking" && s.status === "running",
+  )
+  return step === undefined ? null : (step.openedAt ?? step.startedAt)
+}
+
 /** One turn in the timeline: its thinking, its text, then its calls. */
 function TimelineTurn({
   item,
@@ -209,8 +224,13 @@ function TimelineTurn({
         </ChainOfThoughtStep>
       )}
       {(turn.thinking !== "" || thinks) && (
-        <ChainOfThoughtStep status={thinks ? "active" : "complete"}>
-          <Reasoning isStreaming={thinks}>
+        <ChainOfThoughtStep
+          status={thinks ? "active" : "complete"}
+          icon={
+            thinks ? <LoaderCircleIcon className="animate-spin" /> : undefined
+          }
+        >
+          <Reasoning isStreaming={thinks} startedAt={thinkStart(turn)}>
             <ReasoningTrigger />
             <ReasoningContent>{turn.thinking}</ReasoningContent>
           </Reasoning>
@@ -231,7 +251,7 @@ function TimelineTurn({
             status="active"
             icon={<LoaderCircleIcon className="animate-spin" />}
           >
-            <Shimmer duration={1.5}>Thinking</Shimmer>
+            <ThinkingLabel since={turnStart(turn)} />
           </ChainOfThoughtStep>
         )
       )}
@@ -301,6 +321,7 @@ export function AgentMessage({
   cards,
   failure,
   thinking,
+  thinkingSince = null,
   active,
   registerAnchor,
 }: {
@@ -310,6 +331,8 @@ export function AgentMessage({
   failure: FailureContext | null
   /** The model works on its next turn, after the last one here. */
   thinking: boolean
+  /** When the model began to work on its next turn, on the service clock. */
+  thinkingSince?: number | null
   /** The run of these turns is live: running, or waiting for an answer. */
   active: boolean
   /** Receives the buttons of each card and of the retry, for the pinned bar. */
@@ -353,7 +376,7 @@ export function AgentMessage({
                   status="active"
                   icon={<LoaderCircleIcon className="animate-spin" />}
                 >
-                  <Shimmer duration={1.5}>Thinking</Shimmer>
+                  <ThinkingLabel since={thinkingSince} />
                 </ChainOfThoughtStep>
               </ChainOfThoughtSteps>
             )}

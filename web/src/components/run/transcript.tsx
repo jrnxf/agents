@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
+import { LoaderCircleIcon } from "lucide-react"
 import * as React from "react"
 
 import { AgentMessage } from "./agent-message"
@@ -29,7 +30,7 @@ import {
   MessageAttachments,
   MessageContent,
 } from "@/components/ai/message"
-import { Shimmer } from "@/components/ai/shimmer"
+import { ThinkingLabel } from "@/components/ai/thinking"
 import { cn } from "@/lib/utils"
 
 import type { ReplyTurn } from "@/api/turns"
@@ -226,6 +227,7 @@ export function Transcript({
   cards,
   failure,
   thinking,
+  thinkingSince,
   active,
   registerAnchor,
   tail,
@@ -242,6 +244,8 @@ export function Transcript({
   failure: FailureContext | null
   /** True while the model works on its next turn. */
   thinking: boolean
+  /** When the model began to work on its next turn, on the service clock. */
+  thinkingSince: number | null
   /** The run of this page is live: running, or waiting for an answer. */
   active: boolean
   /** Receives the buttons of each item that has some, for the pinned bar. */
@@ -302,6 +306,7 @@ export function Transcript({
                 cards={cards}
                 failure={failure}
                 thinking={thinking && row === last}
+                thinkingSince={thinkingSince}
                 active={active}
                 registerAnchor={registerAnchor}
               />
@@ -312,9 +317,13 @@ export function Transcript({
         {thinkingAlone && (
           <ConversationItem id="thinking">
             <Message from="assistant">
-              <Shimmer className="text-sm leading-7 text-muted-foreground">
-                Thinking
-              </Shimmer>
+              <span className="flex items-center gap-2 text-sm leading-7 text-muted-foreground">
+                <LoaderCircleIcon
+                  aria-hidden
+                  className="size-3.5 animate-spin"
+                />
+                <ThinkingLabel since={thinkingSince} />
+              </span>
             </Message>
           </ConversationItem>
         )}
