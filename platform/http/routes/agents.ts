@@ -17,6 +17,7 @@ import {
 } from "../../define"
 import { defaultMaxUsd } from "../../define/agent"
 import { hasTicketsTrigger } from "../../define/triggers"
+import { modelsByStrength } from "../../model-pick/step-up"
 import { workspaceBranchPattern } from "../../runs/workspace"
 import { sandboxDefaults } from "../../sandbox/defaults"
 import { kvLimits } from "../../tools/kv"
@@ -182,7 +183,9 @@ function toApiAgent(
     file,
     model: agent.model,
     models: runModels(agent),
+    modelsByStrength: modelsByStrength(agent),
     efforts: [...efforts],
+    modelPick: agent.modelPick !== undefined,
     triggers: agent.triggers.map(toApiTrigger),
     tools: agent.tools.map((tool) => ({
       name: tool.name,

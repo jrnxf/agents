@@ -14,12 +14,22 @@ import {
 import * as React from "react"
 
 import {
+  changedPicks,
+  pickCountLine,
+  retryChoices,
+  samePick,
+  shortModel,
+  type ModelEffort,
+} from "@/api/model-pick-view"
+import {
   ticketsQuery,
+  useAgents,
   useAnswerTicketCard,
   useAnswerTicketList,
   useSuspenseTickets,
   useTicketClaimAnswer,
 } from "@/api/queries"
+import { modelLabel } from "@/api/run-pick"
 import {
   approveLabel,
   attemptNote,
@@ -38,19 +48,33 @@ import {
   type StatusLink,
   type TreeNode,
 } from "@/api/tickets-view"
+import { InlinePick } from "@/components/model-pick"
 import { Mono, ScreenError, SectionLabel } from "@/components/page"
 import { Button } from "@/components/ui/button"
+import { ButtonGroup, ButtonGroupSeparator } from "@/components/ui/button-group"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Textarea } from "@/components/ui/textarea"
 import { useMinute } from "@/hooks/use-minute"
 import { cn } from "@/lib/utils"
 
-import type { ApiTicket } from "@platform/http/api-types"
+import type {
+  ApiTicket,
+  ApiTicketAttempt,
+  Effort,
+} from "@platform/http/api-types"
 
 type Width = "phone" | "desktop"
 
@@ -341,6 +365,7 @@ function TreeRow({
   lead,
   second,
   meta,
+  titleEnd,
   end,
 }: {
   node: TreeNode
@@ -351,11 +376,21 @@ function TreeRow({
   lead?: React.ReactNode
   second?: React.ReactNode
   meta?: React.ReactNode
+  /** A control at the end of the title line, such as the pick of a ticket. */
+  titleEnd?: React.ReactNode
   end?: React.ReactNode
 }) {
   const { model, phone } = useCard()
   const t = model.ticket(node.n)
   const row = useRowTarget(node.n)
+  const title = (
+    <>
+      <span className="mr-1.5 font-mono text-xs text-muted-foreground num">
+        #{t.number}
+      </span>
+      {t.title}
+    </>
+  )
   return (
     <div
       {...row.props}
@@ -370,12 +405,16 @@ function TreeRow({
       <Guides node={node} />
       <Dot kind={dot} />
       <span className="min-w-0 flex-1">
-        <span className={cn("block", !phone && "truncate")}>
-          <span className="mr-1.5 font-mono text-xs text-muted-foreground num">
-            #{t.number}
+        {titleEnd ? (
+          <span className="flex items-start gap-2">
+            <span className={cn("min-w-0 flex-1", !phone && "truncate")}>
+              {title}
+            </span>
+            <span className="-my-0.5 -mr-1.5 flex-none">{titleEnd}</span>
           </span>
-          {t.title}
-        </span>
+        ) : (
+          <span className={cn("block", !phone && "truncate")}>{title}</span>
+        )}
         {second && (
           <span
             className={cn(
@@ -633,11 +672,16 @@ function Later({ n }: { n: number }) {
  * shows the blocker a ticket sits under, so the label counts the other
  * direction when it can.
  */
+function depsCount(model: ListModel, t: ApiTicket) {
+  return {
+    blocks: model.blocksOf(t.number),
+    blockers: model.blockersIn(t.number).length + outsideOf(model, t).length,
+  }
+}
+
 function DepsMeta({ t }: { t: ApiTicket }) {
   const { model } = useCard()
-  const blocks = model.blocksOf(t.number)
-  const blockers =
-    model.blockersIn(t.number).length + outsideOf(model, t).length
+  const { blocks, blockers } = depsCount(model, t)
   if (blockers === 0 && blocks.length === 0) return null
   return (
     <Deps t={t}>
@@ -779,7 +823,15 @@ function TicketSummary({
  * opens its pinned summary. No ticket has started, so a ticket that can start
  * first gets the small grey dot, and one that waits gets a ring.
  */
-function PendingRow({ node, pick }: { node: TreeNode; pick: Pick }) {
+function PendingRow({
+  node,
+  pick,
+  picks,
+}: {
+  node: TreeNode
+  pick: Pick
+  picks: ModelPicks
+}) {
   const { model } = useCard()
   const t = model.ticket(node.n)
   const [open, setOpen] = React.useState(false)
@@ -791,12 +843,38 @@ function PendingRow({ node, pick }: { node: TreeNode; pick: Pick }) {
     node.also.length > 0 &&
     !(derived && node.also.every((b) => pick.leftOut.has(b)))
   const dot: DotKind = node.depth > 0 ? "wait" : "todo"
+  // The pinned pick of the ticket sits at the end of the title line, and its
+  // reason is the second line (model pick spec 10). The links move there too,
+  // so the picks line up in one column.
+  const pinned = t.pick
+  const chosen = picks.chosen.get(node.n)
+  const withPick = pinned !== null && chosen !== undefined
+  const deps = depsCount(model, t)
+  const hasDeps = deps.blockers > 0 || deps.blocks.length > 0
+  const reason =
+    pinned === null
+      ? null
+      : pinned.fallback
+        ? "The router did not answer, so the ticket uses the default."
+        : pinned.reason
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <TreeRow
         node={node}
         dot={dot}
         muted={out || quietDot(dot)}
+        titleEnd={
+          withPick && (
+            <InlinePick
+              models={picks.models}
+              efforts={picks.efforts}
+              value={chosen}
+              picked={pinned}
+              onChange={(next) => picks.set(node.n, next)}
+              label={`Model and effort of #${t.number}`}
+            />
+          )
+        }
         lead={
           <Checkbox
             name={`keep-${t.number}`}
@@ -806,8 +884,13 @@ function PendingRow({ node, pick }: { node: TreeNode; pick: Pick }) {
             onCheckedChange={() => pick.toggle(node.n)}
           />
         }
-        second={joinLine([also && <AlsoText node={node} />, note])}
-        meta={<DepsMeta t={t} />}
+        second={joinLine([
+          withPick && hasDeps && <DepsMeta t={t} />,
+          also && <AlsoText node={node} />,
+          note,
+          reason,
+        ])}
+        meta={withPick ? undefined : <DepsMeta t={t} />}
         end={
           <CollapsibleTrigger
             aria-label={`Summary of #${t.number}`}
@@ -854,11 +937,54 @@ function usePick(model: ListModel) {
 type Pick = ReturnType<typeof usePick>
 
 /**
+ * The model and effort of each ticket of a pending list: the pinned pick
+ * until the owner changes it (model pick spec 6). The selects list the
+ * models of the agent of the list, from the weakest to the strongest.
+ */
+function useModelPicks(model: ListModel) {
+  const agent = useListAgent(model)
+  const pinned = new Map<number, ModelEffort>()
+  for (const t of model.list.tickets) {
+    if (t.pick !== null) pinned.set(t.number, t.pick)
+  }
+  const [chosen, setChosen] = React.useState<ReadonlyMap<number, ModelEffort>>(
+    () => new Map(pinned),
+  )
+  const own = [...pinned.values()].map((p) => p.model)
+  const models =
+    agent?.modelsByStrength ?? own.filter((m, i) => own.indexOf(m) === i)
+  const efforts = agent?.efforts ?? allEfforts
+  const set = (n: number, pick: ModelEffort) =>
+    setChosen((prev) => new Map(prev).set(n, pick))
+  return { pinned, chosen, set, models, efforts }
+}
+type ModelPicks = ReturnType<typeof useModelPicks>
+
+/** The agent that runs the tickets of the list, once the agents load. */
+function useListAgent(model: ListModel) {
+  const agents = useAgents().data
+  const agent = agents?.find(
+    (entry) => entry.kind === "agent" && entry.id === model.list.agentId,
+  )
+  return agent?.kind === "agent" ? agent : undefined
+}
+
+const allEfforts: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"]
+
+/**
  * The two answers of a list. Approve needs one click. Deny opens a note field
  * first, with one line on what Deny does. Phone: big buttons, as the phone
  * approval dock.
  */
-function ApproveBar({ pick, className }: { pick: Pick; className?: string }) {
+function ApproveBar({
+  pick,
+  picks,
+  className,
+}: {
+  pick: Pick
+  picks: ModelPicks
+  className?: string
+}) {
   const { model, phone } = useCard()
   const answer = useAnswerTicketList(model.list.id)
   const [denying, setDenying] = React.useState(false)
@@ -867,6 +993,15 @@ function ApproveBar({ pick, className }: { pick: Pick; className?: string }) {
   const [note, setNote] = React.useState("")
   const helpId = React.useId()
   const big = phone ? "h-12 rounded-xl text-base" : ""
+  const changed = changedPicks(picks.pinned, picks.chosen, pick.kept)
+  // "2 on Sonnet, 2 on Opus": the picks of the kept tickets.
+  const counts = pickCountLine(
+    picks.models,
+    pick.kept.flatMap((n) => {
+      const p = picks.chosen.get(n)
+      return p === undefined ? [] : [p]
+    }),
+  )
   const send = (kind: "approve" | "deny") =>
     answer.mutate({
       answer: kind,
@@ -875,6 +1010,7 @@ function ApproveBar({ pick, className }: { pick: Pick; className?: string }) {
       ...(kind === "approve" && pick.kept.length < pick.total
         ? { issues: pick.kept }
         : {}),
+      ...(kind === "approve" && changed !== null ? { picks: changed } : {}),
     })
   return (
     <div className={className}>
@@ -910,6 +1046,11 @@ function ApproveBar({ pick, className }: { pick: Pick; className?: string }) {
           {answer.error.message}
         </p>
       )}
+      {phone && counts !== null && !denying && (
+        <p className="mb-2.5 text-xs leading-5 text-muted-foreground num">
+          {counts}
+        </p>
+      )}
       <div
         className={cn(
           phone
@@ -917,6 +1058,11 @@ function ApproveBar({ pick, className }: { pick: Pick; className?: string }) {
             : "flex items-center justify-end gap-2",
         )}
       >
+        {!phone && counts !== null && !denying && (
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground num">
+            {counts}
+          </span>
+        )}
         <Button
           variant="outline"
           className={cn("bg-background", big)}
@@ -980,7 +1126,10 @@ function OldBranches({ t, className }: { t: ApiTicket; className?: string }) {
               phone ? "col-start-2" : "shrink-0",
             )}
           >
-            {attemptNote(a, a.attempt === claim.attempt ? claim.prUrl : null)}
+            {attemptLine(
+              a,
+              attemptNote(a, a.attempt === claim.attempt ? claim.prUrl : null),
+            )}
           </span>
         </li>
       ))}
@@ -988,12 +1137,27 @@ function OldBranches({ t, className }: { t: ApiTicket; className?: string }) {
   )
 }
 
-/** Retry and Release of a ticket that needs a human. */
+/** "Opus 5.5 · medium · Run #212 failed": the model and effort of an attempt first. */
+function attemptLine(a: ApiTicketAttempt, note: string): string {
+  const { model, effort } = a.run
+  if (model === null) return note
+  const pick =
+    effort === null ? modelLabel(model) : `${modelLabel(model)} · ${effort}`
+  return `${pick} · ${note.charAt(0).toLowerCase()}${note.slice(1)}`
+}
+
+/**
+ * Retry and Release of a ticket that needs a human. Retry is a split button:
+ * the main part retries on the step-up, and its menu lists each allowed model
+ * and effort from the weakest to the strongest (model pick spec 7).
+ */
 function HumanActions({ t, className }: { t: ApiTicket; className?: string }) {
   const { model, phone } = useCard()
+  const agent = useListAgent(model)
   const retry = useTicketClaimAnswer("retry")
   const release = useTicketClaimAnswer("release")
   const claim = t.claim
+  const [chosen, setChosen] = React.useState<ModelEffort | null>(null)
   if (!claim) return null
   const key = {
     repository: model.list.repository,
@@ -1003,27 +1167,85 @@ function HumanActions({ t, className }: { t: ApiTicket; className?: string }) {
   const busy = retry.isPending || release.isPending
   const error = retry.error ?? release.error
   const next = claim.attempt + 1
+  const last = claim.attempts.at(-1)?.run
+  const failed =
+    last === undefined || last.model === null
+      ? null
+      : { model: last.model, effort: last.effort ?? "medium" }
+  const stepUp = claim.stepUp
+  const target = chosen ?? stepUp
+  const choices =
+    agent === undefined || stepUp === null
+      ? []
+      : retryChoices(agent.modelsByStrength, agent.efforts, failed, stepUp)
   return (
     <div className={className}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size={phone ? "default" : "sm"}
-          className={cn(phone && "h-10 flex-1 rounded-xl text-[0.9375rem]")}
-          disabled={busy}
-          onClick={() => {
-            release.reset()
-            retry.mutate(key)
-          }}
-        >
-          Retry as attempt {next}
-        </Button>
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-2",
+          // On a phone the label of the retry needs the whole width.
+          phone && "grid grid-cols-1",
+        )}
+      >
+        <ButtonGroup className={cn("min-w-0", phone ? "w-full" : "w-auto")}>
+          <Button
+            size={phone ? "default" : "sm"}
+            className="min-w-0 flex-1"
+            disabled={busy}
+            onClick={() => {
+              release.reset()
+              retry.mutate(target === null ? key : { ...key, ...target })
+            }}
+          >
+            <span className="truncate">
+              {target === null
+                ? `Retry as attempt ${next}`
+                : `Retry on ${phone ? shortModel(target.model) : modelLabel(target.model)} · ${target.effort}`}
+            </span>
+          </Button>
+          {choices.length > 0 && (
+            <DropdownMenu>
+              <ButtonGroupSeparator />
+              <DropdownMenuTrigger
+                disabled={busy}
+                render={
+                  <Button
+                    size={phone ? "icon" : "icon-sm"}
+                    aria-label="Retry on another model"
+                  />
+                }
+              >
+                <ChevronDownIcon />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-60">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>Retry on</DropdownMenuLabel>
+                  {choices.map((c) => (
+                    <DropdownMenuItem
+                      key={`${c.model}|${c.effort}`}
+                      onClick={() =>
+                        setChosen({ model: c.model, effort: c.effort })
+                      }
+                    >
+                      {modelLabel(c.model)} · {c.effort}
+                      {c.note !== null && (
+                        <span className="ml-auto pl-3 text-xs text-muted-foreground">
+                          {c.note === "as attempt"
+                            ? `as attempt ${claim.attempt}`
+                            : c.note}
+                        </span>
+                      )}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </ButtonGroup>
         <Button
           size={phone ? "default" : "sm"}
           variant="outline"
-          className={cn(
-            "bg-background",
-            phone && "h-10 flex-1 rounded-xl text-[0.9375rem]",
-          )}
+          className="bg-background"
           disabled={busy}
           onClick={() => {
             retry.reset()
@@ -1039,8 +1261,13 @@ function HumanActions({ t, className }: { t: ApiTicket; className?: string }) {
         </p>
       )}
       <p className="mt-2 text-xs leading-5 text-muted-foreground">
-        Retry starts attempt {next} on a new branch. Release ends the ticket for
-        good.
+        {target !== null &&
+        stepUp !== null &&
+        samePick(target, stepUp) &&
+        (failed === null || !samePick(stepUp, failed))
+          ? `Attempt ${next} starts on a new branch, one step stronger than attempt ${claim.attempt}.`
+          : `Attempt ${next} starts on a new branch.`}{" "}
+        Release ends the ticket for good.
       </p>
     </div>
   )
@@ -1225,7 +1452,7 @@ function HumanRow({ node, s }: { node: TreeNode; s: Status }) {
           {(t.claim?.attempts.length ?? 0) > 0 && (
             <>
               <p className="mt-2.5 text-xs font-medium text-muted-foreground">
-                Old branches
+                Attempts
               </p>
               <OldBranches t={t} className="mt-1" />
             </>
@@ -1264,15 +1491,16 @@ function Shell({ children }: { children: React.ReactNode }) {
 function PendingList() {
   const { model } = useCard()
   const pick = usePick(model)
+  const picks = useModelPicks(model)
   return (
     <Shell>
       <div className="divide-y">
         {model.rows.map((node) => (
-          <PendingRow key={node.n} node={node} pick={pick} />
+          <PendingRow key={node.n} node={node} pick={pick} picks={picks} />
         ))}
       </div>
       <div className="border-t bg-subtle px-4 pt-3 pb-3">
-        <ApproveBar pick={pick} />
+        <ApproveBar pick={pick} picks={picks} />
       </div>
     </Shell>
   )

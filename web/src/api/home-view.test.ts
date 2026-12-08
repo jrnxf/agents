@@ -82,6 +82,8 @@ function agent(over: Partial<ApiAgent> = {}): ApiAgent {
     model: "claude-haiku-5-5",
     models: ["claude-haiku-5-5"],
     efforts: ["low", "medium", "high", "xhigh", "max"],
+    modelsByStrength: ["claude-haiku-5-5"],
+    modelPick: false,
     triggers: [{ kind: "manual", input: null }],
     tools: [],
     policy: {},
