@@ -10,6 +10,7 @@ import {
   gt,
   inArray,
   isNotNull,
+  isNull,
   lt,
   max,
   ne,
@@ -105,6 +106,8 @@ export type NewRun = {
   model?: string
   /** The effort of the run. None: `claude` picks its default. */
   effort?: Effort
+  /** The pick of the router that set the model (model pick spec 6). */
+  modelPickId?: string
   /** The ended run that a follow-up goes on from (interactive session 5.2). */
   continues?: string
   /** The first run of the chat. With none, the new run starts a chat. */
@@ -170,6 +173,8 @@ export type RunRecord = {
   /** Null when the run picked no model: it uses the model of its agent. */
   model: string | null
   effort: Effort | null
+  /** The pick of the router that set the model (model pick spec 9). */
+  modelPickId: string | null
   /** As stored. The API checks it again before it sends it. */
   resultUrl: string | null
   resultLevel: ResultLevel | null
@@ -270,6 +275,7 @@ function toRun(row: RunRow): RunRecord {
     label: row.label,
     model: row.model,
     effort: row.effort as Effort | null,
+    modelPickId: row.modelPickId,
     resultUrl: row.resultUrl,
     resultLevel: row.resultLevel as ResultLevel | null,
     handoff:
@@ -427,6 +433,7 @@ export async function createRunIn(
         handoffFrom: newRun.handoffFrom ?? null,
         model: newRun.model ?? null,
         effort: newRun.effort ?? null,
+        modelPickId: newRun.modelPickId ?? null,
       })
       .returning(),
   )
@@ -1515,4 +1522,25 @@ export async function countAllRunsByState(
       .groupBy(runs.state),
   )
   return countByState(rows)
+}
+
+/**
+ * Stores the pick of the router on a run that has no model yet (model pick
+ * spec 6). A run that has one keeps it, so a second call changes nothing.
+ * Returns the run as stored.
+ */
+export async function storeRunPick(
+  db: Db,
+  runId: string,
+  pick: { model: string; effort: Effort; modelPickId: string },
+): Promise<RunRecord> {
+  await run(
+    db.orm
+      .update(runs)
+      .set(pick)
+      .where(and(eq(runs.id, runId), isNull(runs.model))),
+  )
+  const stored = await getRun(db, runId)
+  if (stored === null) throw new RunNotFoundError(runId)
+  return stored
 }

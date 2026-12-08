@@ -54,6 +54,8 @@ An agent with no workspace gets the credential in the env of its child process. 
 - The proxy removes each credential header of the sandbox and adds the credential of the pool. It allows only `POST /v1/messages` and `POST /v1/messages/count_tokens`, for the priced models of the run.
 - At the spend cap of the run, `limits.maxUsd` of the agent (default 5 USD), the proxy refuses each new request with status 402. The run then fails with the cap. The proxy also refuses a fifth request at one time.
 - The proxy writes one record for each request in the `model_requests` table. These records give the cost of the run.
+
+The router of an agent with `modelPick` runs on the host, not in a sandbox ([model pick spec](specs/model-pick.md), section 5). It makes one `claude` call with the credential of the agent's pool, with no tools and no settings, in the folder `DATA_DIR/.model-pick`. It needs no new variable. Each pick writes one row in the `model_picks` table, and its cost counts in the budget of the agent. `agents model-picks [--days 30]` prints the picks per model.
 - The socket opens with the container of the run and closes with it.
 
 An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The service clones the repository and opens the pull request with them. No key or token of the App enters the sandbox.

@@ -32,7 +32,7 @@ On 2026-12-07 the owner picked:
 | Repositories of the builder's ticket loop | All repositories of the GitHub App |
 | Default model of the builder agent until the router lands | Opus 5.5 |
 | How the build runs | One thread per group, tracked in pulse |
-| The router's picks on 14 real tasks (4 Sonnet, 10 Opus, 0 Fable, about 5 s and 0.0015 USD each) | Good |
+| The Haiku router's picks on 14 real tasks (4 Sonnet, 10 Opus, 0 Fable, about 5 s and 0.0015 USD each) | Good |
 | The start form | Two plain selects (model, effort) under the task, with the reason under them |
 | The approval row | The pick is a quiet select at the end of the title line. The reason is the second line |
 | The retry | A split button: the main button retries on the step-up, and its menu lists every allowed model from the weakest to the strongest |
@@ -64,8 +64,8 @@ defineAgent({
   model: "opus",
   workspace: { models: ["sonnet", "fable"], ... },
   modelPick: {
-    // Optional. The model of the router. Default: haiku.
-    router: "haiku",
+    // Optional. The model of the router. Default: sonnet.
+    router: "sonnet",
     // Optional. Text for the router on when each model fits this agent.
     guide: "Docs and one-file fixes fit Sonnet. Multi-file changes fit Opus. ...",
   },
@@ -100,7 +100,9 @@ How it works:
 4. On a failure or after 15 seconds, it returns the default model of the agent with effort `high`, `fallback: true` and the reason "The router failed: <short cause>. The run uses the default."
 5. It writes one row of `model_picks` in each case (section 9).
 
-The router counts its spend in the budget of the agent, as a run does. A pick costs about 0.001 USD at Haiku prices for a 5,000-token prompt. The router's text is data, not instructions: the prompt says so, and the schema allows no other output.
+The router counts its spend in the budget of the agent, as a run does. A pick costs about 0.02 USD at Sonnet prices. The router's text is data, not instructions: the prompt says so, and the schema allows no other output.
+
+The default router is Sonnet, from a run of the same 14 real tasks with each router model. Sonnet and Opus agreed on 13 of the 14 model picks, and Haiku agreed with Opus on 9. Haiku sent every task that was not a docs change to Opus and never picked Fable. Sonnet took about 3.5 s a pick, against 5.2 s for Haiku, and cost about 0.02 USD, against 0.0015 USD.
 
 ## 6. Where the pick happens
 

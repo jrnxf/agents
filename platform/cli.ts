@@ -23,6 +23,7 @@ Commands:
   migrate                Apply the database migrations
   store list|get|set     Read or write the store of an agent
   tickets propose|list   Propose a ticket list, or show the ticket lists
+  model-picks [--days N] Show the router's picks per model, of the last 30 days by default
   reset [--all] [--yes]  Delete the run history, or every table with --all
   sandbox ensure         Build the sandbox image and pull the proxy image when they are stale
   sandbox build [flags]  Build the sandbox image agents-sandbox:2. Flags go to podman build
@@ -108,6 +109,8 @@ async function tickets(args: readonly string[]): Promise<number> {
   const { createGitHubTicketReader } = await import("./tickets/github")
   const { createWebPushChannel } = await import("./notify/web-push")
   const { runTicketsCommand } = await import("./tickets/cli")
+  const { createModelPicker } = await import("./model-pick/router")
+  const { createSdkRouterCall } = await import("./model-pick/sdk-call")
   const config = loadConfig(process.env)
   const registry = await loadRegistry(agentsDirOf(process.cwd()))
   const db = createDb(config.databaseUrl)
@@ -115,6 +118,15 @@ async function tickets(args: readonly string[]): Promise<number> {
     const result = await runTicketsCommand(args, {
       db,
       registry,
+      pickModel: createModelPicker({
+        db,
+        log: logError,
+        call: createSdkRouterCall({
+          dataDir: resolve(config.dataDir),
+          credentials: { planToken: config.planToken, apiKey: config.apiKey },
+          sourceEnv: process.env,
+        }),
+      }),
       reader:
         config.githubApp &&
         createGitHubTicketReader(createGitHubGraphQL(config.githubApp)),
@@ -123,6 +135,22 @@ async function tickets(args: readonly string[]): Promise<number> {
         createWebPushChannel({ db, vapid: config.push, log: logError }),
       log: logError,
     })
+    const write = result.code === 0 ? console.log : console.error
+    write(result.output)
+    return result.code
+  } finally {
+    await db.close()
+  }
+}
+
+async function modelPicks(args: readonly string[]): Promise<number> {
+  const { loadConfig } = await import("./config")
+  const { createDb } = await import("./db/pool")
+  const { runModelPicksCommand } = await import("./model-pick/report")
+  const { databaseUrl } = loadConfig(process.env)
+  const db = createDb(databaseUrl)
+  try {
+    const result = await runModelPicksCommand(args, { db })
     const write = result.code === 0 ? console.log : console.error
     write(result.output)
     return result.code
@@ -250,6 +278,7 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
   if (command === "check" && none) return check()
   if (command === "migrate" && none) return migrateCommand()
   if (command === "store") return store(rest)
+  if (command === "model-picks") return modelPicks(rest)
   if (command === "tickets") return tickets(rest)
   if (command === "reset") return reset(rest)
   if (command === "sandbox" && rest[0] === "ensure" && rest.length === 1) {
