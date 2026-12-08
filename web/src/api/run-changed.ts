@@ -28,7 +28,12 @@ export type RunChange = {
  * a cache that shows data of a run gets its key here, and every caller has it.
  * An unknown id widens its part of the list to the prefix of the family.
  */
-function staleKeys({ runId, agentId, chain, continues }: RunChange): QueryKey[] {
+function staleKeys({
+  runId,
+  agentId,
+  chain,
+  continues,
+}: RunChange): QueryKey[] {
   return [
     // The run row, the first run of its thread, and the thread feeds. The prefix of all runs covers
     // the feeds too, and a second mark would load them a second time.
