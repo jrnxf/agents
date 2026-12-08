@@ -29,7 +29,11 @@ export {
   type ToolName,
 } from "@jrnxf/agents/chat/protocol"
 // The JSON value of a store entry and of a run input.
-export type { Json } from "@jrnxf/agents/chat/protocol"
+export type {
+  ApprovalPullRequest,
+  FileChange,
+  Json,
+} from "@jrnxf/agents/chat/protocol"
 export {
   defineTool,
   KnownResult,

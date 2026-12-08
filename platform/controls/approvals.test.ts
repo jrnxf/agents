@@ -23,10 +23,20 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { listApprovals, type ApprovalRecord } from "../db/approvals"
+import {
+  listApprovals,
+  openApprovals,
+  type ApprovalRecord,
+} from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { getRun, readEventsAfter, type RunRecord } from "../db/runs"
+import {
+  createRun,
+  getRun,
+  moveRun,
+  readEventsAfter,
+  type RunRecord,
+} from "../db/runs"
 import { startServer, type HttpServer } from "../http/server"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createSdkRunner } from "../runtime/sdk-runner"
@@ -41,9 +51,13 @@ import {
 } from "@/platform/testing/postgres"
 import askAgent, { toolRuns } from "@/tests/fixtures/agents/ask-agent"
 
-import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { FileChange, StoredEvent } from "@jrnxf/agents/chat/protocol"
 
-import type { AnswerApprovalResponse, ApiError } from "../http/api-types"
+import type {
+  AnswerApprovalResponse,
+  ApiError,
+  ApprovalChangesResponse,
+} from "../http/api-types"
 import type { Registry } from "../registry"
 import type { ResumeRunInput, Runner, StartRunInput } from "../runtime/runner"
 import type { Agent } from "@/platform/define"
@@ -1133,5 +1147,120 @@ describe("POST /api/approvals/:id", () => {
       decision: "approve",
     })
     expect(ended.status).toBe(409)
+  })
+})
+
+describe("GET /api/approvals/:id/changes", () => {
+  // Bug: the review of a card shows no files, or the files of another card,
+  // because the patches are not stored with the approval or the route reads
+  // the wrong row. A card with no review must answer an empty list, not 404.
+  let server: HttpServer
+  let base: string
+
+  beforeAll(() => {
+    server = startServer({
+      config,
+      deps: { registry, db, executor: setup([]).executor },
+      staticDir: "/nonexistent",
+      port: 0,
+    })
+    base = `http://127.0.0.1:${server.port}`
+  })
+
+  afterAll(async () => {
+    await server.stop()
+  })
+
+  const get = (path: string) =>
+    fetch(`${base}${path}`, { headers: { host: new URL(origin).host } })
+
+  const files: FileChange[] = [
+    {
+      path: "README.md",
+      status: "modified",
+      added: 2,
+      removed: 1,
+      patch: "@@ -1,2 +1,3 @@\n # Title\n-Old.\n+New.\n+More.",
+      omitted: null,
+    },
+    {
+      path: "logo.png",
+      status: "added",
+      added: null,
+      removed: null,
+      patch: null,
+      omitted: "binary",
+    },
+  ]
+
+  test("serves the files of the card, and the card carries the summary", async () => {
+    const run = await createRun(db, {
+      agentId: askAgent.id,
+      trigger: { kind: "manual" },
+      title: "Review run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    const opening = {
+      matchKey: "k",
+      reason: null,
+      question: "Open the pull request?",
+      effect: "Opens a pull request.",
+      fields: [],
+      body: null,
+      calls: 1,
+    }
+    const pullRequest = {
+      repository: "acme/site",
+      title: "Fix the title",
+      body: "The title was wrong.",
+      head: "fix/title",
+      base: "main",
+      number: null,
+    }
+    const { events } = await openApprovals(db, run.id, [
+      {
+        ...opening,
+        toolName: "demo.save_note",
+        toolUseId: "toolu_review",
+        input: {},
+        changes: files,
+        pullRequest,
+      },
+      {
+        ...opening,
+        toolName: "demo.send_mail",
+        toolUseId: "toolu_plain",
+        input: {},
+      },
+    ])
+    const summary = { files: 2, added: 2, removed: 1 }
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "approval",
+        changes: summary,
+        pullRequest,
+      }),
+    )
+    const approvals = await listApprovals(db, run.id)
+    const review = byTool(approvals, "demo.save_note")
+    const plain = byTool(approvals, "demo.send_mail")
+    expect(review).toMatchObject({ changes: summary, pullRequest })
+    expect(plain).toMatchObject({ changes: null, pullRequest: null })
+
+    const response = await get(`/api/approvals/${review.id}/changes`)
+    expect(response.status).toBe(200)
+    expect((await response.json()) as ApprovalChangesResponse).toEqual({
+      files,
+    })
+    const none = await get(`/api/approvals/${plain.id}/changes`)
+    expect((await none.json()) as ApprovalChangesResponse).toEqual({
+      files: [],
+    })
+    expect(
+      (await get("/api/approvals/00000000-0000-4000-8000-000000000000/changes"))
+        .status,
+    ).toBe(404)
+    expect((await get("/api/approvals/not-an-id/changes")).status).toBe(404)
   })
 })

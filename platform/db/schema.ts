@@ -92,6 +92,13 @@ export const approvals = pgTable("approvals", {
     .array()
     .default(sql`'{}'`)
     .notNull(),
+  pullRequest: json("pull_request"),
+  changes: json("changes"),
+})
+
+export const approvalChanges = pgTable("approval_changes", {
+  approvalId: uuid("approval_id").primaryKey(),
+  files: json("files").notNull(),
 })
 
 export const machineSamples = pgTable("machine_samples", {

@@ -3,7 +3,10 @@
 
 import type {
   ApiOutputFormat,
+  ApprovalPullRequest,
   ApprovalState,
+  ChangeSummary,
+  FileChange,
   RunState,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -631,6 +634,11 @@ export type ApiApproval = {
   effect: string
   fields: { label: string; value: string }[]
   body: string | null
+  // The pull request of a `pr.open` card, or null.
+  pullRequest: ApprovalPullRequest | null
+  // The size of the changed files of the card, or null with none. GET
+  // /api/approvals/:id/changes gives the files.
+  changes: ChangeSummary | null
   // The calls of the turn that this one answer covers.
   calls: number
   uses: number
@@ -648,6 +656,11 @@ export type AnswerApprovalRequest = {
   note?: string
 }
 export type AnswerApprovalResponse = { approval: ApiApproval; run: ApiRun }
+// GET /api/approvals/:id/changes: the changed files of a card, for its
+// review, in the order of the paths. Empty for a card with no changes. A 404
+// for an approval that does not exist.
+export type ApprovalChangesResponse = { files: FileChange[] }
+export type { ApprovalPullRequest, ChangeSummary, FileChange }
 // Slots that the service did not run because it was down past the catch-up
 // window (spec 5.9). One entry for each stop that skipped slots of the agent.
 // The feed shows an entry with its reason: the service was down from `from` to
