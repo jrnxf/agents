@@ -2,6 +2,8 @@
 // `POST /api/ticket-lists` both call `proposeTicketList`, so they refuse the
 // same lists with the same reasons.
 
+import pLimit from "p-limit"
+
 import {
   insertTicketList,
   type NewTicketItem,
@@ -16,6 +18,8 @@ import {
 } from "./github"
 
 import type { Db } from "../db/pool"
+import type { Agent } from "../define"
+import type { PickModel } from "../model-pick/router"
 import type { NotificationChannel } from "../notify/channel"
 
 /** The most tickets of one list. The dispatcher reads a list in one query. */
@@ -29,7 +33,51 @@ export type ProposeDeps = {
   reader: TicketReader
   /** With none, push is off and the list waits in the console. */
   channel?: NotificationChannel
+  /**
+   * The router of the model pick (model pick spec 6). With none, or for an
+   * agent with no `modelPick`, the tickets get no pick.
+   */
+  pickModel?: PickModel
   log?: (message: string) => void
+}
+
+// The router calls of one list that run at one time (model pick spec 6).
+const pickConcurrency = 4
+
+/**
+ * Picks the model of each ticket, at most 4 at a time. The router never
+ * throws for its own failure, so a ticket always gets a pick.
+ */
+async function pickTickets(
+  pickModel: PickModel,
+  agent: Agent,
+  repository: string,
+  items: NewTicketItem[],
+): Promise<NewTicketItem[]> {
+  const limit = pLimit(pickConcurrency)
+  return Promise.all(
+    items.map((item) =>
+      limit(async () => {
+        const pick = await pickModel(
+          agent,
+          {
+            text: `${item.title}\n\n${item.body}`,
+            repository,
+            trigger: "ticket",
+          },
+          "ticket",
+        )
+        return {
+          ...item,
+          pick: {
+            model: pick.model,
+            effort: pick.effort,
+            modelPickId: pick.id,
+          },
+        }
+      }),
+    ),
+  )
 }
 
 export type ProposeRequest = {
@@ -255,7 +303,10 @@ export async function proposeTicketList(
   const list = await insertTicketList(deps.db, {
     repository,
     specIssue: request.specIssue,
-    items,
+    items:
+      deps.pickModel === undefined || named.agent.modelPick === undefined
+        ? items
+        : await pickTickets(deps.pickModel, named.agent, repository, items),
   })
   if (deps.channel) {
     await deps.channel

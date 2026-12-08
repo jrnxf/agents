@@ -148,15 +148,18 @@ export type ManualTrigger = Readonly<{
 /**
  * The repositories whose approved ticket lists start runs of the agent
  * (ticket loop spec 5.5). The service refuses a list for any other repository.
+ * With none, the trigger covers each repository of the GitHub App (model pick
+ * spec 8). A trigger that names a repository wins over one with none.
  */
 export type TicketsOptions = {
   /** Each one as "owner/name". */
-  repositories: readonly string[]
+  repositories?: readonly string[]
 }
 
 export type TicketsTrigger = Readonly<{
   kind: "tickets"
-  repositories: readonly string[]
+  /** Null: each repository of the GitHub App (model pick spec 8). */
+  repositories: readonly string[] | null
 }>
 
 export type Trigger =
@@ -302,10 +305,17 @@ export function manual(options: { input?: ManualInput } = {}): ManualTrigger {
   return Object.freeze({ kind: "manual", input: options.input })
 }
 
-export function tickets(options: TicketsOptions): TicketsTrigger {
+export function tickets(options: TicketsOptions = {}): TicketsTrigger {
   const { repositories } = options
+  if (repositories === undefined) {
+    return Object.freeze({ kind: "tickets", repositories: null })
+  }
   if (!Array.isArray(repositories) || repositories.length === 0) {
-    throw invalid("tickets", "repositories", "it needs at least one repository")
+    throw invalid(
+      "tickets",
+      "repositories",
+      "it needs at least one repository. Leave it out to cover each repository of the GitHub App",
+    )
   }
   const seen = new Set<string>()
   for (const repository of repositories) {
@@ -468,6 +478,21 @@ export function issueLabelTriggers(
 /** The repositories of the tickets triggers of an agent, as written. */
 export function ticketRepositories(triggers: readonly Trigger[]): string[] {
   return triggers.flatMap((trigger) =>
-    trigger.kind === "tickets" ? [...trigger.repositories] : [],
+    trigger.kind === "tickets" ? [...(trigger.repositories ?? [])] : [],
+  )
+}
+
+/** True when the agent has a tickets trigger, with or without repositories. */
+export function hasTicketsTrigger(triggers: readonly Trigger[]): boolean {
+  return triggers.some((trigger) => trigger.kind === "tickets")
+}
+
+/**
+ * True when a tickets trigger of the agent names no repository, so it covers
+ * each repository of the GitHub App (model pick spec 8).
+ */
+export function ticketsAnyRepository(triggers: readonly Trigger[]): boolean {
+  return triggers.some(
+    (trigger) => trigger.kind === "tickets" && trigger.repositories === null,
   )
 }
