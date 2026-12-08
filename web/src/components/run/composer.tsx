@@ -4,7 +4,6 @@ import {
   PencilIcon,
   RotateCcwIcon,
   ScissorsIcon,
-  SparklesIcon,
   SquareIcon,
   SquareSlashIcon,
   StickyNoteIcon,
@@ -111,7 +110,7 @@ type Upload = {
 }
 
 // The text before the caret ends with a slash word: "/", "/rev".
-const SLASH_WORD = /(?:^|\s)\/([\w-]*)$/
+const SLASH_WORD = /(?:^|\s)\/([\w:-]*)$/
 
 /** The text that the send carries: the skill call first (spec 5.4). */
 function messageText(skill: string | null, text: string): string {
@@ -157,6 +156,9 @@ export function Composer({
   const fileInput = React.useRef<HTMLInputElement>(null)
   const skillMenu = React.useRef<SkillMenuHandle>(null)
   const menuId = React.useId()
+  // A run with no workspace has no skills: its slash rule knows none, so
+  // the composer offers no skill menu.
+  const hasSkills = run.workspace !== null
 
   const [skill, setSkill] = React.useState<string | null>(null)
   // The slash word that the owner types, or null when the menu is closed.
@@ -443,7 +445,7 @@ export function Composer({
     setText(value)
     const before = value.slice(0, event.target.selectionStart)
     const match = SLASH_WORD.exec(before)
-    setMenu(match ? { query: match[1] ?? "" } : null)
+    setMenu(hasSkills && match ? { query: match[1] ?? "" } : null)
   }
 
   // The skill becomes a chip, and its slash word leaves the text.
@@ -451,7 +453,7 @@ export function Composer({
     (picked: ApiSkill) => {
       const node = field.current
       const caret = node?.selectionStart ?? text.length
-      const before = text.slice(0, caret).replace(/(^|\s)\/[\w-]*$/, "$1")
+      const before = text.slice(0, caret).replace(/(^|\s)\/[\w:-]*$/, "$1")
       const after = text.slice(caret)
       setText((before + after).replace(/^\s+/, ""))
       setSkill(picked.name)
@@ -480,7 +482,9 @@ export function Composer({
     mode === "note"
       ? "Add a note. It goes with your answer."
       : mode === "steer"
-        ? "Steer the agent. Type / for a skill."
+        ? hasSkills
+          ? "Steer the agent. Type / for a skill."
+          : "Steer the agent."
         : run.workspace === null
           ? "Ask for more."
           : "Ask for more. It goes on in the same workspace."
@@ -779,28 +783,32 @@ export function Composer({
                       or drop, paste
                     </span>
                   </PromptInputActionMenuItem>
-                  <PromptInputActionMenuItem onClick={openSkills}>
-                    <SparklesIcon />
-                    Use a skill
-                    <Kbd className="ml-auto">/</Kbd>
-                  </PromptInputActionMenuItem>
+                  {hasSkills && (
+                    <PromptInputActionMenuItem onClick={openSkills}>
+                      <SquareSlashIcon />
+                      Use a skill
+                      <Kbd className="ml-auto">/</Kbd>
+                    </PromptInputActionMenuItem>
+                  )}
                 </PromptInputActionMenuContent>
               </PromptInputActionMenu>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <PromptInputButton
-                      aria-label="Skills"
-                      // A press must not take the focus from the field.
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={openSkills}
-                    >
-                      <SquareSlashIcon />
-                    </PromptInputButton>
-                  }
-                />
-                <TooltipContent>Use a skill</TooltipContent>
-              </Tooltip>
+              {hasSkills && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <PromptInputButton
+                        aria-label="Skills"
+                        // A press must not take the focus from the field.
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={openSkills}
+                      >
+                        <SquareSlashIcon />
+                      </PromptInputButton>
+                    }
+                  />
+                  <TooltipContent>Use a skill</TooltipContent>
+                </Tooltip>
+              )}
             </PromptInputTools>
             <PromptInputTools>
               <React.Suspense
