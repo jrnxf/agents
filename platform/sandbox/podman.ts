@@ -5,8 +5,8 @@
 // The container has no network, no capability, no new privileges, a
 // read-only image, one volume at /work and a tmpfs at /tmp. It runs as uid
 // 1000, not root. Memory has no swap, and processors and processes have a
-// cgroup limit. Nothing of the host passes into it: no env, no host path,
-// no proxy setting of the host.
+// cgroup limit. Nothing of the host passes into it: no env, no proxy
+// setting of the host, and no host path but the read-only folders below.
 //
 // A sandbox with egress (M4 6.8) also mounts the socket folder of its proxy,
 // read-only. A relay on its loopback carries each connection to that socket,
@@ -18,13 +18,18 @@
 // proxy the same way, and a second relay carries port 3129 of its loopback to
 // it. `claude` reaches the model API only through it.
 //
+// A sandbox with skills (decision 0004) mounts the skill folder of its run,
+// read-only, at /run/skills. The service writes each skill set there on the
+// host, so code of the run can read the skills and run their scripts, but
+// cannot change them. A copy of the volume does not take the folder along.
+//
 // `attach` starts `claude` with a `podman exec` whose standard input and
 // output stay open to the service (M4 6.3). Its env has the marker
 // AGENTS_ATTACHED=1, and the kill of a run ends it by that marker: see
 // exec-wrapper.sh.
 //
-// Bytes move in and out through standard input and output of an exec, never
-// through a host path. A command runs detached in the container, under the
+// Bytes of the volume move in and out through standard input and output of
+// an exec, never through a host path. A command runs detached in the container, under the
 // wrapper in exec-wrapper.sh, which keeps its record under
 // /work/logs/<callId>. So a command does not belong to the service process
 // (M4 6.5).
@@ -36,13 +41,22 @@
 
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { realpath } from "node:fs/promises"
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
 import { readDisk } from "../disk"
 import { IMAGE_LABELS_FORMAT, parseImageLabels } from "./image-fit"
-import { inFolder, inVolume, WORK } from "./paths"
+import { inFolder, inVolume, SKILLS, skillSetName, WORK } from "./paths"
 import { runPodman, type PodmanResult } from "./podman-run"
 import {
   badPath,
@@ -64,6 +78,7 @@ import {
   type Sandbox,
   type SandboxEntry,
   type SandboxSpec,
+  type SkillSetFile,
 } from "./types"
 
 /**
@@ -193,44 +208,6 @@ path="$1/$2"
 [ -f "$path" ] && [ ! -L "$path" ] || exit 46
 rm -f -- "$path"`
 
-// Replaces the folder $1 with the files of the tar on standard input
-// (decision 0004). Exit 45: the parent of the folder is a link, goes through
-// one, or is not a folder. Exit 47: the new folder held a link at the check.
-// Exit 48: no new folder could be made beside $1. The tar goes into a new
-// folder beside $1. Only when it is complete do two renames swap it with the
-// old folder, and a failed second rename puts the old folder back, so a
-// failed write leaves the old folder. Code of the run uses the same user, so
-// a link that it makes after the check still goes live: the check guards a
-// link in the tar or one made before it, not a run that races the start.
-// `remove` takes a link itself, never what it names, and first opens a tree
-// that code of the run closed (`chmod a-w` or `chmod 000`). The old folder,
-// and a new folder that a killed start left, go after the swap: one that
-// cannot go stays for the next start and fails nothing. Two calls for one run
-// must not overlap, as each removes the new folders that it finds.
-const REPLACE_FOLDER_SCRIPT = `set -eu
-umask 022
-parent="$(dirname -- "$1")"
-[ "$(readlink -m -- "$parent")" = "$parent" ] && [ -d "$parent" ] || exit 45
-remove() {
-  if [ -L "$1" ]; then rm -f -- "$1"
-  elif [ -e "$1" ]; then chmod -R u+rwX -- "$1" 2>/dev/null || true; rm -rf -- "$1"
-  fi
-}
-new="$(mktemp -d -- "$1.new.XXXXXX")" || exit 48
-trap 'remove "$new" || true' EXIT
-tar -x -f - -C "$new" --no-same-owner --no-same-permissions
-[ -z "$(find "$new" -type l -print -quit)" ] || exit 47
-chmod 755 -- "$new"
-if [ -L "$1" ]; then rm -f -- "$1"
-elif [ -e "$1" ]; then mv -T -- "$1" "$new.old"
-fi
-if ! mv -T -- "$new" "$1"; then
-  [ ! -e "$new.old" ] || mv -T -- "$new.old" "$1"
-  exit 1
-fi
-trap - EXIT
-for left in "$1".new.*; do remove "$left" || true; done`
-
 // A name of one entry: no slash, and no leading dot.
 const NEW_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
 
@@ -299,10 +276,43 @@ export type PodmanSandboxOptions = {
    * list shows only the objects with this label (INSTANCE_LABEL).
    */
   instance: string
+  /**
+   * The host folder that holds the skill folder of each run (decision 0004),
+   * one `<runId>/` each. Only the account of the service passes it.
+   */
+  skillsDir: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
   /** The time limits of the reads. Default: `READ_LIMITS`. */
   readLimits?: typeof READ_LIMITS
+}
+
+const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * Writes the files of a skill set into the new folder `root`. Each folder
+ * gets mode 755 and each file 644 or 755, whatever the umask of the service:
+ * the user of the container is another uid on the host, so it reads them as
+ * any user.
+ */
+async function writeSkillSet(
+  root: string,
+  files: readonly SkillSetFile[],
+): Promise<void> {
+  const folders = new Set<string>([root])
+  for (const file of files) {
+    const path = inFolder(root, file.path)
+    if (path === null) throw badPath(file.path)
+    for (let dir = dirname(path); !folders.has(dir); dir = dirname(dir)) {
+      folders.add(dir)
+    }
+    await mkdir(dirname(path), { recursive: true })
+    const mode = file.executable ? 0o755 : 0o644
+    // `wx`: two files with one path fail, and no link is followed.
+    await writeFile(path, file.bytes, { flag: "wx", mode })
+    await chmod(path, mode)
+  }
+  for (const dir of folders) await chmod(dir, 0o755)
 }
 
 function fail(runId: string, what: string, result: Result): never {
@@ -382,6 +392,14 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const instance = checkInstance(options.instance)
   const instanceLabel = `${INSTANCE_LABEL}=${instance}`
   const readLimits = options.readLimits ?? READ_LIMITS
+
+  /** The host folder that the container of a run mounts at `SKILLS`. */
+  function skillFolder(runId: string): string {
+    if (!RUN_ID.test(runId)) {
+      throw new Error(`The run id ${JSON.stringify(runId)} is not valid.`)
+    }
+    return join(options.skillsDir, runId)
+  }
 
   function podman(
     args: string[],
@@ -574,6 +592,13 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           name,
         ])
       }
+      if (spec.skills === true) {
+        // After the volume: `remove` deletes the folder, and the sweeper
+        // finds a run by its volume.
+        await mkdir(options.skillsDir, { recursive: true, mode: 0o700 })
+        await mkdir(skillFolder(runId), { recursive: true })
+        await chmod(skillFolder(runId), 0o755)
+      }
       const { memoryMb, cpus, pids } = spec.limits
       await ok(runId, [
         "run",
@@ -603,6 +628,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           : []),
         ...(spec.model
           ? [`--volume=${spec.model.socketDir}:${MODEL_DIR}:ro`]
+          : []),
+        ...(spec.skills === true
+          ? [`--volume=${skillFolder(runId)}:${SKILLS}:ro`]
           : []),
         spec.image,
         ...firstCommand(spec),
@@ -642,6 +670,13 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           : way?.Source !== undefined &&
             (await samePath(way.Source, spec.egress.socketDir))
       if (!sameWay) return false
+      const shelf = container?.Mounts?.find((one) => one.Destination === SKILLS)
+      const sameSkills =
+        spec.skills === true
+          ? shelf?.Source !== undefined &&
+            (await samePath(shelf.Source, skillFolder(runId)))
+          : shelf === undefined
+      if (!sameSkills) return false
       return spec.model === undefined
         ? mount === undefined && !relayed
         : mount?.Source !== undefined &&
@@ -818,32 +853,6 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       return true
     },
 
-    async replaceFolder(runId, dir, files) {
-      if (inVolume(dir) !== dir) throw badPath(dir)
-      // No prototype, so a file named `__proto__` is an entry too.
-      const entries: Record<string, Uint8Array> = Object.create(null)
-      for (const file of files) {
-        if (inFolder(dir, file.path) === null) {
-          throw badPath(`${dir}/${file.path}`)
-        }
-        entries[file.path] = file.bytes
-      }
-      const archive = await new Bun.Archive(entries).bytes()
-      const result = await inside(runId, REPLACE_FOLDER_SCRIPT, [dir], archive)
-      if (result.exitCode === 45) throw badPath(dir)
-      if (result.exitCode === 48) {
-        throw new Error(
-          `The platform could not write the folder ${dir} of run ${runId}: no new folder could be made beside it.`,
-        )
-      }
-      if (result.exitCode === 47) {
-        throw new Error(
-          `The new folder ${dir} of run ${runId} held a link, so the old folder stays.`,
-        )
-      }
-      if (result.exitCode !== 0) fail(runId, "replace", result)
-    },
-
     async copyVolume(fromRunId, toRunId, image) {
       const from = sandboxName(fromRunId)
       const to = sandboxName(toRunId)
@@ -883,9 +892,48 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
 
     removeContainer,
 
+    async writeSkills(runId, files) {
+      const dir = skillFolder(runId)
+      const name = skillSetName(files)
+      let entries: string[]
+      try {
+        entries = await readdir(dir)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+        throw new SandboxError(
+          "no_sandbox",
+          `The sandbox of run ${runId} has no skill folder.`,
+        )
+      }
+      if (!entries.includes(name)) {
+        // The set comes in whole, by one rename, so a set that is there is
+        // complete.
+        const temp = await mkdtemp(join(dir, ".new-"))
+        try {
+          await writeSkillSet(temp, files)
+          await rename(temp, join(dir, name))
+        } catch (error) {
+          await rm(temp, { recursive: true, force: true })
+          throw error
+        }
+      }
+      // An old set, and a part that a crash left.
+      for (const entry of entries) {
+        if (entry !== name) {
+          await rm(join(dir, entry), { recursive: true, force: true })
+        }
+      }
+      return `${SKILLS}/${name}`
+    },
+
     async remove(runId) {
       const name = sandboxName(runId)
       await removeContainer(runId)
+      // Before the volume, so a folder that cannot go yet is tried again. A
+      // name that the sweeper finds can fail RUN_ID: no folder has that name.
+      if (RUN_ID.test(runId)) {
+        await rm(skillFolder(runId), { recursive: true, force: true })
+      }
       if (await exists("volume", name)) {
         await ok(runId, ["volume", "rm", "--force", name])
       }

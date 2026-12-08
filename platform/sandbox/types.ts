@@ -37,7 +37,19 @@ export type SandboxSpec = {
   limits: SandboxLimits
   egress?: SandboxEgress
   model?: SandboxModel
+  /**
+   * Mounts the skill folder of the run, read-only, at `SKILLS` (decision
+   * 0004). `writeSkills` fills it.
+   */
+  skills?: boolean
 }
+
+/** One file of the skill set of a run, by its path in the set. */
+export type SkillSetFile = Readonly<{
+  path: string
+  bytes: Uint8Array
+  executable: boolean
+}>
 
 /** The file name of the socket of the egress proxy in its folder. */
 export const EGRESS_SOCKET = "proxy.sock"
@@ -237,24 +249,6 @@ export type Sandbox = {
    */
   removeFile(runId: string, dir: string, name: string): Promise<boolean>
   /**
-   * Replaces the folder `dir` with all that it holds by a new folder with
-   * only `files`, by their paths in `dir` (decision 0004). The new folder is
-   * complete before it takes the place of the old one, so a failed write
-   * leaves the old folder. Code in the sandbox can put a link, a read-only
-   * tree or a changed file there between two runs, so it follows no link: a
-   * link at `dir` goes, not what it names. A parent of `dir` that is a link,
-   * or a file path that is empty, has a `.` or `..` part, or leaves `dir`, is
-   * a `bad_path` error. A link in the new folder at its check, before the
-   * swap, fails the call, and the old folder stays. Code of the run uses the
-   * same user, so this does not guard a link that it makes after the check.
-   * Two calls for one run must not overlap. `dir` is absolute and in /work.
-   */
-  replaceFolder(
-    runId: string,
-    dir: string,
-    files: readonly Readonly<{ path: string; bytes: Uint8Array }>[],
-  ): Promise<void>
-  /**
    * Copies the volume of one run into a new volume for another run, for a
    * retry from the failed step (M4 6.5). The copy runs on `image`, the image
    * of the new run, as the image of the old run may be gone. A source with
@@ -267,7 +261,20 @@ export type Sandbox = {
    * not an error.
    */
   removeContainer(runId: string): Promise<void>
-  /** Deletes the container and the volume. Nothing to delete is not an error. */
+  /**
+   * Writes a skill set into the skill folder of the run, as `<hash>/`, and
+   * returns its path in the container (decision 0004). The service writes it
+   * on the host, and the container mounts it read-only, so code of the run
+   * cannot change it. A set with the same hash stays as it is, and each other
+   * set in the folder goes. A path that is absolute, or has an empty, `.` or
+   * `..` part, is a `bad_path` error. A sandbox made without `skills` has no
+   * skill folder: `no_sandbox`. Two calls for one run must not overlap.
+   */
+  writeSkills(runId: string, files: readonly SkillSetFile[]): Promise<string>
+  /**
+   * Deletes the container, the skill folder and the volume. Nothing to delete
+   * is not an error.
+   */
   remove(runId: string): Promise<void>
   /**
    * Each container and volume of this service instance, for the sweeper and

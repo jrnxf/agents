@@ -4,6 +4,8 @@
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import {
   writeHungPodman,
@@ -37,6 +39,8 @@ function isGone(pid: number): true | null {
 test("a read for a screen fails in its time and leaves no process", async () => {
   const sandbox = createPodmanSandbox({
     instance: "test",
+    // This test makes no run, so it writes no skill.
+    skillsDir: join(tmpdir(), "no-skills"),
     binary: hung.binary,
     readLimits: { imageToolsMs: 500, storageMs: 500, freeDiskMs: 500 },
   })
