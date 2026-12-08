@@ -2,6 +2,15 @@
 // 5.4) on top of the stored events.
 import type { StepStartEvent, ToolInputEvent } from "./events"
 
+// The states of a run. A run ends in `succeeded`, `failed` or `cancelled`.
+export type RunState =
+  | "queued"
+  | "running"
+  | "waiting"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+
 // How the UI shows the result and the live output of a tool (M4 8, D18).
 // The UI picks the block from this field, never from the name of the tool.
 export type ApiOutputFormat = "text" | "terminal" | "diff"

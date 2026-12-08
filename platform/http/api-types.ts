@@ -4,6 +4,7 @@
 import type {
   ApiOutputFormat,
   ApprovalState,
+  RunState,
 } from "@jrnxf/agents/chat/protocol"
 
 import type { Effort } from "../define/run-model"
@@ -248,13 +249,7 @@ export type ApiJson =
   | ApiJson[]
   | { [key: string]: ApiJson }
 
-export type ApiRunState =
-  | "queued"
-  | "running"
-  | "waiting"
-  | "succeeded"
-  | "failed"
-  | "cancelled"
+export type ApiRunState = RunState
 
 export type ApiTokens = {
   inputTokens: number

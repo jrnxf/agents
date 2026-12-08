@@ -93,21 +93,52 @@ const podmanBoundary: Rule = {
 }
 
 // The chat code (chat/) ships to other apps through the doors
-// `@jrnxf/agents/chat/*`, as TypeScript source. So a file under chat/ imports
-// only other files under chat/, the chat doors, and npm packages. A relative
-// path out of chat/, a path alias of the repository (`@/`, `@platform/`) or
-// another door of the package would pull agents code into each app. The
-// config turns this rule on for chat/ only.
-function crossesChatWall(specifier: string, file: string, cwd: string) {
-  if (specifier.startsWith(".")) {
-    const target = resolve(dirname(file), specifier)
-    const path = relative(resolve(cwd, "chat"), target)
-    return path === ".." || path.startsWith(`..${sep}`)
+// `@jrnxf/agents/chat/*`, as TypeScript source. The wall has two sides:
+// - A file under chat/ imports only other files under chat/, the chat doors,
+//   and npm packages. A path out of chat/, or another door of the package,
+//   would pull agents code into each app.
+// - A file outside chat/ imports chat code only through the doors, as the
+//   other apps do. So agents proves the doors before they ship.
+
+function inside(dir: string, path: string): boolean {
+  const rest = relative(dir, path)
+  return rest !== ".." && !rest.startsWith(`..${sep}`)
+}
+
+// The file that a path or a path alias of the repository points to. Null for
+// a package or a node: module.
+function importTarget(specifier: string, file: string, cwd: string) {
+  if (specifier.startsWith(".")) return resolve(dirname(file), specifier)
+  // `@/` is web/src in the web app, and the root of the repository elsewhere.
+  if (specifier.startsWith("@/")) {
+    const web = resolve(cwd, "web")
+    const base = inside(web, file) ? resolve(web, "src") : cwd
+    return resolve(base, specifier.slice(2))
   }
-  if (specifier === "@jrnxf/agents" || specifier.startsWith("@jrnxf/agents/")) {
-    return !specifier.startsWith("@jrnxf/agents/chat/")
+  if (specifier.startsWith("@platform/")) {
+    return resolve(cwd, "platform", specifier.slice("@platform/".length))
   }
-  return /^(@\/|@platform\/|#|\/)/.test(specifier)
+  if (specifier.startsWith("/")) return specifier
+  return null
+}
+
+function chatWallMessage(specifier: string, file: string, cwd: string) {
+  const chat = resolve(cwd, "chat")
+  const target = importTarget(specifier, file, cwd)
+  if (inside(chat, file)) {
+    const out =
+      (target !== null && !inside(chat, target)) ||
+      specifier.startsWith("#") ||
+      ((specifier === "@jrnxf/agents" ||
+        specifier.startsWith("@jrnxf/agents/")) &&
+        !specifier.startsWith("@jrnxf/agents/chat/"))
+    return out
+      ? `chat/ imports only chat/ and npm packages, not "${specifier}". Pass what it needs in from the app.`
+      : null
+  }
+  return target !== null && inside(chat, target)
+    ? `Import chat code through its door (@jrnxf/agents/chat/...), not "${specifier}".`
+    : null
 }
 
 const chatWall: Rule = {
@@ -116,11 +147,8 @@ const chatWall: Rule = {
     const check = (node: Node) => {
       const specifier = node.source?.value
       if (typeof specifier !== "string") return
-      if (!crossesChatWall(specifier, context.filename, context.cwd)) return
-      context.report({
-        node,
-        message: `chat/ imports only chat/ and npm packages, not "${specifier}". Pass what it needs in from the app.`,
-      })
+      const message = chatWallMessage(specifier, context.filename, context.cwd)
+      if (message !== null) context.report({ node, message })
     }
     return {
       ImportDeclaration: check,
