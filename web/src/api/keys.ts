@@ -31,6 +31,9 @@ export const keys = {
   // The workflow warning of one repository (M4 6.15, S12).
   repositoryWorkflows: (name: string) =>
     ["repository-workflows", name] as const,
+  // The changed files of one approval. Apart from the run keys: they are
+  // fixed when the approval opens, so a refresh of the run skips them.
+  approvalChanges: (id: string) => ["approval-changes", id] as const,
   machine: ["machine"] as const,
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,
