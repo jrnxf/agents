@@ -11,12 +11,18 @@ export function Shimmer({
   as: Component = "span",
   className,
   duration = 2,
+  strong = false,
 }: {
   children: React.ReactNode
   as?: React.ElementType
   className?: string
   /** Seconds for one pass of the light. */
   duration?: number
+  /**
+   * Custom: the light is the full text color, not a faint tint of the text.
+   * It shows on muted text, where the faint light is near to invisible.
+   */
+  strong?: boolean
 }) {
   return (
     <Component
@@ -25,6 +31,7 @@ export function Shimmer({
       style={
         {
           "--shimmer-duration": `${duration * 1000}ms`,
+          ...(strong && { "--shimmer-color": "var(--color-foreground)" }),
         } as React.CSSProperties
       }
     >

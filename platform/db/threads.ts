@@ -3,31 +3,88 @@
 // activity first, and pages them by thread, so one thread never splits
 // across two pages. The state of a thread is the state of its newest run.
 
-import { and, count, desc, eq, inArray, sql, sum, type SQL } from "drizzle-orm"
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  notInArray,
+  sql,
+  sum,
+  type SQL,
+} from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 
-import { isRunState, type RunState } from "../runs/lifecycle"
 import { run, type Db, type Orm } from "./pool"
 import { runs, threadViews, workspaces } from "./schema"
 
+import type { RunState } from "../runs/lifecycle"
 import type { TriggerKind } from "./runs"
 
-/** What cuts the feed: the agent and the trigger of the first run. */
-export type ThreadCut = { agentId?: string; trigger?: TriggerKind }
+/**
+ * A preset of the feed. `needs-you`: the newest run waits for the owner, or
+ * it failed after the owner last opened the thread. `failed`: the newest run
+ * failed. `pull-request`: a run of the thread opened a pull request.
+ */
+export type ThreadView = "all" | "needs-you" | "failed" | "pull-request"
 
 /**
- * A filter by the newest run. `needs-you`: it waits for the owner, or it
- * failed after the owner last opened the thread. `pull-request`: a run of
- * the thread opened a pull request.
+ * The status of a thread: `needs-you` when it needs the owner, else the
+ * state of its newest run. A waiting run always needs the owner.
  */
-export type ThreadFilter = "all" | "needs-you" | "pull-request" | RunState
+export type ThreadStatus = Exclude<RunState, "waiting"> | "needs-you"
 
-/** The cursor of the feed: the time of the newest run and the chain. */
-export type ThreadCursor = { ms: number; chain: string }
+/** The order of the status groups. */
+export const threadStatuses = [
+  "needs-you",
+  "running",
+  "queued",
+  "failed",
+  "succeeded",
+  "cancelled",
+] as const satisfies readonly ThreadStatus[]
+
+/** The values of one field, or with `not` every value but these. */
+export type FieldFilter<T extends string> = {
+  values: readonly T[]
+  not: boolean
+}
+
+/** The filters of the feed. The agent and the trigger are of the first run. */
+export type ThreadFilters = {
+  status?: FieldFilter<ThreadStatus>
+  agent?: FieldFilter<string>
+  trigger?: FieldFilter<TriggerKind>
+}
+
+export type ThreadGroupBy = "status" | "day" | "agent" | "none"
+export type ThreadOrder = "newest" | "oldest"
+
+/** What the feed shows and in which order. */
+export type ThreadQuery = {
+  view?: ThreadView
+  filters?: ThreadFilters
+  groupBy?: ThreadGroupBy
+  order?: ThreadOrder
+  /** The IANA zone of the days. UTC by default. */
+  timeZone?: string
+}
+
+/**
+ * The cursor of the feed: the group, the time of the newest run and the
+ * chain of the last thread of a page.
+ */
+export type ThreadCursor = { group: string; ms: number; chain: string }
 
 export type ThreadRow = {
   /** The id of the first run, which names the thread. */
   chain: string
+  /** The key of the group of the thread in the feed. */
+  group: string
+  /** The creation of the newest run, in ms: the place of the thread. */
+  ms: number
   /** The title of the first run. */
   title: string
   /** The id of the newest run. */
@@ -41,21 +98,25 @@ export type ThreadRow = {
   pullRequest: { repository: string; number: number; branch: string } | null
 }
 
-export type ThreadCounts = {
-  /** The threads, by the state of the newest run. */
-  states: Record<RunState, number>
+/** The threads of one group, with their cost and their median time. */
+export type ThreadGroupStats = {
+  key: string
   threads: number
-  needsYou: number
-  pullRequest: number
-  /** The runs and their cost, over all threads of the cut. */
-  runs: number
   costUsd: number
+  /** The median time of the threads that passed or failed. */
+  medianMs: number | null
+}
+
+/** The number of threads for each status, agent and trigger of a view. */
+export type ThreadFacetRow = {
+  status: ThreadStatus
+  agentId: string
+  trigger: TriggerKind
+  threads: number
 }
 
 const defaultPageSize = 50
 const maxPageSize = 200
-/** Enough for each thread that runs or needs the owner at one time. */
-const maxPinned = 100
 
 /**
  * The newest run of each thread, as a WITH part. It is not a query of its
@@ -101,22 +162,113 @@ function stampOf(newest: Newest): SQL {
   return sql`date_trunc('milliseconds', ${newest.createdAt})`
 }
 
-function cutWhere(cut: ThreadCut): SQL | undefined {
+function statusOf(newest: Newest): SQL<ThreadStatus> {
+  return sql<ThreadStatus>`(CASE WHEN ${needsYouOf(newest)} THEN 'needs-you' ELSE ${newest.state} END)`
+}
+
+/** The place of a status group: its index in `threadStatuses`. */
+function statusRankOf(newest: Newest): SQL<number> {
+  const cases = threadStatuses.map(
+    (status, index) => sql`WHEN ${status} THEN ${index}`,
+  )
+  return sql<number>`(CASE ${statusOf(newest)} ${sql.join(cases, sql` `)} END)`
+}
+
+export function statusRank(status: string): number {
+  const index = threadStatuses.findIndex((value) => value === status)
+  return index === -1 ? threadStatuses.length : index
+}
+
+// The agent groups sort by byte, so the service sorts the missed entries
+// the same way.
+function agentKeyOf(): SQL<string> {
+  return sql<string>`(${root.agentId} COLLATE "C")`
+}
+
+function groupOf(newest: Newest, query: ThreadQuery): SQL<string> {
+  switch (query.groupBy ?? "none") {
+    case "status":
+      return statusOf(newest)
+    case "agent":
+      return sql<string>`${root.agentId}`
+    case "day":
+      return sql<string>`to_char(${newest.createdAt} AT TIME ZONE ${query.timeZone ?? "UTC"}, 'YYYY-MM-DD')`
+    case "none":
+      return sql<string>`'all'`
+  }
+}
+
+/**
+ * The part of the sort that puts the groups in order. The day groups follow
+ * the time, and with no groups there is nothing to sort.
+ */
+function rankOf(newest: Newest, groupBy: ThreadGroupBy): SQL | null {
+  if (groupBy === "status") return statusRankOf(newest)
+  if (groupBy === "agent") return agentKeyOf()
+  return null
+}
+
+function fieldWhere<T extends string>(
+  column: SQL,
+  filter: FieldFilter<T> | undefined,
+): SQL | undefined {
+  if (filter === undefined) return undefined
+  if (filter.values.length === 0) return filter.not ? undefined : sql`false`
+  return filter.not
+    ? notInArray(column, [...filter.values])
+    : inArray(column, [...filter.values])
+}
+
+function filtersWhere(
+  newest: Newest,
+  filters: ThreadFilters = {},
+): SQL | undefined {
   return and(
-    cut.agentId === undefined ? undefined : eq(root.agentId, cut.agentId),
-    cut.trigger === undefined ? undefined : eq(root.triggerKind, cut.trigger),
+    fieldWhere(statusOf(newest), filters.status),
+    fieldWhere(sql`${root.agentId}`, filters.agent),
+    fieldWhere(sql`${root.triggerKind}`, filters.trigger),
   )
 }
 
-function filterWhere(newest: Newest, filter: ThreadFilter): SQL | undefined {
-  if (filter === "all") return undefined
-  if (filter === "needs-you") return needsYouOf(newest)
-  if (filter === "pull-request") return hasPullRequestOf(newest)
-  return eq(newest.state, filter)
+function viewWhere(newest: Newest, view: ThreadView = "all"): SQL | undefined {
+  switch (view) {
+    case "all":
+      return undefined
+    case "needs-you":
+      return needsYouOf(newest)
+    case "failed":
+      return eq(newest.state, "failed")
+    case "pull-request":
+      return hasPullRequestOf(newest)
+  }
+}
+
+/** The threads after the cursor, in the order of the feed. */
+function afterWhere(
+  newest: Newest,
+  query: ThreadQuery,
+  before: ThreadCursor,
+): SQL {
+  const time =
+    (query.order ?? "newest") === "newest"
+      ? sql`(${stampOf(newest)}, ${newest.chain}) < (${new Date(before.ms).toISOString()}::timestamptz, ${before.chain}::uuid)`
+      : sql`(${stampOf(newest)}, ${newest.chain}) > (${new Date(before.ms).toISOString()}::timestamptz, ${before.chain}::uuid)`
+  const groupBy = query.groupBy ?? "none"
+  const rank = rankOf(newest, groupBy)
+  if (rank === null) return time
+  const last =
+    groupBy === "status"
+      ? sql`${statusRank(before.group)}`
+      : sql`(${before.group} COLLATE "C")`
+  return sql`(${rank} > ${last} OR (${rank} = ${last} AND ${time}))`
 }
 
 /** The threads of the feed, from their chains and their newest runs. */
-function threadsQuery(orm: Orm, where: (newest: Newest) => SQL | undefined) {
+function threadsQuery(
+  orm: Orm,
+  query: ThreadQuery,
+  where: (newest: Newest) => SQL | undefined,
+) {
   const newest = newestOf(orm)
   return {
     newest,
@@ -126,6 +278,7 @@ function threadsQuery(orm: Orm, where: (newest: Newest) => SQL | undefined) {
         chain: newest.chain,
         newest: newest.id,
         title: root.title,
+        group: groupOf(newest, query),
         needsYou: needsYouOf(newest).mapWith(Boolean),
         ms: sql<number>`(extract(epoch FROM ${stampOf(newest)}) * 1000)::bigint`.mapWith(
           Number,
@@ -142,6 +295,7 @@ type PageRow = {
   chain: string
   newest: string
   title: string
+  group: string
   needsYou: boolean
   ms: number
 }
@@ -193,6 +347,8 @@ async function withSums(db: Db, rows: readonly PageRow[]) {
     const pull = pullOf.get(row.chain)
     return {
       chain: row.chain,
+      group: row.group,
+      ms: row.ms,
       title: row.title,
       newest: row.newest,
       runs: found?.runs ?? 1,
@@ -218,128 +374,163 @@ function checkLimit(limit: number) {
 }
 
 /**
- * The threads of the cut and the filter, newest activity first: by the
- * creation of the newest run. `before` is the cursor of the last thread of
- * the page before. `nextCursor` is null on the last page.
+ * The threads of the view and the filters, by group, then by the creation
+ * of the newest run. `before` is the cursor of the last thread of the page
+ * before. `nextCursor` is null on the last page.
  */
 export async function listThreads(
   db: Db,
-  options: ThreadCut & {
-    filter?: ThreadFilter
-    limit?: number
-    before?: ThreadCursor
-  } = {},
+  options: ThreadQuery & { limit?: number; before?: ThreadCursor } = {},
 ): Promise<{ threads: ThreadRow[]; nextCursor: ThreadCursor | null }> {
   const limit = options.limit ?? defaultPageSize
   checkLimit(limit)
   const { before } = options
-  const { newest, query } = threadsQuery(db.orm, (newest) =>
+  const { newest, query } = threadsQuery(db.orm, options, (newest) =>
     and(
-      cutWhere(options),
-      filterWhere(newest, options.filter ?? "all"),
-      before === undefined
-        ? undefined
-        : sql`(${stampOf(newest)}, ${newest.chain}) < (${new Date(before.ms).toISOString()}::timestamptz, ${before.chain}::uuid)`,
+      viewWhere(newest, options.view),
+      filtersWhere(newest, options.filters),
+      before === undefined ? undefined : afterWhere(newest, options, before),
     ),
   )
-  // The same sort as the cursor: the stamp, then the chain.
+  const rank = rankOf(newest, options.groupBy ?? "none")
+  const way = (options.order ?? "newest") === "newest" ? desc : asc
+  // The same sort as the cursor: the group, the stamp, then the chain.
   const rows = await run(
-    query.orderBy(desc(stampOf(newest)), desc(newest.chain)).limit(limit + 1),
+    query
+      .orderBy(
+        ...(rank === null ? [] : [asc(rank)]),
+        way(stampOf(newest)),
+        way(newest.chain),
+      )
+      .limit(limit + 1),
   )
   const page = rows.slice(0, limit)
   const last = page.at(-1)
   return {
     threads: await withSums(db, page),
     nextCursor:
-      rows.length > limit && last ? { ms: last.ms, chain: last.chain } : null,
+      rows.length > limit && last
+        ? { group: last.group, ms: last.ms, chain: last.chain }
+        : null,
   }
 }
 
 /**
- * The threads that go above the days of the feed: each one that needs the
- * owner, then each one whose newest run runs. Newest activity first in each.
+ * Each group of the view and the filters, in the order of the feed, with
+ * its threads, their cost and the median time of the threads that ended.
  */
-export async function listPinnedThreads(
+export async function groupThreads(
   db: Db,
-  cut: ThreadCut = {},
-): Promise<ThreadRow[]> {
-  const { newest, query } = threadsQuery(db.orm, (newest) =>
-    and(
-      cutWhere(cut),
-      sql`(${needsYouOf(newest)} OR ${newest.state} = 'running')`,
-    ),
+  query: ThreadQuery,
+): Promise<ThreadGroupStats[]> {
+  const newest = newestOf(db.orm)
+  const sums = db.orm.$with("sums").as(
+    db.orm
+      .select({
+        chain: runs.chain,
+        costUsd: sql<number>`coalesce(sum(${runs.costUsd}), 0)::float8`.as(
+          "thread_cost_usd",
+        ),
+        endedMs:
+          sql<number>`coalesce(sum(extract(epoch FROM ${runs.endedAt} - ${runs.startedAt}) * 1000) FILTER (WHERE ${runs.startedAt} IS NOT NULL AND ${runs.endedAt} IS NOT NULL), 0)::float8`.as(
+            "thread_ended_ms",
+          ),
+      })
+      .from(runs)
+      .groupBy(runs.chain),
   )
+  const group = groupOf(newest, query)
+  const groupBy = query.groupBy ?? "none"
   const rows = await run(
-    query.orderBy(desc(stampOf(newest)), desc(newest.chain)).limit(maxPinned),
+    db.orm
+      .with(newest, sums)
+      .select({
+        key: group,
+        threads: count(),
+        costUsd: sql<number>`coalesce(sum(${sums.costUsd}), 0)::float8`.mapWith(
+          Number,
+        ),
+        medianMs: sql<
+          number | null
+        >`percentile_cont(0.5) WITHIN GROUP (ORDER BY ${sums.endedMs}) FILTER (WHERE ${newest.state} IN ('succeeded', 'failed'))`.mapWith(
+          (value: unknown) => (value === null ? null : Number(value)),
+        ),
+      })
+      .from(newest)
+      .innerJoin(root, eq(root.id, newest.chain))
+      .innerJoin(sums, eq(sums.chain, newest.chain))
+      .leftJoin(threadViews, eq(threadViews.chain, newest.chain))
+      .where(
+        and(viewWhere(newest, query.view), filtersWhere(newest, query.filters)),
+      )
+      // By position: the day key binds the zone as a parameter, and Postgres
+      // does not match two parameters of one value as one expression.
+      .groupBy(sql`1`),
   )
-  const threads = await withSums(db, rows)
-  return [
-    ...threads.filter((thread) => thread.needsYou),
-    ...threads.filter((thread) => !thread.needsYou),
-  ]
+  return rows
+    .map((row) => ({
+      key: row.key,
+      threads: row.threads,
+      costUsd: row.costUsd,
+      medianMs: row.medianMs === null ? null : Math.round(row.medianMs),
+    }))
+    .toSorted((a, b) => compareGroups(groupBy, query.order, a.key, b.key))
 }
 
-/** The counts of the chips, over all threads of the cut. */
-export async function countThreads(
+/** The order of two group keys in the feed, as the SQL sort gives it. */
+export function compareGroups(
+  groupBy: ThreadGroupBy,
+  order: ThreadOrder = "newest",
+  a: string,
+  b: string,
+): number {
+  switch (groupBy) {
+    case "status":
+      return statusRank(a) - statusRank(b)
+    case "agent":
+      return byteCompare(a, b)
+    case "day":
+      return order === "newest" ? byteCompare(b, a) : byteCompare(a, b)
+    case "none":
+      return 0
+  }
+}
+
+function byteCompare(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a), Buffer.from(b))
+}
+
+/**
+ * The threads of a view by status, agent and trigger, with no filter. The
+ * filter menus count from them.
+ */
+export async function facetThreads(
   db: Db,
-  cut: ThreadCut = {},
-): Promise<ThreadCounts> {
+  view: ThreadView = "all",
+): Promise<ThreadFacetRow[]> {
   const newest = newestOf(db.orm)
+  const status = statusOf(newest)
   const rows = await run(
     db.orm
       .with(newest)
       .select({
-        state: newest.state,
+        status,
+        agentId: root.agentId,
+        trigger: root.triggerKind,
         threads: count(),
-        needsYou:
-          sql<number>`count(*) FILTER (WHERE ${needsYouOf(newest)})`.mapWith(
-            Number,
-          ),
-        pullRequest:
-          sql<number>`count(*) FILTER (WHERE ${hasPullRequestOf(newest)})`.mapWith(
-            Number,
-          ),
       })
       .from(newest)
       .innerJoin(root, eq(root.id, newest.chain))
       .leftJoin(threadViews, eq(threadViews.chain, newest.chain))
-      .where(cutWhere(cut))
-      .groupBy(newest.state),
+      .where(viewWhere(newest, view))
+      .groupBy(status, root.agentId, root.triggerKind),
   )
-  const [totals] = await run(
-    db.orm
-      .select({
-        runs: count(),
-        costUsd: sql<number>`coalesce(sum(${runs.costUsd}), 0)::float8`.mapWith(
-          Number,
-        ),
-      })
-      .from(runs)
-      .innerJoin(root, eq(root.id, runs.chain))
-      .where(cutWhere(cut)),
-  )
-  const counts: ThreadCounts = {
-    states: {
-      queued: 0,
-      running: 0,
-      waiting: 0,
-      succeeded: 0,
-      failed: 0,
-      cancelled: 0,
-    },
-    threads: 0,
-    needsYou: 0,
-    pullRequest: 0,
-    runs: totals?.runs ?? 0,
-    costUsd: totals?.costUsd ?? 0,
-  }
-  for (const row of rows) {
-    if (isRunState(row.state)) counts.states[row.state] = row.threads
-    counts.threads += row.threads
-    counts.needsYou += row.needsYou
-    counts.pullRequest += row.pullRequest
-  }
-  return counts
+  return rows.map((row) => ({
+    status: row.status,
+    agentId: row.agentId,
+    trigger: row.trigger as TriggerKind,
+    threads: row.threads,
+  }))
 }
 
 /**

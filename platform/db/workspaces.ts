@@ -62,6 +62,12 @@ export type RunWorkspace = {
    * in bytes. Null before the first measure (migration 0054).
    */
   peakDiskBytes: number | null
+  /**
+   * The last size of the volume that the disk watch measured, in bytes: the
+   * size at most one minute before the run ended. Null before the first
+   * measure (migration 0055).
+   */
+  endDiskBytes: number | null
 }
 
 type WorkspaceRow = typeof workspaces.$inferSelect
@@ -84,6 +90,7 @@ export function toWorkspace(row: WorkspaceRow): RunWorkspace {
     pushedCommit: row.pushedCommit,
     network: row.network as NetworkLevel | null,
     peakDiskBytes: row.peakDiskBytes,
+    endDiskBytes: row.endDiskBytes,
   }
 }
 
@@ -143,8 +150,8 @@ export async function setWorkspaceNetwork(
 }
 
 /**
- * Keeps the highest measure of the volume of a run (ticket loop spec 5.8). A
- * lower measure writes nothing.
+ * Keeps a measure of the volume of a run (ticket loop spec 5.8): the last
+ * measure always, and the highest one in the peak.
  */
 export async function recordWorkspaceDisk(
   db: Db,
@@ -154,13 +161,11 @@ export async function recordWorkspaceDisk(
   await run(
     db.orm
       .update(workspaces)
-      .set({ peakDiskBytes: bytes })
-      .where(
-        and(
-          eq(workspaces.runId, runId),
-          sql`coalesce(${workspaces.peakDiskBytes}, -1) < ${bytes}`,
-        ),
-      ),
+      .set({
+        endDiskBytes: bytes,
+        peakDiskBytes: sql`greatest(${workspaces.peakDiskBytes}, ${bytes})`,
+      })
+      .where(eq(workspaces.runId, runId)),
   )
 }
 

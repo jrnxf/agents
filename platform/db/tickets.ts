@@ -29,6 +29,7 @@ import {
   type RunRecord,
 } from "./runs"
 import {
+  modelPicks,
   runs,
   ticketCards,
   ticketClaims,
@@ -38,6 +39,8 @@ import {
 import { notifyTicketChangeIn } from "./ticket-changes"
 
 import type { PoolClient } from "pg"
+
+import type { Effort } from "../define"
 
 // The advisory lock of the loop. A claim and a retry take it for their
 // transaction, so two ticks cannot each claim a ticket (spec 5.2). The number
@@ -71,6 +74,15 @@ export type NewTicketItem = {
   title: string
   body: string
   blockedBy: PinnedBlocker[]
+  /** The pick of the router at propose (model pick spec 6). */
+  pick?: TicketPick
+}
+
+/** The model and the effort of a ticket run, and the pick they came from. */
+export type TicketPick = {
+  model: string
+  effort: Effort
+  modelPickId: string
 }
 
 export type NewTicketList = {
@@ -94,6 +106,14 @@ export type TicketItem = NewTicketItem & {
   stoppedAt: Date | null
   /** Why the ticket stopped, for the console. Set with `stoppedAt`. */
   stopReason: string | null
+  /**
+   * The pinned model and effort of the ticket run (model pick spec 6). Null
+   * for an item of a list made before the pick: the run takes the
+   * first-stream rule.
+   */
+  model: string | null
+  effort: Effort | null
+  modelPickId: string | null
 }
 
 export type TicketList = {
@@ -174,6 +194,9 @@ const itemFields = {
   cancelledAt: ticketListItems.cancelledAt,
   stoppedAt: ticketListItems.stoppedAt,
   stopReason: ticketListItems.stopReason,
+  model: ticketListItems.model,
+  effort: ticketListItems.effort,
+  modelPickId: ticketListItems.modelPickId,
   claimState: sql<TicketClaimState | null>`(
     SELECT c.state FROM ticket_claims c
     JOIN ticket_lists l ON l.id = ticket_list_items.list_id
@@ -215,6 +238,9 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
       cancelledAt: item.cancelledAt,
       stoppedAt: item.stoppedAt,
       stopReason: item.stopReason,
+      model: item.model,
+      effort: item.effort as Effort | null,
+      modelPickId: item.modelPickId,
     })),
   }
 }
@@ -328,6 +354,13 @@ export async function insertTicketList(
             title: item.title,
             body: item.body,
             blockedBy: item.blockedBy,
+            ...(item.pick === undefined
+              ? {}
+              : {
+                  model: item.pick.model,
+                  effort: item.pick.effort,
+                  modelPickId: item.pick.modelPickId,
+                }),
           })
           .returning(itemFields),
       )
@@ -434,6 +467,12 @@ export type TicketListAnswer = {
    * cancelled, at the time of the answer. Absent: every ticket.
    */
   issues?: number[]
+  /**
+   * The model and the effort that the owner picked for a ticket, by issue
+   * number (model pick spec 6). The caller checked each model against the
+   * agent. An approval pins them, and the pick counts as overridden.
+   */
+  picks?: Record<number, { model: string; effort: Effort }>
 }
 
 /**
@@ -543,7 +582,43 @@ export async function answerTicketList(
       if (problem)
         return { answered: false, reason: "invalid", message: problem }
     }
+    const picks = Object.entries(answer.picks ?? {}).map(([issue, pick]) => ({
+      issue: Number(issue),
+      ...pick,
+    }))
+    const listed = new Set(pinned.map((item) => item.issueNumber))
+    const unknownPick = picks.find((pick) => !listed.has(pick.issue))
+    if (unknownPick !== undefined) {
+      return {
+        answered: false,
+        reason: "invalid",
+        message: `The list has no ticket #${unknownPick.issue}.`,
+      }
+    }
     if (answer.answer === "approve") {
+      for (const pick of picks) {
+        const item = pinned.find((each) => each.issueNumber === pick.issue)
+        if (item?.model === pick.model && item.effort === pick.effort) continue
+        await run(
+          tx
+            .update(ticketListItems)
+            .set({ model: pick.model, effort: pick.effort })
+            .where(
+              and(
+                eq(ticketListItems.listId, row.id),
+                eq(ticketListItems.issueNumber, pick.issue),
+              ),
+            ),
+        )
+        if (item?.modelPickId != null) {
+          await run(
+            tx
+              .update(modelPicks)
+              .set({ overridden: true })
+              .where(eq(modelPicks.id, item.modelPickId)),
+          )
+        }
+      }
       await closeLists(tx, row.repository, "approved")
       // now() is the start time of the transaction, so a left-out ticket has
       // its cancel time equal to the answer time of the list.
@@ -1479,6 +1554,8 @@ export type TicketRun = {
   agentId: string
   number: number
   state: RunRecord["state"]
+  model: string | null
+  effort: Effort | null
   startedAt: Date | null
   endedAt: Date | null
 }
@@ -1507,6 +1584,8 @@ export async function listTicketRuns(
         agentId: runs.agentId,
         number: runs.number,
         state: runs.state,
+        model: runs.model,
+        effort: runs.effort,
         startedAt: runs.startedAt,
         endedAt: runs.endedAt,
       })
@@ -1523,5 +1602,6 @@ export async function listTicketRuns(
   return rows.map((row) => ({
     ...row,
     state: row.state as RunRecord["state"],
+    effort: row.effort as Effort | null,
   }))
 }

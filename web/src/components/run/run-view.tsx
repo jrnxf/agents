@@ -41,6 +41,7 @@ import {
   type StartDialogApi,
   useOptionalStartDialog,
 } from "@/app/start-dialog-state"
+import { idleSince } from "@/components/ai/thinking"
 import { HandoffButton } from "@/components/handoff-dialog"
 import { SidebarButton } from "@/components/page"
 import { ChangesReview } from "@/components/review/changes-review"
@@ -240,6 +241,16 @@ function RunHeader({
                 )}
                 <dt className="text-muted-foreground">Facts</dt>
                 <dd className="num">{head.parts.join(" · ")}</dd>
+                {run.modelPick !== null && (
+                  <>
+                    <dt className="text-muted-foreground">Pick</dt>
+                    <dd data-slot="run-pick-reason">
+                      {run.modelPick.reason}
+                      {run.modelPick.overridden &&
+                        " You changed the router's pick."}
+                    </dd>
+                  </>
+                )}
               </dl>
             </PopoverContent>
           </Popover>
@@ -265,7 +276,10 @@ function RunHeader({
             ))}
           </span>
         </p>
-        <div className="flex shrink-0 items-center gap-1 [grid-area:actions] max-md:mt-1">
+        {/* On a phone the actions share the row of the facts line. The
+            bottom margin keeps a 24px button to the height of that line, so
+            Cancel does not grow the header when a run goes live. */}
+        <div className="flex shrink-0 items-center gap-1 [grid-area:actions] max-md:-mb-1">
           {sandbox !== null && (
             <SandboxChip
               sandbox={sandbox}
@@ -539,6 +553,7 @@ function RunViewInner({
     (start !== null || link !== null || offer !== null)
   // The line that says the agent works, between two steps of a live run.
   const thinking = state === "running" && view.openStep === null && !view.ended
+  const thinkingSince = thinking ? idleSince(view) : null
 
   // The review of the changed files of a call takes the whole page. The
   // chat stays laid out behind it, so it keeps its scroll spot.
@@ -588,6 +603,7 @@ function RunViewInner({
               cards={cards}
               failure={failure}
               thinking={thinking}
+              thinkingSince={thinkingSince}
               active={live}
               registerAnchor={register}
               tail={

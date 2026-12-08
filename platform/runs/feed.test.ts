@@ -51,6 +51,7 @@ function run(
     resultUrl: null,
     pullRequest: null,
     handoff: null,
+    modelPick: null,
     workspace: null,
     attachments: [],
     failedStep: null,

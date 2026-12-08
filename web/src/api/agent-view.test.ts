@@ -31,6 +31,8 @@ const echo: ApiAgent = {
   model: "claude-haiku-5-5",
   models: ["claude-haiku-5-5"],
   efforts: ["low", "medium", "high", "xhigh", "max"],
+  modelsByStrength: ["claude-haiku-5-5"],
+  modelPick: false,
   triggers: [{ kind: "manual", input: { label: "Note name", required: true } }],
   tools: [
     {
@@ -116,6 +118,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     resultUrl: null,
     pullRequest: null,
     handoff: null,
+    modelPick: null,
     workspace: null,
     attachments: [],
     failedStep: null,

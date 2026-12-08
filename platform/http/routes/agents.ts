@@ -16,7 +16,8 @@ import {
   type Trigger,
 } from "../../define"
 import { defaultMaxUsd } from "../../define/agent"
-import { ticketRepositories } from "../../define/triggers"
+import { hasTicketsTrigger } from "../../define/triggers"
+import { modelsByStrength } from "../../model-pick/step-up"
 import { workspaceBranchPattern } from "../../runs/workspace"
 import { sandboxDefaults } from "../../sandbox/defaults"
 import { kvLimits } from "../../tools/kv"
@@ -121,7 +122,11 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
         input: trigger.input ? { ...trigger.input } : null,
       }
     case "tickets":
-      return { kind: "tickets", repositories: [...trigger.repositories] }
+      return {
+        kind: "tickets",
+        repositories:
+          trigger.repositories === null ? null : [...trigger.repositories],
+      }
   }
 }
 
@@ -148,10 +153,7 @@ function toApiWorkspace(
   const opens = agent.tools.some((tool) => tool.name === pullRequestTool)
   return {
     repository: workspace.repository ?? null,
-    branch: workspaceBranchPattern(
-      agent.id,
-      ticketRepositories(agent.triggers).length > 0,
-    ),
+    branch: workspaceBranchPattern(agent.id, hasTicketsTrigger(agent.triggers)),
     pullRequest: opens ? (agent.policy[pullRequestTool] ?? "ask") : null,
     egress: [...workspace.egress],
     maxNetwork: workspace.maxNetwork,
@@ -181,7 +183,9 @@ function toApiAgent(
     file,
     model: agent.model,
     models: runModels(agent),
+    modelsByStrength: modelsByStrength(agent),
     efforts: [...efforts],
+    modelPick: agent.modelPick !== undefined,
     triggers: agent.triggers.map(toApiTrigger),
     tools: agent.tools.map((tool) => ({
       name: tool.name,
