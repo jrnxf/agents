@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { ChevronLeftIcon } from "lucide-react"
+import { ChevronLeftIcon, ChevronRightIcon, FileDiffIcon } from "lucide-react"
 import * as React from "react"
 
 import { ApiRequestError } from "@/api/client"
@@ -22,6 +22,9 @@ import {
   workedMs,
 } from "@/api/transcript"
 import { runStatusOf } from "@/api/view"
+import { ChangesReview } from "@/components/review/changes-review"
+import { Counts } from "@/components/review/parts"
+import { ReviewProvider } from "@/components/review/review-state"
 import { ApprovalBody } from "@/components/run/approval-card"
 import { RunView } from "@/components/run/run-view"
 import { StatusBadge } from "@/components/run/status"
@@ -258,9 +261,28 @@ function Ask({
   onAnswer: (decision: Decision, note: string) => void
 }) {
   const [note, setNote] = React.useState("")
+  // The review of the changed files takes the screen, and the marks stay
+  // when the owner goes back to the call.
+  const [reviewing, setReviewing] = React.useState(false)
   const effectId = React.useId()
   const effect = effectLines(approval.effect)
   const hasFacts = approval.fields.length > 0 || Boolean(approval.body)
+  const { changes } = approval
+  if (reviewing && changes !== null) {
+    return (
+      <Screen>
+        <ChangesReview
+          approvalId={approval.id}
+          summary={changes}
+          answer={{
+            busy: busy !== null,
+            onAnswer: (decision) => onAnswer(decision, note),
+          }}
+          onClose={() => setReviewing(false)}
+        />
+      </Screen>
+    )
+  }
   return (
     <Screen>
       <TopBar />
@@ -334,6 +356,24 @@ function Ask({
               )}
             </dl>
           </>
+        )}
+
+        {changes !== null && changes.files > 0 && (
+          <Button
+            variant="outline"
+            size="touch"
+            className="mt-3 w-full justify-start"
+            onClick={() => setReviewing(true)}
+          >
+            <FileDiffIcon />
+            Review {changes.files} {changes.files === 1 ? "file" : "files"}
+            <Counts
+              added={changes.added}
+              removed={changes.removed}
+              className="text-xs"
+            />
+            <ChevronRightIcon className="ml-auto text-muted-foreground" />
+          </Button>
         )}
       </Content>
       <div data-slot="phone-dock" className="shrink-0 border-t bg-subtle">
@@ -491,30 +531,36 @@ export function PhoneApproval({ runId }: { runId: string }) {
   if (id === null) return <Loading />
 
   return (
-    <Ask
-      // A new call starts with an empty note.
-      key={id}
-      run={row}
-      stream={view}
-      approval={{ ...current, id }}
-      position={cards.size - open.length + 1}
-      total={cards.size}
-      busy={answer.isPending ? answer.variables.decision : null}
-      error={
-        error === null || errorAt === id
-          ? error
-          : `Your answer to the call before did not count. ${error}`
-      }
-      onAnswer={(decision, note) => {
-        if (answer.isPending) return
-        const text = note.trim()
-        answer.mutate(
-          { approvalId: id, decision, ...(text === "" ? {} : { note: text }) },
-          {
-            onSuccess: () => setAnswered((before) => new Set(before).add(id)),
-          },
-        )
-      }}
-    />
+    <ReviewProvider>
+      <Ask
+        // A new call starts with an empty note.
+        key={id}
+        run={row}
+        stream={view}
+        approval={{ ...current, id }}
+        position={cards.size - open.length + 1}
+        total={cards.size}
+        busy={answer.isPending ? answer.variables.decision : null}
+        error={
+          error === null || errorAt === id
+            ? error
+            : `Your answer to the call before did not count. ${error}`
+        }
+        onAnswer={(decision, note) => {
+          if (answer.isPending) return
+          const text = note.trim()
+          answer.mutate(
+            {
+              approvalId: id,
+              decision,
+              ...(text === "" ? {} : { note: text }),
+            },
+            {
+              onSuccess: () => setAnswered((before) => new Set(before).add(id)),
+            },
+          )
+        }}
+      />
+    </ReviewProvider>
   )
 }

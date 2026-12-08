@@ -31,14 +31,17 @@ import {
   stopOpenStepsIn,
   type RunRecord,
 } from "./runs"
-import { approvals, runs, runSteps, toolCalls } from "./schema"
+import { approvalChanges, approvals, runs, runSteps, toolCalls } from "./schema"
 import { settleTicketClaimIn, type TicketClaim } from "./tickets"
 
 import type { PoolClient } from "pg"
 
 import type {
   ApprovalField,
+  ApprovalPullRequest,
   ApprovalState,
+  ChangeSummary,
+  FileChange,
   JsonObject,
   StoredEvent,
 } from "../runtime/events"
@@ -75,6 +78,10 @@ export type ApprovalRecord = {
   commit: string | null
   /** The target that the card binds to (interactive session 5.8), or null. */
   target: JsonObject | null
+  /** The pull request of a `pr.open` card, or null. */
+  pullRequest: ApprovalPullRequest | null
+  /** The size of the changed files of the card, or null with none. */
+  changes: ChangeSummary | null
   /** The calls of the wait that this one answer covers. */
   calls: number
   /** The repeat calls that took the answer. */
@@ -104,6 +111,13 @@ export type NewApproval = {
   commit?: string | null
   /** The target that the card binds to. The default is none. */
   target?: JsonObject | null
+  /**
+   * The changed files of the card, for its review. The default is none. The
+   * row keeps their summary, and approval_changes keeps the files.
+   */
+  changes?: readonly FileChange[] | null
+  /** The pull request of a `pr.open` card. The default is none. */
+  pullRequest?: ApprovalPullRequest | null
   calls: number
   /** The service approves it by itself at this time. */
   resumeAt?: Date
@@ -128,6 +142,8 @@ function toApproval(row: ApprovalRow): ApprovalRecord {
     body: row.body,
     commit: row.commitSha,
     target: (row.target ?? null) as JsonObject | null,
+    pullRequest: (row.pullRequest ?? null) as ApprovalPullRequest | null,
+    changes: (row.changes ?? null) as ChangeSummary | null,
     calls: row.calls,
     uses: row.uses,
     state: row.state as ApprovalState,
@@ -136,6 +152,36 @@ function toApproval(row: ApprovalRow): ApprovalRecord {
     createdAt: row.createdAt,
     answeredAt: row.answeredAt,
   }
+}
+
+/** The count of the files and the lines of a card. */
+export function summaryOf(files: readonly FileChange[]): ChangeSummary {
+  let added = 0
+  let removed = 0
+  for (const file of files) {
+    added += file.added ?? 0
+    removed += file.removed ?? 0
+  }
+  return { files: files.length, added, removed }
+}
+
+/**
+ * The changed files of an approval, for its review. Null when the approval
+ * does not exist. An empty list for an approval with no changes.
+ */
+export async function readApprovalChanges(
+  db: Db,
+  approvalId: string,
+): Promise<{ runId: string; files: FileChange[] } | null> {
+  const [row] = await run(
+    db.orm
+      .select({ runId: approvals.runId, files: approvalChanges.files })
+      .from(approvals)
+      .leftJoin(approvalChanges, eq(approvalChanges.approvalId, approvals.id))
+      .where(eq(approvals.id, approvalId)),
+  )
+  if (!row) return null
+  return { runId: row.runId, files: (row.files ?? []) as FileChange[] }
 }
 
 /** The approvals of a run, in the order of the waits and the calls. */
@@ -208,10 +254,20 @@ export async function openApprovalsIn(
           resumeAt: approval.resumeAt ?? null,
           commitSha: approval.commit ?? null,
           target: approval.target ?? null,
+          pullRequest: approval.pullRequest ?? null,
+          changes:
+            approval.changes == null ? null : summaryOf(approval.changes),
         })
         .returning(),
     )
     if (!row) throw new Error("The insert of the approval returned no row.")
+    if (approval.changes != null) {
+      await run(
+        tx
+          .insert(approvalChanges)
+          .values({ approvalId: row.id, files: approval.changes }),
+      )
+    }
     opened.push(toApproval(row))
   }
   const events = await appendServiceEventsIn(
@@ -229,6 +285,8 @@ export async function openApprovalsIn(
       effect: approval.effect,
       fields: approval.fields,
       body: approval.body,
+      pullRequest: approval.pullRequest,
+      changes: approval.changes,
       calls: approval.calls,
       state: "pending" as const,
     })),

@@ -2,7 +2,7 @@ import { assertToolName, type ToolName } from "./names"
 
 import type { z } from "zod"
 
-import type { Json } from "../runtime/events"
+import type { ApprovalPullRequest, FileChange, Json } from "../runtime/events"
 import type { NetworkLevel } from "../sandbox/network"
 import type { CommandStatus, ExecLimits } from "../sandbox/types"
 
@@ -172,6 +172,14 @@ export type ToolRepository = {
     from: string | null,
     signal?: AbortSignal,
   ): Promise<Received>
+  /**
+   * The patch of each file of the work, for the review of the card, with
+   * the caps of `changeLimits` (platform/repo/mirror.ts). Reads only the
+   * mirror.
+   */
+  changes(work: Received, signal?: AbortSignal): Promise<FileChange[]>
+  /** The default branch of the repository on GitHub. */
+  baseBranch(): Promise<string>
   /** Reads a pull request of the repository. */
   pullRequest(number: number): Promise<PullRequestState>
   /**
@@ -316,6 +324,13 @@ export type ApprovalView = {
    * handler gets it in `approvedCall`.
    */
   target?: Readonly<Record<string, unknown>>
+  /**
+   * The files that the call changes, with a patch for each, for the review
+   * view of the card. Any tool may attach them.
+   */
+  changes?: readonly FileChange[]
+  /** The pull request of a `pr.open` card, for the head of the card. */
+  pullRequest?: ApprovalPullRequest
 }
 
 export type ToolDefinition<S extends z.ZodType, Output> = {

@@ -330,6 +330,46 @@ export type ApprovalState =
 
 export type ApprovalField = { label: string; value: string }
 
+/** The pull request that a card of `pr.open` opens or adds a commit to. */
+export type ApprovalPullRequest = {
+  /** `owner/name` on GitHub. */
+  repository: string
+  title: string
+  /** In Markdown. */
+  body: string
+  /** The branch of the chat. */
+  head: string
+  /** The default branch, or null when GitHub did not name it. */
+  base: string | null
+  /** The open pull request of the chat, or null. */
+  number: number | null
+}
+
+/** The size of the changes of a card. */
+export type ChangeSummary = { files: number; added: number; removed: number }
+
+/**
+ * One changed file of a card, for its review. The card holds the summary,
+ * and GET /api/approvals/:id/changes gives the files.
+ */
+export type FileChange = {
+  path: string
+  /** A rename is a delete and an add. */
+  status: "added" | "modified" | "deleted" | "type_changed"
+  /** The lines added and removed. Null for a binary file. */
+  added: number | null
+  removed: number | null
+  /**
+   * The unified diff of the file with every line as context, from its first
+   * `@@` line, so the old and the new text both come from it. Empty for a
+   * change with no line, such as a new empty file or a mode change. Null
+   * when `omitted` says why.
+   */
+  patch: string | null
+  /** Why the patch is not here: a binary file, or a file over a cap. */
+  omitted: "binary" | "large" | null
+}
+
 /**
  * The service stored an approval for an `ask` call, and the owner can answer
  * it. It comes after the result of the turn. The approval.request event of
@@ -351,6 +391,10 @@ export type ApprovalEvent = {
   effect: string
   fields: ApprovalField[]
   body: string | null
+  /** The pull request of a `pr.open` card. Absent in an older event. */
+  pullRequest?: ApprovalPullRequest | null
+  /** The size of the changed files of the card. Absent in an older event. */
+  changes?: ChangeSummary | null
   /** The calls of the turn that this one answer covers. */
   calls: number
   state: "pending"
