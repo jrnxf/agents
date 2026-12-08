@@ -334,7 +334,12 @@ export function headLine(input: {
     parts.push(run.pool === "plan" ? `${cost} at API prices` : cost)
   }
   const pool = POOL_WORDS[run.pool]
-  parts.push(model === null ? `on ${pool}` : `${modelName(model)} on ${pool}`)
+  // The effort shows with the model, as the router picks both (model pick
+  // spec 10).
+  const effort = run.effort === null ? "" : ` · ${run.effort}`
+  parts.push(
+    model === null ? `on ${pool}` : `${modelName(model)}${effort} on ${pool}`,
+  )
   const slot = scheduleSlot(run)
   if (slot !== null) {
     parts.push(`schedule slot ${timeLabel(slot.slotAt, now)}`)

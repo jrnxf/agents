@@ -1,11 +1,19 @@
 import { useNavigate } from "@tanstack/react-router"
-import { PlayIcon } from "lucide-react"
+import {
+  CircleAlertIcon,
+  PlayIcon,
+  SparklesIcon,
+  Undo2Icon,
+} from "lucide-react"
 import * as React from "react"
 
 import { ApiRequestError } from "@/api/client"
-import { useAgents, useStartRun } from "@/api/queries"
+import { samePick, type ModelEffort } from "@/api/model-pick-view"
+import { useAgents, useModelPick, useStartRun } from "@/api/queries"
+import { modelLabel } from "@/api/run-pick"
 import { startableAgents, toViewAgent } from "@/api/view"
 import { useStartDialog } from "@/app/start-dialog-state"
+import { PickSelects } from "@/components/model-pick"
 import {
   FixedRepositoryField,
   RepositoryField,
@@ -22,8 +30,11 @@ import {
 } from "@/components/ui/dialog"
 import { Kbd } from "@/components/ui/kbd"
 import { Label } from "@/components/ui/label"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
+
+import type { ApiModelPick, Effort } from "@platform/http/api-types"
 
 /** Start a run by hand (spec 7). Only agents with a manual trigger show. */
 export function StartDialog() {
@@ -55,6 +66,8 @@ export function StartDialog() {
     state.agent !== null && agents.some((a) => a.id === state.agent)
   const [agentId, setAgentId] = React.useState(state.agent ?? first)
   const [input, setInput] = React.useState("")
+  // The model and the effort that the owner chose over the router's pick.
+  const [ownerPick, setOwnerPick] = React.useState<ModelEffort | null>(null)
   // True after a start with no repository picked.
   const [noRepository, setNoRepository] = React.useState(false)
   const agent = agents.find((a) => a.id === agentId) ?? agents[0]
@@ -78,6 +91,7 @@ export function StartDialog() {
     if (openFor !== null) {
       setAgentId(openFor)
       setInput("")
+      setOwnerPick(null)
       setNoRepository(false)
       repositoryPick.reset()
       start.reset()
@@ -94,6 +108,22 @@ export function StartDialog() {
       ),
   )
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
+  // The router picks the model when the owner stops typing for 1 s (model
+  // pick spec 6). An agent with no input text gets its pick at the first
+  // stream of the run.
+  const pickOn =
+    agentEntry?.kind === "agent" && agentEntry.modelPick && takesInput === true
+  const text = input.trim()
+  const settled = useSettled(text, 1000)
+  const routed = useModelPick(
+    pickOn && state.open && agent !== undefined && settled !== ""
+      ? {
+          agentId: agent.id,
+          input: settled,
+          repository: needsRepository ? repositoryPick.value : null,
+        }
+      : null,
+  )
   if (!agent) return null
 
   // A refusal of the repository shows at the picker, and a refusal of the
@@ -116,6 +146,23 @@ export function StartDialog() {
       : undefined
   const otherError = atField || atPicker ? undefined : start.error?.message
 
+  // The pick that the start sends. A router pick of older text goes only
+  // with a choice of the owner, so the run picks again at its first stream.
+  const pick = routed.data
+  const current = pick !== undefined && !routed.isFetching && settled === text
+  const pickBody =
+    !pickOn || agentEntry?.kind !== "agent"
+      ? {}
+      : ownerPick !== null
+        ? {
+            model: ownerPick.model,
+            effort: ownerPick.effort,
+            ...(current ? { modelPickId: pick.id } : {}),
+          }
+        : current
+          ? { model: pick.model, effort: pick.effort, modelPickId: pick.id }
+          : {}
+
   const submit = () => {
     // The picker has not shown yet, so the start waits for it.
     if (start.isPending || (needsRepository && repositoryPick.pending)) return
@@ -124,12 +171,13 @@ export function StartDialog() {
       repositoryRef.current?.focus()
       return
     }
-    const text = takesInput ? input.trim() : ""
+    const sent = takesInput ? text : ""
     start.mutate(
       {
         agentId: agent.id,
-        ...(text ? { input: text } : {}),
+        ...(sent ? { input: sent } : {}),
         ...(repository === null ? {} : { repository }),
+        ...pickBody,
       },
       {
         onSuccess: ({ run }) => {
@@ -342,6 +390,21 @@ export function StartDialog() {
                 </p>
               </div>
             )}
+            {pickOn && agentEntry?.kind === "agent" && (
+              <ModelField
+                models={agentEntry.modelsByStrength}
+                efforts={agentEntry.efforts}
+                fallback={{
+                  model: agentEntry.models[0] ?? agentEntry.model,
+                  effort: "high",
+                }}
+                routing={routed.isFetching}
+                failed={routed.isError || pick?.fallback === true}
+                pick={pick ?? null}
+                ownerPick={ownerPick}
+                onChange={setOwnerPick}
+              />
+            )}
             <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-5 text-muted-foreground num">
               {agent.pool === "plan"
                 ? `Pays with plan limits. Budget: ${agent.budget}.`
@@ -374,5 +437,113 @@ export function StartDialog() {
         </form>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** The value, once it has not changed for `ms`. */
+function useSettled(value: string, ms: number): string {
+  const [settled, setSettled] = React.useState(value)
+  React.useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), ms)
+    return () => clearTimeout(timer)
+  }, [value, ms])
+  return settled
+}
+
+/**
+ * The Model field of the start form (model pick spec 10): the model and the
+ * effort, with one grey line under them. While the router works, both selects
+ * and the line show as skeletons of the same size, so nothing moves when the
+ * pick lands.
+ */
+function ModelField({
+  models,
+  efforts,
+  fallback,
+  routing,
+  failed,
+  pick,
+  ownerPick,
+  onChange,
+}: {
+  models: readonly string[]
+  efforts: readonly Effort[]
+  /** The default of the agent, which a run gets when the router fails. */
+  fallback: ModelEffort
+  routing: boolean
+  failed: boolean
+  pick: ApiModelPick | null
+  ownerPick: ModelEffort | null
+  onChange: (pick: ModelEffort | null) => void
+}) {
+  const routerPick = pick === null || failed ? null : pick
+  const value = ownerPick ?? routerPick ?? fallback
+  const changed = routerPick !== null && !samePick(value, routerPick)
+  return (
+    <div className="grid gap-1.5">
+      {/* A plain heading: the two selects carry their own names. */}
+      <span className="text-ui leading-none font-medium">Model</span>
+      {routing && ownerPick === null ? (
+        <div className="flex gap-2">
+          <div className="h-8 flex-1 overflow-hidden rounded-lg">
+            <Skeleton className="size-full" />
+          </div>
+          <div className="h-8 w-28 flex-none overflow-hidden rounded-lg">
+            <Skeleton className="size-full" />
+          </div>
+        </div>
+      ) : (
+        <PickSelects
+          models={models}
+          efforts={efforts}
+          value={value}
+          picked={routerPick}
+          onChange={(next) =>
+            onChange(
+              routerPick !== null && samePick(next, routerPick) ? null : next,
+            )
+          }
+        />
+      )}
+      <p
+        data-slot="pick-reason"
+        className="flex min-h-5 items-start gap-1.5 text-xs leading-5 text-muted-foreground"
+      >
+        {routing ? (
+          <Skeleton className="mt-1 h-3 w-64 max-w-full" />
+        ) : failed ? (
+          <>
+            <CircleAlertIcon className="mt-0.5 size-3.5 flex-none" />
+            {ownerPick === null
+              ? "The router did not answer, so the run uses the default of the agent."
+              : "The router did not answer, so the run uses your pick."}
+          </>
+        ) : changed ? (
+          <>
+            <span className="min-w-0 flex-1">
+              You changed the router's pick of {modelLabel(routerPick.model)} ·{" "}
+              {routerPick.effort}.
+            </span>
+            <button
+              type="button"
+              onClick={() => onChange(null)}
+              className="inline-flex flex-none items-center gap-1 rounded-sm text-foreground underline decoration-foreground/30 underline-offset-3 outline-none hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <Undo2Icon className="size-3" />
+              Use the pick
+            </button>
+          </>
+        ) : routerPick !== null ? (
+          <>
+            <SparklesIcon className="mt-0.5 size-3.5 flex-none" />
+            {routerPick.reason}
+          </>
+        ) : ownerPick !== null ? (
+          "The run uses your pick."
+        ) : (
+          "The router picks a model when you stop typing."
+        )}
+      </p>
+    </div>
   )
 }
