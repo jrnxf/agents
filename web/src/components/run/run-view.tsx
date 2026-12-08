@@ -263,7 +263,10 @@ function RunHeader({
             ))}
           </span>
         </p>
-        <div className="flex shrink-0 items-center gap-1 [grid-area:actions] max-md:mt-1">
+        {/* On a phone the actions share the row of the facts line. The
+            bottom margin keeps a 24px button to the height of that line, so
+            Cancel does not grow the header when a run goes live. */}
+        <div className="flex shrink-0 items-center gap-1 [grid-area:actions] max-md:-mb-1">
           {sandbox !== null && (
             <SandboxChip
               sandbox={sandbox}
