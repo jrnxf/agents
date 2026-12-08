@@ -18,9 +18,10 @@ export const DISK_MEASURE_LIMIT_MS = 60_000
 export type DiskWatch = { stop(): void }
 
 /**
- * Measures the volume of one run until `stop`. Calls `onOver` one time, when
- * the volume holds more than the limit. A measure that fails goes to the log,
- * and the next one tries again.
+ * Measures the volume of one run until `stop`. Gives each measure to
+ * `onMeasure`, which keeps the peak (ticket loop spec 5.8). Calls `onOver`
+ * one time, when the volume holds more than the limit. A measure that fails
+ * goes to the log, and the next one tries again.
  */
 export function watchDisk(options: {
   sandbox: Sandbox
@@ -28,9 +29,11 @@ export function watchDisk(options: {
   limitBytes: number
   intervalMs: number
   log: (message: string) => void
+  onMeasure?: (bytes: number) => void
   onOver: () => void
 }): DiskWatch {
-  const { sandbox, runId, limitBytes, intervalMs, log, onOver } = options
+  const { sandbox, runId, limitBytes, intervalMs, log, onMeasure, onOver } =
+    options
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -42,6 +45,7 @@ export function watchDisk(options: {
         timeLimitMs: DISK_MEASURE_LIMIT_MS,
       })
       if (stopped) return
+      onMeasure?.(bytes)
       if (bytes > limitBytes) {
         stopped = true
         onOver()
