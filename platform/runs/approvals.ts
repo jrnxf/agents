@@ -136,6 +136,10 @@ export async function approvalView(
     body: view.body,
     ...(view.commit === undefined ? {} : { commit: view.commit }),
     ...(view.target === undefined ? {} : { target: view.target }),
+    ...(view.changes === undefined ? {} : { changes: view.changes }),
+    ...(view.pullRequest === undefined
+      ? {}
+      : { pullRequest: view.pullRequest }),
   }
 }
 
@@ -170,6 +174,8 @@ export function newApprovals(
       body: view.body ?? null,
       commit: view.commit ?? null,
       target: (view.target ?? null) as JsonObject | null,
+      changes: view.changes ?? null,
+      pullRequest: view.pullRequest ?? null,
       calls: (known?.calls ?? 0) + 1,
     })
   }

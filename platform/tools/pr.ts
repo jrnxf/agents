@@ -14,6 +14,7 @@ import {
   defineTool,
   KnownResult,
   ToolError,
+  type ApprovalView,
   type ChangedFile,
   type GitHubRecord,
   type PullRequestMode,
@@ -345,13 +346,31 @@ function fileList(files: readonly ChangedFile[]): string {
   return shown.join("\n")
 }
 
-// The card of a call (M4 6.4, 6.7).
-function card(
+// The default branch for the head of the card. The card does not need it,
+// so a failed read of GitHub leaves it out.
+async function baseOf(repository: ToolRepository): Promise<string | null> {
+  try {
+    return await repository.baseBranch()
+  } catch {
+    return null
+  }
+}
+
+// The card of a call (M4 6.4, 6.7). The fields and the body are for a
+// client from before the review: the web shows the pull request and the
+// changes.
+async function card(
   text: { title: string; body: string },
   target: PullRequestTarget,
   work: Received,
   live: LiveBranch,
-) {
+  context: ToolContext,
+): Promise<ApprovalView> {
+  const repository = repositoryOf(context)
+  const [changes, base] = await Promise.all([
+    repository.changes(work, context.signal),
+    baseOf(repository),
+  ])
   return {
     ...cardText(target, live),
     fields: [
@@ -367,6 +386,15 @@ function card(
     // commit, only to that target.
     commit: work.head,
     target,
+    changes,
+    pullRequest: {
+      repository: target.repository,
+      title: text.title,
+      body: text.body,
+      head: target.branch,
+      base,
+      number: target.pullRequest,
+    },
   }
 }
 
@@ -384,7 +412,7 @@ export function createPrOpenTool() {
     approval: async (text, context) => {
       const { target, work } = await prepare(text, context)
       if (target.mode === "create") {
-        return card(text, target, work, { moved: false, same: false })
+        return card(text, target, work, { moved: false, same: false }, context)
       }
       // Step 2: the branch at the recorded head with the tree of the work
       // and a pull request writes nothing, so the call needs no card. A
@@ -408,7 +436,7 @@ export function createPrOpenTool() {
           `The pull request #${pull.number} of this chat holds these commits already, so nothing was written: ${pull.url}`,
         )
       }
-      return card(text, target, work, live)
+      return card(text, target, work, live, context)
     },
     // The write record of the call attempt and the head of the branch tell
     // the result (5.8). A result that is not known asks the owner for a

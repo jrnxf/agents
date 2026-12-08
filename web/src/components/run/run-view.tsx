@@ -58,6 +58,8 @@ import {
 import { idleSince } from "@/components/ai/thinking"
 import { HandoffButton } from "@/components/handoff-dialog"
 import { SidebarButton } from "@/components/page"
+import { ChangesReview } from "@/components/review/changes-review"
+import { ReviewProvider, useReview } from "@/components/review/review-state"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
   HoverCard,
@@ -600,6 +602,17 @@ function RunViewInner({
   const thinking = state === "running" && view.openStep === null && !view.ended
   const thinkingSince = thinking ? idleSince(view) : null
 
+  // The review of the changed files of a call takes the whole page. The
+  // chat stays laid out behind it, so it keeps its scroll spot.
+  const review = useReview()
+  const controls = useRunControls()
+  const reviewed =
+    review.open === null
+      ? null
+      : (view.steps.find((s) => s.approval?.id === review.open)?.approval ??
+        null)
+  const reviewing = reviewed?.id != null && reviewed.changes !== null
+
   return (
     <div
       data-slot="run-view"
@@ -607,89 +620,120 @@ function RunViewInner({
       data-run-state={state}
       data-connection={connection}
       className={cn(
-        "flex h-full min-h-0 min-w-0 flex-col bg-background",
+        "relative flex h-full min-h-0 min-w-0 flex-col bg-background",
         className,
       )}
     >
-      <RunHeader
-        run={run}
-        title={threadTitle}
-        state={state}
-        view={view}
-        model={model}
-        now={now}
-        followUp={followUp}
-        docked={docked}
-      />
-      <CallSheetProvider turns={turns}>
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          <Transcript
-            runId={skillRun?.id ?? run.id}
-            queued={skillRun === undefined && state === "queued"}
-            items={items}
-            cards={cards}
-            failure={failure}
-            thinking={thinking}
-            thinkingSince={thinkingSince}
-            active={live}
-            registerAnchor={register}
-            tail={
-              state === "queued" && run.hold !== null && <HoldBlock run={run} />
-            }
-            outgoing={outgoing}
-            className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
-          />
-          {docked && (
-            <PhoneDock run={run} start={start} link={link} offer={offer} />
-          )}
-        </div>
-      </CallSheetProvider>
-      {(showBar || live || followUp || queued) && (
-        <div
-          data-slot="composer-area"
-          className="@container/composer shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
-        >
-          <div className="mx-auto w-full max-w-3xl">
-            {showBar && pinned && (
-              <PinnedBar
-                target={pinned}
-                onJump={() => {
-                  // The owner can close the timeline that holds the buttons.
-                  // The find of the browser opens a closed panel with this
-                  // event, with no animation, so the jump lands on the
-                  // buttons in the next frame.
-                  anchors
-                    .get(pinned.anchorId)
-                    ?.closest("[hidden=until-found]")
-                    ?.dispatchEvent(new Event("beforematch"))
-                  requestAnimationFrame(() =>
-                    scrollToMessage(pinned.itemId, {
-                      align: "end",
-                      behavior: "smooth",
-                      scrollMargin: -belowAnchor(anchors, pinned),
-                    }),
-                  )
-                }}
-              />
-            )}
-            {(live || followUp || queued) && (
-              // A queued run takes no steer yet. The composer holds its
-              // place, so it does not pop in when the run starts.
-              <div inert={queued} className="contents">
-                <Composer
-                  run={run}
-                  mode={
-                    state === "running" || queued
-                      ? "steer"
-                      : state === "waiting"
-                        ? "note"
-                        : "follow-up"
-                  }
-                  view={view}
-                />
-              </div>
+      <div
+        inert={reviewing}
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col",
+          reviewing && "invisible",
+        )}
+      >
+        <RunHeader
+          run={run}
+          title={threadTitle}
+          state={state}
+          view={view}
+          model={model}
+          now={now}
+          followUp={followUp}
+          docked={docked}
+        />
+        <CallSheetProvider turns={turns}>
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <Transcript
+              runId={skillRun?.id ?? run.id}
+              queued={skillRun === undefined && state === "queued"}
+              items={items}
+              cards={cards}
+              failure={failure}
+              thinking={thinking}
+              thinkingSince={thinkingSince}
+              active={live}
+              registerAnchor={register}
+              tail={
+                state === "queued" &&
+                run.hold !== null && <HoldBlock run={run} />
+              }
+              outgoing={outgoing}
+              className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
+            />
+            {docked && (
+              <PhoneDock run={run} start={start} link={link} offer={offer} />
             )}
           </div>
+        </CallSheetProvider>
+        {(showBar || live || followUp || queued) && (
+          <div
+            data-slot="composer-area"
+            className="@container/composer shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
+          >
+            <div className="mx-auto w-full max-w-3xl">
+              {showBar && pinned && (
+                <PinnedBar
+                  target={pinned}
+                  onJump={() => {
+                    // The owner can close the timeline that holds the buttons.
+                    // The find of the browser opens a closed panel with this
+                    // event, with no animation, so the jump lands on the
+                    // buttons in the next frame.
+                    anchors
+                      .get(pinned.anchorId)
+                      ?.closest("[hidden=until-found]")
+                      ?.dispatchEvent(new Event("beforematch"))
+                    requestAnimationFrame(() =>
+                      scrollToMessage(pinned.itemId, {
+                        align: "end",
+                        behavior: "smooth",
+                        scrollMargin: -belowAnchor(anchors, pinned),
+                      }),
+                    )
+                  }}
+                />
+              )}
+              {(live || followUp || queued) && (
+                // A queued run takes no steer yet. The composer holds its
+                // place, so it does not pop in when the run starts.
+                <div inert={queued} className="contents">
+                  <Composer
+                    run={run}
+                    mode={
+                      state === "running" || queued
+                        ? "steer"
+                        : state === "waiting"
+                          ? "note"
+                          : "follow-up"
+                    }
+                    view={view}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+      {reviewing && reviewed?.id != null && reviewed.changes !== null && (
+        <div className="absolute inset-0 z-30">
+          <ChangesReview
+            key={reviewed.id}
+            approvalId={reviewed.id}
+            summary={reviewed.changes}
+            answer={
+              reviewed.state === "pending" && state === "waiting"
+                ? {
+                    busy: controls.answering !== null,
+                    onAnswer: (decision) => {
+                      if (reviewed.id === null) return
+                      controls.answer(reviewed.id, decision)
+                      review.setOpen(null)
+                    },
+                  }
+                : null
+            }
+            onClose={() => review.setOpen(null)}
+          />
         </div>
       )}
     </div>
@@ -796,7 +840,9 @@ export function RunView(props: RunViewProps) {
         steps={props.view.steps}
       >
         <ClockOffsetContext value={props.view.clockOffsetMs}>
-          <RunViewInner {...props} />
+          <ReviewProvider>
+            <RunViewInner {...props} />
+          </ReviewProvider>
         </ClockOffsetContext>
       </RunControlsProvider>
     </MessageScrollerProvider>

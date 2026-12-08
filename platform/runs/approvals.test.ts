@@ -629,6 +629,8 @@ describe("a rerun of pr.open after a crash", () => {
           return found
         },
         record: async () => record,
+        changes: async () => [],
+        baseBranch: async () => "main",
         pullRequest: () => Promise.reject(new Error("Not used.")),
         branchHead: () => Promise.reject(new Error("Not used.")),
         openPullRequest: async (published) => {
