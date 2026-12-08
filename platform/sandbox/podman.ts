@@ -195,9 +195,13 @@ rm -f -- "$path"`
 
 // Replaces the folder $1 with the files of the tar on standard input
 // (decision 0004). Exit 45: the parent of the folder is a link, goes through
-// one, or is not a folder. Exit 47: a link came into the new folder. The tar
-// goes into a new folder beside $1. Only when it is complete do two renames
-// swap it with the old folder, so a failed write leaves the old folder.
+// one, or is not a folder. Exit 47: the new folder held a link at the check.
+// Exit 48: no new folder could be made beside $1. The tar goes into a new
+// folder beside $1. Only when it is complete do two renames swap it with the
+// old folder, and a failed second rename puts the old folder back, so a
+// failed write leaves the old folder. Code of the run uses the same user, so
+// a link that it makes after the check still goes live: the check guards a
+// link in the tar or one made before it, not a run that races the start.
 // `remove` takes a link itself, never what it names, and first opens a tree
 // that code of the run closed (`chmod a-w` or `chmod 000`). The old folder,
 // and a new folder that a killed start left, go after the swap: one that
@@ -212,7 +216,7 @@ remove() {
   elif [ -e "$1" ]; then chmod -R u+rwX -- "$1" 2>/dev/null || true; rm -rf -- "$1"
   fi
 }
-new="$(mktemp -d -- "$1.new.XXXXXX")"
+new="$(mktemp -d -- "$1.new.XXXXXX")" || exit 48
 trap 'remove "$new" || true' EXIT
 tar -x -f - -C "$new" --no-same-owner --no-same-permissions
 [ -z "$(find "$new" -type l -print -quit)" ] || exit 47
@@ -220,7 +224,10 @@ chmod 755 -- "$new"
 if [ -L "$1" ]; then rm -f -- "$1"
 elif [ -e "$1" ]; then mv -T -- "$1" "$new.old"
 fi
-mv -T -- "$new" "$1"
+if ! mv -T -- "$new" "$1"; then
+  [ ! -e "$new.old" ] || mv -T -- "$new.old" "$1"
+  exit 1
+fi
 trap - EXIT
 for left in "$1".new.*; do remove "$left" || true; done`
 
@@ -824,9 +831,14 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       const archive = await new Bun.Archive(entries).bytes()
       const result = await inside(runId, REPLACE_FOLDER_SCRIPT, [dir], archive)
       if (result.exitCode === 45) throw badPath(dir)
+      if (result.exitCode === 48) {
+        throw new Error(
+          `The platform could not write the folder ${dir} of run ${runId}: no new folder could be made beside it.`,
+        )
+      }
       if (result.exitCode === 47) {
         throw new Error(
-          `A link came into the new folder ${dir} of run ${runId}, so the old folder stays.`,
+          `The new folder ${dir} of run ${runId} held a link, so the old folder stays.`,
         )
       }
       if (result.exitCode !== 0) fail(runId, "replace", result)
