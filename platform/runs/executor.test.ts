@@ -960,6 +960,7 @@ describe("the slash rule of a run", () => {
       ofRun: () => Promise.reject(new Error("Not in this test.")),
       open: async () => open,
       names,
+      ofAgentOnly: () => new Set(),
       close: () => undefined,
     }
     const prompts: string[] = []

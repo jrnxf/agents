@@ -61,6 +61,12 @@ export type SkillLists = {
    * the slash rule escapes every `/`. Never throws.
    */
   names(runId: string): Promise<ReadonlySet<string>>
+  /**
+   * The names of the skills of the agent alone. The slash rule uses them
+   * when the list of the repository could not be read, as they do not come
+   * from the mirror.
+   */
+  ofAgentOnly(agentId: string): ReadonlySet<string>
   /** Forgets the list of a run whose stream ended. */
   close(runId: string): void
 }
@@ -138,6 +144,8 @@ export function createSkillLists(deps: {
       ],
     }
   }
+
+  const agentNames = (agentId: string) => namesOf(listOf(agentId, null, []))
 
   // The list of a run at its base commit, within `ms`.
   async function readRun(
@@ -249,12 +257,18 @@ export function createSkillLists(deps: {
     async open(runId, agent) {
       live.delete(runId)
       unread.delete(runId)
-      if (agent.workspace === undefined || mirrors === undefined) return none
+      if (agent.workspace === undefined) return none
       // The open of the workspace wrote the repository of the run.
       const repository =
         (await getWorkspace(db, runId))?.repository ??
         agent.workspace.repository
-      if (repository === undefined) return none
+      // With no mirror, or no repository, the skills of the agent are the
+      // whole list.
+      if (mirrors === undefined || repository === undefined) {
+        const list = listOf(agent.id, null, [])
+        live.set(runId, list)
+        return namesOf(list)
+      }
       try {
         const list = await readRun(runId, agent.id, repository, OPEN_WAIT_MS)
         live.set(runId, list)
@@ -284,8 +298,10 @@ export function createSkillLists(deps: {
         // The open logged the first failure of this list.
       }
       const late = live.get(runId)
-      return late === undefined ? none : namesOf(late)
+      return late === undefined ? agentNames(agentId) : namesOf(late)
     },
+
+    ofAgentOnly: (agentId) => agentNames(agentId),
 
     close(runId) {
       live.delete(runId)
