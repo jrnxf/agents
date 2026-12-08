@@ -2075,14 +2075,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, sandboxSessionLostMessage, null, { kind: "start" })
         return
       }
-      // The skills of the agent project go into the volume before `claude`
-      // starts (decision 0004). Only a `claude` in the sandbox loads them: a
+      // The skills of the agent project go into the skill folder of the run
+      // before `claude` starts (decision 0004). Only a `claude` in the sandbox loads them: a
       // service with no model proxy runs `claude` on the host, so the run
       // fails rather than go on without its skills.
       const names = entry.workspace?.skills ?? []
       if (names.length > 0) {
         try {
-          if (container === undefined || deps.sandbox === undefined) {
+          if (deps.sandbox === undefined) {
+            throw new Error("the service has no sandbox")
+          }
+          if (container === undefined) {
             throw new Error(
               "`claude` runs on the host, as the service has no model proxy",
             )
@@ -2097,7 +2100,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           if (suspending) return
           await fail(
             run,
-            `The skills of the agent (${names.join(", ")}) could not be placed in the workspace: ${describeError(error)}`,
+            `The skills of the agent (${names.join(", ")}) could not be placed in the sandbox: ${describeError(error)}`,
             null,
             { kind: "start", facts: { layer: "sandbox" } },
           )
