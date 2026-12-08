@@ -7,6 +7,7 @@ import { toSdkName, type Agent } from "../define"
 import { structuredOutputTool } from "./policy"
 import { builtinInitNames } from "./sandboxed"
 
+import type { SkillPlugin } from "../runs/agent-skills"
 import type { NetworkLevel } from "../sandbox/network"
 
 export type InitCheck =
@@ -50,5 +51,28 @@ export function checkInitTools(
     missing,
     extra,
     message: `The tools of the child do not match the agent ${agent.id} (${parts.join("; ")}).`,
+  }
+}
+
+/**
+ * The check of the skills of the agent project in `system:init` (decision
+ * 0004). Each skill of the plugin of the run must be there as
+ * `shared:<name>`. A `claude` that did not load the plugin would run on with
+ * no skill and no signal, so the run fails at its start instead.
+ */
+export function checkInitSkills(
+  agent: Agent,
+  plugin: SkillPlugin | undefined,
+  skills: readonly string[] | undefined,
+): InitCheck {
+  if (plugin === undefined) return { ok: true }
+  const loaded = new Set(skills ?? [])
+  const missing = plugin.listed.filter((name) => !loaded.has(name))
+  if (missing.length === 0) return { ok: true }
+  return {
+    ok: false,
+    missing,
+    extra: [],
+    message: `The skills of the agent ${agent.id} did not load in the child (missing: ${missing.join(", ")}).`,
   }
 }

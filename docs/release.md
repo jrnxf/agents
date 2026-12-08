@@ -13,7 +13,8 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 
    Run one file with `bun run test:live <part of the name>`, for example `bun run test:live steer`. Run all files before a release. Also run it before a change of the Agent SDK version.
 
-   The two checks of the coding agent need rootless Podman and the sandbox image, as step 2 does:
+   These checks need rootless Podman and the sandbox image, as step 2 does:
+   - `bun run test:live agent-skills` runs `claude` in a real sandbox with a skill of the agent project and a skill of the repository of the same name. It uses a fake model API, so it costs nothing. It checks that `claude` loads the plugin, runs `/shared:<name>`, lists the skills that the init check expects, gives an agent with no skills none, and leaves the work tree clean.
    - `bun run test:live sandbox` runs `claude` in a real sandbox, with a local bare repository in place of GitHub. Its memory check also needs the volume `agents-run-bench-golden-babel`, and skips without it.
    - `bun run test:live coding` clones a real repository through the GitHub App and opens a real pull request. It needs `AGENTS_LIVE_GITHUB_APP_ID` (the id of the App), `AGENTS_LIVE_GITHUB_APP_KEY_FILE` (the path of the PEM file of its key) and `AGENTS_LIVE_REPOSITORY` (a scratch repository with the App, as `owner/name`). It skips without one of them. At its end it closes the pull request and deletes its branch.
 4. Do the phone check (criterion 22). Use an iPhone with iOS 16.4 or later, and the UI on its Home Screen.

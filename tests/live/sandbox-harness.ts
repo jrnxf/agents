@@ -148,6 +148,8 @@ export type ServiceOptions = {
    * proxy sends the calls of the run there, with a fake token.
    */
   modelUpstream?: string
+  /** The skills of the agent project, as `loadRegistry` reads them. */
+  agentSkills?: Registry["agentSkills"]
 }
 
 export type HarnessOptions = ServiceOptions & { bare: string }
@@ -209,6 +211,7 @@ function startService(
     get: (id) => agents.find((agent) => agent.id === id),
     getAgent: (id) => agents.find((agent) => agent.id === id),
     source: () => undefined,
+    ...(options.agentSkills && { agentSkills: options.agentSkills }),
   }
   const podman = createPodmanSandbox({ instance })
   const order: string[] = []

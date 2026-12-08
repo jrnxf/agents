@@ -22,7 +22,7 @@ import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { resolveModel } from "../budget/prices"
-import { checkInitTools } from "./init-check"
+import { checkInitSkills, checkInitTools } from "./init-check"
 import {
   createToolCaller,
   failedText,
@@ -456,7 +456,10 @@ function play(
         if (message.type === "system" && message.subtype === "init") {
           initSeen = true
           sessionId = forkId ?? message.session_id
-          const check = checkInitTools(agent, message.tools, container?.network)
+          const tools = checkInitTools(agent, message.tools, container?.network)
+          const check = tools.ok
+            ? checkInitSkills(agent, container?.plugin, message.skills)
+            : tools
           if (container !== undefined && !isSessionId(sessionId)) {
             sessionId = null
             failure = {

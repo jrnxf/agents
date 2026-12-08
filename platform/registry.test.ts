@@ -111,6 +111,36 @@ describe("loadRegistry", () => {
     expect(message).toMatch(cause)
   })
 
+  // Bug: a renamed skill folder leaves an agent with no skill in production,
+  // and `agents check` in the CI of the project stays green.
+  test("fails when an agent names a skill with no folder, and names both", async () => {
+    const project = await mkdtemp(join(tmpdir(), "registry-skills-"))
+    try {
+      const agents = join(project, "agents")
+      await mkdir(agents)
+      // A plain object, because the alias does not resolve from a temp folder.
+      await writeFile(
+        join(agents, "coder.ts"),
+        'export default { kind: "agent", id: "coder", description: "x", triggers: [], tools: [], policy: {}, prompt: () => "", workspace: { skills: ["tdd"] } }\n',
+      )
+      const message = await failure(agents)
+      expect(message).toContain("coder")
+      expect(message).toContain("tdd")
+
+      await mkdir(join(project, "skills", "tdd"), { recursive: true })
+      await writeFile(
+        join(project, "skills", "tdd", "SKILL.md"),
+        "---\nname: tdd\ndescription: Test first.\n---\n\nWrite the test first.\n",
+      )
+      const registry = await loadRegistry(agents)
+      expect(
+        registry.agentSkills?.("coder").map((skill) => skill.name),
+      ).toEqual(["tdd"])
+    } finally {
+      await rm(project, { recursive: true })
+    }
+  })
+
   test("never shows an absolute path in an error", async () => {
     for (const name of ["duplicate", "no-default", "not-entry", "throws"]) {
       expect(await failure(bad(name))).not.toContain(bad(name))

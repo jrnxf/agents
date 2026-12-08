@@ -138,6 +138,7 @@ import {
 } from "../runtime/sandboxed"
 import { sandboxDefaults } from "../sandbox/defaults"
 import { createAdmission, type AdmissionAnswer } from "./admission"
+import { placeAgentSkills } from "./agent-skills"
 import {
   answeredPrompt,
   approvalDecider,
@@ -2073,6 +2074,35 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       if (container !== undefined && resume !== null && kept === null) {
         await fail(run, sandboxSessionLostMessage, null, { kind: "start" })
         return
+      }
+      // The skills of the agent project go into the volume before `claude`
+      // starts (decision 0004). Only a `claude` in the sandbox loads them: a
+      // service with no model proxy runs `claude` on the host, so the run
+      // fails rather than go on without its skills.
+      const names = entry.workspace?.skills ?? []
+      if (names.length > 0) {
+        try {
+          if (container === undefined || deps.sandbox === undefined) {
+            throw new Error(
+              "`claude` runs on the host, as the service has no model proxy",
+            )
+          }
+          const skills = registry.agentSkills?.(entry.id) ?? []
+          if (skills.length !== names.length) {
+            throw new Error("the registry did not load them")
+          }
+          const plugin = await placeAgentSkills(deps.sandbox, runId, skills)
+          if (plugin !== undefined) container = { ...container, plugin }
+        } catch (error) {
+          if (suspending) return
+          await fail(
+            run,
+            `The skills of the agent (${names.join(", ")}) could not be placed in the workspace: ${describeError(error)}`,
+            null,
+            { kind: "start", facts: { layer: "sandbox" } },
+          )
+          return
+        }
       }
       // The timer starts before the settle and the reruns of a resume, so a
       // command that the recovery waits for cannot pass the limit.

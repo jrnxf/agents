@@ -7,6 +7,11 @@ import {
   ticketRepositories,
   type WebhookTrigger,
 } from "./define/triggers"
+import {
+  readAgentSkill,
+  skillsFolderOf,
+  type AgentSkill,
+} from "./runs/agent-skills"
 
 import type { Agent, AgentEntry, Placeholder } from "./define"
 
@@ -27,6 +32,10 @@ export type Registry = {
   // set. An agent with one is broken: no run of it starts. A registry that a
   // test builds by hand has none.
   missingEnv?(id: string): readonly string[]
+  // The skills that an agent names in `workspace.skills`, as the load read
+  // them from the skills folder of the project (decision 0004). A registry
+  // that a test builds by hand has none.
+  agentSkills?(id: string): readonly AgentSkill[]
 }
 
 // An empty value is not set, as in loadConfig. An agent with a workspace
@@ -249,6 +258,7 @@ export async function loadRegistry(
     .toSorted((a, b) => a.order - b.order || a.id.localeCompare(b.id))
   assertOneTicketAgent(agents)
   assertWebhookSources(agents)
+  const skills = await loadAgentSkills(root, agents)
   const list: readonly AgentEntry[] = [...agents, ...placeholders]
   const byId = new Map(list.map((entry) => [entry.id, entry]))
   const missing = new Map(
@@ -268,5 +278,40 @@ export async function loadRegistry(
     source: (id) => entries.get(id)?.source,
     folder: root,
     missingEnv: (id) => missing.get(id) ?? [],
+    agentSkills: (id) => skills.get(id) ?? [],
   }
+}
+
+// Each skill that an agent names, read once. A skill that cannot load fails
+// the load, so `agents check` in the CI of the project catches a renamed or
+// broken skill folder before a deploy.
+async function loadAgentSkills(
+  root: string,
+  agents: readonly Agent[],
+): Promise<Map<string, readonly AgentSkill[]>> {
+  const folder = skillsFolderOf(root)
+  const read = new Map<string, Promise<AgentSkill>>()
+  const byAgent = new Map<string, readonly AgentSkill[]>()
+  for (const agent of agents) {
+    const names = agent.workspace?.skills ?? []
+    if (names.length === 0) continue
+    const loaded: AgentSkill[] = []
+    for (const name of names) {
+      let pending = read.get(name)
+      if (pending === undefined) {
+        pending = readAgentSkill(folder, name)
+        read.set(name, pending)
+      }
+      try {
+        loaded.push(await pending)
+      } catch (error) {
+        throw new Error(
+          `The agent ${agent.id} names the skill ${name}, which cannot load: ${describeError(error)}`,
+          { cause: error },
+        )
+      }
+    }
+    byAgent.set(agent.id, Object.freeze(loaded))
+  }
+  return byAgent
 }

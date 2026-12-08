@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
 
-import { checkInitTools } from "./init-check"
+import { checkInitSkills, checkInitTools } from "./init-check"
 import {
   defineAgent,
   defineTool,
@@ -121,5 +121,34 @@ describe("checkInitTools", () => {
     const check = checkInitTools(agent, initTools("text"))
     expect(check.ok).toBe(false)
     if (!check.ok) expect(check.missing).toEqual(["StructuredOutput"])
+  })
+})
+
+describe("checkInitSkills", () => {
+  // Bug: after a `claude` update the plugin does not load, and runs go on
+  // with no skills and no signal.
+  test("an init frame with a missing shared: skill fails, and names it", () => {
+    const agent = defineAgent(base)
+    const plugin = {
+      path: "/work/.agent-skills/0123",
+      skills: ["tdd", "debug"],
+      listed: ["shared:tdd", "shared:debug"],
+    }
+    expect(
+      checkInitSkills(agent, plugin, [
+        "tdd",
+        "debug",
+        "shared:tdd",
+        "shared:debug",
+      ]),
+    ).toEqual({ ok: true })
+    // A repository skill of the same name is not the skill of the plugin.
+    const check = checkInitSkills(agent, plugin, ["tdd", "debug", "shared:tdd"])
+    expect(check).toEqual({
+      ok: false,
+      missing: ["shared:debug"],
+      extra: [],
+      message: expect.stringContaining("shared:debug"),
+    })
   })
 })
