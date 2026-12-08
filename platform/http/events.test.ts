@@ -41,7 +41,8 @@ import type {
   ApiError,
   ApiLiveFrame,
   ApiLogged,
-  ApiRunDelta,
+  ApiSession,
+  ApiSnapshot,
   ApiStepStart,
   ApiToolInput,
   ApiToolOutput,
@@ -166,6 +167,7 @@ async function connect(
   base: string,
   path: string,
   headers: Record<string, string> = {},
+  options: { all?: boolean } = {},
 ): Promise<Client> {
   const controller = new AbortController()
   const response = await fetch(`${base}${path}`, {
@@ -205,8 +207,15 @@ async function connect(
         continue
       }
       // The clock frame opens each run stream. No test here reads it: the
-      // web tests use the offset that it gives.
+      // web tests use the offset that it gives. The session and live frames
+      // of the run stream have their own test, which reads them raw.
       if (frame.event === "clock") continue
+      if (
+        !options.all &&
+        (frame.event === "session" || frame.event === "live")
+      ) {
+        continue
+      }
       return frame
     }
   }
@@ -400,14 +409,14 @@ async function waitFor(check: () => boolean, what: string) {
 function assemble(frames: Frame[]): Map<number, string> {
   const text = new Map<number, string>()
   for (const frame of frames) {
+    if (frame.event === "snapshot") {
+      // The snapshot replaces the partial text of the open block.
+      const { block } = dataOf<ApiSnapshot>(frame).open
+      if (block?.kind === "text") text.set(block.step, block.text)
+    }
     if (frame.event === "text.delta") {
-      const body = dataOf<{ step: number; text: string; snapshot?: true }>(
-        frame,
-      )
-      text.set(
-        body.step,
-        body.snapshot ? body.text : `${text.get(body.step) ?? ""}${body.text}`,
-      )
+      const body = dataOf<{ step: number; text: string }>(frame)
+      text.set(body.step, `${text.get(body.step) ?? ""}${body.text}`)
     }
   }
   return text
@@ -669,18 +678,17 @@ describe("GET /api/runs/:id/events", () => {
     toolOutput(run, 1, "ok 2\n")
 
     const client = await connect(base, `/api/runs/${run.id}/events`)
-    const frames = await client.until((frame) => frame.event === "tool.output")
+    const frames = await client.until((frame) => frame.event === "snapshot")
     expect(frames.map((frame) => frame.event)).toEqual([
       "run.start",
       "step.start",
-      "tool.output",
+      "snapshot",
     ])
-    expect(dataOf<ApiToolOutput>(frames[2]!)).toEqual({
-      type: "tool.output",
-      step: 1,
-      toolUseId: "toolu_1",
-      text: "ok 1\nok 2\n",
-      snapshot: true,
+    expect(dataOf<ApiSnapshot>(frames[2]!).open).toEqual({
+      block: null,
+      toolOutputs: [
+        { step: 1, toolUseId: "toolu_1", text: "ok 1\nok 2\n", cut: false },
+      ],
     })
 
     toolOutput(run, 1, "ok 3\n")
@@ -757,18 +765,15 @@ describe("GET /api/runs/:id/events", () => {
     delta(run, "text.delta", 1, "lo ")
 
     const client = await connect(base, `/api/runs/${run.id}/events`)
-    const frames = await client.until((frame) => frame.event === "text.delta")
+    const frames = await client.until((frame) => frame.event === "snapshot")
     expect(frames.map((frame) => frame.event)).toEqual([
       "run.start",
       "step.start",
-      "text.delta",
+      "snapshot",
     ])
-    const snapshot = dataOf<ApiRunDelta>(frames[2]!)
-    expect(snapshot).toEqual({
-      type: "text.delta",
-      step: 1,
-      text: "Hello ",
-      snapshot: true,
+    expect(dataOf<ApiSnapshot>(frames[2]!).open).toEqual({
+      block: { step: 1, kind: "text", text: "Hello " },
+      toolOutputs: [],
     })
     expect(frames[2]?.id).toBeUndefined()
 
@@ -786,17 +791,58 @@ describe("GET /api/runs/:id/events", () => {
       await publish(run, { type: "step.start", step: 1, kind: "thinking" }, 2)
       delta(run, "thinking.delta", 1, "Hmm")
       const client = await connect(base, `/api/runs/${run.id}/events`)
-      const frames = await client.until(
-        (frame) => frame.event === "thinking.delta",
-      )
-      expect(dataOf(frames.at(-1)!)).toMatchObject({
-        type: "thinking.delta",
+      const frames = await client.until((frame) => frame.event === "snapshot")
+      expect(dataOf<ApiSnapshot>(frames.at(-1)!).open.block).toEqual({
         step: 1,
+        kind: "thinking",
         text: "Hmm",
-        snapshot: true,
       })
       client.close()
     }
+  })
+
+  test("sends the session, the history, the open block, then live, and a new session at the end", async () => {
+    const run = await newRun("running")
+    await publish(run, runStart, 1)
+    await publish(run, textStart(1), 2)
+    delta(run, "text.delta", 1, "Hel")
+
+    const client = await connect(
+      base,
+      `/api/runs/${run.id}/events`,
+      {},
+      {
+        all: true,
+      },
+    )
+    const frames = await client.until((frame) => frame.event === "live")
+    expect(frames.map((frame) => frame.event)).toEqual([
+      "session",
+      "run.start",
+      "step.start",
+      "snapshot",
+      "live",
+    ])
+    expect(dataOf<ApiSession>(frames[0]!)).toMatchObject({
+      state: "running",
+      can: { send: { whileBusy: "steer", interrupt: true }, cancel: true },
+      queued: [],
+    })
+
+    delta(run, "text.delta", 1, "lo")
+    await publish(run, textEnd(1, "Hello"), 3)
+    hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
+    const rest = await client.rest()
+    expect(rest.map((frame) => frame.event)).toEqual([
+      "text.delta",
+      "step.end",
+      "session",
+      "end",
+    ])
+    expect(dataOf<ApiSession>(rest[2]!)).toMatchObject({
+      state: "idle",
+      can: { cancel: false },
+    })
   })
 
   test("sends no partial text after the block ended, also when it ended before the read", async () => {
@@ -809,11 +855,12 @@ describe("GET /api/runs/:id/events", () => {
 
     const client = await connect(base, `/api/runs/${run.id}/events`)
     // Seq 4 is the next block. Only its text is open.
-    const frames = await client.until((frame) => frame.event === "text.delta")
-    expect(dataOf(frames.at(-1)!)).toMatchObject({ step: 2, text: "new" })
-    expect(frames.filter((frame) => frame.event === "text.delta")).toHaveLength(
-      1,
-    )
+    const frames = await client.until((frame) => frame.event === "snapshot")
+    expect(dataOf<ApiSnapshot>(frames.at(-1)!).open.block).toMatchObject({
+      step: 2,
+      text: "new",
+    })
+    expect(frames.filter((frame) => frame.event === "text.delta")).toEqual([])
     client.close()
 
     {
@@ -833,7 +880,12 @@ describe("GET /api/runs/:id/events", () => {
       const frames = await client.rest()
       const endAt = frames.findIndex((frame) => frame.event === "step.end")
       expect(
-        frames.slice(endAt + 1).filter((frame) => frame.event === "text.delta"),
+        frames
+          .slice(endAt + 1)
+          .filter(
+            (frame) =>
+              frame.event === "text.delta" || frame.event === "snapshot",
+          ),
       ).toEqual([])
       expect(seqs(frames)).toEqual([1, 2, 3])
     }

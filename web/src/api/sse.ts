@@ -1,56 +1,115 @@
-// The agents side of the SSE streams (spec 5.4): the routes of the run
-// stream, and the stream of the live runs. The run stream itself is chat
-// code (@jrnxf/agents/chat/client).
+// The agents side of the SSE streams (spec 5.4): the session of a chat, and
+// the stream of the live runs. The session stream itself is chat code
+// (@jrnxf/agents/chat/client), and the agents source gives it the runs of the
+// chat (./session-source).
 import {
+  initialRunView,
   openStream,
-  useChainStreams as useChatChainStreams,
-  useRunStream as useChatRunStream,
-  type ChainStream,
+  segmentOf,
+  useSession,
   type Connection,
-  type RunRoutes,
   type RunView,
+  type SessionView,
 } from "@jrnxf/agents/chat/client"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQueryClient, type QueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
 import { keys } from "./keys"
 import { refresh } from "./refresh"
 import { workspaceChanged } from "./run-changed"
+import { chainSource, oneRun, type ChainRuns } from "./session-source"
 
 import type {
   ApiLiveFrame,
   ApiLiveRun,
   ApiRunState,
+  RunDetailResponse,
 } from "@platform/http/api-types"
 
 /* ------------------------------------------------------------------
-   The run stream
+   The session of a chat
 ------------------------------------------------------------------ */
 
-/** The routes of a run in the service. */
-export const runRoutes: RunRoutes = {
-  events: (runId) => `/api/runs/${encodeURIComponent(runId)}/events`,
-  probe: (runId) => `/api/runs/${encodeURIComponent(runId)}`,
+function isRunDetail(data: unknown): data is RunDetailResponse {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "chain" in data &&
+    Array.isArray(data.chain) &&
+    "run" in data
+  )
 }
 
 /**
- * The state of one run, built from its stream. The stream starts again when
- * `runId` changes, but the state does not reset, so the caller passes
- * `key={runId}` to the component that uses it.
+ * The runs of a chat from the query cache: the longest list that a loaded
+ * run row of the chat has. A new run of the chat refreshes the rows that
+ * show it, so the list grows with them.
+ */
+export function cachedChain(client: QueryClient, chain: string): ChainRuns {
+  return {
+    runs() {
+      let best: readonly string[] = []
+      for (const [, data] of client.getQueriesData({
+        queryKey: keys.allRuns,
+      })) {
+        if (!isRunDetail(data) || data.run.chain !== chain) continue
+        if (data.chain.length > best.length) {
+          best = data.chain.map((entry) => entry.id)
+        }
+      }
+      return best
+    },
+    changed: (signal) =>
+      new Promise((resolve) => {
+        const stop = client.getQueryCache().subscribe((event) => {
+          if (event.type !== "updated") return
+          if (event.query.queryKey[0] !== keys.allRuns[0]) return
+          stop()
+          resolve()
+        })
+        signal.addEventListener("abort", () => {
+          stop()
+          resolve()
+        })
+      }),
+  }
+}
+
+/**
+ * The session of one chat: its runs as one stream. Each run is a segment of
+ * the view. The subscription goes on with each new run of the chat, so the
+ * caller keys the component that uses it by the chat.
+ */
+export function useChatSession(chain: string): {
+  view: SessionView
+  connection: Connection
+} {
+  const client = useQueryClient()
+  const source = React.useMemo(
+    () => chainSource(cachedChain(client, chain)),
+    [client, chain],
+  )
+  const { view, connection } = useSession(source)
+  return { view, connection }
+}
+
+/**
+ * The state of one run, built from its stream, with no run after it. The
+ * caller passes `key={runId}` to the component that uses it.
  */
 export function useRunStream(runId: string): {
   view: RunView
   connection: Connection
 } {
-  return useChatRunStream(runId, runRoutes)
+  const source = React.useMemo(() => chainSource(oneRun(runId)), [runId])
+  const { view, connection } = useSession(source)
+  return {
+    view: segmentOf(view, runId)?.view ?? emptyRunView,
+    connection,
+  }
 }
 
-/** The states of the earlier runs of a chat, by run id. */
-export function useChainStreams(
-  runIds: readonly string[],
-): ReadonlyMap<string, ChainStream> {
-  return useChatChainStreams(runIds, runRoutes)
-}
+const emptyRunView = initialRunView()
 
 /* ------------------------------------------------------------------
    The live runs stream

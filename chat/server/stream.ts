@@ -1,17 +1,25 @@
-// The event stream of one session (spec 5.4). It replays the stored events
-// after the seq that the client saw last, then sends the text of the open
-// block, then follows the session live until it ends. The frame id is the
-// seq, so a client that connects again sends it back as Last-Event-ID.
+// The event stream of one session (spec 5.4). It sends the state of the
+// session, replays the stored events after the seq that the client saw last,
+// then sends one snapshot of what is open, then `live`, then follows the
+// session live until it ends. The frame id is the seq, so a client that
+// connects again sends it back as Last-Event-ID. The `id:` line is the cursor
+// of the session seam (chat/protocol/session.ts).
 //
 // The app keeps its own storage. It gives the stream an EventLog: three
 // functions over its log and its live notices.
 
 import type {
   ApiClock,
+  ApiLive,
   ApiLogged,
+  ApiReset,
   ApiRunDelta,
   ApiRunEnd,
+  ApiSession,
+  ApiSnapshot,
   ApiToolOutput,
+  OpenState,
+  SessionInfo,
 } from "../protocol"
 import type { PlatformEvent, StoredEvent } from "../protocol"
 import type { SseStream } from "./sse"
@@ -25,34 +33,14 @@ export type LoggedEvent = { event: StoredEvent; at: Date }
 /**
  * A live notice of the session. `at`: the time that the log took a stored
  * event, so a live client gets the same time as a replay. An event with no
- * seq has none.
+ * seq has none. `session`: the state of the session changed.
  */
 export type LogNotice =
   | { type: "event"; event: PlatformEvent; at?: Date }
+  | { type: "session"; session: SessionInfo }
   | { type: "end"; state: EndState }
 
-/** The block of text or thinking that is open now. */
-export type OpenBlock = {
-  step: number
-  kind: "text" | "thinking"
-  /** The text from the start of the block to now. */
-  text: string
-}
-
-/** The output so far of a tool call that runs now. */
-export type OpenToolOutput = {
-  step: number
-  toolUseId: string
-  text: string
-  /** True when the start of the output is gone. */
-  cut: boolean
-}
-
-export type OpenState = {
-  block: OpenBlock | null
-  /** In step order. */
-  toolOutputs: OpenToolOutput[]
-}
+export type { OpenBlock, OpenState, OpenToolOutput } from "../protocol"
 
 export type Replay = {
   /**
@@ -62,6 +50,17 @@ export type Replay = {
   end: EndState | null
   /** The stored events after the seq, in seq order. */
   events: AsyncIterable<LoggedEvent>
+  /**
+   * The state of the session, read with the end state. A log with none
+   * sends no `session` frame.
+   */
+  session?: SessionInfo
+  /**
+   * True when the log no longer holds the seq of the client: the history
+   * changed below it. The stream sends `reset` and closes, and the client
+   * starts again from 0.
+   */
+  reset?: true
 }
 
 /**
@@ -155,8 +154,14 @@ export function streamSession(
     stream.close()
   }
 
+  function sendSession(session: SessionInfo): void {
+    const data: ApiSession = { type: "session", ...session }
+    stream.send({ event: data.type, data })
+  }
+
   function handle(notice: LogNotice): void {
     if (notice.type === "event") sendEvent(notice.event, notice.at)
+    else if (notice.type === "session") sendSession(notice.session)
     else end(notice.state)
   }
 
@@ -177,36 +182,37 @@ export function streamSession(
     // a check of the route and the subscribe still ends this stream.
     const replay = await log.replay(lastSent)
     if (replay === null) return stream.close()
+    if (replay.reset) {
+      const data: ApiReset = { type: "reset" }
+      stream.send({ event: data.type, data })
+      return stream.close()
+    }
+    if (replay.session !== undefined) sendSession(replay.session)
     for await (const { event, at } of replay.events) sendEvent(event, at)
 
-    // The block of a client that connects in the middle of it. The replay
-    // may have ended the block, and then its text is in the step.end event.
-    if (block !== null && !ended.has(block.step)) {
-      const data: ApiRunDelta = {
-        type: block.kind === "text" ? "text.delta" : "thinking.delta",
-        step: block.step,
-        text: block.text,
-        snapshot: true,
-      }
+    // What is open for a client that connects in the middle of it, as one
+    // frame. The replay may have ended a block or a call, and then its text
+    // is in the stored events.
+    const open: OpenState = {
+      block: block !== null && !ended.has(block.step) ? block : null,
+      toolOutputs: toolOutputs.filter((output) => !ended.has(output.step)),
+    }
+    if (open.block !== null || open.toolOutputs.length > 0) {
+      const data: ApiSnapshot = { type: "snapshot", open }
       stream.send({ event: data.type, data })
     }
-    // The output so far of each tool call that runs now, for the same reason.
-    for (const output of toolOutputs) {
-      if (ended.has(output.step)) continue
-      const data: ApiToolOutput = {
-        type: "tool.output",
-        step: output.step,
-        toolUseId: output.toolUseId,
-        text: output.text,
-        snapshot: true,
-        ...(output.cut ? { cut: true as const } : {}),
-      }
-      stream.send({ event: data.type, data })
-    }
+    const live: ApiLive = { type: "live" }
+    stream.send({ event: live.type, data: live })
 
-    // No await between the drain and the switch, so nothing slips in.
+    // No await between the drain and the switch, so nothing slips in. The
+    // replay read the state of the session after the subscribe, so only the
+    // newest buffered state can be newer than it.
     following = true
-    for (const notice of buffered.splice(0)) handle(notice)
+    const notices = buffered.splice(0)
+    const lastSession = notices.findLast((notice) => notice.type === "session")
+    for (const notice of notices) {
+      if (notice.type !== "session" || notice === lastSession) handle(notice)
+    }
     if (replay.end !== null) end(replay.end)
   })()
 }

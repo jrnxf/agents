@@ -1,3 +1,9 @@
+import {
+  initialRunView,
+  segmentOf,
+  type Connection,
+  type SessionView,
+} from "@jrnxf/agents/chat/client"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
@@ -10,32 +16,37 @@ import {
   useSuspenseRun,
 } from "@/api/queries"
 import { refresh } from "@/api/refresh"
-import { useChainStreams, useRunStream } from "@/api/sse"
+import { useChatSession } from "@/api/sse"
 import { RunSkeleton } from "@/app/skeletons"
 import { PageHeader } from "@/components/page"
 import { RunView } from "@/components/run/run-view"
 import { useWatchRun } from "@/hooks/use-watch-run"
 
-/** How long the page waits for the earlier runs of the chat at most. */
+/** How long the page waits for the rows of the earlier runs at most. */
 const EARLIER_WAIT_MS = 3_000
 
-/** The run screen. It reads the run row from the API and the steps from the stream. */
+/** The session of the chat: one stream for all its runs. */
+type ChatSession = { view: SessionView; connection: Connection }
+
+/** The run screen. It reads the run row from the API and the steps from the session. */
 export function RunPage({
   runId,
+  session,
   outgoing = false,
   onReady,
 }: {
   runId: string
+  session: ChatSession
   /** The thread moves on to a newer run, which loads behind this one. */
   outgoing?: boolean
   /** Runs once the page shows the run, not its skeleton. */
   onReady?: () => void
 }) {
-  // The stream keeps its state, so a new run id needs a new component.
   return (
     <RunPageBody
       key={runId}
       runId={runId}
+      session={session}
       outgoing={outgoing}
       onReady={onReady}
     />
@@ -50,7 +61,12 @@ export function RunPage({
  */
 export function ThreadPage({ threadId }: { threadId: string }) {
   const first = useSuspenseRun(threadId)
-  return <RunStage runId={threadRunOf(first.data, threadId)} />
+  return (
+    <RunStage
+      chain={first.data.run.chain}
+      runId={threadRunOf(first.data, threadId)}
+    />
+  )
 }
 
 /**
@@ -58,16 +74,21 @@ export function ThreadPage({ threadId }: { threadId: string }) {
  * id changes (a follow-up), the new run loads behind the shown one, and the
  * swap waits until the new run can show. So the page never drops to a
  * skeleton, and the composer never goes away. The caller keys this stage by
- * the thread, so the state is of one thread.
+ * the thread, so the state is of one thread. The stage holds one session of
+ * the thread, so a follow-up goes on in the same stream.
  */
 export function RunStage({
+  chain,
   runId: target,
   onShow,
 }: {
+  /** The thread: the id of its first run. */
+  chain: string
   runId: string
   /** Runs when a swap brings a new run to the front. */
   onShow?: (runId: string) => void
 }) {
+  const session = useChatSession(chain)
   const [current, setCurrent] = React.useState(target)
   // Only a swap counts: a new onShow alone must not report the run again.
   const shown = React.useRef(current)
@@ -95,6 +116,7 @@ export function RunStage({
             <React.Suspense fallback={behind ? null : <RunSkeleton />}>
               <RunPage
                 runId={runId}
+                session={session}
                 outgoing={runId !== target}
                 onReady={behind ? () => setCurrent(runId) : undefined}
               />
@@ -121,7 +143,8 @@ export function RunLinkPage({
   /** Moves the link to the run that the page now shows. */
   onMove: (runId: string) => void
 }) {
-  const tip = threadRunOf(useSuspenseRun(runId).data, runId)
+  const row = useSuspenseRun(runId).data
+  const tip = threadRunOf(row, runId)
   // The run that the page goes to. It follows the tip only while it is the
   // tip, and a new link resets it.
   const [seen, setSeen] = React.useState({ runId, tip, target: runId })
@@ -137,7 +160,7 @@ export function RunLinkPage({
     },
     [runId, onMove],
   )
-  return <RunStage runId={target} onShow={onShow} />
+  return <RunStage chain={row.run.chain} runId={target} onShow={onShow} />
 }
 
 /**
@@ -152,12 +175,16 @@ export function threadRunOf(
   return first.tip ?? first.chain.at(-1)?.id ?? threadId
 }
 
+const emptyRunView = initialRunView()
+
 function RunPageBody({
   runId,
+  session,
   outgoing,
   onReady,
 }: {
   runId: string
+  session: ChatSession
   outgoing: boolean
   onReady: (() => void) | undefined
 }) {
@@ -165,7 +192,9 @@ function RunPageBody({
   // The route loader fetched both, so these do not suspend on a normal open.
   const run = useSuspenseRun(runId)
   const agents = useSuspenseAgents()
-  const { view, connection } = useRunStream(runId)
+  const { connection } = session
+  const segment = segmentOf(session.view, runId)
+  const view = segment?.view ?? emptyRunView
   // No push about this run while the page shows it.
   useWatchRun(runId)
   // The earlier runs of the chat show above this run (interactive session
@@ -176,7 +205,6 @@ function RunPageBody({
     // No retry: a failed earlier run is left out at once.
     queries: earlierIds.map((id) => ({ ...runQuery(id), retry: false })),
   })
-  const streams = useChainStreams(earlierIds)
   const [waited, setWaited] = React.useState(false)
   React.useEffect(() => {
     const timer = setTimeout(() => setWaited(true), EARLIER_WAIT_MS)
@@ -209,23 +237,18 @@ function RunPageBody({
     if (spendUsd > 0) void refresh(client, keys.run(runId))
   }, [spendUsd, client, runId])
 
-  // The steps come from the stream. Until its first frame, the transcript
-  // would be empty and then jump, so the skeleton holds the place.
-  // An earlier run sends all its events, then `end`. The chat shows once
-  // each of them did, so the runs above do not push this one down. A stream
-  // that keeps failing holds the page for a short time only.
-  const earlierReady = earlierIds.every((id, index) => {
-    const stream = streams.get(id)
+  // The steps come from the session, which replays the runs of the chat in
+  // order. Until the replay of this run is complete, the transcript would
+  // play the history as live text, so the skeleton holds the place. The
+  // earlier runs came before it. Their rows hold the page for a short time
+  // only.
+  const earlierReady = earlierIds.every((_, index) => {
     const query = earlierRows[index]
-    const rowDone = query?.isError === true || query?.data !== undefined
-    const streamDone =
-      stream?.view.ended === true || stream?.connection === "not_found"
-    return rowDone && streamDone
+    return query?.isError === true || query?.data !== undefined
   })
   const loading =
     connection !== "not_found" &&
-    ((connection === "connecting" && view.lastSeq === 0) ||
-      (!earlierReady && !waited))
+    (segment?.replayed !== true || (!earlierReady && !waited))
   React.useEffect(() => {
     if (!loading) onReady?.()
   }, [loading, onReady])
@@ -243,7 +266,7 @@ function RunPageBody({
   if (loading) return <RunSkeleton />
   const earlier = new Map(
     earlierIds.flatMap((id, index) => {
-      const stream = streams.get(id)
+      const stream = segmentOf(session.view, id)
       const row = earlierRows[index]?.data?.run
       return stream === undefined || row === undefined || !stream.view.ended
         ? []
