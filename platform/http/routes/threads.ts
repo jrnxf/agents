@@ -5,95 +5,164 @@
 
 import { listRunsById } from "../../db/runs"
 import {
-  countThreads,
-  listPinnedThreads,
+  compareGroups,
+  facetThreads,
+  groupThreads,
   listThreads,
   markThreadSeen,
+  threadStatuses,
+  type FieldFilter,
   type ThreadCursor,
+  type ThreadGroupBy,
+  type ThreadGroupStats,
+  type ThreadOrder,
   type ThreadRow,
+  type ThreadStatus,
+  type ThreadView,
 } from "../../db/threads"
 import { listAllMissedSlots } from "../../db/triggers"
 import { missedReason, queuedReason } from "../../runs/feed"
 import { pullKey, type PullStates } from "../../runs/pull-states"
+import {
+  facetsOf,
+  isTimeZone,
+  missedPlace,
+  missedShows,
+  pageOfMissed,
+  type FeedShape,
+  type Place,
+  type StatusFilter,
+} from "../../runs/thread-feed"
 import { HttpError, json, type Route } from "../router"
 import { positiveInteger, toApiMissed, triggerKinds, uuidPattern } from "./runs"
 
 import type { Db } from "../../db/pool"
+import type { TriggerKind } from "../../db/runs"
 import type { Registry } from "../../registry"
 import type { Executor } from "../../runs/executor"
 import type {
   ApiMissedSlots,
   ApiThread,
-  ApiThreadCounts,
   ApiThreadEntry,
-  ApiThreadFilter,
+  ApiThreadGroup,
+  ApiThreadGroupBy,
+  ApiThreadOrder,
+  ApiThreadStatus,
+  ApiThreadView,
   ThreadFeedResponse,
   ThreadSeenResponse,
 } from "../api-types"
 import type { RunExtras } from "./run-extras"
 
-export const threadFilters = [
+const views = [
   "all",
   "needs-you",
-  "pull-request",
-  "queued",
-  "running",
-  "waiting",
-  "succeeded",
   "failed",
-  "cancelled",
-  "missed",
-] as const satisfies readonly ApiThreadFilter[]
+  "pull-request",
+] as const satisfies readonly ApiThreadView[] & readonly ThreadView[]
 
-function parseFilter(value: string | null): ApiThreadFilter {
-  if (value === null || value === "") return "all"
-  const found = threadFilters.find((filter) => filter === value)
+const statuses = [
+  ...threadStatuses,
+  "missed",
+] as const satisfies readonly ApiThreadStatus[]
+
+const groupings = [
+  "status",
+  "day",
+  "agent",
+  "none",
+] as const satisfies readonly ApiThreadGroupBy[] & readonly ThreadGroupBy[]
+
+const orders = [
+  "newest",
+  "oldest",
+] as const satisfies readonly ApiThreadOrder[] & readonly ThreadOrder[]
+
+// The trigger of the first run. A retry and a follow-up are never first.
+const firstTriggers = triggerKinds.filter(
+  (kind) => kind !== "retry" && kind !== "followup",
+)
+
+const filterFields = ["status", "agent", "trigger"] as const
+
+function badRequest(message: string): HttpError {
+  return new HttpError(400, "bad_request", message)
+}
+
+function oneOf<T extends string>(
+  name: string,
+  value: string | null,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  if (value === null || value === "") return fallback
+  const found = allowed.find((item) => item === value)
   if (found === undefined) {
-    throw new HttpError(
-      400,
-      "bad_request",
-      `The query "filter" must be ${threadFilters.join(", ")}.`,
-    )
+    throw badRequest(`The query "${name}" must be ${allowed.join(", ")}.`)
   }
   return found
 }
 
-// The cursor is `<ms>_<chain>`: the time of the newest run and the chain of
-// the last thread of the page before.
-function parseCursor(value: string | null): ThreadCursor | undefined {
-  if (value === null) return undefined
-  const match = /^(\d{1,15})_([0-9a-f-]{36})$/i.exec(value)
-  if (match === null || !uuidPattern.test(match[2] ?? "")) {
-    throw new HttpError(
-      400,
-      "bad_request",
-      'The query "before" is not a cursor of this list.',
-    )
+/** The values of a repeated query field, each one checked. */
+function valuesOf<T extends string>(
+  params: URLSearchParams,
+  name: string,
+  check: (value: string) => value is T,
+  allowed: string,
+): FieldFilter<T> | undefined {
+  const raw = params.getAll(name).filter((value) => value !== "")
+  if (raw.length === 0) return undefined
+  const values: T[] = []
+  for (const value of raw) {
+    if (!check(value)) {
+      throw badRequest(`The query "${name}" must be ${allowed}.`)
+    }
+    if (!values.includes(value)) values.push(value)
   }
-  return { ms: Number(match[1]), chain: match[2] ?? "" }
+  return { values, not: params.getAll("not").includes(name) }
 }
 
-/** Newest first. A missed entry sits at the start of the service that found it. */
-function feedOf(
-  threads: readonly ApiThread[],
+// The cursor is `<ms>_<chain>_<group>`: the time of the newest run, the
+// chain and the group of the last thread of the page before.
+function parseCursor(value: string | null): ThreadCursor | undefined {
+  if (value === null) return undefined
+  const match = /^(\d{1,15})_([0-9a-f-]{36})_(.*)$/is.exec(value)
+  if (match === null || !uuidPattern.test(match[2] ?? "")) {
+    throw badRequest('The query "before" is not a cursor of this list.')
+  }
+  return { ms: Number(match[1]), chain: match[2] ?? "", group: match[3] ?? "" }
+}
+
+function cursorOf(cursor: ThreadCursor): string {
+  return `${cursor.ms}_${cursor.chain}_${cursor.group}`
+}
+
+/** The groups of the database with the missed entries added, in order. */
+function withMissed(
+  shape: FeedShape,
+  groups: readonly ThreadGroupStats[],
   missed: readonly ApiMissedSlots[],
-): ApiThreadEntry[] {
-  return [
-    ...threads.map((thread) => ({
-      at: Date.parse(thread.run.createdAt),
-      entry: { kind: "thread", thread } as ApiThreadEntry,
-    })),
-    ...missed.map((entry) => ({
-      at: Date.parse(entry.to),
-      entry: {
-        kind: "missed",
-        missed: entry,
-        reason: missedReason(entry),
-      } as ApiThreadEntry,
-    })),
-  ]
-    .toSorted((a, b) => b.at - a.at)
-    .map((item) => item.entry)
+): ApiThreadGroup[] {
+  const found = new Map<string, ApiThreadGroup>(
+    groups.map((group) => [
+      group.key,
+      {
+        key: group.key,
+        count: group.threads,
+        costUsd: group.costUsd,
+        medianMs: group.medianMs,
+      },
+    ]),
+  )
+  for (const entry of missed) {
+    const { group } = missedPlace(entry, shape)
+    const known = found.get(group)
+    if (known) known.count += 1
+    else found.set(group, { key: group, count: 1, costUsd: 0, medianMs: null })
+  }
+  return [...found.values()].toSorted((a, b) =>
+    compareGroups(shape.groupBy, shape.order, a.key, b.key),
+  )
 }
 
 export function threadRoutes(deps: {
@@ -106,7 +175,7 @@ export function threadRoutes(deps: {
   /** The API threads of the rows, with their newest runs and pull requests. */
   async function toApiThreads(
     rows: readonly ThreadRow[],
-  ): Promise<ApiThread[]> {
+  ): Promise<{ group: string; ms: number; api: ApiThread }[]> {
     const records = await listRunsById(
       deps.db,
       rows.map((row) => row.newest),
@@ -117,36 +186,35 @@ export function threadRoutes(deps: {
     const states = await deps.pullStates.states(
       rows.flatMap((row) => (row.pullRequest ? [row.pullRequest] : [])),
     )
-    return rows.flatMap((row): ApiThread[] => {
+    return rows.flatMap((row) => {
       const run = runs.get(row.newest)
       // A run that a delete removed after the list read.
       if (run === undefined) return []
       const pull = row.pullRequest
-      return [
-        {
-          chain: row.chain,
-          title: row.title,
-          run,
-          runs: row.runs,
-          costUsd: row.costUsd,
-          endedMs: row.endedMs,
-          needsYou: row.needsYou,
-          pullRequest:
-            pull === null
-              ? null
-              : {
-                  number: pull.number,
-                  url: `https://github.com/${pull.repository}/pull/${pull.number}`,
-                  branch: pull.branch,
-                  repository: pull.repository,
-                  state: states.get(pullKey(pull)) ?? null,
-                },
-          queuedReason:
-            run.state === "queued"
-              ? (deps.executor.holdReason(run.id) ?? queuedReason)
-              : null,
-        },
-      ]
+      const api: ApiThread = {
+        chain: row.chain,
+        title: row.title,
+        run,
+        runs: row.runs,
+        costUsd: row.costUsd,
+        endedMs: row.endedMs,
+        needsYou: row.needsYou,
+        pullRequest:
+          pull === null
+            ? null
+            : {
+                number: pull.number,
+                url: `https://github.com/${pull.repository}/pull/${pull.number}`,
+                branch: pull.branch,
+                repository: pull.repository,
+                state: states.get(pullKey(pull)) ?? null,
+              },
+        queuedReason:
+          run.state === "queued"
+            ? (deps.executor.holdReason(run.id) ?? queuedReason)
+            : null,
+      }
+      return [{ group: row.group, ms: row.ms, api }]
     })
   }
 
@@ -155,73 +223,113 @@ export function threadRoutes(deps: {
       method: "GET",
       path: "/api/threads",
       handler: async ({ url }) => {
-        const limit =
-          positiveInteger("limit", url.searchParams.get("limit"), 200) ?? 50
-        const before = parseCursor(url.searchParams.get("before"))
-        const filter = parseFilter(url.searchParams.get("filter"))
-        const agentId = url.searchParams.get("agent") ?? undefined
-        if (agentId !== undefined && deps.registry.get(agentId) === undefined) {
-          throw new HttpError(
-            404,
-            "not_found",
-            `No agent with id "${agentId}".`,
-          )
+        const params = url.searchParams
+        const limit = positiveInteger("limit", params.get("limit"), 200) ?? 50
+        const before = parseCursor(params.get("before"))
+        for (const field of params.getAll("not")) {
+          if (!filterFields.some((name) => name === field)) {
+            throw badRequest(
+              `The query "not" must be ${filterFields.join(", ")}.`,
+            )
+          }
         }
-        const triggerQuery = url.searchParams.get("trigger")
-        const trigger =
-          triggerQuery === null
-            ? undefined
-            : triggerKinds.find((kind) => kind === triggerQuery)
-        if (triggerQuery !== null && trigger === undefined) {
-          throw new HttpError(
-            400,
-            "bad_request",
-            `The query "trigger" must be ${triggerKinds.join(", ")}.`,
-          )
+        const timeZone = params.get("tz") ?? "UTC"
+        if (!isTimeZone(timeZone)) {
+          throw badRequest('The query "tz" must be an IANA time zone.')
         }
-        const cut = {
-          ...(agentId === undefined ? {} : { agentId }),
-          ...(trigger === undefined ? {} : { trigger }),
+        const status: StatusFilter | undefined = valuesOf(
+          params,
+          "status",
+          (value): value is ApiThreadStatus =>
+            statuses.some((item) => item === value),
+          statuses.join(", "),
+        )
+        const agent = valuesOf(
+          params,
+          "agent",
+          (value): value is string => value.length <= 200,
+          "the id of an agent",
+        )
+        const trigger = valuesOf(
+          params,
+          "trigger",
+          (value): value is TriggerKind =>
+            firstTriggers.some((item) => item === value),
+          firstTriggers.join(", "),
+        )
+        const shape: FeedShape = {
+          view: oneOf("view", params.get("view"), views, "all"),
+          groupBy: oneOf("group", params.get("group"), groupings, "status"),
+          order: oneOf("order", params.get("order"), orders, "newest"),
+          timeZone,
+          filters: {
+            // The database knows no missed status, so it filters without it.
+            ...(status === undefined
+              ? {}
+              : {
+                  status: {
+                    not: status.not,
+                    values: status.values.filter(
+                      (value): value is ThreadStatus => value !== "missed",
+                    ),
+                  },
+                }),
+            ...(agent === undefined ? {} : { agent }),
+            ...(trigger === undefined ? {} : { trigger }),
+          },
         }
-        // A missed slot is a slot of a schedule, so another trigger hides it.
+        // The missed slots of the agents of the filter. A list of one agent
+        // reads that agent only.
+        const one =
+          agent !== undefined && !agent.not && agent.values.length === 1
+            ? agent.values[0]
+            : undefined
         const allMissed =
-          trigger === undefined || trigger === "schedule"
-            ? (await listAllMissedSlots(deps.db, agentId)).map(toApiMissed)
+          shape.view === "all"
+            ? (await listAllMissedSlots(deps.db, one)).map(toApiMissed)
             : []
-        const page =
-          filter === "missed"
-            ? { threads: [], nextCursor: null }
-            : await listThreads(deps.db, {
-                ...cut,
-                filter,
-                limit,
-                ...(before === undefined ? {} : { before }),
-              })
-        const first = before === undefined
-        const pinned =
-          first && filter === "all" ? await listPinnedThreads(deps.db, cut) : []
-        const missed =
-          first && (filter === "all" || filter === "missed") ? allMissed : []
-        const [threads, pinnedThreads, found] = await Promise.all([
-          toApiThreads(page.threads),
-          toApiThreads(pinned),
-          countThreads(deps.db, cut),
+        const missed = allMissed.filter((entry) =>
+          missedShows(entry, shape.view, shape.filters, status),
+        )
+        const [page, groups, facetRows] = await Promise.all([
+          listThreads(deps.db, {
+            ...shape,
+            limit,
+            ...(before === undefined ? {} : { before }),
+          }),
+          groupThreads(deps.db, shape),
+          facetThreads(deps.db, shape.view),
         ])
-        const counts: ApiThreadCounts = {
-          ...found.states,
-          all: found.threads,
-          "needs-you": found.needsYou,
-          "pull-request": found.pullRequest,
-          missed: allMissed.length,
-        }
+        const threads = await toApiThreads(page.threads)
+        const placed = pageOfMissed(
+          shape,
+          threads.map((thread): { place: Place; entry: ApiThreadEntry } => ({
+            place: { group: thread.group, ms: thread.ms },
+            entry: { kind: "thread", group: thread.group, thread: thread.api },
+          })),
+          missed.map((entry): { place: Place; entry: ApiThreadEntry } => {
+            const place = missedPlace(entry, shape)
+            return {
+              place,
+              entry: {
+                kind: "missed",
+                group: place.group,
+                missed: entry,
+                reason: missedReason(entry),
+              },
+            }
+          }),
+          before === undefined
+            ? undefined
+            : { group: before.group, ms: before.ms },
+          page.nextCursor === null,
+        )
         const body: ThreadFeedResponse = {
-          pinned: pinnedThreads,
-          feed: feedOf(threads, missed),
-          counts,
-          totals: { runs: found.runs, costUsd: found.costUsd },
-          nextCursor: page.nextCursor
-            ? `${page.nextCursor.ms}_${page.nextCursor.chain}`
-            : null,
+          feed: placed.map((item) => item.entry),
+          groups: withMissed(shape, groups, missed),
+          facets: facetsOf(facetRows, allMissed, shape.filters, status),
+          nextCursor:
+            page.nextCursor === null ? null : cursorOf(page.nextCursor),
         }
         return json(body)
       },

@@ -7,7 +7,7 @@ import { keys } from "@/api/keys"
 import { queryClient, useAgents } from "@/api/queries"
 import { showTickets, type TicketsData } from "@/api/tickets-view"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
-import { RunsFeedSkeleton } from "@/components/runs-feed"
+import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { agentGrid, recentGrid } from "@/routes/home"
@@ -21,7 +21,6 @@ import {
   relayText,
   smallGrid,
 } from "@/routes/machine"
-import { RunsCuts } from "@/routes/runs"
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 
 /** Two lines of text: a value and a smaller note under it. */
@@ -181,14 +180,12 @@ function Line({ bar, className }: { bar: string; className?: string }) {
   )
 }
 
-/** The Runs screen while its first feed loads: the header and the menus. */
+/** The Runs screen while its first feed loads: the header and the list. */
 export function RunsSkeleton() {
   return (
     <div data-screen="runs" aria-busy className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Runs" sub="All agents" />
-      <div className="min-h-0 flex-1 px-6 pt-4 pb-5">
-        <RunsFeedSkeleton agentColumn controls={<RunsCuts />} />
-      </div>
+      <PageHeader title="Runs" toolbar={<FeedToolbar />} />
+      <RunsFeedSkeleton agentColumn className="flex-1" />
     </div>
   )
 }

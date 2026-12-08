@@ -17,10 +17,10 @@ import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
 
 import type {
+  ModelPickResponse,
   AgentListResponse,
   AgentSourceResponse,
   AnswerApprovalRequest,
-  ApiThreadFilter,
   AnswerApprovalResponse,
   ApprovalChangesResponse,
   BudgetOverrideResponse,
@@ -67,6 +67,7 @@ import type {
   ThreadSeenResponse,
 } from "@platform/http/api-types"
 
+import type { FeedQuery } from "./feed-view"
 import type { TicketsData } from "./tickets-view"
 
 export const queryClient = new QueryClient({
@@ -191,30 +192,52 @@ function runsPath(agentId: string, limit: number) {
   return `/api/agents/${encodeURIComponent(agentId)}/runs?${query}`
 }
 
-/** The agent and the trigger of the first run that cut a feed. "" is no cut. */
-export type ThreadCut = { agent: string; trigger: string }
-
-export const noCut: ThreadCut = { agent: "", trigger: "" }
+/** The zone of the browser, for the day groups of the feed. */
+export function browserTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+}
 
 /**
- * The thread feed, newest activity first. The service pages by thread, adds
- * the missed slots and cuts the threads to the filter. Its counts cover all
- * threads of the cut with every filter.
+ * The query string of the thread feed. `scope` is the agent of the agent
+ * page, or "" for all agents.
+ */
+export function threadFeedParams(
+  query: FeedQuery,
+  scope: string,
+  timeZone: string,
+): URLSearchParams {
+  const params = new URLSearchParams({ limit: String(FEED_PAGE) })
+  if (query.view !== "all") params.set("view", query.view)
+  params.set("group", query.groupBy)
+  if (query.order !== "newest") params.set("order", query.order)
+  if (query.groupBy === "day") params.set("tz", timeZone)
+  for (const filter of query.filters) {
+    // The agent page keeps its own agent, so the token cannot widen it.
+    if (filter.field === "agent" && scope !== "") continue
+    for (const value of filter.values) params.append(filter.field, value)
+    if (filter.not) params.append("not", filter.field)
+  }
+  if (scope !== "") params.append("agent", scope)
+  return params
+}
+
+/**
+ * The thread feed, in the order of its groups. The service pages by thread,
+ * puts the missed slots in place and cuts the threads to the view and the
+ * filters. Its group counts cover all pages.
  */
 export const threadFeedQuery = (
-  filter: ApiThreadFilter = "all",
-  cut: ThreadCut = noCut,
+  query: FeedQuery,
+  scope = "",
+  timeZone = browserTimeZone(),
 ) =>
   infiniteQueryOptions({
-    queryKey: keys.threads(filter, cut.agent, cut.trigger),
+    queryKey: keys.threads(scope, query, timeZone),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
-      const query = new URLSearchParams({ limit: String(FEED_PAGE) })
-      if (pageParam !== null) query.set("before", pageParam)
-      if (filter !== "all") query.set("filter", filter)
-      if (cut.agent !== "") query.set("agent", cut.agent)
-      if (cut.trigger !== "") query.set("trigger", cut.trigger)
-      return api.get<ThreadFeedResponse>(`/api/threads?${query}`, signal)
+      const params = threadFeedParams(query, scope, timeZone)
+      if (pageParam !== null) params.set("before", pageParam)
+      return api.get<ThreadFeedResponse>(`/api/threads?${params}`, signal)
     },
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   })
@@ -318,9 +341,9 @@ export function useDeleteStoreValue(agentId: string) {
   })
 }
 
-/** The thread feed under one filter and cut, with a cursor for older threads. */
-export function useSuspenseThreadFeed(filter: ApiThreadFilter, cut: ThreadCut) {
-  return useSuspenseInfiniteQuery(threadFeedQuery(filter, cut))
+/** The thread feed of one query, with a cursor for the next page. */
+export function useSuspenseThreadFeed(query: FeedQuery, scope = "") {
+  return useSuspenseInfiniteQuery(threadFeedQuery(query, scope))
 }
 
 /**
@@ -505,6 +528,42 @@ export function useRepositoryWorkflows(name: string | null) {
     staleTime: 60_000,
     // The warning never blocks a start, so one failure shows at once.
     retry: 1,
+  })
+}
+
+/**
+ * The router's pick for the task of the start form (model pick spec 6). Each
+ * call is one model call on the host, and the service allows 10 a minute
+ * for one agent, so a pick stays for its text and a failure is not retried.
+ * It rests with no agent.
+ */
+export function useModelPick(
+  request: { agentId: string; input: string; repository: string | null } | null,
+) {
+  return useQuery({
+    queryKey: keys.modelPick(
+      request?.agentId ?? "",
+      request?.repository ?? "",
+      request?.input ?? "",
+    ),
+    queryFn: ({ signal }) => {
+      if (request === null) throw new Error("No task to pick a model for.")
+      return api.post<ModelPickResponse>(
+        `/api/agents/${encodeURIComponent(request.agentId)}/model-pick`,
+        {
+          input: request.input,
+          ...(request.repository === null
+            ? {}
+            : { repository: request.repository }),
+        },
+        signal,
+      )
+    },
+    select: (data) => data.pick,
+    enabled: request !== null,
+    staleTime: Infinity,
+    gcTime: 5 * 60_000,
+    retry: false,
   })
 }
 

@@ -15,6 +15,12 @@ export type RunChange = {
    * it.
    */
   chain?: string | undefined
+  /**
+   * The run that this follow-up continues: the tip of the thread until now.
+   * The page of that run reads the tip from its row, so it follows the
+   * thread only when the row loads again.
+   */
+  continues?: string | null | undefined
 }
 
 /**
@@ -22,7 +28,12 @@ export type RunChange = {
  * a cache that shows data of a run gets its key here, and every caller has it.
  * An unknown id widens its part of the list to the prefix of the family.
  */
-function staleKeys({ runId, agentId, chain }: RunChange): QueryKey[] {
+function staleKeys({
+  runId,
+  agentId,
+  chain,
+  continues,
+}: RunChange): QueryKey[] {
   return [
     // The run row, the first run of its thread, and the thread feeds. The prefix of all runs covers
     // the feeds too, and a second mark would load them a second time.
@@ -31,6 +42,9 @@ function staleKeys({ runId, agentId, chain }: RunChange): QueryKey[] {
       : [
           keys.run(runId),
           ...(chain === undefined || chain === runId ? [] : [keys.run(chain)]),
+          ...(continues == null || continues === chain
+            ? []
+            : [keys.run(continues)]),
           keys.allFeeds,
         ]),
     // The feeds and the newest runs of the agent.

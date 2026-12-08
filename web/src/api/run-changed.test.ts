@@ -12,7 +12,11 @@ const cached = {
   otherRun: keys.run("r2"),
   agentRecent: keys.recent("echo"),
   otherAgentRecent: keys.recent("digest"),
-  threads: keys.threads("all", "echo", "schedule"),
+  threads: keys.threads(
+    "echo",
+    { view: "all", filters: [], groupBy: "status", order: "newest" },
+    "UTC",
+  ),
   store: keys.store("echo"),
   otherStore: keys.store("digest"),
   schedule: keys.schedule,
@@ -51,6 +55,13 @@ describe("a changed run marks stale each cache that can show it", () => {
       "a follow-up of the thread of r1",
       { runId: "r3", agentId: "echo", chain: "r1" },
       ["otherRun", "otherAgentRecent", "otherStore"],
+    ],
+    // Bug: the page of the tip r2 of a longer thread reads the tip from the
+    // row of r2, so it did not follow a follow-up started outside the page.
+    [
+      "a follow-up that continues r2",
+      { runId: "r3", agentId: "echo", chain: "r1", continues: "r2" },
+      ["otherAgentRecent", "otherStore"],
     ],
     // A refused cancel or answer (409) names no agent: it can be any agent.
     ["a run with no agent", { runId: "r1" }, ["otherRun"]],
