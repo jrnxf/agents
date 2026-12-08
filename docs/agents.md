@@ -206,7 +206,7 @@ workspace: { models: ["sonnet", "fable"] },
 modelPick: { guide: "Use Sonnet for a small change in one file." },
 ```
 
-- `router` is the model of the router. The default is `haiku`. It must have a price.
+- `router` is the model of the router. The default is `sonnet`. It must have a price.
 - `guide` is an optional text of 2000 characters or fewer. The router reads it with the task.
 - The start form asks the router when you stop typing, and shows the pick and its reason. A change by you wins.
 - A ticket gets its pick when its list is proposed. You can change it on the approval card, and the dispatcher starts the ticket on the approved pick.

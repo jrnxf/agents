@@ -96,10 +96,13 @@ export const rowFocus =
 export function PageHeader({
   title,
   sub,
+  toolbar,
   children,
 }: {
   title: React.ReactNode
   sub?: React.ReactNode
+  /** Controls right after the title, as wide as the rest of the header. */
+  toolbar?: React.ReactNode
   children?: React.ReactNode
 }) {
   return (
@@ -115,6 +118,7 @@ export function PageHeader({
           </span>
         )}
       </div>
+      {toolbar}
       {children && (
         <div className="ml-auto flex items-center gap-2">{children}</div>
       )}

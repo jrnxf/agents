@@ -5,8 +5,11 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useRouter,
 } from "@tanstack/react-router"
+import * as React from "react"
 
+import { feedQueryOf } from "@/api/feed-view"
 import {
   agentQuery,
   agentsQuery,
@@ -20,6 +23,7 @@ import {
   sourceQuery,
   storeQuery,
   usageQuery,
+  useSuspenseRun,
 } from "@/api/queries"
 import {
   HomeSkeleton,
@@ -31,6 +35,7 @@ import {
 } from "@/app/skeletons"
 import { PageHeader, ScreenError } from "@/components/page"
 import { Shell } from "@/components/shell"
+import { readFeedDisplay } from "@/hooks/use-feed-display"
 import {
   AgentScreen,
   AgentSkeleton,
@@ -40,7 +45,7 @@ import {
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
 import { MachineScreen } from "@/routes/machine"
-import { RunPage, ThreadPage, threadRunOf } from "@/routes/run"
+import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
 import { SettingsScreen } from "@/routes/settings"
@@ -113,7 +118,7 @@ const agentRoute = createRoute({
     const open = {
       runs: () =>
         queryClient.ensureInfiniteQueryData(
-          threadFeedQuery("all", { agent: agentId, trigger: "" }),
+          threadFeedQuery(feedQueryOf(readFeedDisplay(), agentId), agentId),
         ),
       settings: () => undefined,
       store: () => queryClient.ensureQueryData(storeQuery(agentId)),
@@ -122,7 +127,7 @@ const agentRoute = createRoute({
     // The other tabs are one click away. Their data is small, so it loads
     // early without holding the page.
     void queryClient.prefetchInfiniteQuery(
-      threadFeedQuery("all", { agent: agentId, trigger: "" }),
+      threadFeedQuery(feedQueryOf(readFeedDisplay(), agentId), agentId),
     )
     void queryClient.prefetchQuery(storeQuery(agentId))
     void queryClient.prefetchQuery(sourceQuery(agentId))
@@ -203,7 +208,22 @@ const runRoute = createRoute({
   ),
   component: function RunRoute() {
     const { runId } = runRoute.useParams()
-    return <RunPage runId={runId} />
+    const navigate = runRoute.useNavigate()
+    const router = useRouter()
+    const onMove = React.useCallback(
+      (next: string) => {
+        // The swap can come late. A move that the owner started since then
+        // wins, so the link moves only while the page is still this run.
+        const { status, location } = router.state
+        if (status !== "idle" || location.pathname !== `/runs/${runId}`) return
+        void navigate({ params: { runId: next }, replace: true })
+      },
+      [navigate, router, runId],
+    )
+    // The loader fetched the row. One page per thread, so a follow-up swaps
+    // in place, and a run of another thread gets a new page.
+    const { data } = useSuspenseRun(runId)
+    return <RunLinkPage key={data.run.chain} runId={runId} onMove={onMove} />
   },
 })
 
@@ -262,7 +282,9 @@ const runsRoute = createRoute({
   path: "/runs",
   loader: async () => {
     await Promise.all([
-      queryClient.ensureInfiniteQueryData(threadFeedQuery("all")),
+      queryClient.ensureInfiniteQueryData(
+        threadFeedQuery(feedQueryOf(readFeedDisplay(), "")),
+      ),
       queryClient.ensureQueryData(agentsQuery),
     ])
   },
