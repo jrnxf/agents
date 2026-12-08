@@ -2180,7 +2180,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           onMeasure: (bytes) => {
             recordWorkspaceDisk(db, runId, bytes).catch((error: unknown) => {
               log(
-                `The peak disk of the run ${runId} was not saved: ${
+                `The disk measure of the run ${runId} was not saved: ${
                   error instanceof Error ? error.message : String(error)
                 }`,
               )
