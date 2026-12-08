@@ -835,5 +835,14 @@ describe("the disk limit of a run", () => {
     await executor.idle()
 
     expect((await getRun(db, submitted.id))?.state).toBe("succeeded")
+    // The pilot reads both sizes (ticket loop spec 5.8): the peak keeps the
+    // measure over the limit, and the end size is the smaller last measure.
+    await waitFor(async () => {
+      const workspace = await getWorkspace(db, submitted.id)
+      return (
+        (workspace?.peakDiskBytes ?? 0) > 2 * 1024 ** 3 - 1 &&
+        (workspace?.endDiskBytes ?? Infinity) < 2 * 1024 ** 3
+      )
+    }, "the peak and the end size of the disk")
   })
 })

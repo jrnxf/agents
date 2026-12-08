@@ -145,6 +145,7 @@ export const workspaces = pgTable("workspaces", {
   pushedCommit: text("pushed_commit"),
   network: text("network"),
   peakDiskBytes: bigint("peak_disk_bytes", { mode: "number" }),
+  endDiskBytes: bigint("end_disk_bytes", { mode: "number" }),
 })
 
 export const repositoryNetworks = pgTable("repository_networks", {
