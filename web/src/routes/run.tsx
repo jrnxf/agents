@@ -50,13 +50,29 @@ export function RunPage({
  */
 export function ThreadPage({ threadId }: { threadId: string }) {
   const first = useSuspenseRun(threadId)
-  const tip = threadRunOf(first.data, threadId)
-  // The run on screen. When the thread moves on (a follow-up), the new run
-  // loads behind it, and the swap waits until the new run can show. So the
-  // page never drops to a skeleton, and the composer never goes away.
-  // The route keys this page by the thread, so the state is of one thread.
-  const [current, setCurrent] = React.useState(tip)
-  const runIds = current === tip ? [tip] : [current, tip]
+  return <RunStage runId={threadRunOf(first.data, threadId)} />
+}
+
+/**
+ * Shows one run of a thread, and moves to the next one in place. When the run
+ * id changes (a follow-up), the new run loads behind the shown one, and the
+ * swap waits until the new run can show. So the page never drops to a
+ * skeleton, and the composer never goes away. The caller keys this stage by
+ * the thread, so the state is of one thread.
+ */
+export function RunStage({
+  runId: target,
+  onShow,
+}: {
+  runId: string
+  /** Runs when a new run comes to the front. */
+  onShow?: (runId: string) => void
+}) {
+  const [current, setCurrent] = React.useState(target)
+  React.useEffect(() => {
+    onShow?.(current)
+  }, [current, onShow])
+  const runIds = current === target ? [target] : [current, target]
   return (
     <div className="relative h-full min-h-0">
       {runIds.map((runId) => {
@@ -75,7 +91,7 @@ export function ThreadPage({ threadId }: { threadId: string }) {
             <React.Suspense fallback={behind ? null : <RunSkeleton />}>
               <RunPage
                 runId={runId}
-                outgoing={runId !== tip}
+                outgoing={runId !== target}
                 onReady={behind ? () => setCurrent(runId) : undefined}
               />
             </React.Suspense>
@@ -84,6 +100,40 @@ export function ThreadPage({ threadId }: { threadId: string }) {
       })}
     </div>
   )
+}
+
+/**
+ * The page of one run, at its own link. The page of the tip follows its
+ * thread as the thread page does: a follow-up sent here swaps the new run in
+ * place, and the link then moves to it with a history replace. A move of the
+ * route at once would wait for its loader, which shows the skeleton. The
+ * page of an earlier run stays on that run.
+ */
+export function RunLinkPage({
+  runId,
+  onMove,
+}: {
+  runId: string
+  /** Moves the link to the run that the page now shows. */
+  onMove: (runId: string) => void
+}) {
+  const tip = threadRunOf(useSuspenseRun(runId).data, runId)
+  // The run that the page goes to. It follows the tip only while it is the
+  // tip, and a new link resets it.
+  const [seen, setSeen] = React.useState({ runId, tip, target: runId })
+  let target = seen.target
+  if (seen.runId !== runId || seen.tip !== tip) {
+    const follows = seen.runId === runId && seen.tip === seen.target
+    target = follows ? tip : runId
+    setSeen({ runId, tip, target })
+  }
+  const onShow = React.useCallback(
+    (shown: string) => {
+      if (shown !== runId) onMove(shown)
+    },
+    [runId, onMove],
+  )
+  return <RunStage runId={target} onShow={onShow} />
 }
 
 /**

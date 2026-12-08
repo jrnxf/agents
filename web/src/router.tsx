@@ -6,6 +6,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router"
+import * as React from "react"
 
 import {
   agentQuery,
@@ -20,6 +21,7 @@ import {
   sourceQuery,
   storeQuery,
   usageQuery,
+  useSuspenseRun,
 } from "@/api/queries"
 import {
   HomeSkeleton,
@@ -40,7 +42,7 @@ import {
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
 import { MachineScreen } from "@/routes/machine"
-import { RunPage, ThreadPage, threadRunOf } from "@/routes/run"
+import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
 import { SettingsScreen } from "@/routes/settings"
@@ -203,7 +205,16 @@ const runRoute = createRoute({
   ),
   component: function RunRoute() {
     const { runId } = runRoute.useParams()
-    return <RunPage runId={runId} />
+    const navigate = runRoute.useNavigate()
+    const onMove = React.useCallback(
+      (next: string) =>
+        void navigate({ params: { runId: next }, replace: true }),
+      [navigate],
+    )
+    // The loader fetched the row. One page per thread, so a follow-up swaps
+    // in place, and a run of another thread gets a new page.
+    const { data } = useSuspenseRun(runId)
+    return <RunLinkPage key={data.run.chain} runId={runId} onMove={onMove} />
   },
 })
 

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
+import { useMatchRoute, useNavigate } from "@tanstack/react-router"
 import {
   CornerDownLeftIcon,
   PaperclipIcon,
@@ -147,6 +147,7 @@ export function Composer({
   view: RunStream
 }) {
   const navigate = useNavigate()
+  const matchRoute = useMatchRoute()
   const startDialog = useOptionalStartDialog()
   const cancel = useCancelRun(run.id)
   const steer = useSteerRun(run.id)
@@ -289,6 +290,10 @@ export function Composer({
         onSuccess: ({ run: next }) => {
           done()
           setLeaving({ runId: next.id, at: Date.now() })
+          // The page of a run follows its thread to the new run in place,
+          // and then moves its link (RunLinkPage). A move now would wait
+          // for the route loader, which shows the skeleton.
+          if (matchRoute({ to: "/runs/$runId" }) !== false) return
           void navigate({
             to: "/threads/$threadId",
             params: { threadId: next.chain },
