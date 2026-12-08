@@ -9,10 +9,11 @@ import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { createRun, type RunRecord } from "./runs"
 import {
-  countThreads,
+  groupThreads,
   listThreads,
   markThreadSeen,
   type ThreadCursor,
+  type ThreadQuery,
 } from "./threads"
 
 let postgres: TestPostgres
@@ -85,7 +86,7 @@ describe("listThreads", () => {
     let before: ThreadCursor | undefined
     do {
       const page = await listThreads(db, {
-        agentId,
+        filters: { agent: { values: [agentId], not: false } },
         limit: 1,
         ...(before ? { before } : {}),
       })
@@ -98,12 +99,26 @@ describe("listThreads", () => {
       { chain: short.id, runs: 1 },
       { chain: middle.id, runs: 1 },
     ])
-    const counts = await countThreads(db, { agentId })
-    expect(counts.threads).toBe(3)
-    expect(counts.runs).toBe(5)
+    const groups = await groupThreads(db, {
+      groupBy: "status",
+      filters: { agent: { values: [agentId], not: false } },
+    })
     // The first run of the long thread failed, but its newest run passed.
-    expect(counts.states.succeeded).toBe(2)
-    expect(counts.states.failed).toBe(1)
+    // The short thread failed and the owner never opened it.
+    expect(groups.map(({ key, threads }) => [key, threads])).toEqual([
+      ["needs-you", 1],
+      ["succeeded", 2],
+    ])
+    // Bug: the day key binds the zone as a parameter, and the grouped query
+    // failed in Postgres.
+    const days = await groupThreads(db, {
+      groupBy: "day",
+      timeZone: "Pacific/Honolulu",
+      filters: { agent: { values: [agentId], not: false } },
+    })
+    expect(days.map(({ key, threads }) => [key, threads])).toEqual([
+      ["2026-11-30", 3],
+    ])
   })
 })
 
@@ -111,23 +126,98 @@ describe("needs you", () => {
   test("a failed thread needs the owner until the owner opens it, and a new failure needs the owner again", async () => {
     const agentId = freshAgent()
     const thread = await runAt(agentId, 0, "failed")
+    const filters = { agent: { values: [agentId], not: false } }
     const needsYou = async () =>
-      (await listThreads(db, { agentId, filter: "needs-you" })).threads.map(
+      (await listThreads(db, { filters, view: "needs-you" })).threads.map(
         (row) => row.chain,
       )
+    const needsYouCount = async () =>
+      (await groupThreads(db, { filters, groupBy: "status" })).find(
+        (group) => group.key === "needs-you",
+      )?.threads ?? 0
 
     expect(await needsYou()).toEqual([thread.id])
-    expect((await countThreads(db, { agentId })).needsYou).toBe(1)
+    expect(await needsYouCount()).toBe(1)
 
     // The owner opens the thread after the failure.
     expect(
       await markThreadSeen(db, thread.chain, new Date(base + 5 * 60_000)),
     ).toBe(true)
     expect(await needsYou()).toEqual([])
-    expect((await countThreads(db, { agentId })).needsYou).toBe(0)
+    expect(await needsYouCount()).toBe(0)
 
     // A follow-up fails after that open.
     await runAt(agentId, 10, "failed", thread)
     expect(await needsYou()).toEqual([thread.id])
+  })
+})
+
+describe("filters and groups", () => {
+  // Bug: with the status groups, "Load older runs" skipped or repeated a
+  // thread at the edge of a page, or a group count did not match its rows.
+  test("pages of a grouped, filtered feed visit each thread once, in group order, and match the group counts", async () => {
+    const one = freshAgent()
+    const two = freshAgent()
+    const other = freshAgent()
+    const passedOld = await runAt(one, 0, "succeeded")
+    const failed = await runAt(two, 1, "failed")
+    await markThreadSeen(db, failed.chain, new Date(base + 60 * 60_000))
+    const passedNew = await runAt(two, 2, "succeeded")
+    const running = await runAt(one, 3, "running")
+    const waiting = await runAt(one, 4, "waiting")
+    const cancelled = await runAt(two, 5, "cancelled")
+    // A thread of an agent that the filter leaves out.
+    await runAt(other, 6, "waiting")
+
+    for (const order of ["newest", "oldest"] as const) {
+      const query: ThreadQuery = {
+        groupBy: "status",
+        order,
+        // Every agent but `other`. The status filter leaves out cancelled.
+        filters: {
+          agent: { values: [other], not: true },
+          status: { values: ["cancelled"], not: true },
+        },
+      }
+      const seen: { chain: string; group: string }[] = []
+      let before: ThreadCursor | undefined
+      do {
+        const page = await listThreads(db, {
+          ...query,
+          limit: 1,
+          ...(before ? { before } : {}),
+        })
+        seen.push(...page.threads.map(({ chain, group }) => ({ chain, group })))
+        before = page.nextCursor ?? undefined
+      } while (before !== undefined)
+      const ours = [passedOld, failed, passedNew, running, waiting, cancelled]
+      const chains = new Set(ours.map((thread) => thread.chain))
+      // Each test of the file adds threads, so the threads of this test are
+      // picked out of the pages.
+      const picked = seen.filter((row) => chains.has(row.chain))
+      const passed =
+        order === "newest" ? [passedNew, passedOld] : [passedOld, passedNew]
+      expect(picked.map((row) => row.chain)).toEqual([
+        waiting.chain,
+        running.chain,
+        failed.chain,
+        ...passed.map((thread) => thread.chain),
+      ])
+      expect(new Set(seen.map((row) => row.chain)).size).toBe(seen.length)
+
+      const groups = await groupThreads(db, {
+        ...query,
+        filters: {
+          ...query.filters,
+          agent: { values: [one, two], not: false },
+        },
+      })
+      expect(groups.map(({ key, threads }) => [key, threads])).toEqual([
+        ["needs-you", 1],
+        ["running", 1],
+        ["failed", 1],
+        ["succeeded", 2],
+      ])
+    }
   })
 })
