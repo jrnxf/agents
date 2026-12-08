@@ -15,7 +15,7 @@ import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 
 import { sandboxBuildHash } from "./image-fit"
-import { inVolume } from "./paths"
+import { inFolder, inVolume, SKILLS, skillSetName } from "./paths"
 import {
   badPath,
   tooLarge,
@@ -27,6 +27,7 @@ import {
   type Sandbox,
   type SandboxEntry,
   type SandboxSpec,
+  type SkillSetFile,
 } from "./types"
 
 /** How a command ended. Default: before its limit, at once. */
@@ -135,6 +136,10 @@ export type FakeSandbox = Sandbox & {
   grow(runId: string, bytes: number): void
   /** The free bytes of the disk. Default: far more than any limit. */
   setFreeDisk(bytes: number): void
+  /** The skill set in the skill folder of a run, by its container path. */
+  skillSet(
+    runId: string,
+  ): { path: string; files: readonly SkillSetFile[] } | undefined
 }
 
 type FakeRun = {
@@ -148,6 +153,11 @@ type FakeRun = {
   attaches: FakeAttach[]
   /** The bytes of the volume that no file in `files` holds. */
   grown: number
+  /**
+   * The skill set in the skill folder, which is outside the volume: a copy
+   * does not take it along.
+   */
+  skills?: { path: string; files: readonly SkillSetFile[] }
 }
 
 const endAtOnce: FakeScript = () => ({ exitCode: 0 })
@@ -257,7 +267,8 @@ export function createFakeSandbox(
       if (run === undefined || run.container === "removed") return false
       return (
         run.spec.model?.socketDir === spec.model?.socketDir &&
-        run.spec.egress?.socketDir === spec.egress?.socketDir
+        run.spec.egress?.socketDir === spec.egress?.socketDir &&
+        (run.spec.skills === true) === (spec.skills === true)
       )
     },
 
@@ -403,6 +414,32 @@ export function createFakeSandbox(
       run.container = "removed"
     },
 
+    async writeSkills(runId, files) {
+      const run = runs.get(runId)
+      if (run?.spec.skills !== true) {
+        throw new SandboxError(
+          "no_sandbox",
+          `The sandbox of run ${runId} has no skill folder.`,
+        )
+      }
+      const paths = new Set<string>()
+      for (const file of files) {
+        if (inFolder(SKILLS, file.path) === null || paths.has(file.path)) {
+          throw badPath(file.path)
+        }
+        paths.add(file.path)
+      }
+      const path = `${SKILLS}/${skillSetName(files)}`
+      run.skills = {
+        path,
+        files: files.map((file) => ({
+          ...file,
+          bytes: new Uint8Array(file.bytes),
+        })),
+      }
+      return path
+    },
+
     async remove(runId) {
       runs.delete(runId)
     },
@@ -452,6 +489,10 @@ export function createFakeSandbox(
 
     setFreeDisk(bytes) {
       freeDisk = bytes
+    },
+
+    skillSet(runId) {
+      return runs.get(runId)?.skills
     },
 
     finish(runId, callId, exitCode, output = "", end) {

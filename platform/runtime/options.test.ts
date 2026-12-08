@@ -40,6 +40,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk"
 
 import type { ToolCall } from "./runner"
+import type { SkillPlugin } from "@/platform/runs/agent-skills"
 
 const feedRead = defineTool({
   name: "rss.fetch",
@@ -432,6 +433,50 @@ describe("buildSandboxQueryOptions", () => {
       await client.close()
     }
     expect(seen.map((context) => context.approvedCall)).toEqual([approval])
+  })
+})
+
+describe("buildSandboxQueryOptions with skills", () => {
+  // Bug: an agent that did not opt in gets the skills of another agent, or
+  // an agent that opted in gets none.
+  test("the plugin of the run reaches claude, and a run with none gets no plugins", () => {
+    const coder = defineAgent({
+      ...base,
+      id: "sandbox-coder",
+      result: undefined,
+      workspace: { repository: "example/repo" },
+    })
+    const container = {
+      attach: () => {
+        throw new Error("no attach in this test")
+      },
+      proxyEnv: {},
+      branch: "agents/sandbox-coder/1",
+      repository: "example/project",
+      network: "limited" as const,
+    }
+    const options = (plugin?: SkillPlugin) =>
+      buildSandboxQueryOptions({
+        agent: coder,
+        run: { id: "run-0001" },
+        context: {
+          now: new Date("2026-11-28T07:00:00Z"),
+          input: null,
+          runNumber: 1,
+        },
+        abortController: new AbortController(),
+        ledger: memoryLedger(),
+        onToolFailure: () => {},
+        container: { ...container, ...(plugin && { plugin }) },
+      })
+    expect(
+      options({
+        path: "/run/skills/0f3a",
+        skills: ["tdd"],
+        listed: ["shared:tdd"],
+      }).plugins,
+    ).toEqual([{ type: "local", path: "/run/skills/0f3a" }])
+    expect(options()).not.toHaveProperty("plugins")
   })
 })
 
