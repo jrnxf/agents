@@ -505,7 +505,7 @@ function ModelField({
           }
         />
       )}
-      <p
+      <div
         data-slot="pick-reason"
         className="flex min-h-5 items-start gap-1.5 text-xs leading-5 text-muted-foreground"
       >
@@ -543,7 +543,7 @@ function ModelField({
         ) : (
           "The router picks a model when you stop typing."
         )}
-      </p>
+      </div>
     </div>
   )
 }
