@@ -113,8 +113,14 @@ type ApiAgentBase = {
   // The models that a run may use, the default first (interactive session
   // spec 5.6). The start, follow-up and retry bodies name one of them.
   models: string[]
+  // The same models, from the weakest to the strongest by input price (model
+  // pick spec 7). The selects of a pick list them in this order.
+  modelsByStrength: string[]
   // The efforts that a run may use.
   efforts: Effort[]
+  // True when a router picks the model and the effort of each run (model
+  // pick spec 4). The start form then asks for a pick.
+  modelPick: boolean
   triggers: ApiTrigger[]
   tools: ApiTool[]
   // The rule of each tool by name, after the defaults of spec 5.7.
@@ -1334,6 +1340,9 @@ export type ApiTicket = {
 export type ApiTicketList = {
   id: string
   repository: string
+  // The agent that runs the tickets of the repository now. Null when no
+  // agent has a tickets trigger for it.
+  agentId: string | null
   specIssue: number
   state: ApiTicketListState
   // An answer names this version. A stale one gets 409.
