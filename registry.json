@@ -1,0 +1,330 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "name": "agents",
+  "homepage": "https://github.com/jrnxf/agents",
+  "items": [
+    {
+      "name": "chat-elements",
+      "type": "registry:block",
+      "title": "Chat elements",
+      "description": "The AI Elements that the chat parts build on: conversation, message, prompt input, queue, tool, reasoning and thinking, with the theme tokens of the chat.",
+      "dependencies": ["lucide-react"],
+      "registryDependencies": [
+        "button",
+        "collapsible",
+        "dropdown-menu",
+        "hover-card",
+        "input-group",
+        "message-scroller",
+        "spinner",
+        "tooltip"
+      ],
+      "files": [
+        {
+          "path": "web/src/components/ai/chain-of-thought.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/chain-of-thought.tsx"
+        },
+        {
+          "path": "web/src/components/ai/conversation.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/conversation.tsx"
+        },
+        {
+          "path": "web/src/components/ai/message.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/message.tsx"
+        },
+        {
+          "path": "web/src/components/ai/panel-motion.ts",
+          "type": "registry:component",
+          "target": "@components/ai/panel-motion.ts"
+        },
+        {
+          "path": "web/src/components/ai/prompt-input.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/prompt-input.tsx"
+        },
+        {
+          "path": "web/src/components/ai/queue.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/queue.tsx"
+        },
+        {
+          "path": "web/src/components/ai/reasoning.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/reasoning.tsx"
+        },
+        {
+          "path": "web/src/components/ai/shimmer.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/shimmer.tsx"
+        },
+        {
+          "path": "web/src/components/ai/suggestion.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/suggestion.tsx"
+        },
+        {
+          "path": "web/src/components/ai/thinking.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/thinking.tsx"
+        },
+        {
+          "path": "web/src/components/ai/tool.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/tool.tsx"
+        },
+        {
+          "path": "web/src/hooks/use-elapsed-ms.ts",
+          "type": "registry:hook"
+        },
+        {
+          "path": "web/src/hooks/use-media-query.ts",
+          "type": "registry:hook"
+        }
+      ],
+      "cssVars": {
+        "theme": {
+          "text-ui": "0.8125rem",
+          "color-subtle": "var(--subtle)",
+          "color-pass": "var(--pass)",
+          "color-pass-fill": "var(--pass-fill)",
+          "color-live": "var(--live)",
+          "color-live-dot": "var(--live-dot)",
+          "color-live-soft": "var(--live-soft)",
+          "color-attn": "var(--attn)",
+          "color-attn-soft": "var(--attn-soft)"
+        },
+        "light": {
+          "subtle": "oklch(0.985 0 0)",
+          "pass": "oklch(0.56 0.12 155)",
+          "pass-fill": "oklch(0.63 0.15 155)",
+          "live": "oklch(0.5 0.15 255)",
+          "live-dot": "oklch(0.6 0.17 255)",
+          "live-soft": "oklch(0.6 0.17 255 / 0.11)",
+          "attn": "oklch(0.52 0.11 80)",
+          "attn-soft": "oklch(0.85 0.15 92 / 0.2)"
+        },
+        "dark": {
+          "subtle": "oklch(0.17 0 0)",
+          "pass": "oklch(0.74 0.12 155)",
+          "pass-fill": "oklch(0.7 0.15 155)",
+          "live": "oklch(0.8 0.11 250)",
+          "live-dot": "oklch(0.72 0.15 250)",
+          "live-soft": "oklch(0.72 0.15 250 / 0.14)",
+          "attn": "oklch(0.87 0.13 92)",
+          "attn-soft": "oklch(0.85 0.16 92 / 0.14)"
+        }
+      },
+      "css": {
+        "@utility num": {
+          "font-variant-numeric": "tabular-nums"
+        },
+        "@utility scroll-fade-xy": {
+          "--_scroll-fade-size-s": "var(--scroll-fade-s-size, var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10))))",
+          "--_scroll-fade-size-e": "var(--scroll-fade-e-size, var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10))))",
+          "--_scroll-fade-size-b": "var(--scroll-fade-b-size, var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10))))",
+          "--_scroll-fade-size-t": "var(--scroll-fade-t-size, var(--scroll-fade-size, min(12%, calc(var(--spacing) * 10))))",
+          "--_scroll-fade-xy-inline": "linear-gradient(to right, transparent 0, #000 var(--scroll-fade-s, 0px), #000 calc(100% - var(--scroll-fade-e, 0px)), transparent 100%)",
+          "--_scroll-fade-xy-block": "linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-t, 0px), #000 calc(100% - var(--scroll-fade-b, 0px)), transparent 100%)",
+          "-webkit-mask-image": "var(--_scroll-fade-xy-inline), var(--_scroll-fade-xy-block)",
+          "mask-image": "var(--_scroll-fade-xy-inline), var(--_scroll-fade-xy-block)",
+          "-webkit-mask-composite": "source-in",
+          "mask-composite": "intersect",
+          "-webkit-mask-repeat": "no-repeat",
+          "mask-repeat": "no-repeat",
+          "@supports (animation-timeline: scroll())": {
+            "animation": "scroll-fade-reveal-s 1ms ease-in-out, scroll-fade-reveal-e 1ms ease-in-out, scroll-fade-reveal-t 1ms ease-in-out, scroll-fade-reveal-b 1ms ease-in-out",
+            "animation-timeline": "scroll(self inline), scroll(self inline), scroll(self y), scroll(self y)",
+            "animation-range": "0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)), calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%, 0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)), calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%",
+            "animation-fill-mode": "both"
+          },
+          "@supports not (animation-timeline: scroll())": {
+            "--scroll-fade-s": "var(--_scroll-fade-size-s)",
+            "--scroll-fade-e": "var(--_scroll-fade-size-e)",
+            "--scroll-fade-b": "var(--_scroll-fade-size-b)",
+            "--scroll-fade-t": "var(--_scroll-fade-size-t)"
+          }
+        },
+        "@keyframes live-ping": {
+          "0%": {
+            "transform": "scale(1)",
+            "opacity": "0.9"
+          },
+          "75%, 100%": {
+            "transform": "scale(2.4)",
+            "opacity": "0"
+          }
+        },
+        "@keyframes caret-blink": {
+          "0%, 45%": {
+            "opacity": "1"
+          },
+          "55%, 100%": {
+            "opacity": "0"
+          }
+        },
+        "@layer components": {
+          ".live-dot": {
+            "position": "relative",
+            "display": "inline-block",
+            "width": "8px",
+            "height": "8px",
+            "border-radius": "99px",
+            "background": "var(--live-dot)",
+            "flex": "none"
+          },
+          ".live-dot::after": {
+            "content": "\"\"",
+            "position": "absolute",
+            "inset": "0",
+            "border-radius": "99px",
+            "background": "var(--live-dot)",
+            "animation": "live-ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite"
+          },
+          "@media (prefers-reduced-motion: reduce)": {
+            ".live-dot::after": {
+              "animation": "none"
+            }
+          },
+          ".caret": {
+            "display": "inline-block",
+            "width": "2px",
+            "height": "1.05em",
+            "margin-left": "2px",
+            "vertical-align": "-0.16em",
+            "border-radius": "1px",
+            "background": "var(--foreground)",
+            "animation": "caret-blink 1s steps(1) infinite"
+          }
+        }
+      }
+    },
+    {
+      "name": "chat-transcript",
+      "type": "registry:block",
+      "title": "Chat transcript",
+      "description": "The transcript of a chat session: turns, steps, tool calls, messages, code, diff and terminal blocks, markers and the approval card. It takes the state of the chat client as props.",
+      "dependencies": ["lucide-react"],
+      "registryDependencies": [
+        "@agents/chat-elements",
+        "button",
+        "code-block",
+        "item",
+        "marker",
+        "message-scroller",
+        "sheet",
+        "tooltip",
+        "https://coss.com/ui/r/segmented-control.json"
+      ],
+      "files": [
+        {
+          "path": "web/src/components/chat/agent-message.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/agent-message.tsx"
+        },
+        {
+          "path": "web/src/components/chat/anchors.ts",
+          "type": "registry:component",
+          "target": "@components/chat/anchors.ts"
+        },
+        {
+          "path": "web/src/components/chat/approval-card.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/approval-card.tsx"
+        },
+        {
+          "path": "web/src/components/chat/call-detail.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/call-detail.tsx"
+        },
+        {
+          "path": "web/src/components/chat/call-sheet.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/call-sheet.tsx"
+        },
+        {
+          "path": "web/src/components/chat/chat-tool.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/chat-tool.tsx"
+        },
+        {
+          "path": "web/src/components/chat/code-spans.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/code-spans.tsx"
+        },
+        {
+          "path": "web/src/components/chat/copy-action.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/copy-action.tsx"
+        },
+        {
+          "path": "web/src/components/chat/diff-block.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/diff-block.tsx"
+        },
+        {
+          "path": "web/src/components/chat/markers.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/markers.tsx"
+        },
+        {
+          "path": "web/src/components/chat/meter.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/meter.tsx"
+        },
+        {
+          "path": "web/src/components/chat/skill-chip.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/skill-chip.tsx"
+        },
+        {
+          "path": "web/src/components/chat/steps.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/steps.tsx"
+        },
+        {
+          "path": "web/src/components/chat/terminal-block.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/terminal-block.tsx"
+        },
+        {
+          "path": "web/src/components/chat/transcript.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/transcript.tsx"
+        },
+        {
+          "path": "web/src/components/chat/wrap-toggle.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/wrap-toggle.tsx"
+        }
+      ]
+    },
+    {
+      "name": "chat-composer",
+      "type": "registry:block",
+      "title": "Chat composer",
+      "description": "The composer shell of a chat session: the text box, the attachments slot, the send and cancel buttons, and the queue of messages that wait.",
+      "dependencies": ["lucide-react"],
+      "registryDependencies": [
+        "@agents/chat-elements",
+        "button",
+        "input-group",
+        "spinner"
+      ],
+      "files": [
+        {
+          "path": "web/src/components/chat/composer.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/composer.tsx"
+        },
+        {
+          "path": "web/src/components/chat/composer-queue.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/composer-queue.tsx"
+        }
+      ]
+    }
+  ]
+}

@@ -16,3 +16,5 @@ hand to the Base UI primitives of `components/ui`. Never add a Radix part.
 - The types of the `ai` package are local, so no package was added.
 - `ChainOfThought` is the work of one reply: a line that opens to a timeline.
   A `Tool` is one quiet line in a step of it, not a card.
+- These files are the source of the `chat-elements` registry item
+  (`registry.json`, decision 0005). Import only what a host has.
