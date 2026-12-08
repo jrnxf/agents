@@ -6,7 +6,8 @@ import {
   type EventLog,
   type LoggedEvent,
   type SseStream,
-} from "../../../chat/server"
+} from "@jrnxf/agents/chat/server"
+
 import {
   getRun,
   listLiveRuns,
@@ -293,10 +294,11 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
     what: string,
     write: (stream: SseStream) => Promise<void>,
   ): Response {
-    // The server closes a connection that sends nothing for its idle
-    // timeout. A stream is quiet between events, so it gets no timeout.
-    context.server.timeout(context.request, 0)
-    const options = { keepaliveMs: deps.keepaliveMs, onError: logError(what) }
+    const options = {
+      server: context.server,
+      keepaliveMs: deps.keepaliveMs,
+      onError: logError(what),
+    }
     return sseResponse(context.request, options, write)
   }
   return [

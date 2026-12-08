@@ -5,7 +5,8 @@
 import {
   createEventMapper as createChatMapper,
   type EventMapper,
-} from "../../chat/server/mapper"
+} from "@jrnxf/agents/chat/server"
+
 import { costWeight } from "../budget/prices"
 
 export {
@@ -14,7 +15,7 @@ export {
   MAX_LIVE_AGENTS,
   type EventMapper,
   type MapperState,
-} from "../../chat/server/mapper"
+} from "@jrnxf/agents/chat/server"
 
 export function createEventMapper(
   options: Omit<Parameters<typeof createChatMapper>[0], "costWeight">,

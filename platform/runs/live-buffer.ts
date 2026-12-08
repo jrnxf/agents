@@ -6,7 +6,8 @@
 // empty, the resumed turn writes the text again, and the result of the call
 // holds its output.
 
-import type { OpenBlock, OpenToolOutput } from "../../chat/server/stream"
+import type { OpenBlock, OpenToolOutput } from "@jrnxf/agents/chat/server"
+
 import type { Executor } from "./executor"
 
 // A tool output here holds at most the last toolOutputChars characters.

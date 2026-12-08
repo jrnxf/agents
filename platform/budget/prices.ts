@@ -2,7 +2,7 @@
 // budget estimate of an open query (rules.ts) and the model proxy of a
 // sandbox (platform/model-proxy) both read it, so a model has one price.
 
-import type { WeightedTokens } from "../../chat/server/mapper"
+import type { WeightedTokens } from "@jrnxf/agents/chat/server"
 
 export type Price = {
   /** USD for each million input tokens. */
