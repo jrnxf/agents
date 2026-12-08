@@ -467,7 +467,7 @@ The upload route has a new route flag, `acceptsBytes`. `checkRequest` skips only
 
 ### 6.2 Events
 
-New and changed stored events, in `platform/runtime/events.ts`:
+New and changed stored events, in `chat/protocol/events.ts`:
 
 ```ts
 type AttachmentRef = {
@@ -510,7 +510,7 @@ type SandboxEvent = {
 }
 ```
 
-The SSE stream of a run (`GET /api/runs/:id/events`) sends them as it sends every stored event. The web reducer (`web/src/api/sse.ts`) adds them to its state. No live-only event is new.
+The SSE stream of a run (`GET /api/runs/:id/events`) sends them as it sends every stored event. The chat client reducer (`chat/client/run-stream.ts`) adds them to its state. No live-only event is new.
 
 ### 6.3 Columns and migrations
 

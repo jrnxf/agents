@@ -1,6 +1,7 @@
 // The lint rules of this repository, as an oxlint JS plugin (.oxlintrc.json).
 
-import { dirname, relative, resolve, sep } from "node:path"
+import { readFileSync } from "node:fs"
+import { dirname, join, relative, resolve, sep } from "node:path"
 
 type Node = {
   type: string
@@ -10,10 +11,13 @@ type Node = {
   property?: Node
   callee?: Node
   source?: Node | null
+  argument?: Node
+  literal?: Node
+  expression?: Node
+  arguments?: Node[]
 }
 
 type Context = {
-  cwd: string
   filename: string
   report(report: { node: Node; message: string }): void
 }
@@ -94,60 +98,106 @@ const podmanBoundary: Rule = {
 
 // The chat code (chat/) ships to other apps through the doors
 // `@jrnxf/agents/chat/*`, as TypeScript source. The wall has two sides:
-// - A file under chat/ imports only other files under chat/, the chat doors,
-//   and npm packages. A path out of chat/, or another door of the package,
-//   would pull agents code into each app.
+// - A file under chat/ imports only other files under chat/ by a relative
+//   path, the chat doors, and npm packages. A path out of chat/, a path alias
+//   of this repository, or another door of the package would pull agents code
+//   or agents config into each app.
 // - A file outside chat/ imports chat code only through the doors, as the
 //   other apps do. So agents proves the doors before they ship.
+
+// The public name of the chat doors. A rename of the package changes it here.
+const CHAT_DOOR = "@jrnxf/agents/chat/"
+const PACKAGE = "@jrnxf/agents"
 
 function inside(dir: string, path: string): boolean {
   const rest = relative(dir, path)
   return rest !== ".." && !rest.startsWith(`..${sep}`)
 }
 
+// The root of the repository: the nearest folder above the file whose
+// package.json names this package. Not the working folder, as an editor can
+// run the linter from another one. Null when the file is not in the package.
+const roots = new Map<string, string | null>()
+function packageRoot(dir: string): string | null {
+  const known = roots.get(dir)
+  if (known !== undefined) return known
+  let root: string | null = null
+  try {
+    const text = readFileSync(join(dir, "package.json"), "utf8")
+    if ((JSON.parse(text) as { name?: unknown }).name === PACKAGE) root = dir
+  } catch {
+    // No package.json here, or one that does not parse.
+  }
+  if (root === null && dirname(dir) !== dir) root = packageRoot(dirname(dir))
+  roots.set(dir, root)
+  return root
+}
+
 // The file that a path or a path alias of the repository points to. Null for
 // a package or a node: module.
-function importTarget(specifier: string, file: string, cwd: string) {
+function importTarget(specifier: string, file: string, root: string) {
   if (specifier.startsWith(".")) return resolve(dirname(file), specifier)
   // `@/` is web/src in the web app, and the root of the repository elsewhere.
   if (specifier.startsWith("@/")) {
-    const web = resolve(cwd, "web")
-    const base = inside(web, file) ? resolve(web, "src") : cwd
+    const web = resolve(root, "web")
+    const base = inside(web, file) ? resolve(web, "src") : root
     return resolve(base, specifier.slice(2))
   }
   if (specifier.startsWith("@platform/")) {
-    return resolve(cwd, "platform", specifier.slice("@platform/".length))
+    return resolve(root, "platform", specifier.slice("@platform/".length))
   }
   if (specifier.startsWith("/")) return specifier
   return null
 }
 
-function chatWallMessage(specifier: string, file: string, cwd: string) {
-  const chat = resolve(cwd, "chat")
-  const target = importTarget(specifier, file, cwd)
+function chatWallMessage(specifier: string, file: string) {
+  const root = packageRoot(dirname(file))
+  if (root === null) return null
+  const chat = resolve(root, "chat")
+  const target = importTarget(specifier, file, root)
   if (inside(chat, file)) {
     const out =
       (target !== null && !inside(chat, target)) ||
+      // An alias works only with the tsconfig of this repository.
+      specifier.startsWith("@/") ||
+      specifier.startsWith("@platform/") ||
       specifier.startsWith("#") ||
-      ((specifier === "@jrnxf/agents" ||
-        specifier.startsWith("@jrnxf/agents/")) &&
-        !specifier.startsWith("@jrnxf/agents/chat/"))
+      ((specifier === PACKAGE || specifier.startsWith(`${PACKAGE}/`)) &&
+        !specifier.startsWith(CHAT_DOOR))
     return out
-      ? `chat/ imports only chat/ and npm packages, not "${specifier}". Pass what it needs in from the app.`
+      ? `chat/ imports only chat/ by a relative path and npm packages, not "${specifier}". Pass what it needs in from the app.`
       : null
   }
   return target !== null && inside(chat, target)
-    ? `Import chat code through its door (@jrnxf/agents/chat/...), not "${specifier}".`
+    ? `Import chat code through its door (${CHAT_DOOR}...), not "${specifier}".`
     : null
+}
+
+// The module name of each form of import: a declaration, `import()`,
+// `import("...").T` in a type, `import x = require("...")` and `require()`.
+function moduleName(node: Node): unknown {
+  switch (node.type) {
+    case "TSImportType":
+      return node.source?.value ?? node.argument?.literal?.value
+    case "TSExternalModuleReference":
+      return node.expression?.value
+    case "CallExpression":
+      return node.callee?.type === "Identifier" &&
+        node.callee.name === "require"
+        ? node.arguments?.[0]?.value
+        : undefined
+    default:
+      return node.source?.value
+  }
 }
 
 const chatWall: Rule = {
   meta: { type: "problem" },
   create(context) {
     const check = (node: Node) => {
-      const specifier = node.source?.value
+      const specifier = moduleName(node)
       if (typeof specifier !== "string") return
-      const message = chatWallMessage(specifier, context.filename, context.cwd)
+      const message = chatWallMessage(specifier, context.filename)
       if (message !== null) context.report({ node, message })
     }
     return {
@@ -155,6 +205,9 @@ const chatWall: Rule = {
       ExportNamedDeclaration: check,
       ExportAllDeclaration: check,
       ImportExpression: check,
+      TSImportType: check,
+      TSExternalModuleReference: check,
+      CallExpression: check,
     }
   },
 }

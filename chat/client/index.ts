@@ -1,6 +1,6 @@
 // The chat client: the run stream in the browser, and the view of a run as
 // plain data (turns, steps, approval cards, numbers). It imports only the
-// protocol and React, so any app can use it.
+// protocol and npm packages (React, diff), so any app can use it.
 export * from "./builtin-steps"
 export * from "./duration"
 export * from "./run-stream"
