@@ -20,6 +20,7 @@ import { controlRoutes } from "./routes/controls"
 import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
 import { machineRoutes } from "./routes/machine"
+import { modelPickRoutes } from "./routes/model-pick"
 import { pushRoutes } from "./routes/push"
 import { repositoryRoutes } from "./routes/repositories"
 import { createRunExtras } from "./routes/run-extras"
@@ -34,6 +35,7 @@ import type { Attachments } from "../attachments/service"
 import type { Config } from "../config"
 import type { Db } from "../db/pool"
 import type { GitHubClient } from "../github/app"
+import type { PickModel } from "../model-pick/router"
 import type { NotificationChannel } from "../notify/channel"
 import type { RunWatchers } from "../notify/watchers"
 import type { Registry } from "../registry"
@@ -78,6 +80,9 @@ export type ServerDeps = {
   // The repository list and the workflow warning of the start form (M4
   // 6.15). With none, the GitHub App is not set up, and both get 503.
   github?: Pick<GitHubClient, "repositories" | "request">
+  // The router of the model pick (model pick spec 5). With none, the start
+  // form route answers 503, and a proposed list pins no picks.
+  pickModel?: PickModel
 }
 
 export type ServerOptions = {
@@ -166,6 +171,7 @@ export function defaultRoutes(
         tools: (image) => imageTools(image).catch(() => null),
       },
     }),
+    ...modelPickRoutes(deps),
     ...runRoutes({ ...deps, runExtras }),
     ...threadRoutes({ ...deps, runExtras, pullStates }),
     ...controlRoutes(deps),

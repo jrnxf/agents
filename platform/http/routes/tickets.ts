@@ -6,6 +6,7 @@
 
 import { z } from "zod"
 
+import { getModelPicks, type StoredModelPick } from "../../db/model-picks"
 import {
   answerTicketCard,
   answerTicketList,
@@ -17,10 +18,13 @@ import {
   ticketListRepository,
   type TicketCard,
   type TicketClaim,
+  type TicketItem,
   type TicketList,
   type TicketKey,
   type TicketRun,
 } from "../../db/tickets"
+import { efforts, runModels, type Agent, type Effort } from "../../define"
+import { stepUp } from "../../model-pick/step-up"
 import { ticketAgentOf, type Registry } from "../../registry"
 import { ticketBranch } from "../../tickets/claim-moves"
 import { cardAnswerNotice, listAnswerNotice } from "../../tickets/notices"
@@ -32,15 +36,23 @@ import {
   type ClaimAnswerOutcome,
 } from "../../tickets/retry"
 import { HttpError, json, type Route } from "../router"
-import { parseBody, readBody, uuidPattern } from "./runs"
+import {
+  parseBody,
+  readBody,
+  runModelFields,
+  runModelOf,
+  uuidPattern,
+} from "./runs"
 
 import type { Db } from "../../db/pool"
+import type { PickModel } from "../../model-pick/router"
 import type { Notification, NotificationChannel } from "../../notify/channel"
 import type { Executor } from "../../runs/executor"
 import type { TicketReader } from "../../tickets/github"
 import type {
   AnswerTicketCardResponse,
   AnswerTicketListResponse,
+  ApiTicket,
   ApiTicketCard,
   ApiTicketClaim,
   ApiTicketList,
@@ -64,10 +76,24 @@ const answerBody = z
     version: z.number().int().min(1),
     note: z.string().max(2000).optional(),
     issues: z.array(issueNumber).max(500).optional(),
+    // The owner's changed picks, by issue number (model pick spec 6).
+    picks: z
+      .record(
+        z.string().regex(/^[1-9][0-9]{0,9}$/),
+        z.strictObject({
+          model: z.string().min(1).max(200),
+          effort: z.enum(efforts),
+        }),
+      )
+      .optional(),
   })
   .refine((body) => body.answer === "approve" || !body.issues, {
     message: "only an approval names its tickets",
     path: ["issues"],
+  })
+  .refine((body) => body.answer === "approve" || !body.picks, {
+    message: "only an approval names picks",
+    path: ["picks"],
   })
 
 const claimBody = z.strictObject({
@@ -75,6 +101,10 @@ const claimBody = z.strictObject({
   issue: issueNumber,
   attempt: z.number().int().min(1),
 })
+
+// A retry may name the model and the effort of its attempt (model pick
+// spec 7).
+const retryBody = claimBody.extend(runModelFields)
 
 const cardAnswerBody = z.strictObject({
   answer: z.enum(["release", "cancel"]),
@@ -137,6 +167,7 @@ async function runsByTicket(
 export function toApiTicketClaim(
   claim: TicketClaim,
   runs: readonly TicketRun[] = [],
+  agent?: Agent,
 ): ApiTicketClaim {
   const attempts = runs.slice(-claim.attempt)
   const first = claim.attempt - attempts.length + 1
@@ -157,11 +188,31 @@ export function toApiTicketClaim(
         agentId: run.agentId,
         number: run.number,
         state: run.state,
+        model: run.model,
+        effort: run.effort,
         startedAt: run.startedAt?.toISOString() ?? null,
         endedAt: run.endedAt?.toISOString() ?? null,
       },
     })),
+    stepUp: claimStepUp(claim, attempts.at(-1), agent),
   }
+}
+
+// The step-up that the retry button preselects (model pick spec 7), at
+// `needs_human` only. A run with no model used the default of its agent,
+// and one with no effort ran at medium, as claude sends medium when the SDK
+// sends none.
+function claimStepUp(
+  claim: TicketClaim,
+  last: TicketRun | undefined,
+  agent: Agent | undefined,
+): { model: string; effort: Effort } | null {
+  if (claim.state !== "needs_human" || agent === undefined) return null
+  return stepUp(
+    agent,
+    last?.model ?? runModels(agent)[0] ?? agent.model,
+    last?.effort ?? "medium",
+  )
 }
 
 function toApiTicketCard(card: TicketCard): ApiTicketCard {
@@ -188,10 +239,16 @@ function toApiTicketCard(card: TicketCard): ApiTicketCard {
 // and issue, so a ticket shows its claim in each list that holds it.
 async function withClaims(
   db: Db,
+  registry: Pick<Registry, "agents">,
   lists: readonly TicketList[],
 ): Promise<ApiTicketList[]> {
   const repositories = [...new Set(lists.map((list) => list.repository))]
-  const [claims, runs, released] = await Promise.all([
+  const pickIds = lists.flatMap((list) =>
+    list.items.flatMap((item) =>
+      item.modelPickId === null ? [] : [item.modelPickId],
+    ),
+  )
+  const [claims, runs, released, picks] = await Promise.all([
     listTicketClaims(db, repositories),
     runsByTicket(
       db,
@@ -206,6 +263,7 @@ async function withClaims(
       db,
       lists.map((list) => list.id),
     ),
+    getModelPicks(db, pickIds),
   ])
   const byKey = new Map(
     claims.map((claim) => [`${claim.repository}#${claim.issueNumber}`, claim]),
@@ -216,6 +274,8 @@ async function withClaims(
       (number) => byKey.get(`${list.repository}#${number}`),
       (number) => runs.get(runKey(list.repository, number)),
       released.get(list.id),
+      ticketAgentOf(registry, list.repository)?.agent,
+      picks,
     ),
   )
 }
@@ -223,6 +283,7 @@ async function withClaims(
 // The answer of a retry or a release, or its HttpError.
 async function claimAnswer(
   db: Db,
+  registry: Pick<Registry, "agents">,
   outcome: ClaimAnswerOutcome<object>,
 ): Promise<Response> {
   if (outcome.applied) {
@@ -232,9 +293,13 @@ async function claimAnswer(
       claim: toApiTicketClaim(
         outcome.claim,
         runs.get(runKey(repository, issueNumber)),
+        ticketAgentOf(registry, repository)?.agent,
       ),
     }
     return json(body)
+  }
+  if (outcome.reason === "bad_model") {
+    throw new HttpError(400, "bad_request", outcome.message)
   }
   throw new HttpError(
     outcome.reason === "not_found" ? 404 : 409,
@@ -243,11 +308,30 @@ async function claimAnswer(
   )
 }
 
+// The pinned pick of a ticket, with the reason of the router (model pick
+// spec 10). An item from before model picks has none.
+function itemPick(
+  item: TicketItem,
+  picks: ReadonlyMap<string, StoredModelPick>,
+): ApiTicket["pick"] {
+  if (item.model === null || item.effort === null) return null
+  const stored =
+    item.modelPickId === null ? undefined : picks.get(item.modelPickId)
+  return {
+    model: item.model,
+    effort: item.effort,
+    reason: stored?.reason ?? null,
+    fallback: stored?.fallback ?? false,
+  }
+}
+
 export function toApiTicketList(
   list: TicketList,
   claimOf: (issueNumber: number) => TicketClaim | undefined = () => undefined,
   runsOf: (issueNumber: number) => TicketRun[] | undefined = () => undefined,
   released: ReadonlySet<string> = new Set(),
+  agent?: Agent,
+  picks: ReadonlyMap<string, StoredModelPick> = new Map(),
 ): ApiTicketList {
   return {
     id: list.id,
@@ -273,8 +357,11 @@ export function toApiTicketList(
       stopReason: item.stopReason,
       claim: (() => {
         const claim = claimOf(item.issueNumber)
-        return claim ? toApiTicketClaim(claim, runsOf(item.issueNumber)) : null
+        return claim
+          ? toApiTicketClaim(claim, runsOf(item.issueNumber), agent)
+          : null
       })(),
+      pick: itemPick(item, picks),
     })),
   }
 }
@@ -285,6 +372,8 @@ export function ticketRoutes(deps: {
   executor: Pick<Executor, "submitWith">
   /** The GitHub read. With none, the GitHub App is not set up. */
   ticketReader?: TicketReader
+  /** The router of the picks at propose (model pick spec 6). */
+  pickModel?: PickModel
   channel?: NotificationChannel
   log?: (message: string) => void
 }): Route[] {
@@ -320,7 +409,7 @@ export function ticketRoutes(deps: {
           state: (state ?? undefined) as TicketList["state"] | undefined,
         })
         const body: TicketListsResponse = {
-          lists: await withClaims(deps.db, lists),
+          lists: await withClaims(deps.db, deps.registry, lists),
         }
         return json(body)
       },
@@ -350,7 +439,7 @@ export function ticketRoutes(deps: {
         if (!result.proposed) {
           throw new HttpError(400, "bad_request", result.reasons.join(" "))
         }
-        const [list] = await withClaims(deps.db, [result.list])
+        const [list] = await withClaims(deps.db, deps.registry, [result.list])
         if (!list) throw new Error("The list is gone.")
         const body: ProposeTicketListResponse = { list }
         return json(body, { status: 201 })
@@ -369,29 +458,43 @@ export function ticketRoutes(deps: {
             `No ticket list with id "${id}".`,
           )
         }
-        const answer = parseBody(answerBody, await readBody(request))
+        const { picks, ...answer } = parseBody(
+          answerBody,
+          await readBody(request),
+        )
+        const checked: Record<number, { model: string; effort: Effort }> = {}
         if (answer.answer === "approve") {
           // The agent file can change between propose and answer. An approval
           // closes the open list, so a list that no agent can run must not.
           const repository = await ticketListRepository(deps.db, id)
-          if (
-            repository !== null &&
-            !ticketAgentOf(deps.registry, repository)
-          ) {
+          const found =
+            repository === null
+              ? undefined
+              : ticketAgentOf(deps.registry, repository)
+          if (repository !== null && found === undefined) {
             throw new HttpError(
               409,
               "conflict",
               `No agent has a tickets trigger that names ${repository} now, so the list cannot run.`,
             )
           }
+          // Each pick must name a model that the agent allows (model pick
+          // spec 6.3). The stored model is the one of runModels.
+          for (const [issue, pick] of Object.entries(picks ?? {})) {
+            if (found === undefined) break
+            const model = runModelOf(found.agent, pick.model)
+            if (model === null) continue
+            checked[Number(issue)] = { model, effort: pick.effort }
+          }
         }
         const result = await answerTicketList(deps.db, {
           listId: id,
           ...answer,
+          ...(Object.keys(checked).length > 0 && { picks: checked }),
         })
         if (result.answered) {
           push(listAnswerNotice(result.list))
-          const [list] = await withClaims(deps.db, [result.list])
+          const [list] = await withClaims(deps.db, deps.registry, [result.list])
           if (!list) throw new Error("The list is gone.")
           const body: AnswerTicketListResponse = { list }
           return json(body)
@@ -424,7 +527,7 @@ export function ticketRoutes(deps: {
       method: "POST",
       path: "/api/ticket-claims/retry",
       handler: async ({ request }) => {
-        const key = parseBody(claimBody, await readBody(request))
+        const key = parseBody(retryBody, await readBody(request))
         const reader = deps.ticketReader
         if (reader === undefined) {
           throw new HttpError(
@@ -436,12 +539,17 @@ export function ticketRoutes(deps: {
         try {
           return await claimAnswer(
             deps.db,
+            deps.registry,
             await retryTicket(
               { ...deps, reader },
               {
                 repository: key.repository,
                 issueNumber: key.issue,
                 attempt: key.attempt,
+              },
+              {
+                ...(key.model !== undefined && { model: key.model }),
+                ...(key.effort !== undefined && { effort: key.effort }),
               },
             ),
           )
@@ -460,6 +568,7 @@ export function ticketRoutes(deps: {
         const key = parseBody(claimBody, await readBody(request))
         return claimAnswer(
           deps.db,
+          deps.registry,
           await releaseTicket(deps.db, {
             repository: key.repository,
             issueNumber: key.issue,

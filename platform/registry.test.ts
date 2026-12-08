@@ -3,7 +3,14 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { loadRegistry } from "@/platform/registry"
+import { tickets } from "@/platform/define/triggers"
+import {
+  assertOneTicketAgent,
+  loadRegistry,
+  ticketAgentOf,
+} from "@/platform/registry"
+
+import type { Agent } from "@/platform/define"
 
 const bad = (name: string) =>
   join(import.meta.dir, "../tests/fixtures/registry-bad", name)
@@ -115,5 +122,31 @@ describe("loadRegistry", () => {
     for (const name of ["duplicate", "no-default", "not-entry", "throws"]) {
       expect(await failure(bad(name))).not.toContain(bad(name))
     }
+  })
+})
+
+// The bug: two agents claim one ticket. A tickets trigger with no
+// repositories takes any repository, so a named repository must win, and a
+// second such agent must fail the load (model pick spec 8).
+describe("a tickets trigger with no repositories", () => {
+  const named = {
+    id: "shop-builder",
+    triggers: [tickets({ repositories: ["Acme/Shop"] })],
+  } as unknown as Agent
+  const any = { id: "builder", triggers: [tickets()] } as unknown as Agent
+
+  test("a named repository wins, the other repositories go to the agent with none, and a second agent with none fails", () => {
+    const registry = { agents: () => [any, named] }
+    expect(ticketAgentOf(registry, "acme/shop")?.agent.id).toBe("shop-builder")
+    expect(ticketAgentOf(registry, "acme/blog")).toEqual({
+      agent: any,
+      repository: "acme/blog",
+    })
+    expect(() => assertOneTicketAgent([any, named])).not.toThrow()
+    expect(() =>
+      assertOneTicketAgent([any, named, { ...any, id: "other-builder" }]),
+    ).toThrow(
+      "The tickets triggers of both builder and other-builder name no repository.",
+    )
   })
 })

@@ -88,6 +88,7 @@ import {
   setRunSession,
   setRunUsage,
   addRunCost,
+  storeRunPick,
   storeRunResult,
   upsertStep,
   appendEvent,
@@ -177,6 +178,7 @@ import type { Attachments } from "../attachments/service"
 import type { Db } from "../db/pool"
 import type { TicketClaim } from "../db/tickets"
 import type { GitHubClient } from "../github/app"
+import type { PickModel } from "../model-pick/router"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
 import type {
@@ -328,6 +330,11 @@ export type SubmitInput = {
   model?: string
   /** The effort of the run. The default is none. */
   effort?: Effort
+  /**
+   * The pick of the router that the model came from (model pick spec 6). The
+   * route or the dispatcher checked that it belongs to the agent.
+   */
+  modelPickId?: string
   /** The ended run that a follow-up goes on from (interactive session 5.2). */
   continues?: string
   /** The first run of the chat. With none, the run starts a chat. */
@@ -421,7 +428,13 @@ export type Executor = {
   submitWith(
     input: Pick<
       SubmitInput,
-      "agentId" | "input" | "model" | "effort" | "repository" | "handoffFrom"
+      | "agentId"
+      | "input"
+      | "model"
+      | "effort"
+      | "modelPickId"
+      | "repository"
+      | "handoffFrom"
     >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
   ): Promise<RunRecord | null>
@@ -562,6 +575,11 @@ export type Executor = {
 
 export type ExecutorDeps = {
   db: Db
+  /**
+   * The router of the model pick (model pick spec 5). With none, a run with
+   * no model uses the default of its agent.
+   */
+  pickModel?: PickModel
   runner: Runner
   registry: Registry
   /** `config.liveRunLimit`. */
@@ -627,6 +645,22 @@ export type ExecutorDeps = {
   onDiskHold?: () => Promise<number>
   now?: () => Date
   log?: (message: string) => void
+}
+
+/**
+ * The task of a run as the router reads it: the prompt of the agent for its
+ * input, else the input as JSON.
+ */
+function taskText(entry: Agent, run: RunRecord): string {
+  try {
+    return entry.prompt({
+      now: run.createdAt,
+      input: run.input,
+      runNumber: run.number,
+    })
+  } catch {
+    return JSON.stringify(run.input ?? null)
+  }
 }
 
 /** The failure of a run at the time limit of its agent (M4 6.9). */
@@ -1942,14 +1976,56 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
+  // A follow-up and a retry inherit their model (model pick spec 6), so only
+  // a first run of a chat calls the router. A failed store keeps the run on
+  // the default of its agent, as a failed router does.
+  async function firstStreamPick(
+    run: RunRecord,
+    entry: Agent,
+  ): Promise<RunRecord> {
+    const pickModel = deps.pickModel
+    if (
+      pickModel === undefined ||
+      entry.modelPick === undefined ||
+      run.model !== null ||
+      run.continues !== null ||
+      run.retryOf !== null
+    ) {
+      return run
+    }
+    try {
+      const pick = await pickModel(
+        entry,
+        {
+          text: taskText(entry, run),
+          ...(run.repository === null &&
+          entry.workspace?.repository === undefined
+            ? {}
+            : { repository: run.repository ?? entry.workspace?.repository }),
+          trigger: run.trigger.kind,
+        },
+        "first_stream",
+      )
+      return await storeRunPick(db, run.id, {
+        model: pick.model,
+        effort: pick.effort,
+        modelPickId: pick.id,
+      })
+    } catch (error) {
+      log(`The model pick of the run ${run.id} failed: ${describeError(error)}`)
+      return run
+    }
+  }
+
   // Never throws: a failure of a run is a failed run.
   async function execute({
-    run,
+    run: claimedRun,
     entry,
     resume: claimed,
     usageBase,
     recovered = false,
   }: Claimed): Promise<void> {
+    let run = claimedRun
     const runId = run.id
     let budget: BudgetStream | null = null
     // True after a stream of the sandbox opened. A failure that skips finish()
@@ -2002,6 +2078,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         })
         return
       }
+      // The first-stream rule (model pick spec 6): a run with no model of
+      // an agent with a model pick gets one from the router before its first
+      // stream. A resume reads the stored pick and does not call it again.
+      run = await firstStreamPick(run, entry)
       // A run that picked a model keeps it while it is queued or waits, and
       // the agent can drop it in that time. Before the workspace opens, so
       // the run fails with the model message and starts no proxy.
@@ -2407,6 +2487,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       | "groupKey"
       | "model"
       | "effort"
+      | "modelPickId"
       | "repository"
       | "handoffFrom"
     >,
@@ -2458,6 +2539,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         pool: entry.pool,
         ...(model === null ? {} : { model }),
         ...(input.effort === undefined ? {} : { effort: input.effort }),
+        ...(model === null || input.modelPickId === undefined
+          ? {}
+          : { modelPickId: input.modelPickId }),
         ...(repository === undefined ? {} : { repository }),
         ...(input.handoffFrom === undefined
           ? {}

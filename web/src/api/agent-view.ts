@@ -101,7 +101,7 @@ export function triggerRows(
         key,
         kind: "event",
         label: "Tickets",
-        detail: `An approved ticket list of ${trigger.repositories.join(", ")} starts a run for each ready ticket.`,
+        detail: `An approved ticket list of ${trigger.repositories === null ? "any repository of the GitHub App" : trigger.repositories.join(", ")} starts a run for each ready ticket.`,
       }
     }
     return {

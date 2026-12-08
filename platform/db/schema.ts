@@ -269,6 +269,31 @@ export const runs = pgTable("runs", {
   failureLayer: text("failure_layer"),
   failureRequest: uuid("failure_request"),
   failureFacts: jsonb("failure_facts"),
+  modelPickId: uuid("model_pick_id"),
+})
+
+export const modelPicks = pgTable("model_picks", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  agentId: text("agent_id").notNull(),
+  pool: text("pool").notNull(),
+  source: text("source").notNull(),
+  routerModel: text("router_model").notNull(),
+  model: text("model").notNull(),
+  effort: text("effort").notNull(),
+  reason: text("reason").notNull(),
+  fallback: boolean("fallback").notNull(),
+  overridden: boolean("overridden").default(false).notNull(),
+  usd: numeric("usd", { precision: 14, scale: 6, mode: "number" })
+    .default(0)
+    .notNull(),
+  inputTokens: bigint("input_tokens", { mode: "number" }).default(0).notNull(),
+  outputTokens: bigint("output_tokens", { mode: "number" })
+    .default(0)
+    .notNull(),
+  durationMs: integer("duration_ms").default(0).notNull(),
 })
 
 export const modelRequests = pgTable("model_requests", {
@@ -441,6 +466,9 @@ export const ticketListItems = pgTable(
     }),
     stoppedAt: timestamp("stopped_at", { withTimezone: true, mode: "date" }),
     stopReason: text("stop_reason"),
+    model: text("model"),
+    effort: text("effort"),
+    modelPickId: uuid("model_pick_id"),
   },
   (table) => [primaryKey({ columns: [table.listId, table.issueNumber] })],
 )

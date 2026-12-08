@@ -45,8 +45,10 @@ import {
 } from "@/platform/testing/postgres"
 import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
 
+import type { PickModel } from "../model-pick/router"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
+import type { Runner } from "../runtime/runner"
 
 let postgres: TestPostgres
 let db: Db
@@ -177,7 +179,18 @@ const openAsker = defineAgent({
   workspace: { ...workspace, maxNetwork: "full" },
 })
 
+// An agent whose router picks the model of each run (model pick spec 6).
+const picker = defineAgent({
+  ...base,
+  id: "ws-picker",
+  workspace: { ...workspace, models: ["claude-sonnet-5-5"] },
+  modelPick: {},
+  tools: demoTools,
+  limits: { maxTurns: 6 },
+})
+
 const agents: Agent[] = [
+  picker,
   reader,
   asker,
   failer,
@@ -275,6 +288,9 @@ function setup(
     delayMs?: number
     sandbox?: Sandbox
     mirrors?: Mirrors
+    pickModel?: PickModel
+    /** Each stream of the runner, with the model of its run. */
+    streams?: { kind: "start" | "resume"; model: string | undefined }[]
   } = {},
 ) {
   const spy = spySandbox(options.script)
@@ -290,11 +306,17 @@ function setup(
     sandbox: options.sandbox ?? spy.sandbox,
     egress: egress.egress,
     mirrors: options.mirrors ?? mirror.mirrors,
-    runner: createFakeRunner({
-      recordings,
-      delayMs: options.delayMs ?? 0,
-      runTools: true,
-    }),
+    ...(options.pickModel === undefined
+      ? {}
+      : { pickModel: options.pickModel }),
+    runner: watchStreams(
+      createFakeRunner({
+        recordings,
+        delayMs: options.delayMs ?? 0,
+        runTools: true,
+      }),
+      options.streams,
+    ),
   })
   return {
     ...spy,
@@ -303,6 +325,22 @@ function setup(
     executor,
     setNow: (date: Date) => {
       now = date
+    },
+  }
+}
+
+function watchStreams(
+  runner: Runner,
+  streams: { kind: "start" | "resume"; model: string | undefined }[] = [],
+): Runner {
+  return {
+    start: (input) => {
+      streams.push({ kind: "start", model: input.run.model })
+      return runner.start(input)
+    },
+    resume: (input) => {
+      streams.push({ kind: "resume", model: input.run.model })
+      return runner.resume(input)
     },
   }
 }
@@ -483,6 +521,57 @@ async function approveToEnd(executor: Executor, runId: string) {
   )
   await executor.idle()
 }
+
+describe("the model pick of a run", () => {
+  // Bug: "a resumed run changes its model mid-task" (model pick spec 13): the
+  // router must run once, before the first stream, and a resume must keep
+  // the stored pick.
+  test("a run of an agent with modelPick stores the pick before its first stream, and its resume does not call the router again", async () => {
+    const tasks: string[] = []
+    const pickModel: PickModel = async (_agent, task, source) => {
+      tasks.push(`${source}: ${task.trigger}`)
+      const [row] = await db.query<{ id: string }>(
+        `INSERT INTO model_picks (agent_id, pool, source, router_model, model,
+           effort, reason, fallback, usd, input_tokens, output_tokens, duration_ms)
+         VALUES ('ws-picker', 'plan', $1, 'claude-haiku-5-5',
+           'claude-sonnet-5-5', 'low', 'A short task.', false, 0, 0, 0, 0)
+         RETURNING id`,
+        [source],
+      )
+      if (row === undefined) throw new Error("The pick was not stored.")
+      return {
+        id: row.id,
+        model: "claude-sonnet-5-5",
+        effort: "low",
+        reason: "A short task.",
+        fallback: false,
+      }
+    }
+    const streams: { kind: "start" | "resume"; model: string | undefined }[] =
+      []
+    const { executor } = setup({ pickModel, streams })
+    const run = await executor.submit({
+      agentId: "ws-picker",
+      trigger: { kind: "webhook" },
+    })
+    await executor.idle()
+    expect((await getRun(db, run.id))?.state).toBe("waiting")
+
+    await approveToEnd(executor, run.id)
+
+    expect(tasks).toEqual(["first_stream: webhook"])
+    expect(streams).toEqual([
+      { kind: "start", model: "claude-sonnet-5-5" },
+      { kind: "resume", model: "claude-sonnet-5-5" },
+    ])
+    const ended = await getRun(db, run.id)
+    expect(ended).toMatchObject({
+      model: "claude-sonnet-5-5",
+      effort: "low",
+    })
+    expect(ended?.modelPickId).not.toBeNull()
+  })
+})
 
 describe("the network level of a run", () => {
   // Bug: "one tap on a repository opens the web to an agent whose file
