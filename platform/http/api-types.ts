@@ -1039,6 +1039,9 @@ export type ApiLiveRun = {
   chain: string
   threadTitle: string
   threadRuns: number
+  // The run that this follow-up continues. Null for a run that continues
+  // none. The client reads its row again, as the tip of the thread moved.
+  continues: string | null
 }
 
 export type ApiLiveSnapshot = { type: "snapshot"; runs: ApiLiveRun[] }

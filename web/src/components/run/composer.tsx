@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMatchRoute, useNavigate } from "@tanstack/react-router"
 import {
   CornerDownLeftIcon,
   PaperclipIcon,
@@ -147,6 +147,8 @@ export function Composer({
   view: RunStream
 }) {
   const navigate = useNavigate()
+  const matchRoute = useMatchRoute()
+  const client = useQueryClient()
   const startDialog = useOptionalStartDialog()
   const cancel = useCancelRun(run.id)
   const steer = useSteerRun(run.id)
@@ -289,6 +291,26 @@ export function Composer({
         onSuccess: ({ run: next }) => {
           done()
           setLeaving({ runId: next.id, at: Date.now() })
+          // The page of a run follows its thread to the new run in place,
+          // and then moves its link (RunLinkPage). A move now would wait
+          // for the route loader, which shows the skeleton.
+          if (matchRoute({ to: "/runs/$runId" }) !== false) {
+            // The row of this run names the new tip, and the page follows
+            // it. A row that fails to load or still names this run would
+            // leave the page here, so the route moves instead.
+            void client
+              .fetchQuery({ ...runQuery(run.id), staleTime: 0 })
+              .then((row) => row.tip ?? row.chain.at(-1)?.id)
+              .catch(() => undefined)
+              .then((tip) => {
+                if (tip === next.id) return
+                void navigate({
+                  to: "/runs/$runId",
+                  params: { runId: next.id },
+                })
+              })
+            return
+          }
           void navigate({
             to: "/threads/$threadId",
             params: { threadId: next.chain },

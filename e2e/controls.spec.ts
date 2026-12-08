@@ -200,12 +200,14 @@ test("two calls of one turn each get a card, and the run goes on after the last 
   await expect(note).toHaveAttribute("data-approval-state", "pending")
   await expect(view).toHaveAttribute("data-run-state", "waiting")
 
-  // No buttons are in view now, so the bar stands in for the open card.
+  // No buttons are in view now, so the bar points to the open card. The
+  // answer stays at the card: the bar brings it back into view.
   await expect(bar.getByText('Save the note "trip"?')).toBeVisible()
-  await expect(
-    bar.getByRole("button", { name: "Jump to step 1" }),
-  ).toBeVisible()
-  await bar.getByRole("button", { name: "Approve" }).click()
+  await expect(bar.getByRole("button", { name: "Approve" })).toHaveCount(0)
+  await bar.click()
+  await expect(note.getByRole("button", { name: "Approve" })).toBeInViewport()
+  await expect(bar).toHaveCount(0)
+  await note.getByRole("button", { name: "Approve" }).click()
 
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   await expect(cards).toHaveCount(0)

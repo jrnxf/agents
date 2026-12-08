@@ -121,6 +121,7 @@ function liveRun(over: Partial<ApiLiveRun> = {}): ApiLiveRun {
     chain: "live-1",
     threadTitle: "Echo",
     threadRuns: 1,
+    continues: null,
     ...over,
   }
 }

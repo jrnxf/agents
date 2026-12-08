@@ -40,7 +40,10 @@ export function ConversationContent({
   label?: string
 }) {
   return (
-    <MessageScrollerViewport aria-label={label} className="px-4 md:px-5">
+    <MessageScrollerViewport
+      aria-label={label}
+      className="px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5"
+    >
       <MessageScrollerContent
         className={cn(
           "mx-auto w-full max-w-3xl gap-5 pt-4 pb-8 md:pt-6",
@@ -68,13 +71,20 @@ export function ConversationItem({
   )
 }
 
+/**
+ * The "Latest" pill. It sits in the fade at the bottom of the view while the
+ * view is away from the end. It hides while the pinned bar of a run shows,
+ * so one control shows above the composer at a time, at every width.
+ */
 export function ConversationScrollButton(
   props: React.ComponentProps<typeof MessageScrollerButton>,
 ) {
   return (
     <MessageScrollerButton
       variant="outline"
-      className="rounded-full shadow-sm"
+      size="sm"
+      label="Latest"
+      className="in-[[data-slot=run-view]:has([data-slot=pinned-bar])]:hidden"
       {...props}
     />
   )
