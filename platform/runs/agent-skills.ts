@@ -48,8 +48,8 @@ export function skillsFolderOf(agentsFolder: string): string {
 /**
  * Reads the skill `name` from `skillsFolder`. Throws with the reason when the
  * folder or its `SKILL.md` is absent, `SKILL.md` is not a valid skill, an
- * entry is a symbolic link or not a plain file, or the skill passes a cap. A reason names a path in the project, never a path on the
- * host.
+ * entry is a symbolic link or not a plain file, or the skill passes a cap. A
+ * reason names a path in the project, never a path on the host.
  */
 export async function readAgentSkill(
   skillsFolder: string,

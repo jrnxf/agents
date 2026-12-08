@@ -2156,9 +2156,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         return
       }
       // The skills of the agent project go into the skill folder of the run
-      // before `claude` starts (decision 0004). Only a `claude` in the sandbox loads them: a
-      // service with no model proxy runs `claude` on the host, so the run
-      // fails rather than go on without its skills.
+      // before `claude` starts (decision 0004). Only a `claude` in the
+      // sandbox loads them: a service with no model proxy runs `claude` on
+      // the host, so the run fails rather than go on without its skills.
       const names = entry.workspace?.skills ?? []
       if (names.length > 0) {
         try {
