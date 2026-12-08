@@ -1,3 +1,4 @@
+import { isStored, type PlatformEvent } from "@jrnxf/agents/chat/protocol"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { z } from "zod"
@@ -8,7 +9,6 @@ import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
 import { startNotifier } from "../notify/notifier"
 import { loadRegistry, type Registry } from "../registry"
-import { isStored, type PlatformEvent } from "../runtime/events"
 import { createFakeRunner } from "../runtime/fake-runner"
 import {
   createExecutor,

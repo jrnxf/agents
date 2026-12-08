@@ -23,9 +23,10 @@ import {
 import echo from "@/tests/fixtures/agents/echo"
 import slowTool from "@/tests/fixtures/agents/slow-tool"
 
+import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { ApiError, CancelRunResponse } from "../http/api-types"
 import type { Registry } from "../registry"
-import type { PlatformEvent } from "../runtime/events"
 import type { Agent } from "@/platform/define"
 
 const origin = "https://agents.example.com"

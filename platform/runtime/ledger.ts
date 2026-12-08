@@ -30,8 +30,9 @@ import { memoryStore } from "../tools/kv"
 import { toJsonObject } from "./policy"
 import { toolFailureFacts, type ToolFailureFacts } from "./tool-failure"
 
+import type { JsonObject } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../db/pool"
-import type { JsonObject } from "./events"
 
 /** The store of the ledger. The service keeps it in Postgres. */
 export type ToolLedger = {

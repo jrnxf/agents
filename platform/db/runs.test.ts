@@ -32,7 +32,7 @@ import {
   type RunRecord,
 } from "./runs"
 
-import type { ResultEvent, StoredEvent } from "../runtime/events"
+import type { ResultEvent, StoredEvent } from "@jrnxf/agents/chat/protocol"
 
 let postgres: TestPostgres
 let db: Db

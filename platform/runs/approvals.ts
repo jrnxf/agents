@@ -27,8 +27,9 @@ import {
 import { shortMessage, type CallApprovals } from "../runtime/ledger"
 import { policyDecision } from "../runtime/policy"
 
+import type { Json, JsonObject } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../db/pool"
-import type { Json, JsonObject } from "../runtime/events"
 import type { MapperState } from "../runtime/map-events"
 import type { ToolCall, ToolDecider } from "../runtime/runner"
 

@@ -1,3 +1,13 @@
+import {
+  approvalCards,
+  contextTokens,
+  formatCount,
+  itemIdOfStep,
+  toolArgument,
+  type ApprovalCardState,
+  type Connection,
+  type RunView as RunStream,
+} from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
 import { ExternalLinkIcon, RotateCcwIcon, SquareIcon } from "lucide-react"
 import * as React from "react"
@@ -21,16 +31,10 @@ import { chatParts, chatTranscript } from "@/api/chat"
 import { failureOf, failureView } from "@/api/failure"
 import { useCancelRun } from "@/api/queries"
 import {
-  approvalCards,
   buildTranscript,
-  contextTokens,
-  formatCount,
   headLine,
-  itemIdOfStep,
   runStateOf,
   runTurns,
-  toolArgument,
-  type ApprovalCardState,
 } from "@/api/transcript"
 import { type ResultLink, resultLink, runStatusOf } from "@/api/view"
 import {
@@ -73,7 +77,6 @@ import type {
 } from "@platform/http/api-types"
 
 import type { FailureContext } from "./retry-card"
-import type { Connection, RunView as RunStream } from "@/api/sse"
 
 export type RunViewProps = {
   run: ApiRun

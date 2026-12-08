@@ -2,6 +2,11 @@
 // that plays the recordings over the stream-json protocol. The SDK, the
 // hooks and the in-process tools are the real ones. Only the model is not.
 
+import {
+  isStored,
+  type PlatformEvent,
+  type ResultEvent,
+} from "@jrnxf/agents/chat/protocol"
 import { afterAll, describe, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
 import { EventEmitter } from "node:events"
@@ -19,7 +24,6 @@ import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
 import { z } from "zod"
 
-import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import { createEventMapper, type MapperState } from "./map-events"
 import {
   createEventChannel,

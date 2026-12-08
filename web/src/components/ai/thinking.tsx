@@ -1,5 +1,6 @@
+import { formatDuration } from "@jrnxf/agents/chat/client"
+
 import { Shimmer } from "./shimmer"
-import { formatDuration } from "@/api/duration"
 import { useElapsedMs } from "@/hooks/use-elapsed-ms"
 import { cn } from "@/lib/utils"
 

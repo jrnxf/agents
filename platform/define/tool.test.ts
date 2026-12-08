@@ -1,7 +1,7 @@
+import { fromSdkName, toSdkName } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 import { z } from "zod"
 
-import { fromSdkName, toSdkName } from "./names"
 import { defineTool } from "./tool"
 
 describe("defineTool", () => {

@@ -1,7 +1,7 @@
 // The note of an answer to an approval. The composer has one field for a
 // steer and for a note. Only text that the owner typed while the approval
 // waited is a note. Text from before is a steer that is still half written.
-import type { StreamStep } from "./sse"
+import type { StreamStep } from "@jrnxf/agents/chat/client"
 
 /** The draft at the time that the pending approval began. */
 export type NoteBaseline = { key: string | null; draft: string }
