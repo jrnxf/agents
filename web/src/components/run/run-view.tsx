@@ -9,13 +9,22 @@ import {
   type RunView as RunStream,
 } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
-import { ExternalLinkIcon, RotateCcwIcon, SquareIcon } from "lucide-react"
+import {
+  ExternalLinkIcon,
+  PencilIcon,
+  RotateCcwIcon,
+  SquareIcon,
+} from "lucide-react"
 import * as React from "react"
 
 import { CallSheetProvider } from "./call-sheet"
 import { SandboxChip, sandboxOf } from "./chat-parts"
 import { Composer } from "./composer"
-import { RunControlsProvider, useRunControls } from "./controls"
+import {
+  RunControlsProvider,
+  useRunControls,
+  type OutgoingFollowUp,
+} from "./controls"
 import { causeOf } from "./failure-view"
 import { HoldBlock } from "./hold-block"
 import {
@@ -26,8 +35,9 @@ import {
 } from "./pinned-bar"
 import { ResultIcon } from "./status"
 import { ResultLinkButton } from "./steps"
-import { Transcript } from "./transcript"
-import { chatParts, chatTranscript } from "@/api/chat"
+import { Transcript, type Outgoing } from "./transcript"
+import { chatParts, chatTranscript, followUpMarker } from "@/api/chat"
+import { ApiRequestError } from "@/api/client"
 import { failureOf, failureView } from "@/api/failure"
 import { useCancelRun } from "@/api/queries"
 import {
@@ -406,7 +416,7 @@ function RunViewInner({
   const turns = runTurns({ run, view, now })
   const own = buildTranscript({ run, view, now, turns })
   const chain = chat?.chain ?? []
-  const items =
+  const chatItems =
     chat === undefined
       ? own
       : chatTranscript({
@@ -420,6 +430,40 @@ function RunViewInner({
           ),
           now,
         })
+  // A sent follow-up shows at once below the run, as the new run will show
+  // it: the divider, then the message. A failed one has no divider, as no
+  // run follows.
+  const { outgoing: sending, followingUp } = useRunControls()
+  const items =
+    sending === null || sending.error !== null
+      ? chatItems
+      : [
+          ...chatItems,
+          {
+            type: "marker" as const,
+            id: "outgoing-followup",
+            text: followUpMarker(
+              sending.run ?? {
+                number: null,
+                startedAt: null,
+                // The times of the stream are times of the service.
+                createdAt: new Date(
+                  sending.sentAt + view.clockOffsetMs,
+                ).toISOString(),
+              },
+              now,
+            ),
+            // The page did not swap to the new run, so the divider opens it.
+            ...(followingUp || sending.run === null
+              ? {}
+              : {
+                  link: { runId: sending.run.id, number: sending.run.number },
+                }),
+          },
+        ]
+  const start = useOptionalStartDialog()
+  const outgoing =
+    sending === null ? undefined : outgoingOf(sending, start, run.agentId)
   // The header names the thread: the title of its first run. With no chain,
   // as on the approval screen, the run names itself.
   const threadTitle =
@@ -427,9 +471,10 @@ function RunViewInner({
   // Only the tip of a chat takes a follow-up (interactive session 5.2). The
   // API names it: a later run that ended with no step of its own is not it.
   const tip =
-    chat?.tip == null
+    followingUp ||
+    (chat?.tip == null
       ? chain.length === 0 || chain.at(-1)?.id === run.id
-      : chat.tip === run.id
+      : chat.tip === run.id)
   // All runs of a chat share one skill list, from the base commit of the chat
   // (interactive session 5.4). So read it from the first run that left the queue.
   const skillRun = chain.find((entry) => entry.state !== "queued")
@@ -544,7 +589,6 @@ function RunViewInner({
   const showBar = pinned !== null && leftView
   // A phone shows the actions of an ended run at the bottom. The approval
   // screen of a phone has no start dialog.
-  const start = useOptionalStartDialog()
   const link = state === "succeeded" ? resultLink(run.resultUrl) : null
   // The approval screen has no hand-off form either.
   const offer =
@@ -613,6 +657,7 @@ function RunViewInner({
                 state === "queued" &&
                 run.hold !== null && <HoldBlock run={run} />
               }
+              outgoing={outgoing}
               className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
             />
             {docked && (
@@ -695,6 +740,76 @@ function RunViewInner({
   )
 }
 
+/** The follow-up on its way for the transcript, with its failure. */
+function outgoingOf(
+  sending: OutgoingFollowUp,
+  start: StartDialogApi | null,
+  agentId: string,
+): Outgoing {
+  const { message, error } = sending
+  return {
+    text: message.request.text,
+    skill: message.skill,
+    files: message.files,
+    failure:
+      error === null ? null : (
+        <SendFailure error={error} start={start} agentId={agentId} />
+      ),
+  }
+}
+
+/**
+ * Why a follow-up did not go, under its message. Retry sends it again, and
+ * Edit puts it back in the field. A chat over its size limit offers a new
+ * thread.
+ */
+function SendFailure({
+  error,
+  start,
+  agentId,
+}: {
+  error: Error
+  start: StartDialogApi | null
+  agentId: string
+}) {
+  const { sendAgain, editFailed } = useRunControls()
+  const tooLarge =
+    error instanceof ApiRequestError && error.code === "too_large"
+  return (
+    <div
+      role="alert"
+      data-slot="send-failure"
+      className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs"
+    >
+      <span className="text-destructive">Not sent · {error.message}</span>
+      <span className="flex gap-1">
+        {tooLarge ? (
+          // The same message would fail again, so only a new thread or an
+          // edit helps.
+          start !== null && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => start.openFor(agentId)}
+            >
+              Start a new thread
+            </Button>
+          )
+        ) : (
+          <Button size="xs" variant="outline" onClick={sendAgain}>
+            <RotateCcwIcon />
+            Retry
+          </Button>
+        )}
+        <Button size="xs" variant="outline" onClick={editFailed}>
+          <PencilIcon />
+          Edit
+        </Button>
+      </span>
+    </div>
+  )
+}
+
 /**
  * How far the end of the item is below the buttons of the target. A turn
  * can hold more than one card, and its end can be far below the buttons.
@@ -719,7 +834,11 @@ function belowAnchor(
 export function RunView(props: RunViewProps) {
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
-      <RunControlsProvider runId={props.run.id} steps={props.view.steps}>
+      <RunControlsProvider
+        runId={props.run.id}
+        chain={props.run.chain}
+        steps={props.view.steps}
+      >
         <ClockOffsetContext value={props.view.clockOffsetMs}>
           <ReviewProvider>
             <RunViewInner {...props} />

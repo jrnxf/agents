@@ -28,27 +28,43 @@ test("a message after the pull request continues the session in the same chat", 
   await expect(card).toContainText("#7")
 
   // The page stays in place during the follow-up: the skeleton of the run
-  // screen never shows (a move of the route used to show it).
-  await page.evaluate(() => {
-    const seen = { skeleton: false }
-    Object.assign(window, { seen })
-    new MutationObserver(() => {
-      const skeletons = document.querySelectorAll(
-        "[data-screen=run][aria-busy]",
-      )
-      for (const skeleton of skeletons) {
-        if (skeleton.checkVisibility({ visibilityProperty: true })) {
-          seen.skeleton = true
-        }
-      }
-    }).observe(document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-    })
-  })
-
+  // screen never shows (a move of the route used to show it). The message
+  // shows at Send, below the run that the owner answers, before the new run
+  // swaps in (it used to show only with the new run).
   const message = "Add a test for the packing list."
+  await page.evaluate(
+    ({ message, runId }) => {
+      const seen = { skeleton: false, early: false }
+      Object.assign(window, { seen })
+      new MutationObserver(() => {
+        const skeletons = document.querySelectorAll(
+          "[data-screen=run][aria-busy]",
+        )
+        for (const skeleton of skeletons) {
+          if (skeleton.checkVisibility({ visibilityProperty: true })) {
+            seen.skeleton = true
+          }
+        }
+        const shown = document.querySelector<HTMLElement>(
+          `[data-slot=run-view][data-run-id="${runId}"]`,
+        )
+        if (
+          shown?.checkVisibility({ visibilityProperty: true }) === true &&
+          [...shown.querySelectorAll("[data-from=user]")].some((node) =>
+            node.textContent?.includes(message),
+          )
+        ) {
+          seen.early = true
+        }
+      }).observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+      })
+    },
+    { message, runId: run.id },
+  )
+
   await page.getByLabel("Message the agent").fill(message)
   await page.getByRole("button", { name: "Send", exact: true }).click()
 
@@ -58,10 +74,12 @@ test("a message after the pull request continues the session in the same chat", 
   const next = (await view.getAttribute("data-run-id")) ?? ""
   await expect(page).toHaveURL(new RegExp(`/runs/${next}$`))
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
-  const skeleton = await page.evaluate(
-    () => (window as unknown as { seen: { skeleton: boolean } }).seen.skeleton,
+  const seen = await page.evaluate(
+    () =>
+      (window as unknown as { seen: { skeleton: boolean; early: boolean } })
+        .seen,
   )
-  expect(skeleton).toBe(false)
+  expect(seen).toEqual({ skeleton: false, early: true })
 
   // The chat keeps one card of the same pull request, and the message of
   // the owner shows below it.
