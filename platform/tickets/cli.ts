@@ -11,6 +11,7 @@ import { listTicketLists, type TicketList } from "../db/tickets"
 import { proposeTicketList } from "./propose"
 
 import type { Db } from "../db/pool"
+import type { PickModel } from "../model-pick/router"
 import type { NotificationChannel } from "../notify/channel"
 import type { Registry } from "../registry"
 import type { TicketReader } from "./github"
@@ -59,6 +60,8 @@ export async function runTicketsCommand(
     registry: Registry
     /** With none, the GitHub App is not set up and propose fails. */
     reader?: TicketReader
+    /** The router of the picks of the tickets (model pick spec 6). */
+    pickModel?: PickModel
     channel?: NotificationChannel
     log?: (message: string) => void
   },

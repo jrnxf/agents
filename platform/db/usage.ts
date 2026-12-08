@@ -5,7 +5,7 @@
 import { and, eq, gte, isNull, or, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
-import { runs } from "./schema"
+import { modelPicks, runs } from "./schema"
 
 import type { RunPool } from "./runs"
 
@@ -102,6 +102,8 @@ export async function latestWindowSamples(
  *
  * The cost of a sandbox run is the sum of the records of its model proxy
  * (M4 6.11): the insert of each record adds its cost to `runs.cost_usd`.
+ * The router of the model pick counts too, in the period of its pick (model
+ * pick spec 5).
  */
 export async function sumCostByAgent(
   db: Db,
@@ -122,5 +124,25 @@ export async function sumCostByAgent(
       )
       .groupBy(runs.agentId),
   )
-  return new Map(rows.map((row) => [row.agentId, Number(row.costUsd)]))
+  const picks = await run(
+    db.orm
+      .select({
+        agentId: modelPicks.agentId,
+        usd: sql<string>`sum(${modelPicks.usd})`,
+      })
+      .from(modelPicks)
+      .where(
+        and(
+          eq(modelPicks.pool, range.pool),
+          gte(modelPicks.createdAt, range.since),
+        ),
+      )
+      .groupBy(modelPicks.agentId),
+  )
+  const sums = new Map(rows.map((row) => [row.agentId, Number(row.costUsd)]))
+  for (const pick of picks) {
+    const usd = Number(pick.usd)
+    if (usd > 0) sums.set(pick.agentId, (sums.get(pick.agentId) ?? 0) + usd)
+  }
+  return sums
 }

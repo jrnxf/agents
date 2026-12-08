@@ -62,6 +62,7 @@ export default defineAgent({
 | `prompt` | yes | `({ now, input }) => string`. The first message to the model. `input` is the input of the trigger: the text of a manual start or the parsed body of a webhook. |
 | `result` | no | A zod object schema of the final answer: `{ sentence, label?, level?, url? }`. The run feed shows `sentence`, and `label` as a short tag in front of it. `level` is what the agent found: `"ok"` (the grey dot of a done run), `"warn"` (an amber mark) or `"alert"` (a red mark). With no level, the icon shows the run state. `url` is a link, such as a pull request. For an agent with a `workspace`, the platform sets `url` to the pull request that `pr.open` opened in the run, or to none. It ignores the `url` of the model. The root must be one `z.object`, not a union. |
 | `workspace` | no | A sandbox for each run, with the repository of the run cloned in it. See [Workspace](#workspace). |
+| `modelPick` | no | `{ router?, guide? }`. A router picks the model and the effort of each run from the models that the agent allows, for its task. See [Model pick](#model-pick). Only an agent that allows two models or more takes it. |
 | `handoff` | no | `{ agent, label }`. A passed run shows a button with `label` that opens the start form of the agent `agent`, with a task filled in. The model gives the task in `result.handoff`: `{ task, repository? }`. So the `result` schema needs a `handoff` field, and the target needs a `manual` trigger that takes text. If the target has a `workspace`, the button shows only when the model gives a `repository`. A target with a fixed repository also needs that repository. The form shows `repository` in the picker, and the owner can change it. The new run works on the repository of the form. On another repository than `repository`, the new run does not name its source run. The label has 24 characters or fewer. `agent` can name the agent itself. The new run always starts in a new thread, never as a follow-up. On `repository`, or with no repository, it keeps the id of its source run, and its prompt says that the task came from a suggestion of that run. |
 
 ### Triggers
@@ -70,7 +71,7 @@ export default defineAgent({
 - `manual({ input })`: a start by hand from the console. `input` is optional. It takes a `label` and `required`, and the start dialog shows one text field.
 - `webhook({ input, signatureHeader, deliveryIdHeader })`: `POST /hooks/<id>` starts a run. The route checks an HMAC SHA-256 signature of the body with the secret in `WEBHOOK_SECRET_<ID>`, where `<ID>` is the id in upper case with `_` for `-`. `input` is an optional zod schema of the body. The headers default to `x-signature-256` and `x-delivery-id`. A second delivery with the same id starts no second run.
 - `issueLabel({ label, repository })`: a label on an open issue starts a run. The input is the title and the body of the issue, as the label event holds them, in the shape of the text of a manual start. Only a label that `GITHUB_OWNER_LOGIN` adds counts. `repository` is optional. With it, only a label on that repository counts, and it must be the fixed repository of the `workspace`, if the workspace has one. With none, a label on any repository of the App counts, and the run works on the repository of the issue. On an agent with a fixed repository, only that repository counts. The trigger reads the shared webhook of the GitHub App (source `github`, secret `WEBHOOK_SECRET_GITHUB`), and the App must subscribe to the Issues event. The pull request of the run starts with `Closes #<n>`. A new add of the label starts a new run. Two runs of one issue never run at one time.
-- `tickets({ repositories })`: the ticket loop (`docs/specs/ticket-loop.md`). Each name is `"owner/name"`. The owner approves a list of GitHub issues of one of these repositories in the Tickets card, and the dispatcher starts one run for each ready ticket, one run at a time. A ticket is ready when its list is approved, its title, body and blockers are as approved, `GITHUB_OWNER_LOGIN` added its `ready-for-agent` label, and each blocker closed by a merged pull request. The input is `{ issue: { repository, number, title, body }, attempt }`, with the approved title and body, not the live text. The agent needs a `workspace`, and a `result` schema with a `url` field: the claim of the ticket moves on the pull request of the run. On an agent with a fixed repository, the trigger can name only that repository. One repository can have one ticket agent. The branch of a run is `agent/<agent id>/issue-<n>-<attempt>`, and the pull request body starts with `Closes #<n>`. A run that fails, or ends with no pull request, waits for the owner in the Tickets card, with Retry and Release.
+- `tickets({ repositories })`: the ticket loop (`docs/specs/ticket-loop.md`). Each name is `"owner/name"`. `repositories` is optional. With none, the trigger takes the tickets of each repository of the GitHub App, and the agent must have no fixed `workspace.repository`. Only one agent can have a tickets trigger with no repositories, and an agent that names a repository always wins that repository. The owner approves a list of GitHub issues of one of these repositories in the Tickets card, and the dispatcher starts one run for each ready ticket, one run at a time. A ticket is ready when its list is approved, its title, body and blockers are as approved, `GITHUB_OWNER_LOGIN` added its `ready-for-agent` label, and each blocker closed by a merged pull request. The input is `{ issue: { repository, number, title, body }, attempt }`, with the approved title and body, not the live text. The agent needs a `workspace`, and a `result` schema with a `url` field: the claim of the ticket moves on the pull request of the run. On an agent with a fixed repository, the trigger can name only that repository. One named repository can have one ticket agent. The branch of a run is `agent/<agent id>/issue-<n>-<attempt>`, and the pull request body starts with `Closes #<n>`. A run that fails, or ends with no pull request, waits for the owner in the Tickets card, with Retry and Release.
 - `webhook({ source, select, ... })`: `source` is optional. It lets several agents share one sender, for example one GitHub App with one webhook URL. The route is then `POST /hooks/<source>`, and the secret is `WEBHOOK_SECRET_<SOURCE>`. Each delivery goes to the `select` of every agent with that source. Each agent keeps or drops it, and each agent claims the delivery id on its own. The agents of one source must use the same three headers. A source must not equal an agent id.
 
 ### Workspace
@@ -210,6 +211,24 @@ The box has a menu for the model and the effort. It lists the `model` of the age
 
 - The owner can pick at the start, at a follow-up and at a retry. A follow-up or a retry with no pick takes the pick of the run before it.
 - The menu of a live run shows its model and effort. A pick there applies from the next follow-up.
+
+### Model pick
+
+With `modelPick`, a router picks the model and the effort of a run before it starts ([model pick spec](specs/model-pick.md)).
+
+```ts
+model: "opus",
+workspace: { models: ["sonnet", "fable"] },
+modelPick: { guide: "Use Sonnet for a small change in one file." },
+```
+
+- `router` is the model of the router. The default is `sonnet`. It must have a price.
+- `guide` is an optional text of 2000 characters or fewer. The router reads it with the task.
+- The start form asks the router when you stop typing, and shows the pick and its reason. A change by you wins.
+- A ticket gets its pick when its list is proposed. You can change it on the approval card, and the dispatcher starts the ticket on the approved pick.
+- A run with no pick, such as an issue label or a schedule run, asks the router before its first stream. A resume keeps the pick.
+- A follow-up and a retry make no router call. The retry of a ticket preselects the next stronger model, or the next effort up at the strongest model.
+- When the router fails or takes more than 15s, the run uses the `model` of the agent with the effort `high`. The run page says so.
 
 ### The pull request of a follow-up
 

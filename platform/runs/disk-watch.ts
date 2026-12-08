@@ -19,7 +19,8 @@ export type DiskWatch = { stop(): void }
 
 /**
  * Measures the volume of one run until `stop`. Gives each measure to
- * `onMeasure`, which keeps the peak (ticket loop spec 5.8). Calls `onOver`
+ * `onMeasure`, which keeps the peak and the last measure (ticket loop
+ * spec 5.8). Calls `onOver`
  * one time, when the volume holds more than the limit. A measure that fails
  * goes to the log, and the next one tries again.
  */
