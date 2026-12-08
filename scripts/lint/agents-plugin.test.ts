@@ -40,6 +40,7 @@ const registry = {
       dependencies: ["lucide-react@1.0.0"],
       registryDependencies: [
         "button",
+        "@shadcn/card",
         "https://example.com/r/segmented-control.json",
         "@agents/chat-b",
       ],
@@ -73,6 +74,7 @@ const partAllowed = `import * as React from "react"
 import type { A } from "@jrnxf/agents/chat/client"
 import { b } from "@/components/ui/button"
 import { c } from "@/components/ui/segmented-control"
+import { cc } from "@/components/ui/card"
 import { d } from "lucide-react"
 import { e } from "@/lib/utils"
 import { f } from "@/components/ai/base"

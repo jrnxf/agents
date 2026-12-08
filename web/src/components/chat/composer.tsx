@@ -101,7 +101,8 @@ export function ComposerShell({
 }: ComposerShellProps) {
   const fileInput = React.useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = React.useState(false)
-  const takesFiles = files !== undefined && files.can !== false && !disabled
+  const takesFiles =
+    files !== undefined && files.can !== false && disabled === undefined
   // A sent message clears the field, so the button stays Send until the
   // send is in. A second tap must not cancel the turn.
   const stop = cancel !== undefined && empty && !send.pending

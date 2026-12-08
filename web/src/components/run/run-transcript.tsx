@@ -233,6 +233,7 @@ export function RunTranscript({
         files={FILES}
         failure={turnFailure}
         outgoing={outgoing}
+        label="Run transcript"
         {...rest}
       />
     </RunFailureContext>

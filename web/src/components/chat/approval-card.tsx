@@ -205,7 +205,9 @@ export function ApprovalCard({
       {state === "pending" ? (
         <div className="border-t bg-subtle px-3.5 py-2.5">
           <div
-            ref={anchorRef}
+            // The anchor is where the answer goes, so a card with no buttons
+            // is none.
+            ref={answer === undefined ? undefined : anchorRef}
             data-slot="approval-actions"
             className="flex items-center justify-end gap-2 [&>button]:shrink-0"
           >

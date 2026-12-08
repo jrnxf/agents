@@ -1,6 +1,6 @@
 // The lint rules of this repository, as an oxlint JS plugin (.oxlintrc.json).
 
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 
 type Node = {
@@ -190,7 +190,7 @@ type RegistryItem = {
   name: string
   dependencies?: string[]
   registryDependencies?: string[]
-  files: { path: string; type: string }[]
+  files?: { path: string; type: string }[]
 }
 
 type Registry = {
@@ -203,30 +203,50 @@ type Registry = {
 
 const ITEM_DOOR = "@agents/"
 
-const registries = new Map<string, Registry | null>()
+// Keyed on the change time of registry.json, so a long-lived lint server
+// sees an edit of the file.
+const registries = new Map<string, { at: number; registry: Registry | null }>()
 function registryAt(root: string): Registry | null {
-  const known = registries.get(root)
-  if (known !== undefined) return known
-  let registry: Registry | null = null
+  const path = join(root, "registry.json")
+  let at = -1
   try {
-    const text = readFileSync(join(root, "registry.json"), "utf8")
-    const { items } = JSON.parse(text) as { items: RegistryItem[] }
-    registry = { items: new Map(), byName: new Map(), folders: new Set() }
+    at = statSync(path).mtimeMs
+  } catch {
+    // No registry here.
+  }
+  const known = registries.get(root)
+  if (known !== undefined && known.at === at) return known.registry
+  const registry = at === -1 ? null : readRegistry(root, path)
+  registries.set(root, { at, registry })
+  return registry
+}
+
+// The whole registry, or null when it does not parse: shadcn build reports
+// that. A half-read registry never goes in the cache.
+function readRegistry(root: string, path: string): Registry | null {
+  try {
+    const { items } = JSON.parse(readFileSync(path, "utf8")) as {
+      items: RegistryItem[]
+    }
+    const registry: Registry = {
+      items: new Map(),
+      byName: new Map(),
+      folders: new Set(),
+    }
     for (const item of items) {
       registry.byName.set(item.name, item)
-      for (const file of item.files) {
-        const path = resolve(root, file.path)
-        registry.items.set(withoutExtension(path), item)
+      for (const file of item.files ?? []) {
+        const at = resolve(root, file.path)
+        registry.items.set(withoutExtension(at), item)
         if (file.type === "registry:component") {
-          registry.folders.add(dirname(path))
+          registry.folders.add(dirname(at))
         }
       }
     }
+    return registry
   } catch {
-    // No registry here, or one that does not parse: shadcn build reports it.
+    return null
   }
-  registries.set(root, registry)
-  return registry
 }
 
 function withoutExtension(path: string): string {
@@ -259,7 +279,14 @@ function registryAllows(
   const uses = item.registryDependencies ?? []
   if (specifier.startsWith("@/components/ui/")) {
     const name = specifier.slice("@/components/ui/".length)
-    return uses.some((use) => use === name || use.endsWith(`/${name}.json`))
+    // A plain name, a namespaced one (`@shadcn/button`) or the URL of
+    // `<name>.json`. An item of this registry (`@agents/...`) is no ui item.
+    return uses.some(
+      (use) =>
+        use === name ||
+        (!use.startsWith(ITEM_DOOR) && use.endsWith(`/${name}`)) ||
+        use.endsWith(`/${name}.json`),
+    )
   }
   const target = importTarget(specifier, file, root)
   if (target === null) {
