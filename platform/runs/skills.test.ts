@@ -235,3 +235,33 @@ test("an agent with no workspace, or none at all, has no list", async () => {
     reason: "not_found",
   })
 })
+
+// Bug: when the owner removed the workspace of an agent, the old runs of the
+// agent lost their skill chips, and the menu said the repository was gone.
+test("a run that had a workspace keeps its list when its agent drops the workspace", async () => {
+  const { workspace: _, ...noWorkspace } = agent
+  const lists = createSkillLists({
+    db,
+    mirrors: fakeMirrors({ skills: ["marker"] }).mirrors,
+    registry: {
+      getAgent: (id) => (id === agent.id ? noWorkspace : undefined),
+    },
+  })
+  const run = await createRun(db, {
+    agentId: agent.id,
+    trigger: { kind: "manual" },
+    title: "Skills",
+    pool: "api",
+  })
+  await insertWorkspace(db, {
+    runId: run.id,
+    volume: `agents-ws-${run.id}`,
+    branch: "agents/skills-dropped",
+    baseCommit: "c".repeat(40),
+    repository: "example/repo",
+  })
+  await moveRun(db, run.id, "cancelled")
+  expect((await lists.ofRun(run.id)).skills).toEqual([
+    { name: "marker", description: expect.any(String), source: "repository" },
+  ])
+})

@@ -272,12 +272,11 @@ export function createSkillLists(deps: {
       }
       const agent = registry.getAgent(run.agentId)
       const row = await getWorkspace(db, runId)
-      // A removed agent keeps the list of the runs that had a workspace, so
-      // their transcripts keep the skill chips. The row has the repository.
+      // A run that had a workspace keeps its list when its agent is removed
+      // or drops its workspace, so its transcript keeps the skill chips. The
+      // row has the repository.
       const workspace =
-        agent === undefined && row !== null
-          ? undefined
-          : workspaceOf(agent, run.agentId)
+        row === null ? workspaceOf(agent, run.agentId) : agent?.workspace
       // As at the open: with no mirror, or no repository, the skills of the
       // agent are the whole list, also after the end of the run.
       if (mirrors === undefined) return agentOnly(run.agentId, "no_mirror")
