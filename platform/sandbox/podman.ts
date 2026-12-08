@@ -195,14 +195,34 @@ rm -f -- "$path"`
 
 // Replaces the folder $1 with the files of the tar on standard input
 // (decision 0004). Exit 45: the parent of the folder is a link, goes through
-// one, or is not a folder. `rm -rf` removes a link at $1, not what it names,
-// and `mkdir` with no -p fails when an entry came back in between.
+// one, or is not a folder. Exit 47: a link came into the new folder. The tar
+// goes into a new folder beside $1. Only when it is complete do two renames
+// swap it with the old folder, so a failed write leaves the old folder.
+// `remove` takes a link itself, never what it names, and first opens a tree
+// that code of the run closed (`chmod a-w` or `chmod 000`). The old folder,
+// and a new folder that a killed start left, go after the swap: one that
+// cannot go stays for the next start and fails nothing. Two calls for one run
+// must not overlap, as each removes the new folders that it finds.
 const REPLACE_FOLDER_SCRIPT = `set -eu
+umask 022
 parent="$(dirname -- "$1")"
 [ "$(readlink -m -- "$parent")" = "$parent" ] && [ -d "$parent" ] || exit 45
-rm -rf -- "$1"
-mkdir -- "$1"
-exec tar -x -C "$1"`
+remove() {
+  if [ -L "$1" ]; then rm -f -- "$1"
+  elif [ -e "$1" ]; then chmod -R u+rwX -- "$1" 2>/dev/null || true; rm -rf -- "$1"
+  fi
+}
+new="$(mktemp -d -- "$1.new.XXXXXX")"
+trap 'remove "$new" || true' EXIT
+tar -x -f - -C "$new" --no-same-owner --no-same-permissions
+[ -z "$(find "$new" -type l -print -quit)" ] || exit 47
+chmod 755 -- "$new"
+if [ -L "$1" ]; then rm -f -- "$1"
+elif [ -e "$1" ]; then mv -T -- "$1" "$new.old"
+fi
+mv -T -- "$new" "$1"
+trap - EXIT
+for left in "$1".new.*; do remove "$left" || true; done`
 
 // A name of one entry: no slash, and no leading dot.
 const NEW_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
@@ -793,7 +813,8 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
 
     async replaceFolder(runId, dir, files) {
       if (inVolume(dir) !== dir) throw badPath(dir)
-      const entries: Record<string, Uint8Array> = {}
+      // No prototype, so a file named `__proto__` is an entry too.
+      const entries: Record<string, Uint8Array> = Object.create(null)
       for (const file of files) {
         if (inFolder(dir, file.path) === null) {
           throw badPath(`${dir}/${file.path}`)
@@ -803,6 +824,11 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       const archive = await new Bun.Archive(entries).bytes()
       const result = await inside(runId, REPLACE_FOLDER_SCRIPT, [dir], archive)
       if (result.exitCode === 45) throw badPath(dir)
+      if (result.exitCode === 47) {
+        throw new Error(
+          `A link came into the new folder ${dir} of run ${runId}, so the old folder stays.`,
+        )
+      }
       if (result.exitCode !== 0) fail(runId, "replace", result)
     },
 

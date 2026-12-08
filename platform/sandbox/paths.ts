@@ -21,10 +21,16 @@ export function inVolume(path: string): string {
 
 /**
  * The absolute path of the file `path` in the folder `dir`, or null when
- * `path` is absolute, empty or leaves `dir`.
+ * `path` is absolute, empty, has an empty, `.` or `..` part, or leaves `dir`.
+ * GNU tar refuses a `..` part, so the fake and the Podman sandbox refuse the
+ * same paths.
  */
 export function inFolder(dir: string, path: string): string | null {
-  if (path === "" || path.startsWith("/")) return null
+  if (path.startsWith("/")) return null
+  const parts = path.split("/")
+  if (parts.some((part) => part === "" || part === "." || part === "..")) {
+    return null
+  }
   const absolute = posix.resolve(dir, path)
   return absolute.startsWith(`${dir}/`) ? absolute : null
 }
