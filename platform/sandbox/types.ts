@@ -244,9 +244,10 @@ export type Sandbox = {
    * tree or a changed file there between two runs, so it follows no link: a
    * link at `dir` goes, not what it names. A parent of `dir` that is a link,
    * or a file path that is empty, has a `.` or `..` part, or leaves `dir`, is
-   * a `bad_path` error. A link that comes into the new folder while it is
-   * written fails the call, and the old folder stays. Two calls for one run
-   * must not overlap. `dir` is absolute and in /work.
+   * a `bad_path` error. A link in the new folder at its check, before the
+   * swap, fails the call, and the old folder stays. Code of the run uses the
+   * same user, so this does not guard a link that it makes after the check.
+   * Two calls for one run must not overlap. `dir` is absolute and in /work.
    */
   replaceFolder(
     runId: string,
