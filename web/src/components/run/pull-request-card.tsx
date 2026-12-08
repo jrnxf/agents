@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils"
 import type { StepApproval } from "@jrnxf/agents/chat/client"
 
 import type { AnchorRef } from "@/components/chat/anchors"
+import type { HostApprovalCard } from "@/components/chat/approval-card"
 
 /** The paragraphs of a pull request body: blocks between blank lines. */
 function paragraphs(text: string): string[] {
@@ -77,7 +78,7 @@ function PullRequestBody({ text }: { text: string }) {
  * The card of a call that opens a pull request: where it goes, its title,
  * its branches and its body, with the changed files one click away.
  */
-export function PullRequestCard({
+function PullRequestCard({
   approval,
   pullRequest,
   anchorRef,
@@ -201,4 +202,19 @@ export function PullRequestCard({
       </div>
     </div>
   )
+}
+
+/** The card for the approvals that open or update a pull request. */
+export const PULL_REQUEST_CARD: HostApprovalCard = {
+  shows: (approval) => approval.pullRequest != null,
+  Card({ approval, anchorRef }) {
+    if (approval.pullRequest == null) return null
+    return (
+      <PullRequestCard
+        approval={approval}
+        pullRequest={approval.pullRequest}
+        anchorRef={anchorRef}
+      />
+    )
+  },
 }

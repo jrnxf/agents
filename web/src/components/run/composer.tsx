@@ -521,22 +521,25 @@ export function Composer({
             />
           )}
           {/* An ended run has nothing left to send now (spec 5.3). */}
-          {live && queueShows(view.steers, view.notes, queueOutgoing) && (
-            <ComposerQueue
-              steers={view.steers}
-              notes={view.notes}
-              outgoing={queueOutgoing}
-              sendNow={{
-                run: (id) => sendNow.mutate(id),
-                pending: sendNow.isPending ? (sendNow.variables ?? null) : null,
-                can: mode === "steer",
-              }}
-              remove={{
-                run: (id) => remove.mutate(id),
-                pending: remove.isPending ? (remove.variables ?? null) : null,
-              }}
-            />
-          )}
+          {live &&
+            (queueOutgoing !== null || queueShows(view.steers, view.notes)) && (
+              <ComposerQueue
+                steers={view.steers}
+                notes={view.notes}
+                outgoing={queueOutgoing}
+                sendNow={{
+                  run: (id) => sendNow.mutate(id),
+                  pending: sendNow.isPending
+                    ? (sendNow.variables ?? null)
+                    : null,
+                  can: mode === "steer",
+                }}
+                remove={{
+                  run: (id) => remove.mutate(id),
+                  pending: remove.isPending ? (remove.variables ?? null) : null,
+                }}
+              />
+            )}
         </>
       }
       attachments={
