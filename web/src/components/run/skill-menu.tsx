@@ -3,7 +3,6 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
-import { SparklesIcon } from "lucide-react"
 // The skill menu of the composer (interactive session spec 5.4). It lists the
 // skills of the repository, then the skills of the agent project as
 // `shared:<name>` in a group of their own (decision 0004), with name and
@@ -264,11 +263,10 @@ function SkillList({
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => onPick(skill)}
       className={cn(
-        "col-span-3 grid cursor-default grid-cols-subgrid items-baseline gap-x-2 rounded-md px-2 py-1.5 text-sm",
+        "col-span-2 grid cursor-default grid-cols-subgrid items-baseline gap-x-2 rounded-md px-2 py-1.5 text-sm",
         i === active && "bg-accent text-accent-foreground",
       )}
     >
-      <SparklesIcon className="size-3.5 translate-y-0.5 text-muted-foreground" />
       <span className="max-w-52 truncate font-mono text-ui">/{skill.name}</span>
       <span className="truncate text-xs text-muted-foreground">
         {skill.description}
@@ -286,10 +284,10 @@ function SkillList({
         role="listbox"
         aria-label="Skills"
         // One grid for all options, so the descriptions start in one column.
-        className="grid max-h-72 grid-cols-[auto_auto_minmax(0,1fr)] content-start gap-x-2 overflow-y-auto p-1"
+        className="grid max-h-72 grid-cols-[auto_minmax(0,1fr)] content-start gap-x-2 overflow-y-auto p-1"
       >
         {skills.length === 0 && (
-          <p className="col-span-3 px-2 py-3 text-center text-xs text-muted-foreground">
+          <p className="col-span-2 px-2 py-3 text-center text-xs text-muted-foreground">
             {data.skills.length > 0
               ? `No skill matches "${query}".`
               : data.repositorySkills === "listed"
@@ -298,7 +296,7 @@ function SkillList({
           </p>
         )}
         {repositoryEmpty && (
-          <p className="col-span-3 px-2 py-1.5 text-xs text-muted-foreground">
+          <p className="col-span-2 px-2 py-1.5 text-xs text-muted-foreground">
             The repository has no skills.
           </p>
         )}
@@ -309,12 +307,12 @@ function SkillList({
           <div
             role="group"
             aria-labelledby={agentHeaderId}
-            className="col-span-3 grid grid-cols-subgrid"
+            className="col-span-2 grid grid-cols-subgrid"
           >
             <div
               id={agentHeaderId}
               className={cn(
-                "col-span-3 flex items-center justify-between gap-2 px-1.5 pt-2 pb-1 text-xs font-medium text-muted-foreground",
+                "col-span-2 flex items-center justify-between gap-2 px-1.5 pt-2 pb-1 text-xs font-medium text-muted-foreground",
                 agentStart > 0 || repositoryEmpty ? "mt-1 border-t" : "",
               )}
             >
@@ -352,13 +350,12 @@ function SkillFooter({ children }: { children: React.ReactNode }) {
 function SkillListSkeleton() {
   return (
     <>
-      <div className="grid grid-cols-[auto_auto_minmax(0,1fr)] gap-x-2 p-1">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 p-1">
         {[0, 1].map((row) => (
           <div
             key={row}
-            className="col-span-3 grid grid-cols-subgrid items-center gap-x-2 px-2 py-1.5"
+            className="col-span-2 grid grid-cols-subgrid items-center gap-x-2 px-2 py-1.5"
           >
-            <Skeleton className="size-3.5 rounded-full" />
             <Skeleton className="h-3.5 w-28" />
             <Skeleton className="h-3 w-full max-w-56" />
           </div>

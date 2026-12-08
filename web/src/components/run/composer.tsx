@@ -4,7 +4,6 @@ import {
   CornerDownLeftIcon,
   PaperclipIcon,
   ScissorsIcon,
-  SparklesIcon,
   SquareIcon,
   SquareSlashIcon,
   StickyNoteIcon,
@@ -733,7 +732,7 @@ export function Composer({
                   </PromptInputActionMenuItem>
                   {hasSkills && (
                     <PromptInputActionMenuItem onClick={openSkills}>
-                      <SparklesIcon />
+                      <SquareSlashIcon />
                       Use a skill
                       <Kbd className="ml-auto">/</Kbd>
                     </PromptInputActionMenuItem>
