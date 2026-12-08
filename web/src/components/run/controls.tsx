@@ -68,6 +68,10 @@ export type RunControls = {
   followUp(message: SentMessage<FollowUpRequest>, edit: () => void): void
   /** True from Send until the new run swaps in, or until the send fails. */
   followingUp: boolean
+  /**
+   * The newest follow-up while it is on its way, after it failed, or when
+   * the service made its run but the page did not swap to it.
+   */
   outgoing: OutgoingFollowUp | null
   /** Sends the failed follow-up again. */
   sendAgain(): void
@@ -207,8 +211,10 @@ export function RunControlsProvider({
     followingUp,
     // TanStack keeps the variables of the newest send, so the transcript
     // shows the message from them (an optimistic update through the UI).
+    // A sent message stays after a swap that did not come, as the service
+    // has it.
     outgoing:
-      followUp.variables !== undefined && (followingUp || followUp.isError)
+      followUp.variables !== undefined && !followUp.isIdle
         ? {
             message: followUp.variables,
             run: followUp.data?.run ?? null,
