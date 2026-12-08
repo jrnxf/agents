@@ -2,6 +2,8 @@
 // budget estimate of an open query (rules.ts) and the model proxy of a
 // sandbox (platform/model-proxy) both read it, so a model has one price.
 
+import type { WeightedTokens } from "../../chat/server/mapper"
+
 export type Price = {
   /** USD for each million input tokens. */
   input: number
@@ -83,13 +85,7 @@ export function isModelOf(model: string, id: string): boolean {
   )
 }
 
-export type WeightedTokens = {
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheWrite5mTokens: number
-  cacheWrite1hTokens: number
-}
+export type { WeightedTokens }
 
 /**
  * The relative price of a set of tokens, in units of one input token. The
