@@ -28,6 +28,8 @@ export type ApiErrorCode =
   | "length_required"
   // An image over 8000 px on a side (spec 8).
   | "unprocessable_entity"
+  // Over 10 model picks a minute for one agent (model pick spec 10).
+  | "too_many_requests"
   // The pending uploads or the free disk of the service (spec 4.3).
   | "insufficient_storage"
   // A send names an attachment that is gone or that another send took.
@@ -82,8 +84,9 @@ export type ApiTrigger =
     }
   | {
       kind: "tickets"
-      // Each one as "owner/name".
-      repositories: string[]
+      // Each one as "owner/name". Null: each repository of the GitHub App
+      // (model pick spec 8).
+      repositories: string[] | null
     }
 
 // How the UI shows the result and the live output of a tool (M4 8, D18).
@@ -298,6 +301,10 @@ export type ApiRun = {
   // or the target agent cannot take it. A list and a detail of runs give it.
   // The answer of a control has null.
   handoff: ApiRunHandoff | null
+  // The router's pick of the run, with its reason (model pick spec 10). Null
+  // for a run that no pick started, and in the answer of a control or a
+  // start.
+  modelPick: { reason: string; fallback: boolean; overridden: boolean } | null
   // What is left of the workspace of the run. Null for a run with none, and
   // in the answer of a control.
   workspace: ApiRunWorkspace | null
@@ -1304,6 +1311,9 @@ export type ApiTicketAttempt = {
     agentId: string
     number: number
     state: ApiRunState
+    // Null: the run used the default of its agent (model pick spec 10).
+    model: string | null
+    effort: Effort | null
     startedAt: string | null
     endedAt: string | null
   }
@@ -1323,6 +1333,9 @@ export type ApiTicketClaim = {
   updatedAt: string
   // Each attempt, the first one first. The last one is the current attempt.
   attempts: ApiTicketAttempt[]
+  // At `needs_human`: the model and the effort that the retry button
+  // preselects, one step up from the last attempt (model pick spec 7).
+  stepUp: { model: string; effort: Effort } | null
 }
 
 export type ApiTicket = {
@@ -1340,6 +1353,16 @@ export type ApiTicket = {
   // The claim of the ticket, from this list or an older one. Null when the
   // loop has not claimed it.
   claim: ApiTicketClaim | null
+  // The pinned model and effort of the ticket, from the router at propose or
+  // the owner at approval (model pick spec 6). Null for a list made before
+  // model picks, or of an agent with no modelPick. `reason` is null when the
+  // pick row is gone.
+  pick: {
+    model: string
+    effort: Effort
+    reason: string | null
+    fallback: boolean
+  } | null
 }
 
 export type ApiTicketList = {
@@ -1380,6 +1403,11 @@ export type AnswerTicketListRequest = {
    * left out. Absent: every ticket.
    */
   issues?: number[]
+  /**
+   * Approve only: the changed picks, by issue number (model pick spec 6).
+   * 400 when a model is not one that the agent allows.
+   */
+  picks?: Record<string, { model: string; effort: Effort }>
 }
 export type AnswerTicketListResponse = { list: ApiTicketList }
 
@@ -1388,10 +1416,28 @@ export type AnswerTicketListResponse = { list: ApiTicketList }
 // claim. 409 when the claim moved, when a check of the retry fails (the
 // message says which, with the link of an open pull request), or when the
 // loop has a live run. 502 when GitHub fails.
+// POST /api/agents/:id/model-pick: the router's pick for the task of the
+// start form (model pick spec 10). 404 for an agent with no modelPick, 429
+// past 10 calls a minute for one agent.
+export type ModelPickRequest = { input?: string; repository?: string }
+export type ApiModelPick = {
+  // Send it with the start as `modelPickId`.
+  id: string
+  model: string
+  effort: Effort
+  reason: string
+  fallback: boolean
+}
+export type ModelPickResponse = { pick: ApiModelPick }
+
 export type TicketClaimRequest = {
   repository: string
   issue: number
   attempt: number
+  // Retry only: the model and the effort of the next attempt. With none, it
+  // inherits the ones of the failed attempt (model pick spec 7).
+  model?: string
+  effort?: Effort
 }
 export type TicketClaimResponse = { claim: ApiTicketClaim }
 

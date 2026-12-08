@@ -2,6 +2,7 @@
 // spec 5.3). The dispatcher never starts a second run for a claimed ticket
 // by itself: only these answers of the owner move a `needs_human` claim.
 
+import { getRun } from "../db/runs"
 import {
   getTicketClaim,
   listTicketLists,
@@ -12,6 +13,7 @@ import {
   type RetryClaimResult,
   type TicketClaim,
 } from "../db/tickets"
+import { pickRunModel, RunModelError, type Effort } from "../define"
 import { ticketAgentOf, type Registry } from "../registry"
 import { RunRejectedError, type Executor } from "../runs/executor"
 import { ticketBranch } from "./claim-moves"
@@ -32,15 +34,22 @@ export type ClaimKey = {
 }
 
 /**
+ * The model and the effort of a retry (model pick spec 7). With none, the
+ * retry inherits the ones of the failed attempt.
+ */
+export type RetryPick = { model?: string; effort?: Effort }
+
+/**
  * Why a retry or a release did not apply. `not_found`: the ticket has no
  * claim. `moved`: the claim is not at `needs_human` with this attempt.
  * `refused`: a check of the retry failed. `busy`: the loop has a live run.
+ * `bad_model`: the retry named a model that the agent does not allow.
  */
 export type ClaimAnswerOutcome<T> =
   | ({ applied: true; claim: TicketClaim } & T)
   | {
       applied: false
-      reason: "not_found" | "moved" | "refused" | "busy"
+      reason: "not_found" | "moved" | "refused" | "busy" | "bad_model"
       /** One sentence for the owner. */
       message: string
       claim?: TicketClaim
@@ -88,6 +97,7 @@ function refused(
 export async function retryTicket(
   deps: RetryDeps,
   key: ClaimKey,
+  pick: RetryPick = {},
 ): Promise<ClaimAnswerOutcome<{ run: RunRecord }>> {
   const repository = key.repository.toLowerCase()
   const claim = await getTicketClaim(deps.db, repository, key.issueNumber)
@@ -138,6 +148,23 @@ export async function retryTicket(
       claim,
     )
   }
+
+  // The model of the next attempt: the owner's pick, else the one of the
+  // failed attempt (model pick spec 7).
+  const failed = await getRun(deps.db, claim.runId)
+  let model: string | null
+  try {
+    model = pickRunModel(found.agent, pick.model, failed?.model ?? null)
+  } catch (error) {
+    if (!(error instanceof RunModelError)) throw error
+    return {
+      applied: false,
+      reason: "bad_model",
+      message: error.message,
+      claim,
+    }
+  }
+  const effort = pick.effort ?? failed?.effort ?? undefined
 
   // Step 1: the checks of the dispatcher. The label is not checked.
   let issue
@@ -195,7 +222,13 @@ export async function retryTicket(
   const outcome: { result?: RetryClaimResult } = {}
   try {
     await deps.executor.submitWith(
-      { agentId: found.agent.id, input: input as Json, repository },
+      {
+        agentId: found.agent.id,
+        input: input as Json,
+        repository,
+        ...(model !== null && { model }),
+        ...(effort !== undefined && { effort }),
+      },
       async (run) => {
         outcome.result = await retryTicketClaim(deps.db, {
           repository,

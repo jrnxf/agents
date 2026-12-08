@@ -155,6 +155,9 @@ function pinnedItem(blockers: number[]): TicketItem {
     cancelledAt: null,
     stoppedAt: null,
     stopReason: null,
+    model: null,
+    effort: null,
+    modelPickId: null,
   }
 }
 

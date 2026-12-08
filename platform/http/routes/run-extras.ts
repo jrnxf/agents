@@ -8,6 +8,7 @@ import pLimit from "p-limit"
 
 import { overDiskLimit } from "../../controls/retry"
 import { firstMessageAttachments } from "../../db/attachments"
+import { getModelPicks, type StoredModelPick } from "../../db/model-picks"
 import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { remember } from "../../remember"
@@ -35,6 +36,20 @@ const MEASURES_AT_ONCE = 4
 // The longest time that a screen waits for the measures. A run with no answer
 // by then offers its retry, and the measure goes on for the next load.
 const LIST_WAIT_MS = 5_000
+
+// The router's pick of a run, with its reason (model pick spec 10).
+function runPick(
+  run: RunRecord,
+  picks: ReadonlyMap<string, StoredModelPick>,
+): ApiRun["modelPick"] {
+  const pick = run.modelPickId === null ? undefined : picks.get(run.modelPickId)
+  if (pick === undefined) return null
+  return {
+    reason: pick.reason,
+    fallback: pick.fallback,
+    overridden: pick.overridden,
+  }
+}
 
 export type RunExtrasDeps = {
   registry: Pick<Registry, "getAgent" | "missingEnv">
@@ -166,6 +181,12 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
     const ids = runs.map((run) => run.id)
     const rows = await getWorkspaces(db, ids)
     const attached = await firstMessageAttachments(db, ids)
+    const picks = await getModelPicks(
+      db,
+      runs.flatMap((run) =>
+        run.modelPickId === null ? [] : [run.modelPickId],
+      ),
+    )
     // The container of a run goes at its end, so only a live workspace has
     // one to show.
     const containers = await lastSandboxStates(
@@ -186,6 +207,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         return {
           ...toApiRun(run),
           handoff: handoffOf(run, registry),
+          modelPick: runPick(run, picks),
           attachments: (attached.get(run.id) ?? []).map(toApiAttachment),
           // A resume waits for sandbox memory in the state waiting.
           hold:
