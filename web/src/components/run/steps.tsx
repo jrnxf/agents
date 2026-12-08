@@ -1,4 +1,10 @@
 import {
+  bashView,
+  formatStepDuration,
+  isBuiltinStep,
+  type StreamStep,
+} from "@jrnxf/agents/chat/client"
+import {
   BotIcon,
   DatabaseIcon,
   ExternalLinkIcon,
@@ -12,8 +18,6 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
-import { bashView, isBuiltinStep } from "@/api/builtin-steps"
-import { formatStepDuration } from "@/api/transcript"
 import { buttonVariants } from "@/components/ui/button"
 import {
   CodeBlock,
@@ -26,7 +30,6 @@ import {
 import { useElapsedMs } from "@/hooks/use-elapsed-ms"
 import { cn } from "@/lib/utils"
 
-import type { StreamStep } from "@/api/sse"
 import type { ResultLink } from "@/api/view"
 
 export function toolIcon(tool: string) {

@@ -3,8 +3,7 @@
 // cut and what becomes of the steers that the cut turn started with.
 
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk"
-
-import type { SteerNowEvent } from "./events"
+import type { SteerNowEvent } from "@jrnxf/agents/chat/protocol"
 
 /** The terminal reasons of a result that an interrupt cut. */
 export type AbortReason = "aborted_streaming" | "aborted_tools"

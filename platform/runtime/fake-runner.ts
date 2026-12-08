@@ -52,9 +52,10 @@ import {
   REPO_DIR,
 } from "./sandboxed"
 
+import type { PlatformEvent, ResultEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Agent } from "../define"
 import type { AttachedProcess } from "../sandbox/types"
-import type { PlatformEvent, ResultEvent } from "./events"
 
 // The message type of the mapper, so that this file needs no SDK import.
 type SdkMessage = Parameters<EventMapper["map"]>[0]

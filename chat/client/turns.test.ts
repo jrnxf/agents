@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import { activeMs, buildTurns, callSummary, groupTurns, replyOf } from "./turns"
 
-import type { StreamStep } from "./sse"
+import type { StreamStep } from "./run-stream"
 
 function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
   return {

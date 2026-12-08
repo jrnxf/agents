@@ -50,9 +50,10 @@ import {
 } from "@/platform/testing/postgres"
 import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
 
+import type { JsonObject, StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
-import type { JsonObject, StoredEvent } from "../runtime/events"
 import type { MapperState } from "../runtime/map-events"
 import type {
   ResumeRunInput,

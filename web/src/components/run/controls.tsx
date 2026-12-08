@@ -9,9 +9,8 @@ import {
 } from "@/api/approval-note"
 import { useAnswerApproval, useRetryRun } from "@/api/queries"
 
+import type { StreamStep } from "@jrnxf/agents/chat/client"
 import type { RetryRunRequest } from "@platform/http/api-types"
-
-import type { StreamStep } from "@/api/sse"
 
 export type Decision = "approve" | "deny"
 export type RetryFrom = RetryRunRequest["from"]
