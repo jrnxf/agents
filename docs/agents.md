@@ -139,8 +139,9 @@ An agent with a workspace can load skills of your project, beside the skills of 
 - At the start of each run, the platform writes the skills into a read-only folder at `/run/skills`, outside the volume, as one plugin named `shared`. So the repository gets no file, its `git status` stays clean, and code of the run cannot change a skill. A follow-up loads the skills that the agent names at its own start.
 - `claude` names each skill `shared:<name>`. A skill of the repository with the same name stays a separate skill, so both can load.
 - A run fails at its start when the init frame of `claude` lacks the plugin `shared` at its folder, or lacks a skill as `shared:<name>`. The reason names what is missing. It also fails when the service has no model proxy, because `claude` then runs on the host and cannot load them.
-- A skill with `user-invocable: false` loads, but only the model can call it. The init frame of `claude` does not list it, so the start check skips it.
-- A skill with `disable-model-invocation: true` loads, but the model does not see it. Only a slash command calls it, which the slash menu change brings.
+- The `/` menu of a run lists each skill as `shared:<name>` (see [Skills and the slash menu](#skills-and-the-slash-menu)).
+- A skill with `user-invocable: false` loads, but only the model can call it, and the menu leaves it out. The init frame of `claude` does not list it, so the start check skips it.
+- A skill with `disable-model-invocation: true` loads, but the model does not see it. Only a message that starts with `/shared:<name>` calls it.
 
 #### The prompt lines of the platform
 
@@ -200,7 +201,8 @@ The owner adds files with the paperclip menu, by drop or by paste.
 
 `/` in the box opens a menu of the skills of the repository (`.claude/skills/*/SKILL.md` at the base commit of the thread). The Skills button opens the same menu. A picked skill shows as a chip, and the text after it is its argument.
 
-- A message that starts with `/` and a word that is not a skill of the repository, such as `/clear`, reaches the model as plain text. The service adds one space before it. No built-in command of `claude` runs.
+- When the agent names [skills of the project](#skills-of-the-project), the menu shows them after the skills of the repository, in the group "Skills of the agent", as `shared:<name>`. `/shared:tdd fix the parser` calls the skill `tdd` of the project. On a service with no repository mirror, the menu shows only these skills, and its footer says that the service reads no skills of a repository.
+- A message that starts with `/` and a word that is not a skill of the list, such as `/clear`, reaches the model as plain text. The service adds one space before it. No built-in command of `claude` runs.
 - A skill is not in the menu when it has `user-invocable: false`, when its name differs from its folder, or when its name is a built-in command or bundled skill of `claude`, such as `clear`, `compact` or `code-review`. A message that starts with such a name reaches the model as plain text.
 
 ### Model and effort

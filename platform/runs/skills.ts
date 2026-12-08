@@ -2,22 +2,50 @@
 // run is the list at the base commit of its chat. The list of an agent, for
 // the start dialog, is the list at the head of the default branch. The
 // service keeps the list of a live run in memory, for the slash rule of each
-// steer.
+// steer. Each list also holds the skills of the agent project that the agent
+// names (decision 0004), as `shared:<name>`, after the skills of the
+// repository.
 
 import { getRun } from "../db/runs"
 import { getWorkspace } from "../db/workspaces"
 import { remember } from "../remember"
 import { MissingCommitError, type Mirrors } from "../repo/mirror"
+import { pluginName } from "./agent-skills"
+import { isTerminalState } from "./lifecycle"
 
 import type { Db } from "../db/pool"
 import type { Agent } from "../define"
 import type { Registry } from "../registry"
 import type { Skill } from "../repo/skills"
 
-export type SkillList = { commit: string; skills: Skill[] }
+/** A skill of a list, with where it comes from. */
+export type ListedSkill = Skill & { source: "repository" | "agent" }
+
+/**
+ * Why a list holds skills of the repository or not. `listed`: they were read
+ * at `commit`. `at_start`: the agent has no fixed repository, and a run gets
+ * one at its start. `no_repository`: the run has no repository. `no_mirror`:
+ * the service has no mirror, so it reads no repository. With each reason but
+ * `listed`, the commit is null and the list holds only the skills of the
+ * agent.
+ */
+export type RepositorySkills =
+  | "listed"
+  | "at_start"
+  | "no_repository"
+  | "no_mirror"
+
+export type SkillList =
+  | { commit: string; repositorySkills: "listed"; skills: ListedSkill[] }
+  | {
+      commit: null
+      repositorySkills: Exclude<RepositorySkills, "listed">
+      skills: ListedSkill[]
+    }
 
 export type SkillListFailure =
   | "not_found"
+  | "no_workspace"
   | "no_repository"
   | "no_commit"
   | "gone"
@@ -51,6 +79,12 @@ export type SkillLists = {
    * the slash rule escapes every `/`. Never throws.
    */
   names(runId: string): Promise<ReadonlySet<string>>
+  /**
+   * The names of the skills of the agent alone. The slash rule uses them
+   * when the list of the repository could not be read, as they do not come
+   * from the mirror.
+   */
+  ofAgentOnly(agentId: string): ReadonlySet<string>
   /** Forgets the list of a run whose stream ended. */
   close(runId: string): void
 }
@@ -78,31 +112,83 @@ function namesOf(list: SkillList): ReadonlySet<string> {
   return new Set(list.skills.map((skill) => skill.name))
 }
 
-const repositoryOf = (agent: Agent | undefined, id: string): string => {
-  const repository = agent?.workspace?.repository
-  if (repository === undefined) {
+// The agent and its workspace come first, in the list of an agent and of a
+// run alike. A removed agent, or one with no workspace, has no list.
+function workspaceOf(
+  agent: Agent | undefined,
+  id: string,
+): NonNullable<Agent["workspace"]> {
+  if (agent === undefined) {
+    throw new SkillListError("not_found", `No agent with id "${id}".`)
+  }
+  if (agent.workspace === undefined) {
     throw new SkillListError(
-      "no_repository",
-      `The agent "${id}" has no repository.`,
+      "no_workspace",
+      `The agent "${id}" has no workspace, so it has no skills.`,
     )
   }
-  return repository
+  return agent.workspace
 }
 
 export function createSkillLists(deps: {
   db: Db
-  registry: Pick<Registry, "getAgent">
+  registry: Pick<Registry, "getAgent" | "agentSkills">
   mirrors?: Mirrors
   log?: (message: string) => void
 }): SkillLists {
   const { db, registry, mirrors, log = () => undefined } = deps
   const live = new Map<string, SkillList>()
-  // The live runs whose list `open` could not read, and their repository.
-  const unread = new Map<string, string>()
+  // The live runs whose list `open` could not read: their agent and
+  // repository.
+  const unread = new Map<string, { agentId: string; repository: string }>()
+
+  // The skills of the repository, then the skills of the agent. A skill of
+  // the agent with `user-invocable: false` loads, but no slash calls it, so
+  // the list leaves it out, as it does for a skill of the repository.
+  const skillsOfAgent = (agentId: string): ListedSkill[] =>
+    (registry.agentSkills?.(agentId) ?? [])
+      .filter((skill) => skill.userInvocable)
+      .map((skill) => ({
+        name: `${pluginName}:${skill.name}`,
+        description: skill.description,
+        source: "agent" as const,
+      }))
+
+  function listOf(
+    agentId: string,
+    commit: string,
+    repository: readonly Skill[],
+  ): SkillList {
+    return {
+      commit,
+      repositorySkills: "listed",
+      skills: [
+        ...repository.map(({ name, description }) => ({
+          name,
+          description,
+          source: "repository" as const,
+        })),
+        ...skillsOfAgent(agentId),
+      ],
+    }
+  }
+
+  // The list of an agent whose repository skills cannot be read.
+  const agentOnly = (
+    agentId: string,
+    reason: Exclude<RepositorySkills, "listed">,
+  ): SkillList => ({
+    commit: null,
+    repositorySkills: reason,
+    skills: skillsOfAgent(agentId),
+  })
+  const agentNames = (agentId: string) =>
+    namesOf(agentOnly(agentId, "no_mirror"))
 
   // The list of a run at its base commit, within `ms`.
   async function readRun(
     runId: string,
+    agentId: string,
     repository: string,
     ms: number,
   ): Promise<SkillList> {
@@ -113,13 +199,13 @@ export function createSkillLists(deps: {
       ms,
       "The repository mirror did not answer in time.",
     )
-    return { commit, skills }
+    return listOf(agentId, commit, skills)
   }
 
   // Keeps the list of a run whose open could not read it, unless its
   // stream ended or opened again during the read.
   function keepLate(runId: string, repository: string, list: SkillList) {
-    if (unread.get(runId) !== repository) return
+    if (unread.get(runId)?.repository !== repository) return
     unread.delete(runId)
     live.set(runId, list)
   }
@@ -161,10 +247,19 @@ export function createSkillLists(deps: {
 
   return {
     async ofAgent(agentId) {
-      const repository = repositoryOf(registry.getAgent(agentId), agentId)
+      const workspace = workspaceOf(registry.getAgent(agentId), agentId)
+      if (mirrors === undefined) return agentOnly(agentId, "no_mirror")
+      const repository = workspace.repository
+      // An agent with no fixed repository gets its repository at the start
+      // of each run (M4 6.15), so before a run it has only its own skills.
+      if (repository === undefined) return agentOnly(agentId, "at_start")
       return forRoute(async () => {
         const commit = await headOf(repository)
-        return { commit, skills: await atCommit(`${repository}@${commit}`) }
+        return listOf(
+          agentId,
+          commit,
+          await atCommit(`${repository}@${commit}`),
+        )
       })
     },
 
@@ -175,20 +270,37 @@ export function createSkillLists(deps: {
       if (run === null) {
         throw new SkillListError("not_found", `No run with id "${runId}".`)
       }
-      // The repository of the run, not of its agent (M4 6.15).
+      const agent = registry.getAgent(run.agentId)
       const row = await getWorkspace(db, runId)
+      // A run that had a workspace keeps its list when its agent is removed
+      // or drops its workspace, so its transcript keeps the skill chips. The
+      // row has the repository.
+      const workspace =
+        row === null ? workspaceOf(agent, run.agentId) : agent?.workspace
+      // As at the open: with no mirror, or no repository, the skills of the
+      // agent are the whole list, also after the end of the run.
+      if (mirrors === undefined) return agentOnly(run.agentId, "no_mirror")
+      // The repository of the run, not of its agent (M4 6.15).
       const repository =
-        row?.repository ??
-        run.repository ??
-        repositoryOf(registry.getAgent(run.agentId), run.agentId)
+        row?.repository ?? run.repository ?? workspace?.repository
+      if (repository === undefined) {
+        // The open of the workspace picks the repository of the run, or
+        // fails the run. So until the run ends, the repository can come.
+        if (!isTerminalState(run.state)) {
+          throw new SkillListError(
+            "no_repository",
+            "The run has no repository yet.",
+          )
+        }
+        return agentOnly(run.agentId, "no_repository")
+      }
       const commit = row?.baseCommit ?? null
       if (commit === null) {
         throw new SkillListError("no_commit", "The run has no base commit yet.")
       }
-      const list = await forRoute(async () => ({
-        commit,
-        skills: await atCommit(`${repository}@${commit}`),
-      }))
+      const list = await forRoute(async () =>
+        listOf(run.agentId, commit, await atCommit(`${repository}@${commit}`)),
+      )
       // The open of the run could not read the list, and the read works now.
       keepLate(runId, repository, list)
       return list
@@ -197,21 +309,32 @@ export function createSkillLists(deps: {
     async open(runId, agent) {
       live.delete(runId)
       unread.delete(runId)
-      if (agent.workspace === undefined || mirrors === undefined) return none
-      // The open of the workspace wrote the repository of the run.
+      if (agent.workspace === undefined) return none
+      // The open of the workspace wrote the repository of the run. A row
+      // copied from before that record has none, as ofRun reads it.
       const repository =
         (await getWorkspace(db, runId))?.repository ??
+        (await getRun(db, runId))?.repository ??
         agent.workspace.repository
-      if (repository === undefined) return none
+      // With no mirror, or no repository, the skills of the agent are the
+      // whole list.
+      if (mirrors === undefined || repository === undefined) {
+        const list = agentOnly(
+          agent.id,
+          mirrors === undefined ? "no_mirror" : "no_repository",
+        )
+        live.set(runId, list)
+        return namesOf(list)
+      }
       try {
-        const list = await readRun(runId, repository, OPEN_WAIT_MS)
+        const list = await readRun(runId, agent.id, repository, OPEN_WAIT_MS)
         live.set(runId, list)
         return namesOf(list)
       } catch (error) {
         log(
           `The skills of the run ${runId} could not be read, so each leading "/" is sent as text: ${describe(error)}`,
         )
-        unread.set(runId, repository)
+        unread.set(runId, { agentId: agent.id, repository })
         return null
       }
     },
@@ -219,20 +342,23 @@ export function createSkillLists(deps: {
     async names(runId) {
       const kept = live.get(runId)
       if (kept !== undefined) return namesOf(kept)
-      const repository = unread.get(runId)
-      if (repository === undefined) return none
+      const pending = unread.get(runId)
+      if (pending === undefined) return none
+      const { agentId, repository } = pending
       try {
         keepLate(
           runId,
           repository,
-          await readRun(runId, repository, STEER_WAIT_MS),
+          await readRun(runId, agentId, repository, STEER_WAIT_MS),
         )
       } catch {
         // The open logged the first failure of this list.
       }
       const late = live.get(runId)
-      return late === undefined ? none : namesOf(late)
+      return late === undefined ? agentNames(agentId) : namesOf(late)
     },
+
+    ofAgentOnly: (agentId) => agentNames(agentId),
 
     close(runId) {
       live.delete(runId)

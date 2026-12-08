@@ -1,4 +1,3 @@
-import { SparklesIcon } from "lucide-react"
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
@@ -23,7 +22,6 @@ export function SkillChip({
         className,
       )}
     >
-      <SparklesIcon className="size-3 text-muted-foreground" />
       {name}
       {children}
     </span>
