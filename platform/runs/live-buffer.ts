@@ -6,23 +6,11 @@
 // empty, the resumed turn writes the text again, and the result of the call
 // holds its output.
 
+import type { OpenBlock, OpenToolOutput } from "../../chat/server/stream"
 import type { Executor } from "./executor"
 
-export type OpenBlock = {
-  step: number
-  kind: "text" | "thinking"
-  /** The text from the start of the block to now. */
-  text: string
-}
-
-export type OpenToolOutput = {
-  step: number
-  toolUseId: string
-  /** The output so far, at most the last toolOutputChars characters. */
-  text: string
-  /** True once the output went over the cap: the start of `text` is gone. */
-  cut: boolean
-}
+// A tool output here holds at most the last toolOutputChars characters.
+export type { OpenBlock, OpenToolOutput }
 
 /**
  * The cap of the output kept for one call. The built-in Bash tool cuts the

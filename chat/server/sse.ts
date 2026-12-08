@@ -3,8 +3,9 @@
 // keepalive and the clean-up: each callback that `open` registers with
 // `onClose` runs one time, whether the client went away, the route closed
 // the stream or `open` failed.
-
-import type { RouteContext } from "./router"
+//
+// A stream is quiet between events. A server that closes an idle request
+// (Bun.serve does) must take the idle timeout off this request first.
 
 export type SseFrame = {
   /** The `event:` name. */
@@ -40,14 +41,10 @@ export type SseOptions = {
 }
 
 export function sseResponse(
-  context: RouteContext,
+  request: Request,
   options: SseOptions,
   open: (stream: SseStream) => Promise<void>,
 ): Response {
-  // The server closes a connection that sends nothing for its idle timeout.
-  // A stream is quiet between events, so this request gets no timeout.
-  context.server.timeout(context.request, 0)
-
   const encoder = new TextEncoder()
   const closers: (() => void)[] = []
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null
@@ -104,7 +101,7 @@ export function sseResponse(
         () => write(": keepalive\n\n"),
         options.keepaliveMs,
       )
-      context.request.signal.addEventListener("abort", finish, { once: true })
+      request.signal.addEventListener("abort", finish, { once: true })
       open(stream).catch((error: unknown) => {
         options.onError?.(error)
         finish()

@@ -6,9 +6,6 @@
 // starts a new query() in a new one. state() gives a JSON value to store at
 // the end of a stream. A mapper made from it continues the numbers.
 
-import { costWeight } from "../budget/prices"
-import { toJsonObject } from "./policy"
-
 import type {
   SDKAssistantMessage,
   SDKMessage,
@@ -20,6 +17,7 @@ import type {
 
 import type {
   Json,
+  JsonObject,
   PlatformEvent,
   RateLimitSampleEvent,
   SteerEvent,
@@ -33,7 +31,7 @@ import type {
   StoredEventBody,
   TokenCounts,
   ToolOutputEvent,
-} from "./events"
+} from "../../platform/runtime/events"
 
 export type MapperState = {
   nextSeq: number
@@ -107,7 +105,21 @@ export type EventMapper = {
   endBackground(): PlatformEvent[]
 }
 
-export { costWeight, type WeightedTokens } from "../budget/prices"
+/** The token counts of one step, by the kinds that have their own price. */
+export type WeightedTokens = {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWrite5mTokens: number
+  cacheWrite1hTokens: number
+}
+
+/**
+ * The relative price of a set of tokens. The mapper splits the cost of a
+ * query over its steps by it. The app owns its price table, so it passes
+ * the function in.
+ */
+export type CostWeight = (tokens: WeightedTokens) => number
 
 type Step = {
   step: number
@@ -153,8 +165,14 @@ export function createEventMapper(options: {
    * events after the saved state, as at the open of the sandbox.
    */
   firstSeq?: number
+  /**
+   * The relative price of the tokens of a step. Without it, each step of a
+   * query gets an equal part of the cost of the query.
+   */
+  costWeight?: CostWeight
 }): EventMapper {
   const { now } = options
+  const costWeight = options.costWeight ?? (() => 0)
   const trusted = options.trusted ?? true
   const resumed = options.state !== undefined
   const saved = options.state ?? initialMapperState
@@ -878,6 +896,13 @@ function resultText(content: ToolResultContent): string {
   return content
     .map((part) => (part.type === "text" ? part.text : `[${part.type}]`))
     .join("\n")
+}
+
+export function toJsonObject(value: unknown): JsonObject {
+  const json = JSON.parse(JSON.stringify(value ?? null)) as Json
+  return json !== null && typeof json === "object" && !Array.isArray(json)
+    ? json
+    : {}
 }
 
 function toJson(value: unknown): Json {
