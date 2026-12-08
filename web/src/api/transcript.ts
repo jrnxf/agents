@@ -315,6 +315,11 @@ export type SentFile = {
   kind: "image" | "file"
   bytes: number
   removed?: true
+  /**
+   * An object URL of the image in this browser. A message that the service
+   * did not take yet shows the image from it, with no wait for the network.
+   */
+  preview?: string
 }
 
 /** The files of a message, as a field to spread. None gives no field. */
