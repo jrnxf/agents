@@ -1,7 +1,7 @@
 # Spec: the ticket loop
 
-Status: draft for the owner's review. The owner accepted the design on 2026-12-03, after six review rounds. Nothing in it is built. One pick is open: where `claude` runs (section 5.6). The owner answered the other picks on 2026-12-03 (section 12.1).
-Date: 2026-12-03
+Status: built, on `main` since release 0.1.0-pre.11. The owner accepted the design on 2026-12-03, after six review rounds, and answered the picks (section 12.1). The pick of section 5.6 is closed: `claude` runs in the sandbox (coding agent spec, decision D1, 2026-12-04). The module review of 2026-12-07 checked the code against criteria 69 to 89. Lines that start with "Built:" say where the build differs from the design. The pilot (criteria 87 and 88) has not run.
+Date: 2026-12-03. Updated 2026-12-07.
 
 This is a delta spec against `SPEC.md`. It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.7" means section 5.7 of `SPEC.md`. It builds on the coding agent spec (`docs/specs/m4-coding-agent.md`) and on the change to that spec in pull request 39 (the coding agent works on any repository through a GitHub App). Section 2 says where it depends on them.
 
@@ -38,6 +38,8 @@ The loop gives the platform one new capability: a trigger that starts runs from 
 | The event watcher spec | Nothing. The event watcher keeps its own job: it diagnoses failed checks on every pull request, also those of the agent | On branch `build/m2`, not merged |
 
 The loop needs no webhook and no relay. It reads GitHub on a timer (section 5.2).
+
+On 2026-12-07 every part of this table is on `main`: the clone, `pr.open`, the one GitHub App with a token for one repository per call, and the sandbox with the built-in tools of `claude`. Since coding agent spec 6.15, an agent with a workspace may have no fixed repository, and a ticket run then gets the repository of its ticket.
 
 ## 3. Evidence
 
@@ -154,7 +156,7 @@ What a list fixes:
 
 - A ticket runs only if its revision and its `blockedBy` list equal the pinned ones. A ticket that changed drops out, and the console marks it "changed since approval". It runs again only after the owner approves a new list.
 
-When a list ends: a list is open until each of its tickets is `done` or cancelled. The owner can also close an open list in the console. A repository has one open list at a time. A new list for the same repository replaces the open one when the owner approves it. The open list closes. Its claims stay, so a ticket with a claim in the new list keeps its state and gets no second run. A changed ticket therefore needs only a new list with its new text.
+When a list ends: a list is open until each of its tickets is `done` or cancelled. The owner can also close an open list in the console. Built: a ticket that the owner released (5.3) also counts as ended. The console has no close button yet, so a list with a stopped ticket stays open until the owner approves a new list for its repository. A repository has one open list at a time. A new list for the same repository replaces the open one when the owner approves it. The open list closes. Its claims stay, so a ticket with a claim in the new list keeps its state and gets no second run. A changed ticket therefore needs only a new list with its new text.
 - The run's input is the pinned title and body, not the live text. A later edit cannot change what a run reads.
 - Comments are not input. Labels are not pinned: the label is a pause switch (5.2).
 
@@ -202,6 +204,8 @@ Claim states:
 
 At `needs_human`, the owner gets one push. The service also moves the label from `ready-for-agent` to `ready-for-human`, if the pilot setup proves that the App can (label permission). If it cannot, the console shows the state, and the owner moves the label.
 
+Built: the service moves no label, in step 4 of the retry either. The App has Issues (read) only (section 9). The console shows the state, and the owner moves the label. The owner can also release a `needs_human` claim in the console: the state `released` ends the ticket for the loop, and its list counts it as ended. A release does not release the dependents of the ticket. They wait until its issue closes, which asks a blocker card (5.4).
+
 Retry: the dispatcher never starts a second run for a claimed ticket by itself. A retry comes from the owner, on a `needs_human` claim, in the console. The steps:
 
 1. The service checks the ticket as the dispatcher would: the pinned revision and blockers, each blocker done, no sub-issues. The label is not checked, because the owner's click is the newer signal. If a check fails, the retry is refused with the reason.
@@ -232,6 +236,8 @@ The loop waits for the owner's merges. Only the first wave of tickets runs while
 - `pr.open` is `ask`. It turns `auto` for one repository only after the owner checks that repository's workflows and its Workers Builds previews on `agent/*` branches (section 9). The approval card already shows the files that the service computed (coding agent spec 6.7).
 - The coding agent's budget uses `atBudget: "queue"` (the owner's pick). New runs wait for the next budget window. A live run can still stop and ask at the global ceiling or a pool cap (budget queue).
 - One GitHub App serves the whole platform, installed on all repositories of the owner (the owner's pick of 2026-12-02 in pull request 39, confirmed on 2026-12-03). The agent's trigger names the repositories of the loop, and the service refuses a list for a repository that the trigger does not name. Each token the service asks for names one repository and only the permissions of its use (narrow token).
+- Built (after coding agent spec 6.15): the ticket agent may have no fixed `workspace.repository`. A ticket run then clones the repository of its list, which the trigger names. An agent with a fixed repository may name only that repository in its trigger, and one repository has one ticket agent. A queued ticket run keeps its repository in `runs.repository`.
+- Built (coding agent spec 6.15): a ticket run gets the network level of its repository, at most the `workspace.maxNetwork` of the agent, as a start from the form does. The default is `limited`: the package registries and GitHub downloads.
 
 Evidence for one run at a time: no one has measured disk use per run. A waiting workspace stays on disk, and the mirror keeps refs for each run (sweeper, mirror repository). One run also makes the crash tests simpler. `LIVE_RUN_LIMIT` (live limit) stays as it is for other agents.
 
@@ -239,9 +245,9 @@ One App with a key that can write to every repository is the risk that the desig
 
 ### 5.6 The repository's rules, skills and subagents
 
-The agent must work with the repository's `CLAUDE.md`, skills and subagents. Today it loads none: every agent starts with `settingSources: []` (no settings).
+The agent must work with the repository's `CLAUDE.md`, skills and subagents. On 2026-12-03 it loaded none: every agent started with `settingSources: []` (no settings).
 
-Where `claude` runs waits on the owner's pick, which the tool bench round 2 settles. Round 1 was a tie (section 3.1). This spec names both paths. The build of this section starts after the pick.
+Decided on 2026-12-04: the sandbox path. The owner changed decision D1 of the coding agent spec to design B, and it is built (coding agent spec 6.3, 6.10). `claude` runs in the sandbox with `settingSources: ["project"]`, so a ticket run reads the `CLAUDE.md` of the clone and its imports, its skills and its subagents. The table below is the record of the pick.
 
 | | The sandbox path: `claude` in the sandbox | The host path: `claude` on the host, own tools in the sandbox |
 |---|---|---|
@@ -251,11 +257,9 @@ Where `claude` runs waits on the owner's pick, which the tool bench round 2 sett
 | Changes to `SPEC.md` | V1 3 ("no shell and no sandbox in V1" is already gone with the coding agent spec), V1 5.11 and V1 14 "Always" (`settingSources: []` on every call) get an exception for agents with a workspace | None |
 | Evidence | Tool bench round 1. Vendor guide: in a container setup "Claude Code (or your Agent SDK application) runs inside the isolation boundary" (the secure deployment guide, cited in coding agent spec section 3) | Tool bench round 1. No settings |
 
-Until the pick: the prompt of a ticket run holds the TDD rules, and tells the agent to read `CLAUDE.md` and `AGENTS.md` with its file tools. This is a stopgap, not the design.
+On `jrnxf/kb`, `CLAUDE.md` is one import line, `@AGENTS.md` (the pilot repository read). `claude` follows `@` imports itself, so the sandbox path needs no stopgap.
 
-On `jrnxf/kb`, `CLAUDE.md` is one import line, `@AGENTS.md` (the pilot repository read). The host path must follow `@` imports, or the prompt gets one useless line.
-
-The agent can end with no pull request and a reason: "cannot do". Its run succeeds with no `result.url`, and the claim goes to `needs_human` (5.3). Known causes: an edit of a workflow file (the App has no Workflows permission), network beyond the egress list, and tests that need Postgres or a browser.
+The agent can end with no pull request and a reason: "cannot do". Its run succeeds with no `result.url`, and the claim goes to `needs_human` (5.3). Known causes: an edit of a workflow file (the App has no Workflows permission), a host that the network level of the repository does not allow (5.5), and tests that need Postgres or a browser.
 
 ### 5.7 The pull request text
 
@@ -267,6 +271,8 @@ The agent can end with no pull request and a reason: "cannot do". Its run succee
 ### 5.8 Measure before adding more
 
 The pilot measures, for each ticket: first-pass success (merged with no change by the owner), the cost of each retry, the run time, the disk of the workspace at its peak, and the time from claim to merge. The Runs table and the claim table hold all of these. No new metric store.
+
+Built: the peak disk is in the workspace row of each run (`workspaces.peak_disk_bytes`, migration 0054). The disk watch of coding agent spec 6.9 measures the volume each minute while the run streams, and the row keeps the highest measure. Before the review of 2026-12-07 the service measured it and kept nothing. "Merged with no change by the owner" is not in a table: the pilot reads the commits of each pull request on GitHub.
 
 The deferred items wait for these numbers (section 15).
 
@@ -336,7 +342,7 @@ The owner does these steps. `docs/host.md` gets them.
 | App env names | Clash (App env names) | One App, one set: `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The event watcher asks for read-only tokens (narrow token) |
 | `main` | Required check `test`, no force-push, no delete. No required pull request | Add: a pull request is required. Turn on "Delete head branches" |
 | CI | `test.yml`, `contents: read`, no secret | No change. Check the Workers Builds preview for an `agent/*` branch: what it deploys, and where |
-| Sandbox | The coding agent image | An egress list for the npm registry. The Claude Code CLI comes from the npm registry in CI. Playwright's browser download is from another host, and no data says the sandbox reaches it |
+| Sandbox | The coding agent image | The network level of the repository (coding agent spec 6.15). `limited`, the default, reaches the npm registry, where the Claude Code CLI comes from. Playwright's browser download is from another host, which only `full` reaches, and only when the `maxNetwork` of the agent allows it. No data says which level the pilot needs |
 | `CLAUDE.md` | `@AGENTS.md`, no check command | Name the check commands: `bun test`, `bun run test:mod`, `bun run typecheck`, `bun run build` |
 
 ## 10. Test strategy
@@ -431,7 +437,7 @@ Each is open to the owner's correction.
 
 | Name | Question | Options | State |
 |---|---|---|---|
-| The where-claude-runs pick | Where does `claude` run for the coding agent? | The sandbox path. The host path (5.6) | Waits on the tool bench round 2. The build of 5.6 waits on it. The rest of the loop does not |
+| The where-claude-runs pick | Where does `claude` run for the coding agent? | The sandbox path. The host path (5.6) | Closed on 2026-12-04: the sandbox path (coding agent spec D1, design B). Built |
 
 ## 13. Assumptions
 
@@ -481,7 +487,10 @@ Not planned: a ticket groomer, a flake fixer, a dependency fixer, a spec checker
 
 ## 16. Changes to other specs when this spec is approved
 
-Not before. This branch adds only this file.
+Status on 2026-12-07 (module review):
+
+- Applied: `SPEC.md` 5.13 (the machine routes), `SPEC.md` 5.11 (the sandbox exception for an agent with a workspace), and every item of the coding agent spec below (6.7 steps 4 and 5, the App permissions, one App).
+- Not applied: `SPEC.md` 5.9, 5.12, 5.14, 15 and 19. `SPEC.md` names the trigger kind `ticket` only. This spec and `docs/agents.md` hold the rest until then.
 
 `SPEC.md`:
 
