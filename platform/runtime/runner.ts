@@ -3,6 +3,13 @@
 // file imports no SDK type. The SDK runner in sdk-runner.ts is the one that
 // talks to the Agent SDK.
 
+import type {
+  AttachmentRef,
+  JsonObject,
+  ServiceLineEvent,
+  PlatformEvent,
+  ResultEvent,
+} from "@jrnxf/agents/chat/protocol"
 import type { UUID } from "node:crypto"
 
 import type {
@@ -13,13 +20,6 @@ import type {
   ToolSandbox,
   ToolStore,
 } from "../define"
-import type {
-  AttachmentRef,
-  JsonObject,
-  ServiceLineEvent,
-  PlatformEvent,
-  ResultEvent,
-} from "./events"
 import type { CallApprovals, ToolLedger } from "./ledger"
 import type { MapperState } from "./map-events"
 import type { HandoffSource, RunContainer } from "./sandboxed"

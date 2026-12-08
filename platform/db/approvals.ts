@@ -34,8 +34,6 @@ import {
 import { approvalChanges, approvals, runs, runSteps, toolCalls } from "./schema"
 import { settleTicketClaimIn, type TicketClaim } from "./tickets"
 
-import type { PoolClient } from "pg"
-
 import type {
   ApprovalField,
   ApprovalPullRequest,
@@ -44,7 +42,8 @@ import type {
   FileChange,
   JsonObject,
   StoredEvent,
-} from "../runtime/events"
+} from "@jrnxf/agents/chat/protocol"
+import type { PoolClient } from "pg"
 
 /**
  * A call approval asks before an `ask` call runs (spec 5.7). A rerun

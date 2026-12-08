@@ -6,6 +6,8 @@ import {
   expect,
   test,
 } from "bun:test"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -52,13 +54,14 @@ import failingTool, {
 import { writeHungPodman } from "@/tests/support/hung-podman"
 import { fakeMirrors } from "@/tests/support/mirrors"
 
+import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type {
   ApiError,
   RetryRunResponse,
   RunDetailResponse,
 } from "../http/api-types"
 import type { Registry } from "../registry"
-import type { StoredEvent } from "../runtime/events"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({
@@ -1009,6 +1012,8 @@ describe("retry of a run with a workspace", () => {
     const hung = await writeHungPodman()
     const podman = createPodmanSandbox({
       instance: "test",
+      // This test makes no run, so it writes no skill.
+      skillsDir: join(tmpdir(), "no-skills"),
       binary: hung.binary,
     })
 

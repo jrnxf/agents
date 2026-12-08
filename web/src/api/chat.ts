@@ -4,16 +4,19 @@
 // with a marker at each follow-up and each retry.
 
 import {
-  buildTranscript,
   timeLabel,
+  type RunView,
+  type StreamStep,
+} from "@jrnxf/agents/chat/client"
+
+import {
+  buildTranscript,
   type ChatPullRequest,
   type RunLink,
   type TranscriptItem,
 } from "./transcript"
 
 import type { ApiChainRun, ApiRun } from "@platform/http/api-types"
-
-import type { RunView, StreamStep } from "./sse"
 
 /** One run of the chat: its row and its transcript. */
 export type ChatPart = {

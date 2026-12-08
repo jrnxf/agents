@@ -1,8 +1,12 @@
-import { assertToolName, type ToolName } from "./names"
+import { assertToolName, type ToolName } from "@jrnxf/agents/chat/protocol"
 
+import type {
+  ApprovalPullRequest,
+  FileChange,
+  Json,
+} from "@jrnxf/agents/chat/protocol"
 import type { z } from "zod"
 
-import type { ApprovalPullRequest, FileChange, Json } from "../runtime/events"
 import type { NetworkLevel } from "../sandbox/network"
 import type { CommandStatus, ExecLimits } from "../sandbox/types"
 

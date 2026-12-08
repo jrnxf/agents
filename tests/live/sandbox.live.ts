@@ -68,9 +68,8 @@ import {
 import { testInstance } from "@/tests/support/sandbox"
 import { spawnService, until } from "@/tests/support/service-process"
 
+import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
 import type { Subprocess } from "bun"
-
-import type { StoredEvent } from "@/platform/runtime/events"
 
 const token = planToken()
 const live = token === undefined ? describe.skip : describe

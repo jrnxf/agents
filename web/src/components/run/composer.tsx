@@ -83,9 +83,8 @@ import {
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 
+import type { RunSteer, RunView as RunStream } from "@jrnxf/agents/chat/client"
 import type { ApiAttachment, ApiRun, ApiSkill } from "@platform/http/api-types"
-
-import type { RunSteer, RunView as RunStream } from "@/api/sse"
 
 /**
  * What a message of the composer does. `steer`: the run works, and the

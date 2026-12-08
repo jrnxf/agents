@@ -3,11 +3,10 @@
 // of a diff with the line numbers of the new file. The run view picks a
 // block from the output format of the tool, never from its name. No React
 // and no DOM, so `bun test` covers it.
-import type { ApiJson } from "@platform/http/api-types"
+import type { Json } from "../protocol"
+import type { ApiJsonObject, StreamStep } from "./run-stream"
 
-import type { ApiJsonObject, StreamStep } from "./sse"
-
-function isPlain(value: ApiJson | undefined): value is string | number {
+function isPlain(value: Json | undefined): value is string | number {
   return typeof value === "string" || typeof value === "number"
 }
 

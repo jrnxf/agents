@@ -6,7 +6,7 @@
 import { agentCall, builtinArgument } from "./builtin-steps"
 import { commandLine, commandOf, toolArgument } from "./steps"
 
-import type { RunView, StreamStep } from "./sse"
+import type { RunView, StreamStep } from "./run-stream"
 
 type Wait = RunView["waits"][number]
 

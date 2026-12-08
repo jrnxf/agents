@@ -251,6 +251,8 @@ The slash rule. The service checks the first message of a run, each steer and ea
 
 The block order. `claude` 2.1.332 takes a message as a skill call only when its last content block is text that starts with `/` after white space. So the text block of a message always goes last, after its image blocks (5.5 step 3). A one-off live run measured both orders on 2026-12-06, as a first message and as a steer. With the image block after the `/` text, the skill did not start: the model got the text as plain text and no SKILL.md. With the image block first, the skill started, and the model got the image in the same request. A queued `/` steer with a 4.5 MiB image of 2500 px started about 0.2s after the turn ended, well inside the queued wait of 5.3. `tests/live/skills.live.ts` checks only the order that the runner sends.
 
+Skills of the agent project (decision 0004). An agent with a workspace can name skills of its project in `workspace.skills`. The registry reads them from `skills/<name>/` at its load, and the executor writes them at the start of each sandbox run, as one local plugin named `shared`, into the skill folder of the run on the host. The container mounts that folder read-only at `/run/skills`, outside the volume, and the plugin is at `/run/skills/<hash>`. A follow-up copies only the volume, so it loads only the current set. `claude` gets the plugin with the SDK option `plugins`, and names each skill `shared:<name>`. The init check fails a run whose init frame lacks the plugin or one of the skills that it lists. The live test `tests/live/agent-skills.live.ts` checks the plugin on the real `claude`.
+
 The chip. The composer sends `/name` and the arguments as the text. The transcript shows a chip when the stored text starts with `/` and the name is in the list. An escaped text starts with a space, so it shows as text. No new field is needed.
 
 ### 5.5 Attachments
@@ -467,7 +469,7 @@ The upload route has a new route flag, `acceptsBytes`. `checkRequest` skips only
 
 ### 6.2 Events
 
-New and changed stored events, in `platform/runtime/events.ts`:
+New and changed stored events, in `chat/protocol/events.ts`:
 
 ```ts
 type AttachmentRef = {
@@ -510,7 +512,7 @@ type SandboxEvent = {
 }
 ```
 
-The SSE stream of a run (`GET /api/runs/:id/events`) sends them as it sends every stored event. The web reducer (`web/src/api/sse.ts`) adds them to its state. No live-only event is new.
+The SSE stream of a run (`GET /api/runs/:id/events`) sends them as it sends every stored event. The chat client reducer (`chat/client/run-stream.ts`) adds them to its state. No live-only event is new.
 
 ### 6.3 Columns and migrations
 

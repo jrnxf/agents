@@ -2,8 +2,9 @@
 // the repository, which the owner picks in the web app. The agent file caps
 // it with `workspace.maxNetwork`. A run gets the lower of the two.
 
-/** What a process in the sandbox reaches through the egress proxy (M4 6.8). */
-export type NetworkLevel = "none" | "limited" | "full"
+import type { NetworkLevel } from "@jrnxf/agents/chat/protocol"
+
+export type { NetworkLevel }
 
 /** The levels, lowest first. */
 export const networkLevels: readonly NetworkLevel[] = [

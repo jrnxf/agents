@@ -50,8 +50,9 @@ import {
   type CallScope,
 } from "./approvals"
 
+import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../db/pool"
-import type { StoredEvent } from "../runtime/events"
 
 function toolOf(agent: Agent, call: ToolCallRecord): AnyTool | undefined {
   return agent.tools.find((tool) => tool.name === call.toolName)
