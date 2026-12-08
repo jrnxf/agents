@@ -29,8 +29,8 @@
 // exec-wrapper.sh.
 //
 // Bytes of the volume move in and out through standard input and output of
-// an exec, never through a host path. A command runs detached in the container, under the
-// wrapper in exec-wrapper.sh, which keeps its record under
+// an exec, never through a host path. A command runs detached in the
+// container, under the wrapper in exec-wrapper.sh, which keeps its record under
 // /work/logs/<callId>. So a command does not belong to the service process
 // (M4 6.5).
 //
@@ -49,6 +49,7 @@ import {
   realpath,
   rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -263,6 +264,13 @@ type Container = { pid: number; image: string }
 // Podman can name a mount by the resolved path of its source.
 async function samePath(one: string, other: string): Promise<boolean> {
   return (await realOrResolved(one)) === (await realOrResolved(other))
+}
+
+async function isFolder(path: string): Promise<boolean> {
+  return stat(path).then(
+    (info) => info.isDirectory(),
+    () => false,
+  )
 }
 
 // The resolved path of a source that does not exist (yet).
@@ -671,9 +679,12 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
             (await samePath(way.Source, spec.egress.socketDir))
       if (!sameWay) return false
       const shelf = container?.Mounts?.find((one) => one.Destination === SKILLS)
+      // `podman start` fails when the source of a mount is gone, for
+      // example after a restore of the data folder without it.
       const sameSkills =
         spec.skills === true
           ? shelf?.Source !== undefined &&
+            (await isFolder(skillFolder(runId))) &&
             (await samePath(shelf.Source, skillFolder(runId)))
           : shelf === undefined
       if (!sameSkills) return false
@@ -905,17 +916,17 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           `The sandbox of run ${runId} has no skill folder.`,
         )
       }
-      if (!entries.includes(name)) {
-        // The set comes in whole, by one rename, so a set that is there is
-        // complete.
-        const temp = await mkdtemp(join(dir, ".new-"))
-        try {
-          await writeSkillSet(temp, files)
-          await rename(temp, join(dir, name))
-        } catch (error) {
-          await rm(temp, { recursive: true, force: true })
-          throw error
-        }
+      // Each start writes the set again, also with the same hash: nothing
+      // syncs it to the disk, so a power loss can leave empty files in it.
+      // The new set comes in whole, by one rename.
+      const temp = await mkdtemp(join(dir, ".new-"))
+      try {
+        await writeSkillSet(temp, files)
+        await rm(join(dir, name), { recursive: true, force: true })
+        await rename(temp, join(dir, name))
+      } catch (error) {
+        await rm(temp, { recursive: true, force: true })
+        throw error
       }
       // An old set, and a part that a crash left.
       for (const entry of entries) {

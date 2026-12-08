@@ -265,8 +265,8 @@ export type Sandbox = {
    * Writes a skill set into the skill folder of the run, as `<hash>/`, and
    * returns its path in the container (decision 0004). The service writes it
    * on the host, and the container mounts it read-only, so code of the run
-   * cannot change it. A set with the same hash stays as it is, and each other
-   * set in the folder goes. A path that is absolute, or has an empty, `.` or
+   * cannot change it. Each call writes the set again, also with the same
+   * hash, and each other set in the folder goes. A path that is absolute, or has an empty, `.` or
    * `..` part, is a `bad_path` error. A sandbox made without `skills` has no
    * skill folder: `no_sandbox`. Two calls for one run must not overlap.
    */

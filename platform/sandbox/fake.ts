@@ -136,7 +136,7 @@ export type FakeSandbox = Sandbox & {
   grow(runId: string, bytes: number): void
   /** The free bytes of the disk. Default: far more than any limit. */
   setFreeDisk(bytes: number): void
-  /** The skill set in the skill folder of a run, by its path in the container. */
+  /** The skill set in the skill folder of a run, by its container path. */
   skillSet(
     runId: string,
   ): { path: string; files: readonly SkillSetFile[] } | undefined
