@@ -65,11 +65,15 @@ export function RunStage({
   onShow,
 }: {
   runId: string
-  /** Runs when a new run comes to the front. */
+  /** Runs when a swap brings a new run to the front. */
   onShow?: (runId: string) => void
 }) {
   const [current, setCurrent] = React.useState(target)
+  // Only a swap counts: a new onShow alone must not report the run again.
+  const shown = React.useRef(current)
   React.useEffect(() => {
+    if (shown.current === current) return
+    shown.current = current
     onShow?.(current)
   }, [current, onShow])
   const runIds = current === target ? [target] : [current, target]

@@ -5,6 +5,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useRouter,
 } from "@tanstack/react-router"
 import * as React from "react"
 
@@ -206,10 +207,16 @@ const runRoute = createRoute({
   component: function RunRoute() {
     const { runId } = runRoute.useParams()
     const navigate = runRoute.useNavigate()
+    const router = useRouter()
     const onMove = React.useCallback(
-      (next: string) =>
-        void navigate({ params: { runId: next }, replace: true }),
-      [navigate],
+      (next: string) => {
+        // The swap can come late. A move that the owner started since then
+        // wins, so the link moves only while the page is still this run.
+        const { status, location } = router.state
+        if (status !== "idle" || location.pathname !== `/runs/${runId}`) return
+        void navigate({ params: { runId: next }, replace: true })
+      },
+      [navigate, router, runId],
     )
     // The loader fetched the row. One page per thread, so a follow-up swaps
     // in place, and a run of another thread gets a new page.
