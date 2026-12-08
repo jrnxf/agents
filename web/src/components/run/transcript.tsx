@@ -79,7 +79,9 @@ function SentAttachment({ file }: { file: SentFile }) {
     <MessageAttachment
       data={{
         type: "file",
-        url: image ? `/api/attachments/${encodeURIComponent(file.id)}` : null,
+        url: image
+          ? (file.preview ?? `/api/attachments/${encodeURIComponent(file.id)}`)
+          : null,
         mediaType: image ? "image/*" : "",
         filename: file.name,
       }}
@@ -106,11 +108,14 @@ function UserMessage({
   note,
   files,
   skills,
+  failure,
 }: {
   text: string
   note?: string
   files?: SentFile[]
   skills: ReadonlySet<string>
+  /** Why the message did not go, with its retry. */
+  failure?: React.ReactNode
 }) {
   const call = skillCall(text, skills)
   const body = call === null ? text : call.rest
@@ -141,6 +146,7 @@ function UserMessage({
       {note !== undefined && (
         <p className="text-xs text-muted-foreground">{note}</p>
       )}
+      {failure}
     </Message>
   )
 }
@@ -161,10 +167,13 @@ function useSkillNames(
   runId: string,
   queued: boolean,
   items: readonly TranscriptItem[],
+  outgoing: Outgoing | undefined,
 ): ReadonlySet<string> {
-  const slash = items.some(
-    (item) => item.type === "user" && item.text.startsWith("/"),
-  )
+  // A follow-up with a skill reads the list now, so its chip shows when the
+  // new run swaps in.
+  const slash =
+    outgoing?.skill != null ||
+    items.some((item) => item.type === "user" && item.text.startsWith("/"))
   const { data } = useQuery({
     ...skillsQuery({ runId }),
     enabled: slash && !queued,
@@ -214,6 +223,19 @@ function FailureRow({
 }
 
 /**
+ * A message that the service does not have yet, or that it refused. It
+ * shows where the service will show it, in the same shape.
+ */
+export type Outgoing = {
+  text: string
+  /** The skill that the text calls, from the composer. */
+  skill: string | null
+  files: SentFile[]
+  /** Why the send failed, with a retry. Null while it is on its way. */
+  failure: React.ReactNode | null
+}
+
+/**
  * AI Elements: Conversation, on Message Scroller. The scroller follows the
  * newest reply while the view is at the end, and stops when the owner
  * scrolls up.
@@ -229,6 +251,7 @@ export function Transcript({
   active,
   registerAnchor,
   tail,
+  outgoing,
   className,
 }: {
   /** The run whose skill list gives the chips (spec 5.4). */
@@ -250,6 +273,8 @@ export function Transcript({
   registerAnchor: RegisterAnchor
   /** What shows after the turns, as the hold of a queued run. */
   tail?: React.ReactNode
+  /** A message on its way, after everything else. */
+  outgoing?: Outgoing
   className?: string
 }) {
   const rows = rowsOf(items)
@@ -261,7 +286,7 @@ export function Transcript({
   )
   const last = rows[at]?.type === "reply" ? rows[at] : undefined
   const thinkingAlone = thinking && last === undefined
-  const skills = useSkillNames(runId, queued, items)
+  const skills = useSkillNames(runId, queued, items, outgoing)
   return (
     <Conversation className={cn("@container/tr", className)}>
       <ConversationContent label="Run transcript">
@@ -312,6 +337,20 @@ export function Transcript({
           </ConversationItem>
         ))}
         {tail && <ConversationItem id="tail">{tail}</ConversationItem>}
+        {outgoing !== undefined && (
+          <ConversationItem id="outgoing">
+            <UserMessage
+              text={outgoing.text}
+              {...(outgoing.files.length > 0 ? { files: outgoing.files } : {})}
+              skills={
+                outgoing.skill === null
+                  ? skills
+                  : new Set([...skills, outgoing.skill])
+              }
+              failure={outgoing.failure}
+            />
+          </ConversationItem>
+        )}
         {thinkingAlone && (
           <ConversationItem id="thinking">
             <Message from="assistant">

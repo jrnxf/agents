@@ -306,6 +306,11 @@ export function buildSandboxQueryOptions(
     tools: builtinTools(container.network),
     // The Skill tool loads them. `skills` alone does not (M4 3.1).
     skills: "all",
+    // The skills of the agent project, as one plugin in the skill folder
+    // (decision 0004). `skills: "all"` covers them too.
+    ...(container.plugin && {
+      plugins: [{ type: "local" as const, path: container.plugin.path }],
+    }),
     permissionMode: "default",
     mcpServers: wrapTools({
       agent,

@@ -9,7 +9,7 @@ import {
   type NetworkLevel,
 } from "../sandbox/network"
 import { schedulePeriodMs } from "../triggers/slots"
-import { agentIdPattern } from "./ids"
+import { agentIdPattern, skillNamePattern } from "./ids"
 import {
   fixIssueLabel,
   issueLabelTriggers,
@@ -118,6 +118,12 @@ export type WorkspaceDefinition = {
    * as the model of a run (`runModels`). Ids or aliases.
    */
   models?: readonly string[]
+  /**
+   * The skills of the agent project that each run loads, by the name of
+   * their folder in `skills/` beside the agents folder. `claude` gets them
+   * as one plugin, so a run calls each as `shared:<name>`. Default: none.
+   */
+  skills?: readonly string[]
 }
 
 export type Workspace = Readonly<{
@@ -129,6 +135,8 @@ export type Workspace = Readonly<{
   limits: Readonly<WorkspaceLimits>
   /** The model ids of `models`, with each alias resolved. */
   models: readonly string[]
+  /** The names of the skills of the agent project that each run loads. */
+  skills: readonly string[]
 }>
 
 // The image that `agents sandbox build` and `agents sandbox ensure` make.
@@ -290,6 +298,7 @@ function resolveWorkspace(
     image = defaultImage,
     egress = [],
     models = [],
+    skills = [],
     maxNetwork = DEFAULT_NETWORK,
   } = workspace
   if (repository !== undefined && !repositoryPattern.test(repository)) {
@@ -327,6 +336,7 @@ function resolveWorkspace(
     ]),
   ) as WorkspaceLimits
   for (const model of models) assertPricedModel(id, "workspace.models", model)
+  assertSkillNames(id, skills)
   return Object.freeze({
     ...(repository === undefined ? {} : { repository }),
     image,
@@ -334,7 +344,28 @@ function resolveWorkspace(
     maxNetwork,
     limits: Object.freeze(limits),
     models: Object.freeze([...new Set(models.map(resolveModel))]),
+    skills: Object.freeze([...skills]),
   })
+}
+
+function assertSkillNames(id: string, skills: unknown): void {
+  if (!Array.isArray(skills)) {
+    fail(id, "workspace.skills", "it must be a list of skill names")
+  }
+  const seen = new Set<unknown>()
+  for (const name of skills) {
+    if (typeof name !== "string" || !skillNamePattern.test(name)) {
+      fail(
+        id,
+        "workspace.skills",
+        `${JSON.stringify(name)} is not a skill name: 1 to 64 of a-z, 0-9 and -`,
+      )
+    }
+    if (seen.has(name)) {
+      fail(id, "workspace.skills", `the skill ${name} is in the list twice`)
+    }
+    seen.add(name)
+  }
 }
 
 function assertBudget(definition: AgentDefinition): void {
