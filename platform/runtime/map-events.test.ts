@@ -12,8 +12,7 @@ import { createEventMapper, initialMapperState } from "./map-events"
 import { streamOutcome } from "./runner"
 
 import type { SDKMessage, TerminalReason } from "@anthropic-ai/claude-agent-sdk"
-
-import type { PlatformEvent, ResultEvent } from "./events"
+import type { PlatformEvent, ResultEvent } from "@jrnxf/agents/chat/protocol"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 

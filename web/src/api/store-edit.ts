@@ -7,7 +7,7 @@ import { parse, printParseErrorCode, type ParseError } from "jsonc-parser"
 
 import { sizeWords } from "./agent-view"
 
-import type { Json } from "@platform/runtime/events"
+import type { Json } from "@jrnxf/agents/chat/protocol"
 
 /** A JSON value, as the store holds it. */
 export type StoreJson = Json

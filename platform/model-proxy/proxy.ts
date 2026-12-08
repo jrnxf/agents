@@ -61,9 +61,13 @@ import { runModels, type Agent, type Pool } from "../define"
 import { MissingCredentialError, type Credentials } from "../runtime/env"
 import { MODEL_API_HOST } from "../sandbox/hosts"
 
+import type {
+  RateLimitSampleEvent,
+  ServiceLineEvent,
+} from "@jrnxf/agents/chat/protocol"
+
 import type { LiveSpend } from "../budget/rules"
 import type { Db } from "../db/pool"
-import type { RateLimitSampleEvent, ServiceLineEvent } from "../runtime/events"
 import type { NetworkLevel } from "../sandbox/network"
 
 /** The file name of the socket of the model proxy in the socket folder. */

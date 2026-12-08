@@ -23,11 +23,12 @@ import { HttpError, type Route, type RouteContext } from "../router"
 import { toolLimitSec, toolOutputFormat } from "../tool-output"
 import { uuidPattern } from "./runs"
 
+import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
 import type { Executor, ExecutorNotice } from "../../runs/executor"
 import type { LiveBuffer } from "../../runs/live-buffer"
-import type { StoredEvent } from "../../runtime/events"
 import type {
   ApiLiveFrame,
   ApiLiveRun,

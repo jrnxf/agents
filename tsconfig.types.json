@@ -14,7 +14,6 @@
     "platform/define/index.ts",
     "platform/tools/index.ts",
     "platform/mail/index.ts",
-    "platform/testing/index.ts",
-    "chat/server/index.ts"
+    "platform/testing/index.ts"
   ]
 }

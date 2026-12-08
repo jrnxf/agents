@@ -52,13 +52,14 @@ import failingTool, {
 import { writeHungPodman } from "@/tests/support/hung-podman"
 import { fakeMirrors } from "@/tests/support/mirrors"
 
+import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type {
   ApiError,
   RetryRunResponse,
   RunDetailResponse,
 } from "../http/api-types"
 import type { Registry } from "../registry"
-import type { StoredEvent } from "../runtime/events"
 
 const origin = "https://agents.example.com"
 const config = loadConfig({

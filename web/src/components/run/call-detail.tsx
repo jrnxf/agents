@@ -1,11 +1,17 @@
+import {
+  bashView,
+  builtinDiff,
+  diffView,
+  formatStepDuration,
+  isBuiltinStep,
+  terminalView,
+  type DiffView,
+  type StreamStep,
+} from "@jrnxf/agents/chat/client"
+
 import { DiffBlock } from "./diff-block"
 import { IoBlock, inputText, showsError } from "./steps"
 import { TerminalBlock } from "./terminal-block"
-import { bashView, builtinDiff, isBuiltinStep } from "@/api/builtin-steps"
-import { diffView, terminalView, type DiffView } from "@/api/steps"
-import { formatStepDuration } from "@/api/transcript"
-
-import type { StreamStep } from "@/api/sse"
 
 /** The time of a call. A call of a few milliseconds must not read as no time. */
 export function callDuration(ms: number | null): string {

@@ -19,7 +19,7 @@ import type {
   StepStartEvent,
   StoredEvent,
   ToolResultEvent,
-} from "../../platform/runtime/events"
+} from "../protocol"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 

@@ -31,7 +31,7 @@ import type {
   StoredEventBody,
   TokenCounts,
   ToolOutputEvent,
-} from "../../platform/runtime/events"
+} from "../protocol"
 
 export type MapperState = {
   nextSeq: number

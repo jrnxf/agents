@@ -53,7 +53,8 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import type { PlatformEvent } from "@/platform/runtime/events"
+import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { RunOutcome } from "@/platform/runtime/runner"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
