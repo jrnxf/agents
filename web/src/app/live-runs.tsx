@@ -21,6 +21,7 @@ export function LiveRunsProvider({ children }: { children: React.ReactNode }) {
         runId: run.id,
         agentId: run.agentId,
         chain: run.chain,
+        continues: run.continues,
       }),
     // A snapshot after a gap: any run may have ended unseen.
     () => runChanged(client),

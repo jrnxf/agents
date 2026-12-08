@@ -5,7 +5,9 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useRouter,
 } from "@tanstack/react-router"
+import * as React from "react"
 
 import {
   agentQuery,
@@ -20,6 +22,7 @@ import {
   sourceQuery,
   storeQuery,
   usageQuery,
+  useSuspenseRun,
 } from "@/api/queries"
 import {
   HomeSkeleton,
@@ -40,7 +43,7 @@ import {
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
 import { MachineScreen } from "@/routes/machine"
-import { RunPage, ThreadPage, threadRunOf } from "@/routes/run"
+import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
 import { SettingsScreen } from "@/routes/settings"
@@ -203,7 +206,22 @@ const runRoute = createRoute({
   ),
   component: function RunRoute() {
     const { runId } = runRoute.useParams()
-    return <RunPage runId={runId} />
+    const navigate = runRoute.useNavigate()
+    const router = useRouter()
+    const onMove = React.useCallback(
+      (next: string) => {
+        // The swap can come late. A move that the owner started since then
+        // wins, so the link moves only while the page is still this run.
+        const { status, location } = router.state
+        if (status !== "idle" || location.pathname !== `/runs/${runId}`) return
+        void navigate({ params: { runId: next }, replace: true })
+      },
+      [navigate, router, runId],
+    )
+    // The loader fetched the row. One page per thread, so a follow-up swaps
+    // in place, and a run of another thread gets a new page.
+    const { data } = useSuspenseRun(runId)
+    return <RunLinkPage key={data.run.chain} runId={runId} onMove={onMove} />
   },
 })
 

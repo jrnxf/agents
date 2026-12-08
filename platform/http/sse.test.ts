@@ -919,6 +919,7 @@ describe("GET /api/events", () => {
       chain: running.id,
       threadTitle: "Echo test",
       threadRuns: 1,
+      continues: null,
     })
     client.close()
   })
