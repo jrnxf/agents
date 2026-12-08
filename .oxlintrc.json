@@ -151,6 +151,10 @@
       "rules": { "agents/podman-boundary": "off" }
     },
     {
+      "files": ["chat/**"],
+      "rules": { "agents/chat-wall": "error" }
+    },
+    {
       "files": ["platform/**/*.ts", "scripts/**/*.ts"],
       "rules": { "agents/no-raw-sql": "error" }
     },

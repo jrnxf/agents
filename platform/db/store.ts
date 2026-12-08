@@ -7,8 +7,9 @@ import { and, asc, eq, sql } from "drizzle-orm"
 import { run, type Db } from "./pool"
 import { agentStore } from "./schema"
 
+import type { Json } from "@jrnxf/agents/chat/protocol"
+
 import type { StoreEntry, ToolStore } from "../define"
-import type { Json } from "../runtime/events"
 
 /** Who wrote a value last. Null for a row from before migration 0018. */
 export type StoreWriter = "owner" | "agent"

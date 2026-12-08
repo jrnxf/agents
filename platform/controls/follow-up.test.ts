@@ -45,10 +45,11 @@ import {
 import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool"
 import { fakeMirrors } from "@/tests/support/mirrors"
 
+import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { ApiError } from "../http/api-types"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
-import type { PlatformEvent } from "../runtime/events"
 import type {
   ResumeRunInput,
   RunHandle,

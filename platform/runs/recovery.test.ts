@@ -58,8 +58,6 @@ import writeAgent, {
 import { hookedDb } from "@/tests/support/faulty-db"
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
-
-import type { Registry } from "../registry"
 import type {
   AttachmentRef,
   JsonObject,
@@ -67,7 +65,9 @@ import type {
   RunStartEvent,
   StoredEvent,
   StoredEventBody,
-} from "../runtime/events"
+} from "@jrnxf/agents/chat/protocol"
+
+import type { Registry } from "../registry"
 import type {
   ResumeRunInput,
   RunHandle,

@@ -17,10 +17,11 @@ import { readHeldSteer, readSteerIds } from "../db/steers"
 import { isTerminalState } from "../runs/lifecycle"
 import { RunNotLiveError } from "../runtime/runner"
 
+import type { NoteEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Attachments } from "../attachments/service"
 import type { Db } from "../db/pool"
 import type { Executor } from "../runs/executor"
-import type { NoteEvent } from "../runtime/events"
 
 export type SteerFailure =
   | "bad_request"

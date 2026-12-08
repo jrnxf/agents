@@ -63,9 +63,10 @@ import {
   type CopyRefusal,
 } from "./workspace-copy"
 
+import type { Json, StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../db/pool"
 import type { Registry } from "../registry"
-import type { Json, StoredEvent } from "../runtime/events"
 import type { Sandbox } from "../sandbox"
 
 export { overDiskLimit } from "./workspace-copy"
