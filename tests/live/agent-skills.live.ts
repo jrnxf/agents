@@ -44,7 +44,11 @@ import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, type RunRecord } from "@/platform/db/runs"
 import { defineAgent, manual, type Agent } from "@/platform/define"
-import { readAgentSkill, type AgentSkill } from "@/platform/runs/agent-skills"
+import {
+  pluginFolder,
+  readAgentSkill,
+  type AgentSkill,
+} from "@/platform/runs/agent-skills"
 import { REPO_DIR } from "@/platform/runtime/sandboxed"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -222,6 +226,10 @@ test("an agent that opted in runs shared:<name> beside the repository skill of t
   expect(run.state).toBe("succeeded")
   expect(init.skills).toContain(`shared:${skill}`)
   expect(init.skills).toContain(skill)
+  // The init check finds the plugin by its name and its folder.
+  expect(init.plugins).toContainEqual(
+    expect.objectContaining({ name: "shared", path: pluginFolder }),
+  )
   // `disable-model-invocation` keeps a skill in the init frame. The init
   // frame leaves out a `user-invocable: false` skill, but the model still
   // sees it, so the init check must not expect it.

@@ -10,10 +10,9 @@ An agent project keeps skills that its agents share, such as a test-first skill.
 
 The platform writes the skills that an agent names in `workspace.skills` into the volume of each run, as one local plugin named `shared`, and passes its path with the SDK option `plugins`.
 
-- The folder is `/work/.agent-skills/<hash>/`. It holds `.claude-plugin/plugin.json` and `skills/<name>/`. The hash covers the names and the bytes of the skill set. A follow-up copies the volume of the run before it, so a changed set gets a new folder, and only that folder is passed. A skill that the owner removed does not load from the old one.
-- A marker file is written last. A folder with the marker is not written again, so a resume costs one read.
+- The folder is `/work/.agent-skills/`. It holds `.claude-plugin/plugin.json` and `skills/<name>/`. Each start removes the folder and writes it again from the registry, in one step. A follow-up copies the volume of the run before it, and code of that run can leave a link, a changed file or a skill that the owner removed there. The removal follows no link, so a link into the work tree takes no skill file.
 - `claude` names each skill `shared:<name>`. A skill of the repository with the same name stays a separate skill, so no clash rule is needed in code.
-- The init check fails a run whose init frame lacks a `shared:<name>` of the set. So a `claude` update that stops the load fails the run at its start, with no silent run without skills.
+- The init check fails a run whose init frame lacks the plugin `shared` at its folder, or a `shared:<name>` of the set. So a `claude` update that stops the load fails the run at its start, with no silent run without skills.
 - An agent with no skills gets the options of a run before this change.
 
 The check on 2026-12-08 ran `claude` 2.1.332 in the sandbox with a plugin in the volume. The init frame listed the plugin, `shared:marker-skill` and the repository skill `marker-skill`. `skills: "all"` covered the plugin skill. `settingSources: ["project"]` and `strictMcpConfig` left it loaded. `/shared:marker-skill` gave the model the text of the plugin skill, and `/marker-skill` the text of the repository skill. The SDK did not read the path on the host.

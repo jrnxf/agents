@@ -251,6 +251,40 @@ test(
   TIMEOUT_MS,
 )
 
+// The plugin folder of the skills of an agent (decision 0004). The bug: a
+// follow-up copies a volume where code of the run made the folder a link
+// into the repository, and the skill files land in the work tree.
+test(
+  "replaceFolder removes a link at the folder and writes nothing through it",
+  async () => {
+    const runId = testRunId()
+    const dir = "/work/.agent-skills"
+    const files = [{ path: "skills/tdd/SKILL.md", bytes: text("new\n") }]
+    try {
+      await sandbox.create(runId, spec)
+      await runToEnd(
+        sandbox,
+        runId,
+        "mkdir -p /work/repo/files && echo keep > /work/repo/files/old && ln -s /work/repo/files /work/.agent-skills",
+      )
+      await sandbox.replaceFolder(runId, dir, files)
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          "test ! -L /work/.agent-skills && cat /work/.agent-skills/skills/tdd/SKILL.md && ls -A /work/repo/files && ls -A /work/.agent-skills",
+        ),
+      ).toMatchObject({ exitCode: 0, output: "new\nold\nskills\n" })
+      await expect(
+        sandbox.replaceFolder(runId, dir, [{ path: "../x", bytes: text("") }]),
+      ).rejects.toMatchObject({ code: "bad_path" })
+    } finally {
+      await sandbox.remove(runId)
+    }
+  },
+  TIMEOUT_MS,
+)
+
 // The file of a steer that the owner took back leaves the sandbox
 // (interactive session spec 5.5). The bug: "a removed steer's file stays
 // readable in /work/attachments".
