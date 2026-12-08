@@ -202,15 +202,17 @@ export type ApiSkill = {
 /**
  * `repositorySkills` says why the list holds skills of the repository or
  * not: `listed` (read at `commit`), `at_start` (an agent with no fixed
- * repository, before its run), `no_repository` (a run with no repository) or
- * `no_mirror` (the service reads no repository). The commit is null unless
- * the skills are `listed`.
+ * repository, before its run), `no_repository` (an ended run with no
+ * repository) or `no_mirror` (the service reads no
+ * repository). The commit is null unless the skills are `listed`.
  */
-export type SkillsResponse = {
-  commit: string | null
-  repositorySkills: "listed" | "at_start" | "no_repository" | "no_mirror"
-  skills: ApiSkill[]
-}
+export type SkillsResponse =
+  | { commit: string; repositorySkills: "listed"; skills: ApiSkill[] }
+  | {
+      commit: null
+      repositorySkills: "at_start" | "no_repository" | "no_mirror"
+      skills: ApiSkill[]
+    }
 
 // A repository that the GitHub App reaches, for the picker (M4 6.15).
 export type ApiRepository = {

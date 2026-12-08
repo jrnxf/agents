@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { createRun } from "../db/runs"
+import { createRun, moveRun } from "../db/runs"
 import { insertWorkspace } from "../db/workspaces"
 import { createSkillLists, type SkillList } from "./skills"
 import { slashRule } from "./slash"
@@ -168,7 +168,8 @@ test("with no mirror, the list of an ended run and of its agent hold the skills 
 })
 
 // Bug: a run with no repository loses the skills of its agent at its end,
-// as above, and its live menu said that the repository comes with the run.
+// as above. And a list read before the open of the workspace said "no
+// repository" for good, though the open can still pick one.
 test("a run with no repository keeps the skills of its agent after its end", async () => {
   const anyRepository = defineAgent({
     ...agent,
@@ -197,8 +198,40 @@ test("a run with no repository keeps the skills of its agent after its end", asy
       { name: "shared:tdd", description: "The skill tdd.", source: "agent" },
     ],
   }
-  await lists.open(run.id, anyRepository)
+  await expect(lists.ofRun(run.id)).rejects.toMatchObject({
+    reason: "no_repository",
+  })
+  await moveRun(db, run.id, "cancelled")
   expect(await lists.ofRun(run.id)).toEqual(agentOnly)
-  lists.close(run.id)
-  expect(await lists.ofRun(run.id)).toEqual(agentOnly)
+})
+
+// Bug: the route gave a list for a run whose agent has no workspace, while
+// the slash rule of that run knows no skill.
+test("an agent with no workspace, or none at all, has no list", async () => {
+  const chat = defineAgent({ ...agent, id: "skills-no-workspace" })
+  const { workspace: _, ...noWorkspace } = chat
+  const lists = createSkillLists({
+    db,
+    mirrors: fakeMirrors({ skills: ["marker"] }).mirrors,
+    registry: {
+      getAgent: (id) => (id === chat.id ? noWorkspace : undefined),
+      agentSkills: () => [agentSkill("tdd", true)],
+    },
+  })
+  const run = await createRun(db, {
+    agentId: chat.id,
+    trigger: { kind: "manual" },
+    title: "Skills",
+    pool: "api",
+  })
+  expect([...((await lists.open(run.id, noWorkspace)) ?? [])]).toEqual([])
+  await expect(lists.ofRun(run.id)).rejects.toMatchObject({
+    reason: "no_workspace",
+  })
+  await expect(lists.ofAgent(chat.id)).rejects.toMatchObject({
+    reason: "no_workspace",
+  })
+  await expect(lists.ofAgent("gone")).rejects.toMatchObject({
+    reason: "not_found",
+  })
 })

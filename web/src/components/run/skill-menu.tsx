@@ -72,10 +72,10 @@ export function SkillMenu({
   const sourceKey = JSON.stringify(queryKey)
   // The header reads the list that the Suspense list below fetches, and
   // fetches nothing itself. It names the repository and its skills folder
-  // only while the list can hold skills of the repository.
+  // only once the list holds skills of the repository. The header keeps its
+  // height, so the change moves nothing.
   const { data: known } = useQuery({ ...skillsQuery(source), enabled: false })
-  const readsRepository =
-    known === undefined || known.repositorySkills === "listed"
+  const readsRepository = known?.repositorySkills === "listed"
   // A failed list stays in the cache, and a Suspense query does not fetch it
   // again on mount. So each open of the menu drops a failed list and reads it
   // again: a run with no base commit yet has one a few seconds later.
@@ -152,6 +152,13 @@ export function SkillMenu({
     </div>
   )
 }
+
+// The footer of a list with no skills of the repository says why.
+const unlisted = {
+  at_start: "The repository comes with the run",
+  no_repository: "This run has no repository",
+  no_mirror: "This service reads no skills of a repository",
+} as const
 
 function SkillList({
   ref,
@@ -230,19 +237,15 @@ function SkillList({
   )
 
   const from =
-    data.repositorySkills === "at_start" ? (
-      "The repository comes with the run"
-    ) : data.repositorySkills === "no_repository" ? (
-      "This run has no repository"
-    ) : data.repositorySkills === "no_mirror" || data.commit === null ? (
-      "This service reads no skills of a repository"
-    ) : (
+    data.repositorySkills === "listed" ? (
       <>
         {"runId" in source
           ? "From the base commit "
           : "From the default branch at "}
         <span className="font-mono">{data.commit.slice(0, 7)}</span>
       </>
+    ) : (
+      unlisted[data.repositorySkills]
     )
 
   const option = (skill: ApiSkill, i: number) => (
@@ -285,9 +288,11 @@ function SkillList({
       >
         {skills.length === 0 && (
           <p className="col-span-3 px-2 py-3 text-center text-xs text-muted-foreground">
-            {data.skills.length === 0
-              ? "No skills."
-              : `No skill matches "${query}".`}
+            {data.skills.length > 0
+              ? `No skill matches "${query}".`
+              : data.repositorySkills === "listed"
+                ? "The repository and the agent have no skills."
+                : "No skills."}
           </p>
         )}
         {repositoryEmpty && (
@@ -369,9 +374,8 @@ function errorText(error: unknown): string {
     if (error.status === 404) {
       return "The repository or its commit is not there now."
     }
-    if (error.status === 409) {
-      return "The run has no base commit yet. Try again soon."
-    }
+    // The run has no base commit or no repository yet.
+    if (error.status === 409) return `${error.message} Try again soon.`
     if (error.status === 503) return "The repository is busy. Try again soon."
   }
   return "The skills could not be read."
