@@ -21,9 +21,10 @@ const statusOf = {
 
 async function answer(read: Promise<SkillList>): Promise<Response> {
   try {
-    const { commit, skills } = await read
+    const { commit, repositorySkills, skills } = await read
     const body: SkillsResponse = {
       commit,
+      repositorySkills,
       skills: skills.map(({ name, description, source }) => ({
         name,
         description,

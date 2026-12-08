@@ -201,7 +201,7 @@ The owner adds files with the paperclip menu, by drop or by paste.
 
 `/` in the box opens a menu of the skills of the repository (`.claude/skills/*/SKILL.md` at the base commit of the thread). The Skills button opens the same menu. A picked skill shows as a chip, and the text after it is its argument.
 
-- When the agent names [skills of the project](#skills-of-the-project), the menu shows them after the skills of the repository, in the group "Skills of the agent", as `shared:<name>`. `/shared:tdd fix the parser` calls the skill `tdd` of the project.
+- When the agent names [skills of the project](#skills-of-the-project), the menu shows them after the skills of the repository, in the group "Skills of the agent", as `shared:<name>`. `/shared:tdd fix the parser` calls the skill `tdd` of the project. On a service with no repository mirror, the menu shows only these skills, and its footer says that the service reads no skills of a repository.
 - A message that starts with `/` and a word that is not a skill of the list, such as `/clear`, reaches the model as plain text. The service adds one space before it. No built-in command of `claude` runs.
 - A skill is not in the menu when it has `user-invocable: false`, when its name differs from its folder, or when its name is a built-in command or bundled skill of `claude`, such as `clear`, `compact` or `code-review`. A message that starts with such a name reaches the model as plain text.
 

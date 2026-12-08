@@ -21,10 +21,19 @@ import type { Skill } from "../repo/skills"
 export type ListedSkill = Skill & { source: "repository" | "agent" }
 
 /**
- * The commit is null for an agent with no fixed repository: its list holds
- * only the skills of the agent.
+ * Why a list holds skills of the repository or not. `listed`: they were read
+ * at `commit`. `at_start`: the agent has no fixed repository, and a run gets
+ * one at its start. `no_mirror`: the service has no mirror, so it reads no
+ * repository. With `at_start` and `no_mirror`, the commit is null and the
+ * list holds only the skills of the agent.
  */
-export type SkillList = { commit: string | null; skills: ListedSkill[] }
+export type RepositorySkills = "listed" | "at_start" | "no_mirror"
+
+export type SkillList = {
+  commit: string | null
+  repositorySkills: RepositorySkills
+  skills: ListedSkill[]
+}
 
 export type SkillListFailure =
   | "not_found"
@@ -124,6 +133,7 @@ export function createSkillLists(deps: {
     agentId: string,
     commit: string | null,
     repository: readonly Skill[],
+    repositorySkills: RepositorySkills = "listed",
   ): SkillList {
     const ofAgent = (registry.agentSkills?.(agentId) ?? [])
       .filter((skill) => skill.userInvocable)
@@ -134,6 +144,7 @@ export function createSkillLists(deps: {
       }))
     return {
       commit,
+      repositorySkills,
       skills: [
         ...repository.map(({ name, description }) => ({
           name,
@@ -145,7 +156,11 @@ export function createSkillLists(deps: {
     }
   }
 
-  const agentNames = (agentId: string) => namesOf(listOf(agentId, null, []))
+  // The list of an agent whose repository skills cannot be read.
+  const agentOnly = (agentId: string, reason: RepositorySkills) =>
+    listOf(agentId, null, [], reason)
+  const agentNames = (agentId: string) =>
+    namesOf(agentOnly(agentId, "no_mirror"))
 
   // The list of a run at its base commit, within `ms`.
   async function readRun(
@@ -216,9 +231,10 @@ export function createSkillLists(deps: {
         agent?.workspace !== undefined &&
         agent.workspace.repository === undefined
       ) {
-        return listOf(agentId, null, [])
+        return agentOnly(agentId, "at_start")
       }
       const repository = repositoryOf(agent, agentId)
+      if (mirrors === undefined) return agentOnly(agentId, "no_mirror")
       return forRoute(async () => {
         const commit = await headOf(repository)
         return listOf(
@@ -242,6 +258,9 @@ export function createSkillLists(deps: {
         row?.repository ??
         run.repository ??
         repositoryOf(registry.getAgent(run.agentId), run.agentId)
+      // As at the open: with no mirror, the skills of the agent are the
+      // whole list, also after the end of the run.
+      if (mirrors === undefined) return agentOnly(run.agentId, "no_mirror")
       const commit = row?.baseCommit ?? null
       if (commit === null) {
         throw new SkillListError("no_commit", "The run has no base commit yet.")
@@ -265,7 +284,10 @@ export function createSkillLists(deps: {
       // With no mirror, or no repository, the skills of the agent are the
       // whole list.
       if (mirrors === undefined || repository === undefined) {
-        const list = listOf(agent.id, null, [])
+        const list = agentOnly(
+          agent.id,
+          mirrors === undefined ? "no_mirror" : "at_start",
+        )
         live.set(runId, list)
         return namesOf(list)
       }

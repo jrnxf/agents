@@ -7,7 +7,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun } from "../db/runs"
 import { insertWorkspace } from "../db/workspaces"
-import { createSkillLists } from "./skills"
+import { createSkillLists, type SkillList } from "./skills"
 import { slashRule } from "./slash"
 import { defineAgent, manual } from "@/platform/define"
 import {
@@ -135,4 +135,34 @@ test("the list of a run holds the skills of the repository and of the agent, and
     { name: "marker", description: expect.any(String), source: "repository" },
     { name: "shared:tdd", description: "The skill tdd.", source: "agent" },
   ])
+})
+
+// Bug: on a service with no mirror, the end of a run drops its live list.
+// The transcript chip of "/shared:tdd x" then turns to plain text, and the
+// menu shows an error.
+test("with no mirror, the list of an ended run and of its agent hold the skills of the agent", async () => {
+  const lists = createSkillLists({
+    db,
+    registry: {
+      getAgent: (id) => (id === agent.id ? agent : undefined),
+      agentSkills: (id) => (id === agent.id ? [agentSkill("tdd", true)] : []),
+    },
+  })
+  const run = await createRun(db, {
+    agentId: agent.id,
+    trigger: { kind: "manual" },
+    title: "Skills",
+    pool: "api",
+  })
+  const agentOnly: SkillList = {
+    commit: null,
+    repositorySkills: "no_mirror",
+    skills: [
+      { name: "shared:tdd", description: "The skill tdd.", source: "agent" },
+    ],
+  }
+  expect([...((await lists.open(run.id, agent)) ?? [])]).toEqual(["shared:tdd"])
+  lists.close(run.id)
+  expect(await lists.ofRun(run.id)).toEqual(agentOnly)
+  expect(await lists.ofAgent(agent.id)).toEqual(agentOnly)
 })
