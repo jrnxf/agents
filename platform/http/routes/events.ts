@@ -136,6 +136,7 @@ async function toApiLiveRun(
     chain: thread.chain,
     threadTitle: thread.title,
     threadRuns: thread.runs,
+    continues: run.continues,
   }
 }
 
