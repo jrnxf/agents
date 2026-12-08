@@ -52,14 +52,12 @@ export type QueueOutgoing = {
   onEdit(): void
 }
 
-/** True when the queue has a message to show. */
+/** True when the queue holds a message, apart from one on its way. */
 export function queueShows(
   steers: readonly RunSteer[],
   notes: readonly RunNote[],
-  outgoing: QueueOutgoing | null,
 ): boolean {
   return (
-    outgoing !== null ||
     notes.length > 0 ||
     steers.some((s) => s.status === "queued" || s.status === "held")
   )

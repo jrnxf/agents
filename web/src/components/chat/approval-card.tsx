@@ -40,11 +40,17 @@ export type ApprovalControls = {
   answering: { approvalId: string; decision: ApprovalDecision } | null
   /** Why the last answer did not count, for example an answer came first. */
   answerError: { approvalId: string; message: string } | null
-  /**
-   * A card of the host for an approval of its own kind. Null or undefined
-   * keeps the default card.
-   */
-  card?(approval: StepApproval, anchorRef?: AnchorRef): React.ReactNode
+  /** A card of the host for approvals of its own kind. */
+  card?: HostApprovalCard
+}
+
+/**
+ * A card of the host that replaces the default card for the approvals that
+ * `shows` picks.
+ */
+export type HostApprovalCard = {
+  shows(approval: StepApproval): boolean
+  Card: React.ComponentType<{ approval: StepApproval; anchorRef?: AnchorRef }>
 }
 
 /** The answers of the session for the cards below it. Unset: no buttons. */
@@ -109,8 +115,10 @@ export function ApprovalCard({
   const controls = React.use(ApprovalControlsContext)
   const answer = controls.can === false ? undefined : controls.answer
   const approval = step.approval
-  const custom = approval == null ? null : controls.card?.(approval, anchorRef)
-  if (custom != null) return custom
+  const host = controls.card
+  if (approval != null && host?.shows(approval) === true) {
+    return <host.Card approval={approval} anchorRef={anchorRef} />
+  }
   const id = approval?.id ?? null
   const state = approval?.state ?? "pending"
   const denied = state === "denied"
