@@ -1,4 +1,4 @@
-// The picks of the router (model pick spec 5, 9). 0054_model_picks.sql has
+// The picks of the router (model pick spec 5, 9). 0055_model_picks.sql has
 // the table. The outcome of a pick is the run that points to it, so the
 // report joins the runs and the ticket claims and keeps no outcome table.
 

@@ -102,6 +102,7 @@ import {
 } from "../db/runs"
 import { readSteerIds } from "../db/steers"
 import { createAgentStore } from "../db/store"
+import { recordWorkspaceDisk } from "../db/workspaces"
 import {
   assertRunModel,
   fromSdkName,
@@ -2176,6 +2177,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           limitBytes: diskGb * GIB,
           intervalMs: limits.diskCheckMs ?? DISK_CHECK_MS,
           log,
+          onMeasure: (bytes) => {
+            recordWorkspaceDisk(db, runId, bytes).catch((error: unknown) => {
+              log(
+                `The peak disk of the run ${runId} was not saved: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+              )
+            })
+          },
           onOver: () =>
             breach(
               diskLimitMessage(diskGb),
