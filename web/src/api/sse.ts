@@ -61,16 +61,18 @@ export function cachedChain(client: QueryClient, chain: string): ChainRuns {
     },
     changed: (signal) =>
       new Promise((resolve) => {
+        const done = () => {
+          stop()
+          signal.removeEventListener("abort", done)
+          resolve()
+        }
         const stop = client.getQueryCache().subscribe((event) => {
           if (event.type !== "updated") return
           if (event.query.queryKey[0] !== keys.allRuns[0]) return
-          stop()
-          resolve()
+          done()
         })
-        signal.addEventListener("abort", () => {
-          stop()
-          resolve()
-        })
+        if (signal.aborted) done()
+        else signal.addEventListener("abort", done, { once: true })
       }),
   }
 }

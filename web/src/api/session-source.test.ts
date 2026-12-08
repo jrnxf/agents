@@ -1,8 +1,10 @@
+import {
+  SessionGoneError,
+  type SessionFrame,
+} from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import { chainFrames, type ChainRuns } from "./session-source"
-
-import type { SessionFrame } from "@jrnxf/agents/chat/protocol"
 
 // The stored events of each run, by seq. A run with `ended` sends its end
 // frame after the replay.
@@ -69,5 +71,48 @@ describe("chainFrames", () => {
     expect(
       seen.filter((frame) => frame.type === "live").map((f) => f.segment),
     ).toEqual(["b"])
+  })
+
+  // Bug: a chat whose earlier run is gone (404), keeps failing (5xx) or
+  // hangs shows "This run was not found", or the skeleton for ever, on the
+  // page of its newest run.
+  test("an earlier run that fails or hangs is left out, and the newest run still shows", async () => {
+    const chain = fixedChain(["gone", "failing", "hung", "newest"])
+    async function* frames(
+      url: string,
+      options: { signal: AbortSignal },
+    ): AsyncGenerator<SessionFrame> {
+      const id = url.split("/").at(-2) ?? ""
+      if (id === "gone") throw new SessionGoneError()
+      if (id === "failing") throw new Error("The stream answered 503.")
+      if (id === "hung") {
+        // A request that never answers, until the chat cuts it.
+        await new Promise((resolve) =>
+          options.signal.addEventListener("abort", resolve),
+        )
+        throw new DOMException("The read was cut.", "AbortError")
+      }
+      yield { type: "event", cursor: "1", event: { type: "x" } }
+      yield { type: "live" }
+    }
+
+    const controller = new AbortController()
+    const seen: SessionFrame[] = []
+    for await (const frame of chainFrames(
+      chain,
+      null,
+      controller.signal,
+      frames,
+      { idleMs: 20, tries: 2, retryMs: 0, atOnce: 3 },
+    )) {
+      seen.push(frame)
+      if (frame.type === "live") break
+    }
+    controller.abort()
+
+    expect(
+      seen.flatMap((frame) => (frame.type === "event" ? [frame.cursor] : [])),
+    ).toEqual(["newest:1"])
+    expect(seen.at(-1)).toEqual({ type: "live", segment: "newest" })
   })
 })
