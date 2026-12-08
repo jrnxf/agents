@@ -164,7 +164,9 @@ function SkillList({
     ...matches.filter((skill) => skill.source === "agent"),
   ]
   const agentStart = skills.findIndex((skill) => skill.source === "agent")
+  // Only a list that read the repository can say it has no skills.
   const repositoryEmpty =
+    data.repositorySkills === "listed" &&
     query === "" &&
     agentStart === 0 &&
     !data.skills.some((skill) => skill.source === "repository")
@@ -216,8 +218,10 @@ function SkillList({
   )
 
   const from =
-    data.commit === null ? (
+    data.repositorySkills === "at_start" ? (
       "The repository comes with the run"
+    ) : data.repositorySkills === "no_mirror" || data.commit === null ? (
+      "This service reads no skills of a repository"
     ) : (
       <>
         {"runId" in source
@@ -252,8 +256,9 @@ function SkillList({
       </span>
     </div>
   )
-  // Two dashes: no skill name gives this id to an option.
-  const agentHeaderId = `${listId}--group-agent`
+  // An id of its own: an option id holds a skill name, which can be any
+  // text after the list id.
+  const agentHeaderId = React.useId()
 
   return (
     <>
