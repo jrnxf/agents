@@ -41,8 +41,12 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      # Only the browser. The runner image has the libraries of Chrome, and an
+      # apt install of the Playwright system packages (`--with-deps`) can hang
+      # on the mirror past the time limit of the job. No test compares
+      # screenshots, so the fonts of that list are not needed.
       - name: Install Chromium for Playwright
-        run: bunx --bun playwright install --with-deps chromium
+        run: bunx --bun playwright install chromium
 
       - run: bun run check
 
