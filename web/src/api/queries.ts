@@ -68,6 +68,7 @@ import type {
 
 import type { FeedQuery } from "./feed-view"
 import type { TicketsData } from "./tickets-view"
+import type { SentFile } from "./transcript"
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -613,13 +614,24 @@ export function useBudgetOverride(runId: string) {
 }
 
 /**
+ * A message of the composer: the request, and what its bubble shows until
+ * the service has it. The skill and the files go only to the bubble: the
+ * text starts with the skill call, and the request names the files by id.
+ */
+export type SentMessage<Request> = {
+  request: Request
+  skill: string | null
+  files: SentFile[]
+}
+
+/**
  * Sends a message into a run: a steer for a running run, a note for a
  * waiting run. The run stream brings the stored event, so no query loads
  * again.
  */
 export function useSteerRun(runId: string) {
   return useMutation({
-    mutationFn: (request: SteerRunRequest) =>
+    mutationFn: ({ request }: SentMessage<SteerRunRequest>) =>
       api.post<SteerRunResponse>(
         `/api/runs/${encodeURIComponent(runId)}/steer`,
         request,
@@ -663,7 +675,7 @@ export function useSendNow(runId: string) {
 export function useFollowUp(runId: string) {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: (request: FollowUpRequest) =>
+    mutationFn: ({ request }: SentMessage<FollowUpRequest>) =>
       api.post<FollowUpResponse>(
         `/api/runs/${encodeURIComponent(runId)}/follow-up`,
         request,

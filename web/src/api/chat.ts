@@ -116,6 +116,27 @@ export function chatPullRequest(
   return { ...found, title, openedIn: linkOf(opener.run), updatedIn }
 }
 
+/**
+ * The divider above a follow-up: "Follow-up · Run #43 · Tue 15:37". A run
+ * number counts the runs of the agent in all its threads, so the numbers of
+ * one thread can skip. The divider names no run above. A follow-up that the
+ * service did not make yet has no number.
+ */
+export function followUpMarker(
+  run: {
+    number: number | null
+    startedAt: string | null
+    createdAt: string
+  },
+  now: number,
+): string {
+  return [
+    "Follow-up",
+    ...(run.number === null ? [] : [`Run #${run.number}`]),
+    timeLabel(run.startedAt ?? run.createdAt, now),
+  ].join(" · ")
+}
+
 /** "You cancelled run #43", "Run #43 failed · the reason", or null. */
 function endMarker(run: ApiRun): string | null {
   if (run.state === "cancelled") return `You cancelled run #${run.number}`
@@ -198,13 +219,7 @@ export function chatTranscript(input: {
       items.push({
         type: "marker",
         id: own ? "followup" : `${run.id}:followup`,
-        // A run number counts the runs of the agent in all its threads, so
-        // the numbers of one thread can skip. The divider names no run above.
-        text: [
-          "Follow-up",
-          `Run #${run.number}`,
-          timeLabel(run.startedAt ?? run.createdAt, now),
-        ].join(" · "),
+        text: followUpMarker(run, now),
         ...(own ? {} : { link: linkOf(run) }),
       })
     }
