@@ -36,4 +36,7 @@ export const keys = {
   schedule: ["schedule"] as const,
   // The lists, claims and blocker cards of the ticket loop, in one query.
   tickets: ["tickets"] as const,
+  // The router's pick for one task of the start form (model pick spec 10).
+  modelPick: (agentId: string, repository: string, input: string) =>
+    ["model-pick", agentId, repository, input] as const,
 }
