@@ -165,13 +165,17 @@ const runMinutes: Bound = { default: 60, max: 60 }
  * router picks its model and effort from `runModels(agent)` for its task.
  */
 export type ModelPickDefinition = {
-  /** The model of the router. It runs on the host. Default: haiku. */
+  /** The model of the router. It runs on the host. Default: sonnet. */
   router?: string
   /** Text for the router on when each model fits this agent. */
   guide?: string
 }
 
 export type ModelPickConfig = Readonly<{ router: string; guide?: string }>
+
+// Sonnet as router agreed with Opus on 13 of 14 real tasks, Haiku on 9
+// (model pick spec 5), and it answered faster than Haiku.
+export const DEFAULT_ROUTER_MODEL = "sonnet"
 
 // The router reads the guide in its prompt, so it stays short.
 const guideLimit = 2000
@@ -484,7 +488,7 @@ function resolveModelPick(
       "the agent allows one model, so there is nothing to pick. Add models to workspace.models",
     )
   }
-  const router = modelPick.router ?? "haiku"
+  const router = modelPick.router ?? DEFAULT_ROUTER_MODEL
   assertPricedModel(id, "modelPick.router", router)
   const { guide } = modelPick
   if (guide !== undefined) {
