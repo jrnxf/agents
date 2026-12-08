@@ -252,7 +252,8 @@ function SkillList({
       </span>
     </div>
   )
-  const agentHeaderId = `${listId}-agent`
+  // Two dashes: no skill name gives this id to an option.
+  const agentHeaderId = `${listId}--group-agent`
 
   return (
     <>
@@ -266,7 +267,7 @@ function SkillList({
         {skills.length === 0 && (
           <p className="col-span-3 px-2 py-3 text-center text-xs text-muted-foreground">
             {data.skills.length === 0
-              ? "The repository has no skills."
+              ? "No skills."
               : `No skill matches "${query}".`}
           </p>
         )}

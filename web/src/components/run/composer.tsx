@@ -110,7 +110,7 @@ type Upload = {
 }
 
 // The text before the caret ends with a slash word: "/", "/rev".
-const SLASH_WORD = /(?:^|\s)\/([\w-]*)$/
+const SLASH_WORD = /(?:^|\s)\/([\w:-]*)$/
 
 /** The text that the send carries: the skill call first (spec 5.4). */
 function messageText(skill: string | null, text: string): string {
@@ -426,7 +426,7 @@ export function Composer({
     (picked: ApiSkill) => {
       const node = field.current
       const caret = node?.selectionStart ?? text.length
-      const before = text.slice(0, caret).replace(/(^|\s)\/[\w-]*$/, "$1")
+      const before = text.slice(0, caret).replace(/(^|\s)\/[\w:-]*$/, "$1")
       const after = text.slice(caret)
       setText((before + after).replace(/^\s+/, ""))
       setSkill(picked.name)

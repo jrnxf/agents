@@ -128,6 +128,9 @@ test("the list of a run holds the skills of the repository and of the agent, and
   expect([...names]).toEqual(["marker", "shared:tdd"])
   expect(slashRule("/shared:tdd x", names)).toBe("/shared:tdd x")
   expect(slashRule("/shared:helper x", names)).toBe(" /shared:helper x")
+  // The skills of the agent do not come from the mirror, so a failed read
+  // of the repository leaves them to the slash rule.
+  expect([...lists.ofAgentOnly(agent.id)]).toEqual(["shared:tdd"])
   expect((await lists.ofRun(run.id)).skills).toEqual([
     { name: "marker", description: expect.any(String), source: "repository" },
     { name: "shared:tdd", description: "The skill tdd.", source: "agent" },

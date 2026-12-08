@@ -2228,13 +2228,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // is known after the open. A first message that `claude` must not run
       // as a command is stored as text before the first query.
       const skillNames = await skillLists.open(runId, entry)
+      // A list that could not be read still holds the skills of the agent,
+      // which do not come from the mirror.
+      const ruleNames = skillNames ?? skillLists.ofAgentOnly(entry.id)
       const now = clock()
       let firstInput = run.input
       if (resume === null && typeof firstInput === "string") {
         const escaped = escapedInput(
           entry,
           { now, input: firstInput, runNumber: run.number },
-          skillNames ?? new Set(),
+          ruleNames,
         )
         if (escaped !== firstInput) {
           // A list that could not be read escapes every `/`. The stored
@@ -2253,7 +2256,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         typeof run.input === "string" &&
         followUp.startsWith(run.input)
       ) {
-        const escaped = slashRule(run.input, skillNames ?? new Set())
+        const escaped = slashRule(run.input, ruleNames)
         if (escaped !== run.input) {
           if (skillNames !== null) await setRunInput(db, runId, escaped)
           resume = {
