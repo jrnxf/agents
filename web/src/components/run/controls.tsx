@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMatchRoute, useNavigate } from "@tanstack/react-router"
 import * as React from "react"
 
+import { PullRequestCard } from "./pull-request-card"
 import {
   approvalNote,
   nextBaseline,
@@ -242,6 +243,14 @@ export function RunControlsProvider({
           answer: controls.answer,
           answering: controls.answering,
           answerError: controls.answerError,
+          card: (approval, anchorRef) =>
+            approval.pullRequest != null && (
+              <PullRequestCard
+                approval={approval}
+                pullRequest={approval.pullRequest}
+                anchorRef={anchorRef}
+              />
+            ),
         }}
       >
         {children}

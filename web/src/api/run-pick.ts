@@ -27,14 +27,15 @@ export function modelLabel(id: string): string {
 
 /**
  * The skills whose name holds the query, the names that start with it first.
- * The query is the text after the slash, so it never holds a space.
+ * A name of a plugin, `shared:tdd`, also starts with `tdd`. The query is the
+ * text after the slash, so it never holds a space.
  */
 export function filterSkills(skills: ApiSkill[], query: string): ApiSkill[] {
   const q = query.toLowerCase()
   if (q === "") return skills
-  const starts = skills.filter((s) => s.name.startsWith(q))
-  const holds = skills.filter(
-    (s) => !s.name.startsWith(q) && s.name.includes(q),
-  )
+  const startsWith = (s: ApiSkill) =>
+    s.name.startsWith(q) || s.name.slice(s.name.indexOf(":") + 1).startsWith(q)
+  const starts = skills.filter(startsWith)
+  const holds = skills.filter((s) => !startsWith(s) && s.name.includes(q))
   return [...starts, ...holds]
 }

@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/item"
 import { cn } from "@/lib/utils"
 
-import type { StreamStep } from "@jrnxf/agents/chat/client"
+import type { StepApproval, StreamStep } from "@jrnxf/agents/chat/client"
 
 import type { AnchorRef } from "./anchors"
 
@@ -40,6 +40,11 @@ export type ApprovalControls = {
   answering: { approvalId: string; decision: ApprovalDecision } | null
   /** Why the last answer did not count, for example an answer came first. */
   answerError: { approvalId: string; message: string } | null
+  /**
+   * A card of the host for an approval of its own kind. Null or undefined
+   * keeps the default card.
+   */
+  card?(approval: StepApproval, anchorRef?: AnchorRef): React.ReactNode
 }
 
 /** The answers of the session for the cards below it. Unset: no buttons. */
@@ -104,6 +109,8 @@ export function ApprovalCard({
   const controls = React.use(ApprovalControlsContext)
   const answer = controls.can === false ? undefined : controls.answer
   const approval = step.approval
+  const custom = approval == null ? null : controls.card?.(approval, anchorRef)
+  if (custom != null) return custom
   const id = approval?.id ?? null
   const state = approval?.state ?? "pending"
   const denied = state === "denied"
@@ -152,7 +159,7 @@ export function ApprovalCard({
         <ItemContent>
           <ItemTitle>{approval?.question ?? "Allow this call?"}</ItemTitle>
           <ItemDescription className="line-clamp-none">
-            <span className="font-mono text-[0.8125rem] text-foreground">
+            <span className="font-mono text-ui text-foreground">
               {approval?.toolName ?? step.toolName}
             </span>{" "}
             · {approval?.effect || "The agent asks before it runs this tool."}
@@ -160,7 +167,7 @@ export function ApprovalCard({
         </ItemContent>
       </Item>
       {hasFacts && (
-        <dl className="grid grid-cols-[minmax(3.5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-2 border-t px-3.5 py-3 text-[0.8125rem] leading-5">
+        <dl className="grid grid-cols-[minmax(3.5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-2 border-t px-3.5 py-3 text-ui leading-5">
           {fields.map((field) => (
             <React.Fragment key={field.key}>
               <dt className="text-muted-foreground">{field.label}</dt>
