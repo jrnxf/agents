@@ -24,7 +24,11 @@ async function answer(read: Promise<SkillList>): Promise<Response> {
     const { commit, skills } = await read
     const body: SkillsResponse = {
       commit,
-      skills: skills.map(({ name, description }) => ({ name, description })),
+      skills: skills.map(({ name, description, source }) => ({
+        name,
+        description,
+        source,
+      })),
     }
     return json(body)
   } catch (error) {

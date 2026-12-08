@@ -1,8 +1,10 @@
 import { QueryErrorResetBoundary, useQueryClient } from "@tanstack/react-query"
 import { SparklesIcon } from "lucide-react"
 // The skill menu of the composer (interactive session spec 5.4). It lists the
-// skills of the repository, with name and description, and returns the skill
-// that the owner picks. The parent puts `/name` in its text.
+// skills of the repository, then the skills of the agent project as
+// `shared:<name>` in a group of their own (decision 0004), with name and
+// description, and returns the skill that the owner picks. The parent puts
+// `/name` in its text.
 //
 // The text field keeps the focus while the menu is open, as in a combobox.
 // So the parent sends each key of the field to `handleKey` first, and the
@@ -155,7 +157,17 @@ function SkillList({
   onActiveChange: (optionId: string | undefined) => void
 }) {
   const { data } = useSuspenseSkills(source)
-  const skills = filterSkills(data.skills, query)
+  // The keys move through the repository group, then the agent group.
+  const matches = filterSkills(data.skills, query)
+  const skills = [
+    ...matches.filter((skill) => skill.source === "repository"),
+    ...matches.filter((skill) => skill.source === "agent"),
+  ]
+  const agentStart = skills.findIndex((skill) => skill.source === "agent")
+  const repositoryEmpty =
+    query === "" &&
+    agentStart === 0 &&
+    !data.skills.some((skill) => skill.source === "repository")
   // A new query starts at the first match, also a query that goes back to
   // an earlier one.
   const [moved, setMoved] = React.useState({ query, active: 0 })
@@ -203,15 +215,44 @@ function SkillList({
     [skills.length, active, activeSkill, query, onPick],
   )
 
-  const commit = data.commit.slice(0, 7)
-  const from = (
-    <>
-      {"runId" in source
-        ? "From the base commit "
-        : "From the default branch at "}
-      <span className="font-mono">{commit}</span>
-    </>
+  const from =
+    data.commit === null ? (
+      "The repository comes with the run"
+    ) : (
+      <>
+        {"runId" in source
+          ? "From the base commit "
+          : "From the default branch at "}
+        <span className="font-mono">{data.commit.slice(0, 7)}</span>
+      </>
+    )
+
+  const option = (skill: ApiSkill, i: number) => (
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- the text field keeps the focus and its keys pick (aria-activedescendant)
+    <div
+      key={skill.name}
+      id={optionId(skill)}
+      role="option"
+      aria-selected={i === active}
+      onMouseMove={() => {
+        if (i !== active) setMoved({ query, active: i })
+      }}
+      // A press must not take the focus from the text field.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => onPick(skill)}
+      className={cn(
+        "col-span-3 grid cursor-default grid-cols-subgrid items-baseline gap-x-2 rounded-md px-2 py-1.5 text-sm",
+        i === active && "bg-accent text-accent-foreground",
+      )}
+    >
+      <SparklesIcon className="size-3.5 translate-y-0.5 text-muted-foreground" />
+      <span className="max-w-52 truncate font-mono text-ui">/{skill.name}</span>
+      <span className="truncate text-xs text-muted-foreground">
+        {skill.description}
+      </span>
+    </div>
   )
+  const agentHeaderId = `${listId}-agent`
 
   return (
     <>
@@ -229,33 +270,35 @@ function SkillList({
               : `No skill matches "${query}".`}
           </p>
         )}
-        {skills.map((skill, i) => (
-          // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- the text field keeps the focus and its keys pick (aria-activedescendant)
+        {repositoryEmpty && (
+          <p className="col-span-3 px-2 py-1.5 text-xs text-muted-foreground">
+            The repository has no skills.
+          </p>
+        )}
+        {(agentStart === -1 ? skills : skills.slice(0, agentStart)).map(
+          (skill, i) => option(skill, i),
+        )}
+        {agentStart !== -1 && (
           <div
-            key={skill.name}
-            id={optionId(skill)}
-            role="option"
-            aria-selected={i === active}
-            onMouseMove={() => {
-              if (i !== active) setMoved({ query, active: i })
-            }}
-            // A press must not take the focus from the text field.
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onPick(skill)}
-            className={cn(
-              "col-span-3 grid cursor-default grid-cols-subgrid items-baseline gap-x-2 rounded-md px-2 py-1.5 text-sm",
-              i === active && "bg-accent text-accent-foreground",
-            )}
+            role="group"
+            aria-labelledby={agentHeaderId}
+            className="col-span-3 grid grid-cols-subgrid"
           >
-            <SparklesIcon className="size-3.5 translate-y-0.5 text-muted-foreground" />
-            <span className="max-w-44 truncate font-mono text-[0.8125rem]">
-              /{skill.name}
-            </span>
-            <span className="truncate text-xs text-muted-foreground">
-              {skill.description}
-            </span>
+            <div
+              id={agentHeaderId}
+              className={cn(
+                "col-span-3 flex items-center justify-between gap-2 px-1.5 pt-2 pb-1 text-xs font-medium text-muted-foreground",
+                agentStart > 0 || repositoryEmpty ? "mt-1 border-t" : "",
+              )}
+            >
+              <span className="truncate">Skills of the agent</span>
+              <span className="shrink-0 font-mono font-normal">shared:</span>
+            </div>
+            {skills
+              .slice(agentStart)
+              .map((skill, i) => option(skill, agentStart + i))}
           </div>
-        ))}
+        )}
       </div>
       <SkillFooter>{from}</SkillFooter>
     </>

@@ -190,8 +190,17 @@ export type WorkspaceToolsResponse = { tools: string[] | null }
 // in the mirror. GET /api/runs/:id/skills: at the base commit of the chat
 // (interactive session spec 5.4). A skill that `claude` cannot run from a
 // slash, or that has the name of a built-in command, is not in the list.
-export type ApiSkill = { name: string; description: string }
-export type SkillsResponse = { commit: string; skills: ApiSkill[] }
+/**
+ * A skill of the `/` menu. `repository`: a skill of `.claude/skills` in the
+ * repository. `agent`: a skill of the agent project, named `shared:<name>`.
+ */
+export type ApiSkill = {
+  name: string
+  description: string
+  source: "repository" | "agent"
+}
+/** The commit is null for an agent with no fixed repository. */
+export type SkillsResponse = { commit: string | null; skills: ApiSkill[] }
 
 // A repository that the GitHub App reaches, for the picker (M4 6.15).
 export type ApiRepository = {
