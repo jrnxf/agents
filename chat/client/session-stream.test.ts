@@ -151,4 +151,68 @@ describe("follow", () => {
     expect(frames).toHaveLength(2)
     expect(connections.at(-1)).toBe("not_found")
   })
+
+  // Bug: after the host rewrites the history of a chat that ended, the page
+  // keeps the old history and never shows the new one.
+  test("a reset after the state ended subscribes again and shows the new history", async () => {
+    const calls: (Cursor | null)[] = []
+    const ended: SessionInfo = { ...idle, state: "ended" }
+    const source: SessionSource = {
+      async *subscribe(from) {
+        calls.push(from)
+        if (calls.length === 1) {
+          yield { type: "session", ...ended }
+          yield { type: "event", cursor: "1", event: runStart }
+          yield { type: "live" }
+          yield { type: "reset" }
+          return
+        }
+        yield { type: "session", ...ended }
+        yield {
+          type: "event",
+          cursor: "1",
+          event: { ...runStart, model: "claude-opus-5-5" },
+        }
+        yield { type: "live" }
+        yield { type: "end", state: "succeeded" }
+      },
+    }
+    let view = initialSessionView()
+    const connections: string[] = []
+    await follow(source, new AbortController().signal, {
+      frame: (item) => {
+        view = reduceSessionView(view, { type: "frame", frame: item })
+      },
+      connection: (state) => connections.push(state),
+    })
+    expect(calls).toEqual([null, null])
+    expect(segmentOf(view, "")?.view.model).toBe("claude-opus-5-5")
+    expect(connections.at(-1)).toBe("closed")
+  })
+
+  // Bug: a connection that drops during the replay of a chat that ended
+  // leaves the history half shown for good.
+  test("a close in the middle of the replay of an ended session subscribes again", async () => {
+    const calls: (Cursor | null)[] = []
+    const ended: SessionInfo = { ...idle, state: "ended" }
+    const source: SessionSource = {
+      async *subscribe(from) {
+        calls.push(from)
+        yield { type: "session", ...ended }
+        if (calls.length === 1) {
+          yield { type: "event", cursor: "1", event: runStart }
+          return
+        }
+        yield { type: "event", cursor: "2", event: textStart }
+        yield { type: "live" }
+      },
+    }
+    const connections: string[] = []
+    await follow(source, new AbortController().signal, {
+      frame: () => undefined,
+      connection: (state) => connections.push(state),
+    })
+    expect(calls).toEqual([null, "1"])
+    expect(connections.at(-1)).toBe("closed")
+  })
 })
