@@ -314,9 +314,21 @@ test(
         sandbox.writeSkills(runId, [skillFile("../x", "")]),
       ).rejects.toMatchObject({ code: "bad_path" })
 
-      // A resume recreates a container without the mount, and the reverse.
+      // A power loss cut a file of the set: the same set is written again.
+      const host = join(skillsDir, runId, next.slice("/run/skills/".length))
+      await writeFile(join(host, "skills/tdd/SKILL.md"), "")
+      const same = [skillFile("skills/tdd/SKILL.md", "second\n")]
+      expect(await sandbox.writeSkills(runId, same)).toBe(next)
+      expect(await runToEnd(sandbox, runId, `cat ${next}/*/*/*`)).toMatchObject(
+        { output: "second\n" },
+      )
+
+      // A resume recreates a container without the mount, and the reverse,
+      // and one whose folder on the host is gone.
       expect(await sandbox.fits(runId, withSkills)).toBe(true)
       expect(await sandbox.fits(runId, spec)).toBe(false)
+      await rm(join(skillsDir, runId), { recursive: true })
+      expect(await sandbox.fits(runId, withSkills)).toBe(false)
     } finally {
       await sandbox.remove(runId)
     }
