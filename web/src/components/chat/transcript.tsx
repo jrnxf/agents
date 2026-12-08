@@ -259,6 +259,7 @@ export function Transcript<I extends ChatItem>({
   registerAnchor,
   tail,
   outgoing,
+  label = "Transcript",
   className,
 }: {
   items: readonly I[]
@@ -284,6 +285,8 @@ export function Transcript<I extends ChatItem>({
   tail?: React.ReactNode
   /** A message on its way, after everything else. */
   outgoing?: Outgoing
+  /** The name of the transcript for a screen reader. */
+  label?: string
   className?: string
 }) {
   const rows = rowsOf(items)
@@ -299,7 +302,7 @@ export function Transcript<I extends ChatItem>({
   const thinkingAlone = thinking && last === undefined
   return (
     <Conversation className={cn("@container/tr", className)}>
-      <ConversationContent label="Run transcript">
+      <ConversationContent label={label}>
         {rows.map((row) => (
           <ConversationItem key={row.id} id={row.id}>
             {row.type === "item" ? (
@@ -392,7 +395,10 @@ function ItemPart<I extends ChatItem>({
 }) {
   // A mapped type cannot be read with the open `type` of a generic item.
   const byType = renderers as Partial<Record<string, AnyRenderer>> | undefined
-  const Renderer = byType?.[item.type]
+  const Renderer =
+    byType !== undefined && Object.hasOwn(byType, item.type)
+      ? byType[item.type]
+      : undefined
   if (Renderer !== undefined) {
     return <Renderer item={item} registerAnchor={registerAnchor} />
   }
