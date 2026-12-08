@@ -50,6 +50,16 @@
 // (M4 6.9). A run with a workspace takes a slot only when its sandbox has
 // room (admission.ts), and it fails when its volume passes the disk limit.
 
+import {
+  isStored,
+  type AttachmentRef,
+  type Json,
+  type ServiceLineEvent,
+  type NoteEvent,
+  type PlatformEvent,
+  type StoredEvent,
+  type TokenCounts,
+} from "@jrnxf/agents/chat/protocol"
 import { randomUUID } from "node:crypto"
 
 import {
@@ -120,16 +130,6 @@ import {
   type ModelProxy,
   type ModelProxyEnd,
 } from "../model-proxy"
-import {
-  isStored,
-  type AttachmentRef,
-  type Json,
-  type ServiceLineEvent,
-  type NoteEvent,
-  type PlatformEvent,
-  type StoredEvent,
-  type TokenCounts,
-} from "../runtime/events"
 import { createLedger } from "../runtime/ledger"
 import {
   sandboxRecoveryPrompt,

@@ -1,3 +1,4 @@
+import { assertToolName, type ToolName } from "@jrnxf/agents/chat/protocol"
 import { z } from "zod"
 
 import { priceOf, resolveModel } from "../budget/prices"
@@ -9,7 +10,6 @@ import {
 } from "../sandbox/network"
 import { schedulePeriodMs } from "../triggers/slots"
 import { agentIdPattern } from "./ids"
-import { assertToolName, type ToolName } from "./names"
 import {
   fixIssueLabel,
   issueLabelTriggers,

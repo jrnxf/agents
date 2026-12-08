@@ -47,10 +47,6 @@ import { run, type Db, type Orm } from "./pool"
 import * as schema from "./schema"
 import { agentRunCounters, runEvents, runs, runSteps } from "./schema"
 
-import type { PoolClient } from "pg"
-import type { z } from "zod"
-
-import type { AgentResult, Effort, ResultLevel } from "../define"
 import type {
   ApprovalEvent,
   ApprovalUpdateEvent,
@@ -66,7 +62,11 @@ import type {
   SteerDropEvent,
   StoredEvent,
   TokenCounts,
-} from "../runtime/events"
+} from "@jrnxf/agents/chat/protocol"
+import type { PoolClient } from "pg"
+import type { z } from "zod"
+
+import type { AgentResult, Effort, ResultLevel } from "../define"
 
 export type TriggerKind =
   | "schedule"

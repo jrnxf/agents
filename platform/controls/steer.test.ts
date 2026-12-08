@@ -24,6 +24,8 @@ import {
 } from "@/platform/testing/postgres"
 import echo from "@/tests/fixtures/agents/echo"
 
+import type { NoteEvent, PlatformEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Attachments } from "../attachments/service"
 import type {
   ApiError,
@@ -31,7 +33,6 @@ import type {
   SteerRunResponse,
 } from "../http/api-types"
 import type { Registry } from "../registry"
-import type { NoteEvent, PlatformEvent } from "../runtime/events"
 import type { HeldSteer, ImageBlock } from "../runtime/runner"
 import type { Agent } from "@/platform/define"
 

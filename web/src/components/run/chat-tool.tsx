@@ -1,3 +1,15 @@
+import {
+  agentCall,
+  callArgument,
+  callSummary,
+  commandLine,
+  commandOf,
+  formatStepDuration,
+  toolResultLine,
+  type CallGroup,
+  type StreamStep,
+  type SubagentEntry,
+} from "@jrnxf/agents/chat/client"
 import * as React from "react"
 
 import { CallDetail, callDiff, callTerminal, inTerminal } from "./call-detail"
@@ -13,16 +25,6 @@ import {
   toolIcon,
 } from "./steps"
 import { TerminalEndNote } from "./terminal-block"
-import { agentCall } from "@/api/builtin-steps"
-import { commandLine, commandOf } from "@/api/steps"
-import { formatStepDuration } from "@/api/transcript"
-import {
-  callArgument,
-  callSummary,
-  toolResultLine,
-  type CallGroup,
-  type SubagentEntry,
-} from "@/api/turns"
 import {
   Tool,
   ToolContent,
@@ -31,8 +33,6 @@ import {
 } from "@/components/ai/tool"
 import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
-
-import type { StreamStep } from "@/api/sse"
 
 /** The state of one call, in the words of AI Elements. */
 export function stepState(step: StreamStep): ToolState {

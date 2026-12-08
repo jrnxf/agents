@@ -1,3 +1,8 @@
+import {
+  skillCall,
+  type ApprovalCardState,
+  type ReplyTurn,
+} from "@jrnxf/agents/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { LoaderCircleIcon } from "lucide-react"
 import * as React from "react"
@@ -13,12 +18,7 @@ import { SkillChip } from "./skill-chip"
 import { sizeLabel } from "@/api/attachments"
 import { ApiRequestError } from "@/api/client"
 import { skillsQuery } from "@/api/queries"
-import {
-  skillCall,
-  type ApprovalCardState,
-  type SentFile,
-  type TranscriptItem,
-} from "@/api/transcript"
+import { type SentFile, type TranscriptItem } from "@/api/transcript"
 import {
   Conversation,
   ConversationContent,
@@ -32,8 +32,6 @@ import {
 } from "@/components/ai/message"
 import { ThinkingLabel } from "@/components/ai/thinking"
 import { cn } from "@/lib/utils"
-
-import type { ReplyTurn } from "@/api/turns"
 
 type RegisterAnchor = (itemId: string, el: HTMLElement | null) => void
 

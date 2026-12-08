@@ -1,4 +1,12 @@
 import {
+  formatStepDuration,
+  replyOf,
+  type ApprovalCardState,
+  type CallGroup,
+  type ReplyTurn,
+  type Turn,
+} from "@jrnxf/agents/chat/client"
+import {
   CircleXIcon,
   HistoryIcon,
   LoaderCircleIcon,
@@ -16,8 +24,6 @@ import { useAnchorRef } from "./pinned-bar"
 import { RetryCard, type FailureContext } from "./retry-card"
 import { showsError } from "./steps"
 import { failureView } from "@/api/failure"
-import { formatStepDuration } from "@/api/transcript"
-import { replyOf, type CallGroup, type ReplyTurn, type Turn } from "@/api/turns"
 import {
   ChainOfThought,
   ChainOfThoughtContent,
@@ -40,8 +46,6 @@ import { Shimmer } from "@/components/ai/shimmer"
 import { ThinkingLabel } from "@/components/ai/thinking"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { cn } from "@/lib/utils"
-
-import type { ApprovalCardState } from "@/api/transcript"
 
 /** Receives the buttons of one card, by a key of its own, for the pinned bar. */
 type RegisterAnchor = (key: string, el: HTMLElement | null) => void

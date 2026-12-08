@@ -1,15 +1,16 @@
+import {
+  callArgument,
+  toolResultLine,
+  type CallGroup,
+  type StreamStep,
+  type Turn,
+} from "@jrnxf/agents/chat/client"
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
 import * as React from "react"
 
 import { CallDetail, callDiff, callDuration, inTerminal } from "./call-detail"
 import { CopyAction } from "./copy-action"
 import { inputText, showsError } from "./steps"
-import {
-  callArgument,
-  toolResultLine,
-  type CallGroup,
-  type Turn,
-} from "@/api/turns"
 import { Button } from "@/components/ui/button"
 import {
   SegmentedControl,
@@ -24,8 +25,6 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { cn } from "@/lib/utils"
-
-import type { StreamStep } from "@/api/sse"
 
 /** One call of the run, in the order of the run. */
 export type SheetCall = {

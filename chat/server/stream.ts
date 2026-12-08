@@ -12,8 +12,8 @@ import type {
   ApiRunDelta,
   ApiRunEnd,
   ApiToolOutput,
-} from "../../platform/http/api-types"
-import type { PlatformEvent, StoredEvent } from "../../platform/runtime/events"
+} from "../protocol"
+import type { PlatformEvent, StoredEvent } from "../protocol"
 import type { SseStream } from "./sse"
 
 /** How a session ended. A session that runs or waits has no end state. */
