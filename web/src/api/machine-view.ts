@@ -3,7 +3,7 @@
 // database) is a line. A count (live runs, the queue) is a row of bars. The
 // uptime is a line that drops where the service did not run.
 
-import { formatDuration } from "./duration"
+import { formatDuration } from "@jrnxf/agents/chat/client"
 
 import type {
   ApiMachineSample,
