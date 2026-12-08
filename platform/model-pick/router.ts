@@ -6,6 +6,7 @@
 
 import { priceOf, resolveModel } from "../budget/prices"
 import { insertModelPick, type PickSource } from "../db/model-picks"
+import { DEFAULT_ROUTER_MODEL } from "../define/agent"
 import { efforts, runModels, type Effort } from "../define/run-model"
 
 import type { Db } from "../db/pool"
@@ -178,7 +179,7 @@ export type PickerDeps = {
 export function createModelPicker(deps: PickerDeps): PickModel {
   const timeoutMs = deps.timeoutMs ?? ROUTER_TIMEOUT_MS
   return async (agent, task, source) => {
-    const routerModel = agent.modelPick?.router ?? "haiku"
+    const routerModel = agent.modelPick?.router ?? DEFAULT_ROUTER_MODEL
     const started = performance.now()
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined

@@ -18,7 +18,6 @@ import {
   workspaceToolsQuery,
   useSuspenseAgent,
   useSuspenseWorkspaceTools,
-  useSuspenseThreadFeed,
   useSuspenseAgentStore,
   useSuspenseSchedule,
   useSuspenseUsage,
@@ -38,7 +37,12 @@ import {
 } from "@/components/agent-settings"
 import { AgentSource, SourceSkeleton } from "@/components/agent-source"
 import { PageHeader } from "@/components/page"
-import { FeedPanel, RunsFeedSkeleton } from "@/components/runs-feed"
+import {
+  FeedBody,
+  FeedToolbar,
+  RunsFeedSkeleton,
+  useFeedState,
+} from "@/components/runs-feed"
 import {
   Empty,
   EmptyContent,
@@ -55,7 +59,6 @@ import { cn } from "@/lib/utils"
 import type {
   ApiAgent,
   ApiAgentEntry,
-  ApiThreadFilter,
   ApiPlaceholder,
 } from "@platform/http/api-types"
 
@@ -111,8 +114,11 @@ function AgentHeader({
   )
 }
 
-// A tab scrolls inside itself. The Runs tab does not: its feed card scrolls.
-const tabPanel = "min-h-0 px-6 pt-4"
+// A tab scrolls inside itself. The Runs tab does not: its list scrolls, under
+// the views and the menus, from edge to edge.
+const tabPanel = "min-h-0"
+const runsToolbar = "flex-none border-y px-6 py-2"
+const otherPanel = "overflow-y-auto px-6 pt-4 pb-8"
 
 function AgentTabs({
   tab,
@@ -151,7 +157,7 @@ function AgentTabs({
         data-tab={tab}
         className={cn(
           tabPanel,
-          tab === "runs" ? "pb-5" : "overflow-y-auto pb-8",
+          tab === "runs" ? "mt-3 flex flex-col" : otherPanel,
         )}
       >
         {children}
@@ -163,7 +169,12 @@ function AgentTabs({
 function TabSkeleton({ tab }: { tab: AgentTab }) {
   switch (tab) {
     case "runs":
-      return <RunsFeedSkeleton />
+      return (
+        <>
+          <FeedToolbar className={runsToolbar} />
+          <RunsFeedSkeleton className="flex-1" />
+        </>
+      )
     case "settings":
       return <SettingsSkeleton />
     case "store":
@@ -178,10 +189,14 @@ function TabSkeleton({ tab }: { tab: AgentTab }) {
 ------------------------------------------------------------------ */
 
 function RunsTab({ agentId }: { agentId: string }) {
-  const useFeed = (filter: ApiThreadFilter) =>
-    // oxlint-disable-next-line react/hooks -- FeedPanel calls it as a hook, on each render
-    useSuspenseThreadFeed(filter, { agent: agentId, trigger: "" })
-  return <FeedPanel useFeed={useFeed} empty="This agent has no thread yet." />
+  const scope = React.useMemo(() => ({ agent: agentId, agents: [] }), [agentId])
+  const state = useFeedState(scope)
+  return (
+    <>
+      <FeedToolbar state={state} className={runsToolbar} />
+      <FeedBody state={state} empty="This agent has no thread yet." />
+    </>
+  )
 }
 
 /* ------------------------------------------------------------------

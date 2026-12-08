@@ -1236,6 +1236,7 @@ const liveRun = (over: Partial<ApiLiveRun> = {}): ApiLiveRun => ({
   chain: "r1",
   threadTitle: "Echo alpha",
   threadRuns: 1,
+  continues: null,
   step: null,
   startedAt: null,
   createdAt: "2026-11-27T14:00:00.000Z",
