@@ -52,7 +52,7 @@ export type GitHubRecords = {
 
 export type RunRepositoryOptions = {
   github: Pick<GitHubClient, "create" | "request" | "moveBranch">
-  mirrors: Pick<Mirrors, "receive" | "imported" | "blob" | "pin">
+  mirrors: Pick<Mirrors, "receive" | "imported" | "changes" | "blob" | "pin">
   records: GitHubRecords
   agentId: string
   /** `owner/name` on GitHub. */
@@ -723,6 +723,8 @@ export function createRunRepository(
       mirrors.receive({ ...key(from), callId }, bundle, signal),
     imported: (commit, from, signal) =>
       mirrors.imported(key(from), commit, signal),
+    changes: (work, signal) => mirrors.changes(name, work, signal),
+    baseBranch: () => defaultBranch(),
     pullRequest: (number) => pullRequest(number),
     branchHead: async () => {
       const commit = await branchHead()
