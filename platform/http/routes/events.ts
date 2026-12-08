@@ -20,6 +20,7 @@ import {
   type TicketChangeKind,
 } from "../../tickets/changes"
 import { HttpError, type Route, type RouteContext } from "../router"
+import { runSession } from "../run-session"
 import { toolLimitSec, toolOutputFormat } from "../tool-output"
 import { uuidPattern } from "./runs"
 
@@ -156,6 +157,7 @@ function runEventLog(deps: EventRouteDeps, runId: string): EventLog {
           if (notice.runId !== runId) return
           listener({ type: "event", event: notice.event, at: notice.at })
         } else if (notice.type === "state" && notice.run.id === runId) {
+          listener({ type: "session", session: runSession(notice.run) })
           const state = endState(notice.run.state)
           if (state !== null) listener({ type: "end", state })
         }
@@ -170,6 +172,7 @@ function runEventLog(deps: EventRouteDeps, runId: string): EventLog {
       return {
         end: endState(run.state),
         events: readPages(db, runId, afterSeq),
+        session: runSession(run),
       }
     },
   }
