@@ -30,6 +30,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { UsageNavLink } from "@/components/usage-ring"
+import { isShortcut } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
 const navRow =
@@ -226,20 +227,6 @@ function Sidebar({
   )
 }
 
-/** True when a key press belongs to a field, so it is text and not a command. */
-function isTextTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return (
-    target.isContentEditable ||
-    target.tagName === "INPUT" ||
-    target.tagName === "TEXTAREA" ||
-    target.tagName === "SELECT"
-  )
-}
-
-/** A dialog, a sheet, a menu or a list that takes the keys while it is open. */
-const openLayer = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox]"
-
 function ShellBody() {
   // This browser posts its push subscription again on each page load, so
   // the row of the service stays the one of this browser.
@@ -263,10 +250,7 @@ function ShellBody() {
         setMenuOpen((open) => !open)
         return
       }
-      if (event.key.toLowerCase() !== "n" || !canStart) return
-      if (event.metaKey || event.ctrlKey || event.altKey) return
-      if (isTextTarget(event.target)) return
-      if (document.querySelector(openLayer) !== null) return
+      if (!canStart || !isShortcut(event, "n")) return
       event.preventDefault()
       openFor(activeAgent)
     }

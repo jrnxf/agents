@@ -707,21 +707,28 @@ export type AllRunsResponse = Omit<RunListResponse, "nextCursor"> & {
 }
 
 // The thread feed of the Runs screen and the agent page. A thread is a first
-// run and its follow-ups: the runs that share `chain`. Its state is the state
-// of its newest run.
+// run and its follow-ups: the runs that share `chain`.
+// A view is a preset of the feed:
 // - `needs-you`: the newest run waits for the owner, or it failed after the
 //   owner last opened the thread.
+// - `failed`: the newest run failed.
 // - `pull-request`: a run of the thread opened a pull request.
-export type ApiThreadFilter =
-  | "all"
+export type ApiThreadView = "all" | "needs-you" | "failed" | "pull-request"
+
+// The status of a thread: `needs-you` when it needs the owner (a waiting run
+// always does), else the state of its newest run. `missed` is the status of a
+// missed entry.
+export type ApiThreadStatus =
   | "needs-you"
-  | "pull-request"
-  | ApiRunState
+  | "running"
+  | "queued"
+  | "failed"
+  | "succeeded"
+  | "cancelled"
   | "missed"
 
-// Counts of threads over the whole cut, not the page. `missed` counts missed
-// entries. `all` is the number of threads.
-export type ApiThreadCounts = Record<ApiThreadFilter, number>
+export type ApiThreadGroupBy = "status" | "day" | "agent" | "none"
+export type ApiThreadOrder = "newest" | "oldest"
 
 // The state from the last GitHub read. Null before the first read, or when
 // the service has no GitHub App.
@@ -748,22 +755,46 @@ export type ApiThread = {
   queuedReason: string | null
 }
 
+// `group` is the key of the group of the entry: a status, an agent id, a day
+// (YYYY-MM-DD in the zone of the query) or `all` with no grouping.
 export type ApiThreadEntry =
-  | { kind: "thread"; thread: ApiThread }
-  | { kind: "missed"; missed: ApiMissedSlots; reason: string }
+  | { kind: "thread"; group: string; thread: ApiThread }
+  | { kind: "missed"; group: string; missed: ApiMissedSlots; reason: string }
 
-// GET /api/threads. The query holds `limit`, `before` (the cursor), `filter`
-// (as above), `agent` and `trigger` (both of the first run). The service
-// pages by thread, newest activity first, so one thread never splits across
-// two pages. `pinned` holds each thread that needs the owner, then each one
-// that runs: only the first page of the `all` filter has them, and the
-// client leaves them out of the days. The missed entries come as in
-// RunListResponse. `totals` covers the runs of all threads of the cut.
+// One group of the feed over all pages: its threads and missed entries, the
+// cost of their runs, and the median time of the threads that passed or
+// failed (null with none).
+export type ApiThreadGroup = {
+  key: string
+  count: number
+  costUsd: number
+  medianMs: number | null
+}
+
+// The entries of the view for each value of a filter field. Each field counts
+// under the other filters, not its own, so the counts say what a pick adds.
+export type ApiThreadFacets = {
+  status: Partial<Record<ApiThreadStatus, number>>
+  agent: Record<string, number>
+  trigger: Record<string, number>
+}
+
+// GET /api/threads. The query holds:
+// - `view` (above), `group` (status by default) and `order` (newest by
+//   default). `tz` is the IANA zone of the day groups, UTC by default.
+// - The filters: `status`, `agent` and `trigger` (of the first run), each one
+//   repeated for several values. `not` names a field whose values the feed
+//   leaves out, such as `not=agent`.
+// - `limit` and `before` (the cursor).
+// The service pages by thread in the order of the feed: by group, then by
+// the creation of the newest run, so one thread never splits across two
+// pages. A missed entry comes on the page that holds its place. A missed
+// entry shows in the `all` view only, under the filters, as a schedule
+// trigger. `groups` holds every group over all pages, in order.
 export type ThreadFeedResponse = {
-  pinned: ApiThread[]
   feed: ApiThreadEntry[]
-  counts: ApiThreadCounts
-  totals: { runs: number; costUsd: number }
+  groups: ApiThreadGroup[]
+  facets: ApiThreadFacets
   nextCursor: string | null
 }
 

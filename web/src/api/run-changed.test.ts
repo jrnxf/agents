@@ -12,7 +12,11 @@ const cached = {
   otherRun: keys.run("r2"),
   agentRecent: keys.recent("echo"),
   otherAgentRecent: keys.recent("digest"),
-  threads: keys.threads("all", "echo", "schedule"),
+  threads: keys.threads(
+    "echo",
+    { view: "all", filters: [], groupBy: "status", order: "newest" },
+    "UTC",
+  ),
   store: keys.store("echo"),
   otherStore: keys.store("digest"),
   schedule: keys.schedule,
