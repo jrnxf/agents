@@ -13,7 +13,8 @@ import type { SkillsResponse } from "../api-types"
 
 const statusOf = {
   not_found: [404, "not_found"],
-  no_repository: [404, "not_found"],
+  no_workspace: [404, "not_found"],
+  no_repository: [409, "conflict"],
   no_commit: [409, "conflict"],
   gone: [404, "not_found"],
   unavailable: [503, "unavailable"],
@@ -21,16 +22,17 @@ const statusOf = {
 
 async function answer(read: Promise<SkillList>): Promise<Response> {
   try {
-    const { commit, repositorySkills, skills } = await read
-    const body: SkillsResponse = {
-      commit,
-      repositorySkills,
-      skills: skills.map(({ name, description, source }) => ({
-        name,
-        description,
-        source,
-      })),
-    }
+    const list = await read
+    const skills = list.skills.map(({ name, description, source }) => ({
+      name,
+      description,
+      source,
+    }))
+    // Field by field, so no later field of a list leaves the service.
+    const body: SkillsResponse =
+      list.repositorySkills === "listed"
+        ? { commit: list.commit, repositorySkills: "listed", skills }
+        : { commit: null, repositorySkills: list.repositorySkills, skills }
     return json(body)
   } catch (error) {
     if (!(error instanceof SkillListError)) throw error

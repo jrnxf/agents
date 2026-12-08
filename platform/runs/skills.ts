@@ -11,6 +11,7 @@ import { getWorkspace } from "../db/workspaces"
 import { remember } from "../remember"
 import { MissingCommitError, type Mirrors } from "../repo/mirror"
 import { pluginName } from "./agent-skills"
+import { isTerminalState } from "./lifecycle"
 
 import type { Db } from "../db/pool"
 import type { Agent } from "../define"
@@ -34,14 +35,17 @@ export type RepositorySkills =
   | "no_repository"
   | "no_mirror"
 
-export type SkillList = {
-  commit: string | null
-  repositorySkills: RepositorySkills
-  skills: ListedSkill[]
-}
+export type SkillList =
+  | { commit: string; repositorySkills: "listed"; skills: ListedSkill[] }
+  | {
+      commit: null
+      repositorySkills: Exclude<RepositorySkills, "listed">
+      skills: ListedSkill[]
+    }
 
 export type SkillListFailure =
   | "not_found"
+  | "no_workspace"
   | "no_repository"
   | "no_commit"
   | "gone"
@@ -108,15 +112,22 @@ function namesOf(list: SkillList): ReadonlySet<string> {
   return new Set(list.skills.map((skill) => skill.name))
 }
 
-const repositoryOf = (agent: Agent | undefined, id: string): string => {
-  const repository = agent?.workspace?.repository
-  if (repository === undefined) {
+// The agent and its workspace come first, in the list of an agent and of a
+// run alike. A removed agent, or one with no workspace, has no list.
+function workspaceOf(
+  agent: Agent | undefined,
+  id: string,
+): NonNullable<Agent["workspace"]> {
+  if (agent === undefined) {
+    throw new SkillListError("not_found", `No agent with id "${id}".`)
+  }
+  if (agent.workspace === undefined) {
     throw new SkillListError(
-      "no_repository",
-      `The agent "${id}" has no repository.`,
+      "no_workspace",
+      `The agent "${id}" has no workspace, so it has no skills.`,
     )
   }
-  return repository
+  return agent.workspace
 }
 
 export function createSkillLists(deps: {
@@ -134,36 +145,43 @@ export function createSkillLists(deps: {
   // The skills of the repository, then the skills of the agent. A skill of
   // the agent with `user-invocable: false` loads, but no slash calls it, so
   // the list leaves it out, as it does for a skill of the repository.
-  function listOf(
-    agentId: string,
-    commit: string | null,
-    repository: readonly Skill[],
-    repositorySkills: RepositorySkills = "listed",
-  ): SkillList {
-    const ofAgent = (registry.agentSkills?.(agentId) ?? [])
+  const skillsOfAgent = (agentId: string): ListedSkill[] =>
+    (registry.agentSkills?.(agentId) ?? [])
       .filter((skill) => skill.userInvocable)
       .map((skill) => ({
         name: `${pluginName}:${skill.name}`,
         description: skill.description,
         source: "agent" as const,
       }))
+
+  function listOf(
+    agentId: string,
+    commit: string,
+    repository: readonly Skill[],
+  ): SkillList {
     return {
       commit,
-      repositorySkills,
+      repositorySkills: "listed",
       skills: [
         ...repository.map(({ name, description }) => ({
           name,
           description,
           source: "repository" as const,
         })),
-        ...ofAgent,
+        ...skillsOfAgent(agentId),
       ],
     }
   }
 
   // The list of an agent whose repository skills cannot be read.
-  const agentOnly = (agentId: string, reason: RepositorySkills) =>
-    listOf(agentId, null, [], reason)
+  const agentOnly = (
+    agentId: string,
+    reason: Exclude<RepositorySkills, "listed">,
+  ): SkillList => ({
+    commit: null,
+    repositorySkills: reason,
+    skills: skillsOfAgent(agentId),
+  })
   const agentNames = (agentId: string) =>
     namesOf(agentOnly(agentId, "no_mirror"))
 
@@ -229,20 +247,12 @@ export function createSkillLists(deps: {
 
   return {
     async ofAgent(agentId) {
-      const agent = registry.getAgent(agentId)
+      const workspace = workspaceOf(registry.getAgent(agentId), agentId)
+      if (mirrors === undefined) return agentOnly(agentId, "no_mirror")
+      const repository = workspace.repository
       // An agent with no fixed repository gets its repository at the start
       // of each run (M4 6.15), so before a run it has only its own skills.
-      if (
-        agent?.workspace !== undefined &&
-        agent.workspace.repository === undefined
-      ) {
-        return agentOnly(
-          agentId,
-          mirrors === undefined ? "no_mirror" : "at_start",
-        )
-      }
-      const repository = repositoryOf(agent, agentId)
-      if (mirrors === undefined) return agentOnly(agentId, "no_mirror")
+      if (repository === undefined) return agentOnly(agentId, "at_start")
       return forRoute(async () => {
         const commit = await headOf(repository)
         return listOf(
@@ -260,16 +270,29 @@ export function createSkillLists(deps: {
       if (run === null) {
         throw new SkillListError("not_found", `No run with id "${runId}".`)
       }
+      const agent = registry.getAgent(run.agentId)
+      const row = await getWorkspace(db, runId)
+      // A removed agent keeps the list of the runs that had a workspace, so
+      // their transcripts keep the skill chips. The row has the repository.
+      const workspace =
+        agent === undefined && row !== null
+          ? undefined
+          : workspaceOf(agent, run.agentId)
       // As at the open: with no mirror, or no repository, the skills of the
       // agent are the whole list, also after the end of the run.
       if (mirrors === undefined) return agentOnly(run.agentId, "no_mirror")
       // The repository of the run, not of its agent (M4 6.15).
-      const row = await getWorkspace(db, runId)
       const repository =
-        row?.repository ??
-        run.repository ??
-        registry.getAgent(run.agentId)?.workspace?.repository
+        row?.repository ?? run.repository ?? workspace?.repository
       if (repository === undefined) {
+        // The open of the workspace picks the repository of the run, or
+        // fails the run. So until the run ends, the repository can come.
+        if (!isTerminalState(run.state)) {
+          throw new SkillListError(
+            "no_repository",
+            "The run has no repository yet.",
+          )
+        }
         return agentOnly(run.agentId, "no_repository")
       }
       const commit = row?.baseCommit ?? null
@@ -288,9 +311,11 @@ export function createSkillLists(deps: {
       live.delete(runId)
       unread.delete(runId)
       if (agent.workspace === undefined) return none
-      // The open of the workspace wrote the repository of the run.
+      // The open of the workspace wrote the repository of the run. A row
+      // copied from before that record has none, as ofRun reads it.
       const repository =
         (await getWorkspace(db, runId))?.repository ??
+        (await getRun(db, runId))?.repository ??
         agent.workspace.repository
       // With no mirror, or no repository, the skills of the agent are the
       // whole list.
