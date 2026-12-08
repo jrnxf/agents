@@ -190,26 +190,26 @@ export type DiffView = {
 const hunkHead = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 const diffCutLine = /^\[The middle of the output is cut here\./
 
-/**
- * The diff block of a tool step, from a result that is a unified diff of
- * one file. Null for any other text, as "nothing changed": the generic block
- * shows that.
- */
-export function diffView(step: StreamStep): DiffView | null {
-  if (step.output === null) return null
-  const rows = step.output.replace(/\n$/, "").split("\n")
-  const [oldFile, newFile, ...body] = rows
-  if (!oldFile?.startsWith("--- ") || !newFile?.startsWith("+++ ")) return null
-  if (!hunkHead.test(body[0] ?? "")) return null
+/** The lines of the changed parts of a diff: the rows from the first `@@`. */
+export type Hunks = {
+  lines: DiffLine[]
+  added: number
+  removed: number
+  /** True when the middle of the diff is cut: its counts are not all here. */
+  cut: boolean
+}
 
+/** Null when the rows do not start with a hunk head. */
+export function parseHunks(rows: readonly string[]): Hunks | null {
+  if (!hunkHead.test(rows[0] ?? "")) return null
   const lines: DiffLine[] = []
   let added = 0
   let removed = 0
-  let wasCut = false
+  let cut = false
   // The number of the next line of the new file. Null after a cut, until
   // the next changed part states its first line.
   let next: number | null = null
-  for (const row of body) {
+  for (const row of rows) {
     const hunk = hunkHead.exec(row)
     // The first row after a cut can start in the middle of a line, so its
     // first character is not a mark. It shows as it is.
@@ -223,7 +223,7 @@ export function diffView(step: StreamStep): DiffView | null {
       lines.push({ kind: "same", text: row, line: null })
     } else if (diffCutLine.test(row)) {
       lines.push({ kind: "cut" })
-      wasCut = true
+      cut = true
       next = null
     } else if (row.startsWith("\\")) {
       lines.push({ kind: "note", text: row.slice(1).trim() })
@@ -238,11 +238,26 @@ export function diffView(step: StreamStep): DiffView | null {
       if (next !== null) next += 1
     }
   }
+  return { lines, added, removed, cut }
+}
+
+/**
+ * The diff block of a tool step, from a result that is a unified diff of
+ * one file. Null for any other text, as "nothing changed": the generic block
+ * shows that.
+ */
+export function diffView(step: StreamStep): DiffView | null {
+  if (step.output === null) return null
+  const rows = step.output.replace(/\n$/, "").split("\n")
+  const [oldFile, newFile, ...body] = rows
+  if (!oldFile?.startsWith("--- ") || !newFile?.startsWith("+++ ")) return null
+  const hunks = parseHunks(body)
+  if (hunks === null) return null
   return {
     // jsdiff puts a tab and a header after the name when it has one.
     path: newFile.slice(4).split("\t")[0] ?? "",
-    added: wasCut ? null : added,
-    removed: wasCut ? null : removed,
-    lines,
+    added: hunks.cut ? null : hunks.added,
+    removed: hunks.cut ? null : hunks.removed,
+    lines: hunks.lines,
   }
 }

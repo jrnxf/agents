@@ -16,6 +16,8 @@ const codeBlockVariants = cva(
           "border border-input text-foreground has-[>[data-slot=code-block-content]:focus-visible]:border-ring dark:bg-input/30",
         destructive:
           "border border-destructive/30 text-destructive dark:border-destructive/40",
+        // A block that fills a section of the page, as a file of a review.
+        flush: "rounded-none bg-background text-foreground",
       },
     },
     defaultVariants: {

@@ -15,8 +15,10 @@ import {
   type ApiStepStart,
   type ApiToolInput,
   type ApiToolOutput,
+  type ApprovalPullRequest,
   type ApprovalState,
   type AttachmentRef,
+  type ChangeSummary,
   type JsonObject,
   type RunState,
   type StepKind,
@@ -126,6 +128,10 @@ export type StepApproval = {
   note: string | null
   /** The calls of the wait that this one answer covers. */
   calls: number
+  /** The pull request that the call opens, for a card with a review. */
+  pullRequest: ApprovalPullRequest | null
+  /** The size of the change that the review shows. Its files load lazily. */
+  changes: ChangeSummary | null
 }
 
 /** The result of the last query of the run. */
@@ -615,6 +621,8 @@ function applyStored(
           reason: null,
           note: null,
           calls: 1,
+          pullRequest: null,
+          changes: null,
         },
       })
       return { ...patched, state: "waiting" }
@@ -636,6 +644,8 @@ function applyStored(
           reason: event.reason,
           note: null,
           calls: event.calls,
+          pullRequest: event.pullRequest ?? null,
+          changes: event.changes ?? null,
         },
       })
       return { ...patched, state: "waiting" }

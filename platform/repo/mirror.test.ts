@@ -11,6 +11,7 @@ import { join } from "node:path"
 
 import { ToolError, type ToolSandbox } from "../define"
 import {
+  changeLimits,
   createMirrors,
   hasClone,
   MissingCommitError,
@@ -594,6 +595,79 @@ describe("the work of a run", () => {
     )
     expect(error).toBeInstanceOf(ToolError)
     expect((error as Error).message).toContain("large.bin")
+  })
+})
+
+describe("the review of a card", () => {
+  // Bugs: a card of a large pull request puts megabytes of patches into its
+  // row and into the page, and a path with a space or a letter outside
+  // ASCII gets the patch of another file, or none.
+  test("gets the whole text of each file under the caps, and no patch for a binary or a large file", async () => {
+    const hub = github()
+    const work = join(root, "author")
+    await Bun.write(join(work, "docs", "guide é.md"), "# Guide\n\nOld line.\n")
+    git(work, "add", ".")
+    git(work, "commit", "--quiet", "-m", "docs")
+    git(work, "push", "--quiet", hub.bare, "trunk")
+    const base = git(work, "rev-parse", "HEAD")
+    const mirrors = localMirrors()
+    await mirrors.prepare(run("1"))
+
+    await Bun.write(
+      join(work, "docs", "guide é.md"),
+      "# Guide\n\nNew line.\nAnd one more.\n",
+    )
+    await Bun.write(join(work, "image.bin"), new Uint8Array([0, 1, 2, 0, 3]))
+    await Bun.write(
+      join(work, "big.txt"),
+      "a line of text\n".repeat(changeLimits.fileBytes / 15 + 1),
+    )
+    // Eleven files of 200 KiB: ten fit in the cap of all the patches.
+    const part = "x".repeat(99) + "\n"
+    for (let index = 0; index < 11; index++) {
+      await Bun.write(
+        join(work, "parts", `part-${String(index).padStart(2, "0")}.txt`),
+        part.repeat(2048),
+      )
+    }
+    git(work, "add", ".")
+    git(work, "commit", "--quiet", "-m", "work")
+    const bundle = join(root, "work.bundle")
+    git(work, "bundle", "create", "--quiet", bundle, `${base}..HEAD`)
+    const received = await mirrors.receive(
+      { repository, runId: "1", callId: "call-1", base },
+      await Bun.file(bundle).bytes(),
+    )
+
+    const files = await mirrors.changes(repository, received)
+    const byPath = new Map(files.map((file) => [file.path, file]))
+    expect(files.map((file) => file.path)).toEqual(
+      received.files.map((file) => file.path),
+    )
+    expect(byPath.get("docs/guide é.md")).toEqual({
+      path: "docs/guide é.md",
+      status: "modified",
+      added: 2,
+      removed: 1,
+      patch:
+        "@@ -1,3 +1,4 @@\n # Guide\n \n-Old line.\n+New line.\n+And one more.",
+      omitted: null,
+    })
+    expect(byPath.get("image.bin")).toMatchObject({
+      patch: null,
+      omitted: "binary",
+    })
+    expect(byPath.get("big.txt")).toMatchObject({
+      patch: null,
+      omitted: "large",
+    })
+    const parts = files.filter((file) => file.path.startsWith("parts/"))
+    expect(parts.map((file) => file.omitted)).toEqual([
+      ...Array<null>(10).fill(null),
+      "large",
+    ])
+    // A new file: every line is added, so its patch holds the new text.
+    expect(parts[0]?.patch?.split("\n").length).toBe(2048 + 1)
   })
 })
 
