@@ -27,20 +27,33 @@ import type {
   SteerRunResponse,
 } from "@platform/http/api-types"
 
-/** The cursor of a chat: the run, and the seq of its last event. */
-export function chatCursor(runId: string, seq: string): Cursor {
-  return `${runId}:${seq}`
+/**
+ * The cursor of a chat: the run and the seq of its last event. `missing`
+ * names the earlier runs that did not load yet, so a new subscription reads
+ * them again.
+ */
+export function chatCursor(
+  runId: string,
+  seq: string,
+  missing: readonly string[] = [],
+): Cursor {
+  const head = `${runId}:${seq}`
+  return missing.length === 0 ? head : `${missing.join(",")}/${head}`
 }
 
-/** The run and the seq of a cursor. Null for a cursor of another form. */
+/** The parts of a cursor. Null for a cursor of another form. */
 export function parseChatCursor(
   cursor: Cursor,
-): { runId: string; seq: string } | null {
-  const cut = cursor.lastIndexOf(":")
+): { runId: string; seq: string; missing: string[] } | null {
+  const slash = cursor.lastIndexOf("/")
+  const missing = slash === -1 ? [] : cursor.slice(0, slash).split(",")
+  if (missing.includes("")) return null
+  const head = cursor.slice(slash + 1)
+  const cut = head.lastIndexOf(":")
   if (cut <= 0) return null
-  const seq = cursor.slice(cut + 1)
+  const seq = head.slice(cut + 1)
   if (!/^\d+$/.test(seq)) return null
-  return { runId: cursor.slice(0, cut), seq }
+  return { runId: head.slice(0, cut), seq, missing }
 }
 
 /** The runs of a chat, as the page knows them now. */
@@ -63,77 +76,74 @@ type Frames = typeof sseFrames
 
 /** How the chat reads the runs before the newest. */
 export type EarlierOptions = {
-  /** An earlier run that sends nothing for this long is cut. */
+  /**
+   * An earlier run that sends no frame but the clock for this long is cut.
+   * This time holds the wait for a free connection and the replay query.
+   */
+  connectMs: number
+  /** An earlier run that then sends nothing for this long is cut. */
   idleMs: number
-  /** How many times the chat reads an earlier run before it leaves it out. */
-  tries: number
-  /** The wait between two tries. */
-  retryMs: number
+  /**
+   * How long the subscription goes on after the live mark of the newest run
+   * when an earlier run did not load. Then it ends, and the page subscribes
+   * again, which reads that run again.
+   */
+  refillMs: number
   /** How many earlier runs load at the same time. */
   atOnce: number
 }
 
 const earlierDefaults: EarlierOptions = {
+  connectMs: 10_000,
   idleMs: 5_000,
-  tries: 2,
-  retryMs: 1_000,
+  refillMs: 5_000,
   atOnce: 3,
 }
 
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer)
-      signal.removeEventListener("abort", done)
-      resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal.addEventListener("abort", done, { once: true })
-  })
-}
-
 /**
- * The whole replay of a run that ended: its frames up to its end. Null when
- * the run did not load, so the chat leaves it out. "reset" when the run no
- * longer holds the cursor.
+ * The read of an ended run. "gone" when the service answered a 4xx, which a
+ * new try does not change. "failed" for a 5xx, a network error or a cut: a
+ * new subscription reads it again.
  */
+type EndedRead = SessionFrame[] | "reset" | "gone" | "failed"
+
+/** The whole replay of a run that ended: its frames up to its end. */
 async function readEnded(
   frames: Frames,
   runId: string,
   from: string | null,
   signal: AbortSignal,
   options: EarlierOptions,
-): Promise<SessionFrame[] | "reset" | null> {
+): Promise<EndedRead> {
   const got: SessionFrame[] = []
-  let after = from
-  for (let attempt = 0; attempt < options.tries; attempt++) {
-    if (attempt > 0) await wait(options.retryMs, signal)
-    if (signal.aborted) return null
-    const controller = new AbortController()
-    const cut = () => controller.abort()
-    signal.addEventListener("abort", cut, { once: true })
-    let timer = setTimeout(cut, options.idleMs)
-    try {
-      for await (const frame of frames(eventsUrl(runId), {
-        from: after,
-        signal: controller.signal,
-      })) {
+  const controller = new AbortController()
+  const cut = () => controller.abort()
+  signal.addEventListener("abort", cut, { once: true })
+  let timer = setTimeout(cut, options.connectMs)
+  let answered = false
+  try {
+    for await (const frame of frames(eventsUrl(runId), {
+      from,
+      signal: controller.signal,
+    })) {
+      // The stream sends the clock before the replay query, so the clock
+      // does not start the shorter idle time.
+      if (frame.type !== "clock") answered = true
+      if (answered) {
         clearTimeout(timer)
         timer = setTimeout(cut, options.idleMs)
-        if (frame.type === "reset") return "reset"
-        if (frame.type === "event") after = frame.cursor
-        got.push(frame)
-        if (frame.type === "end") return got
       }
-    } catch (error) {
-      // A 4xx will not change on a new try.
-      if (error instanceof SessionGoneError) return null
-    } finally {
-      clearTimeout(timer)
-      signal.removeEventListener("abort", cut)
+      if (frame.type === "reset") return "reset"
+      got.push(frame)
+      if (frame.type === "end") return got
     }
+    return "failed"
+  } catch (error) {
+    return error instanceof SessionGoneError ? "gone" : "failed"
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener("abort", cut)
   }
-  return null
 }
 
 /**
@@ -193,7 +203,11 @@ function readAhead(
  *
  * The runs load at the same time, and their frames go out in order, so the
  * page of a run never waits for the sum of the earlier replays. An earlier
- * run that fails to load is left out: it never holds the newer runs.
+ * run that the service no longer has (a 4xx) is left out. An earlier run
+ * that fails for a time (a 5xx, a network error, or no answer) does not hold
+ * the newer runs: the cursor names it as missing, and the subscription ends
+ * a short time after the replay of the newest run, so the page subscribes
+ * again and reads it then.
  */
 export async function* chainFrames(
   chain: ChainRuns,
@@ -213,6 +227,14 @@ export async function* chainFrames(
   } finally {
     signal.removeEventListener("abort", stop)
     local.abort()
+  }
+}
+
+/** Ends a subscription, so the page reads the missing runs again. */
+class MissingRunsError extends Error {
+  constructor(missing: readonly string[]) {
+    super(`An earlier run of the chat did not load: ${missing.join(", ")}.`)
+    this.name = "MissingRunsError"
   }
 }
 
@@ -245,99 +267,166 @@ async function* framesOfChain(
   const at = known.indexOf(first)
   const todo = at === -1 ? [first] : known.slice(at)
   const ended = todo.slice(0, -1)
-  const reads: Promise<SessionFrame[] | "reset" | null>[] = []
-  for (const [index, id] of ended.entries()) {
-    const read = () => readEnded(frames, id, fromOf(id), signal, options)
+  // The earlier runs that a past subscription did not load. Each one comes
+  // before the run of the cursor, so its frames do not move the cursor.
+  const refill = (start?.missing ?? []).filter((id) => !todo.includes(id))
+  const toRead = [
+    ...refill.map((id) => ({ id, from: null, refill: true })),
+    ...ended.map((id) => ({ id, from: fromOf(id), refill: false })),
+  ]
+  const reads: Promise<EndedRead>[] = []
+  for (const [index, { id, from: after }] of toRead.entries()) {
+    const read = () => readEnded(frames, id, after, signal, options)
     const before = reads[index - options.atOnce]
     reads.push(before === undefined ? read() : before.then(read))
   }
+
+  // Cut when the subscription ends to read the missing runs again.
+  const refillCut = new AbortController()
+  const newestSignal = AbortSignal.any([signal, refillCut.signal])
+  let refillTimer: ReturnType<typeof setTimeout> | undefined
+  // The last event that went out, and the runs that did not load.
+  let head = start === null ? null : { runId: start.runId, seq: start.seq }
+  let missing = [...refill]
+  const cursorOf = (run: string, seq: string, left = missing): Cursor => {
+    head = { runId: run, seq }
+    return chatCursor(run, seq, left)
+  }
+
   let current = todo.at(-1) ?? first
   let source = readAhead(
-    frames(eventsUrl(current), { from: fromOf(current), signal }),
+    frames(eventsUrl(current), { from: fromOf(current), signal: newestSignal }),
   )
 
-  for (const [index, id] of ended.entries()) {
-    const read = await reads[index]
-    if (signal.aborted) return
-    if (read === "reset") {
-      yield { type: "reset" }
-      return
-    }
-    // A run that did not load is left out.
-    if (read === null || read === undefined) continue
-    for (const frame of read) {
-      switch (frame.type) {
-        case "event":
-          yield { ...frame, cursor: chatCursor(id, frame.cursor), segment: id }
-          break
-        case "delta":
-        case "snapshot":
-        case "end":
-          yield { ...frame, segment: id }
-          break
-        // The state, the live mark and the clock of an ended run are old.
-        case "session":
-        case "live":
-        case "clock":
-        case "reset":
-          break
-      }
-    }
-  }
-
-  let state: SessionInfo["state"] | null = null
-  for (;;) {
-    let ended = false
-    for await (const frame of source) {
-      const run = current
-      switch (frame.type) {
-        case "event":
-          yield {
-            ...frame,
-            cursor: chatCursor(run, frame.cursor),
-            segment: run,
-          }
-          break
-        case "delta":
-        case "snapshot":
-          yield { ...frame, segment: run }
-          break
-        case "end":
-          ended = true
-          yield { ...frame, segment: run }
-          break
-        case "session":
-          if (nextOf(run) === null) {
-            state = frame.state
-            yield frame
-          }
-          break
-        case "live":
-          if (nextOf(run) === null) yield { ...frame, segment: run }
-          break
-        case "clock":
-          yield frame
-          break
-        case "reset":
-          // The run no longer holds the cursor. The page starts again.
-          yield frame
-          return
-      }
-    }
-    // The connection ended before the run did: the page subscribes again
-    // from its last cursor.
-    if (!ended) return
-    let next = nextOf(current)
-    // A session that ended takes no new run, so the subscription is over.
-    if (next === null && state === "ended") return
-    while (next === null) {
-      await chain.changed(signal)
+  try {
+    for (const [index, item] of toRead.entries()) {
+      const read = (await reads[index]) ?? "failed"
       if (signal.aborted) return
-      next = nextOf(current)
+      if (read === "reset") {
+        yield { type: "reset" }
+        return
+      }
+      if (read === "gone" || read === "failed") {
+        if (read === "gone") missing = missing.filter((id) => id !== item.id)
+        else if (!item.refill) missing = [...missing, item.id]
+        continue
+      }
+      const id = item.id
+      // A refilled run keeps the cursor on its run. Its last event takes it
+      // off the missing runs.
+      const left = missing.filter((other) => other !== id)
+      const last = read.findLastIndex((frame) => frame.type === "event")
+      for (const [at, frame] of read.entries()) {
+        switch (frame.type) {
+          case "event": {
+            const cursor =
+              item.refill && head !== null
+                ? cursorOf(head.runId, head.seq, at === last ? left : missing)
+                : cursorOf(id, frame.cursor)
+            yield { ...frame, cursor, segment: id }
+            break
+          }
+          case "delta":
+          case "snapshot":
+          case "end":
+            yield { ...frame, segment: id }
+            break
+          // The state, the live mark and the clock of an ended run are old.
+          case "session":
+          case "live":
+          case "clock":
+          case "reset":
+            break
+        }
+      }
+      if (item.refill) missing = left
     }
-    current = next
-    source = frames(eventsUrl(current), { from: null, signal })
+
+    let state: SessionInfo["state"] | null = null
+    for (;;) {
+      let ended = false
+      for await (const frame of source) {
+        const run = current
+        switch (frame.type) {
+          case "event":
+            yield {
+              ...frame,
+              cursor: cursorOf(run, frame.cursor),
+              segment: run,
+            }
+            break
+          case "delta":
+          case "snapshot":
+            yield { ...frame, segment: run }
+            break
+          case "end":
+            ended = true
+            yield { ...frame, segment: run }
+            break
+          case "session":
+            if (nextOf(run) === null) {
+              state = frame.state
+              yield frame
+            }
+            break
+          case "live":
+            if (nextOf(run) === null) {
+              yield { ...frame, segment: run }
+              // The page shows the newest run now. The frames go on for a
+              // short time, so an end that follows the live mark still
+              // comes, and then the page reads the missing runs again.
+              if (missing.length > 0 && refillTimer === undefined) {
+                refillTimer = setTimeout(
+                  () => refillCut.abort(),
+                  options.refillMs,
+                )
+              }
+            }
+            break
+          case "clock":
+            yield frame
+            break
+          case "reset":
+            // The run no longer holds the cursor. The page starts again.
+            yield frame
+            return
+        }
+      }
+      if (refillCut.signal.aborted) break
+      // The connection ended before the run did: the page subscribes again
+      // from its last cursor.
+      if (!ended) return
+      let next = nextOf(current)
+      // A session that ended takes no new run, so the subscription is over.
+      if (next === null && state === "ended") {
+        if (missing.length === 0) return
+        if (refillTimer === undefined) refillCut.abort()
+        await abortOf(newestSignal)
+        break
+      }
+      while (next === null) {
+        await chain.changed(newestSignal)
+        if (newestSignal.aborted) break
+        next = nextOf(current)
+      }
+      if (next === null) break
+      current = next
+      source = frames(eventsUrl(current), { from: null, signal: newestSignal })
+    }
+  } catch (error) {
+    if (!refillCut.signal.aborted || signal.aborted) throw error
+  } finally {
+    clearTimeout(refillTimer)
   }
+  if (signal.aborted) return
+  throw new MissingRunsError(missing)
+}
+
+function abortOf(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve()
+    else signal.addEventListener("abort", () => resolve(), { once: true })
+  })
 }
 
 /** The service refused a follow-up because the run is still live. */

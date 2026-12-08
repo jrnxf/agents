@@ -242,9 +242,10 @@ function RunPageBody({
   // complete, the transcript would play the history as live text, so the
   // skeleton holds the place. The session loads the runs of the chat at the
   // same time and gives them in order, so an earlier run adds no replay time
-  // of its own. An earlier run that fails, or sends nothing for a few
-  // seconds, is left out (web/src/api/session-source.ts), so it cannot hold
-  // the page for long.
+  // of its own. An earlier run that fails is left out at once, and shows
+  // when a later subscription loads it (web/src/api/session-source.ts). An
+  // earlier run that does not answer holds the page for up to 10 s, and each
+  // three such runs add up to 10 s more.
   const earlierReady = earlierIds.every((_, index) => {
     const query = earlierRows[index]
     return query?.isError === true || query?.data !== undefined
