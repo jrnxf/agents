@@ -255,7 +255,7 @@ test(
 // follow-up copies a volume where code of the run made the folder a link
 // into the repository, and the skill files land in the work tree.
 test(
-  "replaceFolder removes a link at the folder and writes nothing through it",
+  "replaceFolder removes a link or a read-only tree at the folder and writes nothing through it",
   async () => {
     const runId = testRunId()
     const dir = "/work/.agent-skills"
@@ -275,9 +275,31 @@ test(
           "test ! -L /work/.agent-skills && cat /work/.agent-skills/skills/tdd/SKILL.md && ls -A /work/repo/files && ls -A /work/.agent-skills",
         ),
       ).toMatchObject({ exitCode: 0, output: "new\nold\nskills\n" })
-      await expect(
-        sandbox.replaceFolder(runId, dir, [{ path: "../x", bytes: text("") }]),
-      ).rejects.toMatchObject({ code: "bad_path" })
+      // Code of the run can leave a closed tree, and a killed start can leave
+      // its new folder. Neither may stop each later start.
+      await runToEnd(
+        sandbox,
+        runId,
+        "mkdir -p /work/.agent-skills.new.left/a && chmod -R a-w /work/.agent-skills && chmod 000 /work/.agent-skills/skills /work/.agent-skills.new.left/a",
+      )
+      await sandbox.replaceFolder(runId, dir, [
+        { path: "skills/tdd/__proto__", bytes: text("proto\n") },
+      ])
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          "cd /work && ls -A | grep agent-skills && find .agent-skills -type f -exec stat -c '%a %n' {} +",
+        ),
+      ).toMatchObject({
+        exitCode: 0,
+        output: ".agent-skills\n644 .agent-skills/skills/tdd/__proto__\n",
+      })
+      for (const path of ["../x", "skills/../x", "skills/./x", "skills//x"]) {
+        await expect(
+          sandbox.replaceFolder(runId, dir, [{ path, bytes: text("") }]),
+        ).rejects.toMatchObject({ code: "bad_path" })
+      }
     } finally {
       await sandbox.remove(runId)
     }
