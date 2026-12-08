@@ -658,6 +658,9 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         ...(model === undefined
           ? {}
           : { model: { socketDir: model.socketDir } }),
+        // The executor writes the skills there before `claude` starts
+        // (decision 0004).
+        ...((workspace.skills?.length ?? 0) > 0 ? { skills: true } : {}),
       }
       // A container from before the model proxy, or from an image with
       // another `claude` than the SDK (M4 6.12) or from other build files,

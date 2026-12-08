@@ -125,14 +125,14 @@ describe("checkInitTools", () => {
 })
 
 describe("checkInitSkills", () => {
-  const plugins = [{ name: "shared", path: "/work/.agent-skills" }]
+  const plugins = [{ name: "shared", path: "/run/skills/0f3a" }]
 
   // Bug: after a `claude` update the plugin does not load, and runs go on
   // with no skills and no signal.
   test("an init frame with a missing shared: skill fails, and names it", () => {
     const agent = defineAgent(base)
     const plugin = {
-      path: "/work/.agent-skills",
+      path: "/run/skills/0f3a",
       skills: ["tdd", "debug"],
       listed: ["shared:tdd", "shared:debug"],
     }
@@ -160,7 +160,7 @@ describe("checkInitSkills", () => {
   test("an init frame with no plugin shared at the folder fails, even when it lists no skill", () => {
     const agent = defineAgent(base)
     const plugin = {
-      path: "/work/.agent-skills",
+      path: "/run/skills/0f3a",
       skills: ["helper"],
       listed: [],
     }

@@ -134,14 +134,13 @@ A service with no egress proxy runs only the level `none`. A run at another leve
 
 An agent with a workspace can load skills of your project, beside the skills of the repository. Put each skill in `skills/<name>/`, next to `agents/`, and name it in `workspace.skills`. Only the agents that name a skill get it.
 
-- The load reads each named skill once. It fails, and names the agent and the skill, when the folder or its `SKILL.md` is absent, when `SKILL.md` has no valid front matter or its `name` differs from the folder, when an entry is a symbolic link or an executable file, or when a cap is passed. The volume does not keep the mode of a file, so a skill runs its script with `sh` or `bun`. The caps: 64 KiB for `SKILL.md`, 40 files and 512 KiB for one skill. `agents check` runs the same load, so a check in CI catches a renamed skill folder.
-- At the start of each run, the platform writes the skills into the volume, outside the repository, as one plugin named `shared`. So the repository gets no file, and its `git status` stays clean.
+- The load reads each named skill once. It fails, and names the agent and the skill, when the folder or its `SKILL.md` is absent, when `SKILL.md` has no valid front matter or its `name` differs from the folder, when an entry is a symbolic link or not a plain file, or when a cap is passed. The sandbox keeps the executable bit of a file, so a skill can run its script directly. The caps: 64 KiB for `SKILL.md`, 40 files and 512 KiB for one skill. `agents check` runs the same load, so a check in CI catches a renamed skill folder.
+- At the start of each run, the platform writes the skills into a read-only folder at `/run/skills`, outside the volume, as one plugin named `shared`. So the repository gets no file, its `git status` stays clean, and code of the run cannot change a skill. A follow-up loads the skills that the agent names at its own start.
 - `claude` names each skill `shared:<name>`. A skill of the repository with the same name stays a separate skill, so both can load.
 - A run fails at its start when the init frame of `claude` lacks the plugin `shared` at its folder, or lacks a skill as `shared:<name>`. The reason names what is missing. It also fails when the service has no model proxy, because `claude` then runs on the host and cannot load them.
 - The `/` menu of a run lists each skill as `shared:<name>` (see [Skills and the slash menu](#skills-and-the-slash-menu)).
 - A skill with `user-invocable: false` loads, but only the model can call it, and the menu leaves it out. The init frame of `claude` does not list it, so the start check skips it.
 - A skill with `disable-model-invocation: true` loads, but the model does not see it. Only a message that starts with `/shared:<name>` calls it.
-- Code in the sandbox can change the files of a skill in the volume. A skill is text for the `claude` of the same sandbox, so this gives the code no new reach.
 
 #### The prompt lines of the platform
 
