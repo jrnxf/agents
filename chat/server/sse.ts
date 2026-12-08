@@ -3,9 +3,6 @@
 // keepalive and the clean-up: each callback that `open` registers with
 // `onClose` runs one time, whether the client went away, the route closed
 // the stream or `open` failed.
-//
-// A stream is quiet between events. A server that closes an idle request
-// (Bun.serve does) must take the idle timeout off this request first.
 
 export type SseFrame = {
   /** The `event:` name. */
@@ -34,7 +31,17 @@ export function formatFrame(frame: SseFrame): string {
   return `${lines.join("\n")}\n\n`
 }
 
+/** A server that closes an idle request, as Bun.serve does. */
+export type IdleTimeoutServer = {
+  timeout(request: Request, seconds: number): void
+}
+
 export type SseOptions = {
+  /**
+   * The server of the request, or null when it closes no idle request. A
+   * stream is quiet between events, so the stream turns its idle timeout off.
+   */
+  server: IdleTimeoutServer | null
   keepaliveMs: number
   /** Called when `open` throws. The stream closes after it. */
   onError?: (error: unknown) => void
@@ -45,6 +52,8 @@ export function sseResponse(
   options: SseOptions,
   open: (stream: SseStream) => Promise<void>,
 ): Response {
+  options.server?.timeout(request, 0)
+
   const encoder = new TextEncoder()
   const closers: (() => void)[] = []
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null

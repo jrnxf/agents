@@ -3,6 +3,7 @@
 
 import { fromSdkName, type Agent, type ToolName } from "../define"
 
+import type { Json, JsonObject } from "./events"
 import type { ToolDecision } from "./runner"
 
 // The SDK tool that carries the structured result of a run.
@@ -26,4 +27,9 @@ export function agentToolName(agent: Agent, sdkName: string): ToolName | null {
   }
 }
 
-export { toJsonObject } from "../../chat/server/mapper"
+export function toJsonObject(value: unknown): JsonObject {
+  const json = JSON.parse(JSON.stringify(value ?? null)) as Json
+  return json !== null && typeof json === "object" && !Array.isArray(json)
+    ? json
+    : {}
+}

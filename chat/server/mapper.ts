@@ -898,7 +898,7 @@ function resultText(content: ToolResultContent): string {
     .join("\n")
 }
 
-export function toJsonObject(value: unknown): JsonObject {
+function toJsonObject(value: unknown): JsonObject {
   const json = JSON.parse(JSON.stringify(value ?? null)) as Json
   return json !== null && typeof json === "object" && !Array.isArray(json)
     ? json

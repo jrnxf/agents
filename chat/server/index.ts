@@ -16,6 +16,7 @@ export {
 export {
   formatFrame,
   sseResponse,
+  type IdleTimeoutServer,
   type SseFrame,
   type SseOptions,
   type SseStream,
