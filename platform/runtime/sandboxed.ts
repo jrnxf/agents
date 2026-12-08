@@ -97,7 +97,7 @@ export type RunContainer = {
    */
   onSession?: (sessionId: string) => Promise<void>
   /**
-   * The skills of the agent project in the volume, as one local plugin
+   * The skills of the agent project in the skill folder, as one local plugin
    * (decision 0004). None for an agent with no `workspace.skills`.
    */
   plugin?: SkillPlugin

@@ -135,8 +135,11 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let modelProxy: ModelProxy | undefined
   try {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
-    // folders must outlive a reboot, so they sit in the data dir.
-    const sandbox = createPodmanSandbox({ instance: config.sandbox.instance })
+    // and skill folders must outlive a reboot, so they sit in the data dir.
+    const sandbox = createPodmanSandbox({
+      instance: config.sandbox.instance,
+      skillsDir: join(resolve(config.dataDir), "skills"),
+    })
     // Once, at the start: these reads stay fixed until a restart.
     if (registry.agents().some((agent) => agent.workspace !== undefined)) {
       for (const line of sandboxStartProblems()) log(line)

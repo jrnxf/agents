@@ -1,21 +1,26 @@
 // The skills of the agent project (decision 0004). An agent names them in
 // `workspace.skills`. The registry reads each one from `skills/<name>/` beside
 // the agents folder once, at its load. At the start of each sandbox run, the
-// files go into the volume as one local plugin named `shared`, and `claude`
-// gets its path with the SDK option `plugins`. So a run calls a skill as
-// `shared:<name>`, and the work tree of the repository gets no file.
+// files go into the read-only skill folder of the run as one local plugin
+// named `shared`, and `claude` gets its path with the SDK option `plugins`.
+// So a run calls a skill as `shared:<name>`, the work tree of the repository
+// gets no file, and code of the run cannot change a skill.
 
 import { lstat, readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { skillNamePattern } from "../define/ids"
 import { parseSkillFile, skillLimits, type SkillFile } from "../repo/skills"
-import { WORK } from "../sandbox/paths"
 
 import type { Sandbox } from "../sandbox/types"
 
 /** One file of a skill, by its path in the folder of the skill. */
-export type AgentSkillFile = Readonly<{ path: string; bytes: Uint8Array }>
+export type AgentSkillFile = Readonly<{
+  path: string
+  bytes: Uint8Array
+  /** The file has an executable bit, so the sandbox keeps one. */
+  executable: boolean
+}>
 
 /** A skill of the agent project, as the registry read it. */
 export type AgentSkill = Readonly<
@@ -43,8 +48,7 @@ export function skillsFolderOf(agentsFolder: string): string {
 /**
  * Reads the skill `name` from `skillsFolder`. Throws with the reason when the
  * folder or its `SKILL.md` is absent, `SKILL.md` is not a valid skill, an
- * entry is a symbolic link, not a plain file or executable, or the skill
- * passes a cap. A reason names a path in the project, never a path on the
+ * entry is a symbolic link or not a plain file, or the skill passes a cap. A reason names a path in the project, never a path on the
  * host.
  */
 export async function readAgentSkill(
@@ -84,29 +88,23 @@ export async function readAgentSkill(
     }
     if (path === "") throw new Error(`${where} is not a folder`)
     if (!info.isFile()) throw new Error(`${shown} is not a plain file`)
-    // The volume gets each file with the default mode, so a script would
-    // lose its executable bit there. The skill runs it with `sh` or `bun`.
-    if ((info.mode & 0o111) !== 0) {
-      throw new Error(
-        `${shown} is executable, and the sandbox does not keep the mode: make it a plain file, and run it with sh or bun`,
-      )
-    }
     if (files.length === agentSkillLimits.files) {
       throw new Error(`${where} has more than ${agentSkillLimits.files} files`)
     }
-    total += info.size
-    if (total > agentSkillLimits.bytes) {
-      throw new Error(
-        `${where} is larger than ${agentSkillLimits.bytes / 1024} KiB`,
-      )
-    }
+    const tooLarge = `${where} is larger than ${agentSkillLimits.bytes / 1024} KiB`
+    if (total + info.size > agentSkillLimits.bytes) throw new Error(tooLarge)
     let bytes
     try {
       bytes = new Uint8Array(await readFile(full))
     } catch {
       throw new Error(`${shown} cannot be read`)
     }
-    files.push(Object.freeze({ path, bytes }))
+    // The file can grow after lstat, so the cap counts the bytes read.
+    total += bytes.byteLength
+    if (total > agentSkillLimits.bytes) throw new Error(tooLarge)
+    files.push(
+      Object.freeze({ path, bytes, executable: (info.mode & 0o111) !== 0 }),
+    )
   }
   try {
     await lstat(root)
@@ -133,7 +131,10 @@ export async function readAgentSkill(
 
 /** The plugin of a run, as the runner passes it to `claude`. */
 export type SkillPlugin = Readonly<{
-  /** The folder of the plugin in the container. */
+  /**
+   * The folder of the plugin in the container: `/run/skills/<hash>`, so a
+   * changed set gets a new path.
+   */
   path: string
   /** The names of its skills, without the prefix. */
   skills: readonly string[]
@@ -145,37 +146,35 @@ export type SkillPlugin = Readonly<{
   listed: readonly string[]
 }>
 
-/** The folder of the plugin in the volume. */
-export const pluginFolder = `${WORK}/.agent-skills`
-
 /**
- * Writes the skills into the volume of a run as one plugin, and returns it.
- * Each start makes the folder again from the registry: a follow-up copies the
- * volume of the run before it, and code of that run can leave a link, a
- * changed file or a skill that the owner removed there. Returns undefined for
- * an empty set: the run then gets the options of an agent with no skills.
+ * Writes the skills into the skill folder of a run as one plugin, and returns
+ * it. Each start writes the set of the registry at that time, so a resume or
+ * a follow-up never loads a skill that the owner removed. Returns undefined
+ * for an empty set: the run then gets the options of an agent with no skills.
  */
 export async function placeAgentSkills(
-  sandbox: Pick<Sandbox, "replaceFolder">,
+  sandbox: Pick<Sandbox, "writeSkills">,
   runId: string,
   skills: readonly AgentSkill[],
 ): Promise<SkillPlugin | undefined> {
   if (skills.length === 0) return undefined
   const encoder = new TextEncoder()
-  await sandbox.replaceFolder(runId, pluginFolder, [
+  const path = await sandbox.writeSkills(runId, [
     {
       path: ".claude-plugin/plugin.json",
       bytes: encoder.encode(`${JSON.stringify({ name: pluginName })}\n`),
+      executable: false,
     },
     ...skills.flatMap((skill) =>
       skill.files.map((file) => ({
         path: `skills/${skill.name}/${file.path}`,
         bytes: file.bytes,
+        executable: file.executable,
       })),
     ),
   ])
   return Object.freeze({
-    path: pluginFolder,
+    path,
     skills: Object.freeze(skills.map((skill) => skill.name)),
     listed: Object.freeze(
       skills

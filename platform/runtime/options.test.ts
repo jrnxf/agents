@@ -471,11 +471,11 @@ describe("buildSandboxQueryOptions with skills", () => {
       })
     expect(
       options({
-        path: "/work/.agent-skills",
+        path: "/run/skills/0f3a",
         skills: ["tdd"],
         listed: ["shared:tdd"],
       }).plugins,
-    ).toEqual([{ type: "local", path: "/work/.agent-skills" }])
+    ).toEqual([{ type: "local", path: "/run/skills/0f3a" }])
     expect(options()).not.toHaveProperty("plugins")
   })
 })

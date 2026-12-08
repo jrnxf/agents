@@ -83,9 +83,16 @@ const spec: SandboxSpec = {
 
 // One instance for the tests of this file, which no real service uses.
 const instance = testInstance()
-const sandbox = createPodmanSandbox({ instance })
+// The host folder of the skill folders of the runs of this file.
+const skillsDir = join(tmpdir(), `sandbox-skills-${randomUUID()}`)
+const sandbox = createPodmanSandbox({ instance, skillsDir })
 const TIMEOUT_MS = 60_000
 const text = (value: string) => new TextEncoder().encode(value)
+const skillFile = (path: string, body: string, executable = false) => ({
+  path,
+  bytes: text(body),
+  executable,
+})
 
 beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
@@ -100,6 +107,10 @@ beforeAll(async () => {
       `The image ${ENVOY_IMAGE} is not on this machine. Pull it with: podman pull ${ENVOY_IMAGE}`,
     )
   }
+})
+
+afterAll(async () => {
+  await rm(skillsDir, { recursive: true, force: true })
 })
 
 sandboxContract({ name: "podman", sandbox, spec, timeoutMs: TIMEOUT_MS })
@@ -251,58 +262,65 @@ test(
   TIMEOUT_MS,
 )
 
-// The plugin folder of the skills of an agent (decision 0004). The bug: a
-// follow-up copies a volume where code of the run made the folder a link
-// into the repository, and the skill files land in the work tree.
+// The skills of the agent project (decision 0004). The bug it guards: code
+// of a run changed a skill, or a follow-up loaded one that the owner removed.
 test(
-  "replaceFolder removes a link or a read-only tree at the folder and writes nothing through it",
+  "a skill set is read-only in the container, keeps its executable bit, comes in at a new path, and goes with remove",
   async () => {
     const runId = testRunId()
-    const dir = "/work/.agent-skills"
-    const files = [{ path: "skills/tdd/SKILL.md", bytes: text("new\n") }]
+    const withSkills = { ...spec, skills: true }
     try {
-      await sandbox.create(runId, spec)
-      await runToEnd(
-        sandbox,
-        runId,
-        "mkdir -p /work/repo/files && echo keep > /work/repo/files/old && ln -s /work/repo/files /work/.agent-skills",
-      )
-      await sandbox.replaceFolder(runId, dir, files)
-      expect(
-        await runToEnd(
-          sandbox,
-          runId,
-          "test ! -L /work/.agent-skills && cat /work/.agent-skills/skills/tdd/SKILL.md && ls -A /work/repo/files && ls -A /work/.agent-skills",
-        ),
-      ).toMatchObject({ exitCode: 0, output: "new\nold\nskills\n" })
-      // Code of the run can leave a closed tree, and a killed start can leave
-      // its new folder. Neither may stop each later start.
-      await runToEnd(
-        sandbox,
-        runId,
-        "mkdir -p /work/.agent-skills.new.left/a && chmod -R a-w /work/.agent-skills && chmod 000 /work/.agent-skills/skills /work/.agent-skills.new.left/a",
-      )
-      await sandbox.replaceFolder(runId, dir, [
-        { path: "skills/tdd/__proto__", bytes: text("proto\n") },
+      await sandbox.create(runId, withSkills)
+      const path = await sandbox.writeSkills(runId, [
+        skillFile("skills/tdd/SKILL.md", "first\n"),
+        skillFile("skills/tdd/run.sh", "#!/bin/sh\necho ran\n", true),
       ])
+      expect(path).toMatch(/^\/run\/skills\/[0-9a-f]{64}$/)
       expect(
         await runToEnd(
           sandbox,
           runId,
-          "cd /work && ls -A | grep agent-skills && find .agent-skills -type f -exec stat -c '%a %n' {} +",
+          `cat ${path}/skills/tdd/SKILL.md && ${path}/skills/tdd/run.sh && awk '$2 == "/run/skills" { split($4, o, ","); print o[1] }' /proc/mounts`,
+        ),
+      ).toMatchObject({ exitCode: 0, output: "first\nran\nro\n" })
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          [
+            `(echo x > ${path}/skills/tdd/SKILL.md) 2>/dev/null || echo refused`,
+            "(echo x > /run/skills/new) 2>/dev/null || echo refused",
+            `rm -rf ${path} 2>/dev/null || echo refused`,
+            `cat ${path}/skills/tdd/SKILL.md`,
+          ].join("; "),
+        ),
+      ).toMatchObject({ output: "refused\nrefused\nrefused\nfirst\n" })
+
+      const next = await sandbox.writeSkills(runId, [
+        skillFile("skills/tdd/SKILL.md", "second\n"),
+      ])
+      expect(next).not.toBe(path)
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          `ls -A /run/skills && cat ${next}/*/*/*`,
         ),
       ).toMatchObject({
         exitCode: 0,
-        output: ".agent-skills\n644 .agent-skills/skills/tdd/__proto__\n",
+        output: `${next.slice("/run/skills/".length)}\nsecond\n`,
       })
-      for (const path of ["../x", "skills/../x", "skills/./x", "skills//x"]) {
-        await expect(
-          sandbox.replaceFolder(runId, dir, [{ path, bytes: text("") }]),
-        ).rejects.toMatchObject({ code: "bad_path" })
-      }
+      await expect(
+        sandbox.writeSkills(runId, [skillFile("../x", "")]),
+      ).rejects.toMatchObject({ code: "bad_path" })
+
+      // A resume recreates a container without the mount, and the reverse.
+      expect(await sandbox.fits(runId, withSkills)).toBe(true)
+      expect(await sandbox.fits(runId, spec)).toBe(false)
     } finally {
       await sandbox.remove(runId)
     }
+    expect(await stat(join(skillsDir, runId)).catch(() => null)).toBeNull()
   },
   TIMEOUT_MS,
 )
@@ -909,9 +927,15 @@ test.skipIf(!postgresPrograms)(
     // An instance of its own: the machine can hold the sandboxes of other
     // tests, which have no row in this database either.
     const instance = testInstance()
-    const own = createPodmanSandbox({ instance })
+    const own = createPodmanSandbox({
+      instance,
+      skillsDir: join(dir, "skills"),
+    })
     const ownEgress = createEgress({ dir, instance })
-    const other = createPodmanSandbox({ instance: testInstance() })
+    const other = createPodmanSandbox({
+      instance: testInstance(),
+      skillsDir: join(otherDir, "skills"),
+    })
     const otherEgress = createEgress({
       dir: otherDir,
       instance: testInstance(),

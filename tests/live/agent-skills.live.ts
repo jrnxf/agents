@@ -12,7 +12,10 @@
 // - an agent that did not opt in has no `shared:` skill
 // - the init frame lists a `disable-model-invocation` skill and leaves out a
 //   `user-invocable: false` one, which the model still sees
-// - the work tree of the repository stays clean
+// - the work tree of the repository stays clean, and code of the run cannot
+//   write the read-only skill folder at /run/skills
+// - a follow-up loads the skills of the agent at its own start, so a skill
+//   that the owner removed after the run before it is gone
 //
 // What `claude` 2.1.332 does (a one-off run, 2026-12-08): the init frame
 // lists the plugin as `shared` at its path, and `skills: "all"` covers its
@@ -40,15 +43,12 @@ import {
   startHarness,
   type Harness,
 } from "./sandbox-harness"
+import { createFollowUps } from "@/platform/controls/follow-up"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, type RunRecord } from "@/platform/db/runs"
 import { defineAgent, manual, type Agent } from "@/platform/define"
-import {
-  pluginFolder,
-  readAgentSkill,
-  type AgentSkill,
-} from "@/platform/runs/agent-skills"
+import { readAgentSkill, type AgentSkill } from "@/platform/runs/agent-skills"
 import { REPO_DIR } from "@/platform/runtime/sandboxed"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -106,6 +106,19 @@ const withSkills = defineAgent({
   prompt: () => `/shared:${skill} please`,
 })
 
+// The same agent after the owner removed a skill from it.
+const withFewerSkills = defineAgent({
+  ...shape,
+  id: withSkills.id,
+  description: withSkills.description,
+  workspace: {
+    repository: REPOSITORY,
+    limits: { commandSec: 120 },
+    skills: [skill, hiddenSkill],
+  },
+  prompt: () => `/shared:${skill} please`,
+})
+
 const withoutSkills = defineAgent({
   ...shape,
   id: "live-no-agent-skills",
@@ -122,6 +135,11 @@ let db: Db
 let dataDir: string
 let harness: Harness
 const inits: InitFrame[] = []
+// The agents and the skills of the agent that opted in, as the registry has
+// them now. A test can change both, as a reload of the registry does.
+const agents: Agent[] = [withSkills, withoutSkills]
+let current: readonly AgentSkill[] = []
+const pluginPath = /^\/run\/skills\/[0-9a-f]{64}$/
 
 // The real query, with a tap on the init frames.
 const tapped: typeof query = (params) => {
@@ -157,11 +175,11 @@ beforeAll(async () => {
     )
     loaded.push(await readAgentSkill(skills, name))
   }
+  current = loaded
   const bare = makeBareRepository(dataDir, {
     "README.md": "# Live\n",
     [`.claude/skills/${skill}/SKILL.md`]: skillFile(repositoryMarker),
   })
-  const agents: Agent[] = [withSkills, withoutSkills]
   harness = startHarness({
     db,
     agents,
@@ -171,7 +189,7 @@ beforeAll(async () => {
     modelUpstream: api.url,
     query: tapped,
     agentSkills: (id): readonly AgentSkill[] =>
-      id === withSkills.id ? loaded : [],
+      id === withSkills.id ? current : [],
   })
 }, POSTGRES_START_TIMEOUT_MS)
 
@@ -201,19 +219,21 @@ const settled = (runId: string): Promise<RunRecord> =>
     180_000,
   )
 
-// Runs the agent, and returns its init frame and the model requests.
+// Runs the agent, or the follow-up that `start` submits, and returns its
+// init frame and the model requests.
 async function runOf(
   agent: Agent,
+  start: () => Promise<RunRecord> = () =>
+    harness.executor.submit({ agentId: agent.id, trigger: { kind: "manual" } }),
 ): Promise<{ run: RunRecord; init: InitFrame; requests: string[] }> {
   const from = api.messages().length
   const count = inits.length
-  const submitted = await harness.executor.submit({
-    agentId: agent.id,
-    trigger: { kind: "manual" },
-  })
+  const submitted = await start()
   const run = await settled(submitted.id)
   const init = inits[count]
-  if (init === undefined) throw new Error("The run sent no init message.")
+  if (init === undefined) {
+    throw new Error(`The run sent no init message: ${JSON.stringify(run)}`)
+  }
   const requests = api
     .messages()
     .slice(from)
@@ -226,9 +246,13 @@ test("an agent that opted in runs shared:<name> beside the repository skill of t
   expect(run.state).toBe("succeeded")
   expect(init.skills).toContain(`shared:${skill}`)
   expect(init.skills).toContain(skill)
-  // The init check finds the plugin by its name and its folder.
+  // The init check finds the plugin by its name and its folder, which is
+  // the read-only skill folder outside /work.
   expect(init.plugins).toContainEqual(
-    expect.objectContaining({ name: "shared", path: pluginFolder }),
+    expect.objectContaining({
+      name: "shared",
+      path: expect.stringMatching(pluginPath),
+    }),
   )
   // `disable-model-invocation` keeps a skill in the init frame. The init
   // frame leaves out a `user-invocable: false` skill, but the model still
@@ -244,8 +268,9 @@ test("an agent that opted in runs shared:<name> beside the repository skill of t
   expect(requests.some((text) => text.includes(pluginMarker))).toBe(true)
   expect(requests.some((text) => text.includes(repositoryMarker))).toBe(false)
 
-  // The plugin is outside the work tree: the repository gets no file. The
-  // end of the run removes the container and keeps the volume.
+  // The plugin is outside the work tree: the repository gets no file, and
+  // code of the run cannot write the skills. The end of the run removes the
+  // container and keeps the volume and the skill folder.
   await until(
     "the end of the run removes the container",
     async () =>
@@ -259,11 +284,17 @@ test("an agent that opted in runs shared:<name> beside the repository skill of t
   await harness.sandbox.create(run.id, {
     image: withSkills.workspace?.image ?? "agents-sandbox:2",
     limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
+    skills: true,
   })
+  const plugin = init.plugins.find((one) => one.name === "shared")?.path
   await harness.sandbox.exec(
     run.id,
     "git-status",
-    `git -C ${REPO_DIR} status --porcelain`,
+    [
+      `git -C ${REPO_DIR} status --porcelain`,
+      `(echo x > ${plugin}/skills/${skill}/SKILL.md) 2>/dev/null || echo refused`,
+      `grep -c ${pluginMarker} ${plugin}/skills/${skill}/SKILL.md`,
+    ].join("; "),
     { timeoutSeconds: 30 },
   )
   const status = await until(
@@ -274,8 +305,41 @@ test("an agent that opted in runs shared:<name> beside the repository skill of t
     },
     30_000,
   )
-  expect(status).toMatchObject({ exitCode: 0, output: "" })
+  expect(status).toMatchObject({ exitCode: 0, output: "refused\n1\n" })
+  await harness.sandbox.removeContainer(run.id)
 }, 300_000)
+
+test("a follow-up loads the skills of the agent at its start, not those of the run before it", async () => {
+  const first = await runOf(withSkills)
+  expect(first.run.state).toBe("succeeded")
+  expect(first.init.skills).toContain(`shared:${manualSkill}`)
+  // The owner removes a skill from the agent after the run.
+  const before = current
+  agents[0] = withFewerSkills
+  current = before.filter((one) => one.name !== manualSkill)
+  try {
+    const followUps = createFollowUps({
+      db,
+      registry: harness.registry,
+      executor: harness.executor,
+      sandbox: harness.sandbox,
+    })
+    const { run, init } = await runOf(withSkills, () =>
+      followUps.followUp(first.run.id, `/shared:${skill} again`),
+    )
+    expect(run.state).toBe("succeeded")
+    expect(init.skills).toContain(`shared:${skill}`)
+    expect(init.skills).not.toContain(`shared:${manualSkill}`)
+    const paths = [first.init, init].map(
+      (frame) => frame.plugins.find((one) => one.name === "shared")?.path,
+    )
+    expect(paths[1]).toMatch(pluginPath)
+    expect(paths[1]).not.toBe(paths[0])
+  } finally {
+    agents[0] = withSkills
+    current = before
+  }
+}, 600_000)
 
 test("an agent that did not opt in has no shared: skill", async () => {
   const { run, init, requests } = await runOf(withoutSkills)
