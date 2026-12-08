@@ -57,6 +57,11 @@ export type RunWorkspace = {
    * row from before migration 0051, and before the first start.
    */
   network: NetworkLevel | null
+  /**
+   * The highest size of the volume that the disk watch measured (M4 6.9),
+   * in bytes. Null before the first measure (migration 0054).
+   */
+  peakDiskBytes: number | null
 }
 
 type WorkspaceRow = typeof workspaces.$inferSelect
@@ -78,6 +83,7 @@ export function toWorkspace(row: WorkspaceRow): RunWorkspace {
     branchHead: row.branchHead,
     pushedCommit: row.pushedCommit,
     network: row.network as NetworkLevel | null,
+    peakDiskBytes: row.peakDiskBytes,
   }
 }
 
@@ -133,6 +139,28 @@ export async function setWorkspaceNetwork(
       .update(workspaces)
       .set({ network })
       .where(eq(workspaces.runId, runId)),
+  )
+}
+
+/**
+ * Keeps the highest measure of the volume of a run (ticket loop spec 5.8). A
+ * lower measure writes nothing.
+ */
+export async function recordWorkspaceDisk(
+  db: Db,
+  runId: string,
+  bytes: number,
+): Promise<void> {
+  await run(
+    db.orm
+      .update(workspaces)
+      .set({ peakDiskBytes: bytes })
+      .where(
+        and(
+          eq(workspaces.runId, runId),
+          sql`coalesce(${workspaces.peakDiskBytes}, -1) < ${bytes}`,
+        ),
+      ),
   )
 }
 

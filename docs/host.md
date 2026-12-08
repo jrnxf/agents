@@ -442,6 +442,20 @@ The token is not a network limit. The service has no login, so a host that can r
 
 An approval or a release makes the dispatcher start runs, so keep the token secret. Each answer sends a push. Make the token with `openssl rand -hex 32`. It must have at least 32 characters. A change of the token is a change in the service and in the external app.
 
+### A repository for the ticket loop
+
+Do these steps once for each repository that a `tickets` trigger names (ticket loop spec 9):
+
+1. Make the five triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`.
+2. Turn on sub-issues and issue dependencies in the settings of the repository.
+3. Give the GitHub App Contents (write), Pull requests (write), Issues (read) and Checks (read). The dispatcher reads the issues and their blockers with Issues (read).
+4. On the default branch, require a pull request, and turn on "Delete head branches".
+5. Check what the workflows and the preview builds of the repository do on an `agent/*` branch. They run before you review.
+6. Pick the network level of the repository in the start form: `limited` reaches the package registries and GitHub downloads. A ticket that needs another host ends at "needs you".
+7. Name the check commands of the repository in its `CLAUDE.md` or `AGENTS.md`.
+
+The service does not move the `ready-for-agent` and `ready-for-human` labels. The Tickets card shows the state of each ticket, and you move a label by hand.
+
 ### Relay setup
 
 Do the relay setup first, because the GitHub App needs the URL of the relay. Run the commands in a clone of this repository.
