@@ -261,8 +261,9 @@ function statusesOf(
     const t = m.ticket(n)
     const claim = t.claim
     const current = claim?.attempts.at(-1)
+    // A no-break space keeps "attempt 2" on one line when the status wraps.
     const attempt =
-      claim && claim.attempt > 1 ? `attempt ${claim.attempt}` : null
+      claim && claim.attempt > 1 ? `attempt\u00a0${claim.attempt}` : null
     const card = asked.get(n)
     let status: Status
     if (t.cancelledAt !== null) {
@@ -338,7 +339,7 @@ function statusesOf(
         word: "Needs you",
         detail: [
           current ? runWord(current.run) : null,
-          `attempt ${claim.attempt}`,
+          `attempt\u00a0${claim.attempt}`,
         ]
           .filter(Boolean)
           .join(", "),

@@ -17,6 +17,7 @@ import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
 
 import type {
+  ModelPickResponse,
   AgentListResponse,
   AgentSourceResponse,
   AnswerApprovalRequest,
@@ -510,6 +511,42 @@ export function useRepositoryWorkflows(name: string | null) {
     staleTime: 60_000,
     // The warning never blocks a start, so one failure shows at once.
     retry: 1,
+  })
+}
+
+/**
+ * The router's pick for the task of the start form (model pick spec 6). Each
+ * call is one model call on the host, and the service allows 10 a minute
+ * for one agent, so a pick stays for its text and a failure is not retried.
+ * It rests with no agent.
+ */
+export function useModelPick(
+  request: { agentId: string; input: string; repository: string | null } | null,
+) {
+  return useQuery({
+    queryKey: keys.modelPick(
+      request?.agentId ?? "",
+      request?.repository ?? "",
+      request?.input ?? "",
+    ),
+    queryFn: ({ signal }) => {
+      if (request === null) throw new Error("No task to pick a model for.")
+      return api.post<ModelPickResponse>(
+        `/api/agents/${encodeURIComponent(request.agentId)}/model-pick`,
+        {
+          input: request.input,
+          ...(request.repository === null
+            ? {}
+            : { repository: request.repository }),
+        },
+        signal,
+      )
+    },
+    select: (data) => data.pick,
+    enabled: request !== null,
+    staleTime: Infinity,
+    gcTime: 5 * 60_000,
+    retry: false,
   })
 }
 

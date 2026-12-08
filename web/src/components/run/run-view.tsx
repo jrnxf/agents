@@ -239,6 +239,16 @@ function RunHeader({
                 )}
                 <dt className="text-muted-foreground">Facts</dt>
                 <dd className="num">{head.parts.join(" · ")}</dd>
+                {run.modelPick !== null && (
+                  <>
+                    <dt className="text-muted-foreground">Pick</dt>
+                    <dd data-slot="run-pick-reason">
+                      {run.modelPick.reason}
+                      {run.modelPick.overridden &&
+                        " You changed the router's pick."}
+                    </dd>
+                  </>
+                )}
               </dl>
             </PopoverContent>
           </Popover>

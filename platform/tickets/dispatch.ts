@@ -30,6 +30,7 @@ import {
   type TicketItem,
   type TicketList,
 } from "../db/tickets"
+import { RunModelError, pickRunModel } from "../define/run-model"
 import { runUrl } from "../notify/notifier"
 import { ticketAgentOf, type Registry } from "../registry"
 import { RunRejectedError, type Executor } from "../runs/executor"
@@ -45,6 +46,7 @@ import { blockerCardNotice, needsHumanNotice } from "./notices"
 import { ticketStatus, type TicketStatus } from "./ready"
 
 import type { Db } from "../db/pool"
+import type { Agent, Effort } from "../define"
 import type { NotificationChannel } from "../notify/channel"
 import type { Json } from "../runtime/events"
 
@@ -328,12 +330,14 @@ export async function dispatchTickets(
     // (a claim or a cancel since the read) goes on to the next one.
     for (const item of ready) {
       const outcome: { result?: ClaimResult } = {}
+      const pinned = pinnedPick(found.agent, item, log)
       try {
         await deps.executor.submitWith(
           {
             agentId: found.agent.id,
             input: runInput(claimFrom, item) as Json,
             repository,
+            ...pinned,
           },
           async (run) => {
             outcome.result = await claimTicket(db, {
@@ -369,4 +373,32 @@ export async function dispatchTickets(
     }
   }
   return report
+}
+
+/**
+ * The pinned model and effort of a ticket (model pick spec 6), as the
+ * executor takes them. The dispatcher makes no model call. A pinned model
+ * that the agent no longer allows drops, and the run takes the first-stream
+ * rule.
+ */
+function pinnedPick(
+  agent: Agent,
+  item: TicketItem,
+  log: (line: string) => void,
+): { model?: string; effort?: Effort; modelPickId?: string } {
+  if (item.model === null) return {}
+  try {
+    pickRunModel(agent, item.model)
+  } catch (error) {
+    if (!(error instanceof RunModelError)) throw error
+    log(
+      `The pinned model of #${item.issueNumber} is not allowed now: ${error.message}`,
+    )
+    return {}
+  }
+  return {
+    model: item.model,
+    ...(item.effort === null ? {} : { effort: item.effort }),
+    ...(item.modelPickId === null ? {} : { modelPickId: item.modelPickId }),
+  }
 }
