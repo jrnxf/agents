@@ -227,6 +227,7 @@ export function Transcript({
   cards,
   failure,
   thinking,
+  thinkingSince,
   active,
   registerAnchor,
   tail,
@@ -243,6 +244,8 @@ export function Transcript({
   failure: FailureContext | null
   /** True while the model works on its next turn. */
   thinking: boolean
+  /** When the model began to work on its next turn, on the service clock. */
+  thinkingSince: number | null
   /** The run of this page is live: running, or waiting for an answer. */
   active: boolean
   /** Receives the buttons of each item that has some, for the pinned bar. */
@@ -303,6 +306,7 @@ export function Transcript({
                 cards={cards}
                 failure={failure}
                 thinking={thinking && row === last}
+                thinkingSince={thinkingSince}
                 active={active}
                 registerAnchor={registerAnchor}
               />
@@ -318,7 +322,7 @@ export function Transcript({
                   aria-hidden
                   className="size-3.5 animate-spin"
                 />
-                <ThinkingLabel />
+                <ThinkingLabel since={thinkingSince} />
               </span>
             </Message>
           </ConversationItem>

@@ -74,7 +74,7 @@ export function ConversationItem({
 /**
  * The "Latest" pill. It sits in the fade at the bottom of the view while the
  * view is away from the end. It hides while the pinned bar of a run shows,
- * so the phone has one control above the composer at a time.
+ * so one control shows above the composer at a time, at every width.
  */
 export function ConversationScrollButton(
   props: React.ComponentProps<typeof MessageScrollerButton>,

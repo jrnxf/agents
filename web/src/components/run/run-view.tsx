@@ -41,6 +41,7 @@ import {
   type StartDialogApi,
   useOptionalStartDialog,
 } from "@/app/start-dialog-state"
+import { idleSince } from "@/components/ai/thinking"
 import { HandoffButton } from "@/components/handoff-dialog"
 import { SidebarButton } from "@/components/page"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -537,6 +538,7 @@ function RunViewInner({
     (start !== null || link !== null || offer !== null)
   // The line that says the agent works, between two steps of a live run.
   const thinking = state === "running" && view.openStep === null && !view.ended
+  const thinkingSince = thinking ? idleSince(view) : null
 
   return (
     <div
@@ -568,6 +570,7 @@ function RunViewInner({
             cards={cards}
             failure={failure}
             thinking={thinking}
+            thinkingSince={thinkingSince}
             active={live}
             registerAnchor={register}
             tail={

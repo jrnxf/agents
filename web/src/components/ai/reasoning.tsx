@@ -10,7 +10,11 @@ import {
 } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 
-type ReasoningContext = { isStreaming: boolean; duration: number | undefined }
+type ReasoningContext = {
+  isStreaming: boolean
+  duration: number | undefined
+  startedAt: number | null
+}
 const Ctx = React.createContext<ReasoningContext | null>(null)
 
 function useReasoning() {
@@ -28,10 +32,13 @@ export function Reasoning({
   className,
   isStreaming = false,
   duration,
+  startedAt = null,
   children,
 }: {
   className?: string
   isStreaming?: boolean
+  /** When the thinking began, on the service clock, for the live count. */
+  startedAt?: number | null
   /** Seconds of thinking, when known. */
   duration?: number
   children: React.ReactNode
@@ -48,7 +55,7 @@ export function Reasoning({
     return () => window.clearTimeout(timer)
   }, [isStreaming, streamed])
   return (
-    <Ctx.Provider value={{ isStreaming, duration }}>
+    <Ctx.Provider value={{ isStreaming, duration, startedAt }}>
       <Collapsible
         data-slot="reasoning"
         open={open}
@@ -68,7 +75,7 @@ export function ReasoningTrigger({
   className?: string
   children?: React.ReactNode
 }) {
-  const { isStreaming, duration } = useReasoning()
+  const { isStreaming, duration, startedAt } = useReasoning()
   return (
     <CollapsibleTrigger
       className={cn(
@@ -78,7 +85,7 @@ export function ReasoningTrigger({
     >
       {children ??
         (isStreaming ? (
-          <ThinkingLabel />
+          <ThinkingLabel since={startedAt} />
         ) : duration === undefined ? (
           <span>Thought</span>
         ) : (
