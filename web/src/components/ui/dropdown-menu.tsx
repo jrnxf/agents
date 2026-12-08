@@ -182,6 +182,32 @@ function DropdownMenuCheckboxItem({
   )
 }
 
+/** A checkbox item that shows a switch at its end, for an on and off choice. */
+function DropdownMenuSwitchItem({
+  className,
+  children,
+  ...props
+}: MenuPrimitive.CheckboxItem.Props) {
+  return (
+    <MenuPrimitive.CheckboxItem
+      data-slot="dropdown-menu-switch-item"
+      className={cn(
+        "group/switch-item relative flex cursor-default items-center gap-3 rounded-md px-1.5 py-1 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+      <span
+        aria-hidden
+        className="ml-auto inline-flex h-3.5 w-6 shrink-0 items-center rounded-full bg-input p-px transition-colors group-data-checked/switch-item:bg-primary dark:bg-input/80"
+      >
+        <span className="size-3 rounded-full bg-background transition-transform group-data-checked/switch-item:translate-x-2.5 dark:bg-foreground dark:group-data-checked/switch-item:bg-primary-foreground" />
+      </span>
+    </MenuPrimitive.CheckboxItem>
+  )
+}
+
 function DropdownMenuRadioGroup({ ...props }: MenuPrimitive.RadioGroup.Props) {
   return (
     <MenuPrimitive.RadioGroup
@@ -260,6 +286,7 @@ export {
   DropdownMenuLabel,
   DropdownMenuItem,
   DropdownMenuCheckboxItem,
+  DropdownMenuSwitchItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,

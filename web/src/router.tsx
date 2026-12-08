@@ -7,6 +7,7 @@ import {
   createRouter,
 } from "@tanstack/react-router"
 
+import { feedQueryOf } from "@/api/feed-view"
 import {
   agentQuery,
   agentsQuery,
@@ -31,6 +32,7 @@ import {
 } from "@/app/skeletons"
 import { PageHeader, ScreenError } from "@/components/page"
 import { Shell } from "@/components/shell"
+import { readFeedDisplay } from "@/hooks/use-feed-display"
 import {
   AgentScreen,
   AgentSkeleton,
@@ -113,7 +115,7 @@ const agentRoute = createRoute({
     const open = {
       runs: () =>
         queryClient.ensureInfiniteQueryData(
-          threadFeedQuery("all", { agent: agentId, trigger: "" }),
+          threadFeedQuery(feedQueryOf(readFeedDisplay(), agentId), agentId),
         ),
       settings: () => undefined,
       store: () => queryClient.ensureQueryData(storeQuery(agentId)),
@@ -122,7 +124,7 @@ const agentRoute = createRoute({
     // The other tabs are one click away. Their data is small, so it loads
     // early without holding the page.
     void queryClient.prefetchInfiniteQuery(
-      threadFeedQuery("all", { agent: agentId, trigger: "" }),
+      threadFeedQuery(feedQueryOf(readFeedDisplay(), agentId), agentId),
     )
     void queryClient.prefetchQuery(storeQuery(agentId))
     void queryClient.prefetchQuery(sourceQuery(agentId))
@@ -262,7 +264,9 @@ const runsRoute = createRoute({
   path: "/runs",
   loader: async () => {
     await Promise.all([
-      queryClient.ensureInfiniteQueryData(threadFeedQuery("all")),
+      queryClient.ensureInfiniteQueryData(
+        threadFeedQuery(feedQueryOf(readFeedDisplay(), "")),
+      ),
       queryClient.ensureQueryData(agentsQuery),
     ])
   },
