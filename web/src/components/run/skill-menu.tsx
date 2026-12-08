@@ -189,12 +189,14 @@ function SkillList({
     query === "" &&
     agentStart === 0 &&
     !data.skills.some((skill) => skill.source === "repository")
-  // A new query starts at the first match, also a query that goes back to
-  // an earlier one.
-  const [moved, setMoved] = React.useState({ query, active: 0 })
-  if (moved.query !== query) setMoved({ query, active: 0 })
+  // A new query starts at the best match, also a query that goes back to an
+  // earlier one. It can be in the agent group, below the repository group.
+  const first = matches[0]
+  const best = first === undefined ? 0 : skills.indexOf(first)
+  const [moved, setMoved] = React.useState({ query, active: best })
+  if (moved.query !== query) setMoved({ query, active: best })
   const active =
-    moved.query === query ? Math.min(moved.active, skills.length - 1) : 0
+    moved.query === query ? Math.min(moved.active, skills.length - 1) : best
   const optionId = (skill: ApiSkill) => `${listId}-${skill.name}`
   const activeSkill = skills[active]
   const activeId = activeSkill ? optionId(activeSkill) : undefined
