@@ -469,9 +469,10 @@ function RunViewInner({
   // Only the tip of a chat takes a follow-up (interactive session 5.2). The
   // API names it: a later run that ended with no step of its own is not it.
   const tip =
-    chat?.tip == null
+    followingUp ||
+    (chat?.tip == null
       ? chain.length === 0 || chain.at(-1)?.id === run.id
-      : chat.tip === run.id
+      : chat.tip === run.id)
   // All runs of a chat share one skill list, from the base commit of the chat
   // (interactive session 5.4). So read it from the first run that left the queue.
   const skillRun = chain.find((entry) => entry.state !== "queued")
