@@ -17,6 +17,7 @@ import { dirname, resolve } from "node:path"
 import {
   ToolError,
   type ChangedFile,
+  type FileChange,
   type Received,
   type ToolSandbox,
 } from "../define"
@@ -57,6 +58,21 @@ const HEAD_BYTES = 4096
 
 /** The most of the output of a failed command that an error holds. */
 const ERROR_CHARS = 500
+
+/**
+ * The caps of the patches of a card (the review of a pr.open card). The
+ * patch of a file holds its whole text, so a file over `fileBytes`, old and
+ * new text together, gets no patch, and the patches of one card stop at
+ * `totalBytes`. The browser renders each line it gets, and the database row
+ * holds all of them. No data supports the two values: a 256 KiB file is
+ * about 6000 lines of code.
+ */
+export const changeLimits = {
+  fileBytes: 256 * 1024,
+  totalBytes: 2 * 1024 * 1024,
+  /** The most paths in one `git diff`, far under the argument limit. */
+  pathsPerDiff: 200,
+} as const
 
 // The largest file that `pr.open` sends. GitHub refuses a file over 100 MB.
 // The service holds each file in memory to send it, and a pack can hold a
@@ -141,6 +157,16 @@ export type Mirrors = {
     commit: string,
     signal?: AbortSignal,
   ): Promise<Received>
+  /**
+   * The patch of each file of a work, with every line as context, for the
+   * review of its card. A binary file and a file over the caps of
+   * `changeLimits` get no patch. Reads only the mirror.
+   */
+  changes(
+    repository: string,
+    work: Received,
+    signal?: AbortSignal,
+  ): Promise<FileChange[]>
   /** The bytes of a blob in the mirror of a repository. */
   blob(
     repository: string,
@@ -823,6 +849,122 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     }
   }
 
+  // The patches of a card. The caps come before the diff, from the sizes of
+  // the old and the new blob, so git never prints a file over them.
+  async function changes(
+    repository: string,
+    work: Received,
+    signal: AbortSignal | undefined,
+  ): Promise<FileChange[]> {
+    const git = inMirrorOf(repository, signal)
+    const textOf = (args: string[], input?: string) => text(git, args, input)
+    const blobs = parseBlobs(
+      await textOf([
+        "diff",
+        "--raw",
+        "-z",
+        "--no-renames",
+        "--no-abbrev",
+        work.base,
+        work.head,
+      ]),
+    )
+    const ids = [...new Set([...blobs.values()].flat())]
+    const sizes = new Map<string, number>()
+    if (ids.length > 0) {
+      const printed = (
+        await textOf(
+          ["cat-file", "--batch-check=%(objectname) %(objectsize)"],
+          ids.map((id) => `${id}\n`).join(""),
+        )
+      )
+        .trim()
+        .split("\n")
+      for (const line of printed) {
+        const [id, size] = line.split(" ")
+        if (id !== undefined && size !== undefined) {
+          sizes.set(id, Number(size))
+        }
+      }
+    }
+    let total = 0
+    const result: FileChange[] = work.files.map((file) => {
+      const base = {
+        path: file.path,
+        status: file.status,
+        added: file.added,
+        removed: file.removed,
+      }
+      if (file.added === null) {
+        return { ...base, patch: null, omitted: "binary" as const }
+      }
+      const bytes = (blobs.get(file.path) ?? []).reduce(
+        (sum, id) => sum + (sizes.get(id) ?? Infinity),
+        0,
+      )
+      if (
+        bytes > changeLimits.fileBytes ||
+        total + bytes > changeLimits.totalBytes
+      ) {
+        return { ...base, patch: null, omitted: "large" as const }
+      }
+      total += bytes
+      // Filled in below.
+      return { ...base, patch: "", omitted: null }
+    })
+    const shown = result.filter((file) => file.patch !== null)
+    for (
+      let start = 0;
+      start < shown.length;
+      start += changeLimits.pathsPerDiff
+    ) {
+      const part = shown.slice(start, start + changeLimits.pathsPerDiff)
+      const output = await textOf([
+        "--literal-pathspecs",
+        // A path with a byte over 0x7f stays as it is in the head line.
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--patch",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        // More lines of context than a file under the cap can hold.
+        `--unified=${changeLimits.fileBytes}`,
+        work.base,
+        work.head,
+        "--",
+        ...part.map((file) => file.path),
+      ])
+      const blocks = patchBlocks(output)
+      // git prints the files in the order of the raw diff, which is the
+      // order of the list.
+      if (blocks.length !== part.length) {
+        throw new Error(
+          `git diff printed ${blocks.length} files for ${part.length} paths.`,
+        )
+      }
+      for (const [index, file] of part.entries()) {
+        const block = blocks[index] ?? { header: "", binary: false, patch: "" }
+        if (!headerNames(block.header, file.path)) {
+          throw new Error(
+            `git diff printed "${block.header}" in the place of ${file.path}.`,
+          )
+        }
+        if (block.binary) {
+          file.patch = null
+          file.omitted = "binary"
+        } else {
+          file.patch = block.patch
+        }
+      }
+    }
+    return result
+  }
+
   async function imported(
     key: Omit<ReceiveKey, "callId">,
     commit: string,
@@ -1102,6 +1244,13 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         ),
         signal,
       ),
+    changes: (repository, work, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, repository), () =>
+          changes(repository, work, signal),
+        ),
+        signal,
+      ),
     blob: (repository, sha, signal) => blob(repository, sha, signal),
     head: (repository, signal) =>
       untilAborted(
@@ -1195,6 +1344,77 @@ function parseRaw(output: string): ChangedFile[] {
     })
   }
   return files
+}
+
+// The old and the new blob of each path of a `--raw -z` diff, with no
+// empty blob of an add or a delete.
+function parseBlobs(output: string): Map<string, string[]> {
+  const parts = output.split("\0")
+  const blobs = new Map<string, string[]>()
+  for (let index = 0; index + 1 < parts.length; index += 2) {
+    const meta = parts[index]
+    const path = parts[index + 1]
+    if (meta === undefined || path === undefined || meta === "") continue
+    const [, , before, after] = meta.slice(1).split(" ")
+    blobs.set(
+      path,
+      [before, after].filter(
+        (id): id is string => id !== undefined && !NO_BLOB.test(id),
+      ),
+    )
+  }
+  return blobs
+}
+
+/** One file of the output of `git diff --patch`. */
+type PatchBlock = {
+  /** The `diff --git` line. */
+  header: string
+  binary: boolean
+  /** The lines from the first `@@` line on, or "" with none. */
+  patch: string
+}
+
+/**
+ * The files of the output of `git diff --patch`. A line of a hunk starts
+ * with a space, `+`, `-`, a backslash or `@@`, so a line that starts with
+ * `diff --git ` is always the head of the next file.
+ */
+export function patchBlocks(output: string): PatchBlock[] {
+  const blocks: PatchBlock[] = []
+  let lines: string[] = []
+  const close = () => {
+    const [header, ...rest] = lines
+    if (header === undefined) return
+    const hunk = rest.findIndex((line) => line.startsWith("@@"))
+    const meta = hunk === -1 ? rest : rest.slice(0, hunk)
+    blocks.push({
+      header,
+      binary: meta.some(
+        (line) =>
+          line.startsWith("Binary files ") || line === "GIT binary patch",
+      ),
+      patch: hunk === -1 ? "" : rest.slice(hunk).join("\n"),
+    })
+  }
+  for (const line of output.replace(/\n$/, "").split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      close()
+      lines = [line]
+    } else if (lines.length > 0) {
+      lines.push(line)
+    }
+  }
+  close()
+  return blocks
+}
+
+// git quotes a path with a quote, a backslash or a control character in
+// the head line. Only a plain path can be checked against it.
+function headerNames(header: string, path: string): boolean {
+  // oxlint-disable-next-line no-control-regex -- git quotes a path with a control character
+  if (/["\\\x00-\x1f\x7f]/.test(path)) return header.startsWith("diff --git ")
+  return header === `diff --git a/${path} b/${path}`
 }
 
 // The `--numstat -z` diff: `<added>\t<removed>\t<path>\0`. A binary file

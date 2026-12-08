@@ -157,6 +157,8 @@ function asked(
       reason: null,
       note: null,
       calls: 1,
+      pullRequest: null,
+      changes: null,
     },
   })
 }

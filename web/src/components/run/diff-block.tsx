@@ -27,7 +27,7 @@ export function DiffCounts({
   if (view.added === 0 && view.removed === 0) return null
   return (
     <span className={cn("inline-flex gap-1 font-mono num", className)}>
-      {view.added > 0 && <span className="text-live">+{view.added}</span>}
+      {view.added > 0 && <span className="text-pass">+{view.added}</span>}
       {view.removed > 0 && (
         <span className="text-destructive">−{view.removed}</span>
       )}
@@ -40,7 +40,8 @@ const noNumber = "[counter-increment:none]! before:invisible"
 const breakClass =
   "my-1.5 border-y border-dashed bg-subtle py-1 font-sans text-muted-foreground"
 
-function Line({ line }: { line: DiffLine }) {
+/** One line of a diff, in a code block with line numbers. */
+export function DiffLineRow({ line }: { line: DiffLine }) {
   switch (line.kind) {
     case "gap":
       return (
@@ -73,7 +74,7 @@ function Line({ line }: { line: DiffLine }) {
           }
           className={cn(
             "[counter-increment:none]!",
-            line.kind === "added" && "bg-live-soft after:text-live",
+            line.kind === "added" && "bg-pass-fill/10 after:text-pass",
             line.line === null && "before:invisible",
           )}
         >
@@ -106,7 +107,7 @@ export function DiffBlock({ view, text }: { view: DiffView; text: string }) {
       </CodeBlockHeader>
       <CodeBlockContent lineNumbers wrap={wrap} className="max-h-72">
         {view.lines.map((line, index) => (
-          <Line key={index} line={line} />
+          <DiffLineRow key={index} line={line} />
         ))}
       </CodeBlockContent>
     </CodeBlock>

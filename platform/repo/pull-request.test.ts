@@ -160,6 +160,7 @@ function setup(
       mirrors: {
         receive: () => Promise.reject(new Error("not used")),
         imported: () => Promise.reject(new Error("not used")),
+        changes: () => Promise.reject(new Error("not used")),
         blob: () => Promise.resolve(content),
         pin: () => Promise.reject(new Error("not used")),
       },
@@ -575,6 +576,7 @@ async function updateSetup(
     mirrors: {
       receive: () => Promise.reject(new Error("not used")),
       imported: () => Promise.reject(new Error("not used")),
+      changes: () => Promise.reject(new Error("not used")),
       blob: async (_name, sha) => new TextEncoder().encode(texts.get(sha)),
       // The mirror holds no import of an earlier run in these tests.
       pin: () =>

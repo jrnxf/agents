@@ -10,6 +10,7 @@ import {
 } from "../../controls/follow-up"
 import { createRetrier, RetryError } from "../../controls/retry"
 import { createSteerer, SteerError } from "../../controls/steer"
+import { readApprovalChanges, type ApprovalRecord } from "../../db/approvals"
 import { RunRejectedError, type Executor } from "../../runs/executor"
 import { HttpError, json, type Route } from "../router"
 import { attachmentHttpError } from "./attachments"
@@ -21,13 +22,13 @@ import {
   uuidPattern,
 } from "./runs"
 
-import type { ApprovalRecord } from "../../db/approvals"
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
 import type { Sandbox } from "../../sandbox"
 import type {
   AnswerApprovalResponse,
   ApiApproval,
+  ApprovalChangesResponse,
   BudgetOverrideResponse,
   CancelRunResponse,
   FollowUpResponse,
@@ -71,6 +72,8 @@ function toApiApproval(approval: ApprovalRecord): ApiApproval {
     effect: approval.effect,
     fields: approval.fields.map((field) => ({ ...field })),
     body: approval.body,
+    pullRequest: approval.pullRequest,
+    changes: approval.changes,
     calls: approval.calls,
     uses: approval.uses,
     state: approval.state,
@@ -152,6 +155,22 @@ export function controlRoutes(deps: {
   const retrier = createRetrier(deps)
   const followUps = createFollowUps(deps)
   return [
+    {
+      // The review of a card loads its files only when the owner opens it.
+      method: "GET",
+      path: "/api/approvals/:id/changes",
+      handler: async ({ params }) => {
+        const id = params.id ?? ""
+        const found = uuidPattern.test(id)
+          ? await readApprovalChanges(deps.db, id)
+          : null
+        if (found === null) {
+          throw new HttpError(404, "not_found", `No approval with id "${id}".`)
+        }
+        const body: ApprovalChangesResponse = { files: found.files }
+        return json(body)
+      },
+    },
     {
       method: "POST",
       path: "/api/approvals/:id",

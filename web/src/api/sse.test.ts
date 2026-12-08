@@ -412,6 +412,8 @@ describe("reduceRunView stored events", () => {
       reason: null,
       note: null,
       calls: 1,
+      pullRequest: null,
+      changes: null,
     })
   })
 
@@ -498,6 +500,8 @@ describe("reduceRunView stored events", () => {
         reason: "To keep the list.",
         note: null,
         calls: 1,
+        pullRequest: null,
+        changes: null,
       },
       {
         id: "approval-2",
@@ -512,6 +516,8 @@ describe("reduceRunView stored events", () => {
         reason: "The owner asked.",
         note: null,
         calls: 1,
+        pullRequest: null,
+        changes: null,
       },
     ])
     expect(view.notes).toEqual([{ id: "note-1", text: "The trip moved." }])

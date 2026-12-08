@@ -141,6 +141,8 @@ function fakeContext() {
           state.published.push(published)
           return { url: "https://github.com/example/repo/pull/1" }
         },
+        changes: async () => [],
+        baseBranch: async () => "main",
         pullRequest: () => Promise.reject(new Error("Not used.")),
         branchHead: () => Promise.reject(new Error("Not used.")),
         updatePullRequest: async (published: Received) => {

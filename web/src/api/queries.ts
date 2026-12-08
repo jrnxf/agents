@@ -22,6 +22,7 @@ import type {
   AnswerApprovalRequest,
   ApiThreadFilter,
   AnswerApprovalResponse,
+  ApprovalChangesResponse,
   BudgetOverrideResponse,
   MachineResponse,
   ScheduleControlResponse,
@@ -434,6 +435,22 @@ export function useRun(runId: string | undefined) {
 
 export function useSuspenseRun(runId: string) {
   return useSuspenseQuery(runQuery(runId))
+}
+
+/**
+ * The changed files of an approval, for its review. They are fixed when the
+ * approval opens, so a read never goes stale.
+ */
+export function useApprovalChanges(approvalId: string) {
+  return useQuery({
+    queryKey: keys.approvalChanges(approvalId),
+    queryFn: ({ signal }) =>
+      api.get<ApprovalChangesResponse>(
+        `/api/approvals/${encodeURIComponent(approvalId)}/changes`,
+        signal,
+      ),
+    staleTime: Number.POSITIVE_INFINITY,
+  })
 }
 
 export function useStartRun() {

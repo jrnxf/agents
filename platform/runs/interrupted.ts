@@ -112,6 +112,8 @@ async function rerunApproval(
     // The target of now: a rerun binds to the branch as it is, and its
     // handler checks it again (interactive session 5.8).
     target: (view.target ?? null) as NewApproval["target"],
+    changes: view.changes ?? null,
+    pullRequest: view.pullRequest ?? null,
     calls: 1,
   }
 }
