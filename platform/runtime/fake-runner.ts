@@ -458,7 +458,7 @@ function play(
           sessionId = forkId ?? message.session_id
           const tools = checkInitTools(agent, message.tools, container?.network)
           const check = tools.ok
-            ? checkInitSkills(agent, container?.plugin, message.skills)
+            ? checkInitSkills(agent, container?.plugin, message)
             : tools
           if (container !== undefined && !isSessionId(sessionId)) {
             sessionId = null

@@ -42,7 +42,7 @@ import { resolve } from "node:path"
 
 import { readDisk } from "../disk"
 import { IMAGE_LABELS_FORMAT, parseImageLabels } from "./image-fit"
-import { inVolume, WORK } from "./paths"
+import { inFolder, inVolume, WORK } from "./paths"
 import { runPodman, type PodmanResult } from "./podman-run"
 import {
   badPath,
@@ -192,6 +192,17 @@ const REMOVE_SCRIPT = `set -eu
 path="$1/$2"
 [ -f "$path" ] && [ ! -L "$path" ] || exit 46
 rm -f -- "$path"`
+
+// Replaces the folder $1 with the files of the tar on standard input
+// (decision 0004). Exit 45: the parent of the folder is a link, goes through
+// one, or is not a folder. `rm -rf` removes a link at $1, not what it names,
+// and `mkdir` with no -p fails when an entry came back in between.
+const REPLACE_FOLDER_SCRIPT = `set -eu
+parent="$(dirname -- "$1")"
+[ "$(readlink -m -- "$parent")" = "$parent" ] && [ -d "$parent" ] || exit 45
+rm -rf -- "$1"
+mkdir -- "$1"
+exec tar -x -C "$1"`
 
 // A name of one entry: no slash, and no leading dot.
 const NEW_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
@@ -778,6 +789,21 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       if (result.exitCode === 46) return false
       if (result.exitCode !== 0) fail(runId, "remove", result)
       return true
+    },
+
+    async replaceFolder(runId, dir, files) {
+      if (inVolume(dir) !== dir) throw badPath(dir)
+      const entries: Record<string, Uint8Array> = {}
+      for (const file of files) {
+        if (inFolder(dir, file.path) === null) {
+          throw badPath(`${dir}/${file.path}`)
+        }
+        entries[file.path] = file.bytes
+      }
+      const archive = await new Bun.Archive(entries).bytes()
+      const result = await inside(runId, REPLACE_FOLDER_SCRIPT, [dir], archive)
+      if (result.exitCode === 45) throw badPath(dir)
+      if (result.exitCode !== 0) fail(runId, "replace", result)
     },
 
     async copyVolume(fromRunId, toRunId, image) {

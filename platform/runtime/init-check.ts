@@ -4,10 +4,10 @@
 // missing tool means that the child does not run the agent we defined.
 
 import { toSdkName, type Agent } from "../define"
+import { pluginName, type SkillPlugin } from "../runs/agent-skills"
 import { structuredOutputTool } from "./policy"
 import { builtinInitNames } from "./sandboxed"
 
-import type { SkillPlugin } from "../runs/agent-skills"
 import type { NetworkLevel } from "../sandbox/network"
 
 export type InitCheck =
@@ -56,18 +56,28 @@ export function checkInitTools(
 
 /**
  * The check of the skills of the agent project in `system:init` (decision
- * 0004). Each skill of the plugin of the run must be there as
- * `shared:<name>`. A `claude` that did not load the plugin would run on with
- * no skill and no signal, so the run fails at its start instead.
+ * 0004). The plugin `shared` must be there at the folder of the run, and each
+ * skill of it that the frame lists must be there as `shared:<name>`. The
+ * plugin check holds also for a set with only `user-invocable: false` skills,
+ * which the frame does not list. A `claude` that did not load the plugin
+ * would run on with no skill and no signal, so the run fails at its start
+ * instead.
  */
 export function checkInitSkills(
   agent: Agent,
   plugin: SkillPlugin | undefined,
-  skills: readonly string[] | undefined,
+  init: Readonly<{
+    skills?: readonly string[]
+    plugins?: readonly Readonly<{ name: string; path: string }>[]
+  }>,
 ): InitCheck {
   if (plugin === undefined) return { ok: true }
-  const loaded = new Set(skills ?? [])
+  const loaded = new Set(init.skills ?? [])
   const missing = plugin.listed.filter((name) => !loaded.has(name))
+  const found = (init.plugins ?? []).some(
+    (entry) => entry.name === pluginName && entry.path === plugin.path,
+  )
+  if (!found) missing.unshift(`the plugin ${pluginName} at ${plugin.path}`)
   if (missing.length === 0) return { ok: true }
   return {
     ok: false,

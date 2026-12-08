@@ -145,49 +145,37 @@ export type SkillPlugin = Readonly<{
   listed: readonly string[]
 }>
 
-/** The folder in the volume that holds the plugins of the runs. */
-export const pluginsFolder = `${WORK}/.agent-skills`
-
-// The marker that the last write of a placement leaves. A folder with it
-// holds the whole set.
-const marker = ".complete"
-
-/**
- * A hash of the names and the bytes of a set of skills. A follow-up copies
- * the volume of the run before it, so a changed set must get a new folder,
- * and a skill that the owner removed must not load from the old one.
- */
-export function skillSetHash(skills: readonly AgentSkill[]): string {
-  const hasher = new Bun.CryptoHasher("sha256")
-  const encoder = new TextEncoder()
-  for (const skill of skills.toSorted((a, b) => a.name.localeCompare(b.name))) {
-    for (const file of skill.files) {
-      hasher.update(
-        encoder.encode(
-          `${skill.name}\0${file.path}\0${file.bytes.byteLength}\0`,
-        ),
-      )
-      hasher.update(file.bytes)
-    }
-  }
-  return hasher.digest("hex").slice(0, 16)
-}
+/** The folder of the plugin in the volume. */
+export const pluginFolder = `${WORK}/.agent-skills`
 
 /**
  * Writes the skills into the volume of a run as one plugin, and returns it.
- * A folder that a placement finished is kept as it is, so a resume costs one
- * read. Returns undefined for an empty set: the run then gets the options of
- * an agent with no skills.
+ * Each start makes the folder again from the registry: a follow-up copies the
+ * volume of the run before it, and code of that run can leave a link, a
+ * changed file or a skill that the owner removed there. Returns undefined for
+ * an empty set: the run then gets the options of an agent with no skills.
  */
 export async function placeAgentSkills(
-  sandbox: Pick<Sandbox, "readFile" | "writeFile">,
+  sandbox: Pick<Sandbox, "replaceFolder">,
   runId: string,
   skills: readonly AgentSkill[],
 ): Promise<SkillPlugin | undefined> {
   if (skills.length === 0) return undefined
-  const path = `${pluginsFolder}/${skillSetHash(skills)}`
-  const plugin: SkillPlugin = Object.freeze({
-    path,
+  const encoder = new TextEncoder()
+  await sandbox.replaceFolder(runId, pluginFolder, [
+    {
+      path: ".claude-plugin/plugin.json",
+      bytes: encoder.encode(`${JSON.stringify({ name: pluginName })}\n`),
+    },
+    ...skills.flatMap((skill) =>
+      skill.files.map((file) => ({
+        path: `skills/${skill.name}/${file.path}`,
+        bytes: file.bytes,
+      })),
+    ),
+  ])
+  return Object.freeze({
+    path: pluginFolder,
     skills: Object.freeze(skills.map((skill) => skill.name)),
     listed: Object.freeze(
       skills
@@ -195,24 +183,4 @@ export async function placeAgentSkills(
         .map((skill) => `${pluginName}:${skill.name}`),
     ),
   })
-  if ((await sandbox.readFile(runId, `${path}/${marker}`)) !== undefined) {
-    return plugin
-  }
-  const encoder = new TextEncoder()
-  await sandbox.writeFile(
-    runId,
-    `${path}/.claude-plugin/plugin.json`,
-    encoder.encode(`${JSON.stringify({ name: pluginName })}\n`),
-  )
-  for (const skill of skills) {
-    for (const file of skill.files) {
-      await sandbox.writeFile(
-        runId,
-        `${path}/skills/${skill.name}/${file.path}`,
-        file.bytes,
-      )
-    }
-  }
-  await sandbox.writeFile(runId, `${path}/${marker}`, new Uint8Array())
-  return plugin
 }
