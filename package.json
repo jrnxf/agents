@@ -26,6 +26,13 @@
     "tests/fixtures/sdk/*.jsonl"
   ],
   "type": "module",
+  "sideEffects": [
+    "./platform/**",
+    "./web/**",
+    "./scripts/**",
+    "./sandbox/**",
+    "./dist/**"
+  ],
   "exports": {
     "./define": {
       "agents-source": "./platform/define/index.ts",
@@ -51,6 +58,11 @@
       "agents-source": "./chat/protocol/index.ts",
       "types": "./dist/types/chat/protocol/index.d.ts",
       "default": "./chat/protocol/index.ts"
+    },
+    "./chat/client": {
+      "agents-source": "./chat/client/index.ts",
+      "types": "./dist/types/chat/client/index.d.ts",
+      "default": "./chat/client/index.ts"
     }
   },
   "scripts": {
@@ -58,7 +70,7 @@
     "build": "vite build --config web/vite.config.ts",
     "db:migrate": "bun platform/cli.ts migrate",
     "db:reset": "bun platform/cli.ts reset",
-    "typecheck": "tsc --noEmit -p platform/tsconfig.json && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p e2e/tsconfig.json",
+    "typecheck": "tsc --noEmit -p platform/tsconfig.json && tsc --noEmit -p chat/tsconfig.json && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p e2e/tsconfig.json",
     "types:build": "rm -rf dist/types && tsc -p tsconfig.types.json",
     "prepack": "bun run types:build && bun run build",
     "pack:check": "bun scripts/pack-check.ts",
@@ -95,6 +107,7 @@
     "cn": "0.5.2",
     "croner": "11.0.1",
     "cronstrue": "^3.51.0",
+    "diff": "8.0.4",
     "drizzle-orm": "0.45.4",
     "graphile-worker": "0.18.0",
     "ipaddr.js": "2.5.0",

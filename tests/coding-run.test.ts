@@ -17,6 +17,7 @@
 // not in the service, so a stand-in for `claude` makes their commit in the
 // workspace when the runner attaches it.
 
+import { toSdkName } from "@jrnxf/agents/chat/protocol"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
@@ -30,7 +31,6 @@ import { getToolCall } from "@/platform/db/ledger"
 import { migrate } from "@/platform/db/migrate"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, readEventsAfter, type RunRecord } from "@/platform/db/runs"
-import { toSdkName } from "@/platform/define/names"
 import { createGitHubClient } from "@/platform/github/app"
 import { createFakeModelProxy } from "@/platform/model-proxy/fake"
 import { loadRegistry } from "@/platform/registry"

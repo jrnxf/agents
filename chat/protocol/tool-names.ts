@@ -1,3 +1,7 @@
+// The name of a tool in the stored events is its SDK name
+// (`mcp__server__tool`). An app shows the name of its definition
+// (`server.tool`), so the rules of both live in the protocol.
+
 // The SDK accepts tool names that match ^[a-zA-Z0-9_-]{1,64}$.
 const sdkNameLimit = 64
 const sdkPrefix = "mcp__"

@@ -1,4 +1,4 @@
-import { assertToolName, type ToolName } from "./names"
+import { assertToolName, type ToolName } from "@jrnxf/agents/chat/protocol"
 
 import type { Json } from "@jrnxf/agents/chat/protocol"
 import type { z } from "zod"

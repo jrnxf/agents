@@ -10,6 +10,7 @@
 // It guards the alpha `sessionStoreFlush: 'eager'` (R4): an SDK upgrade that
 // breaks the store breaks this test. One run costs about 0.001 USD.
 
+import { toSdkName } from "@jrnxf/agents/chat/protocol"
 import { afterAll, expect, test } from "bun:test"
 import {
   existsSync,
@@ -26,7 +27,6 @@ import { removeClaudeProject } from "./support"
 import { listToolCalls } from "@/platform/db/ledger"
 import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, readEventsAfter, type RunRecord } from "@/platform/db/runs"
-import { toSdkName } from "@/platform/define/names"
 import { startPostgres, type TestPostgres } from "@/platform/testing/postgres"
 import { freePort, spawnService, until } from "@/tests/support/service-process"
 

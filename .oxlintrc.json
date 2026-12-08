@@ -122,6 +122,7 @@
       }
     ],
 
+    "agents/chat-wall": "error",
     "agents/drizzle-run": "error",
     "agents/podman-boundary": "error"
   },
@@ -149,10 +150,6 @@
     {
       "files": ["platform/sandbox/podman*", "platform/sandbox/egress.ts"],
       "rules": { "agents/podman-boundary": "off" }
-    },
-    {
-      "files": ["chat/**"],
-      "rules": { "agents/chat-wall": "error" }
     },
     {
       "files": ["platform/**/*.ts", "scripts/**/*.ts"],
