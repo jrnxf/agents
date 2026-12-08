@@ -23,11 +23,16 @@ export type ListedSkill = Skill & { source: "repository" | "agent" }
 /**
  * Why a list holds skills of the repository or not. `listed`: they were read
  * at `commit`. `at_start`: the agent has no fixed repository, and a run gets
- * one at its start. `no_mirror`: the service has no mirror, so it reads no
- * repository. With `at_start` and `no_mirror`, the commit is null and the
- * list holds only the skills of the agent.
+ * one at its start. `no_repository`: the run has no repository. `no_mirror`:
+ * the service has no mirror, so it reads no repository. With each reason but
+ * `listed`, the commit is null and the list holds only the skills of the
+ * agent.
  */
-export type RepositorySkills = "listed" | "at_start" | "no_mirror"
+export type RepositorySkills =
+  | "listed"
+  | "at_start"
+  | "no_repository"
+  | "no_mirror"
 
 export type SkillList = {
   commit: string | null
@@ -231,7 +236,10 @@ export function createSkillLists(deps: {
         agent?.workspace !== undefined &&
         agent.workspace.repository === undefined
       ) {
-        return agentOnly(agentId, "at_start")
+        return agentOnly(
+          agentId,
+          mirrors === undefined ? "no_mirror" : "at_start",
+        )
       }
       const repository = repositoryOf(agent, agentId)
       if (mirrors === undefined) return agentOnly(agentId, "no_mirror")
@@ -252,15 +260,18 @@ export function createSkillLists(deps: {
       if (run === null) {
         throw new SkillListError("not_found", `No run with id "${runId}".`)
       }
+      // As at the open: with no mirror, or no repository, the skills of the
+      // agent are the whole list, also after the end of the run.
+      if (mirrors === undefined) return agentOnly(run.agentId, "no_mirror")
       // The repository of the run, not of its agent (M4 6.15).
       const row = await getWorkspace(db, runId)
       const repository =
         row?.repository ??
         run.repository ??
-        repositoryOf(registry.getAgent(run.agentId), run.agentId)
-      // As at the open: with no mirror, the skills of the agent are the
-      // whole list, also after the end of the run.
-      if (mirrors === undefined) return agentOnly(run.agentId, "no_mirror")
+        registry.getAgent(run.agentId)?.workspace?.repository
+      if (repository === undefined) {
+        return agentOnly(run.agentId, "no_repository")
+      }
       const commit = row?.baseCommit ?? null
       if (commit === null) {
         throw new SkillListError("no_commit", "The run has no base commit yet.")
@@ -286,7 +297,7 @@ export function createSkillLists(deps: {
       if (mirrors === undefined || repository === undefined) {
         const list = agentOnly(
           agent.id,
-          mirrors === undefined ? "no_mirror" : "at_start",
+          mirrors === undefined ? "no_mirror" : "no_repository",
         )
         live.set(runId, list)
         return namesOf(list)

@@ -166,3 +166,39 @@ test("with no mirror, the list of an ended run and of its agent hold the skills 
   expect(await lists.ofRun(run.id)).toEqual(agentOnly)
   expect(await lists.ofAgent(agent.id)).toEqual(agentOnly)
 })
+
+// Bug: a run with no repository loses the skills of its agent at its end,
+// as above, and its live menu said that the repository comes with the run.
+test("a run with no repository keeps the skills of its agent after its end", async () => {
+  const anyRepository = defineAgent({
+    ...agent,
+    id: "skills-any-repo",
+    workspace: { image: "agents-sandbox:2" },
+  })
+  const lists = createSkillLists({
+    db,
+    mirrors: fakeMirrors({ skills: ["marker"] }).mirrors,
+    registry: {
+      getAgent: (id) => (id === anyRepository.id ? anyRepository : undefined),
+      agentSkills: (id) =>
+        id === anyRepository.id ? [agentSkill("tdd", true)] : [],
+    },
+  })
+  const run = await createRun(db, {
+    agentId: anyRepository.id,
+    trigger: { kind: "manual" },
+    title: "Skills",
+    pool: "api",
+  })
+  const agentOnly: SkillList = {
+    commit: null,
+    repositorySkills: "no_repository",
+    skills: [
+      { name: "shared:tdd", description: "The skill tdd.", source: "agent" },
+    ],
+  }
+  await lists.open(run.id, anyRepository)
+  expect(await lists.ofRun(run.id)).toEqual(agentOnly)
+  lists.close(run.id)
+  expect(await lists.ofRun(run.id)).toEqual(agentOnly)
+})

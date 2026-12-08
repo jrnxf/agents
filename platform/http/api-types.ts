@@ -202,12 +202,13 @@ export type ApiSkill = {
 /**
  * `repositorySkills` says why the list holds skills of the repository or
  * not: `listed` (read at `commit`), `at_start` (an agent with no fixed
- * repository, before its run) or `no_mirror` (the service reads no
- * repository). The commit is null unless the skills are `listed`.
+ * repository, before its run), `no_repository` (a run with no repository) or
+ * `no_mirror` (the service reads no repository). The commit is null unless
+ * the skills are `listed`.
  */
 export type SkillsResponse = {
   commit: string | null
-  repositorySkills: "listed" | "at_start" | "no_mirror"
+  repositorySkills: "listed" | "at_start" | "no_repository" | "no_mirror"
   skills: ApiSkill[]
 }
 
