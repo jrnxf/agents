@@ -8,7 +8,7 @@ import { storeValueBytes } from "../db/store-checks"
 import { defineTool, type StoreEntry, type ToolStore } from "../define"
 import { kvLimits } from "./kv-limits"
 
-import type { Json } from "../runtime/events"
+import type { Json } from "@jrnxf/agents/chat/protocol"
 
 export { kvLimits }
 

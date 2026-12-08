@@ -14,6 +14,8 @@ import { sseResponse, type SseStream } from "../sse"
 import { toolLimitSec, toolOutputFormat } from "../tool-output"
 import { uuidPattern } from "./runs"
 
+import type { PlatformEvent, StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
 import type { Executor, ExecutorNotice } from "../../runs/executor"
@@ -22,7 +24,6 @@ import type {
   OpenBlock,
   OpenToolOutput,
 } from "../../runs/live-buffer"
-import type { PlatformEvent, StoredEvent } from "../../runtime/events"
 import type {
   ApiClock,
   ApiLiveFrame,

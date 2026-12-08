@@ -39,13 +39,14 @@ import {
 } from "./approvals"
 import { followUpMapperState, isFollowUpKind } from "./chain"
 
-import type { Db } from "../db/pool"
 import type {
   AttachmentRef,
   StepEndEvent,
   StepKind,
   StoredEvent,
-} from "../runtime/events"
+} from "@jrnxf/agents/chat/protocol"
+
+import type { Db } from "../db/pool"
 
 /**
  * The first message of a recovered stream, after the notes of the

@@ -2,7 +2,7 @@ import { z } from "zod"
 
 import { agentIdPattern } from "./ids"
 
-import type { Json } from "../runtime/events"
+import type { Json } from "@jrnxf/agents/chat/protocol"
 
 export type ScheduleOptions = {
   // Five fields: minute, hour, day of month, month, day of week.

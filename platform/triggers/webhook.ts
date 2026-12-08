@@ -16,10 +16,11 @@ import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
 import { isGroupedInput } from "../define/triggers"
 import { webhookAgents, type Registry } from "../registry"
 
+import type { Json } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../db/pool"
 import type { Agent, WebhookTrigger } from "../define"
 import type { Executor } from "../runs/executor"
-import type { Json } from "../runtime/events"
 
 const prefix = "sha256="
 const maxDeliveryIdLength = 200
