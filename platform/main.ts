@@ -32,6 +32,8 @@ import { createGitHubGraphQL } from "./github/app"
 import { createGitHubClient } from "./github/app"
 import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
+import { createModelPicker } from "./model-pick/router"
+import { createSdkRouterCall } from "./model-pick/sdk-call"
 import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { startNotifier, type Notifier } from "./notify/notifier"
 import { createRunWatchers } from "./notify/watchers"
@@ -198,9 +200,25 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     })
     // The routes and the executor share the lists of the live runs.
     const skills = createSkillLists({ db, registry, mirrors, log })
+    // The router of the model pick (model pick spec 5): one model call on
+    // the host with the credential of the agent's pool.
+    const pickModel = createModelPicker({
+      db,
+      log,
+      call: createSdkRouterCall({
+        dataDir: resolve(config.dataDir),
+        credentials: { planToken: config.planToken, apiKey: config.apiKey },
+        sourceEnv: options.env,
+        ...(options.query === undefined ? {} : { query: options.query }),
+        ...(options.executable === undefined
+          ? {}
+          : { executable: options.executable }),
+      }),
+    })
     executor = createExecutor({
       db,
       registry,
+      pickModel,
       liveRunLimit: config.liveRunLimit,
       log,
       sandbox,
@@ -347,6 +365,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         relay: () => relay?.state() ?? relayOff,
         log,
         ticketReader,
+        pickModel,
         channel,
         watchers,
         attachments,

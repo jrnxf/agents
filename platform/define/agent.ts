@@ -14,7 +14,9 @@ import {
   fixIssueLabel,
   issueLabelTriggers,
   repositoryPattern,
+  hasTicketsTrigger,
   ticketRepositories,
+  ticketsAnyRepository,
   type Trigger,
 } from "./triggers"
 
@@ -166,6 +168,26 @@ export const defaultMaxUsd = 5
 // says that M3 names runs of 30 to 60 minutes.
 const runMinutes: Bound = { default: 60, max: 60 }
 
+/**
+ * The model pick of an agent (model pick spec 4): before a run starts, a
+ * router picks its model and effort from `runModels(agent)` for its task.
+ */
+export type ModelPickDefinition = {
+  /** The model of the router. It runs on the host. Default: sonnet. */
+  router?: string
+  /** Text for the router on when each model fits this agent. */
+  guide?: string
+}
+
+export type ModelPickConfig = Readonly<{ router: string; guide?: string }>
+
+// Sonnet as router agreed with Opus on 13 of 14 real tasks, Haiku on 9
+// (model pick spec 5), and it answered faster than Haiku.
+export const DEFAULT_ROUTER_MODEL = "sonnet"
+
+// The router reads the guide in its prompt, so it stays short.
+const guideLimit = 2000
+
 type AgentShape = {
   id: string
   description: string
@@ -180,6 +202,7 @@ type AgentShape = {
   prompt: (context: PromptContext) => string
   result?: z.ZodType<AgentResult>
   handoff?: HandoffDefinition
+  modelPick?: ModelPickDefinition
 }
 
 export type AgentDefinition = AgentShape &
@@ -193,6 +216,7 @@ export type Agent = Readonly<
     policy: Readonly<Record<ToolName, PolicyRule>>
     workspace?: Workspace
     handoff?: Readonly<HandoffDefinition>
+    modelPick?: ModelPickConfig
   } & (
       | { pool: "plan"; budget: PlanBudget }
       | { pool: "api"; budget: ApiBudget }
@@ -481,6 +505,39 @@ function resolveHandoff(
   return Object.freeze({ agent: handoff.agent, label })
 }
 
+// There is nothing to pick from one model (model pick spec 4). The router
+// runs on the host, not in the sandbox, so it need not be in the list.
+function resolveModelPick(
+  id: string,
+  modelPick: ModelPickDefinition,
+  models: readonly string[],
+): ModelPickConfig {
+  if (models.length < 2) {
+    fail(
+      id,
+      "modelPick",
+      "the agent allows one model, so there is nothing to pick. Add models to workspace.models",
+    )
+  }
+  const router = modelPick.router ?? DEFAULT_ROUTER_MODEL
+  assertPricedModel(id, "modelPick.router", router)
+  const { guide } = modelPick
+  if (guide !== undefined) {
+    assertText(id, "modelPick.guide", guide)
+    if (guide.length > guideLimit) {
+      fail(
+        id,
+        "modelPick.guide",
+        `it must be ${guideLimit} characters or fewer`,
+      )
+    }
+  }
+  return Object.freeze({
+    router,
+    ...(guide === undefined ? {} : { guide: guide.trim() }),
+  })
+}
+
 export function defineAgent(definition: AgentDefinition): Agent {
   const { id } = definition
   assertId(id)
@@ -548,6 +605,24 @@ export function defineAgent(definition: AgentDefinition): Agent {
       )
     }
   }
+  // A tickets trigger with no repositories covers each repository of the
+  // GitHub App (model pick spec 8). A fixed repository clones only one.
+  if (ticketsAnyRepository(definition.triggers)) {
+    if (!workspace) {
+      fail(
+        id,
+        "workspace",
+        "the tickets trigger starts runs that change a repository, so the agent needs a workspace",
+      )
+    }
+    if (workspace.repository !== undefined) {
+      fail(
+        id,
+        "triggers",
+        `the tickets trigger names no repository, but a run works on ${workspace.repository} only. Name that repository in the trigger`,
+      )
+    }
+  }
   // A delivery goes to the first webhook trigger of an agent only (registry
   // webhookOf), so a second one, such as an issueLabel next to a webhook,
   // would never start a run.
@@ -602,7 +677,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
   // The claim of a ticket run moves on the pull request URL in `result.url`
   // (ticket loop spec 5.3). With no such field, every run ends at
   // needs_human.
-  if (ticketRepositories(definition.triggers).length > 0) {
+  if (hasTicketsTrigger(definition.triggers)) {
     const properties = definition.result
       ? resultJsonSchema(definition.result).properties
       : undefined
@@ -629,6 +704,13 @@ export function defineAgent(definition: AgentDefinition): Agent {
   const handoff =
     definition.handoff && resolveHandoff(id, definition.handoff, definition)
 
+  const models =
+    workspace === undefined
+      ? [definition.model]
+      : [...new Set([resolveModel(definition.model), ...workspace.models])]
+  const modelPick =
+    definition.modelPick && resolveModelPick(id, definition.modelPick, models)
+
   const policy = resolvePolicy(definition)
   // Copy before freezing, so the caller's own arrays and objects stay as they
   // were.
@@ -648,6 +730,7 @@ export function defineAgent(definition: AgentDefinition): Agent {
     }),
     ...(workspace && { workspace }),
     ...(handoff && { handoff }),
+    ...(modelPick && { modelPick }),
     budget: Object.freeze({ ...definition.budget }),
     policy: Object.freeze(policy),
   }) as Agent

@@ -5,6 +5,7 @@ import { githubAppVariables, type Env } from "./config"
 import {
   issueLabelTriggers,
   ticketRepositories,
+  ticketsAnyRepository,
   type WebhookTrigger,
 } from "./define/triggers"
 import {
@@ -82,10 +83,20 @@ function describeError(error: unknown): string {
 }
 
 // A ticket of a repository runs on one agent, so two agents must not name one
-// repository in their tickets triggers (ticket loop spec 5.5).
-function assertOneTicketAgent(agents: readonly Agent[]): void {
+// repository in their tickets triggers (ticket loop spec 5.5), and at most one
+// agent may have a tickets trigger with no repositories (model pick spec 8).
+export function assertOneTicketAgent(agents: readonly Agent[]): void {
   const owners = new Map<string, string>()
+  let anyRepository: string | undefined
   for (const agent of agents) {
+    if (ticketsAnyRepository(agent.triggers)) {
+      if (anyRepository !== undefined && anyRepository !== agent.id) {
+        throw new Error(
+          `The tickets triggers of both ${anyRepository} and ${agent.id} name no repository. One agent can take the tickets of every repository.`,
+        )
+      }
+      anyRepository = agent.id
+    }
     for (const repository of ticketRepositories(agent.triggers)) {
       const key = repository.toLowerCase()
       const other = owners.get(key)
@@ -160,7 +171,9 @@ export function webhookAgents(
 
 /**
  * The agent whose tickets trigger names the repository, and the name as the
- * trigger writes it. GitHub names are not case-sensitive.
+ * trigger writes it. GitHub names are not case-sensitive. With none, the
+ * agent whose tickets trigger names no repository, and the name as given
+ * (model pick spec 8). A named repository always wins.
  */
 export function ticketAgentOf(
   registry: Pick<Registry, "agents">,
@@ -172,7 +185,10 @@ export function ticketAgentOf(
       if (named.toLowerCase() === key) return { agent, repository: named }
     }
   }
-  return undefined
+  const any = registry
+    .agents()
+    .find((agent) => ticketsAnyRepository(agent.triggers))
+  return any === undefined ? undefined : { agent: any, repository }
 }
 
 // With no `env`, as for `agents check`, no agent is broken.

@@ -270,9 +270,9 @@ The agent can end with no pull request and a reason: "cannot do". Its run succee
 
 ### 5.8 Measure before adding more
 
-The pilot measures, for each ticket: first-pass success (merged with no change by the owner), the cost of each retry, the run time, the disk of the workspace at its peak, and the time from claim to merge. The Runs table and the claim table hold all of these. No new metric store.
+The pilot measures, for each ticket: first-pass success (merged with no change by the owner), the cost of each retry, the run time, the disk of the workspace at its peak and at the end of the run, and the time from claim to merge. The peak shows what a live run needs. The end size shows what a kept workspace holds until the sweeper removes it. A decision on parallel runs needs both. The Runs table and the claim table hold all of these. No new metric store.
 
-Built: the peak disk is in the workspace row of each run (`workspaces.peak_disk_bytes`, migration 0054). The disk watch of coding agent spec 6.9 measures the volume each minute while the run streams, and the row keeps the highest measure. Before the review of 2026-12-07 the service measured it and kept nothing. "Merged with no change by the owner" is not in a table: the pilot reads the commits of each pull request on GitHub.
+Built: the disk is in the workspace row of each run: the peak in `workspaces.peak_disk_bytes` (migration 0054), and the end size in `workspaces.end_disk_bytes` (migration 0055). The disk watch of coding agent spec 6.9 measures the volume each minute while the run streams. The row keeps the highest measure and the last measure. So the end size is the size at most one minute before the run ended. The service makes no extra measure at the end. Before the review of 2026-12-07 the service measured it and kept nothing. "Merged with no change by the owner" is not in a table: the pilot reads the commits of each pull request on GitHub.
 
 The deferred items wait for these numbers (section 15).
 
@@ -395,7 +395,7 @@ Access:
 Pilot:
 
 87. On the host, a list of 3 tickets on `jrnxf/kb`, one blocked by another, ends with 3 merged pull requests. The owner only approved and merged.
-88. The pilot records first-pass success, retry cost, run time, peak workspace disk, and claim-to-merge time for each ticket.
+88. The pilot records first-pass success, retry cost, run time, the workspace disk at its peak and at the end of the run, and claim-to-merge time for each ticket.
 
 Engineering:
 
@@ -460,7 +460,7 @@ Each one is a guess of the author, not a decision.
 | The wrong close risk | A wrong `Closes #n` closes an unrelated issue, or a private run link lands in a public pull request | 5.7, criterion 81 |
 | The workflow risk | Code of the pull request runs in the repository's workflows before review | `ask` in the pilot, and the workflow and preview check before `auto` (5.5) |
 | The wrong evidence risk | A pull request can change a check script or a test, and pass on the wrong evidence | The required check on the current head. The approval card lists changed files, so a change under `test/` or in `package.json` scripts is visible. No automatic flag in the pilot. No data on how often it happens |
-| The disk risk | The host disk fills while slots look healthy | One run at a time (5.5). The pilot measures the peak disk of each workspace (criterion 88) |
+| The disk risk | The host disk fills while slots look healthy | One run at a time (5.5). The pilot measures the disk of each workspace at its peak and at the end of the run (criterion 88). The end size is what a kept workspace holds until the sweeper removes it |
 | The budget stop risk | A live run stops at the ceiling or a pool cap | `queue` holds only new runs (budget queue). A stop at a cap asks the owner as today |
 | The rules risk | The agent misses the repository's rules and skills | 5.6. The stopgap prompt until the pick |
 | The sandbox limit risk | Some tickets cannot run in the sandbox: a workflow file edit, a download outside the egress list, a test that needs Postgres or a browser | "Cannot do" moves the ticket to `needs_human` (5.3). On `jrnxf/kb`, the browser tests and the Claude Code CLI download are not measured in the sandbox |

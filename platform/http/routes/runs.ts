@@ -2,6 +2,7 @@ import { z } from "zod"
 
 import { AttachmentError, type Attachments } from "../../attachments/service"
 import { chainTip, listChain } from "../../db/chains"
+import { getModelPick, markPickOverridden } from "../../db/model-picks"
 import { readModelRequest, type ModelRequestRow } from "../../db/model-requests"
 import {
   countAllRunsByState,
@@ -113,6 +114,9 @@ const startBody = z.strictObject({
   // keeps it, and its prompt names that run.
   handoffFrom: z.uuid().optional(),
   ...runModelFields,
+  // The router's pick that the form showed (model pick spec 6). The model
+  // and the effort of the body win over it.
+  modelPickId: z.uuid().optional(),
 })
 
 export const uuidPattern =
@@ -158,6 +162,8 @@ export function toApiRun(run: RunRecord): ApiRun {
     // `createRunExtras` fills these for a list and for a detail.
     pullRequest: null,
     handoff: null,
+    // `createRunExtras` fills this for a list and for a detail.
+    modelPick: null,
     workspace: null,
     attachments: [],
     failedStep: run.failedStep,
@@ -339,7 +345,13 @@ export function runRoutes(deps: {
   async function submit(
     input: Pick<
       SubmitInput,
-      "agentId" | "input" | "model" | "effort" | "repository" | "handoffFrom"
+      | "agentId"
+      | "input"
+      | "model"
+      | "effort"
+      | "repository"
+      | "handoffFrom"
+      | "modelPickId"
     >,
     ids: readonly string[],
   ): Promise<{ run: RunRecord; claimed: AttachmentRecord[] }> {
@@ -400,6 +412,17 @@ export function runRoutes(deps: {
       throw error
     }
     const model = runModelOf(entry, body.model)
+    const pick =
+      body.modelPickId === undefined
+        ? undefined
+        : await getModelPick(deps.db, body.modelPickId)
+    if (body.modelPickId !== undefined && pick?.agentId !== agentId) {
+      throw new HttpError(
+        400,
+        "bad_request",
+        `The agent "${agentId}" has no model pick ${body.modelPickId}.`,
+      )
+    }
     // A run names a source run only when that run offers a handoff to this
     // agent now, so no start can claim a suggestion that no run made.
     if (body.handoffFrom !== undefined) {
@@ -440,9 +463,18 @@ export function runRoutes(deps: {
           ...(body.handoffFrom === undefined
             ? {}
             : { handoffFrom: body.handoffFrom }),
+          ...(pick === undefined ? {} : { modelPickId: pick.id }),
         },
         body.attachments ?? [],
       )
+      // The owner changed the pick before the start (model pick spec 6).
+      if (
+        pick !== undefined &&
+        !pick.overridden &&
+        (run.model !== pick.model || run.effort !== pick.effort)
+      ) {
+        await markPickOverridden(deps.db, pick.id)
+      }
       const created: RunResponse = {
         run: { ...toApiRun(run), attachments: claimed.map(toApiAttachment) },
       }
