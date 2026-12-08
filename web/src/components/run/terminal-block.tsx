@@ -1,11 +1,15 @@
+import {
+  formatCount,
+  formatDuration,
+  formatStepDuration,
+  type TerminalEnd,
+  type TerminalView,
+} from "@jrnxf/agents/chat/client"
 import { ChevronDownIcon, TimerIcon } from "lucide-react"
 import * as React from "react"
 
 import { Meter } from "./status"
 import { WrapToggle } from "./wrap-toggle"
-import { formatDuration } from "@/api/duration"
-import { type TerminalEnd, type TerminalView } from "@/api/steps"
-import { formatCount, formatStepDuration } from "@/api/transcript"
 import { Button } from "@/components/ui/button"
 import {
   CodeBlock,

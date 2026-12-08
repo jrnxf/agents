@@ -14,9 +14,8 @@ import {
   type TerminalView,
 } from "./steps"
 
-import type { ApiJson } from "@platform/http/api-types"
-
-import type { ApiJsonObject, StreamStep } from "./sse"
+import type { Json } from "../protocol"
+import type { ApiJsonObject, StreamStep } from "./run-stream"
 
 /**
  * True for a step of a built-in tool whose result this file reads. A defined
@@ -40,7 +39,7 @@ const builtinArgumentKeys: Record<string, readonly string[]> = {
   Agent: ["description", "subagent_type"],
 }
 
-const text = (value: ApiJson | undefined): string | null =>
+const text = (value: Json | undefined): string | null =>
   typeof value === "string" ? value : null
 
 /**

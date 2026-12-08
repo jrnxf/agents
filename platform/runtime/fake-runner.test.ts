@@ -22,8 +22,8 @@ import {
 } from "@/platform/define"
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
 
-import type { PlatformEvent } from "./events"
 import type { RunHandle, RunOutcome, ToolCall } from "./runner"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")

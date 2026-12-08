@@ -31,8 +31,9 @@ import {
 import { manualInput } from "../triggers/manual"
 import { handleSlot, type SlotOutcome } from "../triggers/schedule"
 
+import type { Json, ResultEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Registry } from "../registry"
-import type { Json, ResultEvent } from "../runtime/events"
 import type { TestPostgres } from "./postgres"
 
 // The runs that a test platform runs at once.

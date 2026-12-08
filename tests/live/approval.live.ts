@@ -43,8 +43,9 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
+import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Registry } from "@/platform/registry"
-import type { StoredEvent } from "@/platform/runtime/events"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"

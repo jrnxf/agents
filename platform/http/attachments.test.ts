@@ -37,9 +37,10 @@ import {
 } from "@/platform/testing/postgres"
 import echo from "@/tests/fixtures/agents/echo"
 
+import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Registry } from "../registry"
 import type { RunState } from "../runs/lifecycle"
-import type { PlatformEvent } from "../runtime/events"
 import type {
   ImageBlock,
   ResumeRunInput,

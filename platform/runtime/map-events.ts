@@ -17,7 +17,6 @@ import type {
   SDKResultMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk"
-
 import type {
   Json,
   PlatformEvent,
@@ -33,7 +32,7 @@ import type {
   StoredEventBody,
   TokenCounts,
   ToolOutputEvent,
-} from "./events"
+} from "@jrnxf/agents/chat/protocol"
 
 export type MapperState = {
   nextSeq: number

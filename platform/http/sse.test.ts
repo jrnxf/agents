@@ -30,12 +30,13 @@ import {
 import echo from "@/tests/fixtures/agents/echo"
 import { wrappedDb } from "@/tests/support/faulty-db"
 
-import type { Registry } from "../registry"
 import type {
   JsonObject,
   PlatformEvent,
   StoredEventBody,
-} from "../runtime/events"
+} from "@jrnxf/agents/chat/protocol"
+
+import type { Registry } from "../registry"
 import type {
   ApiError,
   ApiLiveFrame,

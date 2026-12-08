@@ -5,6 +5,7 @@
 // run with no user action. The races run on deferred promises, never on
 // sleeps.
 
+import { toSdkName } from "@jrnxf/agents/chat/protocol"
 import {
   afterAll,
   afterEach,
@@ -42,7 +43,6 @@ import { createEventMapper, type MapperState } from "../runtime/map-events"
 import { approvalDecider, matchKey } from "./approvals"
 import { createExecutor, type Executor, type ExecutorNotice } from "./executor"
 import { rebuildStream, recoveryPrompt } from "./recovery"
-import { toSdkName } from "@/platform/define/names"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -58,8 +58,6 @@ import writeAgent, {
 import { hookedDb } from "@/tests/support/faulty-db"
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
-
-import type { Registry } from "../registry"
 import type {
   AttachmentRef,
   JsonObject,
@@ -67,7 +65,9 @@ import type {
   RunStartEvent,
   StoredEvent,
   StoredEventBody,
-} from "../runtime/events"
+} from "@jrnxf/agents/chat/protocol"
+
+import type { Registry } from "../registry"
 import type {
   ResumeRunInput,
   RunHandle,

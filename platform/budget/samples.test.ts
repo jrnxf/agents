@@ -25,9 +25,10 @@ import {
 } from "@/platform/testing/postgres"
 import { listRunSamples } from "@/tests/support/samples"
 
+import type { RateLimitSampleEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { UsageResponse } from "../http/api-types"
 import type { Registry } from "../registry"
-import type { RateLimitSampleEvent } from "../runtime/events"
 
 const fixtureDir = join(import.meta.dir, "../../tests/fixtures/sdk")
 const dayMs = 24 * 60 * 60 * 1000

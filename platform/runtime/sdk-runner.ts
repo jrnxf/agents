@@ -74,8 +74,13 @@ import {
 import { CLAUDE_PATH, isSessionId } from "./sandboxed"
 import { abortReason, cutTurn, type AbortReason } from "./send-now"
 
+import type {
+  AttachmentRef,
+  PlatformEvent,
+  ResultEvent,
+} from "@jrnxf/agents/chat/protocol"
+
 import type { Credentials } from "./env"
-import type { AttachmentRef, PlatformEvent, ResultEvent } from "./events"
 import type { ToolFailure } from "./wrap-tools"
 
 export type SdkRunnerDeps = {
