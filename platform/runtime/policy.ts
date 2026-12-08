@@ -3,7 +3,8 @@
 
 import { fromSdkName, type Agent, type ToolName } from "../define"
 
-import type { Json, JsonObject } from "./events"
+import type { Json, JsonObject } from "@jrnxf/agents/chat/protocol"
+
 import type { ToolDecision } from "./runner"
 
 // The SDK tool that carries the structured result of a run.

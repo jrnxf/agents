@@ -113,10 +113,15 @@ import {
 } from "../sandbox/network"
 import { copySourceOf } from "./chain"
 
+import type {
+  SandboxEvent,
+  SandboxState,
+  StoredEvent,
+} from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../db/pool"
 import type { Agent, ToolSandbox } from "../define"
 import type { GitHubClient } from "../github/app"
-import type { SandboxEvent, SandboxState, StoredEvent } from "../runtime/events"
 
 const dayMs = 24 * 60 * 60 * 1000
 

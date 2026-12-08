@@ -1,4 +1,5 @@
-import { formatDuration } from "./duration"
+import { formatDuration } from "@jrnxf/agents/chat/client"
+
 import { sinceLabel } from "./repository-view"
 import {
   addDays,

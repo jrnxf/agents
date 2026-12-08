@@ -19,9 +19,10 @@ import { RunRejectedError, type Executor } from "../runs/executor"
 import { ticketBranch } from "./claim-moves"
 import { ticketStatus } from "./ready"
 
+import type { Json } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../db/pool"
 import type { RunRecord } from "../db/runs"
-import type { Json } from "../runtime/events"
 import type { TicketRunInput } from "./dispatch"
 import type { TicketReader } from "./github"
 

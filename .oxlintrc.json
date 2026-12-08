@@ -122,6 +122,7 @@
       }
     ],
 
+    "agents/chat-wall": "error",
     "agents/drizzle-run": "error",
     "agents/podman-boundary": "error"
   },

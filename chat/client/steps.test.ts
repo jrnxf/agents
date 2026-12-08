@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { LIVE_OUTPUT_CHARS, type StreamStep } from "./sse"
+import { LIVE_OUTPUT_CHARS, type StreamStep } from "./run-stream"
 import { commandLine, diffView, terminalView } from "./steps"
 
 // A long output as the block reads it: the first 10 000 and the last 20 000
