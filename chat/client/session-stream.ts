@@ -168,7 +168,13 @@ function reduceFrame(
     }
     case "session": {
       const { type: _, ...session } = frame
-      const sending = session.queued.reduce(withoutSent, view.sending)
+      // Each frame gives the whole queue. Only a queued draft that is new
+      // since the last frame takes a sent draft away, so two sent drafts of
+      // the same text do not both go for one queued draft.
+      const before = new Set(view.session?.queued.map((queued) => queued.id))
+      const sending = session.queued
+        .filter((queued) => !before.has(queued.id))
+        .reduce(withoutSent, view.sending)
       return { ...view, session, sending }
     }
     case "clock": {
@@ -405,8 +411,8 @@ export async function* sseFrames(
       }
     }
   } finally {
-    reader.releaseLock()
-    await response.body.cancel().catch(() => undefined)
+    // The reader holds the lock of the body, so the cancel goes through it.
+    await reader.cancel().catch(() => undefined)
   }
 }
 
@@ -419,18 +425,22 @@ const maxRetryMs = 15_000
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    signal.addEventListener("abort", () => {
+    const done = () => {
       clearTimeout(timer)
+      signal.removeEventListener("abort", done)
       resolve()
-    })
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener("abort", done, { once: true })
   })
 }
 
 /**
  * Follows a session until `signal` aborts: it subscribes, and subscribes
  * again from the last cursor when the frames end. It stops after a
- * `SessionGoneError`, or when the frames end after the state `ended`.
+ * `SessionGoneError`, or when the frames end after a complete replay with
+ * the state `ended`. After a `reset`, it subscribes again from the start at
+ * once.
  */
 export async function follow<E extends { type: string }>(
   source: SessionSource<E>,
@@ -441,12 +451,17 @@ export async function follow<E extends { type: string }>(
   },
 ): Promise<void> {
   let cursor: Cursor | null = null
-  let state: SessionInfo["state"] | null = null
   let delay = firstRetryMs
   while (!signal.aborted) {
+    // The state and the live mark of this subscription. A reset starts both
+    // again, as the history after it is new.
+    let state: SessionInfo["state"] | null = null
+    let live = false
+    let reset = false
+    const from: Cursor | null = cursor
     try {
       let first = true
-      for await (const frame of source.subscribe(cursor, signal)) {
+      for await (const frame of source.subscribe(from, signal)) {
         if (signal.aborted) return
         if (first) {
           first = false
@@ -454,13 +469,21 @@ export async function follow<E extends { type: string }>(
           on.connection("open")
         }
         if (frame.type === "event") cursor = frame.cursor
-        else if (frame.type === "reset") cursor = null
         else if (frame.type === "session") state = frame.state
+        else if (frame.type === "live") live = true
+        else if (frame.type === "reset") {
+          cursor = null
+          state = null
+          live = false
+          reset = true
+        }
         // A host event kind is the host's own: the reducer keeps each event
         // that it does not know as an item.
         on.frame(frame as SessionFrame)
       }
-      if (state === "ended") {
+      // A close in the middle of the replay is not the end, even when the
+      // session has ended: the page does not have the whole history yet.
+      if (state === "ended" && live) {
         on.connection("closed")
         return
       }
@@ -473,6 +496,10 @@ export async function follow<E extends { type: string }>(
     }
     if (signal.aborted) return
     on.connection("connecting")
+    // A reset of a cursor subscribes again from the start with no wait. A
+    // reset from the start itself waits, so a host that resets each time
+    // does not get a tight loop.
+    if (reset && from !== null) continue
     await sleep(delay, signal)
     delay = Math.min(delay * 2, maxRetryMs)
   }
