@@ -1,8 +1,8 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useMatchRoute, useNavigate } from "@tanstack/react-router"
 import {
   CornerDownLeftIcon,
   PaperclipIcon,
+  PencilIcon,
+  RotateCcwIcon,
   ScissorsIcon,
   SparklesIcon,
   SquareIcon,
@@ -32,18 +32,15 @@ import {
   uploadAttachment,
   type Sized,
 } from "@/api/attachments"
-import { ApiRequestError } from "@/api/client"
 import {
-  runQuery,
   useCancelRun,
-  useFollowUp,
   useRemoveSteer,
   useSendNow,
   useSteerRun,
   useSuspenseAgent,
+  type SentMessage,
 } from "@/api/queries"
 import { defaultPick, type RunPick } from "@/api/run-pick"
-import { useOptionalStartDialog } from "@/app/start-dialog-state"
 import {
   PromptInput,
   PromptInputActionMenu,
@@ -84,7 +81,12 @@ import {
 import { cn } from "@/lib/utils"
 
 import type { RunSteer, RunView as RunStream } from "@jrnxf/agents/chat/client"
-import type { ApiAttachment, ApiRun, ApiSkill } from "@platform/http/api-types"
+import type {
+  ApiAttachment,
+  ApiRun,
+  ApiSkill,
+  SteerRunRequest,
+} from "@platform/http/api-types"
 
 /**
  * What a message of the composer does. `steer`: the run works, and the
@@ -145,16 +147,12 @@ export function Composer({
   mode: ComposerMode
   view: RunStream
 }) {
-  const navigate = useNavigate()
-  const matchRoute = useMatchRoute()
-  const client = useQueryClient()
-  const startDialog = useOptionalStartDialog()
   const cancel = useCancelRun(run.id)
   const steer = useSteerRun(run.id)
   const remove = useRemoveSteer(run.id)
   const sendNow = useSendNow(run.id)
-  const followUp = useFollowUp(run.id)
-  const { draft: text, setDraft: setText } = useRunControls()
+  const controls = useRunControls()
+  const { draft: text, setDraft: setText } = controls
   const field = React.useRef<HTMLTextAreaElement>(null)
   const fileInput = React.useRef<HTMLInputElement>(null)
   const skillMenu = React.useRef<SkillMenuHandle>(null)
@@ -187,8 +185,9 @@ export function Composer({
   // Null keeps the model and the effort of the run (spec 5.6).
   const [pick, setPick] = React.useState<RunPick | null>(null)
 
-  // The previews of the files live as long as their chips, and an upload
-  // stops when the composer goes (a follow-up opens the new run).
+  // The previews of the files live as long as the composer: a sent message
+  // shows its images from them until the service has it. An upload stops
+  // when the composer goes (a follow-up opens the new run).
   const previews = React.useRef(new Set<string>())
   React.useEffect(() => {
     const urls = previews.current
@@ -213,110 +212,137 @@ export function Composer({
   // is in. A second tap must not cancel the run.
   const stop = mode === "steer" && empty && !steer.isPending
   // A sent follow-up keeps the spinner until the page swaps to the new run.
-  // The swap needs the row of the thread to list the new run. When the row
-  // loads again without it, the swap does not come, and the spinner stops.
-  const [leaving, setLeaving] = React.useState<{
-    runId: string
-    at: number
-  } | null>(null)
-  const thread = useQuery({
-    ...runQuery(run.chain),
-    enabled: leaving !== null,
-  })
-  const swapping =
-    leaving !== null &&
-    (Math.max(thread.dataUpdatedAt, thread.errorUpdatedAt) <= leaving.at ||
-      thread.data?.chain.some((r) => r.id === leaving.runId) === true)
-  const pending = live ? steer.isPending : followUp.isPending || swapping
-  const idle = stop ? cancel.isPending : pending || empty || uploading
+  const pending = live ? steer.isPending : controls.followingUp
+  // A message that did not go waits for a retry or an edit, so a new one
+  // does not take its place.
+  const failed = live ? steer.isError : controls.outgoing?.error != null
+  const idle = stop ? cancel.isPending : pending || failed || empty || uploading
 
   const queued = view.steers.filter((s) => s.status === "queued")
   const held = view.steers.filter((s) => s.status === "held")
   const notes = view.notes
+  // The steer on its way shows in the queue at once, until the stream
+  // brings it. The ids from before the send tell the new one apart, as the
+  // stream can bring it before the answer of the send.
+  const [known, setKnown] = React.useState<ReadonlySet<string>>(new Set())
+  const steerEdit = React.useRef<() => void>(() => undefined)
+  const outgoing = live ? outgoingSteer(steer, view, known) : null
+  // Once the stream brings the steer, it is done: the row goes, and so do
+  // its image previews. The stream can drop it later (a note goes with the
+  // answer), so the steer must not wait in the queue again.
+  const steerLanded = steer.isSuccess && outgoing === null
+  const { reset: resetSteer, variables: steerSent } = steer
+  React.useEffect(() => {
+    if (!steerLanded) return
+    for (const file of steerSent?.files ?? []) {
+      if (file.preview === undefined) continue
+      URL.revokeObjectURL(file.preview)
+      previews.current.delete(file.preview)
+    }
+    resetSteer()
+  }, [steerLanded, steerSent, resetSteer])
+  // A steer that fails after the run ended has no queue to wait in, so it
+  // goes back to the field, with the reason.
+  const steerOrphan = !live && steer.isError ? steer.error.message : null
+  React.useEffect(() => {
+    if (steerOrphan === null) return
+    steerEdit.current()
+    // oxlint-disable-next-line react/set-state-in-effect -- the end of the run comes from the stream, and the failed steer moves to the field once
+    setRefusal(steerOrphan)
+    resetSteer()
+  }, [steerOrphan, resetSteer])
+  const outgoingKind =
+    outgoing === null
+      ? null
+      : (steer.data?.kind ?? (mode === "note" ? "note" : "steer"))
   // The queue controls show only on a live run, so their errors go with it.
+  // A failed follow-up shows its error at its message.
   const error = live
     ? (steer.error ?? remove.error ?? sendNow.error ?? null)
-    : followUp.error
-  const tooLarge =
-    !live &&
-    followUp.error instanceof ApiRequestError &&
-    followUp.error.code === "too_large"
+    : null
 
   function submit() {
     if (stop || idle) return
-    const message = messageText(skill, text)
-    // The field clears at once, so the send feels instant. A failed send
-    // puts the message back, unless the owner typed a new one meanwhile.
+    // The field clears at once, and the message shows where it lands: the
+    // queue for a steer or a note, the transcript for a follow-up. A failed
+    // send keeps the message there, with a retry and an edit.
     const sentText = text
     const sentSkill = skill
     const sent = uploads
     const sentKeys = new Set(sent.map((u) => u.key))
+    const message = {
+      request: {
+        text: messageText(skill, text),
+        ...(ids.length > 0 ? { attachments: ids } : {}),
+      },
+      skill,
+      files: sent.flatMap((u) =>
+        u.attachment === null
+          ? []
+          : [
+              {
+                id: u.attachment.id,
+                name: u.name,
+                kind: u.kind,
+                bytes: u.bytes,
+                ...(u.url === null ? {} : { preview: u.url }),
+              },
+            ],
+      ),
+    }
     setText("")
     setSkill(null)
     setMenu(null)
     setRefusal(null)
     changeUploads((all) => all.filter((u) => !sentKeys.has(u.key)))
-    const done = () => {
-      for (const u of sent) dropPreview(u.url)
-    }
-    const restore = () => {
-      if (latestText.current.trim() === "") setText(sentText)
+    const edit = () => {
+      // What the owner typed since stays, after the message.
+      const now = latestText.current
+      setText(now.trim() === "" ? sentText : `${sentText}\n\n${now}`)
       setSkill((now) => now ?? sentSkill)
       changeUploads((all) => [
         ...sent.filter((u) => !all.some((a) => a.key === u.key)),
         ...all,
       ])
+      field.current?.focus()
     }
     if (live) {
-      steer.mutate(
-        { text: message, ...(ids.length > 0 ? { attachments: ids } : {}) },
-        { onSuccess: done, onError: restore },
-      )
+      steerEdit.current = edit
+      sendSteer(message)
       return
     }
-    followUp.mutate(
+    // The new run shows its images from the service, so they load now,
+    // before the swap.
+    for (const file of message.files) {
+      if (file.kind === "image") {
+        new Image().src = `/api/attachments/${encodeURIComponent(file.id)}`
+      }
+    }
+    controls.followUp(
       {
-        text: message,
-        ...(ids.length > 0 ? { attachments: ids } : {}),
-        ...(pick === null
-          ? {}
-          : {
-              model: pick.model,
-              ...(pick.effort === null ? {} : { effort: pick.effort }),
-            }),
-      },
-      {
-        onError: restore,
-        onSuccess: ({ run: next }) => {
-          done()
-          setLeaving({ runId: next.id, at: Date.now() })
-          // The page of a run follows its thread to the new run in place,
-          // and then moves its link (RunLinkPage). A move now would wait
-          // for the route loader, which shows the skeleton.
-          if (matchRoute({ to: "/runs/$runId" }) !== false) {
-            // The row of this run names the new tip, and the page follows
-            // it. A row that fails to load or still names this run would
-            // leave the page here, so the route moves instead.
-            void client
-              .fetchQuery({ ...runQuery(run.id), staleTime: 0 })
-              .then((row) => row.tip ?? row.chain.at(-1)?.id)
-              .catch(() => undefined)
-              .then((tip) => {
-                if (tip === next.id) return
-                void navigate({
-                  to: "/runs/$runId",
-                  params: { runId: next.id },
-                })
-              })
-            return
-          }
-          void navigate({
-            to: "/threads/$threadId",
-            params: { threadId: next.chain },
-          })
+        ...message,
+        request: {
+          ...message.request,
+          ...(pick === null
+            ? {}
+            : {
+                model: pick.model,
+                ...(pick.effort === null ? {} : { effort: pick.effort }),
+              }),
         },
       },
+      edit,
     )
+  }
+
+  function sendSteer(message: SentMessage<SteerRunRequest>) {
+    setKnown(
+      new Set([
+        ...view.steers.map((s) => s.id),
+        ...view.notes.map((n) => n.id),
+      ]),
+    )
+    steer.mutate(message)
   }
 
   function addFiles(files: File[]) {
@@ -480,133 +506,160 @@ export function Composer({
           />
         )}
         {/* An ended run has nothing left to send now (spec 5.3). */}
-        {live && (queued.length > 0 || held.length > 0 || notes.length > 0) && (
-          <Queue
-            data-slot="composer-queue"
-            className="mx-3 -mb-5 rounded-t-2xl rounded-b-none border-foreground/10 bg-muted/50 px-1.5 pt-1 pb-6 shadow-none"
-          >
-            {queued.length > 0 && (
-              <QueueSection>
-                <QueueSectionTrigger>
-                  <QueueSectionLabel
-                    count={queued.length}
-                    label="queued for the next step"
-                    icon={<CornerDownLeftIcon className="size-3.5" />}
-                  />
-                </QueueSectionTrigger>
-                <QueueSectionContent>
-                  <QueueList>
-                    {queued.map((item, i) => (
-                      <QueuedSteer
-                        key={item.id}
-                        item={item}
-                        // Send now sends the whole queue in its order, so
-                        // only the first steer has the button (spec 5.3).
-                        onSendNow={
-                          i === 0 && mode === "steer"
-                            ? () => sendNow.mutate(item.id)
-                            : undefined
-                        }
-                        sending={
-                          sendNow.isPending && sendNow.variables === item.id
-                        }
-                        removing={
-                          remove.isPending && remove.variables === item.id
-                        }
-                        onRemove={() => remove.mutate(item.id)}
-                      />
-                    ))}
-                  </QueueList>
-                </QueueSectionContent>
-              </QueueSection>
-            )}
-            {held.length > 0 && (
-              <QueueSection>
-                <QueueSectionTrigger>
-                  <QueueSectionLabel
-                    count={held.length}
-                    label="cut by Send now"
-                    icon={<ScissorsIcon className="size-3.5" />}
-                  />
-                </QueueSectionTrigger>
-                <QueueSectionContent>
-                  <QueueList>
-                    {held.map((item) => (
-                      <QueueItem key={item.id} data-slot="held-steer">
-                        <QueueItemIndicator className="border-dashed" />
-                        <QueueItemContent>
-                          <SteerText item={item} />
-                        </QueueItemContent>
-                        <QueueItemActions>
-                          <span className="text-xs text-muted-foreground max-sm:hidden">
-                            Send again?
-                          </span>
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            aria-label="Send again"
-                            title="Cut by Send now. Send it again."
-                            aria-disabled={sendNow.isPending}
-                            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
-                            onClick={
-                              sendNow.isPending
-                                ? undefined
-                                : () => sendNow.mutate(item.id)
-                            }
-                          >
-                            {sendNow.isPending &&
-                            sendNow.variables === item.id ? (
-                              <Spinner className="size-3" />
-                            ) : (
-                              <CornerDownLeftIcon />
-                            )}
-                            Send again
-                          </Button>
-                        </QueueItemActions>
-                      </QueueItem>
-                    ))}
-                  </QueueList>
-                </QueueSectionContent>
-              </QueueSection>
-            )}
-            {notes.length > 0 && (
-              <QueueSection>
-                <QueueSectionTrigger>
-                  <QueueSectionLabel
-                    count={notes.length}
-                    label={
-                      notes.length === 1
-                        ? "note for your answer"
-                        : "notes for your answer"
-                    }
-                    icon={<StickyNoteIcon className="size-3.5" />}
-                  />
-                </QueueSectionTrigger>
-                <QueueSectionContent>
-                  <QueueList>
-                    {/* The service keeps a note until the answer, so it has
-                        no remove control. */}
-                    {notes.map((item) => (
-                      <QueueItem key={item.id} data-slot="queued-note">
-                        <QueueItemIndicator />
-                        <QueueItemContent>
-                          {item.text || (
-                            <span className="text-muted-foreground">
-                              Files only
+        {live &&
+          (queued.length > 0 ||
+            held.length > 0 ||
+            notes.length > 0 ||
+            outgoing !== null) && (
+            <Queue
+              data-slot="composer-queue"
+              className="mx-3 -mb-5 rounded-t-2xl rounded-b-none border-foreground/10 bg-muted/50 px-1.5 pt-1 pb-6 shadow-none"
+            >
+              {(queued.length > 0 || outgoingKind === "steer") && (
+                <QueueSection>
+                  <QueueSectionTrigger>
+                    <QueueSectionLabel
+                      count={queued.length + (outgoingKind === "steer" ? 1 : 0)}
+                      label="queued for the next step"
+                      icon={<CornerDownLeftIcon className="size-3.5" />}
+                    />
+                  </QueueSectionTrigger>
+                  <QueueSectionContent>
+                    <QueueList>
+                      {queued.map((item, i) => (
+                        <QueuedSteer
+                          key={item.id}
+                          item={item}
+                          // Send now sends the whole queue in its order, so
+                          // only the first steer has the button (spec 5.3).
+                          onSendNow={
+                            i === 0 && mode === "steer"
+                              ? () => sendNow.mutate(item.id)
+                              : undefined
+                          }
+                          sending={
+                            sendNow.isPending && sendNow.variables === item.id
+                          }
+                          removing={
+                            remove.isPending && remove.variables === item.id
+                          }
+                          onRemove={() => remove.mutate(item.id)}
+                        />
+                      ))}
+                      {outgoing !== null && outgoingKind === "steer" && (
+                        <OutgoingSteer
+                          outgoing={outgoing}
+                          first={queued.length === 0 && mode === "steer"}
+                          onRetry={() => sendSteer(outgoing.message)}
+                          onEdit={() => {
+                            steerEdit.current()
+                            steer.reset()
+                          }}
+                        />
+                      )}
+                    </QueueList>
+                  </QueueSectionContent>
+                </QueueSection>
+              )}
+              {held.length > 0 && (
+                <QueueSection>
+                  <QueueSectionTrigger>
+                    <QueueSectionLabel
+                      count={held.length}
+                      label="cut by Send now"
+                      icon={<ScissorsIcon className="size-3.5" />}
+                    />
+                  </QueueSectionTrigger>
+                  <QueueSectionContent>
+                    <QueueList>
+                      {held.map((item) => (
+                        <QueueItem key={item.id} data-slot="held-steer">
+                          <QueueItemIndicator className="border-dashed" />
+                          <QueueItemContent>
+                            <SteerText item={item} />
+                          </QueueItemContent>
+                          <QueueItemActions>
+                            <span className="text-xs text-muted-foreground max-sm:hidden">
+                              Send again?
                             </span>
-                          )}
-                        </QueueItemContent>
-                        {item.attachments?.map((f) => (
-                          <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
-                        ))}
-                      </QueueItem>
-                    ))}
-                  </QueueList>
-                </QueueSectionContent>
-              </QueueSection>
-            )}
-          </Queue>
-        )}
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              aria-label="Send again"
+                              title="Cut by Send now. Send it again."
+                              aria-disabled={sendNow.isPending}
+                              className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+                              onClick={
+                                sendNow.isPending
+                                  ? undefined
+                                  : () => sendNow.mutate(item.id)
+                              }
+                            >
+                              {sendNow.isPending &&
+                              sendNow.variables === item.id ? (
+                                <Spinner className="size-3" />
+                              ) : (
+                                <CornerDownLeftIcon />
+                              )}
+                              Send again
+                            </Button>
+                          </QueueItemActions>
+                        </QueueItem>
+                      ))}
+                    </QueueList>
+                  </QueueSectionContent>
+                </QueueSection>
+              )}
+              {(notes.length > 0 || outgoingKind === "note") && (
+                <QueueSection>
+                  <QueueSectionTrigger>
+                    <QueueSectionLabel
+                      count={notes.length + (outgoingKind === "note" ? 1 : 0)}
+                      label={
+                        notes.length + (outgoingKind === "note" ? 1 : 0) === 1
+                          ? "note for your answer"
+                          : "notes for your answer"
+                      }
+                      icon={<StickyNoteIcon className="size-3.5" />}
+                    />
+                  </QueueSectionTrigger>
+                  <QueueSectionContent>
+                    <QueueList>
+                      {/* The service keeps a note until the answer, so it has
+                        no remove control. */}
+                      {notes.map((item) => (
+                        <QueueItem key={item.id} data-slot="queued-note">
+                          <QueueItemIndicator />
+                          <QueueItemContent>
+                            {item.text || (
+                              <span className="text-muted-foreground">
+                                Files only
+                              </span>
+                            )}
+                          </QueueItemContent>
+                          {item.attachments?.map((f) => (
+                            <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
+                          ))}
+                        </QueueItem>
+                      ))}
+                      {outgoing !== null && outgoingKind === "note" && (
+                        <OutgoingSteer
+                          outgoing={outgoing}
+                          first={false}
+                          note
+                          onRetry={() => sendSteer(outgoing.message)}
+                          onEdit={() => {
+                            steerEdit.current()
+                            steer.reset()
+                          }}
+                        />
+                      )}
+                    </QueueList>
+                  </QueueSectionContent>
+                </QueueSection>
+              )}
+            </Queue>
+          )}
         <PromptInput
           onSubmit={submit}
           data-dragging={dragging || undefined}
@@ -794,19 +847,113 @@ export function Composer({
           role="alert"
           className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 text-xs text-destructive"
         >
-          <span>{refusal ?? error?.message}</span>
-          {refusal === null && tooLarge && startDialog !== null && (
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => startDialog.openFor(run.agentId)}
-            >
-              Start a new thread
-            </Button>
-          )}
+          {refusal ?? error?.message}
         </p>
       )}
     </div>
+  )
+}
+
+/**
+ * The steer or note on its way, or one that failed. It shows in the queue
+ * until the stream brings it: by the id from the answer of the send, or
+ * before that answer, as a message that was not there at the send. One send
+ * goes at a time, so that message is this one. Null for none.
+ */
+function outgoingSteer(
+  steer: ReturnType<typeof useSteerRun>,
+  view: RunStream,
+  known: ReadonlySet<string>,
+): Outgoing | null {
+  const message = steer.variables
+  if (message === undefined || steer.isIdle) return null
+  if (steer.isError) return { message, error: steer.error }
+  const id = steer.data?.id
+  const landed = [...view.steers, ...view.notes].some((s) =>
+    id === undefined ? !known.has(s.id) : s.id === id,
+  )
+  return landed ? null : { message, error: null }
+}
+
+type Outgoing = {
+  message: SentMessage<SteerRunRequest>
+  /** Why the send failed. Null while it is on its way. */
+  error: Error | null
+}
+
+/**
+ * A steer or a note in the queue before the service has it, in the shape it
+ * takes then. Its controls wait for the service. A failed one offers a retry
+ * and an edit, which puts it back in the field.
+ */
+function OutgoingSteer({
+  outgoing,
+  first,
+  note = false,
+  onRetry,
+  onEdit,
+}: {
+  outgoing: Outgoing
+  /** The first steer of a working run, which gets Send now. */
+  first: boolean
+  note?: boolean
+  onRetry: () => void
+  onEdit: () => void
+}) {
+  const { message, error } = outgoing
+  const item: RunSteer = {
+    id: "outgoing",
+    text: message.request.text,
+    afterStep: null,
+    status: "queued",
+    ...(message.files.length > 0 ? { attachments: message.files } : {}),
+  }
+  if (error === null) {
+    if (note) {
+      return (
+        <QueueItem data-slot="queued-note">
+          <QueueItemIndicator />
+          <QueueItemContent>
+            <SteerText item={item} />
+          </QueueItemContent>
+          {message.files.map((f) => (
+            <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
+          ))}
+        </QueueItem>
+      )
+    }
+    return (
+      <QueuedSteer
+        item={item}
+        onSendNow={first ? () => undefined : undefined}
+        sending={false}
+        onRemove={() => undefined}
+        removing={false}
+        waiting
+      />
+    )
+  }
+  return (
+    <QueueItem data-slot="unsent-message">
+      <QueueItemIndicator className="border-destructive" />
+      <QueueItemContent>
+        <SteerText item={item} />
+      </QueueItemContent>
+      <QueueItemActions>
+        <span className="text-xs text-destructive max-sm:hidden">Not sent</span>
+        <Button size="xs" variant="outline" onClick={onRetry}>
+          <RotateCcwIcon />
+          Retry
+        </Button>
+        <QueueItemAction
+          aria-label="Edit the message"
+          title="Put the message back in the field"
+          onClick={onEdit}
+        >
+          <PencilIcon />
+        </QueueItemAction>
+      </QueueItemActions>
+    </QueueItem>
   )
 }
 
@@ -822,6 +969,7 @@ function QueuedSteer({
   sending,
   onRemove,
   removing,
+  waiting = false,
 }: {
   item: RunSteer
   /** Set for the first queued steer of a working run. */
@@ -829,10 +977,12 @@ function QueuedSteer({
   sending: boolean
   onRemove: () => void
   removing: boolean
+  /** The service does not have the steer yet, so its controls wait. */
+  waiting?: boolean
 }) {
   // After the interrupt result, the steer waits for its turn. Its button
   // has nothing more to do.
-  const sent = sending || item.cut !== undefined
+  const sent = sending || waiting || item.cut !== undefined
   return (
     <QueueItem data-slot="queued-steer">
       <QueueItemIndicator />
@@ -852,16 +1002,16 @@ function QueuedSteer({
             className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
             onClick={sent ? undefined : onSendNow}
           >
-            {sent ? <Spinner className="size-3" /> : <ZapIcon />}
+            {sent && !waiting ? <Spinner className="size-3" /> : <ZapIcon />}
             Send now
           </Button>
         )}
         <QueueItemAction
           aria-label="Remove the queued message"
           title="Remove the queued message"
-          aria-disabled={removing}
+          aria-disabled={removing || waiting}
           className="aria-disabled:pointer-events-none aria-disabled:opacity-40"
-          onClick={removing ? undefined : onRemove}
+          onClick={removing || waiting ? undefined : onRemove}
         >
           <XIcon />
         </QueueItemAction>
