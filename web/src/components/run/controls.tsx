@@ -1,4 +1,5 @@
-import { useNavigate } from "@tanstack/react-router"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMatchRoute, useNavigate } from "@tanstack/react-router"
 import * as React from "react"
 
 import {
@@ -7,12 +8,36 @@ import {
   pendingApprovalKey,
   type NoteBaseline,
 } from "@/api/approval-note"
-import { useAnswerApproval, useRetryRun } from "@/api/queries"
+import {
+  runQuery,
+  useAnswerApproval,
+  useFollowUp,
+  useRetryRun,
+  type SentMessage,
+} from "@/api/queries"
 
 import type { StreamStep } from "@jrnxf/agents/chat/client"
-import type { RetryRunRequest } from "@platform/http/api-types"
+import type {
+  ApiRun,
+  FollowUpRequest,
+  RetryRunRequest,
+} from "@platform/http/api-types"
 
 export type Decision = "approve" | "deny"
+
+/**
+ * A follow-up from Send until the new run swaps in, or one that failed. The
+ * transcript shows it at once, where the new run will show it.
+ */
+export type OutgoingFollowUp = {
+  message: SentMessage<FollowUpRequest>
+  /** The new run, once the service made it. */
+  run: ApiRun | null
+  /** When the owner sent it, in ms. */
+  sentAt: number
+  /** Why the send failed. Null while it is on its way. */
+  error: Error | null
+}
 export type RetryFrom = RetryRunRequest["from"]
 
 /**
@@ -36,23 +61,89 @@ export type RunControls = {
   retry(from: RetryFrom): void
   retrying: RetryFrom | null
   retryError: string | null
+  /**
+   * Sends a follow-up, then opens the new run. `edit` puts the message back
+   * in the composer, when the owner edits a failed send.
+   */
+  followUp(message: SentMessage<FollowUpRequest>, edit: () => void): void
+  /** True from Send until the new run swaps in, or until the send fails. */
+  followingUp: boolean
+  outgoing: OutgoingFollowUp | null
+  /** Sends the failed follow-up again. */
+  sendAgain(): void
+  /** Puts the failed follow-up back in the composer. */
+  editFailed(): void
 }
 
 const RunControlsContext = React.createContext<RunControls | null>(null)
 
 export function RunControlsProvider({
   runId,
+  chain,
   steps,
   children,
 }: {
   runId: string
+  /** The thread of the run: the id of its first run. */
+  chain: string
   /** The steps of the run, to see when an approval begins to wait. */
   steps: readonly StreamStep[]
   children: React.ReactNode
 }) {
   const navigate = useNavigate()
+  const matchRoute = useMatchRoute()
+  const client = useQueryClient()
   const answer = useAnswerApproval(runId)
   const retry = useRetryRun(runId)
+  const followUp = useFollowUp(runId)
+  // The composer that sent the follow-up puts the message back on an edit.
+  const edit = React.useRef<() => void>(() => undefined)
+  // A sent follow-up shows until the page swaps to the new run. The swap
+  // needs the row of the thread to list the new run. When the row loads
+  // again without it, the swap does not come, and the follow-up stops.
+  const [leaving, setLeaving] = React.useState<{
+    runId: string
+    at: number
+  } | null>(null)
+  const thread = useQuery({
+    ...runQuery(chain),
+    enabled: leaving !== null,
+  })
+  const swapping =
+    leaving !== null &&
+    (Math.max(thread.dataUpdatedAt, thread.errorUpdatedAt) <= leaving.at ||
+      thread.data?.chain.some((r) => r.id === leaving.runId) === true)
+  const followingUp = followUp.isPending || swapping
+
+  const { mutate: sendFollowUp } = followUp
+  const send = (message: SentMessage<FollowUpRequest>) =>
+    sendFollowUp(message, {
+      onSuccess: ({ run: next }) => {
+        setLeaving({ runId: next.id, at: Date.now() })
+        // The page of a run follows its thread to the new run in place, and
+        // then moves its link (RunLinkPage). A move now would wait for the
+        // route loader, which shows the skeleton.
+        if (matchRoute({ to: "/runs/$runId" }) !== false) {
+          // The row of this run names the new tip, and the page follows it.
+          // A row that fails to load or still names this run would leave
+          // the page here, so the route moves instead.
+          void client
+            .fetchQuery({ ...runQuery(runId), staleTime: 0 })
+            .then((row) => row.tip ?? row.chain.at(-1)?.id)
+            .catch(() => undefined)
+            .then((tip) => {
+              if (tip === next.id) return
+              void navigate({ to: "/runs/$runId", params: { runId: next.id } })
+            })
+          return
+        }
+        void navigate({
+          to: "/threads/$threadId",
+          params: { threadId: next.chain },
+        })
+      },
+    })
+  const failed = followUp.isError ? followUp.variables : undefined
   const [draft, setDraft] = React.useState("")
   // The draft at the time that the pending approval began. A new approval
   // takes the draft of that render.
@@ -108,6 +199,31 @@ export function RunControlsProvider({
     },
     retrying: retry.isPending ? (retry.variables?.from ?? null) : null,
     retryError: retry.isError ? retry.error.message : null,
+    followUp(message, onEdit) {
+      if (followingUp || failed !== undefined) return
+      edit.current = onEdit
+      send(message)
+    },
+    followingUp,
+    // TanStack keeps the variables of the newest send, so the transcript
+    // shows the message from them (an optimistic update through the UI).
+    outgoing:
+      followUp.variables !== undefined && (followingUp || followUp.isError)
+        ? {
+            message: followUp.variables,
+            run: followUp.data?.run ?? null,
+            sentAt: followUp.submittedAt,
+            error: followUp.error,
+          }
+        : null,
+    sendAgain() {
+      if (failed !== undefined) send(failed)
+    },
+    editFailed() {
+      if (failed === undefined) return
+      edit.current()
+      followUp.reset()
+    },
   }
   return (
     <RunControlsContext.Provider value={controls}>
