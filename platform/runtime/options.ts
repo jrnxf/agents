@@ -36,9 +36,9 @@ import type {
   SessionStore,
   SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk"
+import type { JsonObject } from "@jrnxf/agents/chat/protocol"
 
 import type { NetworkLevel } from "../sandbox/network"
-import type { JsonObject } from "./events"
 import type { CallApprovals, ToolLedger } from "./ledger"
 import type { StreamRun, ToolCall, ToolDecider } from "./runner"
 
@@ -306,6 +306,11 @@ export function buildSandboxQueryOptions(
     tools: builtinTools(container.network),
     // The Skill tool loads them. `skills` alone does not (M4 3.1).
     skills: "all",
+    // The skills of the agent project, as one plugin in the skill folder
+    // (decision 0004). `skills: "all"` covers them too.
+    ...(container.plugin && {
+      plugins: [{ type: "local" as const, path: container.plugin.path }],
+    }),
     permissionMode: "default",
     mcpServers: wrapTools({
       agent,

@@ -6,7 +6,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { run, type Db } from "./pool"
 import { runEvents } from "./schema"
 
-import type { AttachmentRef, StoredEvent } from "../runtime/events"
+import type { AttachmentRef, StoredEvent } from "@jrnxf/agents/chat/protocol"
 
 /**
  * The steer when the log shows it held, with its `Attached:` lines and the

@@ -51,13 +51,14 @@ import {
 } from "@/platform/testing/postgres"
 import askAgent, { toolRuns } from "@/tests/fixtures/agents/ask-agent"
 
+import type { FileChange, StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type {
   AnswerApprovalResponse,
   ApiError,
   ApprovalChangesResponse,
 } from "../http/api-types"
 import type { Registry } from "../registry"
-import type { FileChange, StoredEvent } from "../runtime/events"
 import type { ResumeRunInput, Runner, StartRunInput } from "../runtime/runner"
 import type { Agent } from "@/platform/define"
 import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"

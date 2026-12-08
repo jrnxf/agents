@@ -22,10 +22,10 @@ import {
 } from "@/components/ui/item"
 import { cn } from "@/lib/utils"
 
+import type { StepApproval, StreamStep } from "@jrnxf/agents/chat/client"
 import type { ApiJson } from "@platform/http/api-types"
 
 import type { AnchorRef } from "./pinned-bar"
-import type { StepApproval, StreamStep } from "@/api/sse"
 
 function fieldLabel(key: string): string {
   const words = key.replaceAll("_", " ")

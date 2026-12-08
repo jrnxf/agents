@@ -45,10 +45,11 @@ import {
 import { blockerCardNotice, needsHumanNotice } from "./notices"
 import { ticketStatus, type TicketStatus } from "./ready"
 
+import type { Json } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../db/pool"
 import type { Agent, Effort } from "../define"
 import type { NotificationChannel } from "../notify/channel"
-import type { Json } from "../runtime/events"
 
 export const DISPATCH_TASK = "tickets:dispatch"
 

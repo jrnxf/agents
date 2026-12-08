@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import { bashView, builtinDiff } from "./builtin-steps"
 
-import type { StreamStep } from "./sse"
+import type { StreamStep } from "./run-stream"
 
 function call(over: Partial<StreamStep> = {}): StreamStep {
   return {

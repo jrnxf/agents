@@ -1,7 +1,7 @@
+import { formatDuration } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
 import { Suspense } from "react"
 
-import { formatDuration } from "@/api/duration"
 import {
   homeAgentRow,
   newestRuns,

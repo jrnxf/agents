@@ -20,15 +20,15 @@ import { run, type Db, type Orm } from "./pool"
 import { ormOf, type TriggerKind } from "./runs"
 import { attachments, runEvents, runs, workspaces } from "./schema"
 
-import type { PoolClient } from "pg"
-
-import type { ImageType } from "../attachments/sniff"
 import type {
   AttachmentRef,
   Json,
   NoteEvent,
   SteerEvent,
-} from "../runtime/events"
+} from "@jrnxf/agents/chat/protocol"
+import type { PoolClient } from "pg"
+
+import type { ImageType } from "../attachments/sniff"
 
 export type AttachmentKind = "image" | "file"
 

@@ -41,7 +41,7 @@ import {
 import { testInstance } from "@/tests/support/sandbox"
 import { until } from "@/tests/support/service-process"
 
-import type { StoredEvent } from "@/platform/runtime/events"
+import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
 
 const agent = defineAgent({
   id: "live-send-now",

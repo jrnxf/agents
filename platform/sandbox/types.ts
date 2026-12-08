@@ -37,7 +37,19 @@ export type SandboxSpec = {
   limits: SandboxLimits
   egress?: SandboxEgress
   model?: SandboxModel
+  /**
+   * Mounts the skill folder of the run, read-only, at `SKILLS` (decision
+   * 0004). `writeSkills` fills it.
+   */
+  skills?: boolean
 }
+
+/** One file of the skill set of a run, by its path in the set. */
+export type SkillSetFile = Readonly<{
+  path: string
+  bytes: Uint8Array
+  executable: boolean
+}>
 
 /** The file name of the socket of the egress proxy in its folder. */
 export const EGRESS_SOCKET = "proxy.sock"
@@ -249,7 +261,20 @@ export type Sandbox = {
    * not an error.
    */
   removeContainer(runId: string): Promise<void>
-  /** Deletes the container and the volume. Nothing to delete is not an error. */
+  /**
+   * Writes a skill set into the skill folder of the run, as `<hash>/`, and
+   * returns its path in the container (decision 0004). The service writes it
+   * on the host, and the container mounts it read-only, so code of the run
+   * cannot change it. Each call writes the set again, also with the same
+   * hash, and each other set in the folder goes. A path that is absolute, or has an empty, `.` or
+   * `..` part, is a `bad_path` error. A sandbox made without `skills` has no
+   * skill folder: `no_sandbox`. Two calls for one run must not overlap.
+   */
+  writeSkills(runId: string, files: readonly SkillSetFile[]): Promise<string>
+  /**
+   * Deletes the container, the skill folder and the volume. Nothing to delete
+   * is not an error.
+   */
   remove(runId: string): Promise<void>
   /**
    * Each container and volume of this service instance, for the sweeper and

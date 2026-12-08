@@ -1,7 +1,11 @@
+import {
+  initialRunView,
+  type RunView,
+  type StreamStep,
+} from "@jrnxf/agents/chat/client"
 import { expect, test } from "bun:test"
 
 import { chatParts, chatTranscript } from "./chat"
-import { initialRunView, type RunView, type StreamStep } from "./sse"
 import { buildTranscript, type TranscriptItem } from "./transcript"
 
 import type { ApiChainRun, ApiRun } from "@platform/http/api-types"

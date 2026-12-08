@@ -1,24 +1,24 @@
+import {
+  approvalCards,
+  effectLines,
+  formatDuration,
+  type ApprovalCardState,
+  type RunView as RunStream,
+  type StepApproval,
+} from "@jrnxf/agents/chat/client"
 import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { ChevronLeftIcon, ChevronRightIcon, FileDiffIcon } from "lucide-react"
 import * as React from "react"
 
 import { ApiRequestError } from "@/api/client"
-import { formatDuration } from "@/api/duration"
 import { useAgents, useAnswerApproval, useRun } from "@/api/queries"
 import { runChanged } from "@/api/run-changed"
+import { useRunStream } from "@/api/sse"
 import {
-  useRunStream,
-  type RunView as RunStream,
-  type StepApproval,
-} from "@/api/sse"
-import {
-  approvalCards,
-  effectLines,
   formatAmount,
   liveTotals,
   runStateOf,
-  type ApprovalCardState,
   workedMs,
 } from "@/api/transcript"
 import { runStatusOf } from "@/api/view"

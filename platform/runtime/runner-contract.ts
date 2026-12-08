@@ -12,11 +12,15 @@
 // playback of the fake, what the SDK runner tells the CLI) stays in the test
 // file of that adapter.
 
+import {
+  isStored,
+  type PlatformEvent,
+  type ResultEvent,
+} from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { isStored, type PlatformEvent, type ResultEvent } from "./events"
 import {
   createEventMapper,
   type EventMapper,

@@ -1,7 +1,9 @@
-// Platform events: what the runner tells the rest of the service about a run
-// (spec 5.4). The mapper makes them from SDK messages. They are plain JSON,
-// so the event log, the SSE stream and the fake runner can share them, and
-// no module outside platform/runtime/ needs the SDK types.
+// The run events of the chat protocol: what the runner tells the rest of the
+// service and each chat client about a run (spec 5.4). The mapper in
+// platform/runtime makes them from SDK messages. They are plain JSON, so the
+// event log, the SSE stream, the fake runner and the browser can share them.
+// This file imports nothing from the platform (the chat-wall lint rule), so
+// no app that imports the protocol door needs the SDK or agents code.
 //
 // Left out on purpose:
 // - Tool input deltas (input_json_delta) and thinking signatures. The full
@@ -17,8 +19,6 @@
 // - A live cost during a query. Cost arrives with each result. The budget
 //   (spec 5.10) estimates the open query from its step.usage events
 //   (platform/budget/rules.ts).
-
-import type { NetworkLevel } from "../sandbox/network"
 
 export type Json =
   | null
@@ -449,6 +449,13 @@ export type SandboxEvent = {
 }
 
 export type SandboxState = "starting" | "running" | "stopped"
+
+/**
+ * What a process in the sandbox reaches through the egress proxy (M4 6.8).
+ * The type lives here, as the protocol imports nothing from the platform.
+ * `platform/sandbox/network.ts` holds the rules of the levels.
+ */
+export type NetworkLevel = "none" | "limited" | "full"
 
 /**
  * A start of the sandbox at another network level than the start before it

@@ -46,11 +46,12 @@ import {
 } from "./rules"
 import { planBudgetWindow } from "./samples"
 
+import type { ApprovalField, StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Db } from "../db/pool"
 import type { RunRecord } from "../db/runs"
 import type { Agent, Pool } from "../define"
 import type { FailureCause, LimitRecord } from "../runs/failure-cause"
-import type { ApprovalField, StoredEvent } from "../runtime/events"
 import type { RunOutcome, ToolDecider } from "../runtime/runner"
 
 /**

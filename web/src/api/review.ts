@@ -3,7 +3,7 @@
 // context, so the page can fold the unchanged lines and can also rebuild the
 // new text of a Markdown file for the rendered view.
 
-import { parseHunks, type DiffLine } from "./steps"
+import { parseHunks, type DiffLine } from "@jrnxf/agents/chat/client"
 
 import type { FileChange } from "@platform/http/api-types"
 
