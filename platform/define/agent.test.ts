@@ -288,6 +288,7 @@ describe("defineAgent workspace", () => {
       egress: [],
       maxNetwork: "limited",
       models: [],
+      skills: [],
       limits: {
         memoryMb: 4096,
         cpus: 2,
