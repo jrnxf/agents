@@ -7,6 +7,8 @@
 // run rows, the reason that the API gives, and what the sandbox boundary saw.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { z } from "zod"
 
 import { createApprovals } from "../controls/approvals"
@@ -491,6 +493,8 @@ describe("the free disk", () => {
     const hung = await writeHungPodman()
     const podman = createPodmanSandbox({
       instance: "test",
+      // No run of these tests gets a skill folder.
+      skillsDir: join(tmpdir(), "admission-no-skills"),
       binary: hung.binary,
       readLimits: { imageToolsMs: 500, storageMs: 500, freeDiskMs: 500 },
     })
@@ -519,6 +523,8 @@ describe("the free disk", () => {
     const hung = await writeHungPodman()
     const podman = createPodmanSandbox({
       instance: "test",
+      // No run of these tests gets a skill folder.
+      skillsDir: join(tmpdir(), "admission-no-skills"),
       binary: hung.binary,
       readLimits: { imageToolsMs: 500, storageMs: 500, freeDiskMs: 500 },
     })

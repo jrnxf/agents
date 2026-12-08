@@ -121,6 +121,8 @@ export type ServiceHarness = {
   runner: Runner
   sandbox: Sandbox
   modelProxy: ModelProxy
+  /** The agents of the service, for a follow-up. */
+  registry: Registry
   /** Each call of the sandbox that the checks watch, in order. */
   order: string[]
   /** What the hooks of the checks saw, by name. */
@@ -148,6 +150,8 @@ export type ServiceOptions = {
    * proxy sends the calls of the run there, with a fake token.
    */
   modelUpstream?: string
+  /** The skills of the agent project, as `loadRegistry` reads them. */
+  agentSkills?: Registry["agentSkills"]
 }
 
 export type HarnessOptions = ServiceOptions & { bare: string }
@@ -209,8 +213,12 @@ function startService(
     get: (id) => agents.find((agent) => agent.id === id),
     getAgent: (id) => agents.find((agent) => agent.id === id),
     source: () => undefined,
+    ...(options.agentSkills && { agentSkills: options.agentSkills }),
   }
-  const podman = createPodmanSandbox({ instance })
+  const podman = createPodmanSandbox({
+    instance,
+    skillsDir: join(dataDir, "skills"),
+  })
   const order: string[] = []
   const note = (step: string) => {
     order.push(step)
@@ -283,7 +291,16 @@ function startService(
     budget: { planCeiling: 1, apiCreditMonthlyUsd: 0 },
     runner,
   })
-  return { executor, attachments, runner, sandbox, modelProxy, order, logs }
+  return {
+    executor,
+    attachments,
+    runner,
+    sandbox,
+    modelProxy,
+    registry,
+    order,
+    logs,
+  }
 }
 
 /**

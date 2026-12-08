@@ -11,6 +11,7 @@ Your project needs these parts:
 - `package.json` with `@jrnxf/agents` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Install it from npm with `bun add --exact @jrnxf/agents@next`.
 - `tsconfig.json` with a module resolution that reads the `exports` map of the package: `bundler`, `node16` or `nodenext`. The package exports TypeScript source. The starter uses `"moduleResolution": "bundler"`, so copy the `tsconfig.json` of the starter.
 - `agents/`: one file for each agent.
+- `skills/` (optional): the skills that agents with a workspace can load, one folder for each, as `skills/<name>/SKILL.md` and its support files. See the `skills` field of [Workspace](#workspace).
 
 The command reads only the files at the top of `agents/`. It does not go into subfolders, so put helpers there, for example `agents/tools/`. At the top level, these files are not agents:
 
@@ -82,6 +83,7 @@ workspace: {
   egress: ["pkg.example.com"],
   limits: { memoryMb: 4096, commandSec: 300 },
   models: ["claude-haiku-5-5"],
+  skills: ["tdd"],
 }
 ```
 
@@ -95,6 +97,7 @@ With a `workspace`, each run gets its own rootless Podman sandbox with a clone o
 | `egress` | no | More host names that a run at the level `limited` can reach, on port 443, beside the platform list. Each entry is a plain host name, with no IP address, pattern or port. The default is an empty list. The model API host, `api.anthropic.com`, is refused: an agent file that lists it fails to load, because model requests pass the model proxy, which holds the spend cap of the run. |
 | `limits` | no | The limits of the sandbox, in the table below. |
 | `models` | no | More models that the model proxy allows beside `model`, for the subagents of the repository. Ids or aliases. |
+| `skills` | no | The skills of the project that each run loads, by the name of their folder in `skills/`. Each name is 1 to 64 of `a-z`, `0-9` and `-`. The default is an empty list. See [Skills of the project](#skills-of-the-project). |
 
 | Limit | Default | Maximum | What it limits |
 |---|---|---|---|
@@ -127,6 +130,17 @@ A service with no egress proxy runs only the level `none`. A run at another leve
 `claude` has these built-in tools, and each one runs in the sandbox: `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, `Agent` (a subagent), `Skill`, `TaskCreate`, `TaskGet`, `TaskList` and `TaskUpdate`. A run at the network level `full` also has `WebSearch`. They need no approval. `commandSec` is the longest time limit of a `Bash` command. The run page shows the output of a command while it runs. The tools in `tools` run in the service, on the host. The platform refuses each other tool.
 
 `claude` reads the project settings of the repository: its `CLAUDE.md`, its subagents and its skills.
+
+#### Skills of the project
+
+An agent with a workspace can load skills of your project, beside the skills of the repository. Put each skill in `skills/<name>/`, next to `agents/`, and name it in `workspace.skills`. Only the agents that name a skill get it.
+
+- The load reads each named skill once. It fails, and names the agent and the skill, when the folder or its `SKILL.md` is absent, when `SKILL.md` has no valid front matter or its `name` differs from the folder, when an entry is a symbolic link or not a plain file, or when a cap is passed. The sandbox keeps the executable bit of a file, so a skill can run its script directly. The caps: 64 KiB for `SKILL.md`, 40 files and 512 KiB for one skill. `agents check` runs the same load, so a check in CI catches a renamed skill folder.
+- At the start of each run, the platform writes the skills into a read-only folder at `/run/skills`, outside the volume, as one plugin named `shared`. So the repository gets no file, its `git status` stays clean, and code of the run cannot change a skill. A follow-up loads the skills that the agent names at its own start.
+- `claude` names each skill `shared:<name>`. A skill of the repository with the same name stays a separate skill, so both can load.
+- A run fails at its start when the init frame of `claude` lacks the plugin `shared` at its folder, or lacks a skill as `shared:<name>`. The reason names what is missing. It also fails when the service has no model proxy, because `claude` then runs on the host and cannot load them.
+- A skill with `user-invocable: false` loads, but only the model can call it. The init frame of `claude` does not list it, so the start check skips it.
+- A skill with `disable-model-invocation: true` loads, but the model does not see it. Only a slash command calls it, which the slash menu change brings.
 
 #### The prompt lines of the platform
 

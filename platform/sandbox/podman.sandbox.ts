@@ -83,9 +83,16 @@ const spec: SandboxSpec = {
 
 // One instance for the tests of this file, which no real service uses.
 const instance = testInstance()
-const sandbox = createPodmanSandbox({ instance })
+// The host folder of the skill folders of the runs of this file.
+const skillsDir = join(tmpdir(), `sandbox-skills-${randomUUID()}`)
+const sandbox = createPodmanSandbox({ instance, skillsDir })
 const TIMEOUT_MS = 60_000
 const text = (value: string) => new TextEncoder().encode(value)
+const skillFile = (path: string, body: string, executable = false) => ({
+  path,
+  bytes: text(body),
+  executable,
+})
 
 beforeAll(async () => {
   const found = Bun.spawnSync(["podman", "image", "exists", image])
@@ -100,6 +107,10 @@ beforeAll(async () => {
       `The image ${ENVOY_IMAGE} is not on this machine. Pull it with: podman pull ${ENVOY_IMAGE}`,
     )
   }
+})
+
+afterAll(async () => {
+  await rm(skillsDir, { recursive: true, force: true })
 })
 
 sandboxContract({ name: "podman", sandbox, spec, timeoutMs: TIMEOUT_MS })
@@ -247,6 +258,81 @@ test(
     } finally {
       await sandbox.remove(runId)
     }
+  },
+  TIMEOUT_MS,
+)
+
+// The skills of the agent project (decision 0004). The bug it guards: code
+// of a run changed a skill, or a follow-up loaded one that the owner removed.
+test(
+  "a skill set is read-only in the container, keeps its executable bit, comes in at a new path, and goes with remove",
+  async () => {
+    const runId = testRunId()
+    const withSkills = { ...spec, skills: true }
+    try {
+      await sandbox.create(runId, withSkills)
+      const path = await sandbox.writeSkills(runId, [
+        skillFile("skills/tdd/SKILL.md", "first\n"),
+        skillFile("skills/tdd/run.sh", "#!/bin/sh\necho ran\n", true),
+      ])
+      expect(path).toMatch(/^\/run\/skills\/[0-9a-f]{64}$/)
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          `cat ${path}/skills/tdd/SKILL.md && ${path}/skills/tdd/run.sh && awk '$2 == "/run/skills" { split($4, o, ","); print o[1] }' /proc/mounts`,
+        ),
+      ).toMatchObject({ exitCode: 0, output: "first\nran\nro\n" })
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          [
+            `(echo x > ${path}/skills/tdd/SKILL.md) 2>/dev/null || echo refused`,
+            "(echo x > /run/skills/new) 2>/dev/null || echo refused",
+            `rm -rf ${path} 2>/dev/null || echo refused`,
+            `cat ${path}/skills/tdd/SKILL.md`,
+          ].join("; "),
+        ),
+      ).toMatchObject({ output: "refused\nrefused\nrefused\nfirst\n" })
+
+      const next = await sandbox.writeSkills(runId, [
+        skillFile("skills/tdd/SKILL.md", "second\n"),
+      ])
+      expect(next).not.toBe(path)
+      expect(
+        await runToEnd(
+          sandbox,
+          runId,
+          `ls -A /run/skills && cat ${next}/*/*/*`,
+        ),
+      ).toMatchObject({
+        exitCode: 0,
+        output: `${next.slice("/run/skills/".length)}\nsecond\n`,
+      })
+      await expect(
+        sandbox.writeSkills(runId, [skillFile("../x", "")]),
+      ).rejects.toMatchObject({ code: "bad_path" })
+
+      // A power loss cut a file of the set: the same set is written again.
+      const host = join(skillsDir, runId, next.slice("/run/skills/".length))
+      await writeFile(join(host, "skills/tdd/SKILL.md"), "")
+      const same = [skillFile("skills/tdd/SKILL.md", "second\n")]
+      expect(await sandbox.writeSkills(runId, same)).toBe(next)
+      expect(await runToEnd(sandbox, runId, `cat ${next}/*/*/*`)).toMatchObject(
+        { output: "second\n" },
+      )
+
+      // A resume recreates a container without the mount, and the reverse,
+      // and one whose folder on the host is gone.
+      expect(await sandbox.fits(runId, withSkills)).toBe(true)
+      expect(await sandbox.fits(runId, spec)).toBe(false)
+      await rm(join(skillsDir, runId), { recursive: true })
+      expect(await sandbox.fits(runId, withSkills)).toBe(false)
+    } finally {
+      await sandbox.remove(runId)
+    }
+    expect(await stat(join(skillsDir, runId)).catch(() => null)).toBeNull()
   },
   TIMEOUT_MS,
 )
@@ -853,9 +939,15 @@ test.skipIf(!postgresPrograms)(
     // An instance of its own: the machine can hold the sandboxes of other
     // tests, which have no row in this database either.
     const instance = testInstance()
-    const own = createPodmanSandbox({ instance })
+    const own = createPodmanSandbox({
+      instance,
+      skillsDir: join(dir, "skills"),
+    })
     const ownEgress = createEgress({ dir, instance })
-    const other = createPodmanSandbox({ instance: testInstance() })
+    const other = createPodmanSandbox({
+      instance: testInstance(),
+      skillsDir: join(otherDir, "skills"),
+    })
     const otherEgress = createEgress({
       dir: otherDir,
       instance: testInstance(),
