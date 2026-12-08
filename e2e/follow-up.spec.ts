@@ -33,11 +33,19 @@ test("a message after the pull request continues the session in the same chat", 
     const seen = { skeleton: false }
     Object.assign(window, { seen })
     new MutationObserver(() => {
-      const skeleton = document.querySelector("[data-screen=run][aria-busy]")
-      if (skeleton?.checkVisibility({ visibilityProperty: true }) === true) {
-        seen.skeleton = true
+      const skeletons = document.querySelectorAll(
+        "[data-screen=run][aria-busy]",
+      )
+      for (const skeleton of skeletons) {
+        if (skeleton.checkVisibility({ visibilityProperty: true })) {
+          seen.skeleton = true
+        }
       }
-    }).observe(document.body, { subtree: true, childList: true })
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    })
   })
 
   const message = "Add a test for the packing list."
