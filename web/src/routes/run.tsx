@@ -198,8 +198,9 @@ function RunPageBody({
   // No push about this run while the page shows it.
   useWatchRun(runId)
   // The earlier runs of the chat show above this run (interactive session
-  // 5.1). Each one has ended, so its row does not change. An earlier run that
-  // fails to load is left out: it never holds the page of this run.
+  // 5.1). Each one has ended, so its row does not change. An earlier run whose
+  // row fails to load is left out, and its row holds the page for a short
+  // time only.
   const earlierIds = earlierRuns(run.data.chain, runId)
   const earlierRows = useQueries({
     // No retry: a failed earlier run is left out at once.
@@ -237,11 +238,13 @@ function RunPageBody({
     if (spendUsd > 0) void refresh(client, keys.run(runId))
   }, [spendUsd, client, runId])
 
-  // The steps come from the session, which replays the runs of the chat in
-  // order. Until the replay of this run is complete, the transcript would
-  // play the history as live text, so the skeleton holds the place. The
-  // earlier runs came before it. Their rows hold the page for a short time
-  // only.
+  // The steps come from the session. Until the replay of this run is
+  // complete, the transcript would play the history as live text, so the
+  // skeleton holds the place. The session loads the runs of the chat at the
+  // same time and gives them in order, so an earlier run adds no replay time
+  // of its own. An earlier run that fails, or sends nothing for a few
+  // seconds, is left out (web/src/api/session-source.ts), so it cannot hold
+  // the page for long.
   const earlierReady = earlierIds.every((_, index) => {
     const query = earlierRows[index]
     return query?.isError === true || query?.data !== undefined
