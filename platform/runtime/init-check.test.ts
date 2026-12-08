@@ -125,30 +125,50 @@ describe("checkInitTools", () => {
 })
 
 describe("checkInitSkills", () => {
+  const plugins = [{ name: "shared", path: "/work/.agent-skills" }]
+
   // Bug: after a `claude` update the plugin does not load, and runs go on
   // with no skills and no signal.
   test("an init frame with a missing shared: skill fails, and names it", () => {
     const agent = defineAgent(base)
     const plugin = {
-      path: "/work/.agent-skills/0123",
+      path: "/work/.agent-skills",
       skills: ["tdd", "debug"],
       listed: ["shared:tdd", "shared:debug"],
     }
     expect(
-      checkInitSkills(agent, plugin, [
-        "tdd",
-        "debug",
-        "shared:tdd",
-        "shared:debug",
-      ]),
+      checkInitSkills(agent, plugin, {
+        skills: ["tdd", "debug", "shared:tdd", "shared:debug"],
+        plugins,
+      }),
     ).toEqual({ ok: true })
     // A repository skill of the same name is not the skill of the plugin.
-    const check = checkInitSkills(agent, plugin, ["tdd", "debug", "shared:tdd"])
+    const check = checkInitSkills(agent, plugin, {
+      skills: ["tdd", "debug", "shared:tdd"],
+      plugins,
+    })
     expect(check).toEqual({
       ok: false,
       missing: ["shared:debug"],
       extra: [],
       message: expect.stringContaining("shared:debug"),
     })
+  })
+
+  // Bug: a set of only `user-invocable: false` skills lists no name in the
+  // init frame, so a plugin that did not load passed the check.
+  test("an init frame with no plugin shared at the folder fails, even when it lists no skill", () => {
+    const agent = defineAgent(base)
+    const plugin = {
+      path: "/work/.agent-skills",
+      skills: ["helper"],
+      listed: [],
+    }
+    expect(checkInitSkills(agent, plugin, { skills: [], plugins })).toEqual({
+      ok: true,
+    })
+    const check = checkInitSkills(agent, plugin, { skills: [], plugins: [] })
+    expect(check.ok).toBe(false)
+    if (!check.ok) expect(check.message).toContain("the plugin shared")
   })
 })

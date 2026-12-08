@@ -11,6 +11,7 @@ import { join } from "node:path"
 
 import {
   placeAgentSkills,
+  pluginFolder,
   readAgentSkill,
   type AgentSkill,
 } from "./agent-skills"
@@ -39,48 +40,37 @@ const spec = {
   limits: { memoryMb: 512, cpus: 1, pids: 64, diskMb: 1024 },
 }
 
-// Bug: a follow-up copies the volume of the run before it, and loads a skill
-// that the owner removed from the agent since.
-test("a changed skill set goes to a new folder with only its skills, and the same set writes nothing again", async () => {
+// Bug: a follow-up copies the volume of the run before it. It loads a skill
+// that the owner removed since, or a file that code of that run changed.
+test("each placement makes the plugin folder again with only the current skills", async () => {
   const sandbox = createFakeSandbox()
   await sandbox.create("run-1", spec)
-  const before = await placeAgentSkills(sandbox, "run-1", [
+  await placeAgentSkills(sandbox, "run-1", [
     skill("tdd", "Test first."),
     skill("old", "Removed later."),
   ])
-  if (before === undefined) throw new Error("no plugin")
-
   await sandbox.copyVolume("run-1", "run-2", spec.image)
   await sandbox.create("run-2", spec)
-  const after = await placeAgentSkills(sandbox, "run-2", [
+  const file = `${pluginFolder}/skills/tdd/SKILL.md`
+  await sandbox.writeFile("run-2", file, utf8("changed by the run"))
+
+  const plugin = await placeAgentSkills(sandbox, "run-2", [
     skill("tdd", "Test first."),
   ])
-  if (after === undefined) throw new Error("no plugin")
-  expect(after.path).not.toBe(before.path)
-  expect(after.skills).toEqual(["tdd"])
+  expect(plugin?.path).toBe(pluginFolder)
+  expect(plugin?.skills).toEqual(["tdd"])
+  expect(text(await sandbox.readFile("run-2", file))).toContain("Test first.")
   expect(
-    text(await sandbox.readFile("run-2", `${after.path}/skills/tdd/SKILL.md`)),
-  ).toContain("Test first.")
-  expect(
-    await sandbox.readFile("run-2", `${after.path}/skills/old/SKILL.md`),
+    await sandbox.readFile("run-2", `${pluginFolder}/skills/old/SKILL.md`),
   ).toBeUndefined()
   expect(
     text(
       await sandbox.readFile(
         "run-2",
-        `${after.path}/.claude-plugin/plugin.json`,
+        `${pluginFolder}/.claude-plugin/plugin.json`,
       ),
     ),
   ).toBe('{"name":"shared"}\n')
-
-  // A resume places the same set again: the finished folder stays as it is.
-  const file = `${after.path}/skills/tdd/SKILL.md`
-  await sandbox.writeFile("run-2", file, utf8("kept"))
-  const again = await placeAgentSkills(sandbox, "run-2", [
-    skill("tdd", "Test first."),
-  ])
-  expect(again?.path).toBe(after.path)
-  expect(text(await sandbox.readFile("run-2", file))).toBe("kept")
 })
 
 // Bug: a script of a skill loses its executable bit in the volume, so the
