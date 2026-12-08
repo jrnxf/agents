@@ -27,15 +27,33 @@ test("a message after the pull request continues the session in the same chat", 
   await expect(card).toHaveCount(1)
   await expect(card).toContainText("#7")
 
+  // The page stays in place during the follow-up: the skeleton of the run
+  // screen never shows (a move of the route used to show it).
+  await page.evaluate(() => {
+    const seen = { skeleton: false }
+    Object.assign(window, { seen })
+    new MutationObserver(() => {
+      const skeleton = document.querySelector("[data-screen=run][aria-busy]")
+      if (skeleton?.checkVisibility({ visibilityProperty: true }) === true) {
+        seen.skeleton = true
+      }
+    }).observe(document.body, { subtree: true, childList: true })
+  })
+
   const message = "Add a test for the packing list."
   await page.getByLabel("Message the agent").fill(message)
   await page.getByRole("button", { name: "Send", exact: true }).click()
 
-  // The follow-up is a new run. The screen opens the thread, whose link is
-  // the first run, so it stays the same after each follow-up.
-  await expect(page).toHaveURL(new RegExp(`/threads/${run.id}$`))
+  // The follow-up is a new run. It swaps in at the bottom, and the link
+  // then moves to it.
   await expect(view).not.toHaveAttribute("data-run-id", run.id)
+  const next = (await view.getAttribute("data-run-id")) ?? ""
+  await expect(page).toHaveURL(new RegExp(`/runs/${next}$`))
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
+  const skeleton = await page.evaluate(
+    () => (window as unknown as { seen: { skeleton: boolean } }).seen.skeleton,
+  )
+  expect(skeleton).toBe(false)
 
   // The chat keeps one card of the same pull request, and the message of
   // the owner shows below it.
