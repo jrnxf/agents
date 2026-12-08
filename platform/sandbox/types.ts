@@ -237,6 +237,19 @@ export type Sandbox = {
    */
   removeFile(runId: string, dir: string, name: string): Promise<boolean>
   /**
+   * Removes the folder `dir` with all that it holds, and makes it again with
+   * only `files`, by their paths in `dir`, in one step (decision 0004). Code
+   * in the sandbox can put a link or a changed file there between two runs,
+   * so it follows no link: a link at `dir` goes, not what it names. A parent
+   * of `dir` that is a link, or a file path that leaves `dir`, is a
+   * `bad_path` error. `dir` is absolute and in /work.
+   */
+  replaceFolder(
+    runId: string,
+    dir: string,
+    files: readonly Readonly<{ path: string; bytes: Uint8Array }>[],
+  ): Promise<void>
+  /**
    * Copies the volume of one run into a new volume for another run, for a
    * retry from the failed step (M4 6.5). The copy runs on `image`, the image
    * of the new run, as the image of the old run may be gone. A source with

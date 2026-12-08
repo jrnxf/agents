@@ -15,7 +15,7 @@ import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 
 import { sandboxBuildHash } from "./image-fit"
-import { inVolume } from "./paths"
+import { inFolder, inVolume } from "./paths"
 import {
   badPath,
   tooLarge,
@@ -363,6 +363,21 @@ export function createFakeSandbox(
       const path = `${folder}/${name}`
       if (folder !== dir || name.includes("/")) throw badPath(path)
       return running(runId).files.delete(path)
+    },
+
+    async replaceFolder(runId, dir, files) {
+      if (inVolume(dir) !== dir) throw badPath(dir)
+      const placed = new Map<string, Uint8Array>()
+      for (const file of files) {
+        const path = inFolder(dir, file.path)
+        if (path === null) throw badPath(`${dir}/${file.path}`)
+        placed.set(path, new Uint8Array(file.bytes))
+      }
+      const run = running(runId)
+      for (const path of run.files.keys()) {
+        if (path === dir || path.startsWith(`${dir}/`)) run.files.delete(path)
+      }
+      for (const [path, bytes] of placed) run.files.set(path, bytes)
     },
 
     async copyVolume(fromRunId, toRunId, image) {

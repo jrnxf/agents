@@ -18,3 +18,13 @@ export function inVolume(path: string): string {
   }
   return absolute
 }
+
+/**
+ * The absolute path of the file `path` in the folder `dir`, or null when
+ * `path` is absolute, empty or leaves `dir`.
+ */
+export function inFolder(dir: string, path: string): string | null {
+  if (path === "" || path.startsWith("/")) return null
+  const absolute = posix.resolve(dir, path)
+  return absolute.startsWith(`${dir}/`) ? absolute : null
+}
