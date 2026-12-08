@@ -5,8 +5,8 @@
 // The container has no network, no capability, no new privileges, a
 // read-only image, one volume at /work and a tmpfs at /tmp. It runs as uid
 // 1000, not root. Memory has no swap, and processors and processes have a
-// cgroup limit. Nothing of the host passes into it: no env, no host path,
-// no proxy setting of the host.
+// cgroup limit. Nothing of the host passes into it: no env, no proxy
+// setting of the host, and no host path but the read-only folders below.
 //
 // A sandbox with egress (M4 6.8) also mounts the socket folder of its proxy,
 // read-only. A relay on its loopback carries each connection to that socket,
@@ -18,14 +18,19 @@
 // proxy the same way, and a second relay carries port 3129 of its loopback to
 // it. `claude` reaches the model API only through it.
 //
+// A sandbox with skills (decision 0004) mounts the skill folder of its run,
+// read-only, at /run/skills. The service writes each skill set there on the
+// host, so code of the run can read the skills and run their scripts, but
+// cannot change them. A copy of the volume does not take the folder along.
+//
 // `attach` starts `claude` with a `podman exec` whose standard input and
 // output stay open to the service (M4 6.3). Its env has the marker
 // AGENTS_ATTACHED=1, and the kill of a run ends it by that marker: see
 // exec-wrapper.sh.
 //
-// Bytes move in and out through standard input and output of an exec, never
-// through a host path. A command runs detached in the container, under the
-// wrapper in exec-wrapper.sh, which keeps its record under
+// Bytes of the volume move in and out through standard input and output of
+// an exec, never through a host path. A command runs detached in the
+// container, under the wrapper in exec-wrapper.sh, which keeps its record under
 // /work/logs/<callId>. So a command does not belong to the service process
 // (M4 6.5).
 //
@@ -36,13 +41,23 @@
 
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { realpath } from "node:fs/promises"
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
 import { readDisk } from "../disk"
 import { IMAGE_LABELS_FORMAT, parseImageLabels } from "./image-fit"
-import { inVolume, WORK } from "./paths"
+import { inFolder, inVolume, SKILLS, skillSetName, WORK } from "./paths"
 import { runPodman, type PodmanResult } from "./podman-run"
 import {
   badPath,
@@ -64,6 +79,7 @@ import {
   type Sandbox,
   type SandboxEntry,
   type SandboxSpec,
+  type SkillSetFile,
 } from "./types"
 
 /**
@@ -250,6 +266,13 @@ async function samePath(one: string, other: string): Promise<boolean> {
   return (await realOrResolved(one)) === (await realOrResolved(other))
 }
 
+async function isFolder(path: string): Promise<boolean> {
+  return stat(path).then(
+    (info) => info.isDirectory(),
+    () => false,
+  )
+}
+
 // The resolved path of a source that does not exist (yet).
 function realOrResolved(path: string): Promise<string> {
   return realpath(path).catch(() => resolve(path))
@@ -261,10 +284,43 @@ export type PodmanSandboxOptions = {
    * list shows only the objects with this label (INSTANCE_LABEL).
    */
   instance: string
+  /**
+   * The host folder that holds the skill folder of each run (decision 0004),
+   * one `<runId>/` each. Only the account of the service passes it.
+   */
+  skillsDir: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
   /** The time limits of the reads. Default: `READ_LIMITS`. */
   readLimits?: typeof READ_LIMITS
+}
+
+const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * Writes the files of a skill set into the new folder `root`. Each folder
+ * gets mode 755 and each file 644 or 755, whatever the umask of the service:
+ * the user of the container is another uid on the host, so it reads them as
+ * any user.
+ */
+async function writeSkillSet(
+  root: string,
+  files: readonly SkillSetFile[],
+): Promise<void> {
+  const folders = new Set<string>([root])
+  for (const file of files) {
+    const path = inFolder(root, file.path)
+    if (path === null) throw badPath(file.path)
+    for (let dir = dirname(path); !folders.has(dir); dir = dirname(dir)) {
+      folders.add(dir)
+    }
+    await mkdir(dirname(path), { recursive: true })
+    const mode = file.executable ? 0o755 : 0o644
+    // `wx`: two files with one path fail, and no link is followed.
+    await writeFile(path, file.bytes, { flag: "wx", mode })
+    await chmod(path, mode)
+  }
+  for (const dir of folders) await chmod(dir, 0o755)
 }
 
 function fail(runId: string, what: string, result: Result): never {
@@ -344,6 +400,14 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const instance = checkInstance(options.instance)
   const instanceLabel = `${INSTANCE_LABEL}=${instance}`
   const readLimits = options.readLimits ?? READ_LIMITS
+
+  /** The host folder that the container of a run mounts at `SKILLS`. */
+  function skillFolder(runId: string): string {
+    if (!RUN_ID.test(runId)) {
+      throw new Error(`The run id ${JSON.stringify(runId)} is not valid.`)
+    }
+    return join(options.skillsDir, runId)
+  }
 
   function podman(
     args: string[],
@@ -536,6 +600,13 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           name,
         ])
       }
+      if (spec.skills === true) {
+        // After the volume: `remove` deletes the folder, and the sweeper
+        // finds a run by its volume.
+        await mkdir(options.skillsDir, { recursive: true, mode: 0o700 })
+        await mkdir(skillFolder(runId), { recursive: true })
+        await chmod(skillFolder(runId), 0o755)
+      }
       const { memoryMb, cpus, pids } = spec.limits
       await ok(runId, [
         "run",
@@ -565,6 +636,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           : []),
         ...(spec.model
           ? [`--volume=${spec.model.socketDir}:${MODEL_DIR}:ro`]
+          : []),
+        ...(spec.skills === true
+          ? [`--volume=${skillFolder(runId)}:${SKILLS}:ro`]
           : []),
         spec.image,
         ...firstCommand(spec),
@@ -604,6 +678,16 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           : way?.Source !== undefined &&
             (await samePath(way.Source, spec.egress.socketDir))
       if (!sameWay) return false
+      const shelf = container?.Mounts?.find((one) => one.Destination === SKILLS)
+      // `podman start` fails when the source of a mount is gone, for
+      // example after a restore of the data folder without it.
+      const sameSkills =
+        spec.skills === true
+          ? shelf?.Source !== undefined &&
+            (await isFolder(skillFolder(runId))) &&
+            (await samePath(shelf.Source, skillFolder(runId)))
+          : shelf === undefined
+      if (!sameSkills) return false
       return spec.model === undefined
         ? mount === undefined && !relayed
         : mount?.Source !== undefined &&
@@ -819,9 +903,48 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
 
     removeContainer,
 
+    async writeSkills(runId, files) {
+      const dir = skillFolder(runId)
+      const name = skillSetName(files)
+      let entries: string[]
+      try {
+        entries = await readdir(dir)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+        throw new SandboxError(
+          "no_sandbox",
+          `The sandbox of run ${runId} has no skill folder.`,
+        )
+      }
+      // Each start writes the set again, also with the same hash: nothing
+      // syncs it to the disk, so a power loss can leave empty files in it.
+      // The new set comes in whole, by one rename.
+      const temp = await mkdtemp(join(dir, ".new-"))
+      try {
+        await writeSkillSet(temp, files)
+        await rm(join(dir, name), { recursive: true, force: true })
+        await rename(temp, join(dir, name))
+      } catch (error) {
+        await rm(temp, { recursive: true, force: true })
+        throw error
+      }
+      // An old set, and a part that a crash left.
+      for (const entry of entries) {
+        if (entry !== name) {
+          await rm(join(dir, entry), { recursive: true, force: true })
+        }
+      }
+      return `${SKILLS}/${name}`
+    },
+
     async remove(runId) {
       const name = sandboxName(runId)
       await removeContainer(runId)
+      // Before the volume, so a folder that cannot go yet is tried again. A
+      // name that the sweeper finds can fail RUN_ID: no folder has that name.
+      if (RUN_ID.test(runId)) {
+        await rm(skillFolder(runId), { recursive: true, force: true })
+      }
       if (await exists("volume", name)) {
         await ok(runId, ["volume", "rm", "--force", name])
       }

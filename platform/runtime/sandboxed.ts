@@ -6,6 +6,7 @@ import { resolveModel } from "../budget/prices"
 import { egressNetwork, type NetworkLevel } from "../sandbox/network"
 
 import type { Agent } from "../define"
+import type { SkillPlugin } from "../runs/agent-skills"
 import type { AttachedProcess, AttachOptions } from "../sandbox/types"
 
 /**
@@ -95,6 +96,11 @@ export type RunContainer = {
    * The runner calls it only with an id that passed `isSessionId`.
    */
   onSession?: (sessionId: string) => Promise<void>
+  /**
+   * The skills of the agent project in the skill folder, as one local plugin
+   * (decision 0004). None for an agent with no `workspace.skills`.
+   */
+  plugin?: SkillPlugin
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/

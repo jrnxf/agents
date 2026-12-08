@@ -42,7 +42,7 @@ import {
 import { randomUUID, type UUID } from "node:crypto"
 
 import { bundledCliVersion, childFailureDetail } from "./child-detail"
-import { checkInitTools } from "./init-check"
+import { checkInitSkills, checkInitTools } from "./init-check"
 import { memoryLedger } from "./ledger"
 import { createLiveOutputFollower } from "./live-output"
 import { createEventMapper } from "./map-events"
@@ -665,7 +665,10 @@ function launch(
       for await (const message of run) {
         if (message.type === "system" && message.subtype === "init") {
           sessionId = message.session_id
-          const check = checkInitTools(agent, message.tools, container?.network)
+          const tools = checkInitTools(agent, message.tools, container?.network)
+          const check = tools.ok
+            ? checkInitSkills(agent, container?.plugin, message)
+            : tools
           if (container !== undefined && !isSessionId(message.session_id)) {
             // The id comes from the sandbox, and a resume passes it to a
             // command (M4 6.5).
