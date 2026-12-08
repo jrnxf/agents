@@ -8,6 +8,7 @@ import * as React from "react"
 
 import { useRunControls } from "./controls"
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 
 /** Receives the buttons of one transcript item, or null when they are gone. */
 export type AnchorRef = (el: HTMLElement | null) => void
@@ -144,37 +145,41 @@ function ApprovalChip({
       : null
   const where =
     target.stepNumber === null ? "the end" : `step ${target.stepNumber}`
+  // The name of the button is its text, then where it goes. The error also
+  // goes to an alert outside the button, as a button reads its content as
+  // plain text and drops the alert role inside it.
   return (
-    <button
-      type="button"
-      data-slot="pinned-bar"
-      aria-label={`${target.title}. Waits for you. Go to ${where}`}
-      onClick={onJump}
-      className="bar-in mb-2 flex h-10 w-full items-center gap-2 rounded-full border bg-card pr-3 pl-2 text-left shadow-sm transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
-    >
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-attn-soft text-attn [&_svg]:size-3.5">
-        <ShieldQuestionIcon aria-hidden />
-      </span>
-      <span className="min-w-0 truncate text-ui font-medium">
-        {target.title}
-      </span>
-      {error !== null ? (
+    <>
+      <button
+        type="button"
+        data-slot="pinned-bar"
+        onClick={onJump}
+        className="bar-in mb-2 flex h-10 w-full items-center gap-2 rounded-full border bg-card pr-3 pl-2 text-left shadow-sm transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-attn-soft text-attn [&_svg]:size-3.5">
+          <ShieldQuestionIcon aria-hidden />
+        </span>
+        <span className="min-w-0 truncate text-ui font-medium">
+          {target.title}
+        </span>
         <span
-          role="alert"
-          className="min-w-0 flex-1 truncate text-xs text-destructive"
+          className={cn(
+            "min-w-0 flex-1 truncate text-xs whitespace-nowrap",
+            error === null ? "text-muted-foreground" : "text-destructive",
+          )}
         >
-          {error}
+          {error ?? "Waits for you"}
         </span>
-      ) : (
-        <span className="min-w-0 flex-1 truncate text-xs whitespace-nowrap text-muted-foreground">
-          Waits for you
-        </span>
-      )}
-      <ArrowDownIcon
-        aria-hidden
-        className="size-4 shrink-0 text-muted-foreground"
-      />
-    </button>
+        <span className="sr-only">Go to {where}</span>
+        <ArrowDownIcon
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+      </button>
+      <span role="alert" className="sr-only">
+        {error}
+      </span>
+    </>
   )
 }
 
