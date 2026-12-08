@@ -237,12 +237,16 @@ export type Sandbox = {
    */
   removeFile(runId: string, dir: string, name: string): Promise<boolean>
   /**
-   * Removes the folder `dir` with all that it holds, and makes it again with
-   * only `files`, by their paths in `dir`, in one step (decision 0004). Code
-   * in the sandbox can put a link or a changed file there between two runs,
-   * so it follows no link: a link at `dir` goes, not what it names. A parent
-   * of `dir` that is a link, or a file path that leaves `dir`, is a
-   * `bad_path` error. `dir` is absolute and in /work.
+   * Replaces the folder `dir` with all that it holds by a new folder with
+   * only `files`, by their paths in `dir` (decision 0004). The new folder is
+   * complete before it takes the place of the old one, so a failed write
+   * leaves the old folder. Code in the sandbox can put a link, a read-only
+   * tree or a changed file there between two runs, so it follows no link: a
+   * link at `dir` goes, not what it names. A parent of `dir` that is a link,
+   * or a file path that is empty, has a `.` or `..` part, or leaves `dir`, is
+   * a `bad_path` error. A link that comes into the new folder while it is
+   * written fails the call, and the old folder stays. Two calls for one run
+   * must not overlap. `dir` is absolute and in /work.
    */
   replaceFolder(
     runId: string,
