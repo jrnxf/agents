@@ -22,7 +22,7 @@ import {
   workedMs,
 } from "@/api/transcript"
 import { runStatusOf } from "@/api/view"
-import { ApprovalBody } from "@/components/run/approval-card"
+import { ApprovalBody } from "@/components/chat/approval-card"
 import { RunView } from "@/components/run/run-view"
 import { StatusBadge } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
