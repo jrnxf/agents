@@ -11,6 +11,9 @@
   },
   "files": [
     "platform/",
+    "chat/",
+    "!chat/**/*.test.ts",
+    "!chat/tsconfig.json",
     "!platform/**/*.test.ts",
     "!platform/**/*.sandbox.ts",
     "!platform/runtime/runner-contract.ts",
@@ -43,6 +46,11 @@
       "agents-source": "./platform/testing/index.ts",
       "types": "./dist/types/platform/testing/index.d.ts",
       "default": "./platform/testing/index.ts"
+    },
+    "./chat/protocol": {
+      "agents-source": "./chat/protocol/index.ts",
+      "types": "./dist/types/chat/protocol/index.d.ts",
+      "default": "./chat/protocol/index.ts"
     }
   },
   "scripts": {

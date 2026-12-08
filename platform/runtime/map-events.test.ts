@@ -12,7 +12,6 @@ import {
 import { streamOutcome } from "./runner"
 
 import type { SDKMessage, TerminalReason } from "@anthropic-ai/claude-agent-sdk"
-
 import type {
   ApprovalRequestEvent,
   PlatformEvent,
@@ -22,7 +21,7 @@ import type {
   StepStartEvent,
   StoredEvent,
   ToolResultEvent,
-} from "./events"
+} from "@jrnxf/agents/chat/protocol"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 

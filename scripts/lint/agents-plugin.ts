@@ -1,5 +1,7 @@
 // The lint rules of this repository, as an oxlint JS plugin (.oxlintrc.json).
 
+import { dirname, relative, resolve, sep } from "node:path"
+
 type Node = {
   type: string
   name?: string
@@ -7,9 +9,12 @@ type Node = {
   object?: Node
   property?: Node
   callee?: Node
+  source?: Node | null
 }
 
 type Context = {
+  cwd: string
+  filename: string
   report(report: { node: Node; message: string }): void
 }
 
@@ -87,9 +92,49 @@ const podmanBoundary: Rule = {
   },
 }
 
+// The chat code (chat/) ships to other apps through the doors
+// `@jrnxf/agents/chat/*`, as TypeScript source. So a file under chat/ imports
+// only other files under chat/, the chat doors, and npm packages. A relative
+// path out of chat/, a path alias of the repository (`@/`, `@platform/`) or
+// another door of the package would pull agents code into each app. The
+// config turns this rule on for chat/ only.
+function crossesChatWall(specifier: string, file: string, cwd: string) {
+  if (specifier.startsWith(".")) {
+    const target = resolve(dirname(file), specifier)
+    const path = relative(resolve(cwd, "chat"), target)
+    return path === ".." || path.startsWith(`..${sep}`)
+  }
+  if (specifier === "@jrnxf/agents" || specifier.startsWith("@jrnxf/agents/")) {
+    return !specifier.startsWith("@jrnxf/agents/chat/")
+  }
+  return /^(@\/|@platform\/|#|\/)/.test(specifier)
+}
+
+const chatWall: Rule = {
+  meta: { type: "problem" },
+  create(context) {
+    const check = (node: Node) => {
+      const specifier = node.source?.value
+      if (typeof specifier !== "string") return
+      if (!crossesChatWall(specifier, context.filename, context.cwd)) return
+      context.report({
+        node,
+        message: `chat/ imports only chat/ and npm packages, not "${specifier}". Pass what it needs in from the app.`,
+      })
+    }
+    return {
+      ImportDeclaration: check,
+      ExportNamedDeclaration: check,
+      ExportAllDeclaration: check,
+      ImportExpression: check,
+    }
+  },
+}
+
 export default {
   meta: { name: "agents" },
   rules: {
+    "chat-wall": chatWall,
     "drizzle-run": drizzleRun,
     "no-raw-sql": noRawSql,
     "podman-boundary": podmanBoundary,

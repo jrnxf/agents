@@ -25,7 +25,7 @@ export {
 } from "./agent"
 export { fromSdkName, toSdkName, type ToolName } from "./names"
 // The JSON value of a store entry and of a run input.
-export type { Json } from "../runtime/events"
+export type { Json } from "@jrnxf/agents/chat/protocol"
 export {
   defineTool,
   KnownResult,

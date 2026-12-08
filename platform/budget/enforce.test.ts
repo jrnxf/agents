@@ -48,8 +48,9 @@ import {
 import { hookedDb } from "@/tests/support/faulty-db"
 import { listRunSamples } from "@/tests/support/samples"
 
+import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+
 import type { Registry } from "../registry"
-import type { StoredEvent } from "../runtime/events"
 import type {
   ResumeRunInput,
   RunOutcome,

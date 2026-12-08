@@ -18,8 +18,6 @@
 //   (spec 5.10) estimates the open query from its step.usage events
 //   (platform/budget/rules.ts).
 
-import type { NetworkLevel } from "../sandbox/network"
-
 export type Json =
   | null
   | boolean
@@ -405,6 +403,13 @@ export type SandboxEvent = {
 }
 
 export type SandboxState = "starting" | "running" | "stopped"
+
+/**
+ * What a process in the sandbox reaches through the egress proxy (M4 6.8).
+ * The type lives here, as the protocol imports nothing from the platform.
+ * `platform/sandbox/network.ts` holds the rules of the levels.
+ */
+export type NetworkLevel = "none" | "limited" | "full"
 
 /**
  * A start of the sandbox at another network level than the start before it

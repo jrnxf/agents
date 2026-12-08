@@ -22,8 +22,7 @@ import type {
   SDKUserMessage,
   SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
-
-import type { PlatformEvent, StoredEvent } from "./events"
+import type { PlatformEvent, StoredEvent } from "@jrnxf/agents/chat/protocol"
 
 const fixtureDir = join(import.meta.dir, "..", "..", "tests", "fixtures", "sdk")
 const root = realpathSync(mkdtempSync(join(tmpdir(), "send-now-test-")))

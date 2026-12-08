@@ -2,6 +2,7 @@ import { formatDuration } from "./duration"
 import { activeMs, buildTurns, placeSteps, type Turn } from "./turns"
 import { formatCost } from "./view"
 
+import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
 // The transcript of the run view as plain data (spec 7): the model turns,
 // where the markers and the messages of the owner sit, the head line, and
 // how the numbers read. No React and no DOM, so `bun test`
@@ -14,7 +15,6 @@ import type {
   ApiRunState,
   ApiTokens,
 } from "@platform/http/api-types"
-import type { AttachmentRef } from "@platform/runtime/events"
 
 import type { RunView, StreamStep } from "./sse"
 

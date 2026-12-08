@@ -1,8 +1,8 @@
 import { assertToolName, type ToolName } from "./names"
 
+import type { Json } from "@jrnxf/agents/chat/protocol"
 import type { z } from "zod"
 
-import type { Json } from "../runtime/events"
 import type { NetworkLevel } from "../sandbox/network"
 import type { CommandStatus, ExecLimits } from "../sandbox/types"
 

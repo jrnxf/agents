@@ -27,8 +27,9 @@ import {
   type Period,
 } from "./samples"
 
+import type { TokenCounts } from "@jrnxf/agents/chat/protocol"
+
 import type { AtBudget, Pool } from "../define"
-import type { TokenCounts } from "../runtime/events"
 
 /**
  * Why a run stops at its budget: its own budget, the global ceiling, the
