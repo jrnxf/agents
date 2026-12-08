@@ -336,6 +336,7 @@ export function toApiTicketList(
   return {
     id: list.id,
     repository: list.repository,
+    agentId: agent?.id ?? null,
     specIssue: list.specIssue,
     state: list.state,
     version: list.version,
