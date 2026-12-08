@@ -5,7 +5,7 @@ import { $ } from "bun"
 import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, dirname, join, relative, resolve } from "node:path"
 
 const root = resolve(import.meta.dirname, "../..")
 
@@ -37,6 +37,10 @@ const outside = [
   `import { d } from "@jrnxf/agents/define"`,
   `export { e } from "../../web/src/api/view"`,
   `const f = import("../../platform/config")`,
+  `import { g } from "@/chat/client/turns"`,
+  `type H = import("../../platform/http/api-types").ApiRun`,
+  `import i = require("../../platform/config")`,
+  `const j = require("../../platform/config")`,
 ]
 
 test("chat-wall reports each import across the wall of chat/, and no other", async () => {
@@ -51,6 +55,11 @@ test("chat-wall reports each import across the wall of chat/, and no other", asy
         : Bun.resolveSync(plugin, root),
     )
     await writeFile(join(dir, ".oxlintrc.json"), JSON.stringify(config))
+    // The rule finds the root by this name, not by the working folder.
+    await writeFile(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "@jrnxf/agents" }),
+    )
     await mkdir(join(dir, "chat/client"), { recursive: true })
     await writeFile(join(dir, "chat/client/inside.ts"), inside)
     await writeFile(join(dir, "chat/client/outside.ts"), outside.join("\n"))
@@ -60,9 +69,12 @@ test("chat-wall reports each import across the wall of chat/, and no other", asy
     await mkdir(join(dir, "platform/runs"), { recursive: true })
     await writeFile(join(dir, "platform/runs/into.ts"), intoChat.join("\n"))
     const bin = join(root, "node_modules/.bin/oxlint")
+    // From the folder above, as an editor opened on a parent folder does.
+    const name = basename(dir)
+    const paths = ["chat", "web", "platform"].map((p) => join(name, p))
     const out =
-      await $`${bin} -c .oxlintrc.json --format json chat web platform`
-        .cwd(dir)
+      await $`${bin} -c ${join(name, ".oxlintrc.json")} --format json ${paths}`
+        .cwd(dirname(dir))
         .nothrow()
         .text()
     const found = (
@@ -75,11 +87,16 @@ test("chat-wall reports each import across the wall of chat/, and no other", asy
       }
     ).diagnostics
       .filter((d) => d.code === "agents(chat-wall)")
-      .map((d) => `${d.filename}:${d.labels[0]?.span.line}`)
-    expect(found.toSorted()).toEqual([
-      ...outside.map((_, i) => `chat/client/outside.ts:${i + 1}`),
-      ...intoChat.map((_, i) => `platform/runs/into.ts:${i + 1}`),
-    ])
+      .map(
+        (d) =>
+          `${relative(dir, resolve(dirname(dir), d.filename))}:${d.labels[0]?.span.line}`,
+      )
+    expect(found.toSorted()).toEqual(
+      [
+        ...outside.map((_, i) => `chat/client/outside.ts:${i + 1}`),
+        ...intoChat.map((_, i) => `platform/runs/into.ts:${i + 1}`),
+      ].toSorted(),
+    )
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
