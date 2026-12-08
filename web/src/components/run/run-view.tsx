@@ -431,7 +431,7 @@ function RunViewInner({
   // A sent follow-up shows at once below the run, as the new run will show
   // it: the divider, then the message. A failed one has no divider, as no
   // run follows.
-  const { outgoing: sending } = useRunControls()
+  const { outgoing: sending, followingUp } = useRunControls()
   const items =
     sending === null || sending.error !== null
       ? chatItems
@@ -451,6 +451,12 @@ function RunViewInner({
               },
               now,
             ),
+            // The page did not swap to the new run, so the divider opens it.
+            ...(followingUp || sending.run === null
+              ? {}
+              : {
+                  link: { runId: sending.run.id, number: sending.run.number },
+                }),
           },
         ]
   const start = useOptionalStartDialog()
@@ -732,14 +738,18 @@ function SendFailure({
     >
       <span className="text-destructive">Not sent · {error.message}</span>
       <span className="flex gap-1">
-        {tooLarge && start !== null ? (
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => start.openFor(agentId)}
-          >
-            Start a new thread
-          </Button>
+        {tooLarge ? (
+          // The same message would fail again, so only a new thread or an
+          // edit helps.
+          start !== null && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => start.openFor(agentId)}
+            >
+              Start a new thread
+            </Button>
+          )
         ) : (
           <Button size="xs" variant="outline" onClick={sendAgain}>
             <RotateCcwIcon />

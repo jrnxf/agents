@@ -227,6 +227,30 @@ export function Composer({
   const [known, setKnown] = React.useState<ReadonlySet<string>>(new Set())
   const steerEdit = React.useRef<() => void>(() => undefined)
   const outgoing = live ? outgoingSteer(steer, view, known) : null
+  // Once the stream brings the steer, it is done: the row goes, and so do
+  // its image previews. The stream can drop it later (a note goes with the
+  // answer), so the steer must not wait in the queue again.
+  const steerLanded = steer.isSuccess && outgoing === null
+  const { reset: resetSteer, variables: steerSent } = steer
+  React.useEffect(() => {
+    if (!steerLanded) return
+    for (const file of steerSent?.files ?? []) {
+      if (file.preview === undefined) continue
+      URL.revokeObjectURL(file.preview)
+      previews.current.delete(file.preview)
+    }
+    resetSteer()
+  }, [steerLanded, steerSent, resetSteer])
+  // A steer that fails after the run ended has no queue to wait in, so it
+  // goes back to the field, with the reason.
+  const steerOrphan = !live && steer.isError ? steer.error.message : null
+  React.useEffect(() => {
+    if (steerOrphan === null) return
+    steerEdit.current()
+    // oxlint-disable-next-line react/set-state-in-effect -- the end of the run comes from the stream, and the failed steer moves to the field once
+    setRefusal(steerOrphan)
+    resetSteer()
+  }, [steerOrphan, resetSteer])
   const outgoingKind =
     outgoing === null
       ? null
@@ -272,7 +296,9 @@ export function Composer({
     setRefusal(null)
     changeUploads((all) => all.filter((u) => !sentKeys.has(u.key)))
     const edit = () => {
-      if (latestText.current.trim() === "") setText(sentText)
+      // What the owner typed since stays, after the message.
+      const now = latestText.current
+      setText(now.trim() === "" ? sentText : `${sentText}\n\n${now}`)
       setSkill((now) => now ?? sentSkill)
       changeUploads((all) => [
         ...sent.filter((u) => !all.some((a) => a.key === u.key)),
@@ -281,14 +307,8 @@ export function Composer({
       field.current?.focus()
     }
     if (live) {
-      setKnown(
-        new Set([
-          ...view.steers.map((s) => s.id),
-          ...view.notes.map((n) => n.id),
-        ]),
-      )
       steerEdit.current = edit
-      steer.mutate(message)
+      sendSteer(message)
       return
     }
     // The new run shows its images from the service, so they load now,
@@ -313,6 +333,16 @@ export function Composer({
       },
       edit,
     )
+  }
+
+  function sendSteer(message: SentMessage<SteerRunRequest>) {
+    setKnown(
+      new Set([
+        ...view.steers.map((s) => s.id),
+        ...view.notes.map((n) => n.id),
+      ]),
+    )
+    steer.mutate(message)
   }
 
   function addFiles(files: File[]) {
@@ -520,7 +550,7 @@ export function Composer({
                         <OutgoingSteer
                           outgoing={outgoing}
                           first={queued.length === 0 && mode === "steer"}
-                          onRetry={() => steer.mutate(outgoing.message)}
+                          onRetry={() => sendSteer(outgoing.message)}
                           onEdit={() => {
                             steerEdit.current()
                             steer.reset()
@@ -617,7 +647,7 @@ export function Composer({
                           outgoing={outgoing}
                           first={false}
                           note
-                          onRetry={() => steer.mutate(outgoing.message)}
+                          onRetry={() => sendSteer(outgoing.message)}
                           onEdit={() => {
                             steerEdit.current()
                             steer.reset()
