@@ -1,7 +1,6 @@
 import { ShieldCheckIcon, ShieldQuestionIcon, ShieldXIcon } from "lucide-react"
 import * as React from "react"
 
-import { useRunControls } from "./controls"
 import { Button } from "@/components/ui/button"
 import {
   Item,
@@ -13,18 +12,41 @@ import {
 import { cn } from "@/lib/utils"
 
 import type { StreamStep } from "@jrnxf/agents/chat/client"
-import type { ApiJson } from "@platform/http/api-types"
 
-import type { AnchorRef } from "./pinned-bar"
+import type { AnchorRef } from "./anchors"
 
 function fieldLabel(key: string): string {
   const words = key.replaceAll("_", " ")
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-function fieldValue(value: ApiJson): string {
+function fieldValue(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value)
 }
+
+export type ApprovalDecision = "approve" | "deny"
+
+/**
+ * The answers of the session. With no `answer`, or with `can` false, a card
+ * shows its question with no buttons, and says where to answer.
+ */
+export type ApprovalControls = {
+  answer?(approvalId: string, decision: ApprovalDecision): void
+  /** False while the session cannot take an answer now. */
+  can?: boolean
+  /** Where to answer when this page cannot. */
+  elsewhere?: string
+  /** The answer on its way. One answer goes at a time. */
+  answering: { approvalId: string; decision: ApprovalDecision } | null
+  /** Why the last answer did not count, for example an answer came first. */
+  answerError: { approvalId: string; message: string } | null
+}
+
+/** The answers of the session for the cards below it. Unset: no buttons. */
+export const ApprovalControlsContext = React.createContext<ApprovalControls>({
+  answering: null,
+  answerError: null,
+})
 
 // As many lines of the body as the card shows before "Show more".
 const BODY_LINES = 2
@@ -79,7 +101,8 @@ export function ApprovalCard({
   step: StreamStep
   anchorRef?: AnchorRef
 }) {
-  const controls = useRunControls()
+  const controls = React.use(ApprovalControlsContext)
+  const answer = controls.can === false ? undefined : controls.answer
   const approval = step.approval
   const id = approval?.id ?? null
   const state = approval?.state ?? "pending"
@@ -171,24 +194,33 @@ export function ApprovalCard({
             data-slot="approval-actions"
             className="flex items-center justify-end gap-2 [&>button]:shrink-0"
           >
-            <span className="mr-auto min-w-0 text-xs text-muted-foreground">
-              The run waits until you answer.
-            </span>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => id !== null && controls.answer(id, "deny")}
-            >
-              Deny
-            </Button>
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() => id !== null && controls.answer(id, "approve")}
-            >
-              Approve
-            </Button>
+            {answer === undefined ? (
+              <span className="mr-auto min-w-0 text-xs text-muted-foreground">
+                The run waits for an answer.{" "}
+                {controls.elsewhere ?? "Answer it where the session runs."}
+              </span>
+            ) : (
+              <>
+                <span className="mr-auto min-w-0 text-xs text-muted-foreground">
+                  The run waits until you answer.
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => id !== null && answer(id, "deny")}
+                >
+                  Deny
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => id !== null && answer(id, "approve")}
+                >
+                  Approve
+                </Button>
+              </>
+            )}
           </div>
         </div>
       ) : (
@@ -215,7 +247,7 @@ export function ApprovalCard({
 
 /** Why the last answer of this approval did not count. It stays at the step. */
 export function AnswerError({ approvalId }: { approvalId: string }) {
-  const { answerError } = useRunControls()
+  const { answerError } = React.use(ApprovalControlsContext)
   if (answerError?.approvalId !== approvalId) return null
   return (
     <p role="alert" className="mt-2 text-xs leading-5 text-destructive">

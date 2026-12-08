@@ -17,7 +17,6 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { CallSheetProvider } from "./call-sheet"
 import { SandboxChip, sandboxOf } from "./chat-parts"
 import { Composer } from "./composer"
 import {
@@ -33,9 +32,9 @@ import {
   useLeftView,
   type PinnedTarget,
 } from "./pinned-bar"
+import { ResultLinkButton } from "./result-link"
+import { RunTranscript } from "./run-transcript"
 import { ResultIcon } from "./status"
-import { ResultLinkButton } from "./steps"
-import { Transcript, type Outgoing } from "./transcript"
 import { chatParts, chatTranscript, followUpMarker } from "@/api/chat"
 import { ApiRequestError } from "@/api/client"
 import { failureOf, failureView } from "@/api/failure"
@@ -56,6 +55,8 @@ import {
   useOptionalStartDialog,
 } from "@/app/start-dialog-state"
 import { idleSince } from "@/components/ai/thinking"
+import { CallSheetProvider } from "@/components/chat/call-sheet"
+import { type Outgoing } from "@/components/chat/transcript"
 import { HandoffButton } from "@/components/handoff-dialog"
 import { SidebarButton } from "@/components/page"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -623,7 +624,7 @@ function RunViewInner({
       />
       <CallSheetProvider turns={turns}>
         <div className="relative flex min-h-0 flex-1 flex-col">
-          <Transcript
+          <RunTranscript
             runId={skillRun?.id ?? run.id}
             queued={skillRun === undefined && state === "queued"}
             items={items}

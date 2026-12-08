@@ -1,0 +1,361 @@
+// The messages that the agent did not read yet, over the composer: the
+// queued steers, the steers that a Send now cut, and the notes for an
+// answer. The host gives its actions. A missing action hides its button.
+import {
+  CornerDownLeftIcon,
+  PencilIcon,
+  RotateCcwIcon,
+  ScissorsIcon,
+  StickyNoteIcon,
+  XIcon,
+  ZapIcon,
+} from "lucide-react"
+
+import {
+  Queue,
+  QueueItem,
+  QueueItemAction,
+  QueueItemActions,
+  QueueItemContent,
+  QueueItemFile,
+  QueueItemIndicator,
+  QueueList,
+  QueueSection,
+  QueueSectionContent,
+  QueueSectionLabel,
+  QueueSectionTrigger,
+} from "@/components/ai/queue"
+import { Button } from "@/components/ui/button"
+import { Spinner } from "@/components/ui/spinner"
+
+import type { RunNote, RunSteer } from "@jrnxf/agents/chat/client"
+
+/** An action on one message of the queue, by its id. */
+export type QueueAction = {
+  run(id: string): void
+  /** The message whose action is on its way, or null. */
+  pending: string | null
+}
+
+/**
+ * A message that the host does not have yet, or that it refused. It shows
+ * in the queue, in the shape it takes then.
+ */
+export type QueueOutgoing = {
+  kind: "steer" | "note"
+  text: string
+  files: readonly { id: string; name: string }[]
+  /** Why the send failed. Null while it is on its way. */
+  error: Error | null
+  onRetry(): void
+  /** Puts the message back in the field. */
+  onEdit(): void
+}
+
+/** True when the queue has a message to show. */
+export function queueShows(
+  steers: readonly RunSteer[],
+  notes: readonly RunNote[],
+  outgoing: QueueOutgoing | null,
+): boolean {
+  return (
+    outgoing !== null ||
+    notes.length > 0 ||
+    steers.some((s) => s.status === "queued" || s.status === "held")
+  )
+}
+
+export function ComposerQueue({
+  steers,
+  notes,
+  outgoing,
+  sendNow,
+  remove,
+}: {
+  steers: readonly RunSteer[]
+  notes: readonly RunNote[]
+  outgoing: QueueOutgoing | null
+  /**
+   * Sends the queue now, from a message. Unset: no Send now. `can` false: a
+   * queued message has no Send now, as no turn runs to cut.
+   */
+  sendNow?: QueueAction & { can: boolean }
+  /** Takes back a queued message. Unset: no remove button. */
+  remove?: QueueAction
+}) {
+  const queued = steers.filter((s) => s.status === "queued")
+  const held = steers.filter((s) => s.status === "held")
+  const outgoingKind = outgoing?.kind ?? null
+  const firstCan = sendNow?.can === true
+  return (
+    <Queue
+      data-slot="composer-queue"
+      className="mx-3 -mb-5 rounded-t-2xl rounded-b-none border-foreground/10 bg-muted/50 px-1.5 pt-1 pb-6 shadow-none"
+    >
+      {(queued.length > 0 || outgoingKind === "steer") && (
+        <QueueSection>
+          <QueueSectionTrigger>
+            <QueueSectionLabel
+              count={queued.length + (outgoingKind === "steer" ? 1 : 0)}
+              label="queued for the next step"
+              icon={<CornerDownLeftIcon className="size-3.5" />}
+            />
+          </QueueSectionTrigger>
+          <QueueSectionContent>
+            <QueueList>
+              {queued.map((item, i) => (
+                <QueuedSteer
+                  key={item.id}
+                  item={item}
+                  // Send now sends the whole queue in its order, so only the
+                  // first steer has the button (spec 5.3).
+                  onSendNow={
+                    i === 0 && sendNow !== undefined && firstCan
+                      ? () => sendNow.run(item.id)
+                      : undefined
+                  }
+                  sending={sendNow?.pending === item.id}
+                  removing={remove?.pending === item.id}
+                  onRemove={
+                    remove === undefined ? undefined : () => remove.run(item.id)
+                  }
+                />
+              ))}
+              {outgoing !== null && outgoingKind === "steer" && (
+                <OutgoingSteer
+                  outgoing={outgoing}
+                  first={queued.length === 0 && firstCan}
+                  removable={remove !== undefined}
+                />
+              )}
+            </QueueList>
+          </QueueSectionContent>
+        </QueueSection>
+      )}
+      {held.length > 0 && (
+        <QueueSection>
+          <QueueSectionTrigger>
+            <QueueSectionLabel
+              count={held.length}
+              label="cut by Send now"
+              icon={<ScissorsIcon className="size-3.5" />}
+            />
+          </QueueSectionTrigger>
+          <QueueSectionContent>
+            <QueueList>
+              {held.map((item) => (
+                <QueueItem key={item.id} data-slot="held-steer">
+                  <QueueItemIndicator className="border-dashed" />
+                  <QueueItemContent>
+                    <SteerText item={item} />
+                  </QueueItemContent>
+                  {sendNow !== undefined && (
+                    <QueueItemActions>
+                      <span className="text-xs text-muted-foreground max-sm:hidden">
+                        Send again?
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        aria-label="Send again"
+                        title="Cut by Send now. Send it again."
+                        aria-disabled={sendNow.pending !== null}
+                        className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+                        onClick={
+                          sendNow.pending !== null
+                            ? undefined
+                            : () => sendNow.run(item.id)
+                        }
+                      >
+                        {sendNow.pending === item.id ? (
+                          <Spinner className="size-3" />
+                        ) : (
+                          <CornerDownLeftIcon />
+                        )}
+                        Send again
+                      </Button>
+                    </QueueItemActions>
+                  )}
+                </QueueItem>
+              ))}
+            </QueueList>
+          </QueueSectionContent>
+        </QueueSection>
+      )}
+      {(notes.length > 0 || outgoingKind === "note") && (
+        <QueueSection>
+          <QueueSectionTrigger>
+            <QueueSectionLabel
+              count={notes.length + (outgoingKind === "note" ? 1 : 0)}
+              label={
+                notes.length + (outgoingKind === "note" ? 1 : 0) === 1
+                  ? "note for your answer"
+                  : "notes for your answer"
+              }
+              icon={<StickyNoteIcon className="size-3.5" />}
+            />
+          </QueueSectionTrigger>
+          <QueueSectionContent>
+            <QueueList>
+              {/* The host keeps a note until the answer, so it has no remove
+                control. */}
+              {notes.map((item) => (
+                <QueueItem key={item.id} data-slot="queued-note">
+                  <QueueItemIndicator />
+                  <QueueItemContent>
+                    {item.text || (
+                      <span className="text-muted-foreground">Files only</span>
+                    )}
+                  </QueueItemContent>
+                  {item.attachments?.map((f) => (
+                    <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
+                  ))}
+                </QueueItem>
+              ))}
+              {outgoing !== null && outgoingKind === "note" && (
+                <OutgoingSteer
+                  outgoing={outgoing}
+                  first={false}
+                  removable={false}
+                />
+              )}
+            </QueueList>
+          </QueueSectionContent>
+        </QueueSection>
+      )}
+    </Queue>
+  )
+}
+
+/**
+ * A steer or a note in the queue before the host has it, in the shape it
+ * takes then. Its controls wait for the host. A failed one offers a retry
+ * and an edit, which puts it back in the field.
+ */
+function OutgoingSteer({
+  outgoing,
+  first,
+  removable,
+}: {
+  outgoing: QueueOutgoing
+  /** The first steer of a working run, which gets Send now. */
+  first: boolean
+  removable: boolean
+}) {
+  const { text, files, error } = outgoing
+  if (error === null) {
+    if (outgoing.kind === "note") {
+      return (
+        <QueueItem data-slot="queued-note">
+          <QueueItemIndicator />
+          <QueueItemContent>
+            <SteerText item={{ text }} />
+          </QueueItemContent>
+          {files.map((f) => (
+            <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
+          ))}
+        </QueueItem>
+      )
+    }
+    return (
+      <QueuedSteer
+        item={{ text, attachments: files }}
+        onSendNow={first ? () => undefined : undefined}
+        sending={false}
+        onRemove={removable ? () => undefined : undefined}
+        removing={false}
+        waiting
+      />
+    )
+  }
+  return (
+    <QueueItem data-slot="unsent-message">
+      <QueueItemIndicator className="border-destructive" />
+      <QueueItemContent>
+        <SteerText item={{ text }} />
+      </QueueItemContent>
+      <QueueItemActions>
+        <span className="text-xs text-destructive max-sm:hidden">Not sent</span>
+        <Button size="xs" variant="outline" onClick={outgoing.onRetry}>
+          <RotateCcwIcon />
+          Retry
+        </Button>
+        <QueueItemAction
+          aria-label="Edit the message"
+          title="Put the message back in the field"
+          onClick={outgoing.onEdit}
+        >
+          <PencilIcon />
+        </QueueItemAction>
+      </QueueItemActions>
+    </QueueItem>
+  )
+}
+
+/** The text of a steer, or a quiet word for a steer of files only. */
+function SteerText({ item }: { item: { text: string } }) {
+  if (item.text !== "") return <>{item.text}</>
+  return <span className="text-muted-foreground">Files only</span>
+}
+
+function QueuedSteer({
+  item,
+  onSendNow,
+  sending,
+  onRemove,
+  removing,
+  waiting = false,
+}: {
+  item: Pick<RunSteer, "text" | "cut"> & {
+    attachments?: readonly { id: string; name: string }[]
+  }
+  /** Set for the first queued steer of a working run. */
+  onSendNow: (() => void) | undefined
+  sending: boolean
+  /** Unset: the host cannot take back a message. */
+  onRemove: (() => void) | undefined
+  removing: boolean
+  /** The host does not have the steer yet, so its controls wait. */
+  waiting?: boolean
+}) {
+  // After the interrupt result, the steer waits for its turn. Its button
+  // has nothing more to do.
+  const sent = sending || waiting || item.cut !== undefined
+  return (
+    <QueueItem data-slot="queued-steer">
+      <QueueItemIndicator />
+      <QueueItemContent>
+        <SteerText item={item} />
+      </QueueItemContent>
+      {item.attachments?.map((f) => (
+        <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
+      ))}
+      <QueueItemActions>
+        {onSendNow !== undefined && (
+          <Button
+            size="xs"
+            variant="outline"
+            title="Stop the current step and send the queue now"
+            aria-disabled={sent}
+            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+            onClick={sent ? undefined : onSendNow}
+          >
+            {sent && !waiting ? <Spinner className="size-3" /> : <ZapIcon />}
+            Send now
+          </Button>
+        )}
+        {onRemove !== undefined && (
+          <QueueItemAction
+            aria-label="Remove the queued message"
+            title="Remove the queued message"
+            aria-disabled={removing || waiting}
+            className="aria-disabled:pointer-events-none aria-disabled:opacity-40"
+            onClick={removing || waiting ? undefined : onRemove}
+          >
+            <XIcon />
+          </QueueItemAction>
+        )}
+      </QueueItemActions>
+    </QueueItem>
+  )
+}
