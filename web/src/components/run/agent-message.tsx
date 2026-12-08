@@ -224,7 +224,12 @@ function TimelineTurn({
         </ChainOfThoughtStep>
       )}
       {(turn.thinking !== "" || thinks) && (
-        <ChainOfThoughtStep status={thinks ? "active" : "complete"}>
+        <ChainOfThoughtStep
+          status={thinks ? "active" : "complete"}
+          icon={
+            thinks ? <LoaderCircleIcon className="animate-spin" /> : undefined
+          }
+        >
           <Reasoning isStreaming={thinks} startedAt={thinkStart(turn)}>
             <ReasoningTrigger />
             <ReasoningContent>{turn.thinking}</ReasoningContent>

@@ -42,12 +42,20 @@ export function idleSince(view: {
     startedAt: number | null
     resultAt: number | null
     usageAt: number | null
+    durationMs: number | null
   }[]
   waits: readonly { to: number | null }[]
 }): number | null {
   const times = [
     view.startedAt,
-    ...view.steps.map((s) => s.resultAt ?? s.usageAt ?? s.startedAt),
+    ...view.steps.map(
+      (s) =>
+        s.resultAt ??
+        s.usageAt ??
+        (s.startedAt !== null && s.durationMs !== null
+          ? s.startedAt + s.durationMs
+          : s.startedAt),
+    ),
     ...view.waits.map((w) => w.to),
   ].filter((t): t is number => t !== null)
   return times.length === 0 ? null : Math.max(...times)
