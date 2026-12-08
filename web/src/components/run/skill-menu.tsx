@@ -1,4 +1,8 @@
-import { QueryErrorResetBoundary, useQueryClient } from "@tanstack/react-query"
+import {
+  QueryErrorResetBoundary,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
 import { SparklesIcon } from "lucide-react"
 // The skill menu of the composer (interactive session spec 5.4). It lists the
 // skills of the repository, then the skills of the agent project as
@@ -66,6 +70,12 @@ export function SkillMenu({
   const client = useQueryClient()
   const { queryKey } = skillsQuery(source)
   const sourceKey = JSON.stringify(queryKey)
+  // The header reads the list that the Suspense list below fetches, and
+  // fetches nothing itself. It names the repository and its skills folder
+  // only while the list can hold skills of the repository.
+  const { data: known } = useQuery({ ...skillsQuery(source), enabled: false })
+  const readsRepository =
+    known === undefined || known.repositorySkills === "listed"
   // A failed list stays in the cache, and a Suspense query does not fetch it
   // again on mount. So each open of the menu drops a failed list and reads it
   // again: a run with no base commit yet has one a few seconds later.
@@ -116,9 +126,11 @@ export function SkillMenu({
     >
       <div className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">
         <span className="truncate">
-          {repository ? `Skills of ${repository}` : "Skills"}
+          {repository && readsRepository ? `Skills of ${repository}` : "Skills"}
         </span>
-        <span className="shrink-0 font-mono font-normal">.claude/skills</span>
+        {readsRepository && (
+          <span className="shrink-0 font-mono font-normal">.claude/skills</span>
+        )}
       </div>
       <QueryErrorResetBoundary>
         {({ reset }) => (
@@ -220,6 +232,8 @@ function SkillList({
   const from =
     data.repositorySkills === "at_start" ? (
       "The repository comes with the run"
+    ) : data.repositorySkills === "no_repository" ? (
+      "This run has no repository"
     ) : data.repositorySkills === "no_mirror" || data.commit === null ? (
       "This service reads no skills of a repository"
     ) : (
