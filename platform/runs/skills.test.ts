@@ -8,6 +8,7 @@ import { createDb, type Db } from "../db/pool"
 import { createRun } from "../db/runs"
 import { insertWorkspace } from "../db/workspaces"
 import { createSkillLists } from "./skills"
+import { slashRule } from "./slash"
 import { defineAgent, manual } from "@/platform/define"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -17,6 +18,7 @@ import {
 import { fakeMirrors } from "@/tests/support/mirrors"
 
 import type { Mirrors } from "../repo/mirror"
+import type { AgentSkill } from "./agent-skills"
 
 const agent = defineAgent({
   id: "skills-chat",
@@ -84,4 +86,50 @@ test("a live run whose list failed at the start reads it again for a steer", asy
   setSystemTime(new Date(Date.now() + 31_000))
   const names = await lists.names(run.id).finally(() => setSystemTime())
   expect([...names]).toEqual(["marker"])
+})
+
+const agentSkill = (name: string, userInvocable: boolean): AgentSkill => ({
+  name,
+  description: `The skill ${name}.`,
+  userInvocable,
+  files: [],
+})
+
+// Bug: the owner's call of a skill of the agent project reaches the model as
+// plain text, because the slash rule does not know its name.
+test("the list of a run holds the skills of the repository and of the agent, and /shared:tdd passes the slash rule", async () => {
+  const lists = createSkillLists({
+    db,
+    registry: {
+      getAgent: (id) => (id === agent.id ? agent : undefined),
+      agentSkills: (id) =>
+        id === agent.id
+          ? [agentSkill("tdd", true), agentSkill("helper", false)]
+          : [],
+    },
+    mirrors: fakeMirrors({ skills: ["marker"] }).mirrors,
+  })
+  const run = await createRun(db, {
+    agentId: agent.id,
+    trigger: { kind: "manual" },
+    title: "Skills",
+    pool: "api",
+  })
+  await insertWorkspace(db, {
+    runId: run.id,
+    volume: `agents-ws-${run.id}`,
+    branch: "agents/skills-shared",
+    baseCommit: "b".repeat(40),
+  })
+
+  const names = await lists.open(run.id, agent)
+  if (names === null) throw new Error("The list did not load.")
+  // A skill with `user-invocable: false` loads, but no slash calls it.
+  expect([...names]).toEqual(["marker", "shared:tdd"])
+  expect(slashRule("/shared:tdd x", names)).toBe("/shared:tdd x")
+  expect(slashRule("/shared:helper x", names)).toBe(" /shared:helper x")
+  expect((await lists.ofRun(run.id)).skills).toEqual([
+    { name: "marker", description: expect.any(String), source: "repository" },
+    { name: "shared:tdd", description: "The skill tdd.", source: "agent" },
+  ])
 })

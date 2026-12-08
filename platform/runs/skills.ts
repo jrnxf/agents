@@ -2,19 +2,29 @@
 // run is the list at the base commit of its chat. The list of an agent, for
 // the start dialog, is the list at the head of the default branch. The
 // service keeps the list of a live run in memory, for the slash rule of each
-// steer.
+// steer. Each list also holds the skills of the agent project that the agent
+// names (decision 0004), as `shared:<name>`, after the skills of the
+// repository.
 
 import { getRun } from "../db/runs"
 import { getWorkspace } from "../db/workspaces"
 import { remember } from "../remember"
 import { MissingCommitError, type Mirrors } from "../repo/mirror"
+import { pluginName } from "./agent-skills"
 
 import type { Db } from "../db/pool"
 import type { Agent } from "../define"
 import type { Registry } from "../registry"
 import type { Skill } from "../repo/skills"
 
-export type SkillList = { commit: string; skills: Skill[] }
+/** A skill of a list, with where it comes from. */
+export type ListedSkill = Skill & { source: "repository" | "agent" }
+
+/**
+ * The commit is null for an agent with no fixed repository: its list holds
+ * only the skills of the agent.
+ */
+export type SkillList = { commit: string | null; skills: ListedSkill[] }
 
 export type SkillListFailure =
   | "not_found"
@@ -91,18 +101,48 @@ const repositoryOf = (agent: Agent | undefined, id: string): string => {
 
 export function createSkillLists(deps: {
   db: Db
-  registry: Pick<Registry, "getAgent">
+  registry: Pick<Registry, "getAgent" | "agentSkills">
   mirrors?: Mirrors
   log?: (message: string) => void
 }): SkillLists {
   const { db, registry, mirrors, log = () => undefined } = deps
   const live = new Map<string, SkillList>()
-  // The live runs whose list `open` could not read, and their repository.
-  const unread = new Map<string, string>()
+  // The live runs whose list `open` could not read: their agent and
+  // repository.
+  const unread = new Map<string, { agentId: string; repository: string }>()
+
+  // The skills of the repository, then the skills of the agent. A skill of
+  // the agent with `user-invocable: false` loads, but no slash calls it, so
+  // the list leaves it out, as it does for a skill of the repository.
+  function listOf(
+    agentId: string,
+    commit: string | null,
+    repository: readonly Skill[],
+  ): SkillList {
+    const ofAgent = (registry.agentSkills?.(agentId) ?? [])
+      .filter((skill) => skill.userInvocable)
+      .map((skill) => ({
+        name: `${pluginName}:${skill.name}`,
+        description: skill.description,
+        source: "agent" as const,
+      }))
+    return {
+      commit,
+      skills: [
+        ...repository.map(({ name, description }) => ({
+          name,
+          description,
+          source: "repository" as const,
+        })),
+        ...ofAgent,
+      ],
+    }
+  }
 
   // The list of a run at its base commit, within `ms`.
   async function readRun(
     runId: string,
+    agentId: string,
     repository: string,
     ms: number,
   ): Promise<SkillList> {
@@ -113,13 +153,13 @@ export function createSkillLists(deps: {
       ms,
       "The repository mirror did not answer in time.",
     )
-    return { commit, skills }
+    return listOf(agentId, commit, skills)
   }
 
   // Keeps the list of a run whose open could not read it, unless its
   // stream ended or opened again during the read.
   function keepLate(runId: string, repository: string, list: SkillList) {
-    if (unread.get(runId) !== repository) return
+    if (unread.get(runId)?.repository !== repository) return
     unread.delete(runId)
     live.set(runId, list)
   }
@@ -161,10 +201,23 @@ export function createSkillLists(deps: {
 
   return {
     async ofAgent(agentId) {
-      const repository = repositoryOf(registry.getAgent(agentId), agentId)
+      const agent = registry.getAgent(agentId)
+      // An agent with no fixed repository gets its repository at the start
+      // of each run (M4 6.15), so before a run it has only its own skills.
+      if (
+        agent?.workspace !== undefined &&
+        agent.workspace.repository === undefined
+      ) {
+        return listOf(agentId, null, [])
+      }
+      const repository = repositoryOf(agent, agentId)
       return forRoute(async () => {
         const commit = await headOf(repository)
-        return { commit, skills: await atCommit(`${repository}@${commit}`) }
+        return listOf(
+          agentId,
+          commit,
+          await atCommit(`${repository}@${commit}`),
+        )
       })
     },
 
@@ -185,10 +238,9 @@ export function createSkillLists(deps: {
       if (commit === null) {
         throw new SkillListError("no_commit", "The run has no base commit yet.")
       }
-      const list = await forRoute(async () => ({
-        commit,
-        skills: await atCommit(`${repository}@${commit}`),
-      }))
+      const list = await forRoute(async () =>
+        listOf(run.agentId, commit, await atCommit(`${repository}@${commit}`)),
+      )
       // The open of the run could not read the list, and the read works now.
       keepLate(runId, repository, list)
       return list
@@ -204,14 +256,14 @@ export function createSkillLists(deps: {
         agent.workspace.repository
       if (repository === undefined) return none
       try {
-        const list = await readRun(runId, repository, OPEN_WAIT_MS)
+        const list = await readRun(runId, agent.id, repository, OPEN_WAIT_MS)
         live.set(runId, list)
         return namesOf(list)
       } catch (error) {
         log(
           `The skills of the run ${runId} could not be read, so each leading "/" is sent as text: ${describe(error)}`,
         )
-        unread.set(runId, repository)
+        unread.set(runId, { agentId: agent.id, repository })
         return null
       }
     },
@@ -219,13 +271,14 @@ export function createSkillLists(deps: {
     async names(runId) {
       const kept = live.get(runId)
       if (kept !== undefined) return namesOf(kept)
-      const repository = unread.get(runId)
-      if (repository === undefined) return none
+      const pending = unread.get(runId)
+      if (pending === undefined) return none
+      const { agentId, repository } = pending
       try {
         keepLate(
           runId,
           repository,
-          await readRun(runId, repository, STEER_WAIT_MS),
+          await readRun(runId, agentId, repository, STEER_WAIT_MS),
         )
       } catch {
         // The open logged the first failure of this list.
