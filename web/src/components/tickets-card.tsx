@@ -290,7 +290,7 @@ function Dot({ kind, className }: { kind: DotKind; className?: string }) {
         <span
           className={cn(
             "rounded-full",
-            kind === "attn" && "size-2 bg-attn",
+            kind === "attn" && "size-2 bg-attn-dot",
             kind === "now" && "size-2 bg-foreground",
             kind === "later" && "size-2 border-[1.5px] border-foreground/45",
             kind === "run" && "live-dot",
