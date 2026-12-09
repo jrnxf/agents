@@ -12,6 +12,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
 import { getRun, type RunRecord } from "../db/runs"
+import { isOpenTicket } from "../db/tickets"
 import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
 import { isGroupedInput } from "../define/triggers"
 import { webhookAgents, type Registry } from "../registry"
@@ -418,6 +419,19 @@ async function agentSteps(
       }
     }
     if (input === null) return { kind: "ignored" }
+  }
+
+  // A ticket of an open list belongs to the ticket loop, whatever the shape
+  // of the issue, so its label starts no second run (ticket loop spec 5.2.1).
+  if (
+    issue !== undefined &&
+    repository !== undefined &&
+    (await isOpenTicket(deps.db, repository, issue))
+  ) {
+    log(
+      `The label on ${repository}#${issue} starts no run of the agent ${agentId}: the issue is a ticket of an open ticket list, so the ticket loop runs it.`,
+    )
+    return { kind: "ignored" }
   }
 
   return deliver({

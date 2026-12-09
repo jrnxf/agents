@@ -139,7 +139,12 @@ describe("defineAgent", () => {
   // pull request lands there. And an agent whose result has no url ends each
   // ticket at needs_human, as its claim never sees the pull request.
   test("a tickets trigger names only the repository of the workspace, and its result has a url", () => {
-    const triggers = [tickets({ repositories: ["Example/Project"] })]
+    const triggers = [
+      tickets({
+        label: "ready-for-builder",
+        repositories: ["Example/Project"],
+      }),
+    ]
     const workspace = { repository: "example/project" }
     const result = z.object({ sentence: z.string(), url: z.string() })
     expect(defineAgent({ ...base, triggers, workspace, result }).id).toBe(

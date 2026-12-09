@@ -57,7 +57,9 @@ afterAll(async () => {
 
 const agent = {
   id: "coder",
-  triggers: [tickets({ repositories: ["acme/shop"] })],
+  triggers: [
+    tickets({ label: "ready-for-builder", repositories: ["acme/shop"] }),
+  ],
 } as unknown as Agent
 const registry = { agents: () => [agent] }
 

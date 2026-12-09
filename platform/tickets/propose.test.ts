@@ -71,7 +71,9 @@ const github: Record<number, FakeIssue> = {
 
 const agent = {
   id: "coder",
-  triggers: [tickets({ repositories: ["Acme/Shop"] })],
+  triggers: [
+    tickets({ label: "ready-for-builder", repositories: ["Acme/Shop"] }),
+  ],
 } as unknown as Agent
 
 // A refused list never reaches the database.

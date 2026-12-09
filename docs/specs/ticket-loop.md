@@ -171,7 +171,7 @@ At each tick, for each repository with an approved list:
 1. One GraphQL query reads the approved issues: state, `stateReason`, title, body, labels, the last `LabeledEvent` with its actor (the newest timeline items, filtered to `LABELED_EVENT`), `blockedBy`, `subIssues`, and for each blocker its last `ClosedEvent` with its `closer` (the issue fields, the closer). The same query reads the state and `merged` flag of the pull request of each `pr_open` claim. The query asks for the last item of each timeline, so it needs no second page. If a connection still has more pages (more than 50 blockers or sub-issues), the job reads the next page, and the ticket is not ready until it has every page.
 2. A ticket is ready when all of these hold:
    - It is open, in an approved list, with its pinned revision and blockers.
-   - It has the label `ready-for-agent`, and the actor of its last `LabeledEvent` for that label is the owner's login (`GITHUB_OWNER_LOGIN`). A label from another login does not count.
+   - It has the ready label of its agent (5.2.1), and the actor of its last `LabeledEvent` for that label is the owner's login (`GITHUB_OWNER_LOGIN`). A label from another login does not count. During the switch, the shared label `ready-for-agent` also counts.
    - It has no sub-issues.
    - Each blocker is done (5.4).
    - It has no claim.
@@ -183,7 +183,29 @@ Why a timer and not a webhook: GitHub sends no event that says "this ticket is n
 
 Why 60 seconds: no data picks the interval. The queue's cron has a step of one minute (queue cron). One read per repository per minute is 60 requests an hour, against at least 5 000 for an installation (REST rate limit, GraphQL rate limit). A run and a review take far longer than a minute. A webhook "kick" can come later if the delay matters.
 
-Remove the label `ready-for-agent` to pause one ticket. The pause holds only before its claim.
+Remove the ready label to pause one ticket. The pause holds only before its claim.
+
+#### 5.2.1 The label convention
+
+Picked by the owner on 2026-12-09: each agent has one label, `ready-for-<agent>`, such as `ready-for-builder` or `ready-for-ticket`. The label says which agent does the work. The shape of the issue says how:
+
+| Shape | What the label does |
+|---|---|
+| A lone issue: no parent issue and no sub-issues | The `issueLabel` trigger starts one run now (M4 6.13) |
+| A spec: it has sub-issues | Its sub-issues become a ticket list (5.1) |
+| A ticket: a sub-issue of a labeled spec | It runs through the approved list, after its blockers (this section) |
+
+The `tickets` trigger names the label: `tickets({ label: "ready-for-builder" })`. Three guards keep one label from starting two runs:
+
+1. When the same agent has a `tickets` trigger for the repository, its `issueLabel` trigger skips an issue that has a parent issue or sub-issues, from the `parent_issue_url` and `sub_issues_summary` fields of the event. An agent with no `tickets` trigger for the repository still runs such an issue, as nothing else would take it.
+2. The `issueLabel` trigger skips an issue that is a ticket of a pending or approved list (not left out, not stopped, with no done or released claim), whatever its shape. A ticket made with no parent is a lone issue by its shape. The journal names the issue and the reason.
+3. The dispatcher does not claim a ticket while an issue label run of its issue is queued, running or waiting. The ticket waits with that reason, and the next tick after that run ends claims it.
+
+The switch: the dispatcher also reads the shared label `ready-for-agent`, so a ticket that the owner labeled before the switch keeps working. Remove that read when no open ticket carries the label.
+
+The mattpocock skills write `ready-for-agent` unless the repository has `docs/agents/triage-labels.md`. A repository of the loop maps that role to the label of its ticket agent in that file.
+
+A known gap: the `issueLabel` trigger sees the shape at the time of the label. A label on an issue that gets its parent or its sub-issues later starts a run. Add the label after the spec has its sub-issues.
 
 ### 5.3 Claim and run in one write
 
@@ -202,7 +224,7 @@ Claim states:
 | `needs_human` | The run failed, was cancelled, or succeeded with no URL ("cannot do"). The reason is on the claim | The owner retries, releases or ends the ticket in the console |
 | `done` | The pull request merged | None |
 
-At `needs_human`, the owner gets one push. The service also moves the label from `ready-for-agent` to `ready-for-human`, if the pilot setup proves that the App can (label permission). If it cannot, the console shows the state, and the owner moves the label.
+At `needs_human`, the owner gets one push. The service also moves the label from the ready label of the agent to `ready-for-human`, if the pilot setup proves that the App can (label permission). If it cannot, the console shows the state, and the owner moves the label.
 
 Built: the service moves no label, in step 4 of the retry either. The App has Issues (read) only (section 9). The console shows the state, and the owner moves the label. The owner can also release a `needs_human` claim in the console: the state `released` ends the ticket for the loop, and its list counts it as ended. A release does not release the dependents of the ticket. They wait until its issue closes, which asks a blocker card (5.4).
 
@@ -211,7 +233,7 @@ Retry: the dispatcher never starts a second run for a claimed ticket by itself. 
 1. The service checks the ticket as the dispatcher would: the pinned revision and blockers, each blocker done, no sub-issues. The label is not checked, because the owner's click is the newer signal. If a check fails, the retry is refused with the reason.
 2. The service asks GitHub for an open pull request from a branch of this ticket. If one exists, the retry is refused with its link.
 3. In one transaction, under the loop lock, the service adds 1 to the claim's attempt number, sets the claim to `running`, and makes the new run.
-4. The service moves the label back to `ready-for-agent`, if it can (label permission).
+4. The service moves the ready label of the agent back, if it can (label permission).
 
 The branch of a ticket run is `agent/<agent id>/issue-<n>-<attempt>`, not `agent/<agent id>/<run number>`. A manual run keeps the run number. A new attempt gets a new branch, so a branch left by an earlier attempt (a pull request closed with no merge, or a `pr.open` that made the branch and then failed) never blocks a retry. The service never deletes a branch (pull request 39 only creates references). The console shows the old branches of a ticket, and the owner deletes them. "Create a reference" for a branch that exists fails, which is a second guard against two runs of one attempt (branch name).
 
@@ -297,7 +319,7 @@ What the loop changes:
 | Part | Change |
 |---|---|
 | Modules | New: `platform/tickets/` (the list, the dispatcher job, the claim, the GitHub reads). It uses the GitHub App client of pull request 39 |
-| `defineAgent` | A new trigger, `tickets({ repositories: ["owner/repo"] })`. An agent with it must have a workspace |
+| `defineAgent` | A new trigger, `tickets({ label: "ready-for-<agent>", repositories: ["owner/repo"] })`. An agent with it must have a workspace |
 | Run trigger | A new trigger kind, `ticket`, with the repository and the issue number in the detail. The `runs.trigger_kind` check gets the value |
 | `pr.open` | The closing line from the claim, the keyword refusal, no run link, the ticket branch name |
 | Database | Three tables: `ticket_lists` (the record and its state), `ticket_list_items` (the pinned issue, revision and blockers), `ticket_claims` (5.3, with its state, run, attempt number and reason). One table for owner cards: `ticket_cards`, for the list approval and the blocker card. One migration, numbered after the last one on `main` when it lands |
@@ -415,6 +437,7 @@ Engineering:
 | The install pick | One App on all repositories of the owner, as picked in pull request 39 | 2026-12-03 |
 | The one App pick | The event watcher and the coding agent share one App and one set of env names | 2026-12-03 |
 | The token pick | The external status app can approve and deny, with the risk of section 14 | 2026-12-03 |
+| The label pick | One `ready-for-<agent>` label per agent. The shape of the issue picks a run now, a list, or a ticket (5.2.1) | 2026-12-09 |
 
 ### 12.2 Made by this spec
 
@@ -424,7 +447,7 @@ Each is open to the owner's correction.
 |---|---|---|
 | The pinned text decision | The run reads the pinned text, not the live issue | 5.1. A later edit cannot reach a run |
 | The revision decision | A revision is a hash of the title and the body. Labels and comments are not in it | 5.1. Labels change as the loop works. Comments are not input |
-| The label switch decision | `ready-for-agent` from the owner's login is a pause switch, on top of the list | The actor field (the closer). The design names it |
+| The label switch decision | The ready label of the agent from the owner's login is a pause switch, on top of the list (5.2.1) | The actor field (the closer). The design names it |
 | The claim table decision | One claim per ticket, written with its run in one transaction | Run create, delivery claim, queued recovery |
 | The branch decision | A ticket run's branch is `agent/<agent id>/issue-<n>-<attempt>` | The retry check needs a key per ticket. The attempt number lets a retry start after a closed pull request, because the service never deletes a branch. "Create a reference" fails on a branch that exists (branch name) |
 | The no auto retry decision | The dispatcher never starts a second run for a ticket by itself | No data on how often a retry passes. A retry costs a run |
