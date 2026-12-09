@@ -127,6 +127,7 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
         kind: "tickets",
         repositories:
           trigger.repositories === null ? null : [...trigger.repositories],
+        openPullRequestsWithoutCard: [...trigger.openPullRequestsWithoutCard],
       }
   }
 }
