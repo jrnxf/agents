@@ -405,6 +405,12 @@ export type TurnsInput = {
   subagentOf?: (step: StreamStep) => SubagentStep[]
 }
 
+/**
+ * The turns of one run. A turn ends where the next one starts, so the steps
+ * of two runs with a wait between them make a last turn that counts the
+ * wait. For a segment with several runs, use `sessionItems` (./items), which
+ * builds the turns one run at a time.
+ */
 export function buildTurns(input: TurnsInput): Turn[] {
   const { view, live, now } = input
   const { waits } = view

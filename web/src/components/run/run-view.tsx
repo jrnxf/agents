@@ -757,6 +757,8 @@ function outgoingOf(
 ): Outgoing {
   const { message, error } = sending
   return {
+    // One follow-up is on its way at a time.
+    id: "follow-up",
     text: message.request.text,
     skill: message.skill,
     files: message.files,

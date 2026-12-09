@@ -61,6 +61,14 @@ export type Draft = {
 /**
  * A message that waits for its turn. It is not in the transcript and has no
  * cursor, so each `session` frame gives the whole list.
+ *
+ * When a turn takes a queued draft, the page shows it as sending until its
+ * `user.message` comes, if that message names it by `queuedId`. So send the
+ * `session` frame that drops it from the queue with the state of that turn
+ * (`running` or `waiting`). A message with no `queuedId`, or a `session`
+ * frame in which no turn runs, ends the wait. A draft that leaves the queue
+ * in such a frame was removed. A host that leaves out `queuedId` gets the
+ * wait ended at its next user message.
  */
 export type QueuedDraft = {
   id: string
@@ -74,11 +82,17 @@ export type QueuedDraft = {
  * A message of the user in the transcript. `draftId` is the id of the draft
  * that the page sent. A host that cannot give it back leaves it out, and the
  * page matches the sent draft by its text.
+ *
+ * `queuedId` is the id of the queued draft (in `queued` of the `session`
+ * frame) that a turn took for this message. Leave it out for a message that
+ * did not come from the queue. With it, the page tells a queued draft that a
+ * turn took from one that was removed on another device.
  */
 export type UserMessageEvent = {
   type: "user.message"
   text: string
   draftId?: string
+  queuedId?: string
   attachments?: AttachmentRef[]
 }
 
@@ -127,7 +141,9 @@ export type SegmentEnd = "succeeded" | "failed" | "cancelled"
  * segment. A host with one log leaves it out.
  *
  * - event: a stored event. It can replay, and its cursor is the place after
- *   it.
+ *   it. A run event (`step.start`, `tool.result` and the others that the run
+ *   reducer knows) may leave out its `seq`: the page then counts the events
+ *   of each segment from 1. The step numbers are required.
  * - delta: live text, thinking or tool output. It has no cursor, so it never
  *   replays.
  * - snapshot: what is open at a join. It replaces the partial text and the

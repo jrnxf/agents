@@ -1,6 +1,7 @@
 // The messages that the agent did not read yet, over the composer: the
-// queued steers, the steers that a Send now cut, and the notes for an
-// answer. The host gives its actions. A missing action hides its button.
+// queued messages, the messages that a Send now cut, and the notes for an
+// answer. The host gives its actions and the label of its queue. A missing
+// action hides its button.
 import {
   CornerDownLeftIcon,
   PencilIcon,
@@ -28,7 +29,18 @@ import {
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 
-import type { RunNote, RunSteer } from "@jrnxf/agents/chat/client"
+/**
+ * A message in the queue. A queued draft of the session
+ * (`@jrnxf/agents/chat/protocol`) has this shape.
+ */
+export type QueueEntry = {
+  id: string
+  text: string
+  /** The files that the message sent, in order. */
+  attachments?: readonly { id: string; name: string }[]
+  /** A Send now of this message cut the turn, so it waits for its turn. */
+  cut?: boolean
+}
 
 /** An action on one message of the queue, by its id. */
 export type QueueAction = {
@@ -52,27 +64,35 @@ export type QueueOutgoing = {
   onEdit(): void
 }
 
+const NONE: readonly QueueEntry[] = []
+
 /** True when the queue holds a message, apart from one on its way. */
 export function queueShows(
-  steers: readonly RunSteer[],
-  notes: readonly RunNote[],
+  queued: readonly QueueEntry[],
+  held: readonly QueueEntry[] = NONE,
+  notes: readonly QueueEntry[] = NONE,
 ): boolean {
-  return (
-    notes.length > 0 ||
-    steers.some((s) => s.status === "queued" || s.status === "held")
-  )
+  return queued.length > 0 || held.length > 0 || notes.length > 0
 }
 
 export function ComposerQueue({
-  steers,
-  notes,
-  outgoing,
+  queued,
+  label,
+  held = NONE,
+  notes = NONE,
+  outgoing = null,
   sendNow,
   remove,
 }: {
-  steers: readonly RunSteer[]
-  notes: readonly RunNote[]
-  outgoing: QueueOutgoing | null
+  /** The messages that wait for their turn, in order. */
+  queued: readonly QueueEntry[]
+  /** What the queue is for, after its count: "1 queued for the next turn". */
+  label: string
+  /** The messages that a Send now cut, which the owner can send again. */
+  held?: readonly QueueEntry[]
+  /** The notes for the answer of an approval. */
+  notes?: readonly QueueEntry[]
+  outgoing?: QueueOutgoing | null
   /**
    * Sends the queue now, from a message. Unset: no Send now. `can` false: a
    * queued message has no Send now, as no turn runs to cut.
@@ -81,8 +101,6 @@ export function ComposerQueue({
   /** Takes back a queued message. Unset: no remove button. */
   remove?: QueueAction
 }) {
-  const queued = steers.filter((s) => s.status === "queued")
-  const held = steers.filter((s) => s.status === "held")
   const outgoingKind = outgoing?.kind ?? null
   const firstCan = sendNow?.can === true
   return (
@@ -95,7 +113,7 @@ export function ComposerQueue({
           <QueueSectionTrigger>
             <QueueSectionLabel
               count={queued.length + (outgoingKind === "steer" ? 1 : 0)}
-              label="queued for the next step"
+              label={label}
               icon={<CornerDownLeftIcon className="size-3.5" />}
             />
           </QueueSectionTrigger>
@@ -304,9 +322,7 @@ function QueuedSteer({
   removing,
   waiting = false,
 }: {
-  item: Pick<RunSteer, "text" | "cut"> & {
-    attachments?: readonly { id: string; name: string }[]
-  }
+  item: Pick<QueueEntry, "text" | "cut" | "attachments">
   /** Set for the first queued steer of a working run. */
   onSendNow: (() => void) | undefined
   sending: boolean
@@ -318,7 +334,7 @@ function QueuedSteer({
 }) {
   // After the interrupt result, the steer waits for its turn. Its button
   // has nothing more to do.
-  const sent = sending || waiting || item.cut !== undefined
+  const sent = sending || waiting || item.cut === true
   return (
     <QueueItem data-slot="queued-steer">
       <QueueItemIndicator />
