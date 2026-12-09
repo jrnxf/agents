@@ -26,8 +26,12 @@ const labelPage = 100
 // the ticket waits until the owner adds the label again.
 export const labelEventPage = 20
 
-/** The label that lets the dispatcher claim a ticket (spec 5.2). */
-export const readyLabel = "ready-for-agent"
+/**
+ * The shared ready label from before each agent had its own (spec 5.2). The
+ * dispatcher still reads it during the switch, so a ticket that the owner
+ * labeled before keeps working. Remove it when no open ticket carries it.
+ */
+export const legacyReadyLabel = "ready-for-agent"
 
 export const ticketReadPermissions = {
   issues: "read",
@@ -68,10 +72,11 @@ export type IssueRead = {
   body: string
   labels: string[]
   /**
-   * The login of the account that last added the ready label, or null when
-   * the newest label events hold no add of it. A deleted account is null.
+   * For each label of the newest label events, in lower case: the login of
+   * the account that last added it. A deleted account is null. A label with
+   * no add in those events has no entry.
    */
-  readyLabeledBy: string | null
+  labeledBy: ReadonlyMap<string, string | null>
   /** Every blocker, after all pages. */
   blockedBy: BlockerRead[]
   /**
@@ -282,17 +287,17 @@ function toCloser(blocker: NonNullable<RawBlocker>): Closer | null {
   }
 }
 
-// The newest event is the last node.
-function readyLabeledBy(issue: NonNullable<RawIssue>): string | null {
-  const events = issue.labelEvents?.nodes ?? []
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index]
+// The newest event is the last node, so a later add wins.
+function labeledBy(
+  issue: NonNullable<RawIssue>,
+): ReadonlyMap<string, string | null> {
+  const adds = new Map<string, string | null>()
+  for (const event of issue.labelEvents?.nodes ?? []) {
+    const name = event?.label?.name
     // GitHub label names do not depend on case.
-    if (event?.label?.name?.toLowerCase() === readyLabel) {
-      return event.actor?.login ?? null
-    }
+    if (name) adds.set(name.toLowerCase(), event?.actor?.login ?? null)
   }
-  return null
+  return adds
 }
 
 function toBlockers(nodes: RawBlocker[]): BlockerRead[] {
@@ -421,7 +426,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
       labels: (issue.labels?.nodes ?? []).flatMap((label) =>
         label ? [label.name] : [],
       ),
-      readyLabeledBy: readyLabeledBy(issue),
+      labeledBy: labeledBy(issue),
       blockedBy: blockers,
       hiddenBlockers: Math.max(0, total - blockers.length),
       subIssues: issue.subIssues?.totalCount ?? 0,

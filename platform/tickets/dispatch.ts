@@ -278,9 +278,12 @@ export async function dispatchTickets(
     }
 
     if (!list || open.length === 0) continue
+    // The agent names the ready label of its tickets (spec 5.2).
+    const found = ticketAgentOf(deps.registry, repository)
     const context = {
       repository,
       ownerLogin: deps.ownerLogin,
+      label: found?.label ?? null,
       released: released.get(list.id) ?? new Set<string>(),
     }
     const statuses = new Map<number, TicketStatus>()
@@ -319,7 +322,6 @@ export async function dispatchTickets(
     }
 
     if (busy || report.claimed !== null || ready.length === 0) continue
-    const found = ticketAgentOf(deps.registry, repository)
     if (found === undefined) {
       log(
         `No agent has a tickets trigger that names ${repository}, so its list claims no ticket.`,
