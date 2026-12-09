@@ -827,7 +827,10 @@ describe("pr.open of a ticket run", () => {
 
     expect(decision).toEqual({ decision: "allow" })
     expect(views.size).toBe(0)
-    expect(await listApprovals(db, run.id)).toEqual([])
+    // No card and no wait: one stored approval, used by this call.
+    expect(await listApprovals(db, run.id)).toMatchObject([
+      { wait: 1, state: "approved", commit: head, uses: 1 },
+    ])
 
     const answer = await callApprovals(
       db,
@@ -874,5 +877,35 @@ describe("pr.open of a ticket run", () => {
         )({ ...call, restart: false }),
       ).toBeNull()
     }
+  })
+
+  // Bug: the service crashed after it approved pr.open and before the call
+  // began. The sandbox committed again, and the rerun published the workspace
+  // commit of that time, not the commit that the service approved.
+  test("after a crash, the rerun uses the stored commit, not the workspace commit", async () => {
+    const { run, sandbox, views } = await decideCall("example/repo", true)
+    expect(views.size).toBe(0)
+    const later = "6".repeat(40)
+    const moved: Received = { ...work, head: later, headTree: "7".repeat(40) }
+    // The workspace holds another commit now.
+    const repository = sandbox.repository
+    if (repository === undefined) throw new Error("No repository.")
+    repository.receive = async () => moved
+
+    // The run restarts. The cut call gets its use back, and the decider of
+    // the new stream takes the stored approval.
+    await releaseCutAnswers(db, run.id)
+    const approvedCalls = new Map<string, ApprovedCall>()
+    const decision = await approvalDecider(
+      db,
+      agent,
+      run.id,
+      { sandbox, ticketRun: true },
+      new Map(),
+      approvedCalls,
+    )(call)
+    expect(decision).toEqual({ decision: "allow" })
+    expect(approvedCalls.get(call.toolUseId)?.commit).toBe(head)
+    expect(await listApprovals(db, run.id)).toHaveLength(1)
   })
 })

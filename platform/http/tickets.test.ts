@@ -9,6 +9,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import { listTicketCards, syncBlockerCards } from "../db/tickets"
 import { tickets } from "../define/triggers"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
@@ -24,6 +25,7 @@ import type { Notification } from "../notify/channel"
 import type { IssueRead, TicketReader } from "../tickets/github"
 import type {
   ApiError,
+  AnswerTicketCardResponse,
   ApiTicketList,
   ProposeTicketListResponse,
   TicketListsResponse,
@@ -42,7 +44,11 @@ const config = loadConfig({
 const agent = {
   id: "coder",
   triggers: [
-    tickets({ label: "ready-for-builder", repositories: ["acme/shop"] }),
+    tickets({
+      label: "ready-for-builder",
+      repositories: ["acme/shop", "acme/clear"],
+      openPullRequestsWithoutCard: ["acme/clear"],
+    }),
   ],
 } as unknown as Agent
 
@@ -153,9 +159,12 @@ function call(
   })
 }
 
-async function propose(issues: number[]): Promise<ApiTicketList> {
+async function propose(
+  issues: number[],
+  repository = "acme/shop",
+): Promise<ApiTicketList> {
   const response = await call("POST", "/api/ticket-lists", {
-    repository: "acme/shop",
+    repository,
     specIssue: 1,
     issues,
   })
@@ -262,6 +271,74 @@ test("the token reads and answers a list with no Origin, with the 409 of a stale
   expect(approved.status).toBe(200)
   expect(await stateOf(list.id)).toBe("approved")
   expect(pushes.at(-1)?.title).toBe("Approved: 1 ticket for acme/shop")
+})
+
+// Bug: a stolen token approves a list on a cleared repository, and the runs
+// open pull requests with no card, so nobody approved them (spec 5.5, 12.1).
+test("the token cannot approve a list on a cleared repository, and the owner can", async () => {
+  const list = await propose([20], "acme/clear")
+  const path = `/api/ticket-lists/${list.id}/answer`
+  const refused = await machine("POST", path, {
+    answer: "approve",
+    version: list.version,
+  })
+  expect(refused.status).toBe(403)
+  expect(((await refused.json()) as ApiError).error.message).toContain(
+    "acme/clear",
+  )
+  expect(await stateOf(list.id)).toBe("pending")
+
+  const owner = await answer(list, { answer: "approve", version: list.version })
+  expect(owner.status).toBe(200)
+  expect(await stateOf(list.id)).toBe("approved")
+})
+
+test("the token may still deny a list on a cleared repository", async () => {
+  const list = await propose([21], "acme/clear")
+  const denied = await machine("POST", `/api/ticket-lists/${list.id}/answer`, {
+    answer: "deny",
+    version: list.version,
+  })
+  expect(denied.status).toBe(200)
+  expect(await stateOf(list.id)).toBe("denied")
+})
+
+// Bug: a stolen token releases a blocker on a cleared repository, and the
+// waiting tickets start runs that open pull requests with no card.
+test("the token cannot release a blocker on a cleared repository, and may still cancel it", async () => {
+  const list = await propose([22], "acme/clear")
+  const approved = await answer(list, {
+    answer: "approve",
+    version: list.version,
+  })
+  expect(approved.status).toBe(200)
+  const [card] = await syncBlockerCards(db, list.id, [
+    {
+      nodeId: "I_9",
+      repository: "acme/clear",
+      number: 9,
+      closed: "not_planned",
+    },
+  ])
+  if (card === undefined) throw new Error("No card.")
+  const path = `/api/ticket-cards/${card.id}/answer`
+
+  const refused = await machine("POST", path, {
+    answer: "release",
+    version: card.version,
+  })
+  expect(refused.status).toBe(403)
+  const [after] = await listTicketCards(db, { state: "pending" })
+  expect(after?.id).toBe(card.id)
+
+  const cancelled = await machine("POST", path, {
+    answer: "cancel",
+    version: card.version,
+  })
+  expect(cancelled.status).toBe(200)
+  expect(
+    ((await cancelled.json()) as AnswerTicketCardResponse).card.answer,
+  ).toBe("cancel")
 })
 
 test("of all routes of the service, only the four of the spec take the token", async () => {
