@@ -174,6 +174,12 @@ describe("defineAgent", () => {
         }),
       ),
     ).toContain("example/projet is not in repositories")
+    // With no repositories, no list can catch the typo.
+    expect(
+      failure(() =>
+        tickets({ openPullRequestsWithoutCard: ["example/projet"] }),
+      ),
+    ).toContain("it needs repositories")
   })
 
   // Bug: a label on an issue of one repository starts a run in a clone of
