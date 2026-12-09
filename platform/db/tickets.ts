@@ -8,6 +8,7 @@ import {
   desc,
   eq,
   getTableColumns,
+  gt,
   inArray,
   isNull,
   lte,
@@ -941,8 +942,16 @@ export async function closeEndedTicketList(
 }
 
 /**
+ * How long a `kept` list is read again after it closed. GitHub closes a
+ * sub-issue a moment after its pull request merges, and the owner may close
+ * one by hand soon after, so the first read can see an open sub-issue.
+ */
+export const specKeptRetryMs = 60 * 60 * 1000
+
+/**
  * The closed lists whose spec issue is not settled: not yet tried, half done
- * (`commented`) or refused (`blocked`). The oldest first.
+ * (`commented`), refused (`blocked`), or kept open within the last hour. The
+ * oldest first.
  */
 export async function listUnsettledSpecs(
   db: Db,
@@ -958,6 +967,10 @@ export async function listUnsettledSpecs(
           or(
             isNull(ticketLists.specCloseState),
             inArray(ticketLists.specCloseState, ["commented", "blocked"]),
+            and(
+              eq(ticketLists.specCloseState, "kept"),
+              gt(ticketLists.closedAt, new Date(Date.now() - specKeptRetryMs)),
+            ),
           ),
         ),
       )

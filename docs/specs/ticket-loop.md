@@ -367,9 +367,9 @@ The owner does these steps. `docs/host.md` gets them.
 ### The spec close
 
 - The dispatcher calls `settleSpecs` (`platform/tickets/spec-close.ts`) at the start of each tick. It takes each closed list whose spec is not settled, reads the sub-issues of the spec, and decides.
-- The state is on the list (`spec_close_state`, migration 0057): null (not tried), `commented` (the comment is posted, the close is not), `closed`, `kept`, `blocked`. `closed` and `kept` end the work. The others try again at the next tick. So a restart or a second tick adds no second comment and no second close.
+- The state is on the list (`spec_close_state`, migration 0057): null (not tried), `commented` (the comment is posted, the close is not), `closed`, `kept`, `blocked`. `closed` ends the work. `kept` ends it one hour after the list closed, because GitHub closes a sub-issue a moment after its merge. The others try again at the next tick. So a restart or a second tick adds no second comment and no second close.
 - The writes use the token of `pr.open` (Contents and Pull requests: write). GitHub lists "update an issue" and "create an issue comment" under Issues: write or Pull requests: write. No data says which one suffices for an App token. The first live close is the proof.
-- On a 403 the service logs "The App needs Issues (write) to close spec #N" once (the log of a tick drops a line that the last tick said), keeps the message in `spec_close_note`, and tries again at each tick. The owner adds Issues: write to the App, and the next tick closes the spec.
+- On a 403 the service logs "The App needs Issues (write) to close spec #N" once (a tick does not repeat the note of the last tick), keeps the message in `spec_close_note`, and tries again at each tick. The owner adds Issues: write to the App, and the next tick closes the spec.
 - A spec with no sub-issue, or with more than 100, stays open.
 
 ## 10. Test strategy
