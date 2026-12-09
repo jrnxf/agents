@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { z } from "zod"
 
-import { issueLabel } from "./triggers"
+import { defineAgent } from "./agent"
+import { issueLabel, tickets, type Trigger } from "./triggers"
 
 const trigger = issueLabel({
   label: "ready-for-builder",
@@ -84,18 +86,77 @@ describe("issueLabel", () => {
 
   // Bug: the agent also reads this label in its tickets trigger. The owner
   // labels a spec or one of its tickets, and the label starts a run here and
-  // a ticket run too, so two runs do one task.
-  test("the label on a spec or on a ticket of a spec starts nothing", () => {
-    const cases: [string, unknown, Parameters<typeof select>[1]][] = [
-      ["a spec", labeled({ subIssues: 3 }), {}],
+  // a ticket run too, so two runs do one task. And an agent with no tickets
+  // trigger drops the same issues, so no run ever takes them.
+  test("a spec or a ticket starts no run only when the same agent takes the tickets of the repository", () => {
+    const shapes: [string, unknown][] = [
+      ["a spec", labeled({ subIssues: 3 })],
       [
         "a ticket",
         labeled({ parent: "https://api.github.com/repos/acme/shop/issues/6" }),
-        {},
       ],
     ]
-    for (const [name, body, options] of cases) {
-      expect([name, select(body, options)]).toEqual([name, null])
+    const agent = (triggers: Trigger[]) =>
+      defineAgent({
+        id: "builder",
+        description: "Builds.",
+        model: "haiku",
+        pool: "api",
+        triggers: [issueLabel({ label: "ready-for-builder" }), ...triggers],
+        tools: [],
+        budget: { usdPerMonth: 10, atBudget: "queue" },
+        limits: { maxTurns: 40 },
+        workspace: {},
+        result: z.object({ sentence: z.string(), url: z.string() }),
+        title: () => "Build",
+        prompt: () => "Build.",
+      })
+    const selectOf = (built: ReturnType<typeof agent>, body: unknown) => {
+      const [trigger] = built.triggers
+      if (trigger?.kind !== "webhook") throw new Error("no webhook trigger")
+      return trigger.select?.({
+        event: "issues",
+        body,
+        receivedAt: new Date("2026-12-05T10:00:00Z"),
+        ownerLogin: "owner",
+      })
+    }
+    const ticketAgents: [string, ReturnType<typeof agent>][] = [
+      [
+        "tickets of the repository",
+        agent([
+          tickets({ label: "ready-for-builder", repositories: ["Acme/Shop"] }),
+        ]),
+      ],
+      [
+        "tickets of each repository",
+        agent([tickets({ label: "ready-for-builder" })]),
+      ],
+    ]
+    const runAgents: [string, ReturnType<typeof agent>][] = [
+      ["no tickets trigger", agent([])],
+      [
+        "tickets of another repository",
+        agent([
+          tickets({ label: "ready-for-builder", repositories: ["acme/other"] }),
+        ]),
+      ],
+    ]
+    for (const [shape, body] of shapes) {
+      for (const [name, built] of ticketAgents) {
+        expect([shape, name, selectOf(built, body)]).toEqual([
+          shape,
+          name,
+          null,
+        ])
+      }
+      for (const [name, built] of runAgents) {
+        expect([shape, name, selectOf(built, body)]).toEqual([
+          shape,
+          name,
+          expect.objectContaining({ issue: 7, repository: "acme/shop" }),
+        ])
+      }
     }
   })
 })
