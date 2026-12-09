@@ -425,7 +425,7 @@ function resolvePolicy(
       fail(
         id,
         `policy["${name}"]`,
-        'the tool needs the owner at each call, so it must be "ask"',
+        'the tool needs the owner at each call, so it must be "ask". For ticket runs, tickets({ openPullRequestsWithoutCard }) names the repositories where pr.open needs no card',
       )
     }
     policy[name] = rule

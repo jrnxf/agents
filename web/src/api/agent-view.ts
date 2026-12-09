@@ -101,7 +101,14 @@ export function triggerRows(
         key,
         kind: "event",
         label: "Tickets",
-        detail: `An approved ticket list of ${trigger.repositories === null ? "any repository of the GitHub App" : trigger.repositories.join(", ")} starts a run for each ready ticket.`,
+        detail: [
+          `An approved ticket list of ${trigger.repositories === null ? "any repository of the GitHub App" : trigger.repositories.join(", ")} starts a run for each ready ticket.`,
+          trigger.openPullRequestsWithoutCard.length === 0
+            ? ""
+            : `On ${trigger.openPullRequestsWithoutCard.join(", ")}, the run opens its pull request with no card. You still merge it.`,
+        ]
+          .filter(Boolean)
+          .join(" "),
       }
     }
     return {
@@ -339,6 +346,11 @@ export type WorkspaceCard = {
   branch: string
   /** The rule of the call that opens the PR of a run. Null: the agent opens none. */
   pullRequest: "auto" | "ask" | null
+  /**
+   * The repositories where a ticket run opens its PR with no card (ticket
+   * loop spec 5.5). Empty unless the rule is "ask".
+   */
+  pullRequestCleared: string[]
   /** The highest network level of a run of the agent. */
   maxNetwork: "none" | "limited" | "full"
   /** The hosts that the agent file adds to level `limited`. */
@@ -370,6 +382,14 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
     repository: workspace.repository,
     branch: workspace.branch,
     pullRequest: workspace.pullRequest,
+    pullRequestCleared:
+      workspace.pullRequest === "ask"
+        ? entry.triggers.flatMap((trigger) =>
+            trigger.kind === "tickets"
+              ? trigger.openPullRequestsWithoutCard
+              : [],
+          )
+        : [],
     maxNetwork: workspace.maxNetwork,
     // A host that the agent file names twice shows once.
     hosts: [...new Set(workspace.egress)],

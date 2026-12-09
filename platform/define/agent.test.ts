@@ -168,6 +168,29 @@ describe("defineAgent", () => {
     ).toContain("result.url")
   })
 
+  // Bug: a typo in the repositories with no pull request card clears no
+  // repository, and the owner thinks the card is gone.
+  test("a tickets trigger clears only a repository that it names", () => {
+    expect(
+      failure(() =>
+        tickets({
+          label: "ready-for-builder",
+          repositories: ["example/project"],
+          openPullRequestsWithoutCard: ["example/projet"],
+        }),
+      ),
+    ).toContain("example/projet is not in repositories")
+    // With no repositories, no list can catch the typo.
+    expect(
+      failure(() =>
+        tickets({
+          label: "ready-for-builder",
+          openPullRequestsWithoutCard: ["example/projet"],
+        }),
+      ),
+    ).toContain("it needs repositories")
+  })
+
   // Bug: a label on an issue of one repository starts a run in a clone of
   // another, and its pull request closes an issue of that other one.
   test("an issueLabel trigger names only the repository of the workspace", () => {

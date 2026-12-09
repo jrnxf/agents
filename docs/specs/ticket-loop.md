@@ -19,7 +19,7 @@ The owner wants the platform to work through tickets with little hand-holding.
 
 The ticket loop is a success when all of these are true:
 
-1. An approved list of tickets on the pilot repository ends with one merged pull request for each ticket. The owner did nothing but approve the list, approve each `pr.open`, review and merge.
+1. An approved list of tickets on the pilot repository ends with one merged pull request for each ticket. The owner did nothing but approve the list, approve each `pr.open` (none on a cleared repository, section 5.5), review and merge.
 2. No ticket runs that the owner did not approve in its current form.
 3. A crash of the service at any moment starts no second run for a ticket, and strands no ticket.
 4. No pull request closes an issue other than its own ticket.
@@ -116,7 +116,7 @@ Read on `origin/main` at `6a423fd`, unless a branch is named.
 | 4 | Dispatcher | Claims a ticket and makes its run, in one transaction | Not built |
 | 5 | Coding agent | One run at a time. The service clones the repository | Clone on `build/m4-repo` |
 | 6 | Coding agent | Code and tests in the sandbox | On `main` |
-| 7 | Owner | Approves `pr.open` (`ask` in the pilot) | Approvals and push on `main` |
+| 7 | Owner | Approves `pr.open`, except on a cleared repository (section 5.5) | Approvals and push on `main`. The clearing is built |
 | 8 | Service | `pr.open` pushes the branch and opens the pull request. The service writes `Closes #n` | Not built |
 | 9 | GitHub | The repository's checks run on the pull request | Works today |
 | 10 | Owner | Reviews and merges | Works today |
@@ -130,7 +130,7 @@ The owner stays in the loop at four gates:
 |---|---|
 | The spec and the tickets | Intent comes from the owner. `/to-tickets` asks about the breakdown before it files anything |
 | The approved list | It sets what the loop may do. Without it, a later edit of a ticket would inherit the approval |
-| `pr.open`, in the pilot only | Code of the pull request runs in the repository's workflows. The gate goes away for one repository after the owner checks those workflows (section 5.5) |
+| `pr.open`, on a repository that is not cleared | Code of the pull request runs in the repository's workflows. The gate goes away for one repository after the owner checks those workflows (section 5.5) |
 | The merge | A deploy runs from `main`, so a merge cannot be undone |
 
 ## 5. Design
@@ -255,7 +255,8 @@ The loop waits for the owner's merges. Only the first wave of tickets runs while
 
 - One repository: `jrnxf/kb`.
 - One live run for the loop. A claim in state `running` blocks the next claim, also while its run is `queued` for budget or `waiting` for an approval.
-- `pr.open` is `ask`. It turns `auto` for one repository only after the owner checks that repository's workflows and its Workers Builds previews on `agent/*` branches (section 9). The approval card already shows the files that the service computed (coding agent spec 6.7).
+- `pr.open` is `ask`. It opens with no card for one repository only after the owner checks that repository's workflows and its Workers Builds previews on `agent/*` branches (section 9). The approval card already shows the files that the service computed (coding agent spec 6.7).
+- Built (2026-12-09): `tickets({ label, repositories, openPullRequestsWithoutCard: ["owner/name"] })` clears a repository. The first one to clear is `jrnxf/kb`, in a separate change to the ticket agent. Evidence: in round 1, the owner approved 3 of 3 `pr.open` cards with no note. The cards cost 10m11s and held the one run slot, and ticket #112 waited 11m40s with no blocker. On a cleared repository, the service approves the card of a ticket run itself: the handler still gets the imported commit and the target of the card, and opens the pull request from that commit only (coding agent spec 6.7). The agent `policy` stays `ask`, and `defineAgent` still rejects `"auto"` for `pr.open`. These still ask: a run that is not a ticket run, a ticket run on a repository that is not cleared, and the rerun card of a call that a crash cut, whose result is not known. The merge stays the owner's gate.
 - The coding agent's budget uses `atBudget: "queue"` (the owner's pick). New runs wait for the next budget window. A live run can still stop and ask at the global ceiling or a pool cap (budget queue).
 - One GitHub App serves the whole platform, installed on all repositories of the owner (the owner's pick of 2026-12-02 in pull request 39, confirmed on 2026-12-03). The agent's trigger names the repositories of the loop, and the service refuses a list for a repository that the trigger does not name. Each token the service asks for names one repository and only the permissions of its use (narrow token).
 - Built (after coding agent spec 6.15): the ticket agent may have no fixed `workspace.repository`. A ticket run then clones the repository of its list, which the trigger names. An agent with a fixed repository may name only that repository in its trigger, and one repository has one ticket agent. A queued ticket run keeps its repository in `runs.repository`.
@@ -311,7 +312,7 @@ What the loop changes:
 | The approval | A ticket runs only in the form that the owner approved | Pinned revision and blockers (5.1). The input is the pinned text |
 | The label switch | A label from another account starts nothing | The actor check (5.2) |
 | Issues | A pull request of the loop closes its own ticket only | The service writes the line, and `pr.open` refuses a keyword from the model (5.7) |
-| The API token | It can read lists and answer cards. So it can start runs: an approve or a release makes the dispatcher claim tickets. It can do this only for a list or a card that the service already made, never for issues of its own choice. It cannot propose a list, approve a tool call, or read a run | Its routes are only those of section 8. In the pilot, `pr.open` still asks the owner, so a run started with a stolen token writes nothing to GitHub without the owner. The token approval risk (section 14) |
+| The API token | It can read lists and answer cards. So it can start runs: an approve or a release makes the dispatcher claim tickets. It can do this only for a list or a card that the service already made, never for issues of its own choice. It cannot propose a list, approve a tool call, or read a run | Its routes are only those of section 8. `pr.open` still asks the owner on a repository that is not cleared, so a run started with a stolen token writes nothing to GitHub there without the owner. On a cleared repository it can open a pull request of an approved ticket, and nothing merges without the owner. The token approval risk (section 14) |
 | Other repositories | A run writes to its ticket's repository only | Each token names one repository (narrow token), and the trigger names the repositories of the loop (5.5) |
 
 ## 7. Platform surface
