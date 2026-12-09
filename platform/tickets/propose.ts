@@ -6,9 +6,11 @@ import pLimit from "p-limit"
 
 import {
   insertTicketList,
+  replacePendingItems,
   type NewTicketItem,
   type TicketList,
   type TicketListProposer,
+  type TicketPick,
 } from "../db/tickets"
 import { ticketAgentOf, type Registry } from "../registry"
 import {
@@ -17,6 +19,7 @@ import {
   type IssueRead,
   type TicketReader,
 } from "./github"
+import { ticketRevision } from "./revision"
 
 import type { Db } from "../db/pool"
 import type { Agent } from "../define"
@@ -254,22 +257,29 @@ async function readAll(
   return read
 }
 
-/**
- * Reads the issues, applies the refusal rules, stores the list as `pending`
- * and sends one push. It throws when GitHub or the database fails. A push
- * that fails goes to the log, as the list is stored and the console shows it.
- */
-export async function proposeTicketList(
-  deps: ProposeDeps,
+type Built =
+  | { built: false; reasons: string[] }
+  | {
+      built: true
+      agent: Agent
+      /** Lower case: one spelling for every list. */
+      repository: string
+      /** In list order, with no pick yet. */
+      items: NewTicketItem[]
+    }
+
+// Reads the issues and applies the refusal rules (spec 5.1 steps 1 to 3).
+async function buildItems(
+  deps: Pick<ProposeDeps, "registry" | "reader">,
   request: ProposeRequest,
-): Promise<ProposeResult> {
+): Promise<Built> {
   const early = requestReasons(request)
-  if (early.length > 0) return { proposed: false, reasons: early }
+  if (early.length > 0) return { built: false, reasons: early }
 
   const named = ticketAgentOf(deps.registry, request.repository)
   if (named === undefined) {
     return {
-      proposed: false,
+      built: false,
       reasons: [
         `No agent has a tickets trigger that names ${request.repository}.`,
       ],
@@ -334,19 +344,59 @@ export async function proposeTicketList(
       `${names[0]} waits on itself through ${names.join(" → ")}, so it can never run.`,
     )
   }
-  if (reasons.length > 0) return { proposed: false, reasons }
+  if (reasons.length > 0) return { built: false, reasons }
+  return {
+    built: true,
+    agent: named.agent,
+    repository,
+    items: request.order === "blockers" ? blockerOrder(items, inList) : items,
+  }
+}
 
-  const ordered =
-    request.order === "blockers" ? blockerOrder(items, inList) : items
+// The tickets with the pick of the router, when the agent has one. A ticket
+// in `kept` with the same title and body keeps its pick.
+async function withPicks(
+  deps: Pick<ProposeDeps, "pickModel">,
+  built: { agent: Agent; repository: string; items: NewTicketItem[] },
+  kept: ReadonlyMap<string, TicketPick> = new Map(),
+): Promise<NewTicketItem[]> {
+  if (deps.pickModel === undefined || built.agent.modelPick === undefined) {
+    return built.items
+  }
+  const fresh = built.items.filter(
+    (item) => !kept.has(ticketRevision(item.title, item.body)),
+  )
+  const picked = new Map(
+    (
+      await pickTickets(deps.pickModel, built.agent, built.repository, fresh)
+    ).map((item) => [item.issueNumber, item.pick]),
+  )
+  return built.items.map((item) => {
+    const pick =
+      kept.get(ticketRevision(item.title, item.body)) ??
+      picked.get(item.issueNumber)
+    return pick === undefined ? item : { ...item, pick }
+  })
+}
+
+/**
+ * Reads the issues, applies the refusal rules, stores the list as `pending`
+ * and sends one push. It throws when GitHub or the database fails. A push
+ * that fails goes to the log, as the list is stored and the console shows it.
+ */
+export async function proposeTicketList(
+  deps: ProposeDeps,
+  request: ProposeRequest,
+): Promise<ProposeResult> {
+  const built = await buildItems(deps, request)
+  if (!built.built) return { proposed: false, reasons: built.reasons }
+  const { repository, items } = built
   const proposedBy = request.proposedBy ?? "owner"
   const list = await insertTicketList(deps.db, {
     repository,
     specIssue: request.specIssue,
     proposedBy,
-    items:
-      deps.pickModel === undefined || named.agent.modelPick === undefined
-        ? ordered
-        : await pickTickets(deps.pickModel, named.agent, repository, ordered),
+    items: await withPicks(deps, built),
   })
   if (deps.channel) {
     await deps.channel
@@ -367,4 +417,52 @@ export async function proposeTicketList(
       })
   }
   return { proposed: true, list }
+}
+
+export type RefreshResult =
+  | { refreshed: true; list: TicketList }
+  /** The owner answered the list, or another change came first. */
+  | { refreshed: false; reasons: string[] }
+
+/**
+ * Puts these issues in a pending list in place, with the same refusal rules
+ * as a propose (spec 5.1.1). The list keeps its id, its version goes up, and
+ * no push goes out: the owner has the push of the propose. A ticket with the
+ * same title and body keeps its pick. It throws when GitHub or the database
+ * fails.
+ */
+export async function refreshTicketList(
+  deps: ProposeDeps,
+  list: TicketList,
+  issues: readonly number[],
+): Promise<RefreshResult> {
+  const built = await buildItems(deps, {
+    repository: list.repository,
+    specIssue: list.specIssue,
+    issues,
+    order: "blockers",
+  })
+  if (!built.built) return { refreshed: false, reasons: built.reasons }
+  const kept = new Map<string, TicketPick>()
+  for (const item of list.items) {
+    if (item.model === null || item.effort === null) continue
+    if (item.modelPickId === null) continue
+    kept.set(item.revision, {
+      model: item.model,
+      effort: item.effort,
+      modelPickId: item.modelPickId,
+    })
+  }
+  const stored = await replacePendingItems(
+    deps.db,
+    list,
+    await withPicks(deps, built, kept),
+  )
+  if (stored === null) {
+    return {
+      refreshed: false,
+      reasons: [`The list ${list.id} is no longer pending at its version.`],
+    }
+  }
+  return { refreshed: true, list: stored }
 }

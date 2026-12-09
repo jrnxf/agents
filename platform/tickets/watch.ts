@@ -5,7 +5,10 @@
 //
 // 1. The sub_issues webhook schedules `proposeSpec` 15s after the last change
 //    of the spec (platform/triggers/webhook.ts). It reads the spec once and
-//    proposes at once.
+//    proposes at once. When the service list of the spec is still pending,
+//    it puts the open sub-issues of now in that same list instead: the list
+//    keeps its id, and no second push goes out. /to-tickets can write the
+//    tickets slowly, so a sub-issue can come after the list.
 // 2. Each dispatcher tick runs `watchTickets`, the fallback for a delivery
 //    that never came. It proposes a spec after 2 ticks in a row with the same
 //    open sub-issues.
@@ -18,13 +21,17 @@ import {
   seeSpec,
   specsWithLists,
 } from "../db/ticket-watches"
+import { pendingServiceList, type TicketList } from "../db/tickets"
 import { ticketAgentOf, type Registry } from "../registry"
 import { maxIssuesPerRead, type ShapeRead, type ShapesRead } from "./github"
-import { proposeTicketList, TicketReadError } from "./propose"
+import {
+  proposeTicketList,
+  refreshTicketList,
+  TicketReadError,
+} from "./propose"
 import { readyLabelReason, readyLabels } from "./ready"
 
 import type { Db } from "../db/pool"
-import type { TicketList } from "../db/tickets"
 import type { PickModel } from "../model-pick/router"
 import type { NotificationChannel } from "../notify/channel"
 import type { TicketReader } from "./github"
@@ -50,6 +57,8 @@ export type WatchDeps = {
 export type WatchReport = {
   /** The lists that the service proposed. */
   proposed: TicketList[]
+  /** The pending lists that got the sub-issues of now, in place. */
+  refreshed: TicketList[]
 }
 
 function describeError(error: unknown): string {
@@ -69,7 +78,7 @@ type Watched = {
 
 /** One tick of the watch. It throws only when the database fails. */
 export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
-  const report: WatchReport = { proposed: [] }
+  const report: WatchReport = { proposed: [], refreshed: [] }
   const watched = new Map<string, Watched>()
   function entry(name: string): Watched {
     const key = name.toLowerCase()
@@ -121,7 +130,7 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
       { key, label: repository.label, open: openLists },
       read,
       new Set(watchedHere),
-      { quiet: quietTicks },
+      { quiet: quietTicks, refresh: false },
       report,
     )
   }
@@ -132,13 +141,14 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
  * The propose that a sub_issues webhook scheduled: one read of the spec, and
  * a list at once when it qualifies. The same checks as a tick apply, so a
  * spec with a list in any state, or one that propose refused with the same
- * sub-issues, gets no new list. It throws only when the database fails.
+ * sub-issues, gets no new list. A pending service list of the spec gets its
+ * open sub-issues in place. It throws only when the database fails.
  */
 export async function proposeSpec(
   deps: WatchDeps,
   spec: { repository: string; specIssue: number },
 ): Promise<WatchReport> {
-  const report: WatchReport = { proposed: [] }
+  const report: WatchReport = { proposed: [], refreshed: [] }
   const found = ticketAgentOf(deps.registry, spec.repository)
   if (found === undefined) return report
   let read: ShapesRead
@@ -164,7 +174,7 @@ export async function proposeSpec(
     },
     read,
     new Set([spec.specIssue]),
-    { quiet: 0 },
+    { quiet: 0, refresh: true },
     report,
   )
   return report
@@ -213,8 +223,11 @@ async function checkSpecs(
   repository: { key: string; label: string; open: Set<string> },
   read: ShapesRead,
   watched: ReadonlySet<number>,
-  /** The quiet ticks that a set of sub-issues needs. */
-  wait: { quiet: number },
+  /**
+   * `quiet`: the quiet ticks that a set of sub-issues needs. `refresh`: a
+   * pending service list of a spec gets its open sub-issues in place.
+   */
+  wait: { quiet: number; refresh: boolean },
   report: WatchReport,
 ): Promise<void> {
   const { db } = deps
@@ -241,6 +254,9 @@ async function checkSpecs(
     // by itself.
     if (listed.has(specIssue)) {
       if (watched.has(specIssue)) await dropSpecWatch(db, key, specIssue)
+      if (wait.refresh) {
+        await refreshSpec(deps, { key, specIssue, subIssues }, report)
+      }
       continue
     }
     const watch = await seeSpec(db, key, specIssue, subIssues)
@@ -296,6 +312,56 @@ async function checkSpecs(
     repository.open.add(key)
     report.proposed.push(result.list)
   }
+}
+
+// Puts the open sub-issues of a spec in its pending service list, when they
+// differ from its tickets. An approved, denied or closed list, or one that
+// the owner proposed, stays as it is.
+async function refreshSpec(
+  deps: WatchDeps,
+  spec: { key: string; specIssue: number; subIssues: number[] },
+  report: WatchReport,
+): Promise<void> {
+  const list = await pendingServiceList(deps.db, spec.key, spec.specIssue)
+  if (list === null) return
+  const now = new Set(spec.subIssues)
+  if (
+    list.items.length === now.size &&
+    list.items.every((item) => now.has(item.issueNumber))
+  ) {
+    return
+  }
+  const name = `${spec.key}#${spec.specIssue}`
+  let result: Awaited<ReturnType<typeof refreshTicketList>>
+  try {
+    result = await refreshTicketList(
+      {
+        db: deps.db,
+        registry: deps.registry,
+        reader: deps.reader,
+        ...(deps.pickModel === undefined ? {} : { pickModel: deps.pickModel }),
+        log: deps.log,
+      },
+      list,
+      spec.subIssues,
+    )
+  } catch (error) {
+    if (!(error instanceof TicketReadError)) throw error
+    deps.log(error.message)
+    return
+  }
+  if (!result.refreshed) {
+    deps.log(
+      `The pending list ${list.id} of ${name} keeps its tickets: ${result.reasons.join(" ")}`,
+    )
+    return
+  }
+  deps.log(
+    `The pending list ${list.id} of ${name} now holds ${result.list.items
+      .map((item) => `#${item.issueNumber}`)
+      .join(", ")}.`,
+  )
+  report.refreshed.push(result.list)
 }
 
 // A refusal holds until the set of sub-issues changes. The owner gets one
