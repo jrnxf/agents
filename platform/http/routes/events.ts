@@ -1,4 +1,14 @@
 import {
+  lastEventId,
+  sseResponse,
+  streamSession,
+  type EndState,
+  type EventLog,
+  type LoggedEvent,
+  type SseStream,
+} from "@jrnxf/agents/chat/server"
+
+import {
   getRun,
   listLiveRuns,
   readEventLog,
@@ -10,30 +20,20 @@ import {
   type TicketChangeKind,
 } from "../../tickets/changes"
 import { HttpError, type Route, type RouteContext } from "../router"
-import { sseResponse, type SseStream } from "../sse"
 import { toolLimitSec, toolOutputFormat } from "../tool-output"
 import { uuidPattern } from "./runs"
 
-import type { PlatformEvent, StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
 
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
 import type { Executor, ExecutorNotice } from "../../runs/executor"
+import type { LiveBuffer } from "../../runs/live-buffer"
 import type {
-  LiveBuffer,
-  OpenBlock,
-  OpenToolOutput,
-} from "../../runs/live-buffer"
-import type {
-  ApiClock,
   ApiLiveFrame,
   ApiLiveRun,
-  ApiLogged,
-  ApiRunDelta,
-  ApiRunEnd,
   ApiStepStart,
   ApiToolInput,
-  ApiToolOutput,
 } from "../api-types"
 
 export type EventRouteDeps = {
@@ -44,10 +44,8 @@ export type EventRouteDeps = {
   keepaliveMs: number
 }
 
-// A page, so a run with a long log does not load into memory at once.
+// The events of one read of the log.
 const replayPage = 500
-
-type EndState = ApiRunEnd["state"]
 
 function endState(state: RunRecord["state"]): EndState | null {
   return state === "succeeded" || state === "failed" || state === "cancelled"
@@ -55,21 +53,16 @@ function endState(state: RunRecord["state"]): EndState | null {
     : null
 }
 
-// The client sends the id of the last event it got. The header is the
-// standard way (a browser sets it when it connects again). The query parameter
-// is for a client that cannot set a header.
-function lastEventId({ request, url }: RouteContext): number {
-  const raw =
-    request.headers.get("Last-Event-ID") ?? url.searchParams.get("lastEventId")
-  if (raw === null || raw === "") return 0
-  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+function lastSeq({ request }: RouteContext): number {
+  const seq = lastEventId(request)
+  if (seq === null) {
     throw new HttpError(
       400,
       "bad_request",
       "Last-Event-ID must be the whole number of an event.",
     )
   }
-  return Number(raw)
+  return seq
 }
 
 type ThreadOf = (
@@ -148,30 +141,67 @@ function logError(what: string) {
   }
 }
 
-// The two streams read in this order: subscribe and buffer, then read the
-// stored state, then send it, then send the buffer and follow. What the read
-// missed is in the buffer, and what both have is sent one time.
-function streamRun(
-  deps: EventRouteDeps,
-  runId: string,
-  after: number,
-  stream: SseStream,
-): Promise<void> {
-  const { db, executor, liveBuffer, registry } = deps
-  const buffered: ExecutorNotice[] = []
-  let following = false
-  let lastSent = after
-  // Set from the run row, before the replay sends the first step.start.
-  let agentId = ""
-  // The blocks that the client knows as ended. A delta of such a block is
-  // late, and its text is already in the step.end event.
-  const ended = new Set<number>()
+/**
+ * The event log of one run, for the chat stream: the run table, the live
+ * buffer and the notices of the executor.
+ */
+function runEventLog(deps: EventRouteDeps, runId: string): EventLog {
+  const { db, executor, liveBuffer } = deps
+  return {
+    // All runs, filtered here: the listener also hears the state changes,
+    // which the per-run listener does not.
+    follow: (listener) =>
+      executor.subscribeAll((notice) => {
+        if (notice.type === "event") {
+          if (notice.runId !== runId) return
+          listener({ type: "event", event: notice.event, at: notice.at })
+        } else if (notice.type === "state" && notice.run.id === runId) {
+          const state = endState(notice.run.state)
+          if (state !== null) listener({ type: "end", state })
+        }
+      }),
+    open: () => ({
+      block: liveBuffer.block(runId),
+      toolOutputs: liveBuffer.toolOutputs(runId),
+    }),
+    async replay(afterSeq) {
+      const run = await getRun(db, runId)
+      if (run === null) return null
+      return {
+        end: endState(run.state),
+        events: readPages(db, runId, afterSeq),
+      }
+    },
+  }
+}
 
-  // What the current definition of the tool adds to a frame: the format of
-  // a tool step, and the time limit of a call.
-  function withFormat(
-    event: StoredEvent,
-  ): StoredEvent | ApiStepStart | ApiToolInput {
+// A page at a time, so a run with a long log does not load into memory at
+// once.
+async function* readPages(
+  db: Db,
+  runId: string,
+  afterSeq: number,
+): AsyncGenerator<LoggedEvent> {
+  let after = afterSeq
+  for (;;) {
+    const page = await readEventLog(db, runId, {
+      afterSeq: after,
+      limit: replayPage,
+    })
+    yield* page
+    const last = page.at(-1)
+    if (last === undefined || page.length < replayPage) return
+    after = last.event.seq
+  }
+}
+
+// What the current definition of the tool adds to a frame: the format of a
+// tool step, and the time limit of a call.
+function toolFields(
+  registry: Registry,
+  agentId: string,
+): (event: StoredEvent) => StoredEvent | ApiStepStart | ApiToolInput {
+  return (event) => {
     const agent = registry.getAgent(agentId)
     if (event.type === "step.start" && event.kind === "tool") {
       return { ...event, output: toolOutputFormat(agent, event.toolName) }
@@ -182,118 +212,6 @@ function streamRun(
     }
     return event
   }
-
-  // `loggedAt`: the time that the log took a stored event. The notice of a
-  // live event carries it. The time of the send is only a fallback.
-  function sendEvent(event: PlatformEvent, loggedAt?: Date): void {
-    if ("seq" in event) {
-      if (event.seq <= lastSent) return
-      lastSent = event.seq
-      if (event.type === "step.end") ended.add(event.step)
-      const logged: ApiLogged = {
-        loggedAt: (loggedAt ?? new Date()).getTime(),
-      }
-      const data = { ...withFormat(event), ...logged }
-      stream.send({ event: event.type, data, id: event.seq })
-    } else if (ended.has(event.step)) {
-      return
-    } else if (event.type === "tool.output") {
-      const data: ApiToolOutput = {
-        type: event.type,
-        step: event.step,
-        toolUseId: event.toolUseId,
-        text: event.text,
-        ...(event.cut ? { cut: true as const } : {}),
-      }
-      stream.send({ event: event.type, data })
-    } else {
-      const data: ApiRunDelta = {
-        type: event.type,
-        step: event.step,
-        text: event.text,
-      }
-      stream.send({ event: event.type, data })
-    }
-  }
-
-  function end(state: EndState): void {
-    const data: ApiRunEnd = { type: "end", state }
-    stream.send({ event: "end", data })
-    stream.close()
-  }
-
-  function handle(notice: ExecutorNotice): void {
-    if (notice.type === "event") {
-      if (notice.runId === runId) sendEvent(notice.event, notice.at)
-    } else if (notice.type === "state" && notice.run.id === runId) {
-      const state = endState(notice.run.state)
-      if (state !== null) end(state)
-    }
-  }
-
-  // All runs, filtered here: the listener also hears the state changes,
-  // which the per-run listener does not.
-  const stop = executor.subscribeAll((notice) => {
-    if (following) handle(notice)
-    else buffered.push(notice)
-  })
-  stream.onClose(stop)
-  // The state is read below, after the subscribe: a run that ends between
-  // the route's 404 check and the subscribe still ends this stream, because
-  // finalAtStart sees it. A row passed in from the route would miss that.
-  // Read now, in the same turn as the subscribe: no notice can come between.
-  const open: OpenBlock | null = liveBuffer.block(runId)
-  const outputs: OpenToolOutput[] = liveBuffer.toolOutputs(runId)
-
-  const clock: ApiClock = { type: "clock", now: Date.now() }
-  stream.send({ event: clock.type, data: clock })
-
-  return (async () => {
-    const run = await getRun(db, runId)
-    if (run === null) return stream.close()
-    agentId = run.agentId
-    // A final state here means the log is complete when it is read below.
-    const finalAtStart = endState(run.state)
-
-    for (;;) {
-      const page = await readEventLog(db, runId, {
-        afterSeq: lastSent,
-        limit: replayPage,
-      })
-      for (const { event, at } of page) sendEvent(event, at)
-      if (page.length < replayPage) break
-    }
-
-    // The block of a client that connects in the middle of it. The replay
-    // may have ended the block, and then its text is in the step.end event.
-    if (open !== null && !ended.has(open.step)) {
-      const data: ApiRunDelta = {
-        type: open.kind === "text" ? "text.delta" : "thinking.delta",
-        step: open.step,
-        text: open.text,
-        snapshot: true,
-      }
-      stream.send({ event: data.type, data })
-    }
-    // The output so far of each tool call that runs now, for the same reason.
-    for (const output of outputs) {
-      if (ended.has(output.step)) continue
-      const data: ApiToolOutput = {
-        type: "tool.output",
-        step: output.step,
-        toolUseId: output.toolUseId,
-        text: output.text,
-        snapshot: true,
-        ...(output.cut ? { cut: true as const } : {}),
-      }
-      stream.send({ event: data.type, data })
-    }
-
-    // No await between the drain and the switch, so nothing slips in.
-    following = true
-    for (const notice of buffered.splice(0)) handle(notice)
-    if (finalAtStart !== null) end(finalAtStart)
-  })()
 }
 
 function streamLive(
@@ -372,10 +290,18 @@ function streamLive(
 
 export function eventRoutes(deps: EventRouteDeps): Route[] {
   const threadOf = createThreadOf(deps.db)
-  const options = (what: string) => ({
-    keepaliveMs: deps.keepaliveMs,
-    onError: logError(what),
-  })
+  function open(
+    context: RouteContext,
+    what: string,
+    write: (stream: SseStream) => Promise<void>,
+  ): Response {
+    const options = {
+      server: context.server,
+      keepaliveMs: deps.keepaliveMs,
+      onError: logError(what),
+    }
+    return sseResponse(context.request, options, write)
+  }
   return [
     {
       method: "GET",
@@ -387,9 +313,10 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
         if (found === null) {
           throw new HttpError(404, "not_found", `No run with id "${id}".`)
         }
-        const after = lastEventId(context)
-        return sseResponse(context, options("run"), (stream) =>
-          streamRun(deps, id, after, stream),
+        const after = lastSeq(context)
+        const decorate = toolFields(deps.registry, found.agentId)
+        return open(context, "run", (stream) =>
+          streamSession(runEventLog(deps, id), { after, decorate }, stream),
         )
       },
     },
@@ -397,9 +324,7 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
       method: "GET",
       path: "/api/events",
       handler: (context) =>
-        sseResponse(context, options("live"), (stream) =>
-          streamLive(deps, threadOf, stream),
-        ),
+        open(context, "live", (stream) => streamLive(deps, threadOf, stream)),
     },
   ]
 }
