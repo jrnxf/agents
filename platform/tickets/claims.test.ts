@@ -306,7 +306,7 @@ test("a blocker that closed with no merge asks the owner once, and a release let
     {
       title: "Release 2 dependents, or cancel them?",
       body: "acme/shop#5 closed as not planned. acme/shop waits on it.",
-      url: "/",
+      url: `/#ticket-card-${card?.id}`,
     },
   ])
 
