@@ -55,7 +55,7 @@ import {
 import { localDay, type ResultLink, type Run, type RunStatus } from "@/api/view"
 import { useOptionalHandoffDialog } from "@/app/handoff-dialog-state"
 import { useLive } from "@/app/live-runs"
-import { CodeSpans } from "@/components/run/code-spans"
+import { CodeSpans } from "@/components/chat/code-spans"
 import { levelLabel, ResultIcon, StatusIcon } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {

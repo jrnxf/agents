@@ -16,6 +16,7 @@ import {
   type IssueRead,
   type TicketReader,
 } from "./github"
+import { ticketListUrl } from "./notices"
 
 import type { Db } from "../db/pool"
 import type { Agent } from "../define"
@@ -313,7 +314,7 @@ export async function proposeTicketList(
       .send({
         title: `Approve ${plural(items.length, "ticket")} for ${repository}?`,
         body: `Spec issue #${request.specIssue}.`,
-        url: "/",
+        url: ticketListUrl(list.id),
       })
       .catch((error: unknown) => {
         deps.log?.(

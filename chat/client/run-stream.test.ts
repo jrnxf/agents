@@ -3,10 +3,8 @@ import { describe, expect, test } from "bun:test"
 import {
   LIVE_OUTPUT_CHARS,
   initialRunView,
-  parseRunFrame,
   reconnectAction,
   reduceRunView,
-  resumeUrl,
   type RunStreamFrame,
   type RunView,
 } from "./run-stream"
@@ -1189,38 +1187,6 @@ describe("reduceRunView end", () => {
     expect(view.ended).toBe(true)
     expect(view.openStep).toBeNull()
     expect(view.steps.map((s) => s.status)).toEqual(["stopped"])
-  })
-})
-
-describe("parseRunFrame", () => {
-  test("a stored event gets its seq id", () => {
-    const frame = parseRunFrame("run.start", JSON.stringify(runStart))
-    expect(frame?.id).toBe(1)
-    expect(frame?.data.type).toBe("run.start")
-  })
-
-  test("a delta has no id, so it never moves the resume point", () => {
-    const frame = parseRunFrame(
-      "text.delta",
-      JSON.stringify({ type: "text.delta", step: 1, text: "a" }),
-    )
-    expect(frame?.id).toBeUndefined()
-  })
-
-  test("bad JSON or a body with no type gives null", () => {
-    expect(parseRunFrame("run.start", "{nope")).toBeNull()
-    expect(parseRunFrame("run.start", "[]")).toBeNull()
-    expect(parseRunFrame("run.start", '{"a":1}')).toBeNull()
-  })
-})
-
-describe("resumeUrl", () => {
-  test("a manual reconnect passes the last seq", () => {
-    expect(resumeUrl("/api/runs/abc/events", 12)).toBe(
-      "/api/runs/abc/events?lastEventId=12",
-    )
-    // The first connection has no query.
-    expect(resumeUrl("/api/runs/abc/events", 0)).toBe("/api/runs/abc/events")
   })
 })
 

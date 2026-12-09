@@ -392,8 +392,13 @@ type FollowUpRequest = {
 //   "attachment_limit", "attachment_taken".
 // 503: Podman failed the copy, as for a retry.
 
-// POST /api/runs/:id/steer. 200 SteerRunResponse, as today.
+// POST /api/runs/:id/steer. 200 SteerRunResponse.
 type SteerRunRequest = { text: string; attachments?: string[] }
+// 404: no run. 400: an empty or long text. 409 with the code "not_live" for
+//   a run that takes no message now: queued, ended, or left in `running`
+//   with no process. The page then sends the message as a follow-up when
+//   the run has ended. The codes "in_flight" and "files_gone" come only from
+//   Send now, below.
 // The start, the follow-up and the steer claim their attachments in the
 // transaction of the send (5.5): 400 for an id twice, 409 "attachment_taken"
 // for an id that is removed or that another send claimed, 409

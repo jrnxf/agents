@@ -8,7 +8,7 @@ import {
 import { ChevronDownIcon, TimerIcon } from "lucide-react"
 import * as React from "react"
 
-import { Meter } from "./status"
+import { Meter } from "./meter"
 import { WrapToggle } from "./wrap-toggle"
 import { Button } from "@/components/ui/button"
 import {

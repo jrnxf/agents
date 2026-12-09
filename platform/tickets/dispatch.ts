@@ -13,6 +13,7 @@
 import {
   claimTicket,
   closeEndedTicketList,
+  hasLiveIssueRun,
   listOpenPullRequestClaims,
   listTicketClaims,
   listTicketLists,
@@ -296,11 +297,24 @@ export async function dispatchTickets(
     report.statuses.set(list.id, statuses)
     const ready: TicketItem[] = []
     for (const item of open) {
-      const status = ticketStatus(
+      let status = ticketStatus(
         item,
         read.issues.get(item.issueNumber) ?? null,
         context,
       )
+      // A run that the issue label trigger started before the issue joined
+      // the list still works on it. The ticket waits for it to end, so one
+      // label never runs two at once (spec 5.2.1).
+      if (
+        status.kind === "ready" &&
+        (await hasLiveIssueRun(db, repository, item.issueNumber))
+      ) {
+        status = {
+          kind: "waiting",
+          reason:
+            "An issue label run of this issue is still live. The ticket waits until it ends.",
+        }
+      }
       statuses.set(item.issueNumber, status)
       if (status.kind === "ready") ready.push(item)
       if (status.kind !== "changed") continue
