@@ -399,6 +399,76 @@ export async function ticketListRepository(
   return row?.repository ?? null
 }
 
+/**
+ * True when the issue is a ticket that the loop can still run: it is in a
+ * pending or approved list, not left out or stopped, and has no claim that
+ * ended (done or released). The issue label trigger leaves such an issue to
+ * the loop, so one label never starts two runs (spec 5.2.1).
+ */
+export async function isOpenTicket(
+  db: Db,
+  repository: string,
+  issueNumber: number,
+): Promise<boolean> {
+  const key = repository.toLowerCase()
+  const [row] = await run(
+    db.orm
+      .select({ listId: ticketListItems.listId })
+      .from(ticketListItems)
+      .innerJoin(ticketLists, eq(ticketLists.id, ticketListItems.listId))
+      .where(
+        and(
+          sql`lower(${ticketLists.repository}) = ${key}`,
+          inArray(ticketLists.state, ["pending", "approved"]),
+          eq(ticketListItems.issueNumber, issueNumber),
+          isNull(ticketListItems.cancelledAt),
+          isNull(ticketListItems.stoppedAt),
+          notExists(
+            db.orm
+              .select({ one: sql`1` })
+              .from(ticketClaims)
+              .where(
+                and(
+                  sql`lower(${ticketClaims.repository}) = ${key}`,
+                  eq(ticketClaims.issueNumber, issueNumber),
+                  inArray(ticketClaims.state, ["done", "released"]),
+                ),
+              ),
+          ),
+        ),
+      )
+      .limit(1),
+  )
+  return row !== undefined
+}
+
+/**
+ * True when an issue label run of the issue is live: queued, running or
+ * waiting (M4 6.13). Only the issue label trigger sets the issue of a run.
+ * The dispatcher does not claim such a ticket until that run ends, so one
+ * label never starts two runs (spec 5.2.1).
+ */
+export async function hasLiveIssueRun(
+  db: Db,
+  repository: string,
+  issueNumber: number,
+): Promise<boolean> {
+  const [row] = await run(
+    db.orm
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          sql`lower(${runs.repository}) = ${repository.toLowerCase()}`,
+          eq(runs.issueNumber, issueNumber),
+          inArray(runs.state, ["queued", "running", "waiting"]),
+        ),
+      )
+      .limit(1),
+  )
+  return row !== undefined
+}
+
 async function itemsOf(
   db: Db,
   listIds: readonly string[],

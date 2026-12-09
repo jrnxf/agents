@@ -11,6 +11,7 @@ import { createHmac } from "node:crypto"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { getRun, moveRun } from "../db/runs"
+import { insertTicketList } from "../db/tickets"
 import { claimDelivery } from "../db/triggers"
 import { startServer, type HttpServer } from "../http/server"
 import { createExecutor, type Executor } from "../runs/executor"
@@ -683,6 +684,51 @@ describe("an issue label", () => {
       issue: 7,
       groupKey: "issue:acme/shop#7",
     })
+  })
+
+  // Bug: a ticket of an approved list has no parent issue, so its shape says
+  // "lone issue". The owner's label starts a run here, and the dispatcher
+  // claims the ticket too: two runs and two pull requests (spec 5.2.1).
+  test("the label on a ticket of an open list starts no run and says why", async () => {
+    const list = await insertTicketList(db, {
+      repository: "acme/shop",
+      specIssue: 1,
+      items: [
+        {
+          issueNumber: 8,
+          nodeId: "I_8",
+          title: "Ticket 8",
+          body: "Do it.",
+          blockedBy: [],
+        },
+      ],
+    })
+    const body = JSON.stringify({
+      action: "labeled",
+      label: { name: "ready-for-builder" },
+      issue: { number: 8, title: "Ticket 8", body: "Do it.", state: "open" },
+      repository: { full_name: "Acme/Shop" },
+      sender: { login: "owner" },
+    })
+    const lines: string[] = []
+    const send = (delivery: string) =>
+      receive(
+        "github",
+        body,
+        { "x-github-delivery": delivery, "x-github-event": "issues" },
+        { ownerLogin: "owner", log: (line) => lines.push(line) },
+      )
+    const before = await runCount("label-agent")
+    expect((await send("label-ticket-1")).kind).toBe("ignored")
+    expect(await runCount("label-agent")).toBe(before)
+    expect(lines.join("\n")).toContain("ticket of an open ticket list")
+
+    // Left out of the list, the issue is the owner's to run by label again.
+    await db.query(
+      "UPDATE ticket_list_items SET cancelled_at = now() WHERE list_id = $1",
+      [list.id],
+    )
+    expect((await send("label-ticket-2")).kind).toBe("started")
   })
 })
 
