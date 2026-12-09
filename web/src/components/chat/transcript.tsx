@@ -1,8 +1,11 @@
 import {
   skillCall,
   type ApprovalCardState,
+  type ChatFile,
+  type ChatItem,
+  type CoreItem,
   type ReplyTurn,
-  type Turn,
+  type TurnItem,
 } from "@jrnxf/agents/chat/client"
 import { LoaderCircleIcon } from "lucide-react"
 import * as React from "react"
@@ -27,56 +30,17 @@ import { cn } from "@/lib/utils"
 
 import type { RegisterAnchor } from "./anchors"
 
-/** A file that a message of the user sent. */
-export type ChatFile = {
-  id: string
-  name: string
-  kind: "image" | "file"
-  bytes: number
-  /** The host removed its bytes. */
-  removed?: true
-  /**
-   * An object URL of the image in this browser. A message that the host did
-   * not take yet shows the image from it, with no wait for the network.
-   */
-  preview?: string
-}
-
-/** A line between two parts of the chat, as the start of a run. */
-export type MarkerItem = { type: "marker"; id: string; text: string }
-
-/**
- * A message of the user. `note` says why the model did not get the message.
- */
-export type UserItem = {
-  type: "user"
-  id: string
-  text: string
-  note?: string
-  /** The files that the message sent, in order. Unset for none. */
-  files?: ChatFile[]
-}
-
-/**
- * One model call and its tool calls. `failedStep` is in the turn. `past`
- * marks a turn of an earlier part of the chat: it shows no live card.
- */
-export type TurnItem = {
-  type: "turn"
-  id: string
-  turn: Turn
-  failedStep: number | null
-  past?: true
-}
-
-/** The kinds that the transcript shows with no renderer of the host. */
-export type CoreItem = MarkerItem | UserItem | TurnItem
-
-/**
- * An item of the transcript. A host adds kinds of its own, each with a
- * renderer. `marker`, `user` and `turn` have the shapes above.
- */
-export type ChatItem = { type: string; id: string }
+// The item shapes are chat client data (@jrnxf/agents/chat/client), so a
+// host builds them with `sessionItems` and no React.
+export type {
+  ChatFile,
+  ChatItem,
+  CoreItem,
+  EventItem,
+  MarkerItem,
+  TurnItem,
+  UserItem,
+} from "@jrnxf/agents/chat/client"
 
 export type RendererProps<I extends ChatItem> = {
   item: I
@@ -87,7 +51,9 @@ export type RendererProps<I extends ChatItem> = {
 /**
  * The second seam: a part for each kind of item, by its `type`. A renderer
  * for `marker` or `user` replaces the default part. Turns always group into
- * the reply of the agent, so `turn` takes no renderer.
+ * the reply of the agent, so `turn` takes no renderer. A run that failed with
+ * no failed step is an item of the host too, as `{ type: "failure" }` with
+ * its renderer, placed after the last step of the run.
  */
 export type Renderers<I extends ChatItem> = {
   [K in Exclude<I["type"], "turn">]?: React.ComponentType<
@@ -233,6 +199,8 @@ function UserMessage({
  * where the host will show it, in the same shape.
  */
 export type Outgoing = {
+  /** Unique in the list, as the id of the draft. */
+  id: string
   text: string
   /** The skill that the text calls, from the composer. */
   skill: string | null
@@ -281,10 +249,14 @@ export function Transcript<I extends ChatItem>({
   active: boolean
   /** Receives the buttons of each item that has some, for a pinned bar. */
   registerAnchor?: RegisterAnchor
-  /** What shows after the turns, as the hold of a queued run. */
+  /**
+   * What shows after the turns, as the hold of a queued run. A failure of a
+   * run is an item of the host, with its renderer, so it keeps its place
+   * when more items come after it.
+   */
   tail?: React.ReactNode
-  /** A message on its way, after everything else. */
-  outgoing?: Outgoing
+  /** The messages on their way, in order, after everything else. */
+  outgoing?: readonly Outgoing[]
   /** The name of the transcript for a screen reader. */
   label?: string
   className?: string
@@ -340,21 +312,21 @@ export function Transcript<I extends ChatItem>({
           </ConversationItem>
         ))}
         {tail && <ConversationItem id="tail">{tail}</ConversationItem>}
-        {outgoing !== undefined && (
-          <ConversationItem id="outgoing">
+        {outgoing?.map((message) => (
+          <ConversationItem key={message.id} id={`outgoing-${message.id}`}>
             <UserMessage
-              text={outgoing.text}
-              {...(outgoing.files.length > 0 ? { files: outgoing.files } : {})}
+              text={message.text}
+              {...(message.files.length > 0 ? { files: message.files } : {})}
               fileParts={files}
               skills={
-                outgoing.skill === null
+                message.skill === null
                   ? skills
-                  : new Set([...skills, outgoing.skill])
+                  : new Set([...skills, message.skill])
               }
-              failure={outgoing.failure}
+              failure={message.failure}
             />
           </ConversationItem>
-        )}
+        ))}
         {thinkingAlone && (
           <ConversationItem id="thinking">
             <Message from="assistant">

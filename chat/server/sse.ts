@@ -9,8 +9,11 @@ export type SseFrame = {
   event: string
   /** Sent as one JSON line. */
   data: unknown
-  /** The `id:` line. The client sends the last one back as Last-Event-ID. */
-  id?: number
+  /**
+   * The `id:` line. The client sends the last one back as Last-Event-ID. A
+   * host whose cursor is a string sends the string.
+   */
+  id?: string | number
 }
 
 export type SseStream = {

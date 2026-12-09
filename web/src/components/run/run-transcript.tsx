@@ -244,7 +244,7 @@ export function RunTranscript({
         skills={skills}
         files={FILES}
         failure={turnFailure}
-        outgoing={outgoing}
+        outgoing={outgoing === undefined ? undefined : [outgoing]}
         label="Run transcript"
         {...rest}
       />

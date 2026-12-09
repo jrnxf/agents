@@ -128,13 +128,13 @@ describe("reduceSessionView", () => {
     expect(view.sending.map((draft) => draft.id)).toEqual(["d2"])
   })
 
-  // Bug: a queued draft that leaves the queue with no message (the owner
-  // removed it) keeps a later sent draft of the same text in "sending" for
-  // ever.
-  test("a queued draft that left the queue with no message does not hold a later draft of its text", () => {
+  // Bug: a queued draft that the owner removed keeps a later sent draft of
+  // the same text in "sending" for ever.
+  test("a queued draft that the owner removed does not hold a later draft of its text", () => {
     const view = play([
       { type: "sent", draft: { id: "d1", text: "hi" } },
       frame({ type: "session", ...idle, queued: [{ id: "q1", text: "hi" }] }),
+      { type: "removed", id: "q1" },
       frame({ type: "session", ...idle, queued: [] }),
       { type: "sent", draft: { id: "d2", text: "hi" } },
       event("5", { type: "user.message", text: "hi" }),
@@ -154,6 +154,36 @@ describe("reduceSessionView", () => {
       event("5", { type: "user.message", text: "hi" }),
     ])
     expect(view.sending.map((draft) => draft.id)).toEqual(["d2"])
+  })
+
+  // Bug: a queued message that a turn took shows nowhere, neither in the
+  // queue nor in the transcript, until the host writes it. A host can write
+  // two queued messages as one.
+  test("a draft that left the queue for a turn shows as sending until its message comes", () => {
+    const queued = play([
+      { type: "sent", draft: { id: "d1", text: "one" } },
+      { type: "sent", draft: { id: "d2", text: "two" } },
+      frame({
+        type: "session",
+        ...idle,
+        state: "running",
+        queued: [
+          { id: "q1", text: "one" },
+          { id: "q2", text: "two" },
+        ],
+      }),
+    ])
+    expect(queued.sending).toEqual([])
+    const drained = play(
+      [frame({ type: "session", ...idle, state: "running", queued: [] })],
+      queued,
+    )
+    expect(drained.sending.map((draft) => draft.text)).toEqual(["one", "two"])
+    const written = play(
+      [event("5", { type: "user.message", text: "one\n\ntwo" })],
+      drained,
+    )
+    expect(written.sending).toEqual([])
   })
 
   // Bug: after the host rewrites the history, the page shows the old steps
