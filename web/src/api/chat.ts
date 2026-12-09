@@ -248,9 +248,12 @@ export function chatTranscript(input: {
         ...(own ? {} : { link: linkOf(run) }),
       })
     }
+    // A retried run that still loads holds the copied steps back too, so
+    // they do not show and then go when it loads.
     const retriedAbove =
       run.retryOf !== null &&
-      shown.some((other) => other.run.id === run.retryOf)
+      (shown.some((other) => other.run.id === run.retryOf) ||
+        missing?.get(run.retryOf) === "loading")
     if (own) {
       items.push(
         ...part.items.filter(
