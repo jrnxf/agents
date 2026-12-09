@@ -28,6 +28,7 @@ import {
 import { EventEmitter } from "node:events"
 
 import { createDb, type Db } from "../db/pool"
+import { proposeTask, type ProposeJob } from "../db/ticket-watches"
 import {
   listJobLockers,
   readHeartbeat,
@@ -41,6 +42,7 @@ import {
   dispatchTickets,
   type DispatchDeps,
 } from "../tickets/dispatch"
+import { proposeSpec } from "../tickets/watch"
 import {
   crontabFor,
   handleSlot,
@@ -83,7 +85,7 @@ export type TriggerOptions = {
    */
   tickets?: Pick<
     DispatchDeps,
-    "reader" | "specs" | "executor" | "ownerLogin" | "channel"
+    "reader" | "specs" | "executor" | "ownerLogin" | "channel" | "pickModel"
   >
   log?: (message: string) => void
 }
@@ -144,6 +146,11 @@ export async function startTriggers(
   // The messages of the last tick. A tick logs a message only when the last
   // one did not, so a lasting state gives one line, not one each minute.
   let lastSaid = new Set<string>()
+  // A propose that a webhook scheduled runs beside the worker too, as it
+  // reads GitHub and can ask the model router. It waits for the tick in
+  // hand, and a tick waits for it, so two of them never propose one spec
+  // at once.
+  let proposing: Promise<void> = Promise.resolve()
 
   const stop = (): Promise<void> => {
     stopped ??= (async () => {
@@ -153,6 +160,7 @@ export async function startTriggers(
         await runner?.stop()
       } finally {
         await dispatching
+        await proposing
         await queueDb.close()
         // The last heartbeat is the moment of the stop, so a short stop
         // shows no gap to the next start. A start that failed has stored no
@@ -206,6 +214,29 @@ export async function startTriggers(
             payload,
           )
         },
+        [proposeTask]: (payload) => {
+          if (!tickets || stopped) return
+          const job = payload as ProposeJob
+          const tick = dispatching
+          proposing = proposing
+            .then(() => tick)
+            .then(() =>
+              proposeSpec(
+                { db, registry, log, ...tickets },
+                {
+                  repository: job.repository,
+                  specIssue: job.specIssue,
+                },
+              ),
+            )
+            .then(
+              () => undefined,
+              (error: unknown) =>
+                log(
+                  `The propose of ${job.repository}#${job.specIssue} failed: ${describeError(error)}`,
+                ),
+            )
+        },
         [DISPATCH_TASK]: () => {
           if (!tickets || dispatching || stopped) return
           const said = new Set<string>()
@@ -213,12 +244,15 @@ export async function startTriggers(
             said.add(message)
             if (!lastSaid.has(message)) log(message)
           }
-          dispatching = dispatchTickets({
-            db,
-            registry,
-            log: quiet,
-            ...tickets,
-          })
+          dispatching = proposing
+            .then(() =>
+              dispatchTickets({
+                db,
+                registry,
+                log: quiet,
+                ...tickets,
+              }),
+            )
             .then(
               () => undefined,
               (error: unknown) =>

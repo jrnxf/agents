@@ -22,6 +22,7 @@ import {
   type AttachmentSweeper,
 } from "./attachments/sweep"
 import { loadConfig, type Env } from "./config"
+import { createCanceller } from "./controls/cancel"
 import { migrate } from "./db/migrate"
 import { createDb, ping, type Db } from "./db/pool"
 import {
@@ -290,6 +291,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
             executor,
             ownerLogin: config.githubOwnerLogin,
             channel,
+            pickModel,
           }
         : undefined
     if (
@@ -349,6 +351,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         executor,
         webhookSecrets: config.webhookSecrets,
         ownerLogin: config.githubOwnerLogin,
+        ...(tickets === undefined
+          ? {}
+          : { tickets: { canceller: createCanceller({ db, executor }) } }),
         log,
       }
       relay = startRelayPuller({

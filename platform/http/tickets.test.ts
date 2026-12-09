@@ -66,6 +66,9 @@ const reader: TicketReader = {
   async openPullRequests() {
     return []
   },
+  async readShapes() {
+    return { labeled: [], issues: new Map() }
+  },
   async readIssues(_repository, numbers) {
     return new Map(
       numbers.map((number): [number, IssueRead] => [

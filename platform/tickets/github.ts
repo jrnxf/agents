@@ -101,6 +101,35 @@ export type OpenTicketPullRequest = {
   headRefName: string
 }
 
+/** An open sub-issue of a spec, in the order of its spec on GitHub. */
+export type SubIssueRead = { number: number; state: "OPEN" | "CLOSED" }
+
+/**
+ * The shape of an issue (spec 5.2.1): its labels, its parent, and its
+ * sub-issues. The service reads it to find a spec and to check a lone issue.
+ */
+export type ShapeRead = {
+  number: number
+  state: "OPEN" | "CLOSED"
+  labels: string[]
+  /** As in `IssueRead`. */
+  labeledBy: ReadonlyMap<string, string | null>
+  /** The number of the parent issue, or null for an issue with no parent. */
+  parent: number | null
+  /** The first sub-issues, in the order of the spec on GitHub. */
+  subIssues: SubIssueRead[]
+  /** All sub-issues, as GitHub counts them. More than `subIssues` holds. */
+  subIssueCount: number
+}
+
+/** The shapes of one read of a repository. */
+export type ShapesRead = {
+  /** The open issues that carry one of the labels, each one once. */
+  labeled: ShapeRead[]
+  /** The issues asked for by number. A missing issue is null. */
+  issues: Map<number, ShapeRead | null>
+}
+
 /** The read behind propose, the dispatcher and a retry. Tests pass a fake. */
 export type TicketReader = {
   /**
@@ -128,6 +157,15 @@ export type TicketReader = {
     repository: string,
     branches: readonly string[],
   ): Promise<OpenTicketPullRequest[]>
+  /**
+   * Reads, in one query, the open issues of one repository that carry one of
+   * the labels, and the issues of the numbers. It throws when GitHub fails.
+   */
+  readShapes(
+    repository: string,
+    labels: readonly string[],
+    numbers: readonly number[],
+  ): Promise<ShapesRead>
 }
 
 /**
@@ -174,6 +212,72 @@ const issueFields = `
   }
   subIssues(first: 1) { totalCount }
   blockedBy(first: ${blockerPage}) { ${blockerFields} }`
+
+// The most sub-issues of one shape read. A list takes no more tickets.
+export const subIssuePage = maxIssuesPerRead
+// The most open issues of one label in one read. GitHub allows 100.
+const labeledPage = 100
+
+const shapeFields = `
+  number state
+  labels(first: ${labelPage}) { nodes { name } }
+  labelEvents: timelineItems(last: ${labelEventPage}, itemTypes: [LABELED_EVENT]) {
+    nodes { ... on LabeledEvent { label { name } actor { login } } }
+  }
+  parent { number }
+  subIssues(first: ${subIssuePage}) { totalCount nodes { number state } }`
+
+// Each alias `lN` lists the open issues with the label `$lN`, and each `sN`
+// reads the issue of `$sN`. One alias for each label, as no data says
+// whether the `labels` filter of GitHub takes any label or each label.
+function shapesQuery(labels: number, numbers: number): string {
+  const variables = [
+    ...Array.from({ length: labels }, (_, i) => `$l${i}: String!`),
+    ...Array.from({ length: numbers }, (_, i) => `$s${i}: Int!`),
+  ]
+  const fields = [
+    ...Array.from(
+      { length: labels },
+      (_, i) =>
+        `l${i}: issues(states: OPEN, labels: [$l${i}], first: ${labeledPage}) { nodes { ${shapeFields} } }`,
+    ),
+    ...Array.from(
+      { length: numbers },
+      (_, i) => `s${i}: issue(number: $s${i}) { ${shapeFields} }`,
+    ),
+  ]
+  return `query TicketShapes($owner: String!, $name: String!, ${variables.join(", ")}) {
+  repository(owner: $owner, name: $name) { ${fields.join("\n")} }
+}`
+}
+
+type RawShape = {
+  number: number
+  state: "OPEN" | "CLOSED"
+  labels: { nodes: ({ name: string } | null)[] } | null
+  labelEvents?: NonNullable<RawIssue>["labelEvents"]
+  parent?: { number: number } | null
+  subIssues?: {
+    totalCount: number
+    nodes?: ({ number: number; state: "OPEN" | "CLOSED" } | null)[]
+  } | null
+} | null
+
+function toShape(raw: NonNullable<RawShape>): ShapeRead {
+  return {
+    number: raw.number,
+    state: raw.state,
+    labels: (raw.labels?.nodes ?? []).flatMap((label) =>
+      label ? [label.name] : [],
+    ),
+    labeledBy: labeledBy(raw),
+    parent: raw.parent?.number ?? null,
+    subIssues: (raw.subIssues?.nodes ?? []).flatMap((node) =>
+      node ? [{ number: node.number, state: node.state }] : [],
+    ),
+    subIssueCount: raw.subIssues?.totalCount ?? 0,
+  }
+}
 
 // Each alias `iN` reads the issue of `$nN`, and each `pN` the pull request of
 // `$pN`.
@@ -288,9 +392,9 @@ function toCloser(blocker: NonNullable<RawBlocker>): Closer | null {
 }
 
 // The newest event is the last node, so a later add wins.
-function labeledBy(
-  issue: NonNullable<RawIssue>,
-): ReadonlyMap<string, string | null> {
+function labeledBy(issue: {
+  labelEvents?: NonNullable<RawIssue>["labelEvents"]
+}): ReadonlyMap<string, string | null> {
   const adds = new Map<string, string | null>()
   for (const event of issue.labelEvents?.nodes ?? []) {
     const name = event?.label?.name
@@ -473,7 +577,59 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
     return read
   }
 
+  async function readShapes(
+    repository: string,
+    labels: readonly string[],
+    numbers: readonly number[],
+  ): Promise<ShapesRead> {
+    const named = [...new Set(labels)]
+    const asked = [...new Set(numbers)]
+    const read: ShapesRead = { labeled: [], issues: new Map() }
+    if (named.length === 0 && asked.length === 0) return read
+    if (asked.length > maxIssuesPerRead) {
+      throw new Error(
+        `One read takes ${maxIssuesPerRead} issues at most, not ${asked.length}.`,
+      )
+    }
+    const [owner, name] = repository.split("/")
+    const variables: Record<string, unknown> = { owner, name }
+    for (const [index, label] of named.entries()) variables[`l${index}`] = label
+    for (const [index, number] of asked.entries())
+      variables[`s${index}`] = number
+    const { data, errors } = await graphql.query(
+      repository,
+      ticketReadPermissions,
+      shapesQuery(named.length, asked.length),
+      variables,
+    )
+    checkErrors(errors, repository)
+    const found = (
+      data as {
+        repository?: Record<
+          string,
+          RawShape | { nodes?: RawShape[] } | null | undefined
+        >
+      } | null
+    )?.repository
+    if (!found) throw new Error(`GitHub gave no repository ${repository}.`)
+    const seen = new Set<number>()
+    for (const index of named.keys()) {
+      const list = found[`l${index}`] as { nodes?: RawShape[] } | null
+      for (const node of list?.nodes ?? []) {
+        if (node === null || seen.has(node.number)) continue
+        seen.add(node.number)
+        read.labeled.push(toShape(node))
+      }
+    }
+    for (const [index, number] of asked.entries()) {
+      const node = found[`s${index}`] as RawShape | undefined
+      read.issues.set(number, node ? toShape(node) : null)
+    }
+    return read
+  }
+
   return {
+    readShapes,
     async readIssues(repository, numbers) {
       return (await readTick(repository, numbers, [])).issues
     },

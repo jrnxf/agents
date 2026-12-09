@@ -6,8 +6,12 @@ import pLimit from "p-limit"
 
 import {
   insertTicketList,
+  replacePendingItems,
   type NewTicketItem,
+  type PinnedBlocker,
   type TicketList,
+  type TicketListProposer,
+  type TicketPick,
 } from "../db/tickets"
 import { ticketAgentOf, type Registry } from "../registry"
 import {
@@ -17,6 +21,7 @@ import {
   type TicketReader,
 } from "./github"
 import { ticketListUrl } from "./notices"
+import { ticketRevision } from "./revision"
 
 import type { Db } from "../db/pool"
 import type { Agent } from "../define"
@@ -87,6 +92,13 @@ export type ProposeRequest = {
   specIssue: number
   /** In list order. */
   issues: readonly number[]
+  /**
+   * `blockers`: each ticket comes after its blockers in the list, and else
+   * keeps its place in `issues`. The default keeps `issues` as given.
+   */
+  order?: "given" | "blockers"
+  /** The default is `owner`. The dispatcher proposes as `service`. */
+  proposedBy?: TicketListProposer
 }
 
 /** GitHub failed, so propose could not read the issues. */
@@ -203,6 +215,34 @@ export function blockerRings(blockers: Map<number, number[]>): number[][] {
   return rings
 }
 
+/**
+ * The tickets with each one after its blockers in the list. A ticket keeps
+ * its place among the tickets that can come next. The list has no ring, as
+ * propose refuses one first.
+ */
+export function blockerOrder<T extends { issueNumber: number }>(
+  items: readonly T[],
+  blockers: ReadonlyMap<number, readonly number[]>,
+): T[] {
+  const placed = new Set<number>()
+  const left = [...items]
+  const ordered: T[] = []
+  while (left.length > 0) {
+    const index = left.findIndex((item) =>
+      (blockers.get(item.issueNumber) ?? []).every(
+        (blocker) =>
+          placed.has(blocker) || !left.some((o) => o.issueNumber === blocker),
+      ),
+    )
+    // A ring keeps the rest in the given order.
+    const [next] = left.splice(index === -1 ? 0 : index, 1)
+    if (next === undefined) break
+    placed.add(next.issueNumber)
+    ordered.push(next)
+  }
+  return ordered
+}
+
 async function readAll(
   reader: TicketReader,
   repository: string,
@@ -219,22 +259,29 @@ async function readAll(
   return read
 }
 
-/**
- * Reads the issues, applies the refusal rules, stores the list as `pending`
- * and sends one push. It throws when GitHub or the database fails. A push
- * that fails goes to the log, as the list is stored and the console shows it.
- */
-export async function proposeTicketList(
-  deps: ProposeDeps,
+type Built =
+  | { built: false; reasons: string[] }
+  | {
+      built: true
+      agent: Agent
+      /** Lower case: one spelling for every list. */
+      repository: string
+      /** In list order, with no pick yet. */
+      items: NewTicketItem[]
+    }
+
+// Reads the issues and applies the refusal rules (spec 5.1 steps 1 to 3).
+async function buildItems(
+  deps: Pick<ProposeDeps, "registry" | "reader">,
   request: ProposeRequest,
-): Promise<ProposeResult> {
+): Promise<Built> {
   const early = requestReasons(request)
-  if (early.length > 0) return { proposed: false, reasons: early }
+  if (early.length > 0) return { built: false, reasons: early }
 
   const named = ticketAgentOf(deps.registry, request.repository)
   if (named === undefined) {
     return {
-      proposed: false,
+      built: false,
       reasons: [
         `No agent has a tickets trigger that names ${request.repository}.`,
       ],
@@ -299,21 +346,68 @@ export async function proposeTicketList(
       `${names[0]} waits on itself through ${names.join(" → ")}, so it can never run.`,
     )
   }
-  if (reasons.length > 0) return { proposed: false, reasons }
+  if (reasons.length > 0) return { built: false, reasons }
+  return {
+    built: true,
+    agent: named.agent,
+    repository,
+    items: request.order === "blockers" ? blockerOrder(items, inList) : items,
+  }
+}
 
+// The tickets with the pick of the router, when the agent has one. A ticket
+// in `kept` with the same title and body keeps its pick.
+async function withPicks(
+  deps: Pick<ProposeDeps, "pickModel">,
+  built: { agent: Agent; repository: string; items: NewTicketItem[] },
+  kept: ReadonlyMap<string, TicketPick> = new Map(),
+): Promise<NewTicketItem[]> {
+  if (deps.pickModel === undefined || built.agent.modelPick === undefined) {
+    return built.items
+  }
+  const fresh = built.items.filter(
+    (item) => !kept.has(ticketRevision(item.title, item.body)),
+  )
+  const picked = new Map(
+    (
+      await pickTickets(deps.pickModel, built.agent, built.repository, fresh)
+    ).map((item) => [item.issueNumber, item.pick]),
+  )
+  return built.items.map((item) => {
+    const pick =
+      kept.get(ticketRevision(item.title, item.body)) ??
+      picked.get(item.issueNumber)
+    return pick === undefined ? item : { ...item, pick }
+  })
+}
+
+/**
+ * Reads the issues, applies the refusal rules, stores the list as `pending`
+ * and sends one push. It throws when GitHub or the database fails. A push
+ * that fails goes to the log, as the list is stored and the console shows it.
+ */
+export async function proposeTicketList(
+  deps: ProposeDeps,
+  request: ProposeRequest,
+): Promise<ProposeResult> {
+  const built = await buildItems(deps, request)
+  if (!built.built) return { proposed: false, reasons: built.reasons }
+  const { repository, items } = built
+  const proposedBy = request.proposedBy ?? "owner"
   const list = await insertTicketList(deps.db, {
     repository,
     specIssue: request.specIssue,
-    items:
-      deps.pickModel === undefined || named.agent.modelPick === undefined
-        ? items
-        : await pickTickets(deps.pickModel, named.agent, repository, items),
+    proposedBy,
+    items: await withPicks(deps, built),
   })
   if (deps.channel) {
     await deps.channel
       .send({
         title: `Approve ${plural(items.length, "ticket")} for ${repository}?`,
-        body: `Spec issue #${request.specIssue}.`,
+        body:
+          proposedBy === "service"
+            ? `Spec issue #${request.specIssue}. The service proposed its open sub-issues.`
+            : `Spec issue #${request.specIssue}.`,
         url: ticketListUrl(list.id),
       })
       .catch((error: unknown) => {
@@ -325,4 +419,92 @@ export async function proposeTicketList(
       })
   }
   return { proposed: true, list }
+}
+
+export type RefreshResult =
+  | { refreshed: true; list: TicketList }
+  /** The tickets, their order, text and blockers are as in the list. */
+  | { refreshed: false; unchanged: true }
+  /** A refusal rule, or the owner answered the list, or another change came first. */
+  | { refreshed: false; unchanged: false; reasons: string[] }
+
+function blockerKey(blocker: PinnedBlocker): string {
+  return `${blocker.repository.toLowerCase()}#${blocker.number}`
+}
+
+function sameBlockers(
+  a: readonly PinnedBlocker[],
+  b: readonly PinnedBlocker[],
+): boolean {
+  const left = a.map(blockerKey).toSorted()
+  const right = b.map(blockerKey).toSorted()
+  return (
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  )
+}
+
+// True when the new tickets are the tickets of the list: the same issues in
+// the same order, with the same title, body and blockers.
+function sameItems(list: TicketList, items: readonly NewTicketItem[]): boolean {
+  return (
+    list.items.length === items.length &&
+    list.items.every((old, index) => {
+      const item = items[index]
+      return (
+        item !== undefined &&
+        old.issueNumber === item.issueNumber &&
+        old.revision === ticketRevision(item.title, item.body) &&
+        sameBlockers(old.blockedBy, item.blockedBy)
+      )
+    })
+  )
+}
+
+/**
+ * Puts these issues in a pending list in place, with the same refusal rules
+ * as a propose (spec 5.1.1), when the tickets, their order, text or blockers
+ * differ from the list. The list keeps its id, its version goes up, and no
+ * push goes out: the owner has the push of the propose. A ticket with the
+ * same title and body keeps its pick. It throws when GitHub or the database
+ * fails.
+ */
+export async function refreshTicketList(
+  deps: ProposeDeps,
+  list: TicketList,
+  issues: readonly number[],
+): Promise<RefreshResult> {
+  const built = await buildItems(deps, {
+    repository: list.repository,
+    specIssue: list.specIssue,
+    issues,
+    order: "blockers",
+  })
+  if (!built.built) {
+    return { refreshed: false, unchanged: false, reasons: built.reasons }
+  }
+  if (sameItems(list, built.items)) return { refreshed: false, unchanged: true }
+  const kept = new Map<string, TicketPick>()
+  for (const item of list.items) {
+    if (item.model === null || item.effort === null) continue
+    if (item.modelPickId === null) continue
+    kept.set(item.revision, {
+      model: item.model,
+      effort: item.effort,
+      modelPickId: item.modelPickId,
+    })
+  }
+  const stored = await replacePendingItems(
+    deps.db,
+    list,
+    await withPicks(deps, built, kept),
+  )
+  if (stored === null) {
+    return {
+      refreshed: false,
+      unchanged: false,
+      reasons: [`The list ${list.id} is no longer pending at its version.`],
+    }
+  }
+  return { refreshed: true, list: stored }
 }

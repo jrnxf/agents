@@ -1350,6 +1350,9 @@ export type ApiTicketList = {
   // agent has a tickets trigger for it.
   agentId: string | null
   specIssue: number
+  // "service": the dispatcher proposed the list when the spec got its
+  // sub-issues (ticket loop spec 5.1.1). "owner": the CLI or the API.
+  proposedBy: "owner" | "service"
   state: ApiTicketListState
   // An answer names this version. A stale one gets 409.
   version: number
