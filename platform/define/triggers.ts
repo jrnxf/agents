@@ -336,9 +336,18 @@ export function tickets(options: TicketsOptions = {}): TicketsTrigger {
       'it must be a list of "owner/name"',
     )
   }
+  // With no repositories, no list can check a cleared name, so a typo would
+  // clear nothing in silence.
+  if (repositories === undefined && withoutCard.length > 0) {
+    throw invalid(
+      "tickets",
+      "openPullRequestsWithoutCard",
+      "it needs repositories. Name each cleared repository in repositories too",
+    )
+  }
   const cleared = repositoryKeys("openPullRequestsWithoutCard", withoutCard)
   for (const [index, key] of cleared.entries()) {
-    if (repositories !== undefined && !named.includes(key)) {
+    if (!named.includes(key)) {
       throw invalid(
         "tickets",
         "openPullRequestsWithoutCard",
