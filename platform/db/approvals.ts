@@ -297,10 +297,11 @@ export async function openApprovalsIn(
 /**
  * Stores the approval that the service gives by itself, as an owner approval
  * with its commit and target and one use taken by the call (ticket loop spec
- * 5.5). It opens no card and writes no event, and it holds no wait of the run
- * (it sits in wait 1, which a card may share). So a rerun after a crash takes this row, as it takes an answer of
- * the owner, and publishes the approved commit and not the workspace commit
- * of that time. A call that has its row already gets that row back unchanged.
+ * 5.5). It opens no card and writes no event, and it holds no wait of the run:
+ * it sits at the end of wait 1, because the wait column has no 0, and the next
+ * card still opens at the wait after the last one. So a rerun after a crash
+ * takes this row, as it takes an answer of the owner, and publishes the
+ * approved commit and not the workspace commit of that time. A call that has its row already gets that row back unchanged.
  */
 export async function storeServiceApproval(
   db: Db,
