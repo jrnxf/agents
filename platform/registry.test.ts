@@ -161,9 +161,14 @@ describe("loadRegistry", () => {
 describe("a tickets trigger with no repositories", () => {
   const named = {
     id: "shop-builder",
-    triggers: [tickets({ repositories: ["Acme/Shop"] })],
+    triggers: [
+      tickets({ label: "ready-for-shop-builder", repositories: ["Acme/Shop"] }),
+    ],
   } as unknown as Agent
-  const any = { id: "builder", triggers: [tickets()] } as unknown as Agent
+  const any = {
+    id: "builder",
+    triggers: [tickets({ label: "ready-for-builder" })],
+  } as unknown as Agent
 
   test("a named repository wins, the other repositories go to the agent with none, and a second agent with none fails", () => {
     const registry = { agents: () => [any, named] }
@@ -171,6 +176,7 @@ describe("a tickets trigger with no repositories", () => {
     expect(ticketAgentOf(registry, "acme/blog")).toEqual({
       agent: any,
       repository: "acme/blog",
+      label: "ready-for-builder",
     })
     expect(() => assertOneTicketAgent([any, named])).not.toThrow()
     expect(() =>

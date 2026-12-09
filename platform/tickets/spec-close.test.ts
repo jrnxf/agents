@@ -1,0 +1,279 @@
+// The bug: a spec issue stays open at 3/3 sub-issues done, so the owner closes
+// it by hand (ticket loop spec 9). Or the service closes a spec that has a
+// ticket not planned, comments twice on a spec, or hides that the App lacks
+// the permission. One tick runs against Postgres, with GitHub as fixtures read
+// by the real spec client.
+
+import { afterAll, beforeAll, expect, test } from "bun:test"
+
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import {
+  answerTicketList,
+  getTicketList,
+  insertTicketList,
+} from "../db/tickets"
+import { tickets } from "../define/triggers"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "../testing/postgres"
+import { dispatchTickets } from "./dispatch"
+import {
+  fakeGraphQL,
+  fakeIssueWriter,
+  fakeSpecGraphQL,
+  type FakeSpec,
+} from "./fake-github"
+import { createGitHubSpecClient, createGitHubTicketReader } from "./github"
+import { permissionMessage, settleSpecs } from "./spec-close"
+
+import type { Agent } from "../define"
+
+let postgres: TestPostgres
+let db: Db
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await db.close()
+  await postgres.stop()
+})
+
+// An approved list of one ticket, `specIssue + 1`.
+async function approvedList(specIssue: number) {
+  const list = await insertTicketList(db, {
+    repository: "acme/shop",
+    specIssue,
+    items: [
+      {
+        issueNumber: specIssue + 1,
+        nodeId: `I_${specIssue + 1}`,
+        title: "Ticket",
+        body: "Do the thing.",
+        blockedBy: [],
+      },
+    ],
+  })
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+  })
+  if (!approved.answered) throw new Error(`not approved: ${approved.reason}`)
+  return list
+}
+
+// A list that ended, as `closeEndedTicketList` leaves it.
+async function closedList(specIssue: number): Promise<string> {
+  const list = await approvedList(specIssue)
+  await db.query(
+    "UPDATE ticket_lists SET state = 'closed', closed_at = now() WHERE id = $1",
+    [list.id],
+  )
+  return list.id
+}
+
+function settle(specs: Record<number, FakeSpec>, status = 200) {
+  const writer = fakeIssueWriter(status)
+  const said: string[] = []
+  const run = () =>
+    settleSpecs({
+      db,
+      github: createGitHubSpecClient(fakeSpecGraphQL(specs), writer.client),
+      log: (message) => said.push(message),
+    })
+  return { ...writer, said, run }
+}
+
+const done = (number: number, pullRequest: number) => ({ number, pullRequest })
+const kinds = (calls: { change: object }[]) =>
+  calls.map((call) => Object.keys(call.change)[0])
+
+test("a list that ended with every sub-issue completed gets one comment of its merged pull requests and one close, and a second tick does nothing", async () => {
+  const id = await closedList(10)
+  const github = settle({
+    10: { subIssues: [done(11, 21), done(12, 22), done(13, 22)] },
+  })
+
+  await github.run()
+  expect(github.calls).toEqual([
+    {
+      repository: "acme/shop",
+      number: 10,
+      status: 200,
+      change: {
+        comment: [
+          "Every ticket of this spec is done, so the service closes it.",
+          "",
+          "Merged pull requests:",
+          "",
+          "- #21 Pull request 21 (closes #11)",
+          "- #22 Pull request 22 (closes #12)",
+        ].join("\n"),
+      },
+    },
+    {
+      repository: "acme/shop",
+      number: 10,
+      status: 200,
+      change: { close: "completed" },
+    },
+  ])
+  expect((await getTicketList(db, id))?.specClose).toBe("closed")
+
+  await github.run()
+  expect(github.calls).toHaveLength(2)
+})
+
+test("a spec with a sub-issue closed as not planned stays open, and the console says why", async () => {
+  const id = await closedList(20)
+  const github = settle({
+    20: {
+      subIssues: [
+        done(21, 31),
+        { number: 22, stateReason: "NOT_PLANNED" },
+        { number: 23, state: "OPEN" },
+      ],
+    },
+  })
+
+  await github.run()
+  await github.run()
+  expect(github.calls).toEqual([])
+  const stored = await getTicketList(db, id)
+  expect(stored?.specClose).toBe("kept")
+  expect(stored?.specCloseNote).toBe(
+    "Spec #20 stays open: #22 closed as not planned, #23 is open.",
+  )
+  // The second tick finds the list settled and says nothing more.
+  expect(github.said).toEqual([stored?.specCloseNote ?? ""])
+})
+
+test("the dispatcher tick that ends a list is followed by a tick that settles its spec, and a third does nothing", async () => {
+  const list = await approvedList(30)
+  const writer = fakeIssueWriter()
+  const agent = {
+    id: "coder",
+    triggers: [
+      tickets({ label: "ready-for-builder", repositories: ["acme/shop"] }),
+    ],
+  } as unknown as Agent
+  const tick = () =>
+    dispatchTickets({
+      db,
+      registry: { agents: () => [agent] },
+      reader: createGitHubTicketReader(
+        fakeGraphQL({ 31: { title: "Ticket", labels: ["ready-for-builder"] } }),
+      ),
+      specs: createGitHubSpecClient(
+        fakeSpecGraphQL({ 30: { subIssues: [done(31, 41)] } }),
+        writer.client,
+      ),
+      // The executor stores the run through the claim, and starts nothing.
+      executor: {
+        submitWith: (input, create) =>
+          create({
+            agentId: input.agentId,
+            input: input.input,
+            title: "Ticket run",
+            pool: "api",
+          }),
+      },
+      ownerLogin: "owner",
+      log: () => {},
+    })
+
+  const first = await tick()
+  expect(first.claimed?.issueNumber).toBe(31)
+  await db.query(
+    "UPDATE ticket_claims SET state = 'done', pr_url = 'https://github.com/acme/shop/pull/41' WHERE run_id = $1",
+    [first.claimed?.runId],
+  )
+  expect((await tick()).closed).toEqual([list.id])
+  expect(writer.calls).toEqual([])
+  await tick()
+  expect(kinds(writer.calls)).toEqual(["comment", "close"])
+  await tick()
+  expect(writer.calls).toHaveLength(2)
+})
+
+test("a 403 stores the permission message and keeps the spec open, and a later tick with the permission posts one comment and closes", async () => {
+  const id = await closedList(40)
+  const github = settle({ 40: { subIssues: [done(41, 51)] } }, 403)
+
+  await github.run()
+  const stored = await getTicketList(db, id)
+  expect(github.said).toEqual([permissionMessage(40)])
+  expect(stored?.specClose).toBe("blocked")
+  expect(stored?.specCloseNote).toBe(
+    "The App needs Issues (write) to close spec #40",
+  )
+
+  github.answer.status = 200
+  await github.run()
+  expect(kinds(github.calls.filter((call) => call.status === 200))).toEqual([
+    "comment",
+    "close",
+  ])
+  expect((await getTicketList(db, id))?.specClose).toBe("closed")
+})
+
+test("a sub-issue that GitHub closes a moment after the list ended does not keep the spec open for good, and a 403 is logged once", async () => {
+  const id = await closedList(60)
+  const specs: Record<number, FakeSpec> = {
+    60: { subIssues: [done(61, 71), { number: 62, state: "OPEN" }] },
+  }
+  const github = settle(specs, 403)
+  await github.run()
+  expect((await getTicketList(db, id))?.specClose).toBe("kept")
+
+  specs[60] = { subIssues: [done(61, 71), done(62, 72)] }
+  await github.run()
+  expect((await getTicketList(db, id))?.specClose).toBe("blocked")
+  await github.run()
+  await github.run()
+  expect(
+    github.said.filter((line) => line === permissionMessage(60)),
+  ).toHaveLength(1)
+
+  // End it, so the lists of the next tests share no open work with it.
+  github.answer.status = 200
+  await github.run()
+  expect((await getTicketList(db, id))?.specClose).toBe("closed")
+})
+
+test("a 403 on the close after the comment posted keeps the comment and posts no second one", async () => {
+  const id = await closedList(50)
+  const writes = fakeIssueWriter()
+  const specs = fakeSpecGraphQL({ 50: { subIssues: [done(51, 61)] } })
+  const said: string[] = []
+  const deps = {
+    db,
+    github: createGitHubSpecClient(specs, {
+      // The comment passes, and GitHub refuses the close.
+      writeIssue: (repository, number, change) => {
+        writes.answer.status = "close" in change ? 403 : 200
+        return writes.client.writeIssue(repository, number, change)
+      },
+    }),
+    log: (message: string) => said.push(message),
+  }
+
+  await settleSpecs(deps)
+  expect((await getTicketList(db, id))?.specClose).toBe("commented")
+  expect(said).toEqual([permissionMessage(50)])
+
+  writes.answer.status = 200
+  await settleSpecs({
+    ...deps,
+    github: createGitHubSpecClient(specs, writes.client),
+  })
+  expect(kinds(writes.calls)).toEqual(["comment", "close", "close"])
+  expect((await getTicketList(db, id))?.specClose).toBe("closed")
+})

@@ -38,6 +38,7 @@ import {
   leftOutOf,
   issueUrl,
   listNames,
+  openLinks,
   sameRepository,
   showTickets,
   ticketsModel,
@@ -253,15 +254,24 @@ function QuietLink({ link }: { link: StatusLink }) {
  * when it waits on the owner's answer about another ticket, a green dot
  * when done, and a short dash when it left the list.
  */
-type DotKind = "now" | "later" | "run" | "todo" | "wait" | "done" | "off"
+type DotKind =
+  | "attn"
+  | "now"
+  | "later"
+  | "run"
+  | "todo"
+  | "wait"
+  | "done"
+  | "off"
 
 const dotOf: Record<Kind, DotKind> = {
   done: "done",
   pr: "now",
   running: "run",
+  asking: "attn",
   ready: "todo",
   waiting: "wait",
-  human: "now",
+  human: "attn",
   changed: "now",
   held: "later",
   closed: "now",
@@ -281,6 +291,7 @@ function Dot({ kind, className }: { kind: DotKind; className?: string }) {
         <span
           className={cn(
             "rounded-full",
+            kind === "attn" && "size-2 bg-attn-dot",
             kind === "now" && "size-2 bg-foreground",
             kind === "later" && "size-2 border-[1.5px] border-foreground/45",
             kind === "run" && "live-dot",
@@ -385,9 +396,14 @@ function TreeRow({
   const row = useRowTarget(node.n)
   const title = (
     <>
-      <span className="mr-1.5 font-mono text-xs text-muted-foreground num">
+      <a
+        href={issueUrl(model.list.repository, t.number)}
+        target="_blank"
+        rel="noreferrer"
+        className="mr-1.5 font-mono text-xs text-muted-foreground num underline decoration-muted-foreground/30 underline-offset-3 hover:text-foreground hover:decoration-foreground"
+      >
         #{t.number}
-      </span>
+      </a>
       {t.title}
     </>
   )
@@ -439,6 +455,11 @@ function TreeRow({
       {end}
     </div>
   )
+}
+
+/** The tickets of a list that are not done. A ticket outside the list stays open. */
+function openOf(model: ListModel, ns: number[]) {
+  return ns.filter((n) => model.statuses?.[n]?.kind !== "done")
 }
 
 /** "Also waits on #42": the other blockers of a ticket that sits under one of them. */
@@ -673,10 +694,9 @@ function Later({ n }: { n: number }) {
  * direction when it can.
  */
 function depsCount(model: ListModel, t: ApiTicket) {
-  return {
-    blocks: model.blocksOf(t.number),
-    blockers: model.blockersIn(t.number).length + outsideOf(model, t).length,
-  }
+  // A released blocker outside the list is done.
+  const outside = outsideOf(model, t).filter((b) => !b.released)
+  return openLinks(model, t, outside.length)
 }
 
 function DepsMeta({ t }: { t: ApiTicket }) {
@@ -1349,7 +1369,11 @@ function BlockerQuestion({
 }) {
   const [open, setOpen] = React.useState(false)
   return (
-    <div data-question={q.card.id} className={cn("flex gap-2.5", className)}>
+    <div
+      id={`ticket-card-${q.card.id}`}
+      data-question={q.card.id}
+      className={cn("flex gap-2.5", className)}
+    >
       <CircleAlertIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
       <div className="min-w-0 flex-1">
         <p className="text-[0.8125rem] leading-5 font-medium">{q.headline}</p>
@@ -1398,12 +1422,19 @@ function Row({
       node={node}
       dot={dotOf[s.kind]}
       second={joinLine([
-        s.word,
+        s.kind === "human" || s.kind === "asking" ? (
+          <span className="font-medium text-attn">{s.word}</span>
+        ) : (
+          s.word
+        ),
         s.detail,
         // "Starts after #44 and #45 merge" already names each open blocker.
-        s.kind !== "waiting" && node.also.length > 0 && (
-          <AlsoText node={node} />
-        ),
+        // A done ticket, or a done blocker, is not waited on.
+        s.kind !== "waiting" &&
+          s.kind !== "done" &&
+          openOf(model, node.also).length > 0 && (
+            <AlsoText node={{ ...node, also: openOf(model, node.also) }} />
+          ),
       ])}
       meta={
         <>
@@ -1468,6 +1499,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   const { model, phone } = useCard()
   return (
     <div
+      id={`ticket-list-${model.list.id}`}
       data-card="tickets"
       data-list={model.list.id}
       className="overflow-hidden rounded-xl border"

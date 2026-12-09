@@ -716,6 +716,7 @@ describe("pr.open of a ticket run", () => {
     id: "pr-cleared",
     triggers: [
       tickets({
+        label: "ready-for-builder",
         repositories: ["example/repo", "example/other"],
         openPullRequestsWithoutCard: ["Example/Repo"],
       }),

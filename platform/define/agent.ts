@@ -719,7 +719,10 @@ export function defineAgent(definition: AgentDefinition): Agent {
     kind: "agent" as const,
     triggers: Object.freeze(
       definition.triggers.map((trigger) =>
-        fixIssueLabel(trigger, workspace?.repository),
+        fixIssueLabel(trigger, {
+          repository: workspace?.repository,
+          triggers: definition.triggers,
+        }),
       ),
     ),
     tools: Object.freeze([...definition.tools]),

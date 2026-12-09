@@ -16,8 +16,8 @@ import {
   uptimeWords,
 } from "@/api/machine-view"
 import { useSuspenseMachine } from "@/api/queries"
+import { Meter } from "@/components/chat/meter"
 import { PageHeader } from "@/components/page"
-import { Meter } from "@/components/run/status"
 import { Badge } from "@/components/ui/badge"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"

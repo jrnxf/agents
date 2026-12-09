@@ -197,6 +197,8 @@ export const ticketLists = pgTable("ticket_lists", {
     .defaultNow()
     .notNull(),
   closedAt: timestamp("closed_at", { withTimezone: true, mode: "date" }),
+  specCloseState: text("spec_close_state"),
+  specCloseNote: text("spec_close_note"),
 })
 
 export const ticketCards = pgTable("ticket_cards", {

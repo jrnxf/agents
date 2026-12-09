@@ -152,6 +152,13 @@ export type ManualTrigger = Readonly<{
  * spec 8). A trigger that names a repository wins over one with none.
  */
 export type TicketsOptions = {
+  /**
+   * The ready label of the agent, such as "ready-for-builder" (ticket loop
+   * spec 5.2). A ticket runs only when `GITHUB_OWNER_LOGIN` added it. Case
+   * does not count. An agent can use the same name in `issueLabel`: that
+   * trigger skips a spec and a ticket, so one label never starts two runs.
+   */
+  label: string
   /** Each one as "owner/name". */
   repositories?: readonly string[]
   /**
@@ -166,6 +173,8 @@ export type TicketsOptions = {
 
 export type TicketsTrigger = Readonly<{
   kind: "tickets"
+  /** The ready label, as written. */
+  label: string
   /** Null: each repository of the GitHub App (model pick spec 8). */
   repositories: readonly string[] | null
   /** Empty: each ticket run asks before it opens a pull request. */
@@ -315,7 +324,15 @@ export function manual(options: { input?: ManualInput } = {}): ManualTrigger {
   return Object.freeze({ kind: "manual", input: options.input })
 }
 
-export function tickets(options: TicketsOptions = {}): TicketsTrigger {
+export function tickets(options: TicketsOptions): TicketsTrigger {
+  const label = typeof options?.label === "string" ? options.label.trim() : ""
+  if (label === "") {
+    throw invalid(
+      "tickets",
+      "label",
+      'it must not be empty. Name the ready label of the agent, such as "ready-for-builder"',
+    )
+  }
   const { repositories } = options
   if (
     repositories !== undefined &&
@@ -357,6 +374,7 @@ export function tickets(options: TicketsOptions = {}): TicketsTrigger {
   }
   return Object.freeze({
     kind: "tickets",
+    label,
     repositories:
       repositories === undefined ? null : Object.freeze([...repositories]),
     openPullRequestsWithoutCard: Object.freeze([...withoutCard]),
@@ -413,6 +431,13 @@ const issueEvent = z.looseObject({
       title: z.string(),
       body: z.string().nullable().optional(),
       state: z.string(),
+      // Set on a sub-issue: a ticket of a spec.
+      parent_issue_url: z.string().nullable().optional(),
+      // A total above 0 marks a spec.
+      sub_issues_summary: z
+        .looseObject({ total: z.number().int().nonnegative() })
+        .nullable()
+        .optional(),
     })
     .optional(),
   repository: z.looseObject({ full_name: z.string() }).optional(),
@@ -430,8 +455,20 @@ function sameName(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase()
 }
 
+/**
+ * The repositories whose tickets the same agent takes with a tickets
+ * trigger: "any" for a trigger with no repositories, else the names. Empty
+ * when the agent has no tickets trigger.
+ */
+type TicketCover = "any" | readonly string[]
+
+function coversRepository(cover: TicketCover, repository: string): boolean {
+  return cover === "any" || cover.some((name) => sameName(name, repository))
+}
+
 function selectIssueLabel(
   options: Readonly<IssueLabelOptions>,
+  tickets: TicketCover,
   delivery: Parameters<WebhookSelect>[0],
 ): IssueLabelInput | null {
   const { event, body, ownerLogin } = delivery
@@ -456,6 +493,16 @@ function selectIssueLabel(
   // the label, is the guard (M4 6.13, 6.15).
   if (!sameName(sender.login, ownerLogin)) return null
   if (issue.state !== "open") return null
+  // The shape of the issue says how the label works (ticket loop spec
+  // 5.2.1): on a lone issue it starts one run here. On a spec (it has
+  // sub-issues) or a ticket (it has a parent) the ticket loop of the same
+  // agent owns it, so the same label of its tickets trigger never starts a
+  // second run. An agent with no tickets trigger for the repository keeps
+  // the run, as nothing else would take the issue.
+  if (coversRepository(tickets, repository.full_name)) {
+    if (issue.parent_issue_url) return null
+    if ((issue.sub_issues_summary?.total ?? 0) > 0) return null
+  }
   const text = [issue.title.trim(), issue.body?.trim() ?? ""]
     .filter((part) => part !== "")
     .join("\n\n")
@@ -472,13 +519,23 @@ function selectIssueLabel(
 
 /**
  * A label on an open issue starts a run, with the title and the body of the
- * issue as its input (M4 6.13). The trigger reads the shared webhook of the
- * GitHub App (source "github"), so its secret is WEBHOOK_SECRET_GITHUB. Only
- * a label from `GITHUB_OWNER_LOGIN` counts. With `repository`, only a label
- * on an issue of that repository counts. The run works on the repository of
- * the issue, and its pull request closes the issue.
+ * issue as its input (M4 6.13). When the same agent has a tickets trigger
+ * for the repository, an issue with a parent issue or with sub-issues starts
+ * no run: the ticket loop owns it (`defineAgent` passes the tickets
+ * triggers in). The trigger reads the shared webhook of the GitHub App
+ * (source "github"), so its secret is WEBHOOK_SECRET_GITHUB. Only a label
+ * from `GITHUB_OWNER_LOGIN` counts. With `repository`, only a label on an
+ * issue of that repository counts. The run works on the repository of the
+ * issue, and its pull request closes the issue.
  */
 export function issueLabel(options: IssueLabelOptions): WebhookTrigger {
+  return issueLabelFor(options, [])
+}
+
+function issueLabelFor(
+  options: IssueLabelOptions,
+  tickets: TicketCover,
+): WebhookTrigger {
   const label = typeof options.label === "string" ? options.label.trim() : ""
   if (label === "") throw invalid("issueLabel", "label", "it must not be empty")
   const { repository } = options
@@ -501,30 +558,35 @@ export function issueLabel(options: IssueLabelOptions): WebhookTrigger {
       signatureHeader: "x-hub-signature-256",
       deliveryIdHeader: "x-github-delivery",
       eventHeader: "x-github-event",
-      select: (delivery) => selectIssueLabel(resolved, delivery),
+      select: (delivery) => selectIssueLabel(resolved, tickets, delivery),
     }),
     issueLabel: resolved,
   })
 }
 
 /**
- * The trigger as an agent with the fixed repository `repository` reads it: an
- * issue label trigger that names no repository takes only that one (M4
- * 6.15). Every other trigger stays as it is.
+ * The trigger as its agent reads it. An issue label trigger that names no
+ * repository takes only the fixed repository of the agent, if it has one
+ * (M4 6.15). It also learns the tickets triggers of the agent, so it leaves
+ * a spec or a ticket of those repositories to the ticket loop (ticket loop
+ * spec 5.2.1). Every other trigger stays as it is.
  */
 export function fixIssueLabel(
   trigger: Trigger,
-  repository: string | undefined,
+  agent: { repository: string | undefined; triggers: readonly Trigger[] },
 ): Trigger {
-  if (
-    repository === undefined ||
-    trigger.kind !== "webhook" ||
-    trigger.issueLabel === undefined ||
-    trigger.issueLabel.repository !== undefined
-  ) {
+  if (trigger.kind !== "webhook" || trigger.issueLabel === undefined) {
     return trigger
   }
-  return issueLabel({ label: trigger.issueLabel.label, repository })
+  const { label } = trigger.issueLabel
+  const repository = trigger.issueLabel.repository ?? agent.repository
+  const tickets: TicketCover = ticketsAnyRepository(agent.triggers)
+    ? "any"
+    : ticketRepositories(agent.triggers)
+  return issueLabelFor(
+    repository === undefined ? { label } : { label, repository },
+    tickets,
+  )
 }
 
 /** The issue label triggers of an agent. */

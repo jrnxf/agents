@@ -1,0 +1,265 @@
+import { describe, expect, test } from "bun:test"
+
+import {
+  SessionGoneError,
+  type Cursor,
+  type SessionFrame,
+  type SessionEvent,
+  type SessionInfo,
+  type SessionSource,
+  type StoredEvent,
+} from "../protocol"
+import {
+  follow,
+  initialSessionView,
+  reduceSessionView,
+  segmentOf,
+  type SessionAction,
+  type SessionView,
+} from "./session-stream"
+
+function event(cursor: string, data: StoredEvent | SessionEvent) {
+  return {
+    type: "frame",
+    frame: { type: "event", cursor, event: data },
+  } as const
+}
+
+function frame(data: SessionFrame): SessionAction {
+  return { type: "frame", frame: data }
+}
+
+function play(actions: SessionAction[], from = initialSessionView()) {
+  return actions.reduce(reduceSessionView, from)
+}
+
+function textOf(view: SessionView, step: number): string | undefined {
+  return segmentOf(view, "")?.view.steps.find((s) => s.step === step)?.text
+}
+
+const runStart: StoredEvent = {
+  seq: 1,
+  type: "run.start",
+  model: "claude-haiku-5-5",
+  tools: [],
+  sessionId: "session-1",
+  resumed: false,
+}
+
+const textStart: StoredEvent = {
+  seq: 2,
+  type: "step.start",
+  step: 1,
+  kind: "text",
+}
+
+const idle: SessionInfo = {
+  state: "idle",
+  can: { send: false, cancel: false, approvals: false, attachments: false },
+  options: [],
+  queued: [],
+}
+
+describe("reduceSessionView", () => {
+  // Bug: after a reload in the middle of a reply, the reply shows its start
+  // two times, or loses it.
+  test("a join in the middle of a block shows the partial text once, then the live text", () => {
+    const view = play([
+      event("1", runStart),
+      event("2", textStart),
+      frame({ type: "delta", kind: "text", step: 1, text: "Hel" }),
+      frame({
+        type: "snapshot",
+        open: {
+          block: { step: 1, kind: "text", text: "Hello " },
+          toolOutputs: [],
+        },
+      }),
+      frame({ type: "live" }),
+      frame({ type: "delta", kind: "text", step: 1, text: "world" }),
+    ])
+    expect(textOf(view, 1)).toBe("Hello world")
+    expect(view.cursor).toBe("2")
+    expect(segmentOf(view, "")?.replayed).toBe(true)
+  })
+
+  // Bug: a sent message shows two times, as sending and in the transcript.
+  test("a message of the stream takes its sent draft away, by id or else by text", () => {
+    const sent = play([
+      { type: "sent", draft: { id: "d1", text: "same" } },
+      { type: "sent", draft: { id: "d2", text: "same" } },
+      { type: "sent", draft: { id: "d3", text: "other" } },
+    ])
+    const byId = play(
+      [event("5", { type: "user.message", text: "same", draftId: "d2" })],
+      sent,
+    )
+    expect(byId.sending.map((draft) => draft.id)).toEqual(["d1", "d3"])
+
+    const byText = play(
+      [
+        frame({
+          type: "session",
+          ...idle,
+          queued: [{ id: "q1", text: "other" }],
+        }),
+      ],
+      sent,
+    )
+    expect(byText.sending.map((draft) => draft.id)).toEqual(["d1", "d2"])
+  })
+
+  // Bug: after a reset, a queued draft that already took its sent draft
+  // takes a second sent draft of the same text, which then never shows as
+  // sending.
+  test("one queued draft across a reset takes only one sent draft", () => {
+    const queued = frame({
+      type: "session",
+      ...idle,
+      queued: [{ id: "q1", text: "hi" }],
+    })
+    const view = play([
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      { type: "sent", draft: { id: "d2", text: "hi" } },
+      queued,
+      frame({ type: "reset" }),
+      queued,
+    ])
+    expect(view.sending.map((draft) => draft.id)).toEqual(["d2"])
+  })
+
+  // Bug: a queued draft that leaves the queue with no message (the owner
+  // removed it) keeps a later sent draft of the same text in "sending" for
+  // ever.
+  test("a queued draft that left the queue with no message does not hold a later draft of its text", () => {
+    const view = play([
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      frame({ type: "session", ...idle, queued: [{ id: "q1", text: "hi" }] }),
+      frame({ type: "session", ...idle, queued: [] }),
+      { type: "sent", draft: { id: "d2", text: "hi" } },
+      event("5", { type: "user.message", text: "hi" }),
+    ])
+    expect(view.sending).toEqual([])
+  })
+
+  // Bug: a queued draft that comes back as a message after the queue
+  // emptied takes a second sent draft of its text, which then never shows
+  // as sending.
+  test("a queued draft that comes back as a message after it left the queue takes no second draft", () => {
+    const view = play([
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      frame({ type: "session", ...idle, queued: [{ id: "q1", text: "hi" }] }),
+      { type: "sent", draft: { id: "d2", text: "hi" } },
+      frame({ type: "session", ...idle, queued: [] }),
+      event("5", { type: "user.message", text: "hi" }),
+    ])
+    expect(view.sending.map((draft) => draft.id)).toEqual(["d2"])
+  })
+
+  // Bug: after the host rewrites the history, the page shows the old steps
+  // under the new ones.
+  test("a reset clears the history and keeps the drafts that wait", () => {
+    const view = play([
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      event("1", runStart),
+      event("2", textStart),
+      frame({ type: "reset" }),
+    ])
+    expect(view.segments).toEqual([])
+    expect(view.cursor).toBeNull()
+    expect(view.sending.map((draft) => draft.id)).toEqual(["d1"])
+  })
+})
+
+describe("follow", () => {
+  // Bug: after a dropped connection, the page gets events two times or
+  // misses some, because a delta moved its place.
+  test("subscribes again from the cursor of the last event, not of a delta", async () => {
+    const calls: (Cursor | null)[] = []
+    const controller = new AbortController()
+    const source: SessionSource = {
+      async *subscribe(from) {
+        calls.push(from)
+        if (calls.length === 1) {
+          yield { type: "event", cursor: "1", event: runStart }
+          yield { type: "delta", kind: "text", step: 1, text: "Hi" }
+          return
+        }
+        throw new SessionGoneError()
+      },
+    }
+    const frames: SessionFrame[] = []
+    const connections: string[] = []
+    await follow(source, controller.signal, {
+      frame: (item) => frames.push(item),
+      connection: (state) => connections.push(state),
+    })
+    expect(calls).toEqual([null, "1"])
+    expect(frames).toHaveLength(2)
+    expect(connections.at(-1)).toBe("not_found")
+  })
+
+  // Bug: after the host rewrites the history of a chat that ended, the page
+  // keeps the old history and never shows the new one.
+  test("a reset after the state ended subscribes again and shows the new history", async () => {
+    const calls: (Cursor | null)[] = []
+    const ended: SessionInfo = { ...idle, state: "ended" }
+    const source: SessionSource = {
+      async *subscribe(from) {
+        calls.push(from)
+        if (calls.length === 1) {
+          yield { type: "session", ...ended }
+          yield { type: "event", cursor: "1", event: runStart }
+          yield { type: "live" }
+          yield { type: "reset" }
+          return
+        }
+        yield { type: "session", ...ended }
+        yield {
+          type: "event",
+          cursor: "1",
+          event: { ...runStart, model: "claude-opus-5-5" },
+        }
+        yield { type: "live" }
+        yield { type: "end", state: "succeeded" }
+      },
+    }
+    let view = initialSessionView()
+    const connections: string[] = []
+    await follow(source, new AbortController().signal, {
+      frame: (item) => {
+        view = reduceSessionView(view, { type: "frame", frame: item })
+      },
+      connection: (state) => connections.push(state),
+    })
+    expect(calls).toEqual([null, null])
+    expect(segmentOf(view, "")?.view.model).toBe("claude-opus-5-5")
+    expect(connections.at(-1)).toBe("closed")
+  })
+
+  // Bug: a connection that drops during the replay of a chat that ended
+  // leaves the history half shown for good.
+  test("a close in the middle of the replay of an ended session subscribes again", async () => {
+    const calls: (Cursor | null)[] = []
+    const ended: SessionInfo = { ...idle, state: "ended" }
+    const source: SessionSource = {
+      async *subscribe(from) {
+        calls.push(from)
+        yield { type: "session", ...ended }
+        if (calls.length === 1) {
+          yield { type: "event", cursor: "1", event: runStart }
+          return
+        }
+        yield { type: "event", cursor: "2", event: textStart }
+        yield { type: "live" }
+      },
+    }
+    const connections: string[] = []
+    await follow(source, new AbortController().signal, {
+      frame: () => undefined,
+      connection: (state) => connections.push(state),
+    })
+    expect(calls).toEqual([null, "1"])
+    expect(connections.at(-1)).toBe("closed")
+  })
+})

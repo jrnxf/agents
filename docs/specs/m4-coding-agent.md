@@ -181,7 +181,7 @@ Not found in any source: if a rootless container lives on when systemd stops the
 | K10 | The fake runner calls the real tool handlers through the ledger | `platform/runtime/fake-runner.ts:288` |
 | K11 | A run has one limit in its definition, `maxTurns`. The result of a run is a sentence and a fold label | `platform/define/agent.ts:31`, `:15` |
 | K12 | The default tool `web.fetch` reads any public URL. `allowHosts` only adds private hosts | `platform/tools/fetch.ts:27` |
-| K13 | The UI shows the input and the output of every tool call in one generic code block, 14 rem high at most | `web/src/components/run/steps.tsx:331` |
+| K13 | The UI shows the input and the output of every tool call in one generic code block, 14 rem high at most | `web/src/components/chat/steps.tsx` |
 | K14 | The live run limit is 4 by default. The host plan is 16 GiB with 1 GiB for each agent process. Check C2 of V1 measured 312 to 335 MiB for one short run | `platform/config.ts:74`, `docs/host.md:13`, the V1 build plan |
 | K15 | The stop for a deploy kills the child at once, so the transcript stays as a crash leaves it | `platform/runtime/sdk-runner.ts:492` |
 | K16 | The workflow of this repository runs `bun run check` on every pull request, with `contents: read` and no secret | `.github/workflows/check.yml` (`deploy.yml` before it was removed) |
@@ -1461,7 +1461,7 @@ The plan of 6.15 and 6.16, given the go by the owner on 2026-12-06. Each step is
 
 | Step | What | Minutes |
 |---|---|---|
-| 1. The reply of a run that ends with only its result | A bug, with no change to this spec. `replyOf` (`web/src/components/run/agent-message.tsx`) gives no reply when the last turn has calls, so a run that ends with only `StructuredOutput` shows no reply. Show the sentence of the result as the reply, and move the raw row into the timeline. It caused the empty reply of the first builder run | 30 to 45 |
+| 1. The reply of a run that ends with only its result | A bug, with no change to this spec. `replyOf` (`web/src/components/chat/agent-message.tsx`) gives no reply when the last turn has calls, so a run that ends with only `StructuredOutput` shows no reply. Show the sentence of the result as the reply, and move the raw row into the timeline. It caused the empty reply of the first builder run | 30 to 45 |
 | 2. The repository of a run and the network level | 6.15: `workspace.repository` optional, `repository` in `POST /api/runs`, `GET /api/repositories` and the picker, `issueLabel` with no repository, the repository of a handoff through to the form, `workspace.maxNetwork`, the table `repository_networks`, the level in the workspace row, the three levels in the egress proxy with their `test:sandbox` probes, the level line and its menu in the start form, the prompt line | 90 to 120 |
 | 3. The GitHub reads | 6.16: `github.repositories`, the `repo.*` tools, the prompt line, the handoff to the agent itself with its new chat and its source run. In the private agents project: the label `answered` and the "Work on this repo" handoff | 90 to 120 |
 | 4. Web search at `full` | 6.11, "Web search": `WebSearch` in the built-in tools of a run at `full`, the web search server tool in the proxy for that run only, its fee in the spend. One live check with the plan token, after a go of the owner for its cost (S31). Done: PR 157, and the check on 2026-12-07 | 60 |

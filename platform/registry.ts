@@ -170,25 +170,36 @@ export function webhookAgents(
 }
 
 /**
- * The agent whose tickets trigger names the repository, and the name as the
- * trigger writes it. GitHub names are not case-sensitive. With none, the
- * agent whose tickets trigger names no repository, and the name as given
- * (model pick spec 8). A named repository always wins.
+ * The agent whose tickets trigger names the repository, the name as the
+ * trigger writes it, and the ready label of that trigger. GitHub names are
+ * not case-sensitive. With none, the agent whose tickets trigger names no
+ * repository, and the name as given (model pick spec 8). A named repository
+ * always wins.
  */
 export function ticketAgentOf(
   registry: Pick<Registry, "agents">,
   repository: string,
-): { agent: Agent; repository: string } | undefined {
+): { agent: Agent; repository: string; label: string } | undefined {
   const key = repository.toLowerCase()
   for (const agent of registry.agents()) {
-    for (const named of ticketRepositories(agent.triggers)) {
-      if (named.toLowerCase() === key) return { agent, repository: named }
+    for (const trigger of agent.triggers) {
+      if (trigger.kind !== "tickets") continue
+      const named = trigger.repositories?.find(
+        (name) => name.toLowerCase() === key,
+      )
+      if (named !== undefined) {
+        return { agent, repository: named, label: trigger.label }
+      }
     }
   }
-  const any = registry
-    .agents()
-    .find((agent) => ticketsAnyRepository(agent.triggers))
-  return any === undefined ? undefined : { agent: any, repository }
+  for (const agent of registry.agents()) {
+    for (const trigger of agent.triggers) {
+      if (trigger.kind === "tickets" && trigger.repositories === null) {
+        return { agent, repository, label: trigger.label }
+      }
+    }
+  }
+  return undefined
 }
 
 // With no `env`, as for `agents check`, no agent is broken.

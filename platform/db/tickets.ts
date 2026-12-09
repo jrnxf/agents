@@ -8,6 +8,7 @@ import {
   desc,
   eq,
   getTableColumns,
+  gt,
   inArray,
   isNull,
   lte,
@@ -46,6 +47,9 @@ import type { Effort } from "../define"
 // transaction, so two ticks cannot each claim a ticket (spec 5.2). The number
 // differs from the lock of the service in ./triggers.ts.
 const LOOP_LOCK_KEY = 7_204_190_114
+
+/** See migration 0057. `kept` and `closed` end the work. */
+export type SpecCloseState = "commented" | "closed" | "kept" | "blocked"
 
 export type TicketListState = "pending" | "approved" | "denied" | "closed"
 
@@ -127,6 +131,10 @@ export type TicketList = {
   answeredAt: Date | null
   createdAt: Date
   closedAt: Date | null
+  /** The state of the close of the spec issue. Null: not yet tried. */
+  specClose: SpecCloseState | null
+  /** Why the spec stays open, or what the owner must change. */
+  specCloseNote: string | null
   items: TicketItem[]
 }
 
@@ -227,6 +235,8 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
     answeredAt: row.answeredAt,
     createdAt: row.createdAt,
     closedAt: row.closedAt,
+    specClose: row.specCloseState as SpecCloseState | null,
+    specCloseNote: row.specCloseNote,
     items: items.map((item) => ({
       issueNumber: item.issueNumber,
       position: item.position,
@@ -397,6 +407,76 @@ export async function ticketListRepository(
       .where(eq(ticketLists.id, listId)),
   )
   return row?.repository ?? null
+}
+
+/**
+ * True when the issue is a ticket that the loop can still run: it is in a
+ * pending or approved list, not left out or stopped, and has no claim that
+ * ended (done or released). The issue label trigger leaves such an issue to
+ * the loop, so one label never starts two runs (spec 5.2.1).
+ */
+export async function isOpenTicket(
+  db: Db,
+  repository: string,
+  issueNumber: number,
+): Promise<boolean> {
+  const key = repository.toLowerCase()
+  const [row] = await run(
+    db.orm
+      .select({ listId: ticketListItems.listId })
+      .from(ticketListItems)
+      .innerJoin(ticketLists, eq(ticketLists.id, ticketListItems.listId))
+      .where(
+        and(
+          sql`lower(${ticketLists.repository}) = ${key}`,
+          inArray(ticketLists.state, ["pending", "approved"]),
+          eq(ticketListItems.issueNumber, issueNumber),
+          isNull(ticketListItems.cancelledAt),
+          isNull(ticketListItems.stoppedAt),
+          notExists(
+            db.orm
+              .select({ one: sql`1` })
+              .from(ticketClaims)
+              .where(
+                and(
+                  sql`lower(${ticketClaims.repository}) = ${key}`,
+                  eq(ticketClaims.issueNumber, issueNumber),
+                  inArray(ticketClaims.state, ["done", "released"]),
+                ),
+              ),
+          ),
+        ),
+      )
+      .limit(1),
+  )
+  return row !== undefined
+}
+
+/**
+ * True when an issue label run of the issue is live: queued, running or
+ * waiting (M4 6.13). Only the issue label trigger sets the issue of a run.
+ * The dispatcher does not claim such a ticket until that run ends, so one
+ * label never starts two runs (spec 5.2.1).
+ */
+export async function hasLiveIssueRun(
+  db: Db,
+  repository: string,
+  issueNumber: number,
+): Promise<boolean> {
+  const [row] = await run(
+    db.orm
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          sql`lower(${runs.repository}) = ${repository.toLowerCase()}`,
+          eq(runs.issueNumber, issueNumber),
+          inArray(runs.state, ["queued", "running", "waiting"]),
+        ),
+      )
+      .limit(1),
+  )
+  return row !== undefined
 }
 
 async function itemsOf(
@@ -929,6 +1009,64 @@ export async function closeEndedTicketList(
     return true
   })
   return closed
+}
+
+/**
+ * How long a `kept` list is read again after it closed. GitHub closes a
+ * sub-issue a moment after its pull request merges, and the owner may close
+ * one by hand soon after, so the first read can see an open sub-issue.
+ */
+export const specKeptRetryMs = 60 * 60 * 1000
+
+/**
+ * The closed lists whose spec issue is not settled: not yet tried, half done
+ * (`commented`), refused (`blocked`), or kept open within the last hour. The
+ * oldest first.
+ */
+export async function listUnsettledSpecs(
+  db: Db,
+  limit = 20,
+): Promise<TicketList[]> {
+  const rows = await run(
+    db.orm
+      .select()
+      .from(ticketLists)
+      .where(
+        and(
+          eq(ticketLists.state, "closed"),
+          or(
+            isNull(ticketLists.specCloseState),
+            inArray(ticketLists.specCloseState, ["commented", "blocked"]),
+            and(
+              eq(ticketLists.specCloseState, "kept"),
+              gt(ticketLists.closedAt, new Date(Date.now() - specKeptRetryMs)),
+            ),
+          ),
+        ),
+      )
+      .orderBy(ticketLists.closedAt, ticketLists.id)
+      .limit(limit),
+  )
+  const items = await itemsOf(
+    db,
+    rows.map((row) => row.id),
+  )
+  return rows.map((row) => toList(row, items.get(row.id) ?? []))
+}
+
+/** Stores the state of the spec close of a closed list. */
+export async function setSpecClose(
+  db: Db,
+  listId: string,
+  state: SpecCloseState,
+  note: string | null,
+): Promise<void> {
+  await run(
+    db.orm
+      .update(ticketLists)
+      .set({ specCloseState: state, specCloseNote: note })
+      .where(and(eq(ticketLists.id, listId), eq(ticketLists.state, "closed"))),
+  )
 }
 
 /**

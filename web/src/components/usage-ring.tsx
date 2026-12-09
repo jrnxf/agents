@@ -11,7 +11,7 @@ import {
   type RingState,
 } from "@/api/usage-view"
 import { formatCost } from "@/api/view"
-import { Meter } from "@/components/run/status"
+import { Meter } from "@/components/chat/meter"
 import {
   HoverCard,
   HoverCardContent,

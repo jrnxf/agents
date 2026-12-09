@@ -41,7 +41,9 @@ const config = loadConfig({
 
 const agent = {
   id: "coder",
-  triggers: [tickets({ repositories: ["acme/shop"] })],
+  triggers: [
+    tickets({ label: "ready-for-builder", repositories: ["acme/shop"] }),
+  ],
 } as unknown as Agent
 
 const registry: Registry = {
@@ -76,7 +78,7 @@ const reader: TicketReader = {
           title: `Ticket ${number}`,
           body: "Do the thing.",
           labels: [],
-          readyLabeledBy: null,
+          labeledBy: new Map(),
           blockedBy: [],
           hiddenBlockers: 0,
           subIssues: 0,
