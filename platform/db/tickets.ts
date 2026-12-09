@@ -8,6 +8,7 @@ import {
   desc,
   eq,
   getTableColumns,
+  gt,
   inArray,
   isNull,
   lte,
@@ -46,6 +47,9 @@ import type { Effort } from "../define"
 // transaction, so two ticks cannot each claim a ticket (spec 5.2). The number
 // differs from the lock of the service in ./triggers.ts.
 const LOOP_LOCK_KEY = 7_204_190_114
+
+/** See migration 0057. `kept` and `closed` end the work. */
+export type SpecCloseState = "commented" | "closed" | "kept" | "blocked"
 
 export type TicketListState = "pending" | "approved" | "denied" | "closed"
 
@@ -127,6 +131,10 @@ export type TicketList = {
   answeredAt: Date | null
   createdAt: Date
   closedAt: Date | null
+  /** The state of the close of the spec issue. Null: not yet tried. */
+  specClose: SpecCloseState | null
+  /** Why the spec stays open, or what the owner must change. */
+  specCloseNote: string | null
   items: TicketItem[]
 }
 
@@ -227,6 +235,8 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
     answeredAt: row.answeredAt,
     createdAt: row.createdAt,
     closedAt: row.closedAt,
+    specClose: row.specCloseState as SpecCloseState | null,
+    specCloseNote: row.specCloseNote,
     items: items.map((item) => ({
       issueNumber: item.issueNumber,
       position: item.position,
@@ -999,6 +1009,64 @@ export async function closeEndedTicketList(
     return true
   })
   return closed
+}
+
+/**
+ * How long a `kept` list is read again after it closed. GitHub closes a
+ * sub-issue a moment after its pull request merges, and the owner may close
+ * one by hand soon after, so the first read can see an open sub-issue.
+ */
+export const specKeptRetryMs = 60 * 60 * 1000
+
+/**
+ * The closed lists whose spec issue is not settled: not yet tried, half done
+ * (`commented`), refused (`blocked`), or kept open within the last hour. The
+ * oldest first.
+ */
+export async function listUnsettledSpecs(
+  db: Db,
+  limit = 20,
+): Promise<TicketList[]> {
+  const rows = await run(
+    db.orm
+      .select()
+      .from(ticketLists)
+      .where(
+        and(
+          eq(ticketLists.state, "closed"),
+          or(
+            isNull(ticketLists.specCloseState),
+            inArray(ticketLists.specCloseState, ["commented", "blocked"]),
+            and(
+              eq(ticketLists.specCloseState, "kept"),
+              gt(ticketLists.closedAt, new Date(Date.now() - specKeptRetryMs)),
+            ),
+          ),
+        ),
+      )
+      .orderBy(ticketLists.closedAt, ticketLists.id)
+      .limit(limit),
+  )
+  const items = await itemsOf(
+    db,
+    rows.map((row) => row.id),
+  )
+  return rows.map((row) => toList(row, items.get(row.id) ?? []))
+}
+
+/** Stores the state of the spec close of a closed list. */
+export async function setSpecClose(
+  db: Db,
+  listId: string,
+  state: SpecCloseState,
+  note: string | null,
+): Promise<void> {
+  await run(
+    db.orm
+      .update(ticketLists)
+      .set({ specCloseState: state, specCloseNote: note })
+      .where(and(eq(ticketLists.id, listId), eq(ticketLists.state, "closed"))),
+  )
 }
 
 /**

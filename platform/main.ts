@@ -52,7 +52,10 @@ import { createEgress, createPodmanSandbox } from "./sandbox"
 import { sandboxStartProblems } from "./sandbox/image-fit"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { publishTicketChange } from "./tickets/changes"
-import { createGitHubTicketReader } from "./tickets/github"
+import {
+  createGitHubSpecClient,
+  createGitHubTicketReader,
+} from "./tickets/github"
 import { startTriggers, type Triggers } from "./triggers/queue"
 import {
   relayOff,
@@ -272,13 +275,18 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // slot: a due slot must not take the live slot of a recovered run.
     const live = executor
     // One reader for the routes and the dispatcher, so they share tokens.
+    const ticketGraphQL =
+      config.githubApp && createGitHubGraphQL(config.githubApp)
     const ticketReader =
-      config.githubApp &&
-      createGitHubTicketReader(createGitHubGraphQL(config.githubApp))
+      ticketGraphQL && createGitHubTicketReader(ticketGraphQL)
     const tickets =
       ticketReader && config.githubOwnerLogin !== undefined
         ? {
             reader: ticketReader,
+            specs:
+              github === undefined || ticketGraphQL === undefined
+                ? undefined
+                : createGitHubSpecClient(ticketGraphQL, github),
             executor,
             ownerLogin: config.githubOwnerLogin,
             channel,
