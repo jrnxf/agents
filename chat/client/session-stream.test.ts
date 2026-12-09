@@ -142,6 +142,20 @@ describe("reduceSessionView", () => {
     expect(view.sending).toEqual([])
   })
 
+  // Bug: a queued draft that comes back as a message after the queue
+  // emptied takes a second sent draft of its text, which then never shows
+  // as sending.
+  test("a queued draft that comes back as a message after it left the queue takes no second draft", () => {
+    const view = play([
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      frame({ type: "session", ...idle, queued: [{ id: "q1", text: "hi" }] }),
+      { type: "sent", draft: { id: "d2", text: "hi" } },
+      frame({ type: "session", ...idle, queued: [] }),
+      event("5", { type: "user.message", text: "hi" }),
+    ])
+    expect(view.sending.map((draft) => draft.id)).toEqual(["d2"])
+  })
+
   // Bug: after the host rewrites the history, the page shows the old steps
   // under the new ones.
   test("a reset clears the history and keeps the drafts that wait", () => {
