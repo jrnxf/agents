@@ -40,11 +40,13 @@ import {
   closedByMerge,
   type BlockerRead,
   type IssueRead,
+  type SpecGitHub,
   type TicketReader,
   type TickRead,
 } from "./github"
 import { blockerCardNotice, needsHumanNotice } from "./notices"
 import { ticketStatus, type TicketStatus } from "./ready"
+import { settleSpecs } from "./spec-close"
 
 import type { Json } from "@jrnxf/agents/chat/protocol"
 
@@ -89,6 +91,8 @@ export type DispatchDeps = {
   ownerLogin: string
   /** With none, push is off and the console shows the claims and cards. */
   channel?: NotificationChannel
+  /** With none, the service leaves the spec issue of a closed list open. */
+  specs?: SpecGitHub
   log?: (message: string) => void
 }
 
@@ -187,6 +191,8 @@ export async function dispatchTickets(
       log(`The push of ${what} failed: ${describeError(error)}`)
     })
   }
+
+  if (deps.specs) await settleSpecs({ db, github: deps.specs, log })
 
   // The oldest approval first. A repository has one approved list.
   const lists = (await listTicketLists(db, { state: "approved" })).toSorted(

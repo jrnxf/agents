@@ -344,6 +344,10 @@ export function toApiTicketList(
     answeredAt: list.answeredAt?.toISOString() ?? null,
     createdAt: list.createdAt.toISOString(),
     closedAt: list.closedAt?.toISOString() ?? null,
+    specClose:
+      list.specClose === null
+        ? null
+        : { state: list.specClose, note: list.specCloseNote },
     tickets: list.items.map((item) => ({
       number: item.issueNumber,
       title: item.title,

@@ -4,7 +4,7 @@
 
 import { legacyReadyLabel } from "./github"
 
-import type { GitHubGraphQL } from "../github/app"
+import type { GitHubClient, GitHubGraphQL } from "../github/app"
 
 export type FakeBlocker = {
   number: number
@@ -168,4 +168,97 @@ export function fakeGraphQL(
       return { data: { repository }, errors }
     },
   }
+}
+
+/** A sub-issue of a fake spec. `pullRequest` is the merged pull request that closed it. */
+export type FakeSubIssue = {
+  number: number
+  state?: "OPEN" | "CLOSED"
+  stateReason?: string
+  pullRequest?: number
+}
+
+export type FakeSpec = { state?: "OPEN" | "CLOSED"; subIssues: FakeSubIssue[] }
+
+/**
+ * The GraphQL answer for the spec read of ./github, from fixtures by issue
+ * number. A number with no fixture gets null and a NOT_FOUND error.
+ */
+export function fakeSpecGraphQL(
+  specs: Record<number, FakeSpec>,
+): GitHubGraphQL {
+  return {
+    async query(_repository, _permissions, _query, variables) {
+      const fixture = specs[variables.n as number]
+      if (!fixture) {
+        return {
+          data: { repository: { issue: null } },
+          errors: [
+            {
+              type: "NOT_FOUND",
+              path: ["repository", "issue"],
+              message: "Could not resolve to an issue.",
+            },
+          ],
+        }
+      }
+      const nodes = fixture.subIssues.map((sub) => ({
+        number: sub.number,
+        state: sub.state ?? "CLOSED",
+        stateReason:
+          (sub.state ?? "CLOSED") === "CLOSED"
+            ? (sub.stateReason ?? "COMPLETED")
+            : null,
+        timelineItems: {
+          nodes:
+            sub.pullRequest === undefined
+              ? []
+              : [
+                  {
+                    closer: {
+                      __typename: "PullRequest",
+                      number: sub.pullRequest,
+                      url: `https://github.com/acme/shop/pull/${sub.pullRequest}`,
+                      title: `Pull request ${sub.pullRequest}`,
+                      merged: true,
+                    },
+                  },
+                ],
+        },
+      }))
+      return {
+        data: {
+          repository: {
+            issue: {
+              state: fixture.state ?? "OPEN",
+              subIssues: { totalCount: nodes.length, nodes },
+            },
+          },
+        },
+        errors: [],
+      }
+    },
+  }
+}
+
+/**
+ * The issue writes of the GitHub client, recorded. Each call answers with
+ * `answer.status`, which a test can change: 403 is an App that lacks Issues:
+ * write.
+ */
+export function fakeIssueWriter(initial = 200) {
+  const answer = { status: initial }
+  const calls: {
+    repository: string
+    number: number
+    change: { comment: string } | { close: "completed" }
+    status: number
+  }[] = []
+  const client: Pick<GitHubClient, "writeIssue"> = {
+    async writeIssue(repository, number, change) {
+      calls.push({ repository, number, change, status: answer.status })
+      return new Response(null, { status: answer.status })
+    },
+  }
+  return { client, calls, answer }
 }
