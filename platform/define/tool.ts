@@ -344,8 +344,10 @@ export type ToolDefinition<S extends z.ZodType, Output> = {
   // The tool works in the sandbox of the run, so only an agent with a
   // `workspace` can take it (M4 7).
   needsSandbox?: boolean
-  // Each call needs an answer of the owner, so an agent cannot give the tool
-  // the "auto" policy. Its handler reads the approved card.
+  // Each call needs an approved card, so an agent cannot give the tool the
+  // "auto" policy. Its handler reads the approved card. The one exception is
+  // `pr.open` of a ticket run on a repository that the tickets trigger
+  // clears: the service approves that card (ticket loop spec 5.5).
   alwaysAsk?: boolean
   output?: ToolOutput
   /**

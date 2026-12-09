@@ -187,7 +187,9 @@ function approvedWork(
 ): { commit: string; target: PullRequestTarget } {
   const approval = context.approvedCall
   if (approval === undefined) {
-    // Also with the `auto` policy: no rule of the agent can skip the owner.
+    // Also with the `auto` policy: no rule of the agent can skip the card.
+    // A ticket run on a cleared repository gets a card that the service
+    // approved (ticket loop spec 5.5).
     refuseCall(
       `${NAME} has no approval of the owner for this call, and it runs only with one, whatever the policy of the agent says.`,
     )

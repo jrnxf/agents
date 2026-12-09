@@ -24,6 +24,7 @@ import {
   type ToolName,
   type ToolSandbox,
 } from "../define"
+import { opensPullRequestWithoutCard } from "../define/triggers"
 import { shortMessage, type CallApprovals } from "../runtime/ledger"
 import { policyDecision } from "../runtime/policy"
 
@@ -64,6 +65,9 @@ export function matchKey(input: JsonObject): string {
   return canonical(withoutReason(input))
 }
 
+// The tool that opens the pull request of a run (M4 6.7).
+const pullRequestTool = "pr.open"
+
 function fieldValue(value: Json): string {
   return typeof value === "string" ? value : JSON.stringify(value)
 }
@@ -76,6 +80,12 @@ export type CallScope = {
   sandbox?: ToolSandbox
   /** Aborts when the service stops for a deploy. */
   signal?: AbortSignal
+  /**
+   * True for a ticket run (ticket loop spec 5.3). Its `pr.open` call opens
+   * the pull request with no card on a repository that the tickets trigger
+   * clears (spec 5.5).
+   */
+  ticketRun?: boolean
 }
 
 /** The context of a call for the code of its tool. */
@@ -238,8 +248,9 @@ export function approvalDecider(
       { runId, toolUseId: call.toolUseId },
       scope,
     )
+    let view: ApprovalView
     try {
-      views.set(call.toolUseId, await approvalView(agent, call, context))
+      view = await approvalView(agent, call, context)
     } catch (error) {
       // A stop for a deploy or a passed limit cut the view off. The call
       // defers with no view, and the executor ends the stream as a stop, so
@@ -254,8 +265,37 @@ export function approvalDecider(
         reason: `The approval card of ${call.toolName} could not be made, so the call did not run: ${shortMessage(error)}`,
       }
     }
+    // The service approves the card by itself. The handler still gets the
+    // commit and the target of the card, as with an answer of the owner.
+    if (opensWithoutCard(agent, call, view, scope)) {
+      approvedCalls.set(call.toolUseId, {
+        toolUseId: call.toolUseId,
+        input: withoutReason(call.input),
+        commit: view.commit ?? null,
+        target: view.target ?? null,
+      })
+      return { decision: "allow" }
+    }
+    views.set(call.toolUseId, view)
     return { decision: "defer" }
   }
+}
+
+// A `pr.open` call of a ticket run on a repository that the tickets trigger
+// clears needs no card (ticket loop spec 5.5). The repository is the one of
+// the card, so it is the repository that the pull request goes to.
+function opensWithoutCard(
+  agent: Agent,
+  call: ToolCall,
+  view: ApprovalView,
+  scope: CallScope,
+): boolean {
+  return (
+    scope.ticketRun === true &&
+    call.toolName === pullRequestTool &&
+    view.pullRequest !== undefined &&
+    opensPullRequestWithoutCard(agent.triggers, view.pullRequest.repository)
+  )
 }
 
 /** The approved card of an answer, as a handler gets it. */

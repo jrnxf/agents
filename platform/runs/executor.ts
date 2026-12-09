@@ -2230,6 +2230,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // view of this run.
       const scope = {
         runNumber: run.number,
+        ticketRun: run.trigger.kind === "ticket",
         ...(sandbox === undefined ? {} : { sandbox }),
         // A passed time limit also stops a settle or a view.
         signal: AbortSignal.any([suspended.signal, limitStop.signal]),
