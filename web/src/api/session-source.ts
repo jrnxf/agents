@@ -315,7 +315,9 @@ export function chainSource(chain: ChainRuns): SessionSource {
       }
       // The steer is in the run now. A refused Send now leaves it there, as
       // a steer that waits for its turn, so no other write sends it again.
-      if (how === "interrupt") {
+      // A run that waits takes the message as a note, which goes in with the
+      // answer: no turn runs to cut, and Send now has no note to send.
+      if (how === "interrupt" && sent.kind === "steer") {
         await api.post<SendNowResponse>(
           `${runPath(runId)}/steer/${encodeURIComponent(sent.id)}/now`,
         )
