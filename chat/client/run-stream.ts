@@ -1,9 +1,8 @@
 // The browser side of the run stream (spec 5.4).
 //
-// The reducers are pure: frames in, state out. They need no browser, so the
-// tests run them with `bun test`. The hooks at the end wire EventSource to
-// them and hold no logic of their own. The app gives the URLs of its routes.
-import * as React from "react"
+// The reducer is pure: frames in, state out. It needs no browser, so the
+// tests run it with `bun test`. The session hook (session-stream.ts) feeds it
+// the frames of each segment of a session.
 
 import {
   fromSdkName,
@@ -322,64 +321,46 @@ export type RunStreamFrame = {
   at?: number
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-function parseObject(raw: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(raw)
-    return isObject(value) ? value : null
-  } catch {
-    return null
-  }
-}
-
-const unstoredTypes = new Set([
-  "clock",
-  "text.delta",
-  "thinking.delta",
-  "tool.output",
-  "end",
-])
-
-/** Reads the `data:` line of a run frame. Null when it is not a frame. */
-// The id comes from the event and not from `lastEventId` of EventSource,
-// which repeats the last id on every frame: a delta must not move the resume
-// point.
-export function parseRunFrame(
-  event: string,
-  raw: string,
-): RunStreamFrame | null {
-  const data = parseObject(raw)
-  if (data === null || typeof data.type !== "string") return null
-  if (unstoredTypes.has(data.type)) {
-    // The server wrote the frame. Only its type name is checked here.
-    return { event, data: data as RunStreamData }
-  }
-  if (typeof data.seq !== "number") return null
-  return { event, id: data.seq, data: data as RunStreamData }
-}
+// The types of the stored events that the reducer knows. Each one has a seq.
+const runEventTypes = new Set<string>([
+  "run.start",
+  "step.start",
+  "step.end",
+  "tool.input",
+  "tool.result",
+  "approval.request",
+  "approval",
+  "approval.update",
+  "step.usage",
+  "cost",
+  "rate_limit.sample",
+  "result",
+  "background.agents",
+  "mirror_error",
+  "steer",
+  "steer.read",
+  "steer.remove",
+  "steer.drop",
+  "steer.now",
+  "note",
+  "model.refusal",
+  "model.spend",
+  "run.cancel",
+  "sandbox",
+  "sandbox.network",
+] satisfies StoredEvent["type"][])
 
 /**
- * The URL of a run stream from the last seq that the page has. EventSource
- * sends Last-Event-ID on its own reconnect. A manual reconnect passes it as a
- * query parameter.
+ * True for a stored event that the run reducer knows. Another event of a
+ * session, such as a user message or a host event kind, is not one.
  */
-export function resumeUrl(url: string, lastSeq: number): string {
-  if (lastSeq <= 0) return url
-  return `${url}${url.includes("?") ? "&" : "?"}lastEventId=${lastSeq}`
-}
-
-/**
- * The routes of the app for a run. `events` is the run stream. `probe`
- * answers with the status of the run: the hooks read it before a manual
- * reconnect. Pass one object that does not change, as each new object starts
- * the streams again.
- */
-export type RunRoutes = {
-  events(runId: string): string
-  probe(runId: string): string
+export function isRunEvent(event: {
+  type: string
+}): event is StoredFrame & { seq: number } {
+  return (
+    runEventTypes.has(event.type) &&
+    typeof (event as { seq?: unknown }).seq === "number"
+  )
 }
 
 /* ------------------------------------------------------------------
@@ -887,39 +868,6 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
    Hooks
 ------------------------------------------------------------------ */
 
-const runEventNames = [
-  "clock",
-  "run.start",
-  "step.start",
-  "step.end",
-  "tool.input",
-  "tool.result",
-  "approval.request",
-  "approval",
-  "approval.update",
-  "step.usage",
-  "cost",
-  "rate_limit.sample",
-  "result",
-  "background.agents",
-  "mirror_error",
-  "steer",
-  "steer.read",
-  "steer.remove",
-  "steer.drop",
-  "steer.now",
-  "note",
-  "model.refusal",
-  "model.spend",
-  "run.cancel",
-  "sandbox",
-  "sandbox.network",
-  "text.delta",
-  "thinking.delta",
-  "tool.output",
-  "end",
-] as const
-
 /** `not_found`: the service answered a 4xx that a new try will not change. */
 export type Connection = "connecting" | "open" | "closed" | "not_found"
 
@@ -1014,115 +962,4 @@ export function openStream(options: {
     clearTimeout(timer)
     source?.close()
   }
-}
-
-/**
- * The state of one run, built from its stream. The stream starts again when
- * `runId` changes, but the state does not reset, so the caller passes
- * `key={runId}` to the component that uses it.
- */
-export function useRunStream(
-  runId: string,
-  routes: RunRoutes,
-): {
-  view: RunView
-  connection: Connection
-} {
-  const [view, dispatch] = React.useReducer(
-    reduceRunView,
-    undefined,
-    initialRunView,
-  )
-  const [connection, setConnection] = React.useState<Connection>("connecting")
-  const lastSeq = React.useRef(0)
-  React.useEffect(() => {
-    lastSeq.current = view.lastSeq
-  })
-
-  React.useEffect(
-    () =>
-      openStream({
-        url: () => resumeUrl(routes.events(runId), lastSeq.current),
-        names: runEventNames,
-        probe: () => routes.probe(runId),
-        onFrame: (name, event) => {
-          const frame = parseRunFrame(name, event.data)
-          if (frame === null) return "continue"
-          dispatch({ ...frame, at: Date.now() })
-          // No reconnect after `end`: the run is over.
-          return frame.data.type === "end" ? "stop" : "continue"
-        },
-        onConnection: setConnection,
-      }),
-    [runId, routes],
-  )
-
-  return { view, connection }
-}
-
-/** The stream state of one earlier run of a chat. */
-export type ChainStream = { view: RunView; connection: Connection }
-
-type ChainAction =
-  | { runId: string; frame: RunStreamFrame }
-  | { runId: string; connection: Connection }
-
-function reduceChainStreams(
-  streams: ReadonlyMap<string, ChainStream>,
-  action: ChainAction,
-): ReadonlyMap<string, ChainStream> {
-  const old = streams.get(action.runId) ?? {
-    view: initialRunView(),
-    connection: "connecting" as const,
-  }
-  const next = new Map(streams)
-  next.set(
-    action.runId,
-    "frame" in action
-      ? { ...old, view: reduceRunView(old.view, action.frame) }
-      : { ...old, connection: action.connection },
-  )
-  return next
-}
-
-/**
- * The states of the earlier runs of a chat, by run id (interactive session
- * spec 5.1). Each earlier run has ended, so each stream sends its stored
- * events, then `end`, and closes. A run whose stream has not ended is not in
- * the map yet, so the caller can wait for all of them.
- */
-export function useChainStreams(
-  runIds: readonly string[],
-  routes: RunRoutes,
-): ReadonlyMap<string, ChainStream> {
-  const [streams, dispatch] = React.useReducer(
-    reduceChainStreams,
-    new Map<string, ChainStream>(),
-  )
-  const ids = runIds.join(",")
-  React.useEffect(() => {
-    if (ids === "") return
-    const stops = ids.split(",").map((runId) => {
-      // An ended run sends all its events at once, so a reconnect starts
-      // from the last one that came.
-      let lastSeq = 0
-      return openStream({
-        url: () => resumeUrl(routes.events(runId), lastSeq),
-        names: runEventNames,
-        probe: () => routes.probe(runId),
-        onFrame: (name, event) => {
-          const frame = parseRunFrame(name, event.data)
-          if (frame === null) return "continue"
-          if (frame.id !== undefined) lastSeq = Math.max(lastSeq, frame.id)
-          dispatch({ runId, frame: { ...frame, at: Date.now() } })
-          return frame.data.type === "end" ? "stop" : "continue"
-        },
-        onConnection: (connection) => dispatch({ runId, connection }),
-      })
-    })
-    return () => {
-      for (const stop of stops) stop()
-    }
-  }, [ids, routes])
-  return streams
 }
