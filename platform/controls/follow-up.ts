@@ -165,19 +165,37 @@ export function checkRepository(
 }
 
 /**
- * The checks of a follow-up that need no lock and no Podman, so a request
- * that cannot pass gets its answer at once. The transaction checks again.
+ * Why `source` can take no follow-up, from its own row: null when its row
+ * allows one. The routes check the tip and the workspace of the chat after
+ * this. The run stream shows the same answer, so the page and the routes
+ * agree on what a run can take.
  */
-export function precheckFollowUp(source: RunRecord): void {
-  if (!isTerminalState(source.state)) throw notEnded(source)
+export function followUpRefusalOf(source: RunRecord): ChatRefusedError | null {
+  if (!isTerminalState(source.state)) return notEnded(source)
   if (source.trigger.kind === "ticket" || source.ticket !== null) {
-    throw ticketRun()
+    return ticketRun()
   }
   // The next request of the session would carry the same history, so it
   // would pass the cap of the model proxy again (interactive session 5.5).
   if (source.failureMessage === TOO_LARGE_MESSAGE) {
-    throw new ChatRefusedError("too_large", TOO_LARGE_MESSAGE)
+    return new ChatRefusedError("too_large", TOO_LARGE_MESSAGE)
   }
+  if (source.sessionId === null) {
+    return new ChatRefusedError(
+      "no_session",
+      "The run ended before its session started, so the thread cannot go on. Start a new run.",
+    )
+  }
+  return null
+}
+
+/**
+ * The checks of a follow-up that need no lock and no Podman, so a request
+ * that cannot pass gets its answer at once. The transaction checks again.
+ */
+export function precheckFollowUp(source: RunRecord): void {
+  const refusal = followUpRefusalOf(source)
+  if (refusal !== null) throw refusal
 }
 
 function ticketRun(): ChatRefusedError {
@@ -231,12 +249,6 @@ export async function checkFollowUpIn(
   const needsRow = registry.getAgent(source.agentId)?.workspace !== undefined
   if (!copyable(row) || (row === null && needsRow)) throw workspaceGone()
   checkRepository(registry, source, row)
-  if (source.sessionId === null) {
-    throw new ChatRefusedError(
-      "no_session",
-      "The run failed before its session started, so the thread cannot go on. Start a new run.",
-    )
-  }
   return row
 }
 

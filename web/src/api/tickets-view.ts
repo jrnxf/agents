@@ -29,6 +29,7 @@ export type Kind =
   | "done"
   | "pr"
   | "running"
+  | "asking"
   | "ready"
   | "waiting"
   | "human"
@@ -165,6 +166,7 @@ const rank: Record<Kind, number> = {
   done: 0,
   pr: 1,
   running: 2,
+  asking: 2,
   ready: 3,
   human: 3,
   waiting: 4,
@@ -179,7 +181,10 @@ const rank: Record<Kind, number> = {
  * The tickets as a tree, in list order: each dependent sits under the blocker
  * that finishes last. That is the blocker furthest from done, and on a tie the
  * later one in list order, as the loop runs the list in order. A ticket shows
- * once, and its other blockers go on an "Also waits on" line.
+ * once, and its other blockers go on an "Also waits on" line. Siblings sit in
+ * the order of what the owner sees first: a ticket that needs the owner, then
+ * one that runs, then the rest in list order. A dependent stays under its
+ * blocker, so a branch ranks by the best ticket in it.
  */
 export function treeRows(
   numbers: readonly number[],
@@ -202,7 +207,24 @@ export function treeRows(
       ]
     }),
   )
-  const kids = (p: number | null) => numbers.filter((n) => parent.get(n) === p)
+  const own = (n: number) => {
+    const kind = statuses?.[n]?.kind
+    return kind === "human" || kind === "asking"
+      ? 0
+      : kind === "running" || kind === "pr"
+        ? 1
+        : 2
+  }
+  const attention = (n: number): number =>
+    Math.min(
+      own(n),
+      ...numbers.filter((k) => parent.get(k) === n).map(attention),
+    )
+  // toSorted is stable, so the rest keep their list order.
+  const kids = (p: number | null) =>
+    numbers
+      .filter((n) => parent.get(n) === p)
+      .toSorted((a, b) => attention(a) - attention(b))
   const out: TreeNode[] = []
   const walk = (n: number, depth: number, last: boolean, rails: boolean[]) => {
     const ks = kids(n)
@@ -320,9 +342,10 @@ function statusesOf(
                   (nowMs - Date.parse(run.startedAt)) / 1000,
                 )}`
               : `${run.agentId} works on it now`
+      const asking = run?.state === "waiting"
       status = {
-        kind: "running",
-        word: "Running",
+        kind: asking ? "asking" : "running",
+        word: asking ? "Needs you" : "Running",
         detail: [doing, attempt].filter(Boolean).join(", "),
         link: run
           ? {
@@ -602,7 +625,7 @@ export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
   const rank = (m: ListModel) => {
     const kinds = Object.values(m.statuses ?? {}).map((s) => s.kind)
     if (m.questions.length > 0) return 0
-    if (kinds.includes("human")) return 1
+    if (kinds.includes("human") || kinds.includes("asking")) return 1
     return kinds.every((k) => ended.has(k)) ? 3 : 2
   }
   return [

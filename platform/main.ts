@@ -257,7 +257,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     const channel: NotificationChannel | undefined =
       config.push === undefined
         ? undefined
-        : createWebPushChannel({ db, vapid: config.push, log, watchers })
+        : createWebPushChannel({
+            db,
+            vapid: config.push,
+            origin: config.publicOrigin,
+            log,
+            watchers,
+          })
     if (channel !== undefined) {
       notifier = startNotifier({ source: executor, channel, log })
     }
