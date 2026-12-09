@@ -107,9 +107,10 @@ function steerHttpError(error: SteerError): HttpError {
   }
 }
 
-// Send now names the conflict, so the composer can tell the owner why
-// (interactive session spec 6.1).
-function sendNowHttpError(error: SteerError): HttpError {
+// A new steer and Send now name the conflict, so the page can tell the owner
+// why (interactive session spec 6.1), and send a message to a run that just
+// ended as a follow-up.
+function namedSteerHttpError(error: SteerError): HttpError {
   switch (error.reason) {
     case "not_live":
     case "read":
@@ -330,7 +331,7 @@ export function controlRoutes(deps: {
           )
           return json(body)
         } catch (error) {
-          if (error instanceof SteerError) throw steerHttpError(error)
+          if (error instanceof SteerError) throw namedSteerHttpError(error)
           if (error instanceof AttachmentError) throw attachmentHttpError(error)
           throw error
         }
@@ -366,7 +367,7 @@ export function controlRoutes(deps: {
           const body: SendNowResponse = { id: steerId, state: "sending" }
           return json(body)
         } catch (error) {
-          if (error instanceof SteerError) throw sendNowHttpError(error)
+          if (error instanceof SteerError) throw namedSteerHttpError(error)
           throw error
         }
       },

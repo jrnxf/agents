@@ -1,3 +1,4 @@
+import { SessionGoneError } from "@jrnxf/agents/chat/protocol"
 import {
   QueryClient,
   infiniteQueryOptions,
@@ -15,6 +16,7 @@ import { ApiRequestError, api } from "./client"
 import { keys } from "./keys"
 import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
+import { readEndedRun } from "./session-source"
 
 import type {
   ModelPickResponse,
@@ -263,6 +265,29 @@ export const runQuery = (runId: string) =>
         `/api/runs/${encodeURIComponent(runId)}`,
         signal,
       ),
+  })
+
+/** How many times the page reads an ended run before it shows it as missing. */
+export const endedRunTries = 4
+
+/**
+ * The segment of a run that ended, from its whole replay (readEndedRun). It
+ * does not change, so it never goes stale. A 4xx leaves the run out at once.
+ * A 5xx, a network error or a cut reads it again after 1 s, 2 s and 4 s,
+ * and then the page shows the run as missing until a reload.
+ */
+export const endedRunQuery = (runId: string) =>
+  queryOptions({
+    queryKey: keys.endedRun(runId),
+    queryFn: ({ signal }) => readEndedRun(runId, signal),
+    staleTime: Infinity,
+    retry: (count, error) =>
+      !(error instanceof SessionGoneError) && count < endedRunTries - 1,
+    retryDelay: (attempt) => 1_000 * 2 ** attempt,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    // A segment is large, and a new read of an ended run gives the same one.
+    structuralSharing: false,
   })
 
 export function useAgents() {
