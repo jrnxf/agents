@@ -1,0 +1,258 @@
+// The composer shell: one field for every message to the agent, with its
+// files, its send button and its cancel button. The host owns what a message
+// does. A missing function hides its control, and a control that the
+// session cannot use now is off.
+import { ArrowUpIcon, PaperclipIcon, SquareIcon } from "lucide-react"
+import * as React from "react"
+
+import {
+  PromptInput,
+  PromptInputActionMenu,
+  PromptInputActionMenuContent,
+  PromptInputActionMenuItem,
+  PromptInputActionMenuTrigger,
+  PromptInputFooter,
+  PromptInputHeader,
+  PromptInputTextarea,
+  PromptInputTools,
+} from "@/components/ai/prompt-input"
+import { InputGroupButton } from "@/components/ui/input-group"
+import { Spinner } from "@/components/ui/spinner"
+
+type TextareaProps = React.ComponentProps<typeof PromptInputTextarea>
+
+export type ComposerShellProps = {
+  value: string
+  onChange: NonNullable<TextareaProps["onChange"]>
+  /** Sends the message. The shell calls it only when Send is on. */
+  onSubmit(): void
+  placeholder: string
+  /** The name of the field, for a screen reader. */
+  label: string
+  /** The field has nothing to send. */
+  empty: boolean
+  send: {
+    /** A send is on its way: the button shows a spinner. */
+    pending: boolean
+    /** False while the message cannot go yet, as while a file uploads. */
+    ready: boolean
+  }
+  /**
+   * Cancels the turn. It takes the place of Send while the field is empty.
+   * Unset: no cancel button.
+   */
+  cancel?: {
+    run(): void
+    /** False while the session has no turn to cancel. */
+    can: boolean
+    pending: boolean
+    /** The name of the button. */
+    label?: string
+  }
+  /** Takes the files of a pick, a drop or a paste. Unset: no files. */
+  files?: {
+    add(files: File[]): void
+    /** False while the session takes no files now. */
+    can?: boolean
+  }
+  /** The row above the field, as the files to send. Shows when set. */
+  attachments?: React.ReactNode
+  /** More items for the menu of the plus button. */
+  menuItems?: React.ReactNode
+  /** More buttons after the plus button. */
+  tools?: React.ReactNode
+  /** The options before Send, as a model menu. */
+  options?: React.ReactNode
+  /** What shows over the field, as the queue and a menu. */
+  above?: React.ReactNode
+  /** Why the last action failed, under the field. */
+  error?: React.ReactNode
+  /** Why the session takes no message now. The field is off with it. */
+  disabled?: string
+  /** The props of the field that the shell does not set. */
+  textarea?: Omit<
+    TextareaProps,
+    "value" | "onChange" | "placeholder" | "aria-label" | "disabled"
+  >
+}
+
+/**
+ * AI Elements: Prompt Input. The field, the plus menu with the files, the
+ * options and the send or cancel button.
+ */
+export function ComposerShell({
+  value,
+  onChange,
+  onSubmit,
+  placeholder,
+  label,
+  empty,
+  send,
+  cancel,
+  files,
+  attachments,
+  menuItems,
+  tools,
+  options,
+  above,
+  error,
+  disabled,
+  textarea,
+}: ComposerShellProps) {
+  const fileInput = React.useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = React.useState(false)
+  const takesFiles =
+    files !== undefined && files.can !== false && disabled === undefined
+  // A sent message clears the field, so the button stays Send until the
+  // send is in. A second tap must not cancel the turn.
+  const stop = cancel !== undefined && empty && !send.pending
+  const idle =
+    disabled !== undefined ||
+    (stop
+      ? cancel.pending || !cancel.can
+      : send.pending || !send.ready || empty)
+  const stopLabel = cancel?.label ?? "Cancel the run"
+
+  function submit() {
+    if (stop || idle) return
+    onSubmit()
+  }
+
+  return (
+    <div data-slot="composer" className="relative flex flex-col gap-1.5">
+      <div className="relative">
+        {above}
+        <PromptInput
+          onSubmit={submit}
+          data-dragging={dragging || undefined}
+          className="data-dragging:*:data-[slot=input-group]:border-foreground/30 data-dragging:*:data-[slot=input-group]:bg-muted/40"
+          onDragOver={(event) => {
+            if (!takesFiles) return
+            if (!event.dataTransfer.types.includes("Files")) return
+            event.preventDefault()
+            setDragging(true)
+          }}
+          onDragLeave={(event) => {
+            if (event.currentTarget.contains(event.relatedTarget as Node)) {
+              return
+            }
+            setDragging(false)
+          }}
+          onDrop={(event) => {
+            if (!takesFiles || event.dataTransfer.files.length === 0) return
+            event.preventDefault()
+            setDragging(false)
+            files.add(Array.from(event.dataTransfer.files))
+          }}
+        >
+          {attachments && (
+            <PromptInputHeader
+              // One row that scrolls on a phone, so three files do not take
+              // a third of the screen.
+              className="*:shrink-0 max-sm:no-scrollbar max-sm:scroll-fade-x max-sm:flex-nowrap max-sm:overflow-x-auto"
+            >
+              {attachments}
+            </PromptInputHeader>
+          )}
+          <PromptInputTextarea
+            {...textarea}
+            value={value}
+            onChange={onChange}
+            placeholder={placeholder}
+            aria-label={label}
+            disabled={disabled !== undefined}
+            onPaste={(event) => {
+              textarea?.onPaste?.(event)
+              if (!takesFiles) return
+              const pasted = Array.from(event.clipboardData.files)
+              if (pasted.length === 0) return
+              event.preventDefault()
+              files.add(pasted)
+            }}
+          />
+          <PromptInputFooter>
+            <PromptInputTools>
+              {files !== undefined && (
+                <input
+                  ref={fileInput}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    files.add(Array.from(event.target.files ?? []))
+                    event.target.value = ""
+                  }}
+                />
+              )}
+              {(files !== undefined || menuItems) && (
+                <PromptInputActionMenu>
+                  <PromptInputActionMenuTrigger aria-label="Add files and more" />
+                  <PromptInputActionMenuContent>
+                    {files !== undefined && (
+                      <PromptInputActionMenuItem
+                        disabled={!takesFiles}
+                        onClick={() => fileInput.current?.click()}
+                      >
+                        <PaperclipIcon />
+                        Add files
+                        <span className="ml-auto text-xs text-muted-foreground">
+                          or drop, paste
+                        </span>
+                      </PromptInputActionMenuItem>
+                    )}
+                    {menuItems}
+                  </PromptInputActionMenuContent>
+                </PromptInputActionMenu>
+              )}
+              {tools}
+            </PromptInputTools>
+            <PromptInputTools>
+              {options}
+              <InputGroupButton
+                type={stop ? "button" : "submit"}
+                size="icon-sm"
+                variant="default"
+                // Not `disabled`: Input Group fades as a whole around a
+                // disabled control, and the field must stay clear to read.
+                // aria-disabled keeps the button in the tab order, so a key
+                // press on it must not send the form.
+                aria-disabled={idle}
+                onClick={
+                  stop
+                    ? idle
+                      ? undefined
+                      : () => cancel.run()
+                    : idle
+                      ? (event) => event.preventDefault()
+                      : undefined
+                }
+                aria-label={stop ? stopLabel : "Send"}
+                title={stop ? stopLabel : "Send"}
+                className="size-8 rounded-full aria-disabled:pointer-events-none aria-disabled:opacity-30"
+              >
+                {stop ? (
+                  <SquareIcon className="size-3 fill-current" />
+                ) : send.pending ? (
+                  <Spinner className="size-4" />
+                ) : (
+                  <ArrowUpIcon className="size-4" />
+                )}
+              </InputGroupButton>
+            </PromptInputTools>
+          </PromptInputFooter>
+        </PromptInput>
+      </div>
+      {disabled !== undefined && (
+        <p className="px-3 text-xs text-muted-foreground">{disabled}</p>
+      )}
+      {error != null && error !== false && (
+        <p
+          role="alert"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 text-xs text-destructive"
+        >
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}

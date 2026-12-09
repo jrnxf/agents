@@ -85,7 +85,7 @@ export type TriggerOptions = {
    */
   tickets?: Pick<
     DispatchDeps,
-    "reader" | "executor" | "ownerLogin" | "channel" | "pickModel"
+    "reader" | "specs" | "executor" | "ownerLogin" | "channel" | "pickModel"
   >
   log?: (message: string) => void
 }

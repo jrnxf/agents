@@ -10,8 +10,7 @@ import { useRunControls } from "./controls"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
-/** Receives the buttons of one transcript item, or null when they are gone. */
-export type AnchorRef = (el: HTMLElement | null) => void
+import type { RegisterAnchor } from "@/components/chat/anchors"
 
 /**
  * What the pinned bar stands for: the open approval of a waiting run, or the
@@ -37,7 +36,7 @@ type Anchors = ReadonlyMap<string, HTMLElement>
  */
 export function useAnchors(): {
   anchors: Anchors
-  register: (itemId: string, el: HTMLElement | null) => void
+  register: RegisterAnchor
 } {
   const [anchors, setAnchors] = React.useState<Anchors>(new Map())
   const register = React.useCallback(
@@ -52,17 +51,6 @@ export function useAnchors(): {
     [],
   )
   return { anchors, register }
-}
-
-/** The ref of the buttons of one item. It stays the same between renders. */
-export function useAnchorRef(
-  register: ((itemId: string, el: HTMLElement | null) => void) | undefined,
-  itemId: string,
-): AnchorRef {
-  return React.useCallback(
-    (el: HTMLElement | null) => register?.(itemId, el),
-    [register, itemId],
-  )
 }
 
 // The share of the buttons that must show for them to count as in view.

@@ -27,7 +27,11 @@ import {
   scheduleSpecPropose,
   watchSpec,
 } from "../db/ticket-watches"
-import { issueLabelTriggers } from "../define/triggers"
+import {
+  issueLabelTriggers,
+  ticketRepositories,
+  ticketsAnyRepository,
+} from "../define/triggers"
 import { ticketAgentOf, type Registry } from "../registry"
 import { readyLabels } from "./ready"
 
@@ -165,7 +169,10 @@ export async function receiveSubIssues(
 }
 
 // A lone issue with the shared label started a run at once. Now it has a
-// sub-issue, so the ticket loop owns it, and that run ends (spec 5.2.1).
+// sub-issue, so the ticket loop owns it, and that run ends (spec 5.2.1). As
+// with a new label (`issueLabel` in ../define/triggers.ts), only the ticket
+// loop of the same agent takes the issue: the run of an agent with no
+// tickets trigger for the repository goes on.
 async function cancelLabelRuns(
   deps: SubIssueDeps,
   repository: string,
@@ -177,10 +184,16 @@ async function cancelLabelRuns(
     const agent = deps.registry
       .agents()
       .find((candidate) => candidate.id === live.agentId)
-    const shared = issueLabelTriggers(agent?.triggers ?? []).some((trigger) =>
+    if (agent === undefined) continue
+    const covers =
+      ticketsAnyRepository(agent.triggers) ||
+      ticketRepositories(agent.triggers).some(
+        (name) => name.toLowerCase() === repository.toLowerCase(),
+      )
+    const shared = issueLabelTriggers(agent.triggers).some((trigger) =>
       labels.includes(trigger.label.toLowerCase()),
     )
-    if (!shared) continue
+    if (!covers || !shared) continue
     try {
       await deps.canceller.cancel(live.id)
     } catch (error) {

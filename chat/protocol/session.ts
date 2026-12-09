@@ -1,0 +1,219 @@
+// The session seam: what a host gives the chat. A host gives one
+// `SessionSource`, and only `subscribe` is required. A host with only
+// `subscribe` gets a read-only viewer.
+//
+// The rules:
+// - One call gives history, then live frames, from a cursor. A first load,
+//   a join and a reconnect are one code path.
+// - A missing function hides its control. The `can` field of the `session`
+//   frame turns a control off now, with a reason in the state.
+// - The stream is the truth for a sent message: `send` returns nothing that
+//   the page shows. The stream gives the message back as a `user.message`
+//   event, or as a queued draft in the `session` frame.
+import type { AttachmentRef } from "./events"
+
+/**
+ * A place in the history. Only the host reads it: the page keeps the last
+ * one it saw and gives it back to `subscribe`.
+ */
+export type Cursor = string
+
+/**
+ * The state of the session as a whole.
+ * - idle: no turn runs, and a message can start one.
+ * - running: a turn runs.
+ * - waiting: a turn waits for an answer, as of an approval.
+ * - ended: the session takes no more messages.
+ * - failed: the last turn failed. `reason` says why, and `retry` (when the
+ *   host has it) starts it again.
+ */
+export type SessionState = "idle" | "running" | "waiting" | "ended" | "failed"
+
+/** What the session can do now. A control that is off says why in `state`. */
+export type Capabilities = {
+  /**
+   * `whileBusy`: what a message does while a turn runs. `none`: it waits
+   * for the end of the turn. `queue`: it goes to the queue list. `steer`: it
+   * goes into the live turn. `interrupt`: the page can send it now, and cut
+   * the turn.
+   */
+  send: false | { whileBusy: "none" | "queue" | "steer"; interrupt: boolean }
+  cancel: boolean
+  approvals: boolean
+  attachments: false | { kinds: ("image" | "file")[]; maxBytes: number }
+}
+
+/** One option of the session, such as the model or the effort. */
+export type SessionOption = {
+  id: string
+  label: string
+  value: string
+  choices: { value: string; label: string }[]
+}
+
+/** A message that the page sends. The page makes its id. */
+export type Draft = {
+  id: string
+  text: string
+  attachments?: AttachmentRef[]
+}
+
+/**
+ * A message that waits for its turn. It is not in the transcript and has no
+ * cursor, so each `session` frame gives the whole list.
+ */
+export type QueuedDraft = {
+  id: string
+  text: string
+  /** The id of the draft that the page sent, when the host keeps it. */
+  draftId?: string
+  attachments?: AttachmentRef[]
+}
+
+/**
+ * A message of the user in the transcript. `draftId` is the id of the draft
+ * that the page sent. A host that cannot give it back leaves it out, and the
+ * page matches the sent draft by its text.
+ */
+export type UserMessageEvent = {
+  type: "user.message"
+  text: string
+  draftId?: string
+  attachments?: AttachmentRef[]
+}
+
+/** The state of the session, as the `session` frame gives it. */
+export type SessionInfo = {
+  state: SessionState
+  /** Why the session failed or ended, or why a control is off now. */
+  reason?: string
+  can: Capabilities
+  options: SessionOption[]
+  queued: QueuedDraft[]
+}
+
+/** The block of text or thinking that is open now. */
+export type OpenBlock = {
+  step: number
+  kind: "text" | "thinking"
+  /** The text from the start of the block to now. */
+  text: string
+}
+
+/** The output so far of a tool call that runs now. */
+export type OpenToolOutput = {
+  step: number
+  toolUseId: string
+  text: string
+  /** True when the start of the output is gone. */
+  cut: boolean
+}
+
+/** What is open now: the partial block, and the output of each running call. */
+export type OpenState = {
+  block: OpenBlock | null
+  /** In step order. */
+  toolOutputs: OpenToolOutput[]
+}
+
+/** How a segment of the session ended. */
+export type SegmentEnd = "succeeded" | "failed" | "cancelled"
+
+/**
+ * One frame of a subscription.
+ *
+ * `segment`: a host whose session is a chain of logs (each with its own step
+ * numbers) names the log of the frame. A step number is unique within one
+ * segment. A host with one log leaves it out.
+ *
+ * - event: a stored event. It can replay, and its cursor is the place after
+ *   it.
+ * - delta: live text, thinking or tool output. It has no cursor, so it never
+ *   replays.
+ * - snapshot: what is open at a join. It replaces the partial text and the
+ *   partial output: a delta has no cursor, so the page cannot know which
+ *   deltas it has.
+ * - live: the replay is complete. Each frame after it is live. With a
+ *   segment, it names the newest segment, which may have no event yet.
+ * - session: the state of the session. The host sends it at the start and
+ *   again at each change.
+ * - end: the segment (or the session, with no segments) reached an end
+ *   state, and its log is complete.
+ * - clock: the time of the host, for a clock that counts live. A host may
+ *   send it first on each subscription.
+ * - reset: the history changed below the page. The page clears and
+ *   subscribes again from null.
+ */
+export type SessionFrame<E extends { type: string } = SessionEvent> =
+  | { type: "event"; cursor: Cursor; event: E; segment?: string }
+  | {
+      type: "delta"
+      kind: "text" | "thinking"
+      step: number
+      text: string
+      segment?: string
+    }
+  | {
+      type: "delta"
+      kind: "tool"
+      step: number
+      toolUseId: string
+      text: string
+      /** The host skipped output: the text replaces what the page has. */
+      cut?: true
+      segment?: string
+    }
+  | { type: "snapshot"; open: OpenState; segment?: string }
+  | { type: "live"; segment?: string }
+  | ({ type: "session" } & SessionInfo)
+  | { type: "end"; state: SegmentEnd; segment?: string }
+  | { type: "clock"; now: number }
+  | { type: "reset" }
+
+/**
+ * An event of the transcript. A host can add event kinds of its own (a host
+ * event kind, such as `host.card`). The page shows each one with the
+ * renderer that the host gives for its type.
+ */
+export type SessionEvent = UserMessageEvent | { type: string }
+
+/**
+ * The one object that a host gives the chat. Only `subscribe` is required.
+ * Each other function is a control: a missing function means the control
+ * never shows.
+ */
+export type SessionSource<E extends { type: string } = SessionEvent> = {
+  /**
+   * History, then live frames. `from` is the last cursor that the page has,
+   * or null. The frames end when the connection ends: the page subscribes
+   * again from its last cursor. Throw a `SessionGoneError` when the session
+   * does not exist, so the page stops.
+   */
+  subscribe(
+    from: Cursor | null,
+    signal: AbortSignal,
+  ): AsyncIterable<SessionFrame<E>>
+  send?(draft: Draft, how: "auto" | "steer" | "interrupt"): Promise<void>
+  cancel?(): Promise<void>
+  answerApproval?(
+    id: string,
+    answer: "approve" | "deny",
+    note?: string,
+  ): Promise<void>
+  removeQueued?(id: string): Promise<void>
+  upload?(file: File): Promise<AttachmentRef>
+  setOption?(id: string, value: string): Promise<void>
+  /** Starts the failed turn again. Only for the state `failed`. */
+  retry?(): Promise<void>
+}
+
+/**
+ * The session does not exist, and a new try will not change that. A source
+ * throws it from `subscribe`, and the page stops.
+ */
+export class SessionGoneError extends Error {
+  constructor(message = "The session does not exist.") {
+    super(message)
+    this.name = "SessionGoneError"
+  }
+}

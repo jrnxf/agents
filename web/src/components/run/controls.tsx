@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMatchRoute, useNavigate } from "@tanstack/react-router"
 import * as React from "react"
 
+import { PULL_REQUEST_CARD } from "./pull-request-card"
 import {
   approvalNote,
   nextBaseline,
@@ -15,6 +16,10 @@ import {
   useRetryRun,
   type SentMessage,
 } from "@/api/queries"
+import {
+  ApprovalControlsContext,
+  type ApprovalDecision,
+} from "@/components/chat/approval-card"
 
 import type { StreamStep } from "@jrnxf/agents/chat/client"
 import type {
@@ -23,7 +28,7 @@ import type {
   RetryRunRequest,
 } from "@platform/http/api-types"
 
-export type Decision = "approve" | "deny"
+export type Decision = ApprovalDecision
 
 /**
  * A follow-up from Send until the new run swaps in, or one that failed. The
@@ -233,7 +238,16 @@ export function RunControlsProvider({
   }
   return (
     <RunControlsContext.Provider value={controls}>
-      {children}
+      <ApprovalControlsContext
+        value={{
+          answer: controls.answer,
+          answering: controls.answering,
+          answerError: controls.answerError,
+          card: PULL_REQUEST_CARD,
+        }}
+      >
+        {children}
+      </ApprovalControlsContext>
     </RunControlsContext.Provider>
   )
 }

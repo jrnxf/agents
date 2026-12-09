@@ -1,6 +1,8 @@
 // The view model of the Tickets card on the home screen (ticket loop spec
 // 5.1, 5.3, 5.4): each list as a tree, the state of each ticket in a few
 // words, and the blocker question. Every word comes from a stored field.
+import { formatDuration } from "@jrnxf/agents/chat/client"
+
 import type {
   ApiTicket,
   ApiTicketAttempt,
@@ -27,6 +29,7 @@ export type Kind =
   | "done"
   | "pr"
   | "running"
+  | "asking"
   | "ready"
   | "waiting"
   | "human"
@@ -163,6 +166,7 @@ const rank: Record<Kind, number> = {
   done: 0,
   pr: 1,
   running: 2,
+  asking: 2,
   ready: 3,
   human: 3,
   waiting: 4,
@@ -177,7 +181,10 @@ const rank: Record<Kind, number> = {
  * The tickets as a tree, in list order: each dependent sits under the blocker
  * that finishes last. That is the blocker furthest from done, and on a tie the
  * later one in list order, as the loop runs the list in order. A ticket shows
- * once, and its other blockers go on an "Also waits on" line.
+ * once, and its other blockers go on an "Also waits on" line. Siblings sit in
+ * the order of what the owner sees first: a ticket that needs the owner, then
+ * one that runs, then the rest in list order. A dependent stays under its
+ * blocker, so a branch ranks by the best ticket in it.
  */
 export function treeRows(
   numbers: readonly number[],
@@ -200,7 +207,24 @@ export function treeRows(
       ]
     }),
   )
-  const kids = (p: number | null) => numbers.filter((n) => parent.get(n) === p)
+  const own = (n: number) => {
+    const kind = statuses?.[n]?.kind
+    return kind === "human" || kind === "asking"
+      ? 0
+      : kind === "running" || kind === "pr"
+        ? 1
+        : 2
+  }
+  const attention = (n: number): number =>
+    Math.min(
+      own(n),
+      ...numbers.filter((k) => parent.get(k) === n).map(attention),
+    )
+  // toSorted is stable, so the rest keep their list order.
+  const kids = (p: number | null) =>
+    numbers
+      .filter((n) => parent.get(n) === p)
+      .toSorted((a, b) => attention(a) - attention(b))
   const out: TreeNode[] = []
   const walk = (n: number, depth: number, last: boolean, rails: boolean[]) => {
     const ks = kids(n)
@@ -314,14 +338,14 @@ function statusesOf(
           : run.state === "waiting"
             ? `Run #${run.number} waits for your answer`
             : run.startedAt
-              ? `${run.agentId} works on it now, for ${Math.max(
-                  0,
-                  Math.floor((nowMs - Date.parse(run.startedAt)) / 60_000),
-                )}m`
+              ? `${run.agentId} works on it now, for ${formatDuration(
+                  shown(nowMs - Date.parse(run.startedAt)),
+                )}`
               : `${run.agentId} works on it now`
+      const asking = run?.state === "waiting"
       status = {
-        kind: "running",
-        word: "Running",
+        kind: asking ? "asking" : "running",
+        word: asking ? "Needs you" : "Running",
         detail: [doing, attempt].filter(Boolean).join(", "),
         link: run
           ? {
@@ -495,6 +519,30 @@ function questionOf(
   }
 }
 
+/**
+ * What still holds a ticket back, for the chip on its row. A done ticket has
+ * no chip. A done blocker is not waited on, and a done dependent is not
+ * blocked. Blockers outside the list count as open: their state is not known here.
+ */
+export function openLinks(
+  model: Pick<ListModel, "blockersIn" | "blocksOf" | "statuses" | "ticket">,
+  t: ApiTicket,
+  outside: number,
+): { blocks: number[]; blockers: number } {
+  const open = (n: number) => model.statuses?.[n]?.kind !== "done"
+  if (!open(t.number)) return { blocks: [], blockers: 0 }
+  return {
+    blocks: model.blocksOf(t.number).filter(open),
+    blockers: model.blockersIn(t.number).filter(open).length + outside,
+  }
+}
+
+/** The card ticks once a minute: past a minute, drop the seconds that would be stale. */
+function shown(ms: number) {
+  const secs = Math.max(0, ms / 1000)
+  return secs >= 60 ? Math.floor(secs / 60) * 60 : secs
+}
+
 /** One list of the card, with its tree, its states and its questions. */
 export function listModel(
   list: ApiTicketList,
@@ -583,7 +631,7 @@ export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
   const rank = (m: ListModel) => {
     const kinds = Object.values(m.statuses ?? {}).map((s) => s.kind)
     if (m.questions.length > 0) return 0
-    if (kinds.includes("human")) return 1
+    if (kinds.includes("human") || kinds.includes("asking")) return 1
     return kinds.every((k) => ended.has(k)) ? 3 : 2
   }
   return [

@@ -30,6 +30,7 @@ import { receiveDelivery, signBody } from "../triggers/webhook"
 import { dispatchTickets, type DispatchDeps } from "./dispatch"
 import { fakeGraphQL, mergedCloser, type FakeIssue } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
+import { ticketListUrl } from "./notices"
 
 import type { Agent } from "../define"
 import type { Notification } from "../notify/channel"
@@ -167,7 +168,7 @@ test("a labeled spec with sub-issues becomes one list after 2 quiet ticks, in bl
     {
       title: "Approve 3 tickets for acme/shop?",
       body: "Spec issue #1. The service proposed its open sub-issues.",
-      url: "/",
+      url: ticketListUrl(lists[0]?.id ?? ""),
     },
   ])
 })

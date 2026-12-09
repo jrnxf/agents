@@ -6,10 +6,10 @@ import {
   RotateCcwIcon,
 } from "lucide-react"
 
-import { CodeSpans } from "./code-spans"
 import { useRunControls } from "./controls"
-import { CopyAction } from "./copy-action"
 import { failureView, type RunFailure } from "@/api/failure"
+import { CodeSpans } from "@/components/chat/code-spans"
+import { CopyAction } from "@/components/chat/copy-action"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Collapsible,
@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils"
 
 import type { ApiFailedRequest } from "@platform/http/api-types"
 
-import type { AnchorRef } from "./pinned-bar"
+import type { AnchorRef } from "@/components/chat/anchors"
 
 /** What the end card of a failed run needs, beside the failure itself. */
 export type FailureContext = {

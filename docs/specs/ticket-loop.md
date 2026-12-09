@@ -224,11 +224,15 @@ Picked by the owner on 2026-12-09: each agent has one label, `ready-for-<agent>`
 | A spec: it has sub-issues | Its sub-issues become a ticket list (5.1) |
 | A ticket: a sub-issue of a labeled spec | It runs through the approved list, after its blockers (this section) |
 
-The `tickets` trigger names the label: `tickets({ label: "ready-for-builder" })`. The `issueLabel` trigger skips an issue that has a parent issue or sub-issues, from the `parent_issue_url` and `sub_issues_summary` fields of the event. So one agent can use the same name in both triggers, and one label never starts two runs.
+The `tickets` trigger names the label: `tickets({ label: "ready-for-builder" })`. Three guards keep one label from starting two runs:
 
-A shared label on a lone issue that becomes a spec: `/to-spec` labels the spec before `/to-tickets` adds its sub-issues (8m40s in round 1). So the label event sees a lone issue, and the `issueLabel` trigger starts its run at once. When a `sub_issue_added` (or `parent_issue_added`) event then comes for that issue, and the label of the trigger is also a ready label of the `tickets` trigger of the repository, the service cancels each live run (queued, running or waiting) that the label started on the issue, through the normal cancel path. The journal names the reason, "the issue became a spec". Then the spec goes to the propose of 5.1.1. The second delivery of the pair finds the run ended and cancels nothing.
+1. When the same agent has a `tickets` trigger for the repository, its `issueLabel` trigger skips an issue that has a parent issue or sub-issues, from the `parent_issue_url` and `sub_issues_summary` fields of the event. An agent with no `tickets` trigger for the repository still runs such an issue, as nothing else would take it.
+2. The `issueLabel` trigger skips an issue that is a ticket of a pending or approved list (not left out, not stopped, with no done or released claim), whatever its shape. A ticket made with no parent is a lone issue by its shape. The journal names the issue and the reason.
+3. The dispatcher does not claim a ticket while an issue label run of its issue is queued, running or waiting. The ticket waits with that reason, and the next tick after that run ends claims it.
 
-A label event on a spec schedules the propose of 5.1.1. A label event on a ticket starts nothing. An `issueLabel` trigger whose label no `tickets` trigger reads works as before.
+A shared label on a lone issue that becomes a spec: `/to-spec` labels the spec before `/to-tickets` adds its sub-issues (8m40s in round 1). So the label event sees a lone issue, and the `issueLabel` trigger starts its run at once. When a `sub_issue_added` (or `parent_issue_added`) event then comes for that issue, the agent of the run has a `tickets` trigger for the repository (rule 1), and the label of the trigger is also a ready label of the `tickets` trigger of the repository, the service cancels each live run (queued, running or waiting) that the label started on the issue, through the normal cancel path. The journal names the reason, "the issue became a spec". Then the spec goes to the propose of 5.1.1. The second delivery of the pair finds the run ended and cancels nothing.
+
+A label event on a spec, with a ready label of the `tickets` trigger of the repository, schedules the propose of 5.1.1. Under rule 1, a label event on a spec or a ticket starts no run of an agent whose `tickets` trigger covers the repository. An `issueLabel` trigger whose label no `tickets` trigger reads works as before.
 
 The switch: the dispatcher also reads the shared label `ready-for-agent`, so a ticket that the owner labeled before the switch keeps working. Remove that read when no open ticket carries the label.
 
@@ -390,11 +394,20 @@ The owner does these steps. `docs/host.md` gets them.
 | Issue settings | Not read | Sub-issues and issue dependencies on |
 | The App | One App on all repositories of the owner | Contents (write), Pull requests (write), Issues (read), Checks (read). No install step for `jrnxf/kb` |
 | The label proof | Not done | With an App token, add and remove a label on a test issue. If it fails, the App needs Issues (write), or the owner moves the labels |
+| The spec close | The spec stays open at 3/3 | When a list ends and every sub-issue of its spec closed as completed, the service adds one comment that lists the merged pull requests and closes the spec as completed. The label stays. A spec with a sub-issue that is open, not planned or a duplicate stays open, and the console says why. See "The spec close" below |
 | App env names | Clash (App env names) | One App, one set: `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The event watcher asks for read-only tokens (narrow token) |
 | `main` | Required check `test`, no force-push, no delete. No required pull request | Add: a pull request is required. Turn on "Delete head branches" |
 | CI | `test.yml`, `contents: read`, no secret | No change. Check the Workers Builds preview for an `agent/*` branch: what it deploys, and where |
 | Sandbox | The coding agent image | The network level of the repository (coding agent spec 6.15). `limited`, the default, reaches the npm registry, where the Claude Code CLI comes from. Playwright's browser download is from another host, which only `full` reaches, and only when the `maxNetwork` of the agent allows it. No data says which level the pilot needs |
 | `CLAUDE.md` | `@AGENTS.md`, no check command | Name the check commands: `bun test`, `bun run test:mod`, `bun run typecheck`, `bun run build` |
+
+### The spec close
+
+- The dispatcher calls `settleSpecs` (`platform/tickets/spec-close.ts`) at the start of each tick. It takes each closed list whose spec is not settled, reads the sub-issues of the spec, and decides.
+- The state is on the list (`spec_close_state`, migration 0057): null (not tried), `commented` (the comment is posted, the close is not), `closed`, `kept`, `blocked`. `closed` ends the work. `kept` ends it one hour after the list closed, because GitHub closes a sub-issue a moment after its merge. The others try again at the next tick. So a restart or a second tick adds no second comment and no second close.
+- The writes use the token of `pr.open` (Contents and Pull requests: write). GitHub lists "update an issue" and "create an issue comment" under Issues: write or Pull requests: write. No data says which one suffices for an App token. The first live close is the proof.
+- On a 403 the service logs "The App needs Issues (write) to close spec #N" once (a tick does not repeat the note of the last tick), keeps the message in `spec_close_note`, and tries again at each tick. The owner adds Issues: write to the App, and the next tick closes the spec.
+- A spec with no sub-issue, or with more than 100, stays open.
 
 ## 10. Test strategy
 
