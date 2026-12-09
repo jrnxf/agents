@@ -82,18 +82,37 @@ export type SessionView = {
    * message. When one comes back, it takes no second sent draft.
    */
   queuedSent: QueuedSent[]
+  /**
+   * True from a reset to the next live mark. The messages then can be
+   * history that the page saw before, so they end no wait of a drained
+   * draft.
+   */
+  replaying: boolean
 }
 
 /**
- * A queued draft that took a sent draft. `draft` is that sent draft. `left`:
- * the draft left the queue with no message yet. A turn took it, so the draft
- * is in `sending` again until its message comes. A draft that the page
- * removed from the queue does not come back (the `removed` action).
+ * A queued draft that took a sent draft. `draft` is that sent draft.
+ *
+ * `status`:
+ * - queued: the draft is in the queue.
+ * - removing: the page asked the host to remove it. When it leaves the
+ *   queue, it is gone.
+ * - drained: it left the queue with no message yet, so a turn can have
+ *   taken it. The draft is in `sending` again until its message comes: the
+ *   message that names it by `queuedId`. A message that names no queued
+ *   draft, or a later `session` frame in which no turn runs, ends the wait.
+ *   The stream cannot tell a drain from a removal on another device, so a
+ *   removed draft also waits until then.
+ *
+ * `sendingThen`: for a drained draft, the ids of the drafts that were
+ * sending when it left. A message with no ids that has its text is the
+ * drained draft, unless the message is a draft sent after it left.
  */
 export type QueuedSent = {
   queued: { id: string; text: string; draftId?: string }
   draft: Draft
-  left: boolean
+  status: "queued" | "removing" | "drained"
+  sendingThen: string[]
 }
 
 export function initialSessionView(): SessionView {
@@ -106,6 +125,7 @@ export function initialSessionView(): SessionView {
     sending: [],
     queuedIds: [],
     queuedSent: [],
+    replaying: false,
   }
 }
 
@@ -121,8 +141,10 @@ export type SessionAction =
   | { type: "frame"; frame: SessionFrame; at?: number }
   | { type: "sent"; draft: Draft }
   | { type: "send failed"; id: string }
-  /** The page removed this queued draft, by the id in the queue. */
+  /** The page asks the host to remove this queued draft, by its queue id. */
   | { type: "removed"; id: string }
+  /** The host did not remove this queued draft. */
+  | { type: "remove failed"; id: string }
 
 /**
  * True when a message of the stream is this sent draft: by its id, or by its
@@ -137,13 +159,11 @@ export function isSentDraft(
     : message.draftId === draft.id
 }
 
-/** The sent drafts less the first one that this message is. */
-function withoutSent(
-  sending: Draft[],
-  message: { text: string; draftId?: string },
-): Draft[] {
-  const index = sending.findIndex((draft) => isSentDraft(draft, message))
-  return index === -1 ? sending : sending.toSpliced(index, 1)
+/** True when this draft left the queue and waits for its message. */
+function isDrained(queuedSent: readonly QueuedSent[], draft: Draft): boolean {
+  return queuedSent.some(
+    (entry) => entry.status === "drained" && entry.draft === draft,
+  )
 }
 
 /** True when two messages of the stream are the same message. */
@@ -156,14 +176,16 @@ function isSameMessage(
     : a.text === b.text
 }
 
-/** The view less these entries, and less the drafts of those that left. */
+/** The view less these entries, and less the drafts of those that drained. */
 function withoutEntries(
   view: SessionView,
   gone: readonly QueuedSent[],
 ): SessionView {
   if (gone.length === 0) return view
   const drafts = new Set(
-    gone.filter((entry) => entry.left).map((entry) => entry.draft.id),
+    gone
+      .filter((entry) => entry.status === "drained")
+      .map((entry) => entry.draft.id),
   )
   return {
     ...view,
@@ -172,43 +194,52 @@ function withoutEntries(
   }
 }
 
+/** The view less the drained drafts: no message comes for them. */
+function withoutDrained(view: SessionView): SessionView {
+  return withoutEntries(
+    view,
+    view.queuedSent.filter((entry) => entry.status === "drained"),
+  )
+}
+
 /**
- * A user message of the stream. When it is a queued draft that took its
- * sent draft, it takes that entry and no second sent draft. Else it takes
- * the first sent draft that it is. A message that is neither, while drafts
- * that left the queue wait for theirs, is those drafts: the host wrote them
- * as one message, or under a text of its own.
+ * A user message of the stream. A message that names its queued draft by
+ * `queuedId` takes that entry. A message with no `queuedId` takes a queued
+ * draft that it is by its draft id or its text, or else the first sent
+ * draft that it is. A drained draft is not a sent draft here: it is a
+ * message only through its entry.
+ *
+ * With no `queuedId`, the page cannot know if a drained draft is still on
+ * its way. So a live message of that kind ends the wait of each drained
+ * draft: the host wrote them as this message, or under a text of its own,
+ * or they will not come.
  */
 function onUserMessage(
   view: SessionView,
   message: UserMessageEvent,
 ): SessionView {
-  const entry = view.queuedSent.find(({ queued }) =>
-    isSameMessage(queued, message),
+  const free = view.sending.filter(
+    (draft) => !isDrained(view.queuedSent, draft),
   )
-  if (entry !== undefined) return withoutEntries(view, [entry])
-  const sending = withoutSent(view.sending, message)
-  if (sending === view.sending) {
-    return withoutEntries(
-      view,
-      view.queuedSent.filter((left) => left.left),
-    )
-  }
-  // A message can be the draft of an entry by its id, not by its text.
-  const ids = new Set(sending.map((draft) => draft.id))
-  const taken = view.queuedSent.filter(
-    (left) => left.left && !ids.has(left.draft.id),
-  )
-  return {
-    ...view,
-    sending,
-    queuedSent: view.queuedSent.filter((left) => !taken.includes(left)),
-  }
-}
-
-/** True when this draft left the queue and waits for its message. */
-function isLeft(queuedSent: readonly QueuedSent[], draft: Draft): boolean {
-  return queuedSent.some((entry) => entry.left && entry.draft === draft)
+  const sent = free.find((draft) => isSentDraft(draft, message))
+  const entry =
+    message.queuedId === undefined
+      ? view.queuedSent.find((entry) =>
+          entry.status === "drained"
+            ? isSentDraft(entry.draft, message) &&
+              (sent === undefined || entry.sendingThen.includes(sent.id))
+            : isSameMessage(entry.queued, message),
+        )
+      : view.queuedSent.find((entry) => entry.queued.id === message.queuedId)
+  const next =
+    entry !== undefined
+      ? withoutEntries(view, [entry])
+      : sent !== undefined
+        ? { ...view, sending: view.sending.filter((draft) => draft !== sent) }
+        : view
+  return message.queuedId === undefined && !view.replaying
+    ? withoutDrained(next)
+    : next
 }
 
 function lastMainStep(view: RunView): number | null {
@@ -259,9 +290,13 @@ function reduceFrame(
         sending: view.sending,
         queuedIds: view.queuedIds,
         queuedSent: view.queuedSent,
+        replaying: true,
       }
     case "live": {
-      const next = view.live ? view : { ...view, live: true }
+      const next =
+        view.live && !view.replaying
+          ? view
+          : { ...view, live: true, replaying: false }
       // A host with one log marks its one segment.
       return onSegment(next, frame.segment ?? "", (segment) =>
         segment.replayed ? segment : { ...segment, replayed: true },
@@ -272,42 +307,77 @@ function reduceFrame(
       // Each frame gives the whole queue. Only a queued draft that is new
       // since the last frame takes a sent draft away, so two sent drafts of
       // the same text do not both go for one queued draft, also across a
-      // reset. A draft that left the queue is not remembered, so a host that
-      // gives a new draft the id of an old one still takes its sent draft.
+      // reset. A drained draft that comes back to the queue is in the queue
+      // again. Any other draft that left the queue is not remembered, so a
+      // host that gives a new draft the id of an old one still takes its
+      // sent draft.
       const before = new Set(view.queuedIds)
-      let { sending } = view
-      const took: QueuedSent[] = []
+      let { sending, queuedSent } = view
       for (const queued of session.queued) {
         if (before.has(queued.id)) continue
-        const index = sending.findIndex((draft) => isSentDraft(draft, queued))
-        const draft = sending[index]
-        // A draft that left the queue waits for its own message.
-        if (draft === undefined || isLeft(view.queuedSent, draft)) continue
-        sending = sending.toSpliced(index, 1)
-        took.push({ queued, draft, left: false })
+        const back = queuedSent.find(
+          (entry) =>
+            entry.status === "drained" &&
+            entry.queued.id === queued.id &&
+            isSameMessage(entry.queued, queued),
+        )
+        if (back !== undefined) {
+          sending = sending.filter((draft) => draft !== back.draft)
+          queuedSent = queuedSent.map((entry) =>
+            entry === back
+              ? { ...entry, status: "queued", sendingThen: [] }
+              : entry,
+          )
+          continue
+        }
+        // A drained draft waits for its own message.
+        const draft = sending.find(
+          (draft) =>
+            !isDrained(queuedSent, draft) && isSentDraft(draft, queued),
+        )
+        if (draft === undefined) continue
+        sending = sending.filter((sent) => sent !== draft)
+        queuedSent = [
+          ...queuedSent,
+          { queued, draft, status: "queued", sendingThen: [] },
+        ]
       }
-      // A draft that leaves the queue went to a turn: it shows as sending
-      // again, before the drafts sent after it, until its message comes.
+      // A draft that leaves the queue can have gone to a turn: it shows as
+      // sending again, before the drafts sent after it, until its message
+      // comes. A draft that the page removed is gone.
       const queuedIds = session.queued.map((queued) => queued.id)
       const inQueue = new Set(queuedIds)
-      const leaving = view.queuedSent.filter(
-        (entry) => !entry.left && !inQueue.has(entry.queued.id),
+      const waited = queuedSent.filter((entry) => entry.status === "drained")
+      const leaving = queuedSent.filter(
+        (entry) => entry.status !== "drained" && !inQueue.has(entry.queued.id),
       )
-      const queuedSent = [
-        ...view.queuedSent.map((entry) =>
-          leaving.includes(entry) ? { ...entry, left: true } : entry,
-        ),
-        ...took,
-      ]
-      sending = [...leaving.map((entry) => entry.draft), ...sending]
+      const drained = leaving.filter((entry) => entry.status === "queued")
+      const sendingThen = sending
+        .filter((draft) => !isDrained(queuedSent, draft))
+        .map((draft) => draft.id)
+      queuedSent = queuedSent.flatMap((entry) => {
+        if (!leaving.includes(entry)) return [entry]
+        if (entry.status === "removing") return []
+        return [{ ...entry, status: "drained" as const, sendingThen }]
+      })
+      sending = [...drained.map((entry) => entry.draft), ...sending]
       const next = { ...view, session, sending, queuedIds, queuedSent }
-      // A failed or ended session writes no message for a draft that left.
-      return session.state === "failed" || session.state === "ended"
-        ? withoutEntries(
+      // A turn writes the message of a drained draft. When no turn runs, no
+      // message comes for a draft that drained before this frame, and a
+      // failed or ended session writes none for any.
+      switch (session.state) {
+        case "running":
+        case "waiting":
+          return next
+        case "idle":
+          return withoutEntries(
             next,
-            queuedSent.filter((entry) => entry.left),
+            next.queuedSent.filter((entry) => waited.includes(entry)),
           )
-        : next
+        case "failed":
+        case "ended":
+          return withoutDrained(next)
+      }
     }
     case "clock": {
       if (at === undefined) return view
@@ -423,10 +493,20 @@ export function reduceSessionView(
         view.queuedSent.filter((entry) => entry.draft.id === action.id),
       )
     case "removed":
-      return withoutEntries(
-        view,
-        view.queuedSent.filter((entry) => entry.queued.id === action.id),
-      )
+    case "remove failed": {
+      const [from, to] =
+        action.type === "removed"
+          ? (["queued", "removing"] as const)
+          : (["removing", "queued"] as const)
+      return {
+        ...view,
+        queuedSent: view.queuedSent.map((entry) =>
+          entry.queued.id === action.id && entry.status === from
+            ? { ...entry, status: to }
+            : entry,
+        ),
+      }
+    }
   }
 }
 
@@ -708,8 +788,14 @@ export function useSession<E extends { type: string }>(
     const removeFrom = source.removeQueued?.bind(source)
     if (removeFrom === undefined) return null
     return async (id: string) => {
+      // Before the call: the frame that drops the draft can come first.
       dispatch({ type: "removed", id })
-      await removeFrom(id)
+      try {
+        await removeFrom(id)
+      } catch (error) {
+        dispatch({ type: "remove failed", id })
+        throw error
+      }
     }
   }, [source])
 

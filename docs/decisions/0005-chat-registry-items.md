@@ -26,6 +26,7 @@ The parts are three shadcn registry items in `registry.json` at the root. The so
   - `card` of `ApprovalControlsContext`: a card of the host for approvals of its own kind. Agents gives its pull request review card.
   - `label` of `ComposerQueue`: the words after the count of the queue. Agents says "queued for the next step". The queue takes `QueueEntry` rows, which a queued draft of the session fits.
   - `outgoing` of `Transcript`: a list, one message for each draft on its way.
+  - `queuedId` of a `user.message` event: the queued draft that a turn took for the message. A queued draft that leaves the queue shows as sending until a message names it, while a turn runs. A message with no `queuedId`, or a `session` frame after the drain in which no turn runs, ends the wait. A host that leaves the id out gets the wait ended at its next user message, so a removal on another device never leaves a message on its way for good. The page removes a queued draft with `removeQueued` of `useSession`, which drops the draft at once.
   - The `can`-style props of section 2 of the session contract. A missing function hides a control. A session that cannot do it now turns the control off.
 - The `chat-wall` lint rule keeps each file of an item to what each host has. It reads `registry.json`, and it reports a file in a folder of the parts that no item lists.
 - `bun run registry:build` builds the item JSON into `dist/registry/`. Preflight runs it, so a broken `registry.json` fails the check.

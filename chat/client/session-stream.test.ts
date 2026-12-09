@@ -128,13 +128,13 @@ describe("reduceSessionView", () => {
     expect(view.sending.map((draft) => draft.id)).toEqual(["d2"])
   })
 
-  // Bug: a queued draft that the owner removed keeps a later sent draft of
-  // the same text in "sending" for ever.
-  test("a queued draft that the owner removed does not hold a later draft of its text", () => {
+  // Bug: a queued draft that leaves the queue with no message (the owner
+  // removed it) keeps a later sent draft of the same text in "sending" for
+  // ever.
+  test("a queued draft that left the queue with no message does not hold a later draft of its text", () => {
     const view = play([
       { type: "sent", draft: { id: "d1", text: "hi" } },
       frame({ type: "session", ...idle, queued: [{ id: "q1", text: "hi" }] }),
-      { type: "removed", id: "q1" },
       frame({ type: "session", ...idle, queued: [] }),
       { type: "sent", draft: { id: "d2", text: "hi" } },
       event("5", { type: "user.message", text: "hi" }),
@@ -184,6 +184,57 @@ describe("reduceSessionView", () => {
       drained,
     )
     expect(written.sending).toEqual([])
+  })
+
+  // Bug: a queued draft that was removed on another device shows as sending
+  // for ever, because the page takes a later message for its message.
+  test("a drained draft waits only for the message that names it", () => {
+    const running: SessionInfo = { ...idle, state: "running" }
+    const drained: SessionAction[] = [
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      frame({
+        type: "session",
+        ...running,
+        queued: [{ id: "q1", text: "hi" }],
+      }),
+      frame({ type: "session", ...running, queued: [] }),
+    ]
+    const noId = play([
+      ...drained,
+      { type: "sent", draft: { id: "d2", text: "yo" } },
+      event("5", { type: "user.message", text: "yo" }),
+    ])
+    expect(noId.sending).toEqual([])
+
+    const other = play([
+      ...drained,
+      frame({ type: "session", ...running, queued: [] }),
+      event("5", { type: "user.message", text: "other", queuedId: "q9" }),
+    ])
+    expect(other.sending.map((draft) => draft.id)).toEqual(["d1"])
+    const own = play(
+      [event("6", { type: "user.message", text: "hi", queuedId: "q1" })],
+      other,
+    )
+    expect(own.sending).toEqual([])
+  })
+
+  // Bug: a host that sends the queue off and on around the end of a run
+  // shows a queued message two times, in the queue and as sending.
+  test("a drained draft that comes back to the queue shows only in the queue", () => {
+    const queued = frame({
+      type: "session",
+      ...idle,
+      queued: [{ id: "q1", text: "hi" }],
+    })
+    const view = play([
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      queued,
+      frame({ type: "session", ...idle, queued: [] }),
+      queued,
+    ])
+    expect(view.sending).toEqual([])
+    expect(view.session?.queued.map((draft) => draft.id)).toEqual(["q1"])
   })
 
   // Bug: after the host rewrites the history, the page shows the old steps
