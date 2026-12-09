@@ -5,7 +5,13 @@ import {
 } from "@jrnxf/agents/chat/client"
 import { expect, test } from "bun:test"
 
-import { chatParts, chatTranscript } from "./chat"
+import {
+  chatParts,
+  chatTranscript,
+  earlierRunOf,
+  type MissingRun,
+} from "./chat"
+import { ApiRequestError } from "./client"
 import { buildTranscript, type TranscriptItem } from "./transcript"
 
 import type { ApiChainRun, ApiRun } from "@platform/http/api-types"
@@ -146,7 +152,8 @@ function label(item: TranscriptItem): string {
     case "pr":
       return `pr #${item.pr.number}`
     case "failure":
-      return "failure"
+    case "loading":
+      return item.type
   }
 }
 
@@ -195,4 +202,54 @@ test("the runs of a chat become one transcript in order, with a marker at each f
   expect(
     past.every((item) => item.type === "turn" && item.failedStep === null),
   ).toBe(true)
+})
+
+// Bug: an earlier run of a chat that keeps failing to load leaves a silent
+// gap in the transcript, or a run the service removed shows as an error.
+test("an earlier run that could not load shows a line in its place, and a removed one is left out", () => {
+  const failed = new Error("The stream answered 503.")
+  const removed = new ApiRequestError("not_found", "No run.", 404)
+  const missing = new Map<string, MissingRun>()
+  const states = [
+    [
+      "run-4",
+      earlierRunOf(
+        { data: first, error: null },
+        { data: undefined, error: failed },
+      ),
+    ],
+    [
+      "run-5",
+      earlierRunOf(
+        { data: undefined, error: removed },
+        { data: undefined, error: null },
+      ),
+    ],
+  ] as const
+  for (const [id, state] of states) {
+    if (state === "loading" || state === "failed") missing.set(id, state)
+  }
+  const retryView: RunView = { ...initialRunView(), state: "running" }
+  const items = chatTranscript({
+    chain,
+    tip: "run-6",
+    runId: "run-6",
+    parts: chatParts(
+      new Map(),
+      {
+        run: retry,
+        items: buildTranscript({ run: retry, view: retryView, now }),
+        steps: retryView.steps,
+      },
+      now,
+    ),
+    missing,
+    now,
+  })
+  // The pull request card that run 4 opened goes to the run of the screen.
+  expect(items.map(label).slice(0, 3)).toEqual([
+    "marker: Run #4 could not load. Reload to try again.",
+    "marker: Retry of run #5 from step 2 · step 1 reused · Sat 14:00",
+    "user: Also fix the checkout test",
+  ])
 })

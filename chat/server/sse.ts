@@ -110,7 +110,10 @@ export function sseResponse(
         () => write(": keepalive\n\n"),
         options.keepaliveMs,
       )
-      request.signal.addEventListener("abort", finish, { once: true })
+      // The client can leave while the route reads, before the body starts.
+      // `open` still runs, so its `onClose` clean-up runs at once.
+      if (request.signal.aborted) finish()
+      else request.signal.addEventListener("abort", finish, { once: true })
       open(stream).catch((error: unknown) => {
         options.onError?.(error)
         finish()

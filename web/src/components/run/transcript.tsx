@@ -19,6 +19,7 @@ import { sizeLabel } from "@/api/attachments"
 import { ApiRequestError } from "@/api/client"
 import { skillsQuery } from "@/api/queries"
 import { type SentFile, type TranscriptItem } from "@/api/transcript"
+import { RunTranscriptSkeleton } from "@/app/skeletons"
 import {
   Conversation,
   ConversationContent,
@@ -303,6 +304,12 @@ export function Transcript({
               />
             ) : row.type === "pr" ? (
               <PrCard pr={row.pr} />
+            ) : row.type === "loading" ? (
+              // An earlier run of the chat that loads now holds its place.
+              <div aria-busy>
+                <span className="sr-only">An earlier run loads.</span>
+                <RunTranscriptSkeleton />
+              </div>
             ) : row.type === "failure" ? (
               <FailureRow
                 id={row.id}
