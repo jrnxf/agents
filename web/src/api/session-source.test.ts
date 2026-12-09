@@ -1,33 +1,15 @@
-import {
-  follow,
-  initialSessionView,
-  reduceSessionView,
-  segmentOf,
-} from "@jrnxf/agents/chat/client"
-import {
-  SessionGoneError,
-  type SessionFrame,
-} from "@jrnxf/agents/chat/protocol"
+import { follow } from "@jrnxf/agents/chat/client"
+import { QueryClient } from "@tanstack/react-query"
 import { afterEach, describe, expect, test } from "bun:test"
 
-import {
-  chainFrames,
-  chainSource,
-  type ChainRuns,
-  type EarlierOptions,
-} from "./session-source"
+import { endedRunQuery, endedRunTries } from "./queries"
+import { chainFrames, chainSource, type ChainRuns } from "./session-source"
+
+import type { SessionFrame, SessionInfo } from "@jrnxf/agents/chat/protocol"
 
 // The stored events of each run, by seq. A run with `ended` sends its end
 // frame after the replay.
 type FakeRun = { seqs: number[]; ended: boolean }
-
-// Short times, so a cut read does not hold a test.
-const fast: EarlierOptions = {
-  connectMs: 20,
-  idleMs: 20,
-  refillMs: 0,
-  atOnce: 3,
-}
 
 function fixedChain(ids: string[]): ChainRuns {
   return {
@@ -38,6 +20,34 @@ function fixedChain(ids: string[]): ChainRuns {
       }),
   }
 }
+
+const realFetch = globalThis.fetch
+afterEach(() => {
+  globalThis.fetch = realFetch
+})
+
+/** One SSE message of the run stream. */
+function sse(data: { type: string }, id?: number): string {
+  return `event: ${data.type}\n${id === undefined ? "" : `id: ${id}\n`}data: ${JSON.stringify(data)}\n\n`
+}
+
+function streamOf(body: string, status = 200): Response {
+  return new Response(body, {
+    status,
+    headers: { "Content-Type": "text/event-stream" },
+  })
+}
+
+const runStart = {
+  seq: 1,
+  type: "run.start",
+  model: "claude-haiku-5-5",
+  tools: [],
+  sessionId: "session-1",
+  resumed: false,
+}
+const message = { seq: 2, type: "user.message", text: "Also fix the tests." }
+const textStart = { seq: 3, type: "step.start", step: 1, kind: "text" }
 
 describe("chainFrames", () => {
   // Bug: a reload of a chat with a follow-up shows an event two times, or
@@ -92,117 +102,98 @@ describe("chainFrames", () => {
     ).toEqual(["b"])
   })
 
-  // Bug: a chat whose earlier run is gone (404), keeps failing (5xx) or
-  // hangs shows "This run was not found", or the skeleton for ever, on the
-  // page of its newest run.
-  test("an earlier run that fails or hangs does not hold the newest run", async () => {
-    const chain = fixedChain(["gone", "failing", "hung", "newest"])
-    async function* frames(
-      url: string,
-      options: { signal: AbortSignal },
-    ): AsyncGenerator<SessionFrame> {
+  // Bug: a chat whose earlier run keeps failing never reaches "closed" after
+  // its session ended, and reads that run again every few seconds while the
+  // tab stays open.
+  test("an ended chat closes, and its stream never reads an earlier run", async () => {
+    const ended: SessionInfo = {
+      state: "ended",
+      can: { send: false, cancel: false, approvals: false, attachments: false },
+      options: [],
+      queued: [],
+    }
+    const requests: string[] = []
+    async function* frames(url: string): AsyncGenerator<SessionFrame> {
       const id = url.split("/").at(-2) ?? ""
-      if (id === "gone") throw new SessionGoneError()
+      requests.push(id)
       if (id === "failing") throw new Error("The stream answered 503.")
-      if (id === "hung") {
-        // A request that never answers, until the chat cuts it.
-        await new Promise((resolve) =>
-          options.signal.addEventListener("abort", resolve),
-        )
-        throw new DOMException("The read was cut.", "AbortError")
-      }
+      yield { type: "session", ...ended }
       yield { type: "event", cursor: "1", event: { type: "x" } }
       yield { type: "live" }
+      yield { type: "end", state: "succeeded" }
     }
 
-    const controller = new AbortController()
-    const seen: SessionFrame[] = []
-    for await (const frame of chainFrames(
-      chain,
-      null,
-      controller.signal,
-      frames,
-      {
-        ...fast,
-        refillMs: 60_000,
-      },
-    )) {
-      seen.push(frame)
-      if (frame.type === "live") break
-    }
-    controller.abort()
-
-    expect(
-      seen.flatMap((frame) => (frame.type === "event" ? [frame.segment] : [])),
-    ).toEqual(["newest"])
-    expect(seen.at(-1)).toEqual({ type: "live", segment: "newest" })
-  })
-
-  // Bug: an earlier run that answers 503 for a moment (a restart of the
-  // service) is missing from the chat until the page loads again.
-  test("an earlier run that fails for a moment shows once it loads, after the newest run", async () => {
-    const chain = fixedChain(["earlier", "newest"])
-    let earlierTries = 0
-    async function* frames(
-      url: string,
-      options: { from: string | null; signal: AbortSignal },
-    ): AsyncGenerator<SessionFrame> {
-      const id = url.split("/").at(-2) ?? ""
-      if (id === "earlier") {
-        earlierTries += 1
-        if (earlierTries === 1) throw new Error("The stream answered 503.")
-        yield { type: "event", cursor: "1", event: { type: "x" } }
-        yield { type: "end", state: "succeeded" }
-        return
-      }
-      if (options.from === null) {
-        yield { type: "event", cursor: "1", event: { type: "x" } }
-      }
-      yield { type: "live" }
-      // The newest run is live, and its stream stays open until the chat
-      // cuts it.
-      await new Promise((resolve) =>
-        options.signal.addEventListener("abort", resolve),
-      )
-      throw new DOMException("The read was cut.", "AbortError")
-    }
-
-    const controller = new AbortController()
-    let view = initialSessionView()
+    const connections: string[] = []
     await follow(
       {
         subscribe: (from, signal) =>
-          chainFrames(chain, from, signal, frames, fast),
+          chainFrames(fixedChain(["failing", "newest"]), from, signal, frames),
       },
-      controller.signal,
-      {
-        frame: (frame) => {
-          view = reduceSessionView(view, { type: "frame", frame })
-          if (segmentOf(view, "earlier")?.view.ended === true) {
-            controller.abort()
-          }
-        },
-        connection: () => undefined,
-      },
+      new AbortController().signal,
+      { frame: () => undefined, connection: (c) => connections.push(c) },
     )
 
-    // The newest run showed first, and the earlier run came after.
-    expect(view.segments.map((segment) => segment.id)).toEqual([
-      "newest",
-      "earlier",
+    expect(connections.at(-1)).toBe("closed")
+    expect(requests).toEqual(["newest"])
+  })
+})
+
+describe("endedRunQuery", () => {
+  // The read waits no time between its tries, so the test does not wait.
+  const query = (runId: string) => ({ ...endedRunQuery(runId), retryDelay: 0 })
+
+  // Bug: an earlier run whose read fails in the middle and then answers 503
+  // shows its user messages and host events two times once it loads.
+  test("a read that fails after part of the replay shows each item once when a later try loads it", async () => {
+    const answers = [
+      // The connection drops after two events.
+      () => streamOf(sse(runStart, 1) + sse(message, 2)),
+      () => streamOf("", 503),
+      () =>
+        streamOf(
+          sse(runStart, 1) +
+            sse(message, 2) +
+            sse(textStart, 3) +
+            sse({ type: "end", state: "succeeded" } as { type: string }),
+        ),
+    ]
+    let tries = 0
+    globalThis.fetch = (async () =>
+      answers[tries++]?.() ?? streamOf("", 503)) as unknown as typeof fetch
+
+    const segment = await new QueryClient().fetchQuery(query("r1"))
+
+    expect(tries).toBe(3)
+    expect(segment.items.map((item) => item.event.type)).toEqual([
+      "user.message",
     ])
-    expect(segmentOf(view, "earlier")?.items).toHaveLength(1)
-    // The second subscription goes on after the event of the newest run.
-    expect(segmentOf(view, "newest")?.items).toHaveLength(1)
+    expect(segment.view.steps.map((step) => step.step)).toEqual([1])
+    expect(segment.view.ended).toBe(true)
+  })
+
+  // Bug: an earlier run that keeps failing is read again for ever, about
+  // every 6 s, while the tab stays open.
+  test("a read that keeps failing stops after its tries, and a removed run is read once", async () => {
+    let tries = 0
+    globalThis.fetch = (async () => {
+      tries += 1
+      return streamOf("", 503)
+    }) as unknown as typeof fetch
+    const client = new QueryClient()
+    await expect(client.fetchQuery(query("failing"))).rejects.toThrow("503")
+    expect(tries).toBe(endedRunTries)
+
+    tries = 0
+    globalThis.fetch = (async () => {
+      tries += 1
+      return streamOf("", 404)
+    }) as unknown as typeof fetch
+    await expect(client.fetchQuery(query("removed"))).rejects.toThrow("404")
+    expect(tries).toBe(1)
   })
 })
 
 describe("chainSource send", () => {
-  const realFetch = globalThis.fetch
-  afterEach(() => {
-    globalThis.fetch = realFetch
-  })
-
   // Bug: a Send now that the service refuses after the steer went in sends
   // the message a second time, as a follow-up.
   test("a refused Send now does not send the message again as a follow-up", async () => {
