@@ -91,6 +91,19 @@ export type GitHubClient = {
    */
   create: (repo: string, path: CreatePath, body: unknown) => Promise<Response>
   /**
+   * The two writes of the ticket loop on a spec issue (ticket loop spec 9):
+   * one comment, and a close with the reason completed. It sends them with
+   * the token of `create` (Contents and Pull requests: write). GitHub lists
+   * both calls under Issues: write or Pull requests: write, so the token may
+   * suffice. It returns every status: a 403 means the App needs Issues:
+   * write.
+   */
+  writeIssue: (
+    repo: string,
+    number: number,
+    change: { comment: string } | { close: "completed" },
+  ) => Promise<Response>
+  /**
    * The one update path of the client (interactive session 5.8, 4.2). It
    * moves one branch under `agent/` of `repo` from the commit `before` to
    * the commit `after`, with the GraphQL mutation `updateRefs` and `force:
@@ -604,6 +617,31 @@ export function createGitHubClient(
       return withToken(repo, "write", signal, (token) =>
         fetch(url, {
           method: "POST",
+          headers: headers(token),
+          body: JSON.stringify(body),
+          redirect: "manual",
+          signal,
+        }),
+      )
+    },
+
+    async writeIssue(repo, number, change) {
+      if (!Number.isSafeInteger(number) || number < 1) {
+        throw new Error(`"${number}" is not an issue number.`)
+      }
+      const comment = "comment" in change
+      const url = readUrl(
+        apiUrl,
+        repo,
+        comment ? `issues/${number}/comments` : `issues/${number}`,
+      )
+      const body = comment
+        ? { body: change.comment }
+        : { state: "closed", state_reason: change.close }
+      const signal = AbortSignal.timeout(timeLimitMs)
+      return withToken(repo, "write", signal, (token) =>
+        fetch(url, {
+          method: comment ? "POST" : "PATCH",
           headers: headers(token),
           body: JSON.stringify(body),
           redirect: "manual",
