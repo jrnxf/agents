@@ -445,3 +445,71 @@ test("a sub-issue of a parent with no ready label schedules nothing and cancels 
   )
   expect(row?.state).toBe("queued")
 })
+
+// The bug: /to-tickets writes a ticket more than 15s after the one before
+// it, so the list came without it, and the owner had to deny the list and
+// propose it again by hand.
+test("a sub-issue added long after the proposal shows in the same pending list, with no second push; an approved list stays as it is", async () => {
+  const github: Record<number, FakeIssue> = {
+    1: spec([2, 3]),
+    2: {},
+    3: {},
+  }
+  const agents = [ticketAgent, builder]
+  const parent = { number: 1, labels: ["ready-for-ticket"] }
+  const pushes: Notification[] = []
+  await withQueue(agents, github, pushes, async () => {
+    for (const child of [2, 3]) await addSubIssue(agents, parent, child)
+    const [proposed] = await waitForList()
+    expect(proposed?.items.map((item) => item.issueNumber)).toEqual([2, 3])
+    if (proposed === undefined) return
+
+    // The debounce of the first propose is over, so this change comes after
+    // the list, as a change 60s later does.
+    github[1] = spec([2, 3, 4])
+    github[4] = {}
+    await addSubIssue(agents, parent, 4)
+    const changed = await waitFor(async () => {
+      const [list] = await listTicketLists(db)
+      return list?.items.length === 3 ? list : undefined
+    })
+    expect(await listTicketLists(db)).toHaveLength(1)
+    expect(changed.id).toBe(proposed.id)
+    expect(changed.state).toBe("pending")
+    expect(changed.items.map((item) => item.issueNumber)).toEqual([2, 3, 4])
+    // An answer to the list as first proposed gets "changed".
+    expect(changed.version).toBe(proposed.version + 1)
+
+    const approved = await answerTicketList(db, {
+      listId: changed.id,
+      answer: "approve",
+      version: changed.version,
+    })
+    expect(approved.answered).toBe(true)
+    github[1] = spec([2, 3, 4, 5])
+    github[5] = {}
+    await addSubIssue(agents, parent, 5)
+    await waitFor(async () =>
+      (await proposeJobs()).length === 0 ? true : undefined,
+    )
+    // The queue drops the job when it takes it, so give the work time to end.
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  })
+  const lists = await listTicketLists(db)
+  expect(lists).toHaveLength(1)
+  expect(lists[0]?.state).toBe("approved")
+  expect(lists[0]?.items.map((item) => item.issueNumber)).toEqual([2, 3, 4])
+  expect(pushes.map((push) => push.title)).toEqual([
+    "Approve 2 tickets for acme/shop?",
+  ])
+}, 60_000)
+
+async function waitFor<T>(check: () => Promise<T | undefined>): Promise<T> {
+  const deadline = Date.now() + 15_000
+  for (;;) {
+    const found = await check()
+    if (found !== undefined) return found
+    if (Date.now() > deadline) throw new Error("The wait ran out.")
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
