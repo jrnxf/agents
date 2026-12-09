@@ -1,6 +1,8 @@
 // The view model of the Tickets card on the home screen (ticket loop spec
 // 5.1, 5.3, 5.4): each list as a tree, the state of each ticket in a few
 // words, and the blocker question. Every word comes from a stored field.
+import { formatDuration } from "@jrnxf/agents/chat/client"
+
 import type {
   ApiTicket,
   ApiTicketAttempt,
@@ -336,10 +338,9 @@ function statusesOf(
           : run.state === "waiting"
             ? `Run #${run.number} waits for your answer`
             : run.startedAt
-              ? `${run.agentId} works on it now, for ${Math.max(
-                  0,
-                  Math.floor((nowMs - Date.parse(run.startedAt)) / 60_000),
-                )}m`
+              ? `${run.agentId} works on it now, for ${formatDuration(
+                  shown(nowMs - Date.parse(run.startedAt)),
+                )}`
               : `${run.agentId} works on it now`
       const asking = run?.state === "waiting"
       status = {
@@ -516,6 +517,30 @@ function questionOf(
     cancelLabel,
     cancelHelp,
   }
+}
+
+/**
+ * What still holds a ticket back, for the chip on its row. A done ticket has
+ * no chip. A done blocker is not waited on, and a done dependent is not
+ * blocked. Blockers outside the list count as open: their state is not known here.
+ */
+export function openLinks(
+  model: Pick<ListModel, "blockersIn" | "blocksOf" | "statuses" | "ticket">,
+  t: ApiTicket,
+  outside: number,
+): { blocks: number[]; blockers: number } {
+  const open = (n: number) => model.statuses?.[n]?.kind !== "done"
+  if (!open(t.number)) return { blocks: [], blockers: 0 }
+  return {
+    blocks: model.blocksOf(t.number).filter(open),
+    blockers: model.blockersIn(t.number).filter(open).length + outside,
+  }
+}
+
+/** The card ticks once a minute: past a minute, drop the seconds that would be stale. */
+function shown(ms: number) {
+  const secs = Math.max(0, ms / 1000)
+  return secs >= 60 ? Math.floor(secs / 60) * 60 : secs
 }
 
 /** One list of the card, with its tree, its states and its questions. */
