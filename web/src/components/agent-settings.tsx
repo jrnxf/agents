@@ -527,6 +527,14 @@ export function WorkspacePanel({
                 One PR per run
                 <RuleBadge rule={card.pullRequest} />
               </span>
+              {card.pullRequestCleared.length > 0 && (
+                <span className="basis-full text-right wrap-anywhere text-muted-foreground">
+                  except ticket runs on{" "}
+                  <span className="font-mono">
+                    {card.pullRequestCleared.join(", ")}
+                  </span>
+                </span>
+              )}
             </>
           )}
         </WorkspaceRow>
