@@ -1,12 +1,16 @@
 // The bugs (ticket loop spec 5.1.1, 5.2.1): the owner labels a spec and must
-// still run `agents tickets propose` by hand; the service proposes a list
-// before the last sub-issue exists, or proposes a denied list again; and the
-// label of a spec that gets its sub-issues a minute later starts a run of the
-// `issueLabel` trigger on the spec. Each tick runs against Postgres, with
-// GitHub as GraphQL fixtures read by the real reader.
+// still run `agents tickets propose` by hand; the list comes minutes after
+// /to-tickets, or as two lists for the two deliveries of one change; the
+// service proposes a list before the last sub-issue exists, or proposes a
+// denied list again; and the label of a spec that gets its sub-issues later
+// keeps a run of the `issueLabel` trigger going on the spec. Each step runs
+// against Postgres and the real queue, with GitHub as GraphQL fixtures read
+// by the real reader.
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
+import { makeWorkerUtils } from "graphile-worker"
 
+import { endRun } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun } from "../db/runs"
@@ -21,6 +25,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "../testing/postgres"
+import { startTriggers } from "../triggers/queue"
 import { receiveDelivery, signBody } from "../triggers/webhook"
 import { dispatchTickets, type DispatchDeps } from "./dispatch"
 import { fakeGraphQL, type FakeIssue } from "./fake-github"
@@ -28,6 +33,8 @@ import { createGitHubTicketReader } from "./github"
 
 import type { Agent } from "../define"
 import type { Notification } from "../notify/channel"
+import type { Registry } from "../registry"
+import type { Executor } from "../runs/executor"
 
 let postgres: TestPostgres
 let db: Db
@@ -36,6 +43,11 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  // The queue makes its schema on its first start. A delivery that comes
+  // with no queue running still schedules into it.
+  const utils = await makeWorkerUtils({ connectionString: postgres.url })
+  await utils.migrate()
+  await utils.release()
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -45,9 +57,9 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await db.query(
-    `TRUNCATE ticket_lists, ticket_spec_watches, issue_label_waits,
-       webhook_deliveries CASCADE`,
+    `TRUNCATE ticket_lists, ticket_spec_watches, webhook_deliveries CASCADE`,
   )
+  await db.query("DELETE FROM graphile_worker._private_jobs")
   await db.query("DELETE FROM runs")
 })
 
@@ -78,6 +90,10 @@ const executor: DispatchDeps["executor"] = {
       title: "Ticket run",
       pool: "api",
     }),
+}
+
+// The executor of the label runs: it stores each run, and starts nothing.
+const labelExecutor: Pick<Executor, "submit"> = {
   submit: (input) =>
     createRun(db, {
       agentId: input.agentId,
@@ -200,40 +216,42 @@ test("a spec whose list the owner denied is never proposed again by the service"
   expect(await listTicketLists(db)).toHaveLength(1)
 })
 
-// The owner's label event on issue `number` of acme/shop, signed as the
-// GitHub App sends it. The issue is lone at the time of the label.
-async function label(number: number, deliveryId: string) {
-  const body = new TextEncoder().encode(
-    JSON.stringify({
-      action: "labeled",
-      label: { name: "ready-for-builder" },
-      issue: {
-        number,
-        title: `Issue ${number}`,
-        body: "Do the thing.",
-        state: "open",
-        parent_issue_url: null,
-        sub_issues_summary: { total: 0, completed: 0, percent_completed: 0 },
-      },
-      repository: { full_name: "acme/shop" },
-      sender: { login: "owner" },
-    }),
-  )
+function registryOf(agents: Agent[]): Registry {
+  return {
+    list: () => agents,
+    agents: () => agents,
+    get: (id) => agents.find((agent) => agent.id === id),
+    getAgent: (id) => agents.find((agent) => agent.id === id),
+    source: () => undefined,
+  }
+}
+
+// A signed delivery of the GitHub App to the `github` source. The cancel
+// ends a queued run as the executor does.
+function send(agents: Agent[], event: string, payload: unknown, id: string) {
+  const body = new TextEncoder().encode(JSON.stringify(payload))
   return receiveDelivery(
     {
-      registry: { agents: () => [builder] },
+      registry: { agents: () => agents },
       db,
-      executor,
+      executor: labelExecutor,
       webhookSecrets: { github: "secret" },
       ownerLogin: "owner",
+      tickets: {
+        canceller: {
+          cancel: async (runId) =>
+            (await endRun(db, runId, "cancelled", {}, "queued")).run,
+        },
+        delayMs: 1_000,
+      },
       log: () => {},
     },
     {
       agentId: "github",
       headers: new Headers({
         "x-hub-signature-256": signBody("secret", body),
-        "x-github-delivery": deliveryId,
-        "x-github-event": "issues",
+        "x-github-delivery": id,
+        "x-github-event": event,
       }),
       body,
       receivedAt: new Date(),
@@ -241,36 +259,189 @@ async function label(number: number, deliveryId: string) {
   )
 }
 
-test("a label whose issue gets sub-issues within 2 ticks starts no run, and its spec is proposed; a lone issue runs after 2 ticks", async () => {
-  // /to-spec labels #7 before /to-tickets adds its sub-issues. #10 stays a
-  // lone issue.
-  const github: Record<number, FakeIssue> = {
-    7: { labels: ["ready-for-builder"] },
-    10: { labels: ["ready-for-builder"] },
+// The two deliveries of one sub-issue add, as GitHub sends them: one on the
+// parent, one on the child (the shape of the GitHub sub_issues docs).
+async function addSubIssue(
+  agents: Agent[],
+  parent: { number: number; labels: string[] },
+  child: number,
+) {
+  const parentIssue = {
+    number: parent.number,
+    state: "open",
+    labels: parent.labels.map((name) => ({ name })),
   }
-  expect((await label(7, "d-7")).kind).toBe("waiting")
-  expect((await label(10, "d-10")).kind).toBe("waiting")
-
-  await tick([builder], github)
-  github[7] = { labels: ["ready-for-builder"], subIssueNumbers: [8, 9] }
-  github[8] = {}
-  github[9] = {}
-  const second = await tick([builder], github)
-  expect(second.watch.dropped.map((one) => one.issueNumber)).toEqual([7])
-  expect(second.watch.started.map((one) => one.issueNumber)).toEqual([10])
-
-  const runs = await db.query<{ issue: number; input: unknown }>(
-    "SELECT issue_number AS issue, input FROM runs WHERE agent_id = 'builder'",
+  const childIssue = { number: child, state: "open", labels: [] }
+  const repository = { full_name: "acme/shop" }
+  const sender = { login: "owner" }
+  await send(
+    agents,
+    "sub_issues",
+    {
+      action: "sub_issue_added",
+      parent_issue_id: 1000 + parent.number,
+      parent_issue: parentIssue,
+      sub_issue_id: 1000 + child,
+      sub_issue: childIssue,
+      sub_issue_repo: repository,
+      repository,
+      sender,
+    },
+    `s-${parent.number}-${child}`,
   )
-  expect(runs).toEqual([{ issue: 10, input: "Issue 10\n\nDo the thing." }])
+  await send(
+    agents,
+    "sub_issues",
+    {
+      action: "parent_issue_added",
+      parent_issue_id: 1000 + parent.number,
+      parent_issue: parentIssue,
+      parent_issue_repo: repository,
+      sub_issue_id: 1000 + child,
+      sub_issue: childIssue,
+      repository,
+      sender,
+    },
+    `p-${parent.number}-${child}`,
+  )
+}
 
-  // The spec of the label is the ticket loop's now: the service proposes it
-  // after its own quiet ticks, also with no repository in the trigger.
-  const proposed = []
-  for (const _ of [1, 2, 3]) {
-    proposed.push(...(await tick([builder], github)).watch.proposed)
+// The real queue, with the ticket deps of the service, runs the scheduled
+// propose.
+async function withQueue(
+  agents: Agent[],
+  github: Record<number, FakeIssue>,
+  pushes: Notification[],
+  body: () => Promise<void>,
+) {
+  const triggers = await startTriggers({
+    databaseUrl: postgres.url,
+    db,
+    registry: registryOf(agents),
+    executor: labelExecutor,
+    tickets: {
+      reader: createGitHubTicketReader(fakeGraphQL(github)),
+      executor,
+      ownerLogin: "owner",
+      channel: {
+        name: "test",
+        send: async (notification) => {
+          pushes.push(notification)
+        },
+      },
+    },
+    pollIntervalMs: 100,
+    log: () => {},
+  })
+  try {
+    await body()
+  } finally {
+    await triggers.stop()
   }
-  expect(proposed.map((list) => [list.specIssue, list.proposedBy])).toEqual([
-    [7, "service"],
+}
+
+async function waitForList() {
+  const deadline = Date.now() + 15_000
+  for (;;) {
+    const lists = await listTicketLists(db)
+    if (lists.length > 0) return lists
+    if (Date.now() > deadline) throw new Error("No list came.")
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
+async function proposeJobs() {
+  return db.query<{ key: string }>(
+    "SELECT key FROM graphile_worker.jobs WHERE task_identifier = 'tickets:propose'",
+  )
+}
+
+test("3 sub-issues, each as a pair of deliveries, become one list after the debounce, with one push", async () => {
+  const github: Record<number, FakeIssue> = {
+    1: spec([2, 3, 4]),
+    2: {},
+    3: {},
+    4: {},
+  }
+  const agents = [ticketAgent, builder]
+  const pushes: Notification[] = []
+  await withQueue(agents, github, pushes, async () => {
+    for (const child of [2, 3, 4]) {
+      await addSubIssue(
+        agents,
+        { number: 1, labels: ["ready-for-ticket"] },
+        child,
+      )
+    }
+    // 6 deliveries leave one job: each one moved its time.
+    expect(await proposeJobs()).toEqual([
+      { key: "tickets:propose:acme/shop#1" },
+    ])
+    const lists = await waitForList()
+    expect(lists).toHaveLength(1)
+    expect(lists[0]).toMatchObject({ specIssue: 1, proposedBy: "service" })
+    expect(lists[0]?.items.map((item) => item.issueNumber)).toEqual([2, 3, 4])
+  })
+  expect(await listTicketLists(db)).toHaveLength(1)
+  expect(pushes.map((push) => push.title)).toEqual([
+    "Approve 3 tickets for acme/shop?",
   ])
+}, 30_000)
+
+test("a lone labeled issue starts its run at once; its first sub-issue cancels the run and proposes the spec", async () => {
+  // /to-spec labels #7, and /to-tickets adds #8 to it later.
+  const label = {
+    action: "labeled",
+    label: { name: "ready-for-builder" },
+    issue: {
+      number: 7,
+      title: "Issue 7",
+      body: "Do the thing.",
+      state: "open",
+      parent_issue_url: null,
+      sub_issues_summary: { total: 0, completed: 0, percent_completed: 0 },
+    },
+    repository: { full_name: "acme/shop" },
+    sender: { login: "owner" },
+  }
+  const started = await send([builder], "issues", label, "label-7")
+  expect(started.kind).toBe("started")
+
+  const github: Record<number, FakeIssue> = {
+    7: { labels: ["ready-for-builder"], subIssueNumbers: [8] },
+    8: {},
+  }
+  const pushes: Notification[] = []
+  await withQueue([builder], github, pushes, async () => {
+    await addSubIssue(
+      [builder],
+      { number: 7, labels: ["ready-for-builder"] },
+      8,
+    )
+    const lists = await waitForList()
+    expect(lists.map((list) => [list.specIssue, list.proposedBy])).toEqual([
+      [7, "service"],
+    ])
+  })
+  const runs = await db.query<{ issue: number; state: string }>(
+    "SELECT issue_number AS issue, state FROM runs WHERE agent_id = 'builder'",
+  )
+  expect(runs).toEqual([{ issue: 7, state: "cancelled" }])
+}, 30_000)
+
+test("a sub-issue of a parent with no ready label schedules nothing and cancels nothing", async () => {
+  const run = await labelExecutor.submit({
+    agentId: "builder",
+    trigger: { kind: "webhook", detail: { deliveryId: "x", event: "issues" } },
+    issue: 7,
+    repository: "acme/shop",
+  })
+  await addSubIssue([builder], { number: 7, labels: ["bug"] }, 8)
+  expect(await proposeJobs()).toEqual([])
+  expect(await listTicketLists(db)).toEqual([])
+  const [row] = await db.query<{ state: string }>(
+    "SELECT state FROM runs WHERE id = $1",
+    [run.id],
+  )
+  expect(row?.state).toBe("queued")
 })

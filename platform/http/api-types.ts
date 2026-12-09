@@ -558,10 +558,6 @@ export type RunResponse = { run: ApiRun }
 // POST /hooks/:agent answers with a RunResponse, or with this when the filter
 // of the agent has no interest in the event. Then no run starts.
 export type IgnoredDeliveryResponse = { ignored: true }
-// POST /hooks/:agent answers 202 with this for a label event whose run waits
-// for the dispatcher (ticket loop spec 5.2.1). The run starts later, or never
-// when the issue gets a parent or sub-issues.
-export type WaitingDeliveryResponse = { waiting: true }
 // POST /api/runs/:id/cancel. The run is `cancelled` in the answer.
 export type CancelRunResponse = { run: ApiRun }
 // POST /api/runs/:id/steer. A running run gets a steer for the running query.
@@ -1077,8 +1073,6 @@ export type ApiSandboxes = {
 // (M2 spec 5.2), and `error` for a message that could not be handled.
 export type ApiRelayOutcome =
   | "started"
-  // A label event that waits for the dispatcher (ticket loop spec 5.2.1).
-  | "waiting"
   | "repeat"
   | "ignored"
   | "rejected"

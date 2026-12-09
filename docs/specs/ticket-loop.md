@@ -166,16 +166,20 @@ Evidence: the design's conflicts table (a label records nothing about the ticket
 
 Picked by the owner on 2026-12-09: "Propose: auto when the spec gets sub-issues". The owner labels the spec, and approves the list on the console card. No ssh command is needed.
 
-At each tick, before the lists (5.2), the dispatcher reads the open issues of each repository that a `tickets` trigger names, with the ready labels of its agent (5.2.1). One GraphQL query reads, for each issue: the labels, the last `LabeledEvent` of each label with its actor, the parent issue, and the first 50 sub-issues with their state. A spec is an issue that:
+A spec is an issue that:
 
 - is open,
 - has a ready label whose last add is from `GITHUB_OWNER_LOGIN` (the rule of 5.2),
 - has 1 or more open sub-issues,
 - has no list in any state.
 
-The service keeps the set of open sub-issues of each spec in `ticket_spec_watches`. When a tick sees the same set as the tick before, the spec gets 1 quiet tick. A new set starts the count again at 0. After 2 quiet ticks, the service proposes the open sub-issues through the same code as `agents tickets propose` (steps 2 to 4 of 5.1). Each ticket comes after its blockers in the list, and else keeps its place in the spec. The list records `proposed_by = service`, and the card says "proposed by the service". The push says "Approve 3 tickets for owner/repo?" and opens the console.
+The webhook path. The GitHub App sends a `sub_issues` event for each sub-issue change (the App must subscribe to the "Sub-issues" event, with Issues read). The event has no top-level `issue`. `sub_issue_added` and `sub_issue_removed` come on the parent, with `parent_issue`, and `repository` is the repository of the parent. `parent_issue_added` and `parent_issue_removed` come on the child, with `sub_issue`, `parent_issue` and `parent_issue_repo`. So one change sends two deliveries. When the parent is open and carries a ready label of the ticket agent of its repository, the service schedules a graphile-worker job `tickets:propose` for the spec, 15s from now. The job key is the spec, in the `replace` mode, so each delivery moves the job time: a burst of changes gives one propose, 15s after the last change. The two deliveries of one change land on the same job, so the change applies once. A delivery with no ready label on the parent does nothing. The owner label event of an `issueLabel` trigger on a spec schedules the same job (5.2.1).
 
-Why 2 quiet ticks: in round 1 (2026-12-09, `jrnxf/kb` spec 109), the spec label came 8m40s before its 3 sub-issues, and the 3 sub-issues came within 5s of each other. So one tick can see a part of the set. The next tick sees it all, and the one after it confirms it. The list comes 2m to 3m after the last sub-issue.
+The job reads the spec once (one GraphQL query: the labels, the last `LabeledEvent` of each label with its actor, the parent issue, and the first 50 sub-issues with their state). It checks the rules above and proposes the open sub-issues through the same code as `agents tickets propose` (steps 2 to 4 of 5.1). Each ticket comes after its blockers in the list, and else keeps its place in the spec. The list records `proposed_by = service`, and the card says "proposed by the service". The push says "Approve 3 tickets for owner/repo?" and opens the console. The job runs beside the queue worker, as a dispatcher tick does, and never at the same time as a tick, so the two never propose one spec twice.
+
+Why 15s: in round 1 (2026-12-09, `jrnxf/kb` spec 109), `/to-tickets` added the 3 sub-issues within 5s of each other. 15s is 3 times that spread, so a slower run still gives one list, and the list comes well inside a minute. A sub-issue that comes more than 15s after the one before it comes after the list: the spec has a list then, so the service proposes no second list. The owner denies the list, and runs `agents tickets propose` with all the issues.
+
+The tick path, the fallback for a delivery that never came. At each tick, before the lists (5.2), the dispatcher reads the open issues of each repository that a `tickets` trigger names, with the ready labels of its agent (5.2.1), and each spec in `ticket_spec_watches`. A webhook adds the spec of each delivery to that table. When a tick sees the same set of open sub-issues as the tick before, the spec gets 1 quiet tick. A new set starts the count again at 0. After 2 quiet ticks, the service proposes the spec as the job does. So a lost delivery gives the list 2m to 3m after the last sub-issue, and the webhook path never waits for a tick.
 
 The service proposes no list in a repository that has a pending or an approved list, because a new list closes the pending one, and its approval closes the approved one (5.1). The spec waits, and the service proposes it after that list ends.
 
@@ -183,7 +187,7 @@ When propose refuses the set (5.1 step 3), the service keeps the reasons, sends 
 
 A list in any state ends the watch. So a list that the owner denied never comes back by itself. To propose it again, run `agents tickets propose <owner/repo> <spec issue> <issue>...` or call `POST /api/ticket-lists`.
 
-A `tickets` trigger that names no repository gives the service no repository to read. For such an agent, the service finds a spec only through the label event of an `issueLabel` trigger with the same label (5.2.1). `agents reset` deletes the lists, so after a reset the service proposes each labeled spec with open sub-issues again.
+A `tickets` trigger that names no repository gives the tick no repository to scan. For such an agent, the service finds a spec only through a webhook: a `sub_issues` event, or the label event of an `issueLabel` trigger with the same label (5.2.1). `agents reset` deletes the lists, so after a reset the service proposes each labeled spec with open sub-issues again.
 
 ### 5.2 The dispatcher
 
@@ -220,20 +224,15 @@ Picked by the owner on 2026-12-09: each agent has one label, `ready-for-<agent>`
 
 The `tickets` trigger names the label: `tickets({ label: "ready-for-builder" })`. The `issueLabel` trigger skips an issue that has a parent issue or sub-issues, from the `parent_issue_url` and `sub_issues_summary` fields of the event. So one agent can use the same name in both triggers, and one label never starts two runs.
 
-The wait of a shared label: `/to-spec` labels the spec before `/to-tickets` adds its sub-issues (8m40s in round 1). So the shape at the time of the label can be wrong. When the label of an `issueLabel` trigger is also a ready label of the `tickets` trigger of the repository, the label event does not start the run. The service stores it in `issue_label_waits`, and the webhook answers 202 with `{ "waiting": true }`. At each tick, the dispatcher reads the issue again:
+A shared label on a lone issue that becomes a spec: `/to-spec` labels the spec before `/to-tickets` adds its sub-issues (8m40s in round 1). So the label event sees a lone issue, and the `issueLabel` trigger starts its run at once. When a `sub_issue_added` (or `parent_issue_added`) event then comes for that issue, and the label of the trigger is also a ready label of the `tickets` trigger of the repository, the service cancels each live run (queued, running or waiting) that the label started on the issue, through the normal cancel path. The journal names the reason, "the issue became a spec". Then the spec goes to the propose of 5.1.1. The second delivery of the pair finds the run ended and cancels nothing.
 
-- Closed, or gone: no run.
-- A parent issue: no run. The list runs it as a ticket.
-- Sub-issues: no run. The issue is a spec, and the automatic propose (5.1.1) watches it.
-- Lone at 2 ticks in a row: the run starts, with the issue text at the time of the label.
-
-A label event on a spec also goes to the watch of 5.1.1. An `issueLabel` trigger whose label no `tickets` trigger reads starts its run at once, as before.
+A label event on a spec schedules the propose of 5.1.1. A label event on a ticket starts nothing. An `issueLabel` trigger whose label no `tickets` trigger reads works as before.
 
 The switch: the dispatcher also reads the shared label `ready-for-agent`, so a ticket that the owner labeled before the switch keeps working. Remove that read when no open ticket carries the label.
 
 The mattpocock skills write `ready-for-agent` unless the repository has `docs/agents/triage-labels.md`. A repository of the loop maps that role to the label of its ticket agent in that file.
 
-A known gap: the wait is 2 ticks, so 1m to 2m. In round 1 the sub-issues came 8m40s after the label. A spec that gets its sub-issues later than the wait still starts a run of the `issueLabel` trigger. Add the label after the spec has its sub-issues, or give the `issueLabel` trigger a label that no `tickets` trigger reads.
+A known gap: the run of a lone issue starts at once, so it can work for some minutes before the first sub-issue comes and cancels it. In round 1 that was 8m40s. A run that opened a pull request in that time keeps it, and the owner closes it.
 
 ### 5.3 Claim and run in one write
 
@@ -350,7 +349,7 @@ What the loop changes:
 | `defineAgent` | A new trigger, `tickets({ label: "ready-for-<agent>", repositories: ["owner/repo"] })`. An agent with it must have a workspace |
 | Run trigger | A new trigger kind, `ticket`, with the repository and the issue number in the detail. The `runs.trigger_kind` check gets the value |
 | `pr.open` | The closing line from the claim, the keyword refusal, no run link, the ticket branch name |
-| Database | Three tables: `ticket_lists` (the record and its state), `ticket_list_items` (the pinned issue, revision and blockers), `ticket_claims` (5.3, with its state, run, attempt number and reason). One table for owner cards: `ticket_cards`, for the list approval and the blocker card. One migration, numbered after the last one on `main` when it lands. Migration 0057 adds `ticket_spec_watches` and `issue_label_waits` (5.1.1, 5.2.1) and `ticket_lists.proposed_by` |
+| Database | Three tables: `ticket_lists` (the record and its state), `ticket_list_items` (the pinned issue, revision and blockers), `ticket_claims` (5.3, with its state, run, attempt number and reason). One table for owner cards: `ticket_cards`, for the list approval and the blocker card. One migration, numbered after the last one on `main` when it lands. Migration 0058 adds `ticket_spec_watches` (5.1.1) and `ticket_lists.proposed_by` |
 | Config | `GITHUB_OWNER_LOGIN`. `TICKETS_API_TOKEN` (section 8). One `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` for all agents (section 9) |
 | HTTP | The routes of section 8 |
 | CLI | `agents tickets propose`, `agents tickets list`. The dispatcher also proposes a list by itself (5.1.1) |

@@ -12,7 +12,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
 import { getRun, type RunRecord } from "../db/runs"
-import { insertLabelWait, watchSpec } from "../db/ticket-watches"
+import { scheduleSpecPropose, watchSpec } from "../db/ticket-watches"
 import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
 import {
   isGroupedInput,
@@ -21,6 +21,11 @@ import {
 } from "../define/triggers"
 import { ticketAgentOf, webhookAgents, type Registry } from "../registry"
 import { readyLabels } from "../tickets/ready"
+import {
+  proposeDelayMs,
+  receiveSubIssues,
+  type SubIssueDeps,
+} from "../tickets/sub-issues"
 
 import type { Json } from "@jrnxf/agents/chat/protocol"
 
@@ -109,9 +114,6 @@ export type ReceiveOutcome =
   | { kind: "repeat"; run: RunRecord }
   // `select` returned null. No run, and nothing is stored.
   | { kind: "ignored" }
-  // The label of an issue waits for the dispatcher, which starts the run
-  // when the issue stays lone (ticket loop spec 5.2.1).
-  | { kind: "waiting" }
   // The same delivery gets the same answer each time. `message` is for the
   // sender. It can name a field of the body, so a log line takes `reason`.
   | {
@@ -220,13 +222,18 @@ export async function deliver(deps: {
   return { kind: "started", run }
 }
 
-type ReceiveDeps = {
+export type ReceiveDeps = {
   registry: Pick<Registry, "agents">
   db: Db
   executor: Pick<Executor, "submit">
   webhookSecrets: Readonly<Record<string, string>>
   /** `GITHUB_OWNER_LOGIN`, for the `select` of a trigger that needs it. */
   ownerLogin?: string
+  /**
+   * The ticket loop: a sub_issues event or the label of a spec schedules its
+   * propose (ticket loop spec 5.1.1). With none, the dispatcher is off.
+   */
+  tickets?: Pick<SubIssueDeps, "canceller" | "delayMs">
   log?: (message: string) => void
 }
 
@@ -244,9 +251,8 @@ type Delivery = {
 // again and the agents that took it see a repeat then. Only when every agent
 // rejects it does the sender see a rejection.
 const outcomeRank: Record<ReceiveOutcome["kind"], number> = {
-  busy: 5,
-  started: 4,
-  waiting: 3,
+  busy: 4,
+  started: 3,
   repeat: 2,
   ignored: 1,
   rejected: 0,
@@ -344,6 +350,28 @@ export async function receiveDelivery(
   // keep the delivery from the others. The first error is thrown at the end,
   // so the sender tries again, and the agents that took it see a repeat.
   let failure: { error: unknown } | null = null
+  // The ticket loop reads the sub-issue changes of the GitHub App. No agent
+  // trigger owns them, so this step runs once for the source.
+  if (
+    event === "sub_issues" &&
+    first.source === "github" &&
+    deps.tickets !== undefined
+  ) {
+    try {
+      const result = await receiveSubIssues(
+        { ...deps.tickets, db: deps.db, registry: deps.registry, log },
+        body,
+      )
+      log(
+        result.kind === "scheduled"
+          ? `Delivery: tickets, id ${shownId(deliveryId)}, propose of ${result.repository}#${result.specIssue} scheduled.`
+          : `Delivery: tickets, id ${shownId(deliveryId)}, outcome ignored.`,
+      )
+    } catch (error) {
+      log(`Delivery: tickets, id ${shownId(deliveryId)}, outcome error.`)
+      failure ??= { error }
+    }
+  }
   for (const { agent, trigger } of targets) {
     try {
       const outcome = await agentSteps(deps, {
@@ -391,17 +419,14 @@ async function agentSteps(
   let groupKey: string | undefined
   let issue: number | undefined
   let repository: string | undefined
-  // A label that is also a ready label of the tickets trigger waits for the
-  // dispatcher, which checks the shape of the issue again (spec 5.2.1).
+  // The label of a spec starts no run here: it schedules the propose of the
+  // spec (spec 5.1.1, 5.2.1). `select` below then ignores the event.
   if (trigger.issueLabel !== undefined) {
-    const waited = await waitForShape(deps, trigger.issueLabel, {
-      agentId,
-      deliveryId,
+    await proposeLabeledSpec(deps, trigger.issueLabel, {
       event,
       body,
       receivedAt,
     })
-    if (waited !== null) return waited
   }
 
   // Before the claim, so an event of no interest writes nothing.
@@ -475,50 +500,35 @@ export function sharesTicketLabel(
 }
 
 /**
- * The outcome of a label event that the dispatcher takes over, or null for
- * one that goes through `select` as before. A lone issue waits (spec
- * 5.2.1). A spec goes to the watch of the automatic propose (spec 5.1.1). A
- * ticket starts nothing here.
+ * The owner's label on an open spec, when the label is also the ready label
+ * of the ticket agent of the repository: the propose of the spec comes after
+ * the debounce. A lone issue starts its run at once through `select`, and a
+ * later sub-issue cancels that run (platform/tickets/sub-issues.ts).
  */
-async function waitForShape(
+async function proposeLabeledSpec(
   deps: ReceiveDeps,
   options: Readonly<IssueLabelOptions>,
-  delivery: {
-    agentId: string
-    deliveryId: string
-    event: string | null
-    body: unknown
-    receivedAt: Date
-  },
-): Promise<ReceiveOutcome | null> {
+  delivery: { event: string | null; body: unknown; receivedAt: Date },
+): Promise<void> {
+  if (deps.tickets === undefined) return
   let read: ReturnType<typeof readIssueLabelEvent>
   try {
     read = readIssueLabelEvent(options, {
-      event: delivery.event,
-      body: delivery.body,
-      receivedAt: delivery.receivedAt,
+      ...delivery,
       ownerLogin: deps.ownerLogin ?? null,
     })
   } catch {
     // `select` reads the same event and answers for it.
-    return null
+    return
   }
-  if (read === null) return null
+  if (read === null || read.shape !== "spec") return
   const { repository, issue } = read.input
-  if (!sharesTicketLabel(deps.registry, repository, options.label)) return null
-  if (read.shape === "spec") {
-    await watchSpec(deps.db, repository.toLowerCase(), issue)
-    return { kind: "ignored" }
-  }
-  if (read.shape === "ticket") return { kind: "ignored" }
-  await insertLabelWait(deps.db, {
-    agentId: delivery.agentId,
-    deliveryId: delivery.deliveryId,
-    repository,
-    issueNumber: issue,
-    event: delivery.event,
-    input: read.input.input,
-    groupKey: read.input.groupKey,
-  })
-  return { kind: "waiting" }
+  if (!sharesTicketLabel(deps.registry, repository, options.label)) return
+  const key = repository.toLowerCase()
+  await watchSpec(deps.db, key, issue)
+  await scheduleSpecPropose(
+    deps.db,
+    { repository: key, specIssue: issue },
+    deps.tickets.delayMs ?? proposeDelayMs,
+  )
 }

@@ -215,24 +215,6 @@ export const ticketSpecWatches = pgTable(
   (table) => [primaryKey({ columns: [table.repository, table.specIssue] })],
 )
 
-export const issueLabelWaits = pgTable(
-  "issue_label_waits",
-  {
-    agentId: text("agent_id").notNull(),
-    deliveryId: text("delivery_id").notNull(),
-    repository: text("repository").notNull(),
-    issueNumber: integer("issue_number").notNull(),
-    event: text("event"),
-    input: json("input").notNull(),
-    groupKey: text("group_key"),
-    quietTicks: integer("quiet_ticks").default(0).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
-      .defaultNow()
-      .notNull(),
-  },
-  (table) => [primaryKey({ columns: [table.agentId, table.deliveryId] })],
-)
-
 export const ticketCards = pgTable("ticket_cards", {
   id: uuid("id").defaultRandom().primaryKey(),
   listId: uuid("list_id").notNull(),

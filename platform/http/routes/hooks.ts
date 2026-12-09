@@ -1,15 +1,15 @@
 import { RunRejectedError, type Executor } from "../../runs/executor"
-import { receiveDelivery, type ReceiveOutcome } from "../../triggers/webhook"
+import {
+  receiveDelivery,
+  type ReceiveDeps,
+  type ReceiveOutcome,
+} from "../../triggers/webhook"
 import { HttpError, json, type Route } from "../router"
 import { readRawBody, toApiRun } from "./runs"
 
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
-import type {
-  IgnoredDeliveryResponse,
-  RunResponse,
-  WaitingDeliveryResponse,
-} from "../api-types"
+import type { IgnoredDeliveryResponse, RunResponse } from "../api-types"
 
 // A run that the executor rejects as not startable answers like an unknown
 // agent, as before. A broken agent and a closing service answer 503 instead:
@@ -33,10 +33,6 @@ function answer(outcome: ReceiveOutcome): Response {
       const out: IgnoredDeliveryResponse = { ignored: true }
       return json(out, { status: 200 })
     }
-    case "waiting": {
-      const out: WaitingDeliveryResponse = { waiting: true }
-      return json(out, { status: 202 })
-    }
     case "started":
     case "repeat": {
       // 202: the run is queued and has not run yet. 200: the delivery is
@@ -53,6 +49,8 @@ export function hookRoutes(deps: {
   executor: Executor
   webhookSecrets: Readonly<Record<string, string>>
   ownerLogin?: string
+  /** The ticket loop of the sub_issues event. With none, it is off. */
+  tickets?: ReceiveDeps["tickets"]
   log?: (message: string) => void
 }): Route[] {
   return [

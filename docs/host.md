@@ -379,7 +379,7 @@ Configuration errors name the variable and never print a value. The run history,
 
 A line of the relay puller starts with `Relay:`. A line of a relay notice starts with `Relay notice:`.
 
-Each delivery that reaches the receive steps writes one line that starts with `Delivery:`. This is true for the relay puller and for the route `/hooks/<agent id>`. The line holds the agent id, the delivery id and the outcome, such as `Delivery: agent ci-triage, id 00000000-0000-0000-0000-000000000001, outcome started.` The outcome is `started`, `repeat`, `ignored`, `rejected`, `busy` or `error`. The line shows `(not shown)` in place of an id that is missing, has an unexpected character or has more than 200 characters. A relay message that cannot be read has no ids, so only the `Relay:` line reports it.
+Each delivery that reaches the receive steps writes one line that starts with `Delivery:`. This is true for the relay puller and for the route `/hooks/<agent id>`. The line holds the agent id, the delivery id and the outcome, such as `Delivery: agent ci-triage, id 00000000-0000-0000-0000-000000000001, outcome started.` The outcome is `started`, `repeat`, `ignored`, `rejected`, `busy` or `error`. The line shows `(not shown)` in place of an id that is missing, has an unexpected character or has more than 200 characters. A relay message that cannot be read has no ids, so only the `Relay:` line reports it. A `sub_issues` event of the GitHub App also writes one line for the ticket loop, such as `Delivery: tickets, id <id>, propose of owner/repo#12 scheduled.` or `outcome ignored`.
 
 To find a delivery that GitHub shows, search the journal for its GUID.
 
@@ -450,7 +450,7 @@ Do these steps once for each repository that a `tickets` trigger names (ticket l
 
 1. Make the five triage labels: `needs-triage`, `needs-info`, `ready-for-<agent>` (the `label` of the tickets trigger, such as `ready-for-ticket`), `ready-for-human`, `wontfix`. Add `docs/agents/triage-labels.md`, so the mattpocock skills write that label in place of `ready-for-agent`.
 2. Turn on sub-issues and issue dependencies in the settings of the repository.
-3. Give the GitHub App Contents (write), Pull requests (write), Issues (read) and Checks (read). The dispatcher reads the issues and their blockers with Issues (read).
+3. Give the GitHub App Contents (write), Pull requests (write), Issues (read) and Checks (read). The dispatcher reads the issues and their blockers with Issues (read). Subscribe the App to the "Sub-issues" event, so a new sub-issue reaches the service within seconds. The App URL must end in `/agents/github`, and an agent must have a webhook trigger with the source `github` (an `issueLabel` trigger has one). Without the event, the dispatcher still proposes the list after 2 ticks.
 4. On the default branch, require a pull request, and turn on "Delete head branches".
 5. Check what the workflows and the preview builds of the repository do on an `agent/*` branch. They run before you review.
 6. Pick the network level of the repository in the start form: `limited` reaches the package registries and GitHub downloads. A ticket that needs another host ends at "needs you".
@@ -511,7 +511,7 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 2. Give the App a unique name of 34 characters or less. Give it a homepage URL.
 3. Under Webhook, keep "Active" selected. Set the webhook URL to `https://hooks.example.com/agents/ci-triage`. Set the webhook secret to the value of relay setup step 1. Keep SSL verification enabled.
 4. Under Repository permissions, give "Read-only" to Actions, Checks, Issues and Metadata. Give "Read and write" to Contents and Pull requests. Give no other permission, and no Workflows permission: GitHub then refuses a commit of an agent that changes a workflow file.
-5. Under "Subscribe to events", select "Check suite". Also select "Issues" if an agent has an issue label trigger. That trigger uses the source `github`, so the App URL must end in `/agents/github`, as "The keys" above says.
+5. Under "Subscribe to events", select "Check suite". Also select "Issues" if an agent has an issue label trigger. Also select "Sub-issues" if an agent has a tickets trigger: the service then proposes the ticket list 15s after the last sub-issue change, not after 2 dispatcher ticks. Issues (read) is enough for it. That trigger uses the source `github`, so the App URL must end in `/agents/github`, as "The keys" above says.
 6. Select "Only on this account". Then select "Create GitHub App".
 7. Copy the App ID. It is `GITHUB_APP_ID`.
 8. Make a private key. Select Edit > Credentials > Key pairs > New key. GitHub downloads a PEM file. It is the source of `GITHUB_APP_PRIVATE_KEY`.

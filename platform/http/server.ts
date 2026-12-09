@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises"
 import { resolve, sep } from "node:path"
 
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
+import { createCanceller } from "../controls/cancel"
 import { remember } from "../remember"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 import { createPullStates, type PullState } from "../runs/pull-states"
@@ -187,6 +188,11 @@ export function defaultRoutes(
       ...deps,
       webhookSecrets: config.webhookSecrets,
       ownerLogin: config.githubOwnerLogin,
+      // As the dispatcher: the sub_issues event needs the reader and the
+      // owner login.
+      ...(ticketReader && config.githubOwnerLogin !== undefined
+        ? { tickets: { canceller: createCanceller(deps) } }
+        : {}),
     }),
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),

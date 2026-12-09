@@ -117,7 +117,6 @@ const noticeUrl = "/machine"
 
 const outcomes: readonly RelayOutcome[] = [
   "started",
-  "waiting",
   "repeat",
   "ignored",
   "rejected",
