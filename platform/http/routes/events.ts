@@ -1,7 +1,7 @@
 import {
   lastEventId,
+  openSession,
   sseResponse,
-  streamSession,
   type EndState,
   type EventLog,
   type LoggedEvent,
@@ -312,15 +312,22 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
       handler: async (context) => {
         const id = context.params.id ?? ""
         const found = uuidPattern.test(id) ? await getRun(deps.db, id) : null
-        // Before the stream starts, so the client gets a JSON error.
+        // Before the stream starts, so the client gets a JSON error. The
+        // stream reads the run again, also before its start.
         if (found === null) {
           throw new HttpError(404, "not_found", `No run with id "${id}".`)
         }
         const after = lastSeq(context)
         const decorate = toolFields(deps.registry, found.agentId)
-        return open(context, "run", (stream) =>
-          streamSession(runEventLog(deps, id), { after, decorate }, stream),
-        )
+        const write = await openSession(runEventLog(deps, id), {
+          after,
+          decorate,
+        })
+        // The run was removed after the check above.
+        if (write === null) {
+          throw new HttpError(404, "not_found", `No run with id "${id}".`)
+        }
+        return open(context, "run", write)
       },
     },
     {

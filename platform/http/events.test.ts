@@ -434,6 +434,40 @@ describe("GET /api/runs/:id/events", () => {
     expect(malformed.status).toBe(404)
   })
 
+  // Bug: a run that is removed after the check of the route gets a stream
+  // with only the clock, which the page cannot tell from a failed read.
+  test("answers 404 for a run that is gone when the stream reads it", async () => {
+    const run = await newRun("succeeded")
+    let reads = 0
+    // The route reads the run, then the stream reads it again: the run is
+    // gone by the second read.
+    const removing = wrappedDb(db, async (text, values, send) => {
+      const result = await send()
+      const isRun =
+        text.startsWith('select "id"') &&
+        text.includes('from "runs" where "runs"."id" = $1') &&
+        values?.[0] === run.id
+      if (!isRun || ++reads < 2) return result
+      return { ...(result as object), rows: [], rowCount: 0 } as typeof result
+    })
+    const own = startServer({
+      config,
+      deps: { registry, db: removing, executor: hub.executor },
+      staticDir: "/nonexistent",
+      port: 0,
+    })
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${own.port}/api/runs/${run.id}/events`,
+      )
+      expect(reads).toBe(2)
+      expect(response.status).toBe(404)
+      expect(((await response.json()) as ApiError).error.code).toBe("not_found")
+    } finally {
+      await own.stop()
+    }
+  })
+
   test("sends the SSE headers and a keepalive comment", async () => {
     const run = await newRun("running")
     const client = await connect(base, `/api/runs/${run.id}/events`)
