@@ -5,7 +5,11 @@ import { readRawBody, toApiRun } from "./runs"
 
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
-import type { IgnoredDeliveryResponse, RunResponse } from "../api-types"
+import type {
+  IgnoredDeliveryResponse,
+  RunResponse,
+  WaitingDeliveryResponse,
+} from "../api-types"
 
 // A run that the executor rejects as not startable answers like an unknown
 // agent, as before. A broken agent and a closing service answer 503 instead:
@@ -28,6 +32,10 @@ function answer(outcome: ReceiveOutcome): Response {
     case "ignored": {
       const out: IgnoredDeliveryResponse = { ignored: true }
       return json(out, { status: 200 })
+    }
+    case "waiting": {
+      const out: WaitingDeliveryResponse = { waiting: true }
+      return json(out, { status: 202 })
     }
     case "started":
     case "repeat": {

@@ -276,6 +276,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
             executor,
             ownerLogin: config.githubOwnerLogin,
             channel,
+            pickModel,
           }
         : undefined
     if (

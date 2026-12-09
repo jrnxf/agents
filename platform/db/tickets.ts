@@ -91,7 +91,12 @@ export type NewTicketList = {
   specIssue: number
   /** In list order: the dispatcher claims the first ready ticket. */
   items: NewTicketItem[]
+  /** `service` for a list of the dispatcher (spec 5.1.1). The default is `owner`. */
+  proposedBy?: TicketListProposer
 }
+
+/** Who proposed a list: the owner (CLI or API), or the dispatcher. */
+export type TicketListProposer = "owner" | "service"
 
 export type TicketItem = NewTicketItem & {
   /** The order of the list, from 1. */
@@ -127,6 +132,7 @@ export type TicketList = {
   answeredAt: Date | null
   createdAt: Date
   closedAt: Date | null
+  proposedBy: TicketListProposer
   items: TicketItem[]
 }
 
@@ -227,6 +233,7 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
     answeredAt: row.answeredAt,
     createdAt: row.createdAt,
     closedAt: row.closedAt,
+    proposedBy: row.proposedBy as TicketListProposer,
     items: items.map((item) => ({
       issueNumber: item.issueNumber,
       position: item.position,
@@ -336,7 +343,11 @@ export async function insertTicketList(
     const [row] = await run(
       tx
         .insert(ticketLists)
-        .values({ repository: list.repository, specIssue: list.specIssue })
+        .values({
+          repository: list.repository,
+          specIssue: list.specIssue,
+          proposedBy: list.proposedBy ?? "owner",
+        })
         .returning(),
     )
     if (!row) throw new Error("The insert of the ticket list returned no row.")

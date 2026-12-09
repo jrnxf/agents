@@ -122,6 +122,8 @@ function call(path: string, body: unknown) {
 // Each submit of the dispatcher, with the model and the effort it passed.
 const started: { issue: number; model?: string; effort?: string }[] = []
 const dispatchExecutor: DispatchDeps["executor"] = {
+  // No label event waits in this test (spec 5.2.1).
+  submit: () => Promise.reject(new Error("No label run in this test.")),
   submitWith: (input, create) => {
     const { issue } = input.input as { issue: { number: number } }
     started.push({

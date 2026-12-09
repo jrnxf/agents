@@ -139,6 +139,7 @@ describe("readMachine", () => {
       lastGoodPullAt: "2026-06-10T11:59:48.000Z",
       lastHour: {
         started: 2,
+        waiting: 0,
         repeat: 1,
         ignored: 11,
         rejected: 1,
