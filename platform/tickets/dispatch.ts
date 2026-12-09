@@ -15,6 +15,7 @@
 import {
   claimTicket,
   closeEndedTicketList,
+  hasLiveIssueRun,
   listOpenPullRequestClaims,
   listTicketClaims,
   listTicketLists,
@@ -41,11 +42,13 @@ import {
   closedByMerge,
   type BlockerRead,
   type IssueRead,
+  type SpecGitHub,
   type TicketReader,
   type TickRead,
 } from "./github"
 import { blockerCardNotice, needsHumanNotice } from "./notices"
 import { ticketStatus, type TicketStatus } from "./ready"
+import { settleSpecs } from "./spec-close"
 import { watchTickets, type WatchReport } from "./watch"
 
 import type { Json } from "@jrnxf/agents/chat/protocol"
@@ -94,6 +97,8 @@ export type DispatchDeps = {
   channel?: NotificationChannel
   /** The router of the picks of a list that the service proposes. */
   pickModel?: PickModel
+  /** With none, the service leaves the spec issue of a closed list open. */
+  specs?: SpecGitHub
   log?: (message: string) => void
 }
 
@@ -204,6 +209,8 @@ export async function dispatchTickets(
     })
   }
 
+  if (deps.specs) await settleSpecs({ db, github: deps.specs, log })
+
   // The oldest approval first. A repository has one approved list.
   const lists = (await listTicketLists(db, { state: "approved" })).toSorted(
     (a, b) => (a.answeredAt?.getTime() ?? 0) - (b.answeredAt?.getTime() ?? 0),
@@ -307,11 +314,24 @@ export async function dispatchTickets(
     report.statuses.set(list.id, statuses)
     const ready: TicketItem[] = []
     for (const item of open) {
-      const status = ticketStatus(
+      let status = ticketStatus(
         item,
         read.issues.get(item.issueNumber) ?? null,
         context,
       )
+      // A run that the issue label trigger started before the issue joined
+      // the list still works on it. The ticket waits for it to end, so one
+      // label never runs two at once (spec 5.2.1).
+      if (
+        status.kind === "ready" &&
+        (await hasLiveIssueRun(db, repository, item.issueNumber))
+      ) {
+        status = {
+          kind: "waiting",
+          reason:
+            "An issue label run of this issue is still live. The ticket waits until it ends.",
+        }
+      }
       statuses.set(item.issueNumber, status)
       if (status.kind === "ready") ready.push(item)
       if (status.kind !== "changed") continue

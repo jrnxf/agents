@@ -1,3 +1,4 @@
+import { ArrowDownIcon } from "lucide-react"
 import * as React from "react"
 
 import {
@@ -76,16 +77,25 @@ export function ConversationItem({
  * view is away from the end. It hides while the pinned bar of a run shows,
  * so one control shows above the composer at a time, at every width.
  */
-export function ConversationScrollButton(
-  props: React.ComponentProps<typeof MessageScrollerButton>,
-) {
+export function ConversationScrollButton({
+  className,
+  ...props
+}: React.ComponentProps<typeof MessageScrollerButton>) {
   return (
     <MessageScrollerButton
       variant="outline"
       size="sm"
-      label="Latest"
-      className="in-[[data-slot=run-view]:has([data-slot=pinned-bar])]:hidden"
+      className={cn(
+        // A pill with a solid face and a word, as it sits over the fade.
+        // oxlint-disable-next-line shadcn/no-restyle -- the stock button has no pill, and this part runs on the stock ui
+        "h-8 gap-1.5 rounded-full px-3 text-xs shadow-sm data-[direction=end]:bottom-3 dark:bg-background dark:hover:bg-muted",
+        "in-[[data-slot=run-view]:has([data-slot=pinned-bar])]:hidden",
+        className,
+      )}
       {...props}
-    />
+    >
+      <ArrowDownIcon aria-hidden />
+      Latest
+    </MessageScrollerButton>
   )
 }

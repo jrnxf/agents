@@ -23,7 +23,7 @@ export {
 } from "./sse"
 export {
   lastEventId,
-  streamSession,
+  openSession,
   type EndState,
   type EventLog,
   type LoggedEvent,
@@ -33,4 +33,5 @@ export {
   type OpenToolOutput,
   type Replay,
   type SessionStreamOptions,
+  type SessionWriter,
 } from "./stream"

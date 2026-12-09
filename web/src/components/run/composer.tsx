@@ -1,26 +1,13 @@
-import {
-  CornerDownLeftIcon,
-  PaperclipIcon,
-  PencilIcon,
-  RotateCcwIcon,
-  ScissorsIcon,
-  SquareIcon,
-  SquareSlashIcon,
-  StickyNoteIcon,
-  XIcon,
-  ZapIcon,
-  ArrowUpIcon,
-} from "lucide-react"
 // The chat composer of a run (interactive session spec 5.3 to 5.6). One
 // field for every message to the agent: a steer while the run works, a note
 // while it waits for an answer, and a follow-up after it ended. It uploads
 // files before the send, mounts the skill menu and the model menu, and shows
 // the queue of messages that the agent did not read yet.
+import { SquareSlashIcon, XIcon } from "lucide-react"
 import * as React from "react"
 
 import { useRunControls } from "./controls"
 import { ModelMenu } from "./model-menu"
-import { SkillChip } from "./skill-chip"
 import { SkillMenu, type SkillMenuHandle } from "./skill-menu"
 import {
   UploadRefused,
@@ -41,37 +28,20 @@ import {
 } from "@/api/queries"
 import { defaultPick, type RunPick } from "@/api/run-pick"
 import {
-  PromptInput,
-  PromptInputActionMenu,
-  PromptInputActionMenuContent,
   PromptInputActionMenuItem,
-  PromptInputActionMenuTrigger,
   PromptInputAttachment,
   PromptInputButton,
-  PromptInputFooter,
-  PromptInputHeader,
-  PromptInputTextarea,
-  PromptInputTools,
 } from "@/components/ai/prompt-input"
+import { ComposerShell } from "@/components/chat/composer"
 import {
-  Queue,
-  QueueItem,
-  QueueItemAction,
-  QueueItemActions,
-  QueueItemContent,
-  QueueItemFile,
-  QueueItemIndicator,
-  QueueList,
-  QueueSection,
-  QueueSectionContent,
-  QueueSectionLabel,
-  QueueSectionTrigger,
-} from "@/components/ai/queue"
-import { Button } from "@/components/ui/button"
+  ComposerQueue,
+  queueShows,
+  type QueueOutgoing,
+} from "@/components/chat/composer-queue"
+import { SkillChip } from "@/components/chat/skill-chip"
 import { InputGroupButton } from "@/components/ui/input-group"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Spinner } from "@/components/ui/spinner"
 import {
   Tooltip,
   TooltipContent,
@@ -79,7 +49,7 @@ import {
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 
-import type { RunSteer, RunView as RunStream } from "@jrnxf/agents/chat/client"
+import type { RunView as RunStream } from "@jrnxf/agents/chat/client"
 import type {
   ApiAttachment,
   ApiRun,
@@ -153,7 +123,6 @@ export function Composer({
   const controls = useRunControls()
   const { draft: text, setDraft: setText } = controls
   const field = React.useRef<HTMLTextAreaElement>(null)
-  const fileInput = React.useRef<HTMLInputElement>(null)
   const skillMenu = React.useRef<SkillMenuHandle>(null)
   const menuId = React.useId()
   // A run with no workspace has no skills: its slash rule knows none, so
@@ -183,7 +152,6 @@ export function Composer({
     latestText.current = text
   }, [text])
   const [refusal, setRefusal] = React.useState<string | null>(null)
-  const [dragging, setDragging] = React.useState(false)
   // Null keeps the model and the effort of the run (spec 5.6).
   const [pick, setPick] = React.useState<RunPick | null>(null)
 
@@ -210,19 +178,11 @@ export function Composer({
   const uploading = uploads.some((u) => u.attachment === null)
   const ids = uploads.flatMap((u) => (u.attachment ? [u.attachment.id] : []))
   const empty = text.trim() === "" && skill === null && uploads.length === 0
-  // A sent steer clears the field, so the button stays Send until the steer
-  // is in. A second tap must not cancel the run.
-  const stop = mode === "steer" && empty && !steer.isPending
   // A sent follow-up keeps the spinner until the page swaps to the new run.
   const pending = live ? steer.isPending : controls.followingUp
   // A message that did not go waits for a retry or an edit, so a new one
   // does not take its place.
   const failed = live ? steer.isError : controls.outgoing?.error != null
-  const idle = stop ? cancel.isPending : pending || failed || empty || uploading
-
-  const queued = view.steers.filter((s) => s.status === "queued")
-  const held = view.steers.filter((s) => s.status === "held")
-  const notes = view.notes
   // The steer on its way shows in the queue at once, until the stream
   // brings it. The ids from before the send tell the new one apart, as the
   // stream can bring it before the answer of the send.
@@ -264,7 +224,6 @@ export function Composer({
     : null
 
   function submit() {
-    if (stop || idle) return
     // The field clears at once, and the message shows where it lands: the
     // queue for a steer or a note, the transcript for a follow-up. A failed
     // send keeps the message there, with a retry and an edit.
@@ -495,370 +454,173 @@ export function Composer({
         ? "Steer the run"
         : "Message the agent"
 
+  const queueOutgoing: QueueOutgoing | null =
+    outgoing === null || outgoingKind === null
+      ? null
+      : {
+          kind: outgoingKind,
+          text: outgoing.message.request.text,
+          files: outgoing.message.files,
+          error: outgoing.error,
+          onRetry: () => sendSteer(outgoing.message),
+          onEdit: () => {
+            steerEdit.current()
+            steer.reset()
+          },
+        }
+
   return (
-    <div data-slot="composer" className="relative flex flex-col gap-1.5">
-      <div className="relative">
-        {menu !== null && (
-          <SkillMenu
-            ref={skillMenu}
-            id={menuId}
-            source={{ runId: run.id }}
-            query={menu.query}
-            onPick={choose}
-            onClose={closeMenu}
-            onActiveChange={setActiveOption}
-          />
-        )}
-        {/* An ended run has nothing left to send now (spec 5.3). */}
-        {live &&
-          (queued.length > 0 ||
-            held.length > 0 ||
-            notes.length > 0 ||
-            outgoing !== null) && (
-            <Queue
-              data-slot="composer-queue"
-              className="mx-3 -mb-5 rounded-t-2xl rounded-b-none border-foreground/10 bg-muted/50 px-1.5 pt-1 pb-6 shadow-none"
-            >
-              {(queued.length > 0 || outgoingKind === "steer") && (
-                <QueueSection>
-                  <QueueSectionTrigger>
-                    <QueueSectionLabel
-                      count={queued.length + (outgoingKind === "steer" ? 1 : 0)}
-                      label="queued for the next step"
-                      icon={<CornerDownLeftIcon className="size-3.5" />}
-                    />
-                  </QueueSectionTrigger>
-                  <QueueSectionContent>
-                    <QueueList>
-                      {queued.map((item, i) => (
-                        <QueuedSteer
-                          key={item.id}
-                          item={item}
-                          // Send now sends the whole queue in its order, so
-                          // only the first steer has the button (spec 5.3).
-                          onSendNow={
-                            i === 0 && mode === "steer"
-                              ? () => sendNow.mutate(item.id)
-                              : undefined
-                          }
-                          sending={
-                            sendNow.isPending && sendNow.variables === item.id
-                          }
-                          removing={
-                            remove.isPending && remove.variables === item.id
-                          }
-                          onRemove={() => remove.mutate(item.id)}
-                        />
-                      ))}
-                      {outgoing !== null && outgoingKind === "steer" && (
-                        <OutgoingSteer
-                          outgoing={outgoing}
-                          first={queued.length === 0 && mode === "steer"}
-                          onRetry={() => sendSteer(outgoing.message)}
-                          onEdit={() => {
-                            steerEdit.current()
-                            steer.reset()
-                          }}
-                        />
-                      )}
-                    </QueueList>
-                  </QueueSectionContent>
-                </QueueSection>
-              )}
-              {held.length > 0 && (
-                <QueueSection>
-                  <QueueSectionTrigger>
-                    <QueueSectionLabel
-                      count={held.length}
-                      label="cut by Send now"
-                      icon={<ScissorsIcon className="size-3.5" />}
-                    />
-                  </QueueSectionTrigger>
-                  <QueueSectionContent>
-                    <QueueList>
-                      {held.map((item) => (
-                        <QueueItem key={item.id} data-slot="held-steer">
-                          <QueueItemIndicator className="border-dashed" />
-                          <QueueItemContent>
-                            <SteerText item={item} />
-                          </QueueItemContent>
-                          <QueueItemActions>
-                            <span className="text-xs text-muted-foreground max-sm:hidden">
-                              Send again?
-                            </span>
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              aria-label="Send again"
-                              title="Cut by Send now. Send it again."
-                              aria-disabled={sendNow.isPending}
-                              className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
-                              onClick={
-                                sendNow.isPending
-                                  ? undefined
-                                  : () => sendNow.mutate(item.id)
-                              }
-                            >
-                              {sendNow.isPending &&
-                              sendNow.variables === item.id ? (
-                                <Spinner className="size-3" />
-                              ) : (
-                                <CornerDownLeftIcon />
-                              )}
-                              Send again
-                            </Button>
-                          </QueueItemActions>
-                        </QueueItem>
-                      ))}
-                    </QueueList>
-                  </QueueSectionContent>
-                </QueueSection>
-              )}
-              {(notes.length > 0 || outgoingKind === "note") && (
-                <QueueSection>
-                  <QueueSectionTrigger>
-                    <QueueSectionLabel
-                      count={notes.length + (outgoingKind === "note" ? 1 : 0)}
-                      label={
-                        notes.length + (outgoingKind === "note" ? 1 : 0) === 1
-                          ? "note for your answer"
-                          : "notes for your answer"
-                      }
-                      icon={<StickyNoteIcon className="size-3.5" />}
-                    />
-                  </QueueSectionTrigger>
-                  <QueueSectionContent>
-                    <QueueList>
-                      {/* The service keeps a note until the answer, so it has
-                        no remove control. */}
-                      {notes.map((item) => (
-                        <QueueItem key={item.id} data-slot="queued-note">
-                          <QueueItemIndicator />
-                          <QueueItemContent>
-                            {item.text || (
-                              <span className="text-muted-foreground">
-                                Files only
-                              </span>
-                            )}
-                          </QueueItemContent>
-                          {item.attachments?.map((f) => (
-                            <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
-                          ))}
-                        </QueueItem>
-                      ))}
-                      {outgoing !== null && outgoingKind === "note" && (
-                        <OutgoingSteer
-                          outgoing={outgoing}
-                          first={false}
-                          note
-                          onRetry={() => sendSteer(outgoing.message)}
-                          onEdit={() => {
-                            steerEdit.current()
-                            steer.reset()
-                          }}
-                        />
-                      )}
-                    </QueueList>
-                  </QueueSectionContent>
-                </QueueSection>
-              )}
-            </Queue>
-          )}
-        <PromptInput
-          onSubmit={submit}
-          data-dragging={dragging || undefined}
-          className="data-dragging:*:data-[slot=input-group]:border-foreground/30 data-dragging:*:data-[slot=input-group]:bg-muted/40"
-          onDragOver={(event) => {
-            if (!event.dataTransfer.types.includes("Files")) return
+    <ComposerShell
+      value={text}
+      onChange={onTextChange}
+      onSubmit={submit}
+      placeholder={placeholder}
+      label={label}
+      empty={empty}
+      send={{ pending, ready: !failed && !uploading }}
+      {...(mode === "steer"
+        ? {
+            cancel: {
+              run: () => cancel.mutate(),
+              can: true,
+              pending: cancel.isPending,
+            },
+          }
+        : {})}
+      files={{ add: addFiles }}
+      textarea={{
+        ref: field,
+        "aria-autocomplete": "list",
+        "aria-controls": menu !== null ? menuId : undefined,
+        "aria-activedescendant": menu !== null ? activeOption : undefined,
+        onKeyDown: (event) => {
+          if (menu !== null && skillMenu.current?.handleKey(event)) return
+          if (
+            event.key === "Backspace" &&
+            skill !== null &&
+            event.currentTarget.selectionStart === 0 &&
+            event.currentTarget.selectionEnd === 0
+          ) {
             event.preventDefault()
-            setDragging(true)
-          }}
-          onDragLeave={(event) => {
-            if (event.currentTarget.contains(event.relatedTarget as Node)) {
-              return
-            }
-            setDragging(false)
-          }}
-          onDrop={(event) => {
-            if (event.dataTransfer.files.length === 0) return
-            event.preventDefault()
-            setDragging(false)
-            addFiles(Array.from(event.dataTransfer.files))
-          }}
-        >
-          {(uploads.length > 0 || skill !== null) && (
-            <PromptInputHeader
-              // One row that scrolls on a phone, so three files do not take
-              // a third of the screen.
-              className="*:shrink-0 max-sm:no-scrollbar max-sm:scroll-fade-x max-sm:flex-nowrap max-sm:overflow-x-auto"
-            >
-              {skill !== null && (
-                <SkillChip
-                  name={skill}
-                  data-slot="composer-skill"
-                  className="pr-1"
-                >
-                  <InputGroupButton
-                    size="icon-xs"
-                    aria-label="Remove the skill"
-                    onClick={() => {
-                      setSkill(null)
-                      field.current?.focus()
-                    }}
-                    className="size-5 rounded-md"
-                  >
-                    <XIcon />
-                  </InputGroupButton>
-                </SkillChip>
-              )}
-              {uploads.map((u) => (
-                <PromptInputAttachment
-                  key={u.key}
-                  name={u.name}
-                  url={u.url}
-                  progress={u.attachment === null ? u.progress : 1}
-                  note={
-                    <>
-                      {sizeLabel(u.bytes)} ·{" "}
-                      {u.kind === "image"
-                        ? "as an image"
-                        : "to /work/attachments"}
-                    </>
-                  }
-                  onRemove={() => removeUpload(u)}
-                />
-              ))}
-            </PromptInputHeader>
+            setSkill(null)
+          }
+        },
+        onBlur: () => setMenu(null),
+      }}
+      above={
+        <>
+          {menu !== null && (
+            <SkillMenu
+              ref={skillMenu}
+              id={menuId}
+              source={{ runId: run.id }}
+              query={menu.query}
+              onPick={choose}
+              onClose={closeMenu}
+              onActiveChange={setActiveOption}
+            />
           )}
-          <PromptInputTextarea
-            ref={field}
-            value={text}
-            onChange={onTextChange}
-            placeholder={placeholder}
-            aria-label={label}
-            aria-autocomplete="list"
-            aria-controls={menu !== null ? menuId : undefined}
-            aria-activedescendant={menu !== null ? activeOption : undefined}
-            onPaste={(event) => {
-              const pasted = Array.from(event.clipboardData.files)
-              if (pasted.length === 0) return
-              event.preventDefault()
-              addFiles(pasted)
-            }}
-            onKeyDown={(event) => {
-              if (menu !== null && skillMenu.current?.handleKey(event)) return
-              if (
-                event.key === "Backspace" &&
-                skill !== null &&
-                event.currentTarget.selectionStart === 0 &&
-                event.currentTarget.selectionEnd === 0
-              ) {
-                event.preventDefault()
-                setSkill(null)
-              }
-            }}
-            onBlur={() => setMenu(null)}
-          />
-          <PromptInputFooter>
-            <PromptInputTools>
-              <input
-                ref={fileInput}
-                type="file"
-                multiple
-                hidden
-                onChange={(event) => {
-                  addFiles(Array.from(event.target.files ?? []))
-                  event.target.value = ""
+          {/* An ended run has nothing left to send now (spec 5.3). */}
+          {live &&
+            (queueOutgoing !== null || queueShows(view.steers, view.notes)) && (
+              <ComposerQueue
+                steers={view.steers}
+                notes={view.notes}
+                outgoing={queueOutgoing}
+                sendNow={{
+                  run: (id) => sendNow.mutate(id),
+                  pending: sendNow.isPending
+                    ? (sendNow.variables ?? null)
+                    : null,
+                  can: mode === "steer",
+                }}
+                remove={{
+                  run: (id) => remove.mutate(id),
+                  pending: remove.isPending ? (remove.variables ?? null) : null,
                 }}
               />
-              <PromptInputActionMenu>
-                <PromptInputActionMenuTrigger aria-label="Add files and more" />
-                <PromptInputActionMenuContent>
-                  <PromptInputActionMenuItem
-                    onClick={() => fileInput.current?.click()}
-                  >
-                    <PaperclipIcon />
-                    Add files
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      or drop, paste
-                    </span>
-                  </PromptInputActionMenuItem>
-                  {hasSkills && (
-                    <PromptInputActionMenuItem onClick={openSkills}>
-                      <SquareSlashIcon />
-                      Use a skill
-                      <Kbd className="ml-auto">/</Kbd>
-                    </PromptInputActionMenuItem>
-                  )}
-                </PromptInputActionMenuContent>
-              </PromptInputActionMenu>
-              {hasSkills && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <PromptInputButton
-                        aria-label="Skills"
-                        // A press must not take the focus from the field.
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={openSkills}
-                      >
-                        <SquareSlashIcon />
-                      </PromptInputButton>
-                    }
-                  />
-                  <TooltipContent>Use a skill</TooltipContent>
-                </Tooltip>
-              )}
-            </PromptInputTools>
-            <PromptInputTools>
-              <React.Suspense
-                fallback={<Skeleton className="mx-1 h-4 w-24 rounded-md" />}
+            )}
+        </>
+      }
+      attachments={
+        (uploads.length > 0 || skill !== null) && (
+          <>
+            {skill !== null && (
+              <SkillChip
+                name={skill}
+                data-slot="composer-skill"
+                className="pr-1"
               >
-                <PickMenu run={run} pick={pick} onPick={setPick} next={live} />
-              </React.Suspense>
-              <InputGroupButton
-                type={stop ? "button" : "submit"}
-                size="icon-sm"
-                variant="default"
-                // Not `disabled`: Input Group fades as a whole around a
-                // disabled control, and the field must stay clear to read.
-                // aria-disabled keeps the button in the tab order, so a key
-                // press on it must not send the form.
-                aria-disabled={idle}
-                onClick={
-                  stop
-                    ? idle
-                      ? undefined
-                      : () => cancel.mutate()
-                    : idle
-                      ? (event) => event.preventDefault()
-                      : undefined
+                <InputGroupButton
+                  size="icon-xs"
+                  aria-label="Remove the skill"
+                  onClick={() => {
+                    setSkill(null)
+                    field.current?.focus()
+                  }}
+                  className="size-5 rounded-md"
+                >
+                  <XIcon />
+                </InputGroupButton>
+              </SkillChip>
+            )}
+            {uploads.map((u) => (
+              <PromptInputAttachment
+                key={u.key}
+                name={u.name}
+                url={u.url}
+                progress={u.attachment === null ? u.progress : 1}
+                note={
+                  <>
+                    {sizeLabel(u.bytes)} ·{" "}
+                    {u.kind === "image"
+                      ? "as an image"
+                      : "to /work/attachments"}
+                  </>
                 }
-                aria-label={stop ? "Cancel the run" : "Send"}
-                title={stop ? "Cancel the run" : "Send"}
-                className="size-8 rounded-full aria-disabled:pointer-events-none aria-disabled:opacity-30"
-              >
-                {stop ? (
-                  <SquareIcon className="size-3 fill-current" />
-                ) : pending ? (
-                  <Spinner className="size-4" />
-                ) : (
-                  <ArrowUpIcon className="size-4" />
-                )}
-              </InputGroupButton>
-            </PromptInputTools>
-          </PromptInputFooter>
-        </PromptInput>
-      </div>
-      {(refusal !== null || error !== null) && (
-        <p
-          role="alert"
-          className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 text-xs text-destructive"
+                onRemove={() => removeUpload(u)}
+              />
+            ))}
+          </>
+        )
+      }
+      menuItems={
+        hasSkills && (
+          <PromptInputActionMenuItem onClick={openSkills}>
+            <SquareSlashIcon />
+            Use a skill
+            <Kbd className="ml-auto">/</Kbd>
+          </PromptInputActionMenuItem>
+        )
+      }
+      tools={
+        hasSkills && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <PromptInputButton
+                  aria-label="Skills"
+                  // A press must not take the focus from the field.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={openSkills}
+                >
+                  <SquareSlashIcon />
+                </PromptInputButton>
+              }
+            />
+            <TooltipContent>Use a skill</TooltipContent>
+          </Tooltip>
+        )
+      }
+      options={
+        <React.Suspense
+          fallback={<Skeleton className="mx-1 h-4 w-24 rounded-md" />}
         >
-          {refusal ?? error?.message}
-        </p>
-      )}
-    </div>
+          <PickMenu run={run} pick={pick} onPick={setPick} next={live} />
+        </React.Suspense>
+      }
+      error={refusal ?? error?.message}
+    />
   )
 }
 
@@ -887,145 +649,6 @@ type Outgoing = {
   message: SentMessage<SteerRunRequest>
   /** Why the send failed. Null while it is on its way. */
   error: Error | null
-}
-
-/**
- * A steer or a note in the queue before the service has it, in the shape it
- * takes then. Its controls wait for the service. A failed one offers a retry
- * and an edit, which puts it back in the field.
- */
-function OutgoingSteer({
-  outgoing,
-  first,
-  note = false,
-  onRetry,
-  onEdit,
-}: {
-  outgoing: Outgoing
-  /** The first steer of a working run, which gets Send now. */
-  first: boolean
-  note?: boolean
-  onRetry: () => void
-  onEdit: () => void
-}) {
-  const { message, error } = outgoing
-  const item: RunSteer = {
-    id: "outgoing",
-    text: message.request.text,
-    afterStep: null,
-    status: "queued",
-    ...(message.files.length > 0 ? { attachments: message.files } : {}),
-  }
-  if (error === null) {
-    if (note) {
-      return (
-        <QueueItem data-slot="queued-note">
-          <QueueItemIndicator />
-          <QueueItemContent>
-            <SteerText item={item} />
-          </QueueItemContent>
-          {message.files.map((f) => (
-            <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
-          ))}
-        </QueueItem>
-      )
-    }
-    return (
-      <QueuedSteer
-        item={item}
-        onSendNow={first ? () => undefined : undefined}
-        sending={false}
-        onRemove={() => undefined}
-        removing={false}
-        waiting
-      />
-    )
-  }
-  return (
-    <QueueItem data-slot="unsent-message">
-      <QueueItemIndicator className="border-destructive" />
-      <QueueItemContent>
-        <SteerText item={item} />
-      </QueueItemContent>
-      <QueueItemActions>
-        <span className="text-xs text-destructive max-sm:hidden">Not sent</span>
-        <Button size="xs" variant="outline" onClick={onRetry}>
-          <RotateCcwIcon />
-          Retry
-        </Button>
-        <QueueItemAction
-          aria-label="Edit the message"
-          title="Put the message back in the field"
-          onClick={onEdit}
-        >
-          <PencilIcon />
-        </QueueItemAction>
-      </QueueItemActions>
-    </QueueItem>
-  )
-}
-
-/** The text of a steer, or a quiet word for a steer of files only. */
-function SteerText({ item }: { item: RunSteer }) {
-  if (item.text !== "") return <>{item.text}</>
-  return <span className="text-muted-foreground">Files only</span>
-}
-
-function QueuedSteer({
-  item,
-  onSendNow,
-  sending,
-  onRemove,
-  removing,
-  waiting = false,
-}: {
-  item: RunSteer
-  /** Set for the first queued steer of a working run. */
-  onSendNow: (() => void) | undefined
-  sending: boolean
-  onRemove: () => void
-  removing: boolean
-  /** The service does not have the steer yet, so its controls wait. */
-  waiting?: boolean
-}) {
-  // After the interrupt result, the steer waits for its turn. Its button
-  // has nothing more to do.
-  const sent = sending || waiting || item.cut !== undefined
-  return (
-    <QueueItem data-slot="queued-steer">
-      <QueueItemIndicator />
-      <QueueItemContent>
-        <SteerText item={item} />
-      </QueueItemContent>
-      {item.attachments?.map((f) => (
-        <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
-      ))}
-      <QueueItemActions>
-        {onSendNow !== undefined && (
-          <Button
-            size="xs"
-            variant="outline"
-            title="Stop the current step and send the queue now"
-            aria-disabled={sent}
-            className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
-            onClick={sent ? undefined : onSendNow}
-          >
-            {sent && !waiting ? <Spinner className="size-3" /> : <ZapIcon />}
-            Send now
-          </Button>
-        )}
-        <QueueItemAction
-          aria-label="Remove the queued message"
-          title="Remove the queued message"
-          aria-disabled={removing || waiting}
-          className="aria-disabled:pointer-events-none aria-disabled:opacity-40"
-          onClick={removing || waiting ? undefined : onRemove}
-        >
-          <XIcon />
-        </QueueItemAction>
-      </QueueItemActions>
-    </QueueItem>
-  )
 }
 
 /**

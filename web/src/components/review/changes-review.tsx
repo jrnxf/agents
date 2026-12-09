@@ -27,8 +27,8 @@ import {
   type FileView,
   type ReviewFile,
 } from "@/api/review"
-import { DiffLineRow } from "@/components/run/diff-block"
-import { WrapToggle } from "@/components/run/wrap-toggle"
+import { DiffLineRow } from "@/components/chat/diff-block"
+import { WrapToggle } from "@/components/chat/wrap-toggle"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"

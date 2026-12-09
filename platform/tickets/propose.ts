@@ -20,6 +20,7 @@ import {
   type IssueRead,
   type TicketReader,
 } from "./github"
+import { ticketListUrl } from "./notices"
 import { ticketRevision } from "./revision"
 
 import type { Db } from "../db/pool"
@@ -407,7 +408,7 @@ export async function proposeTicketList(
           proposedBy === "service"
             ? `Spec issue #${request.specIssue}. The service proposed its open sub-issues.`
             : `Spec issue #${request.specIssue}.`,
-        url: "/",
+        url: ticketListUrl(list.id),
       })
       .catch((error: unknown) => {
         deps.log?.(

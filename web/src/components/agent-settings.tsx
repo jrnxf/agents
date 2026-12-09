@@ -25,8 +25,9 @@ import {
 // the place of the rest.
 import * as React from "react"
 
+import { Meter } from "@/components/chat/meter"
 import { Mono } from "@/components/page"
-import { Meter, TriggerIcon } from "@/components/run/status"
+import { TriggerIcon } from "@/components/run/status"
 import { StoreRows, storeGrid } from "@/components/store-editor"
 import {
   Popover,

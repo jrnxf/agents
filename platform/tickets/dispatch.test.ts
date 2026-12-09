@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import { createRun } from "../db/runs"
 import {
   answerTicketList,
   getTicketList,
@@ -144,4 +145,46 @@ test("a ticket that changed since approval stops for good, and the next ready ti
   expect(third.closed).toEqual([list.id])
   stored = await getTicketList(db, list.id)
   expect(stored?.state).toBe("closed")
+})
+
+// Bug: the owner labeled a lone issue, and its issue label run still works
+// on it when the issue joins a list. The dispatcher claims it too, so two
+// runs make two pull requests for one issue (spec 5.2.1).
+test("a ticket with a live issue label run waits, and runs after that run ends", async () => {
+  const list = await insertTicketList(db, {
+    repository: "acme/shop",
+    specIssue: 1,
+    items: [
+      {
+        issueNumber: 5,
+        nodeId: "I_5",
+        title: "Ticket 5",
+        body: "Do the thing.",
+        blockedBy: [],
+      },
+    ],
+  })
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+  })
+  if (!approved.answered) throw new Error(`not approved: ${approved.reason}`)
+  const labelRun = await createRun(db, {
+    agentId: "coder",
+    trigger: { kind: "webhook" },
+    title: "Issue label run",
+    pool: "api",
+    issue: 5,
+    repository: "Acme/Shop",
+  })
+
+  const first = await tick({ 5: {} })
+  expect(first.claimed).toBeNull()
+
+  await db.query("UPDATE runs SET state = 'succeeded' WHERE id = $1", [
+    labelRun.id,
+  ])
+  const second = await tick({ 5: {} })
+  expect(second.claimed?.issueNumber).toBe(5)
 })
