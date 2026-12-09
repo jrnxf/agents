@@ -127,7 +127,9 @@ export type SegmentEnd = "succeeded" | "failed" | "cancelled"
  * segment. A host with one log leaves it out.
  *
  * - event: a stored event. It can replay, and its cursor is the place after
- *   it.
+ *   it. A run event (`step.start`, `tool.result` and the others that the run
+ *   reducer knows) may leave out its `seq`: the page then counts the events
+ *   of each segment from 1. The step numbers are required.
  * - delta: live text, thinking or tool output. It has no cursor, so it never
  *   replays.
  * - snapshot: what is open at a join. It replaces the partial text and the

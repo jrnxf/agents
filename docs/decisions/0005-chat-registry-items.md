@@ -20,9 +20,12 @@ The parts are three shadcn registry items in `registry.json` at the root. The so
 - A part imports `@/components/ui/*` as each shadcn app does, and the item lists those ui items in `registryDependencies`. So each host gets them in its own style.
 - The two items above `chat-elements` list it as `@agents/chat-elements`. A host sets `"registries": { "@agents": "<the build folder>/{name}.json" }` in `components.json`. shadcn 4.23.1 reads an absolute path or a URL there, not a relative path.
 - What only Agents has stays in `web/src/components/run/`. It reaches the parts through these seams:
-  - `renderers` of `Transcript`: a part for each kind of item that the host adds, by its `type`. Agents adds its pull request row and its failure row.
+  - `renderers` of `Transcript`: a part for each kind of item that the host adds, by its `type`. Agents adds its pull request row and its failure row. A failure of a whole run is such an item, not `tail`: an item keeps its place when a later run comes after it, and the host owns its words and its retry.
+  - `sessionItems` of the chat client: the items of one segment of a session (`MarkerItem`, `UserItem`, `TurnItem`, and an `EventItem` for each host event kind), with the host items placed by step. It builds the turns one run at a time, so a wait between two runs of one log counts in no turn. Agents passes its steers, refusals and network lines as host items.
   - `failure` of `Transcript`: a `TurnFailure` that says what shows at the failed step and after it. Agents gives its failure view and its retry card.
   - `card` of `ApprovalControlsContext`: a card of the host for approvals of its own kind. Agents gives its pull request review card.
+  - `label` of `ComposerQueue`: the words after the count of the queue. Agents says "queued for the next step". The queue takes `QueueEntry` rows, which a queued draft of the session fits.
+  - `outgoing` of `Transcript`: a list, one message for each draft on its way.
   - The `can`-style props of section 2 of the session contract. A missing function hides a control. A session that cannot do it now turns the control off.
 - The `chat-wall` lint rule keeps each file of an item to what each host has. It reads `registry.json`, and it reports a file in a folder of the parts that no item lists.
 - `bun run registry:build` builds the item JSON into `dist/registry/`. Preflight runs it, so a broken `registry.json` fails the check.

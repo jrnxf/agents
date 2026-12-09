@@ -299,7 +299,7 @@ export function initialRunView(): RunView {
  * to the step.start frame of a tool call, the time limit to a tool.input
  * frame, and the time that the log took it to each.
  */
-type StoredFrame = (StoredEvent | ApiStepStart | ApiToolInput) &
+export type StoredFrame = (StoredEvent | ApiStepStart | ApiToolInput) &
   Partial<ApiLogged>
 
 export type RunStreamData =
@@ -351,16 +351,23 @@ const runEventTypes = new Set<string>([
 ] satisfies StoredEvent["type"][])
 
 /**
- * True for a stored event that the run reducer knows. Another event of a
- * session, such as a user message or a host event kind, is not one.
+ * A stored event that the run reducer knows, as a session host sends it. The
+ * seq is optional: the session reducer counts it in each segment when the
+ * host has none (chat/protocol/session.ts).
  */
-export function isRunEvent(event: {
-  type: string
-}): event is StoredFrame & { seq: number } {
-  return (
-    runEventTypes.has(event.type) &&
-    typeof (event as { seq?: unknown }).seq === "number"
-  )
+export type RunEvent = StoredFrame extends infer F
+  ? F extends unknown
+    ? Omit<F, "seq"> & { seq?: number }
+    : never
+  : never
+
+/**
+ * True for a stored event that the run reducer knows, with or without a seq.
+ * Another event of a session, such as a user message or a host event kind,
+ * is not one.
+ */
+export function isRunEvent(event: { type: string }): event is RunEvent {
+  return runEventTypes.has(event.type)
 }
 
 /* ------------------------------------------------------------------

@@ -36,6 +36,7 @@ import { ComposerShell } from "@/components/chat/composer"
 import {
   ComposerQueue,
   queueShows,
+  type QueueEntry,
   type QueueOutgoing,
 } from "@/components/chat/composer-queue"
 import { SkillChip } from "@/components/chat/skill-chip"
@@ -49,7 +50,7 @@ import {
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 
-import type { RunView as RunStream } from "@jrnxf/agents/chat/client"
+import type { RunView as RunStream, RunSteer } from "@jrnxf/agents/chat/client"
 import type {
   ApiAttachment,
   ApiRun,
@@ -175,6 +176,7 @@ export function Composer({
   }
 
   const live = mode !== "follow-up"
+  const queue = React.useMemo(() => steerQueue(view.steers), [view.steers])
   const uploading = uploads.some((u) => u.attachment === null)
   const ids = uploads.flatMap((u) => (u.attachment ? [u.attachment.id] : []))
   const empty = text.trim() === "" && skill === null && uploads.length === 0
@@ -522,9 +524,12 @@ export function Composer({
           )}
           {/* An ended run has nothing left to send now (spec 5.3). */}
           {live &&
-            (queueOutgoing !== null || queueShows(view.steers, view.notes)) && (
+            (queueOutgoing !== null ||
+              queueShows(queue.queued, queue.held, view.notes)) && (
               <ComposerQueue
-                steers={view.steers}
+                queued={queue.queued}
+                label="queued for the next step"
+                held={queue.held}
                 notes={view.notes}
                 outgoing={queueOutgoing}
                 sendNow={{
@@ -683,4 +688,28 @@ function PickMenu({
       className={cn("h-8 rounded-lg px-2 text-[0.8125rem] font-normal")}
     />
   )
+}
+
+/** A steer as a row of the queue over the composer. */
+function queueEntry(s: RunSteer): QueueEntry {
+  return {
+    id: s.id,
+    text: s.text,
+    ...(s.attachments === undefined ? {} : { attachments: s.attachments }),
+    ...(s.cut === undefined ? {} : { cut: true }),
+  }
+}
+
+/**
+ * The steers that the model did not read, for the queue over the composer:
+ * the queued ones, and the ones that a Send now cut.
+ */
+function steerQueue(steers: readonly RunSteer[]): {
+  queued: QueueEntry[]
+  held: QueueEntry[]
+} {
+  return {
+    queued: steers.filter((s) => s.status === "queued").map(queueEntry),
+    held: steers.filter((s) => s.status === "held").map(queueEntry),
+  }
 }
