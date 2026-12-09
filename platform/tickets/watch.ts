@@ -255,7 +255,7 @@ async function checkSpecs(
     if (listed.has(specIssue)) {
       if (watched.has(specIssue)) await dropSpecWatch(db, key, specIssue)
       if (wait.refresh) {
-        await refreshSpec(deps, { key, specIssue, subIssues }, report)
+        await refreshSpec(deps, { key, specIssue, subIssues, issue }, report)
       }
       continue
     }
@@ -319,11 +319,24 @@ async function checkSpecs(
 // the owner proposed, stays as it is.
 async function refreshSpec(
   deps: WatchDeps,
-  spec: { key: string; specIssue: number; subIssues: number[] },
+  spec: {
+    key: string
+    specIssue: number
+    subIssues: number[]
+    issue: ShapeRead
+  },
   report: WatchReport,
 ): Promise<void> {
   const list = await pendingServiceList(deps.db, spec.key, spec.specIssue)
   if (list === null) return
+  // The read holds the first sub-issues only, so the open ones of now are
+  // not all known.
+  if (spec.issue.subIssueCount > spec.issue.subIssues.length) {
+    deps.log(
+      `The pending list ${list.id} of ${spec.key}#${spec.specIssue} keeps its tickets: the spec has more than ${maxIssuesPerRead} sub-issues, and a list takes ${maxIssuesPerRead} at most.`,
+    )
+    return
+  }
   const now = new Set(spec.subIssues)
   if (
     list.items.length === now.size &&
