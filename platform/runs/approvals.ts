@@ -7,6 +7,7 @@ import { z } from "zod"
 
 import {
   listApprovals,
+  storeServiceApproval,
   takeAnswer,
   takenAnswer,
   type ApprovalRecord,
@@ -267,13 +268,15 @@ export function approvalDecider(
     }
     // The service approves the card by itself. The handler still gets the
     // commit and the target of the card, as with an answer of the owner.
+    // The approval is stored, so a rerun after a crash takes the approved
+    // commit and not the workspace commit of that time.
     if (opensWithoutCard(agent, call, view, scope)) {
-      approvedCalls.set(call.toolUseId, {
-        toolUseId: call.toolUseId,
-        input: withoutReason(call.input),
-        commit: view.commit ?? null,
-        target: view.target ?? null,
-      })
+      const [approval] = newApprovals([call], new Map([[call.toolUseId, view]]))
+      if (approval === undefined) throw new Error("The call has no approval.")
+      approvedCalls.set(
+        call.toolUseId,
+        approvedOf(await storeServiceApproval(db, runId, approval)),
+      )
       return { decision: "allow" }
     }
     views.set(call.toolUseId, view)

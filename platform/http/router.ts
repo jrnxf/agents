@@ -9,6 +9,9 @@ export type RouteContext = {
   params: Record<string, string>
   // For a route that must outlive the idle timeout of the server (SSE).
   server: Bun.Server<undefined>
+  // True when the request proved itself with the ticket API token in place of
+  // the Origin check (ticket loop spec 8).
+  byTicketToken: boolean
 }
 
 export type Route = {

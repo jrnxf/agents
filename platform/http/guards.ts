@@ -77,6 +77,18 @@ function isJson(contentType: string | null): boolean {
   return type === "application/json"
 }
 
+// True for a request that checkRequest let pass by its ticket API token. Call
+// it only after checkRequest returned null.
+export function provenByTicketToken(
+  request: Request,
+  route: Pick<Route, "acceptsTicketToken"> | null,
+): boolean {
+  return (
+    route?.acceptsTicketToken === true &&
+    bearerOf(request.headers.get("authorization")) !== null
+  )
+}
+
 // Returns the error to send, or null when the request may go on. `route` is
 // null when no route matched: such a request gets the strict checks.
 export function checkRequest(
