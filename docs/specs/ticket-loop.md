@@ -345,7 +345,7 @@ What the loop changes:
 | The approval | A ticket runs only in the form that the owner approved | Pinned revision and blockers (5.1). The input is the pinned text |
 | The label switch | A label from another account starts nothing | The actor check (5.2) |
 | Issues | A pull request of the loop closes its own ticket only | The service writes the line, and `pr.open` refuses a keyword from the model (5.7) |
-| The API token | It can read lists and answer cards. So it can start runs: an approve or a release makes the dispatcher claim tickets. It can do this only for a list or a card that the service already made, never for issues of its own choice. It cannot propose a list, approve a tool call, or read a run | Its routes are only those of section 8. `pr.open` still asks the owner on a repository that is not cleared, so a run started with a stolen token writes nothing to GitHub there without the owner. On a cleared repository it can open a pull request of an approved ticket, and nothing merges without the owner. The token approval risk (section 14) |
+| The API token | It can read lists and answer cards. So it can start runs: an approve or a release makes the dispatcher claim tickets. It can do this only for a list or a card that the service already made, never for issues of its own choice. It cannot propose a list, approve a tool call, or read a run | Its routes are only those of section 8. `pr.open` still asks the owner on a repository that is not cleared, so a run started with a stolen token writes nothing to GitHub there without the owner. On a cleared repository it cannot approve a list or release a blocker (owner decision of 2026-12-09), so it starts no run there. The token approval risk (section 14) |
 | Other repositories | A run writes to its ticket's repository only | Each token names one repository (narrow token), and the trigger names the repositories of the loop (5.5) |
 
 ## 7. Platform surface
@@ -480,6 +480,8 @@ Engineering:
 | The install pick | One App on all repositories of the owner, as picked in pull request 39 | 2026-12-03 |
 | The one App pick | The event watcher and the coding agent share one App and one set of env names | 2026-12-03 |
 | The token pick | The external status app can approve and deny, with the risk of section 14 | 2026-12-03 |
+| The token on a cleared repository | "No token": `TICKETS_API_TOKEN` cannot approve a list or release a blocker card on a cleared repository, because the runs there open pull requests with no card. It may still deny and cancel. The refusal is 403 `forbidden` | 2026-12-09 |
+| The record of a service approval | "Store it": when the service approves `pr.open` for a ticket run on a cleared repository, it stores an approved row with the approved commit and input (no card, no event). A rerun after a crash takes that commit, not the workspace commit of that time | 2026-12-09 |
 | The label pick | One `ready-for-<agent>` label per agent. The shape of the issue picks a run now, a list, or a ticket (5.2.1) | 2026-12-09 |
 | The propose pick | The service proposes the list when the labeled spec gets its sub-issues (5.1.1) | 2026-12-09 |
 
@@ -533,7 +535,7 @@ Each one is a guess of the author, not a decision.
 | The sandbox limit risk | Some tickets cannot run in the sandbox: a workflow file edit, a download outside the egress list, a test that needs Postgres or a browser | "Cannot do" moves the ticket to `needs_human` (5.3). On `jrnxf/kb`, the browser tests and the Claude Code CLI download are not measured in the sandbox |
 | The App key risk | The one App key can write to every repository of the owner | Accepted by the owner. Each token is narrow, the trigger names the repositories of the loop (5.5), and the key never enters the container |
 | The label permission risk | The label move may need Issues (write). The fact comes from a model summary of the docs | The label proof in section 9. The fallback: the owner moves labels |
-| The token approval risk | A stolen `TICKETS_API_TOKEN` approves a pending list or releases a blocker, and runs start that the owner did not approve | The token reaches only pending records that the service made. The owner gets a push for each answer, also one from the token. `pr.open` stays `ask` in the pilot. Before `pr.open` turns `auto`, the owner decides whether the token may still approve |
+| The token approval risk | A stolen `TICKETS_API_TOKEN` approves a pending list or releases a blocker, and runs start that the owner did not approve | The token reaches only pending records that the service made. The owner gets a push for each answer, also one from the token. `pr.open` stays `ask` in the pilot. The owner decided on 2026-12-09: on a cleared repository the token cannot approve a list or release a blocker (it still denies and cancels). The service refuses it with 403 |
 | The rate risk | A large list makes one GraphQL query cost more points | No data. The pilot logs the cost of each query. One query per repository per minute is far below 5 000 points an hour for small lists |
 | The merge wait risk | Only the first wave runs while the owner is away | Accepted in the pilot. Stacked branches are deferred |
 

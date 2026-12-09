@@ -15,6 +15,7 @@ import {
   listTicketLists,
   listTicketRuns,
   releasedBlockers,
+  ticketCardRepository,
   ticketListRepository,
   type TicketCard,
   type TicketClaim,
@@ -24,6 +25,7 @@ import {
   type TicketRun,
 } from "../../db/tickets"
 import { efforts, runModels, type Agent, type Effort } from "../../define"
+import { opensPullRequestWithoutCard } from "../../define/triggers"
 import { stepUp } from "../../model-pick/step-up"
 import { ticketAgentOf, type Registry } from "../../registry"
 import { ticketBranch } from "../../tickets/claim-moves"
@@ -372,6 +374,27 @@ export function toApiTicketList(
   }
 }
 
+// The ticket API token may not start runs on a cleared repository: the
+// service opens the pull request of such a run with no card, so the token
+// would then open pull requests with no answer of the owner (ticket loop spec
+// 5.5, 12.1). A deny or a cancel stays open to it, as it starts nothing.
+function refuseTokenOnCleared(
+  registry: Registry,
+  repository: string,
+  what: string,
+) {
+  const cleared = registry
+    .agents()
+    .some((agent) => opensPullRequestWithoutCard(agent.triggers, repository))
+  if (cleared) {
+    throw new HttpError(
+      403,
+      "forbidden",
+      `The ticket API token cannot ${what} on ${repository}, because pull requests of its runs open with no card. The owner answers in the console.`,
+    )
+  }
+}
+
 export function ticketRoutes(deps: {
   db: Db
   registry: Registry
@@ -455,7 +478,7 @@ export function ticketRoutes(deps: {
       method: "POST",
       path: "/api/ticket-lists/:id/answer",
       acceptsTicketToken: true,
-      handler: async ({ params, request }) => {
+      handler: async ({ params, request, byTicketToken }) => {
         const id = params.id ?? ""
         if (!uuidPattern.test(id)) {
           throw new HttpError(
@@ -477,6 +500,9 @@ export function ticketRoutes(deps: {
             repository === null
               ? undefined
               : ticketAgentOf(deps.registry, repository)
+          if (byTicketToken && repository !== null) {
+            refuseTokenOnCleared(deps.registry, repository, "approve a list")
+          }
           if (repository !== null && found === undefined) {
             throw new HttpError(
               409,
@@ -610,7 +636,7 @@ export function ticketRoutes(deps: {
       method: "POST",
       path: "/api/ticket-cards/:id/answer",
       acceptsTicketToken: true,
-      handler: async ({ params, request }) => {
+      handler: async ({ params, request, byTicketToken }) => {
         const id = params.id ?? ""
         if (!uuidPattern.test(id)) {
           throw new HttpError(
@@ -620,6 +646,12 @@ export function ticketRoutes(deps: {
           )
         }
         const answer = parseBody(cardAnswerBody, await readBody(request))
+        if (byTicketToken && answer.answer === "release") {
+          const repository = await ticketCardRepository(deps.db, id)
+          if (repository !== null) {
+            refuseTokenOnCleared(deps.registry, repository, "release a blocker")
+          }
+        }
         const result = await answerTicketCard(deps.db, {
           cardId: id,
           ...answer,
