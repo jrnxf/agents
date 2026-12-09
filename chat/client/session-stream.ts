@@ -73,6 +73,23 @@ export type SessionView = {
    * them, so a queued draft takes a sent draft only once.
    */
   queuedIds: string[]
+  /**
+   * The queued drafts that took a sent draft, until they come back as a
+   * message. When one comes back, it takes no second sent draft.
+   */
+  queuedSent: QueuedSent[]
+}
+
+/**
+ * A queued draft that took a sent draft. `guards`: null while the draft is
+ * in the queue. Once it leaves, the ids of the drafts that were sending then:
+ * only those can be its message. A draft sent after it left is not, so an
+ * entry whose draft left with no message never holds a later draft. The
+ * entry goes once none of those drafts is sending.
+ */
+export type QueuedSent = {
+  queued: { id: string; text: string; draftId?: string }
+  guards: string[] | null
 }
 
 export function initialSessionView(): SessionView {
@@ -84,6 +101,7 @@ export function initialSessionView(): SessionView {
     clockOffsetMs: 0,
     sending: [],
     queuedIds: [],
+    queuedSent: [],
   }
 }
 
@@ -120,6 +138,51 @@ function withoutSent(
 ): Draft[] {
   const index = sending.findIndex((draft) => isSentDraft(draft, message))
   return index === -1 ? sending : sending.toSpliced(index, 1)
+}
+
+/** True when two messages of the stream are the same message. */
+function isSameMessage(
+  a: { text: string; draftId?: string },
+  b: { text: string; draftId?: string },
+): boolean {
+  return a.draftId !== undefined && b.draftId !== undefined
+    ? a.draftId === b.draftId
+    : a.text === b.text
+}
+
+/** The entries that can still be the message of a sent draft. */
+function stillGuarding(
+  queuedSent: QueuedSent[],
+  sending: Draft[],
+): QueuedSent[] {
+  const ids = new Set(sending.map((draft) => draft.id))
+  const kept = queuedSent.filter(
+    (entry) => entry.guards === null || entry.guards.some((id) => ids.has(id)),
+  )
+  return kept.length === queuedSent.length ? queuedSent : kept
+}
+
+/**
+ * A user message of the stream. When it is a queued draft that took its
+ * sent draft, it takes that entry and no sent draft. Else it takes the first
+ * sent draft that it is.
+ */
+function onUserMessage(view: SessionView, message: UserMessageEvent) {
+  const draft = view.sending.find((sent) => isSentDraft(sent, message))
+  const entry = view.queuedSent.findIndex(
+    ({ queued, guards }) =>
+      isSameMessage(queued, message) &&
+      (guards === null || (draft !== undefined && guards.includes(draft.id))),
+  )
+  if (entry !== -1) {
+    return { ...view, queuedSent: view.queuedSent.toSpliced(entry, 1) }
+  }
+  const sending = withoutSent(view.sending, message)
+  return {
+    ...view,
+    sending,
+    queuedSent: stillGuarding(view.queuedSent, sending),
+  }
 }
 
 function lastMainStep(view: RunView): number | null {
@@ -164,11 +227,12 @@ function reduceFrame(
   switch (frame.type) {
     case "reset":
       // The history changed: the page starts again from nothing. The drafts
-      // that wait, and the ids of the queue, stay.
+      // that wait, and what the page knows of the queue, stay.
       return {
         ...initialSessionView(),
         sending: view.sending,
         queuedIds: view.queuedIds,
+        queuedSent: view.queuedSent,
       }
     case "live": {
       const next = view.live ? view : { ...view, live: true }
@@ -186,11 +250,31 @@ function reduceFrame(
       // gives a new draft the id of an old one still takes its sent draft.
       const before = new Set(view.queuedIds)
       let { sending } = view
+      const took: QueuedSent[] = []
       for (const queued of session.queued) {
-        if (!before.has(queued.id)) sending = withoutSent(sending, queued)
+        if (before.has(queued.id)) continue
+        const left = withoutSent(sending, queued)
+        if (left === sending) continue
+        sending = left
+        took.push({ queued, guards: null })
       }
+      // A draft that left the queue can still come back as a message, but
+      // only as one that was sending when it left.
       const queuedIds = session.queued.map((queued) => queued.id)
-      return { ...view, session, sending, queuedIds }
+      const inQueue = new Set(queuedIds)
+      const sendingIds = sending.map((draft) => draft.id)
+      const queuedSent = stillGuarding(
+        [
+          ...view.queuedSent.map((entry) =>
+            entry.guards === null && !inQueue.has(entry.queued.id)
+              ? { ...entry, guards: sendingIds }
+              : entry,
+          ),
+          ...took,
+        ],
+        sending,
+      )
+      return { ...view, session, sending, queuedIds, queuedSent }
     }
     case "clock": {
       if (at === undefined) return view
@@ -222,13 +306,7 @@ function reduceFrame(
           { event, afterStep: lastMainStep(segment.view) },
         ],
       }))
-      // A message with a draft id takes only that draft, so a queued draft
-      // that took its sent draft takes no second one when it comes as a
-      // message. A message with no draft id takes the first sent draft of
-      // its text.
-      return isUserMessage(event)
-        ? { ...next, sending: withoutSent(next.sending, event) }
-        : next
+      return isUserMessage(event) ? onUserMessage(next, event) : next
     }
     case "delta": {
       const data: ApiRunDelta | ApiToolOutput =
@@ -298,11 +376,14 @@ export function reduceSessionView(
       return reduceFrame(view, action.frame, action.at)
     case "sent":
       return { ...view, sending: [...view.sending, action.draft] }
-    case "send failed":
+    case "send failed": {
+      const sending = view.sending.filter((draft) => draft.id !== action.id)
       return {
         ...view,
-        sending: view.sending.filter((draft) => draft.id !== action.id),
+        sending,
+        queuedSent: stillGuarding(view.queuedSent, sending),
       }
+    }
   }
 }
 
