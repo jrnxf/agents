@@ -68,25 +68,44 @@ function cut(text: string, limit: number): string {
   return `${text.slice(0, end)}…`
 }
 
-/** The JSON payload of a notification, at most `maxPayloadBytes` bytes. */
-export function buildPayload(notification: Notification): string {
-  const { url } = notification
+/** The value of `web_push` that marks a declarative push message. */
+const declarativeWebPush = 8030
+
+/**
+ * The JSON payload of a notification, at most `maxPayloadBytes` bytes. It is
+ * a declarative push message (Push API). Safari 18.4 and later shows it, and
+ * opens `navigate` on a tap with no service worker. A tap on a Home Screen
+ * app that waits in the background runs no notificationclick (WebKit bug
+ * 282935), so the app came back on the page that it showed before. Another
+ * browser hands the JSON to the push event of the service worker. WebKit
+ * parses `navigate` with no base URL, so it must be absolute. `origin` is
+ * the public origin of the app.
+ */
+export function buildPayload(
+  notification: Notification,
+  origin: string,
+): string {
+  const navigate = new URL(notification.url, origin).href
   let { title, body } = notification
-  const measure = () => size(JSON.stringify({ title, body, url }))
+  const encode = () =>
+    JSON.stringify({
+      web_push: declarativeWebPush,
+      notification: { title, body, navigate },
+    })
   // The body gives way first, then the title. The URL stays whole, as a cut
   // URL opens the wrong page. The room is what the JSON of the other fields
   // leaves, so the escapes of the cut text are counted.
-  if (measure() > maxPayloadBytes) {
-    const room =
-      maxPayloadBytes - size(JSON.stringify({ title, body: "", url }))
-    body = cut(body, Math.max(0, room))
+  if (size(encode()) > maxPayloadBytes) {
+    const full = body
+    body = ""
+    body = cut(full, Math.max(0, maxPayloadBytes - size(encode())))
   }
-  if (measure() > maxPayloadBytes) {
-    const room =
-      maxPayloadBytes - size(JSON.stringify({ title: "", body, url }))
-    title = cut(title, Math.max(0, room))
+  if (size(encode()) > maxPayloadBytes) {
+    const full = title
+    title = ""
+    title = cut(full, Math.max(0, maxPayloadBytes - size(encode())))
   }
-  const payload = JSON.stringify({ title, body, url })
+  const payload = encode()
   if (size(payload) > maxPayloadBytes) {
     throw new Error("The notification URL is too long for a push payload.")
   }
@@ -104,6 +123,8 @@ function hostOf(endpoint: string): string {
 export function createWebPushChannel(options: {
   db: Db
   vapid: VapidDetails
+  /** The public origin of the app. A tap opens a page on it. */
+  origin: string
   /** A custom https agent. The tests trust a self-signed certificate. */
   agent?: Agent
   log?: (line: string) => void
@@ -115,7 +136,7 @@ export function createWebPushChannel(options: {
   return {
     name: "web-push",
     async send(notification) {
-      const payload = buildPayload(notification)
+      const payload = buildPayload(notification, options.origin)
       const subscriptions = await listPushSubscriptions(db)
       // With no subscription the push reaches nobody. Without this line the
       // alert is gone with no trace (host test, 2026-12-04).
