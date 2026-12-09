@@ -565,8 +565,12 @@ export async function follow<E extends { type: string }>(
         if (signal.aborted) return
         if (first) {
           first = false
-          delay = firstRetryMs
           on.connection("open")
+        }
+        // A host can send the clock and the state before a read that fails,
+        // so only an event or the live mark shows that the stream works.
+        if (frame.type === "event" || frame.type === "live") {
+          delay = firstRetryMs
         }
         if (frame.type === "event") cursor = frame.cursor
         else if (frame.type === "session") state = frame.state
