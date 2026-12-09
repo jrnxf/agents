@@ -564,7 +564,8 @@ export type CancelRunResponse = { run: ApiRun }
 // A waiting run gets a note for the coming answer of the owner. `id` is the id
 // of the steer or note event in the event stream.
 // `attachments` names uploads for the message. The text can be empty when
-// it names one.
+// it names one. A run that takes no message (queued, or ended) gets 409
+// "not_live".
 export type SteerRunRequest = { text: string; attachments?: string[] }
 export type SteerRunResponse = { id: string; kind: "steer" | "note" }
 // DELETE /api/runs/:id/steer/:steerId. Takes a steer back before the model
@@ -984,7 +985,11 @@ export type {
   ApiClock,
   ApiLogged,
   ApiRunDelta,
+  ApiLive,
+  ApiReset,
   ApiRunEnd,
+  ApiSession,
+  ApiSnapshot,
   ApiStepStart,
   ApiToolInput,
   ApiToolOutput,
