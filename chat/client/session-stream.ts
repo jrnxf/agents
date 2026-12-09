@@ -347,7 +347,6 @@ function reduceFrame(
       // comes. A draft that the page removed is gone.
       const queuedIds = session.queued.map((queued) => queued.id)
       const inQueue = new Set(queuedIds)
-      const waited = queuedSent.filter((entry) => entry.status === "drained")
       const leaving = queuedSent.filter(
         (entry) => entry.status !== "drained" && !inQueue.has(entry.queued.id),
       )
@@ -362,18 +361,15 @@ function reduceFrame(
       })
       sending = [...drained.map((entry) => entry.draft), ...sending]
       const next = { ...view, session, sending, queuedIds, queuedSent }
-      // A turn writes the message of a drained draft. When no turn runs, no
-      // message comes for a draft that drained before this frame, and a
-      // failed or ended session writes none for any.
+      // A turn writes the message of a drained draft. A host drops a draft
+      // that a turn takes in a frame with that turn's state, so a draft that
+      // leaves the queue while no turn runs was removed. An idle, failed or
+      // ended session writes no message for any drained draft.
       switch (session.state) {
         case "running":
         case "waiting":
           return next
         case "idle":
-          return withoutEntries(
-            next,
-            next.queuedSent.filter((entry) => waited.includes(entry)),
-          )
         case "failed":
         case "ended":
           return withoutDrained(next)
