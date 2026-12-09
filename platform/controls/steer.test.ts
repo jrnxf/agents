@@ -487,7 +487,7 @@ describe("the steer routes", () => {
       text: "Hi.",
     })
     expect(ended.status).toBe(409)
-    expect(((await ended.json()) as ApiError).error.code).toBe("conflict")
+    expect(((await ended.json()) as ApiError).error.code).toBe("not_live")
     expect(
       (await send("POST", `/api/runs/${unknownRun}/steer`, { text: "Hi." }))
         .status,

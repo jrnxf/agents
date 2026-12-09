@@ -6,6 +6,15 @@ import type { TicketCard, TicketClaim, TicketList } from "../db/tickets"
 import type { Notification } from "../notify/channel"
 
 /**
+ * The Home links of the ticket pushes. The hash names an element of the
+ * Tickets section, and Home scrolls to it and marks it. A link to a list or a
+ * card that is gone opens Home as usual. The web app holds the same two
+ * prefixes (`web/src/components/tickets-card.tsx`).
+ */
+export const ticketListUrl = (listId: string) => `/#ticket-list-${listId}`
+export const ticketCardUrl = (cardId: string) => `/#ticket-card-${cardId}`
+
+/**
  * The push of a ticket that moved to `needs_human` (criterion 82). `url` is
  * the page of its run.
  */
@@ -39,7 +48,7 @@ export function blockerCardNotice(
   return {
     title: `Release ${dependents}, or cancel them?`,
     body: `${card.blocker.repository}#${card.blocker.number} closed ${how}. ${card.repository} waits on it.`,
-    url: "/",
+    url: ticketCardUrl(card.id),
   }
 }
 
@@ -55,7 +64,7 @@ export function listAnswerNotice(list: TicketList): Notification {
   return {
     title: `${verb}: ${tickets} for ${list.repository}`,
     body: `Spec issue #${list.specIssue}.`,
-    url: "/",
+    url: ticketListUrl(list.id),
   }
 }
 
@@ -67,6 +76,6 @@ export function cardAnswerNotice(card: TicketCard): Notification {
   return {
     title: `Blocker #${card.blocker.number}: answered ${card.answer}`,
     body: `${card.repository} waited on ${card.blocker.repository}#${card.blocker.number}.`,
-    url: "/",
+    url: ticketCardUrl(card.id),
   }
 }

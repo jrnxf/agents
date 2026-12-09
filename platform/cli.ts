@@ -132,7 +132,12 @@ async function tickets(args: readonly string[]): Promise<number> {
         createGitHubTicketReader(createGitHubGraphQL(config.githubApp)),
       channel:
         config.push &&
-        createWebPushChannel({ db, vapid: config.push, log: logError }),
+        createWebPushChannel({
+          db,
+          vapid: config.push,
+          origin: config.publicOrigin,
+          log: logError,
+        }),
       log: logError,
     })
     const write = result.code === 0 ? console.log : console.error

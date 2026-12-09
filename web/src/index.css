@@ -103,6 +103,17 @@
     }
   }
 
+  /* A pushed link to a list or card rings its target, then lets go. */
+  @keyframes hash-target {
+    0%,
+    65% {
+      outline-color: var(--ring);
+    }
+    100% {
+      outline-color: transparent;
+    }
+  }
+
   @keyframes live-ping {
     0% {
       transform: scale(1);
@@ -576,5 +587,18 @@
   }
   .bar-in {
     animation: bar-in 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  }
+}
+
+/* An inset outline, so the clipped card shell around a blocker keeps it. */
+[data-hash-target] {
+  outline: 3px solid var(--ring);
+  outline-offset: -3px;
+  animation: hash-target 2.4s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-hash-target] {
+    animation: none;
   }
 }
