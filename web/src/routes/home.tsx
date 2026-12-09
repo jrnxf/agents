@@ -28,6 +28,7 @@ import {
   TriggerIcon,
 } from "@/components/run/status"
 import { TicketsBoundary, TicketsSection } from "@/components/tickets-card"
+import { useHashTarget } from "@/hooks/use-hash-target"
 import { useMinute } from "@/hooks/use-minute"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
@@ -316,6 +317,7 @@ function NowList({ agents }: { agents: ApiAgentEntry[] }) {
 }
 
 export function HomeScreen() {
+  useHashTarget()
   const { data: agents } = useSuspenseAgents()
   if (agents.length === 0) return <EmptyHome />
   return <AgentsHome agents={agents} />
