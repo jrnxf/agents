@@ -7,7 +7,6 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
-import { CodeSpans } from "./code-spans"
 import { useRunControls } from "./controls"
 import { causeView, type CauseView, type LimitMeter } from "@/api/failure-cause"
 import { useBudgetOverride } from "@/api/queries"
@@ -20,6 +19,7 @@ import {
 } from "@/components/ai/chain-of-thought"
 import { Message } from "@/components/ai/message"
 import { panelMotion } from "@/components/ai/panel-motion"
+import { CodeSpans } from "@/components/chat/code-spans"
 import { Button } from "@/components/ui/button"
 import {
   Collapsible,
@@ -29,8 +29,8 @@ import {
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
 
-import type { AnchorRef } from "./pinned-bar"
 import type { FailureContext } from "./retry-card"
+import type { AnchorRef } from "@/components/chat/anchors"
 
 /** Red for a failed run, amber for a queued run that a limit holds. */
 type Tone = "failed" | "held"

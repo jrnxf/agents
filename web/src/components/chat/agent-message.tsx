@@ -6,24 +6,15 @@ import {
   type ReplyTurn,
   type Turn,
 } from "@jrnxf/agents/chat/client"
-import {
-  CircleXIcon,
-  HistoryIcon,
-  LoaderCircleIcon,
-  RotateCcwIcon,
-} from "lucide-react"
+import { CircleXIcon, HistoryIcon, LoaderCircleIcon } from "lucide-react"
 import * as React from "react"
 
+import { useAnchorRef, type AnchorRef, type RegisterAnchor } from "./anchors"
 import { ApprovalCard, AnswerError } from "./approval-card"
 import { opensInSheet } from "./call-sheet"
 import { ChatTool, groupIcon } from "./chat-tool"
 import { CodeSpans } from "./code-spans"
 import { CopyAction } from "./copy-action"
-import { CauseSteps, ToolCause, toolIsFailedCall } from "./failure-view"
-import { useAnchorRef } from "./pinned-bar"
-import { RetryCard, type FailureContext } from "./retry-card"
-import { showsError } from "./steps"
-import { failureView } from "@/api/failure"
 import {
   ChainOfThought,
   ChainOfThoughtContent,
@@ -47,8 +38,24 @@ import { ThinkingLabel } from "@/components/ai/thinking"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { cn } from "@/lib/utils"
 
-/** Receives the buttons of one card, by a key of its own, for the pinned bar. */
-type RegisterAnchor = (key: string, el: HTMLElement | null) => void
+import type { StreamStep } from "@jrnxf/agents/chat/client"
+
+/**
+ * What the host shows at the step that failed. The host knows why the
+ * session failed and what the user can do about it.
+ */
+export type TurnFailure = {
+  /**
+   * The failed step, when it is a call: the error line of the call (null for
+   * none), and what shows under the call.
+   */
+  call(step: StreamStep): { error: string | null; below?: React.ReactNode }
+  /**
+   * What shows after the calls of the turn that holds the failed step, as a
+   * retry. `anchorRef` receives its buttons, for a pinned bar.
+   */
+  after(step: StreamStep, anchorRef: AnchorRef): React.ReactNode
+}
 
 /**
  * The turn of the model as an item of the scroller, so the pinned bar can
@@ -110,7 +117,7 @@ function CallStep({
   group: CallGroup
   cards: ReadonlyMap<number, ApprovalCardState>
   failedStep: number | null
-  failure: FailureContext | null
+  failure: TurnFailure | null
   registerAnchor?: RegisterAnchor
 }) {
   const [step] = group.steps
@@ -120,16 +127,9 @@ function CallStep({
     `${turn.id}#${single?.step ?? "calls"}`,
   )
   if (step === undefined) return null
-  const failed = single !== undefined && single.step === failedStep
-  // With a typed cause, the call shows the error only when the call is the
-  // failed call: a model request can fail after a call that passed.
-  const causeAtCall =
-    failed && failure?.failure.cause !== undefined
-      ? toolIsFailedCall(failure, single.kind)
-      : null
-  const failureMessage =
-    failed && failure !== null && causeAtCall !== false
-      ? failureView(failure.failure).stepError
+  const atCall =
+    single !== undefined && single.step === failedStep && failure !== null
+      ? failure.call(single)
       : null
   const card = single !== undefined && cards.has(single.step)
   const errored = group.errors > 0
@@ -166,12 +166,10 @@ function CallStep({
         <div data-slot="step" data-step={single.step}>
           <ChatTool
             group={group}
-            failureMessage={failureMessage}
+            failureMessage={atCall?.error ?? null}
             inSheet={opensInSheet(group)}
           />
-          {causeAtCall === true && failure !== null && (
-            <ToolCause failure={failure} step={single.step} />
-          )}
+          {atCall?.below}
           {single.approval?.id != null && (
             <AnswerError approvalId={single.approval.id} />
           )}
@@ -204,7 +202,7 @@ function TimelineTurn({
 }: {
   item: ReplyTurn
   cards: ReadonlyMap<number, ApprovalCardState>
-  failure: FailureContext | null
+  failure: TurnFailure | null
   registerAnchor?: RegisterAnchor
 }) {
   const { turn, failedStep } = item
@@ -272,28 +270,7 @@ function TimelineTurn({
       ))}
       {failure !== null &&
         failedAt !== undefined &&
-        failure.failure.cause !== undefined && (
-          <CauseSteps
-            failure={failure}
-            step={failedAt.step}
-            callRow={!toolIsFailedCall(failure, failedAt.kind)}
-            anchorRef={retryRef}
-          />
-        )}
-      {failure !== null &&
-        failedAt !== undefined &&
-        failure.failure.cause === undefined && (
-          <ChainOfThoughtStep icon={<RotateCcwIcon />}>
-            <RetryCard
-              failure={{ ...failure.failure, step: failedAt.step }}
-              // A failed tool call shows its own error above the card.
-              showMessage={!showsError(failedAt)}
-              saidAt={failure.saidAt}
-              agentId={failure.agentId}
-              anchorRef={retryRef}
-            />
-          </ChainOfThoughtStep>
-        )}
+        failure.after(failedAt, retryRef)}
     </TurnItem>
   )
 }
@@ -332,7 +309,7 @@ export function AgentMessage({
   turns: readonly ReplyTurn[]
   /** The calls of a waiting run that show an approval card, by step. */
   cards: ReadonlyMap<number, ApprovalCardState>
-  failure: FailureContext | null
+  failure: TurnFailure | null
   /** The model works on its next turn, after the last one here. */
   thinking: boolean
   /** When the model began to work on its next turn, on the service clock. */
