@@ -65,9 +65,10 @@ export type Draft = {
  * When a turn takes a queued draft, the page shows it as sending until its
  * `user.message` comes, if that message names it by `queuedId`. So send the
  * `session` frame that drops it from the queue with the state of that turn
- * (`running` or `waiting`). A message with no `queuedId`, or a later
- * `session` frame in which no turn runs, ends the wait. A host that leaves
- * out `queuedId` gets the wait ended at its next user message.
+ * (`running` or `waiting`). A message with no `queuedId`, or a `session`
+ * frame in which no turn runs, ends the wait. A draft that leaves the queue
+ * in such a frame was removed. A host that leaves out `queuedId` gets the
+ * wait ended at its next user message.
  */
 export type QueuedDraft = {
   id: string

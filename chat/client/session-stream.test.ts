@@ -150,10 +150,21 @@ describe("reduceSessionView", () => {
       { type: "sent", draft: { id: "d1", text: "hi" } },
       frame({ type: "session", ...idle, queued: [{ id: "q1", text: "hi" }] }),
       { type: "sent", draft: { id: "d2", text: "hi" } },
-      frame({ type: "session", ...idle, queued: [] }),
+      frame({ type: "session", ...idle, state: "running", queued: [] }),
       event("5", { type: "user.message", text: "hi" }),
     ])
     expect(view.sending.map((draft) => draft.id)).toEqual(["d2"])
+  })
+
+  // Bug: a draft removed from the queue while no turn runs stays as sending
+  // for good when no frame or message follows.
+  test("a draft that leaves the queue while no turn runs does not stay as sending", () => {
+    const view = play([
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      frame({ type: "session", ...idle, queued: [{ id: "q1", text: "hi" }] }),
+      frame({ type: "session", ...idle, queued: [] }),
+    ])
+    expect(view.sending).toEqual([])
   })
 
   // Bug: a queued message that a turn took shows nowhere, neither in the
