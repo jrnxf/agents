@@ -260,9 +260,11 @@ function RunPageBody({
     segment?.view ??
     emptyRunView
   const ready = fromSession || own.data !== undefined
+  // The session follows the newest run, so its "not found" speaks of this
+  // run only when this run is the newest.
   const gone =
     own.error instanceof SessionGoneError ||
-    (connection === "not_found" && !ready)
+    (isNewest && connection === "not_found" && !ready)
   const failed = !ready && own.isError && !gone
   // No push about this run while the page shows it.
   useWatchRun(runId)
