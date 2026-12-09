@@ -11,6 +11,7 @@ import {
   readEventsAfter,
   appendEvent,
   readEventLog,
+  setRunSession,
   type RunRecord,
 } from "../db/runs"
 import {
@@ -865,6 +866,8 @@ describe("GET /api/runs/:id/events", () => {
 
     delta(run, "text.delta", 1, "lo")
     await publish(run, textEnd(1, "Hello"), 3)
+    // The runner saves the session of the run, so the run can go on.
+    await setRunSession(db, run.id, { sessionId: "session-1", mapperState: {} })
     hub.emit({ type: "state", run: await moveRun(db, run.id, "succeeded") })
     const rest = await client.rest()
     expect(rest.map((frame) => frame.event)).toEqual([
@@ -877,6 +880,26 @@ describe("GET /api/runs/:id/events", () => {
       state: "idle",
       can: { cancel: false },
     })
+  })
+
+  // Bug: the chat of a run that can take no follow-up offers a message box
+  // that the service refuses, and its page never closes the stream.
+  test("a run that can take no follow-up ends the chat", async () => {
+    // Cancelled in the queue, so the run has no session to go on from.
+    const run = await moveRun(db, (await newRun()).id, "cancelled")
+    const client = await connect(
+      base,
+      `/api/runs/${run.id}/events`,
+      {},
+      { all: true },
+    )
+    const frames = await client.rest()
+    const session = frames.find((frame) => frame.event === "session")
+    expect(dataOf<ApiSession>(session!)).toMatchObject({
+      state: "ended",
+      can: { send: false },
+    })
+    expect(frames.at(-1)?.event).toBe("end")
   })
 
   test("sends no partial text after the block ended, also when it ended before the read", async () => {

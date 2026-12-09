@@ -3,6 +3,7 @@
 // change of the run state. The routes check each control again: this state
 // only turns a control on or off in the page.
 import { attachmentLimits } from "../attachments/limits"
+import { followUpRefusalOf } from "../controls/follow-up"
 
 import type { SessionInfo } from "@jrnxf/agents/chat/protocol"
 
@@ -16,14 +17,12 @@ const attachments = {
 /**
  * The session of a run, as if it is the tip of its chat. A message to a live
  * run goes into the turn (a steer, or a note while it waits). A message after
- * the end starts a follow-up, but a ticket run takes none.
+ * the end starts a follow-up, when the run can take one: the routes ask the
+ * same function (`followUpRefusalOf`). The tip and the workspace of the chat
+ * are checked only by the routes.
  */
 export function runSession(run: RunRecord): SessionInfo {
   const none = { options: [], queued: [] }
-  const followUp =
-    run.trigger.kind === "ticket"
-      ? (false as const)
-      : { whileBusy: "steer" as const, interrupt: true }
   switch (run.state) {
     case "queued":
       return {
@@ -55,40 +54,32 @@ export function runSession(run: RunRecord): SessionInfo {
         ...none,
       }
     case "failed":
-      return {
-        state: "failed",
-        reason: run.failureMessage ?? "The run failed.",
-        can: {
-          send: followUp,
-          cancel: false,
-          approvals: false,
-          attachments: followUp && attachments,
-        },
-        ...none,
-      }
     case "succeeded":
     case "cancelled":
-      return followUp === false
-        ? {
-            state: "ended",
-            reason: "A ticket run takes no follow-up.",
-            can: {
-              send: false,
-              cancel: false,
-              approvals: false,
-              attachments: false,
-            },
-            ...none,
-          }
-        : {
-            state: "idle",
-            can: {
-              send: followUp,
-              cancel: false,
-              approvals: false,
-              attachments,
-            },
-            ...none,
-          }
+      return endedSession(run)
   }
+}
+
+function endedSession(run: RunRecord): SessionInfo {
+  const none = { options: [], queued: [] }
+  const refusal = followUpRefusalOf(run)
+  const can: SessionInfo["can"] = {
+    send: refusal === null ? { whileBusy: "steer", interrupt: true } : false,
+    cancel: false,
+    approvals: false,
+    attachments: refusal === null && attachments,
+  }
+  // A retry of a failed run can still add a run to its chat, so the chat of
+  // a failed run stays open. The retry route refuses each retry of a ticket
+  // run, so the chat of that one ends.
+  if (run.state === "failed" && run.trigger.kind !== "ticket") {
+    return {
+      state: "failed",
+      reason: run.failureMessage ?? "The run failed.",
+      can,
+      ...none,
+    }
+  }
+  if (refusal === null) return { state: "idle", can, ...none }
+  return { state: "ended", reason: refusal.message, can, ...none }
 }
