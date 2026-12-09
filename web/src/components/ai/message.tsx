@@ -1,6 +1,7 @@
 import { PaperclipIcon, XIcon } from "lucide-react"
 import * as React from "react"
 
+import { MarkdownText, markdownProse } from "@/components/ai/markdown"
 import { Button } from "@/components/ui/button"
 import {
   HoverCard,
@@ -67,20 +68,68 @@ export function MessageContent({
   )
 }
 
+// The few fields of a HTML syntax tree node that the caret reads.
+type Node = {
+  type: string
+  tagName?: string
+  value?: string
+  properties?: Record<string, unknown>
+  children?: Node[]
+}
+
+// Elements that hold no text, so the caret goes after them, not in them.
+const voids = new Set(["br", "hr", "img", "input"])
+
 /**
- * The text of a reply. AI Elements draws it with streamdown. Here the text
- * keeps its own line breaks, and the caller draws the inline code.
+ * A rehype plugin that puts the caret at the end of the last text: in the
+ * last item of a list, the last cell of a table or the last line of code.
+ */
+function caretAtEnd() {
+  return (tree: Node) => {
+    let parent = tree
+    for (;;) {
+      const last = (parent.children ?? []).findLast(
+        (child) => !(child.type === "text" && child.value?.trim() === ""),
+      )
+      if (last?.type !== "element" || voids.has(last.tagName ?? "")) break
+      parent = last
+    }
+    parent.children = [
+      ...(parent.children ?? []),
+      {
+        type: "element",
+        tagName: "span",
+        properties: { className: ["caret"], dataSlot: "caret" },
+        children: [],
+      },
+    ]
+  }
+}
+
+/**
+ * The text of a reply, rendered as Markdown (GFM), as AI Elements does with
+ * streamdown. While the model writes, a caret blinks at the end of the text.
  */
 export function MessageResponse({
+  text,
+  streaming = false,
   className,
   ...props
-}: React.ComponentProps<"div">) {
+}: Omit<React.ComponentProps<"div">, "children"> & {
+  text: string
+  streaming?: boolean
+}) {
   return (
     <div
       data-slot="message-response"
-      className={cn("whitespace-pre-wrap", className)}
+      className={cn(markdownProse, className)}
       {...props}
-    />
+    >
+      <MarkdownText
+        text={text}
+        rehypePlugins={streaming ? [caretAtEnd] : undefined}
+      />
+    </div>
   )
 }
 
