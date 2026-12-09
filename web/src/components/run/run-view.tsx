@@ -35,7 +35,12 @@ import {
 import { ResultLinkButton } from "./result-link"
 import { RunTranscript } from "./run-transcript"
 import { ResultIcon } from "./status"
-import { chatParts, chatTranscript, followUpMarker } from "@/api/chat"
+import {
+  chatParts,
+  chatTranscript,
+  followUpMarker,
+  type MissingRun,
+} from "@/api/chat"
 import { ApiRequestError } from "@/api/client"
 import { failureOf, failureView } from "@/api/failure"
 import { useCancelRun } from "@/api/queries"
@@ -110,6 +115,8 @@ export type RunViewProps = {
     /** The run that takes the next follow-up, from the API. */
     tip: string | null
     earlier: ReadonlyMap<string, { run: ApiRun; view: RunStream }>
+    /** The earlier runs that load now, or that could not load. */
+    missing?: ReadonlyMap<string, MissingRun>
   }
   className?: string
 }
@@ -424,6 +431,7 @@ function RunViewInner({
           chain,
           tip: chat.tip,
           runId: run.id,
+          missing: chat.missing,
           parts: chatParts(
             chat.earlier,
             { run, items: own, steps: view.steps },

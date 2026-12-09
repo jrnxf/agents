@@ -63,6 +63,11 @@
       "agents-source": "./chat/client/index.ts",
       "types": "./dist/types/chat/client/index.d.ts",
       "default": "./chat/client/index.ts"
+    },
+    "./chat/server": {
+      "agents-source": "./chat/server/index.ts",
+      "types": "./dist/types/chat/server/index.d.ts",
+      "default": "./chat/server/index.ts"
     }
   },
   "scripts": {
@@ -75,7 +80,7 @@
     "prepack": "bun run types:build && bun run build",
     "pack:check": "bun scripts/pack-check.ts",
     "registry:build": "shadcn build -o dist/registry",
-    "lint": "oxlint --max-warnings 723 --report-unused-disable-directives-severity=error",
+    "lint": "oxlint --max-warnings 721 --report-unused-disable-directives-severity=error",
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
     "test": "bun test --pass-with-no-tests",

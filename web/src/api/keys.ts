@@ -11,6 +11,9 @@ export const keys = {
   agentRuns: (id: string) => ["agents", "runs", id] as const,
   recent: (id: string) => ["agents", "runs", id, "recent"] as const,
   run: (id: string) => ["runs", id] as const,
+  // The replay of a run that ended. Apart from the run keys: the events of
+  // an ended run do not change, so a refresh of the run skips it.
+  endedRun: (id: string) => ["ended-run", id] as const,
   // The prefixes of all stored run data, for a refresh after a gap.
   allAgentRuns: ["agents", "runs"] as const,
   allStores: ["agents", "store"] as const,

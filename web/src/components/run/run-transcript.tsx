@@ -15,6 +15,7 @@ import { sizeLabel } from "@/api/attachments"
 import { ApiRequestError } from "@/api/client"
 import { failureView } from "@/api/failure"
 import { skillsQuery } from "@/api/queries"
+import { RunTranscriptSkeleton } from "@/app/skeletons"
 import { ChainOfThoughtStep } from "@/components/ai/chain-of-thought"
 import { type TurnFailure } from "@/components/chat/agent-message"
 import { useAnchorRef } from "@/components/chat/anchors"
@@ -113,6 +114,16 @@ function PrRow({
   return <PrCard pr={item.pr} />
 }
 
+/** An earlier run of the chat that loads now holds its place. */
+function LoadingRow() {
+  return (
+    <div aria-busy>
+      <span className="sr-only">An earlier run loads.</span>
+      <RunTranscriptSkeleton />
+    </div>
+  )
+}
+
 /** The run failed and no step holds the failure. */
 function FailureRow({
   item,
@@ -143,6 +154,7 @@ const RENDERERS: Renderers<TranscriptItem> = {
   marker: RunMarker,
   pr: PrRow,
   failure: FailureRow,
+  loading: LoadingRow,
 }
 
 /**
