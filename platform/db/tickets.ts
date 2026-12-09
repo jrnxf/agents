@@ -497,6 +497,21 @@ export async function ticketListRepository(
   return row?.repository ?? null
 }
 
+/** The repository of the list of a blocker card, or null with no such card. */
+export async function ticketCardRepository(
+  db: Db,
+  cardId: string,
+): Promise<string | null> {
+  const [row] = await run(
+    db.orm
+      .select({ repository: ticketLists.repository })
+      .from(ticketCards)
+      .innerJoin(ticketLists, eq(ticketLists.id, ticketCards.listId))
+      .where(eq(ticketCards.id, cardId)),
+  )
+  return row?.repository ?? null
+}
+
 /**
  * True when the issue is a ticket that the loop can still run: it is in a
  * pending or approved list, not left out or stopped, and has no claim that

@@ -295,6 +295,68 @@ export async function openApprovalsIn(
 }
 
 /**
+ * Stores the approval that the service gives by itself, as an owner approval
+ * with its commit and target and one use taken by the call (ticket loop spec
+ * 5.5). It opens no card and writes no event, and it holds no wait of the run:
+ * it sits at the end of wait 1, because the wait column has no 0, and the next
+ * card still opens at the wait after the last one. So a rerun after a crash
+ * takes this row, as it takes an answer of the owner, and publishes the
+ * approved commit and not the workspace commit of that time. A call that has its row already gets that row back unchanged.
+ */
+export async function storeServiceApproval(
+  db: Db,
+  runId: string,
+  approval: NewApproval,
+): Promise<ApprovalRecord> {
+  const [known] = await run(
+    db.orm
+      .select()
+      .from(approvals)
+      .where(
+        and(
+          eq(approvals.runId, runId),
+          eq(approvals.toolUseId, approval.toolUseId),
+          eq(approvals.kind, "call"),
+          eq(approvals.state, "approved"),
+        ),
+      )
+      .limit(1),
+  )
+  if (known) return toApproval(known)
+  const [row] = await run(
+    db.orm
+      .insert(approvals)
+      .values({
+        runId,
+        wait: 1,
+        position: sql`(SELECT COUNT(*) + 1 FROM ${approvals}
+          WHERE ${approvals.runId} = ${runId} AND ${approvals.wait} = 1)`,
+        toolName: approval.toolName,
+        toolUseId: approval.toolUseId,
+        input: approval.input,
+        matchKey: approval.matchKey,
+        reason: approval.reason,
+        question: approval.question,
+        effect: approval.effect,
+        fields: approval.fields,
+        body: approval.body,
+        calls: approval.calls,
+        uses: 1,
+        takenBy: [approval.toolUseId],
+        state: "approved",
+        answeredAt: sql`now()`,
+        commitSha: approval.commit ?? null,
+        target: approval.target ?? null,
+        pullRequest: approval.pullRequest ?? null,
+        changes: approval.changes == null ? null : summaryOf(approval.changes),
+      })
+      .returning(),
+  )
+  if (!row) throw new Error("The insert of the approval returned no row.")
+  return toApproval(row)
+}
+
+/**
  * Takes one use of the answer for a repeat call: an answered approval of the
  * run with the same tool name and match key and a use left. An approval of
  * the same call id goes first. Null when no answer is left, and then the
