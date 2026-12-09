@@ -410,7 +410,7 @@ A GitHub App has one webhook URL. When a second agent needs the events of the sa
 | `RELAY_POLL_SECONDS` | Optional. The wait after a pull that gave fewer than 10 messages, from 1 to 3600 seconds. The default is 10 |
 | `GITHUB_APP_ID` | The App ID of the GitHub App |
 | `GITHUB_APP_PRIVATE_KEY` | The whole private key file of the App, in base64. The key must be an RSA key |
-| `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The ticket dispatcher claims a ticket only when this login added its `ready-for-agent` label. An issue label trigger starts a run only for a label from this login, and an agent with one is broken without it. It needs the GitHub App keys |
+| `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The ticket dispatcher claims a ticket only when this login added its ready label. An issue label trigger starts a run only for a label from this login, and an agent with one is broken without it. It needs the GitHub App keys |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
 | `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app. See [Ticket API token](#ticket-api-token) |
 
@@ -448,7 +448,7 @@ An approval or a release makes the dispatcher start runs, so keep the token secr
 
 Do these steps once for each repository that a `tickets` trigger names (ticket loop spec 9):
 
-1. Make the five triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`.
+1. Make the five triage labels: `needs-triage`, `needs-info`, `ready-for-<agent>` (the `label` of the tickets trigger, such as `ready-for-builder`), `ready-for-human`, `wontfix`. Add `docs/agents/triage-labels.md`, so the mattpocock skills write that label in place of `ready-for-agent`.
 2. Turn on sub-issues and issue dependencies in the settings of the repository.
 3. Give the GitHub App Contents (write), Pull requests (write), Issues (read) and Checks (read). The dispatcher reads the issues and their blockers with Issues (read).
 4. On the default branch, require a pull request, and turn on "Delete head branches".
@@ -456,7 +456,7 @@ Do these steps once for each repository that a `tickets` trigger names (ticket l
 6. Pick the network level of the repository in the start form: `limited` reaches the package registries and GitHub downloads. A ticket that needs another host ends at "needs you".
 7. Name the check commands of the repository in its `CLAUDE.md` or `AGENTS.md`.
 
-The service does not move the `ready-for-agent` and `ready-for-human` labels. The Tickets card shows the state of each ticket, and you move a label by hand.
+The service does not move the ready label or `ready-for-human`. The Tickets card shows the state of each ticket, and you move a label by hand.
 
 ### Relay setup
 

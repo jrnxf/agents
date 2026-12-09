@@ -5,7 +5,7 @@
 import {
   closedByMerge,
   labelEventPage,
-  readyLabel,
+  legacyReadyLabel,
   type BlockerRead,
   type IssueRead,
 } from "./github"
@@ -31,6 +31,11 @@ export type ReadyContext = {
   repository: string
   /** The login whose add of the ready label counts (`GITHUB_OWNER_LOGIN`). */
   ownerLogin: string
+  /**
+   * The ready label of the ticket agent of the repository, as its tickets
+   * trigger names it. Null when no agent has a tickets trigger for it.
+   */
+  label: string | null
   /** The blockers that the owner released on a blocker card of this list. */
   released: ReadonlySet<string>
   /**
@@ -116,29 +121,45 @@ export function ticketStatus(
   return { kind: "ready" }
 }
 
-// The ready label is on the issue, and its last add is from the owner.
+/**
+ * The labels that make a ticket ready, in lower case: the label of the
+ * agent, then the shared label of before the switch.
+ */
+export function readyLabels(label: string | null): string[] {
+  const names = label === null ? [] : [label.toLowerCase()]
+  return [...new Set([...names, legacyReadyLabel])]
+}
+
+// A ready label is on the issue, and its last add is from the owner. Each
+// ready label counts on its own: one add from the owner is enough.
 function labelStatus(
   issue: IssueRead,
   context: ReadyContext,
 ): TicketStatus | null {
+  const labels = readyLabels(context.label)
   // GitHub label names do not depend on case.
-  if (!issue.labels.some((label) => label.toLowerCase() === readyLabel)) {
+  const carried = new Set(issue.labels.map((label) => label.toLowerCase()))
+  const [first] = labels.filter((label) => carried.has(label))
+  if (first === undefined) {
     return {
       kind: "waiting",
-      reason: `The issue has no ${readyLabel} label.`,
+      reason: `The issue has no ${labels[0] ?? legacyReadyLabel} label.`,
     }
   }
-  if (issue.readyLabeledBy === null) {
+  const owner = context.ownerLogin.toLowerCase()
+  const fromOwner = labels.some(
+    (label) =>
+      carried.has(label) && issue.labeledBy.get(label)?.toLowerCase() === owner,
+  )
+  if (fromOwner) return null
+  if ((issue.labeledBy.get(first) ?? null) === null) {
     return {
       kind: "waiting",
-      reason: `The add of the ${readyLabel} label is older than the last ${labelEventPage} label changes. Remove the label and add it again.`,
+      reason: `The add of the ${first} label is older than the last ${labelEventPage} label changes. Remove the label and add it again.`,
     }
   }
-  if (issue.readyLabeledBy.toLowerCase() !== context.ownerLogin.toLowerCase()) {
-    return {
-      kind: "waiting",
-      reason: `The ${readyLabel} label is not from ${context.ownerLogin}.`,
-    }
+  return {
+    kind: "waiting",
+    reason: `The ${first} label is not from ${context.ownerLogin}.`,
   }
-  return null
 }

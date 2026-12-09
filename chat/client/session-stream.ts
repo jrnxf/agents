@@ -1,0 +1,659 @@
+// The browser side of the session seam (chat/protocol/session.ts).
+//
+// The host gives a `SessionSource`. The hook subscribes from its last cursor,
+// and subscribes again from there when the frames end. The reducer is pure:
+// frames in, state out. Each segment of the session is a run view, built by
+// the run reducer.
+import * as React from "react"
+
+import {
+  SessionGoneError,
+  type ApiRunDelta,
+  type ApiToolOutput,
+  type Cursor,
+  type Draft,
+  type SessionEvent,
+  type SessionFrame,
+  type SessionInfo,
+  type SessionSource,
+  type UserMessageEvent,
+} from "../protocol"
+import {
+  initialRunView,
+  isRunEvent,
+  reduceRunView,
+  type Connection,
+  type RunStreamFrame,
+  type RunView,
+} from "./run-stream"
+
+/* ------------------------------------------------------------------
+   The session view
+------------------------------------------------------------------ */
+
+/**
+ * An event that the run reducer does not know: a user message or a host
+ * event kind. `afterStep` is the newest step of the main loop when it came,
+ * so the page can place it.
+ */
+export type SessionItem = { event: SessionEvent; afterStep: number | null }
+
+/** One segment of the session. A host with one log has one, with id "". */
+export type SessionSegment = {
+  id: string
+  view: RunView
+  /** The events that the run reducer does not know, in order. */
+  items: SessionItem[]
+  /**
+   * True once the replay of the segment is complete: its end came, or the
+   * live mark named it. A page shows the segment from then, so the history
+   * does not play as live text.
+   */
+  replayed: boolean
+}
+
+export type SessionView = {
+  /** The cursor of the last event. A new subscription starts from it. */
+  cursor: Cursor | null
+  /** The segments in the order that their first frame came. */
+  segments: SessionSegment[]
+  /** Null until the first `session` frame. */
+  session: SessionInfo | null
+  /** True once the replay is complete. */
+  live: boolean
+  /** The clock of the host less the clock of the browser. */
+  clockOffsetMs: number
+  /**
+   * The drafts that the page sent and that the stream did not give back
+   * yet, as a user message or a queued draft.
+   */
+  sending: Draft[]
+  /**
+   * The ids of the queued drafts of the last `session` frame. A reset keeps
+   * them, so a queued draft takes a sent draft only once.
+   */
+  queuedIds: string[]
+  /**
+   * The queued drafts that took a sent draft, until they come back as a
+   * message. When one comes back, it takes no second sent draft.
+   */
+  queuedSent: QueuedSent[]
+}
+
+/**
+ * A queued draft that took a sent draft. `guards`: null while the draft is
+ * in the queue. Once it leaves, the ids of the drafts that were sending then:
+ * only those can be its message. A draft sent after it left is not, so an
+ * entry whose draft left with no message never holds a later draft. The
+ * entry goes once none of those drafts is sending.
+ */
+export type QueuedSent = {
+  queued: { id: string; text: string; draftId?: string }
+  guards: string[] | null
+}
+
+export function initialSessionView(): SessionView {
+  return {
+    cursor: null,
+    segments: [],
+    session: null,
+    live: false,
+    clockOffsetMs: 0,
+    sending: [],
+    queuedIds: [],
+    queuedSent: [],
+  }
+}
+
+/** The segment with this id, or undefined. */
+export function segmentOf(
+  view: SessionView,
+  id: string,
+): SessionSegment | undefined {
+  return view.segments.find((segment) => segment.id === id)
+}
+
+export type SessionAction =
+  | { type: "frame"; frame: SessionFrame; at?: number }
+  | { type: "sent"; draft: Draft }
+  | { type: "send failed"; id: string }
+
+/**
+ * True when a message of the stream is this sent draft: by its id, or by its
+ * text when the host cannot give the id back.
+ */
+export function isSentDraft(
+  draft: Draft,
+  message: { text: string; draftId?: string },
+): boolean {
+  return message.draftId === undefined
+    ? message.text === draft.text
+    : message.draftId === draft.id
+}
+
+/** The sent drafts less the first one that this message is. */
+function withoutSent(
+  sending: Draft[],
+  message: { text: string; draftId?: string },
+): Draft[] {
+  const index = sending.findIndex((draft) => isSentDraft(draft, message))
+  return index === -1 ? sending : sending.toSpliced(index, 1)
+}
+
+/** True when two messages of the stream are the same message. */
+function isSameMessage(
+  a: { text: string; draftId?: string },
+  b: { text: string; draftId?: string },
+): boolean {
+  return a.draftId !== undefined && b.draftId !== undefined
+    ? a.draftId === b.draftId
+    : a.text === b.text
+}
+
+/** The entries that can still be the message of a sent draft. */
+function stillGuarding(
+  queuedSent: QueuedSent[],
+  sending: Draft[],
+): QueuedSent[] {
+  const ids = new Set(sending.map((draft) => draft.id))
+  const kept = queuedSent.filter(
+    (entry) => entry.guards === null || entry.guards.some((id) => ids.has(id)),
+  )
+  return kept.length === queuedSent.length ? queuedSent : kept
+}
+
+/**
+ * A user message of the stream. When it is a queued draft that took its
+ * sent draft, it takes that entry and no sent draft. Else it takes the first
+ * sent draft that it is.
+ */
+function onUserMessage(view: SessionView, message: UserMessageEvent) {
+  const draft = view.sending.find((sent) => isSentDraft(sent, message))
+  const entry = view.queuedSent.findIndex(
+    ({ queued, guards }) =>
+      isSameMessage(queued, message) &&
+      (guards === null || (draft !== undefined && guards.includes(draft.id))),
+  )
+  if (entry !== -1) {
+    return { ...view, queuedSent: view.queuedSent.toSpliced(entry, 1) }
+  }
+  const sending = withoutSent(view.sending, message)
+  return {
+    ...view,
+    sending,
+    queuedSent: stillGuarding(view.queuedSent, sending),
+  }
+}
+
+function lastMainStep(view: RunView): number | null {
+  return view.steps.findLast((s) => s.parentToolUseId === null)?.step ?? null
+}
+
+function isUserMessage(event: SessionEvent): event is UserMessageEvent {
+  return event.type === "user.message"
+}
+
+// Applies one run frame to a segment. A new segment starts with the clock
+// offset of the session.
+function onSegment(
+  view: SessionView,
+  id: string,
+  apply: (segment: SessionSegment) => SessionSegment,
+): SessionView {
+  const index = view.segments.findIndex((segment) => segment.id === id)
+  const current = view.segments[index] ?? {
+    id,
+    view: { ...initialRunView(), clockOffsetMs: view.clockOffsetMs },
+    items: [],
+    replayed: false,
+  }
+  const next = apply(current)
+  if (next === current && index !== -1) return view
+  const segments =
+    index === -1 ? [...view.segments, next] : view.segments.with(index, next)
+  return { ...view, segments }
+}
+
+function runFrame(segment: SessionSegment, frame: RunStreamFrame) {
+  const view = reduceRunView(segment.view, frame)
+  return view === segment.view ? segment : { ...segment, view }
+}
+
+function reduceFrame(
+  view: SessionView,
+  frame: SessionFrame,
+  at: number | undefined,
+): SessionView {
+  switch (frame.type) {
+    case "reset":
+      // The history changed: the page starts again from nothing. The drafts
+      // that wait, and what the page knows of the queue, stay.
+      return {
+        ...initialSessionView(),
+        sending: view.sending,
+        queuedIds: view.queuedIds,
+        queuedSent: view.queuedSent,
+      }
+    case "live": {
+      const next = view.live ? view : { ...view, live: true }
+      // A host with one log marks its one segment.
+      return onSegment(next, frame.segment ?? "", (segment) =>
+        segment.replayed ? segment : { ...segment, replayed: true },
+      )
+    }
+    case "session": {
+      const { type: _, ...session } = frame
+      // Each frame gives the whole queue. Only a queued draft that is new
+      // since the last frame takes a sent draft away, so two sent drafts of
+      // the same text do not both go for one queued draft, also across a
+      // reset. A draft that left the queue is not remembered, so a host that
+      // gives a new draft the id of an old one still takes its sent draft.
+      const before = new Set(view.queuedIds)
+      let { sending } = view
+      const took: QueuedSent[] = []
+      for (const queued of session.queued) {
+        if (before.has(queued.id)) continue
+        const left = withoutSent(sending, queued)
+        if (left === sending) continue
+        sending = left
+        took.push({ queued, guards: null })
+      }
+      // A draft that left the queue can still come back as a message, but
+      // only as one that was sending when it left.
+      const queuedIds = session.queued.map((queued) => queued.id)
+      const inQueue = new Set(queuedIds)
+      const sendingIds = sending.map((draft) => draft.id)
+      const queuedSent = stillGuarding(
+        [
+          ...view.queuedSent.map((entry) =>
+            entry.guards === null && !inQueue.has(entry.queued.id)
+              ? { ...entry, guards: sendingIds }
+              : entry,
+          ),
+          ...took,
+        ],
+        sending,
+      )
+      return { ...view, session, sending, queuedIds, queuedSent }
+    }
+    case "clock": {
+      if (at === undefined) return view
+      const clockOffsetMs = frame.now - at
+      const clock: RunStreamFrame = {
+        event: "clock",
+        data: { type: "clock", now: frame.now },
+        at,
+      }
+      return {
+        ...view,
+        clockOffsetMs,
+        segments: view.segments.map((segment) => runFrame(segment, clock)),
+      }
+    }
+    case "event": {
+      const { event } = frame
+      const id = frame.segment ?? ""
+      const moved = { ...view, cursor: frame.cursor }
+      if (isRunEvent(event)) {
+        return onSegment(moved, id, (segment) =>
+          runFrame(segment, { event: event.type, id: event.seq, data: event }),
+        )
+      }
+      const next = onSegment(moved, id, (segment) => ({
+        ...segment,
+        items: [
+          ...segment.items,
+          { event, afterStep: lastMainStep(segment.view) },
+        ],
+      }))
+      return isUserMessage(event) ? onUserMessage(next, event) : next
+    }
+    case "delta": {
+      const data: ApiRunDelta | ApiToolOutput =
+        frame.kind === "tool"
+          ? {
+              type: "tool.output",
+              step: frame.step,
+              toolUseId: frame.toolUseId,
+              text: frame.text,
+              ...(frame.cut ? { cut: true as const } : {}),
+            }
+          : {
+              type: frame.kind === "text" ? "text.delta" : "thinking.delta",
+              step: frame.step,
+              text: frame.text,
+            }
+      return onSegment(view, frame.segment ?? "", (segment) =>
+        runFrame(segment, { event: data.type, data }),
+      )
+    }
+    case "snapshot": {
+      // The snapshot replaces the partial text and output: the page cannot
+      // know which deltas it has.
+      const { block, toolOutputs } = frame.open
+      return onSegment(view, frame.segment ?? "", (segment) => {
+        let next = segment
+        if (block !== null) {
+          const data: ApiRunDelta = {
+            type: block.kind === "text" ? "text.delta" : "thinking.delta",
+            step: block.step,
+            text: block.text,
+            snapshot: true,
+          }
+          next = runFrame(next, { event: data.type, data })
+        }
+        for (const output of toolOutputs) {
+          const data: ApiToolOutput = {
+            type: "tool.output",
+            step: output.step,
+            toolUseId: output.toolUseId,
+            text: output.text,
+            snapshot: true,
+            ...(output.cut ? { cut: true as const } : {}),
+          }
+          next = runFrame(next, { event: data.type, data })
+        }
+        return next
+      })
+    }
+    case "end":
+      return onSegment(view, frame.segment ?? "", (segment) => ({
+        ...runFrame(segment, {
+          event: "end",
+          data: { type: "end", state: frame.state },
+        }),
+        replayed: true,
+      }))
+  }
+}
+
+export function reduceSessionView(
+  view: SessionView,
+  action: SessionAction,
+): SessionView {
+  switch (action.type) {
+    case "frame":
+      return reduceFrame(view, action.frame, action.at)
+    case "sent":
+      return { ...view, sending: [...view.sending, action.draft] }
+    case "send failed": {
+      const sending = view.sending.filter((draft) => draft.id !== action.id)
+      return {
+        ...view,
+        sending,
+        queuedSent: stillGuarding(view.queuedSent, sending),
+      }
+    }
+  }
+}
+
+/* ------------------------------------------------------------------
+   Frames over server-sent events
+------------------------------------------------------------------ */
+
+/**
+ * Reads one SSE body into frames. Each frame of the chat server stream
+ * (chat/server/stream.ts) is one SSE message: a stored event has an `id:`
+ * line, its cursor. A delta of text, thinking or tool output becomes a delta
+ * frame. The other frames go as they are.
+ */
+export function parseSseFrame(
+  name: string,
+  id: string | null,
+  raw: string,
+): SessionFrame | null {
+  let data: unknown
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return null
+  }
+  const record = data as Record<string, unknown>
+  if (typeof record.type !== "string" || record.type !== name) return null
+  // The server wrote each frame. Only its type is checked here.
+  if (id !== null) {
+    return { type: "event", cursor: id, event: data as SessionEvent }
+  }
+  switch (name) {
+    case "text.delta":
+    case "thinking.delta": {
+      const delta = data as ApiRunDelta
+      return {
+        type: "delta",
+        kind: name === "text.delta" ? "text" : "thinking",
+        step: delta.step,
+        text: delta.text,
+      }
+    }
+    case "tool.output": {
+      const output = data as ApiToolOutput
+      return {
+        type: "delta",
+        kind: "tool",
+        step: output.step,
+        toolUseId: output.toolUseId,
+        text: output.text,
+        ...(output.cut ? { cut: true as const } : {}),
+      }
+    }
+    case "snapshot":
+    case "live":
+    case "session":
+    case "end":
+    case "clock":
+    case "reset":
+      return data as SessionFrame
+    default:
+      return null
+  }
+}
+
+/**
+ * A 4xx will not change on a new try. 408 and 429 do, and so does a 5xx.
+ */
+export function isGoneStatus(status: number): boolean {
+  if (status === 408 || status === 429) return false
+  return status >= 400 && status < 500
+}
+
+/**
+ * The frames of one SSE request of a chat server stream. The cursor goes as
+ * the `lastEventId` query parameter. The frames end with the body. A status
+ * that a new try will not change throws `SessionGoneError`.
+ */
+export async function* sseFrames(
+  url: string,
+  options: { from: Cursor | null; signal: AbortSignal },
+): AsyncGenerator<SessionFrame> {
+  const target =
+    options.from === null
+      ? url
+      : `${url}${url.includes("?") ? "&" : "?"}lastEventId=${encodeURIComponent(options.from)}`
+  const response = await fetch(target, {
+    cache: "no-store",
+    headers: { accept: "text/event-stream" },
+    signal: options.signal,
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    if (isGoneStatus(response.status)) {
+      throw new SessionGoneError(`The stream answered ${response.status}.`)
+    }
+    throw new Error(`The stream answered ${response.status}.`)
+  }
+  if (response.body === null) return
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ""
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) return
+      buffer += chunk.value
+      for (;;) {
+        const cut = buffer.indexOf("\n\n")
+        if (cut === -1) break
+        const message = buffer.slice(0, cut)
+        buffer = buffer.slice(cut + 2)
+        let name = "message"
+        let id: string | null = null
+        const data: string[] = []
+        for (const line of message.split("\n")) {
+          if (line.startsWith("event: ")) name = line.slice(7)
+          else if (line.startsWith("id: ")) id = line.slice(4)
+          else if (line.startsWith("data: ")) data.push(line.slice(6))
+        }
+        if (data.length === 0) continue
+        const frame = parseSseFrame(name, id, data.join("\n"))
+        if (frame !== null) yield frame
+      }
+    }
+  } finally {
+    // The reader holds the lock of the body, so the cancel goes through it.
+    await reader.cancel().catch(() => undefined)
+  }
+}
+
+/* ------------------------------------------------------------------
+   The hook
+------------------------------------------------------------------ */
+
+const firstRetryMs = 1_000
+const maxRetryMs = 15_000
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener("abort", done, { once: true })
+  })
+}
+
+/**
+ * Follows a session until `signal` aborts: it subscribes, and subscribes
+ * again from the last cursor when the frames end. It stops after a
+ * `SessionGoneError`, or when the frames end after a complete replay with
+ * the state `ended`. After a `reset`, it subscribes again from the start at
+ * once.
+ */
+export async function follow<E extends { type: string }>(
+  source: SessionSource<E>,
+  signal: AbortSignal,
+  on: {
+    frame: (frame: SessionFrame) => void
+    connection: (connection: Connection) => void
+  },
+): Promise<void> {
+  let cursor: Cursor | null = null
+  let delay = firstRetryMs
+  while (!signal.aborted) {
+    // The state and the live mark of this subscription. A reset starts both
+    // again, as the history after it is new.
+    let state: SessionInfo["state"] | null = null
+    let live = false
+    let reset = false
+    const from: Cursor | null = cursor
+    try {
+      let first = true
+      for await (const frame of source.subscribe(from, signal)) {
+        if (signal.aborted) return
+        if (first) {
+          first = false
+          on.connection("open")
+        }
+        // A host can send the clock and the state before a read that fails,
+        // so only an event or the live mark shows that the stream works.
+        if (frame.type === "event" || frame.type === "live") {
+          delay = firstRetryMs
+        }
+        if (frame.type === "event") cursor = frame.cursor
+        else if (frame.type === "session") state = frame.state
+        else if (frame.type === "live") live = true
+        else if (frame.type === "reset") {
+          cursor = null
+          state = null
+          live = false
+          reset = true
+        }
+        // A host event kind is the host's own: the reducer keeps each event
+        // that it does not know as an item.
+        on.frame(frame as SessionFrame)
+      }
+      // A close in the middle of the replay is not the end, even when the
+      // session has ended: the page does not have the whole history yet.
+      if (state === "ended" && live) {
+        on.connection("closed")
+        return
+      }
+    } catch (error) {
+      if (signal.aborted) return
+      if (error instanceof SessionGoneError) {
+        on.connection("not_found")
+        return
+      }
+    }
+    if (signal.aborted) return
+    on.connection("connecting")
+    // A reset of a cursor subscribes again from the start with no wait. A
+    // reset from the start itself waits, so a host that resets each time
+    // does not get a tight loop.
+    if (reset && from !== null) continue
+    await sleep(delay, signal)
+    delay = Math.min(delay * 2, maxRetryMs)
+  }
+}
+
+/**
+ * The state of one session, built from its source. The subscription starts
+ * again when `source` changes, but the state does not reset, so the caller
+ * passes a key of the session to the component that uses it, and one source
+ * object per session.
+ */
+export function useSession<E extends { type: string }>(
+  source: SessionSource<E>,
+): {
+  view: SessionView
+  connection: Connection
+  /** Sends a draft through the source. Null when the host has no send. */
+  send:
+    | ((draft: Draft, how: "auto" | "steer" | "interrupt") => Promise<void>)
+    | null
+} {
+  const [view, dispatch] = React.useReducer(
+    reduceSessionView,
+    undefined,
+    initialSessionView,
+  )
+  const [connection, setConnection] = React.useState<Connection>("connecting")
+
+  React.useEffect(() => {
+    const controller = new AbortController()
+    void follow(source, controller.signal, {
+      frame: (frame) => dispatch({ type: "frame", frame, at: Date.now() }),
+      connection: setConnection,
+    })
+    return () => controller.abort()
+  }, [source])
+
+  const send = React.useMemo(() => {
+    const sendTo = source.send?.bind(source)
+    if (sendTo === undefined) return null
+    return async (draft: Draft, how: "auto" | "steer" | "interrupt") => {
+      dispatch({ type: "sent", draft })
+      try {
+        await sendTo(draft, how)
+      } catch (error) {
+        dispatch({ type: "send failed", id: draft.id })
+        throw error
+      }
+    }
+  }, [source])
+
+  return { view, connection, send }
+}

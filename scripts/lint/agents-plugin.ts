@@ -1,6 +1,6 @@
 // The lint rules of this repository, as an oxlint JS plugin (.oxlintrc.json).
 
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 
 type Node = {
@@ -173,6 +173,158 @@ function chatWallMessage(specifier: string, file: string) {
     : null
 }
 
+// The registry items (registry.json at the root) ship parts of the web app
+// to other apps as shadcn source. `shadcn add` copies the files of an item
+// and rewrites only the `@/` paths, so a part of an item imports only what
+// each host has:
+// - react and react-dom, and the chat doors
+// - the npm packages that its item lists in `dependencies`
+// - `@/components/ui/<name>` for a ui item that its item lists in
+//   `registryDependencies` (a name, or the URL of `<name>.json`)
+// - `@/lib/utils`, which every shadcn app has
+// - a file of its own item, or of an `@agents/<item>` that its item lists
+// Each .ts or .tsx file in a folder of the parts is in an item, so a new
+// part cannot miss the registry.
+
+type RegistryItem = {
+  name: string
+  dependencies?: string[]
+  registryDependencies?: string[]
+  files?: { path: string; type: string }[]
+}
+
+type Registry = {
+  /** The item of each file, by its absolute path with no extension. */
+  items: Map<string, RegistryItem>
+  byName: Map<string, RegistryItem>
+  /** The folders of the parts: each file in them is in an item. */
+  folders: Set<string>
+}
+
+const ITEM_DOOR = "@agents/"
+
+// Keyed on the change time of registry.json, so a long-lived lint server
+// sees an edit of the file.
+const registries = new Map<string, { at: number; registry: Registry | null }>()
+function registryAt(root: string): Registry | null {
+  const path = join(root, "registry.json")
+  let at = -1
+  try {
+    at = statSync(path).mtimeMs
+  } catch {
+    // No registry here.
+  }
+  const known = registries.get(root)
+  if (known !== undefined && known.at === at) return known.registry
+  const registry = at === -1 ? null : readRegistry(root, path)
+  registries.set(root, { at, registry })
+  return registry
+}
+
+// The whole registry, or null when it does not parse: shadcn build reports
+// that. A half-read registry never goes in the cache.
+function readRegistry(root: string, path: string): Registry | null {
+  try {
+    const { items } = JSON.parse(readFileSync(path, "utf8")) as {
+      items: RegistryItem[]
+    }
+    const registry: Registry = {
+      items: new Map(),
+      byName: new Map(),
+      folders: new Set(),
+    }
+    for (const item of items) {
+      registry.byName.set(item.name, item)
+      for (const file of item.files ?? []) {
+        const at = resolve(root, file.path)
+        registry.items.set(withoutExtension(at), item)
+        if (file.type === "registry:component") {
+          registry.folders.add(dirname(at))
+        }
+      }
+    }
+    return registry
+  } catch {
+    return null
+  }
+}
+
+function withoutExtension(path: string): string {
+  return path.replace(/\.(tsx?|jsx?)$/, "")
+}
+
+// The npm package of an import: `@scope/name` or `name`. A version in a
+// dependency of registry.json (`name@1.2.3`) goes too.
+function packageOf(specifier: string): string {
+  const parts = specifier.split("/")
+  const name = specifier.startsWith("@")
+    ? parts.slice(0, 2).join("/")
+    : (parts[0] ?? specifier)
+  const at = name.indexOf("@", 1)
+  return at === -1 ? name : name.slice(0, at)
+}
+
+function registryAllows(
+  specifier: string,
+  item: RegistryItem,
+  registry: Registry,
+  file: string,
+  root: string,
+): boolean {
+  const pkg = packageOf(specifier)
+  if (pkg === "react" || pkg === "react-dom") return true
+  if (specifier === `${CHAT_DOOR}protocol`) return true
+  if (specifier === `${CHAT_DOOR}client`) return true
+  if (specifier === "@/lib/utils") return true
+  const uses = item.registryDependencies ?? []
+  if (specifier.startsWith("@/components/ui/")) {
+    const name = specifier.slice("@/components/ui/".length)
+    // A plain name, a namespaced one (`@shadcn/button`) or the URL of
+    // `<name>.json`. An item of this registry (`@agents/...`) is no ui item.
+    return uses.some(
+      (use) =>
+        use === name ||
+        (!use.startsWith(ITEM_DOOR) && use.endsWith(`/${name}`)) ||
+        use.endsWith(`/${name}.json`),
+    )
+  }
+  const target = importTarget(specifier, file, root)
+  if (target === null) {
+    return (
+      !specifier.startsWith("node:") &&
+      !specifier.startsWith("#") &&
+      (item.dependencies ?? []).some((dep) => packageOf(dep) === pkg)
+    )
+  }
+  const owner = registry.items.get(withoutExtension(target))
+  return (
+    owner !== undefined &&
+    (owner === item || uses.includes(`${ITEM_DOOR}${owner.name}`))
+  )
+}
+
+function registryMessage(specifier: string, file: string): string | null {
+  const root = packageRoot(dirname(file))
+  if (root === null) return null
+  const registry = registryAt(root)
+  const item = registry?.items.get(withoutExtension(file))
+  if (registry == null || item === undefined) return null
+  return registryAllows(specifier, item, registry, file, root)
+    ? null
+    : `The registry item "${item.name}" ships this file to other apps, and they do not have "${specifier}". Import react, a chat door, @/lib/utils, a ui item, an npm package or an item that registry.json lists for "${item.name}", or pass it in as a prop.`
+}
+
+// A part in a folder of the parts that no item lists.
+function unlistedMessage(file: string): string | null {
+  const root = packageRoot(dirname(file))
+  if (root === null || /\.test\.tsx?$/.test(file)) return null
+  const registry = registryAt(root)
+  if (registry === null || !registry.folders.has(dirname(file))) return null
+  return registry.items.has(withoutExtension(file))
+    ? null
+    : "This folder holds the parts of the registry items. List this file in an item of registry.json, or move it out of the folder."
+}
+
 // The module name of each form of import: a declaration, `import()`,
 // `import("...").T` in a type, `import x = require("...")` and `require()`.
 function moduleName(node: Node): unknown {
@@ -197,10 +349,16 @@ const chatWall: Rule = {
     const check = (node: Node) => {
       const specifier = moduleName(node)
       if (typeof specifier !== "string") return
-      const message = chatWallMessage(specifier, context.filename)
+      const message =
+        chatWallMessage(specifier, context.filename) ??
+        registryMessage(specifier, context.filename)
       if (message !== null) context.report({ node, message })
     }
     return {
+      Program(node) {
+        const message = unlistedMessage(context.filename)
+        if (message !== null) context.report({ node, message })
+      },
       ImportDeclaration: check,
       ExportNamedDeclaration: check,
       ExportAllDeclaration: check,

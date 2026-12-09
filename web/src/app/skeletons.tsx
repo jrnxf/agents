@@ -474,6 +474,26 @@ export function MachineSkeleton() {
   )
 }
 
+/**
+ * One run in the transcript while it loads: the message, then the reply.
+ * The run page shows it for its own run, and the transcript for an earlier
+ * run of the chat, so the run fills in its place with little shift.
+ */
+export function RunTranscriptSkeleton() {
+  return (
+    <div className="flex flex-col gap-4">
+      <Skeleton className="ml-auto h-10 w-48 rounded-2xl" />
+      {[0, 1].map((step) => (
+        <div key={step} className="grid gap-2 py-1">
+          <Skeleton className="h-3.5 w-1/3" />
+          <Skeleton className="h-3.5 w-11/12" />
+          <Skeleton className="h-3.5 w-3/4" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /** The run view while the run row and the first frames of its stream load. */
 export function RunSkeleton() {
   // The shape of the run screen: the slim header, the chat and the composer.
@@ -496,14 +516,7 @@ export function RunSkeleton() {
       </header>
       <div className="min-h-0 flex-1 overflow-hidden px-4 md:px-5">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-[1.375rem] pb-5">
-          <Skeleton className="ml-auto h-10 w-48 rounded-2xl" />
-          {[0, 1].map((step) => (
-            <div key={step} className="grid gap-2 py-1">
-              <Skeleton className="h-3.5 w-1/3" />
-              <Skeleton className="h-3.5 w-11/12" />
-              <Skeleton className="h-3.5 w-3/4" />
-            </div>
-          ))}
+          <RunTranscriptSkeleton />
           <Skeleton className="h-[3.75rem] w-full max-w-lg rounded-xl" />
         </div>
       </div>

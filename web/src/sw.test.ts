@@ -57,6 +57,58 @@ async function tap(windows: FakeWindow[], calls: Calls) {
   await done
 }
 
+type Shown = { title: string; body: string; data: { url: string } }
+
+/** Runs the push handler on a JSON payload and gives the shown notification. */
+async function receive(payload: unknown): Promise<Shown[]> {
+  const listeners = new Map<string, (event: unknown) => void>()
+  const shown: Shown[] = []
+  const self = {
+    location: { origin: "https://app.example.com" },
+    addEventListener: (type: string, listener: (event: unknown) => void) =>
+      listeners.set(type, listener),
+    registration: {
+      showNotification: async (
+        title: string,
+        options: { body: string; data: { url: string } },
+      ) => {
+        shown.push({ title, body: options.body, data: options.data })
+      },
+    },
+  }
+  new Function("self", "URL", source)(self, URL)
+  let done: Promise<unknown> = Promise.resolve()
+  listeners.get("push")?.({
+    data: { json: () => payload },
+    waitUntil: (promise: Promise<unknown>) => (done = promise),
+  })
+  await done
+  return shown
+}
+
+// The service sends a declarative push message, so Safari opens the page
+// with no service worker. Chrome and Firefox hand that message to the push
+// handler. Without this, they showed "Agents" with no text, and a tap
+// opened the start page.
+test("a declarative push message in the push handler shows its text and keeps its page", async () => {
+  expect(
+    await receive({
+      web_push: 8030,
+      notification: {
+        title: "Ticket #3 needs you",
+        body: "acme/shop, attempt 1.",
+        navigate: "https://app.example.com/runs/1",
+      },
+    }),
+  ).toEqual([
+    {
+      title: "Ticket #3 needs you",
+      body: "acme/shop, attempt 1.",
+      data: { url: "https://app.example.com/runs/1" },
+    },
+  ])
+})
+
 describe("a tap on a notification", () => {
   test("a navigate that gives null or a window went through: stop and focus it", async () => {
     const calls: Calls = []
