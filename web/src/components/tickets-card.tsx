@@ -1349,7 +1349,11 @@ function BlockerQuestion({
 }) {
   const [open, setOpen] = React.useState(false)
   return (
-    <div data-question={q.card.id} className={cn("flex gap-2.5", className)}>
+    <div
+      id={`ticket-card-${q.card.id}`}
+      data-question={q.card.id}
+      className={cn("flex gap-2.5", className)}
+    >
       <CircleAlertIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
       <div className="min-w-0 flex-1">
         <p className="text-[0.8125rem] leading-5 font-medium">{q.headline}</p>
@@ -1468,6 +1472,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   const { model, phone } = useCard()
   return (
     <div
+      id={`ticket-list-${model.list.id}`}
       data-card="tickets"
       data-list={model.list.id}
       className="overflow-hidden rounded-xl border"
