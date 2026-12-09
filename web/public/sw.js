@@ -23,8 +23,20 @@ function readPayload(event) {
   return {}
 }
 
+// The service sends a declarative push message: { web_push, notification:
+// { title, body, navigate } }. Safari 18.4 and later shows it with no push
+// event. This handler runs for a browser that does not know that format.
+// It still reads the older flat { title, body, url } shape.
+function notificationOf(payload) {
+  const inner = payload.notification
+  if (inner && typeof inner === "object") {
+    return { title: inner.title, body: inner.body, url: inner.navigate }
+  }
+  return payload
+}
+
 self.addEventListener("push", (event) => {
-  const payload = readPayload(event)
+  const payload = notificationOf(readPayload(event))
   const title =
     typeof payload.title === "string" && payload.title !== ""
       ? payload.title
