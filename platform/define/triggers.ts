@@ -161,6 +161,14 @@ export type TicketsOptions = {
   label: string
   /** Each one as "owner/name". */
   repositories?: readonly string[]
+  /**
+   * The repositories where `pr.open` of a ticket run opens the pull request
+   * with no approval card, each as "owner/name" (ticket loop spec 5.5). The
+   * owner names a repository here only after a check of its workflows. The
+   * merge stays with the owner. A run that is not a ticket run, and a ticket
+   * run on any other repository, still ask.
+   */
+  openPullRequestsWithoutCard?: readonly string[]
 }
 
 export type TicketsTrigger = Readonly<{
@@ -169,6 +177,8 @@ export type TicketsTrigger = Readonly<{
   label: string
   /** Null: each repository of the GitHub App (model pick spec 8). */
   repositories: readonly string[] | null
+  /** Empty: each ticket run asks before it opens a pull request. */
+  openPullRequestsWithoutCard: readonly string[]
 }>
 
 export type Trigger =
@@ -324,37 +334,90 @@ export function tickets(options: TicketsOptions): TicketsTrigger {
     )
   }
   const { repositories } = options
-  if (repositories === undefined) {
-    return Object.freeze({ kind: "tickets", label, repositories: null })
-  }
-  if (!Array.isArray(repositories) || repositories.length === 0) {
+  if (
+    repositories !== undefined &&
+    (!Array.isArray(repositories) || repositories.length === 0)
+  ) {
     throw invalid(
       "tickets",
       "repositories",
       "it needs at least one repository. Leave it out to cover each repository of the GitHub App",
     )
   }
-  const seen = new Set<string>()
-  for (const repository of repositories) {
-    if (typeof repository !== "string" || !repositoryPattern.test(repository)) {
+  const named = repositoryKeys("repositories", repositories ?? [])
+  const withoutCard = options.openPullRequestsWithoutCard ?? []
+  if (!Array.isArray(withoutCard)) {
+    throw invalid(
+      "tickets",
+      "openPullRequestsWithoutCard",
+      'it must be a list of "owner/name"',
+    )
+  }
+  // With no repositories, no list can check a cleared name, so a typo would
+  // clear nothing in silence.
+  if (repositories === undefined && withoutCard.length > 0) {
+    throw invalid(
+      "tickets",
+      "openPullRequestsWithoutCard",
+      "it needs repositories. Name each cleared repository in repositories too",
+    )
+  }
+  const cleared = repositoryKeys("openPullRequestsWithoutCard", withoutCard)
+  for (const [index, key] of cleared.entries()) {
+    if (!named.includes(key)) {
       throw invalid(
         "tickets",
-        "repositories",
-        `${JSON.stringify(repository)} is not "owner/name"`,
+        "openPullRequestsWithoutCard",
+        `${String(withoutCard[index])} is not in repositories, so no ticket run works on it`,
       )
     }
-    // GitHub names are not case-sensitive.
-    const key = repository.toLowerCase()
-    if (seen.has(key)) {
-      throw invalid("tickets", "repositories", `${repository} is named twice`)
-    }
-    seen.add(key)
   }
   return Object.freeze({
     kind: "tickets",
     label,
-    repositories: Object.freeze([...repositories]),
+    repositories:
+      repositories === undefined ? null : Object.freeze([...repositories]),
+    openPullRequestsWithoutCard: Object.freeze([...withoutCard]),
   })
+}
+
+// The lowercase names of a list of repositories. GitHub names are not
+// case-sensitive, so a name that is there two times in any case fails.
+function repositoryKeys(field: string, list: readonly unknown[]): string[] {
+  const seen: string[] = []
+  for (const repository of list) {
+    if (typeof repository !== "string" || !repositoryPattern.test(repository)) {
+      throw invalid(
+        "tickets",
+        field,
+        `${JSON.stringify(repository)} is not "owner/name"`,
+      )
+    }
+    const key = repository.toLowerCase()
+    if (seen.includes(key)) {
+      throw invalid("tickets", field, `${repository} is named twice`)
+    }
+    seen.push(key)
+  }
+  return seen
+}
+
+/**
+ * True when a tickets trigger of the agent lets `pr.open` of a ticket run on
+ * this repository open the pull request with no approval card.
+ */
+export function opensPullRequestWithoutCard(
+  triggers: readonly Trigger[],
+  repository: string,
+): boolean {
+  const key = repository.toLowerCase()
+  return triggers.some(
+    (trigger) =>
+      trigger.kind === "tickets" &&
+      trigger.openPullRequestsWithoutCard.some(
+        (each) => each.toLowerCase() === key,
+      ),
+  )
 }
 
 // Only the fields that the issue label trigger reads. Every event of the

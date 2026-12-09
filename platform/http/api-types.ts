@@ -91,6 +91,8 @@ export type ApiTrigger =
       // Each one as "owner/name". Null: each repository of the GitHub App
       // (model pick spec 8).
       repositories: string[] | null
+      // Where pr.open of a ticket run needs no card (ticket loop spec 5.5).
+      openPullRequestsWithoutCard: string[]
     }
 
 // How the UI shows the result and the live output of a tool: part of the

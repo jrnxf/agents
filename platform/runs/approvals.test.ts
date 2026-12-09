@@ -24,15 +24,22 @@ import { createFakeRunner } from "../runtime/fake-runner"
 import { unapprovedText } from "../runtime/ledger"
 import { createFakeSandbox, type Egress } from "../sandbox"
 import { createPrOpenTool } from "../tools/pr"
-import { approvalDecider, callApprovals, matchKey } from "./approvals"
+import {
+  approvalDecider,
+  callApprovals,
+  callContext,
+  matchKey,
+} from "./approvals"
 import { createExecutor } from "./executor"
 import { runReruns, settleInterruptedCalls } from "./interrupted"
 import {
   defineAgent,
   defineTool,
   manual,
+  tickets,
   ToolError,
   type Agent,
+  type ApprovedCall,
   type Received,
   type ToolContext,
   type ToolSandbox,
@@ -698,5 +705,174 @@ describe("a rerun of pr.open after a crash", () => {
       state: "done",
       isError: false,
     })
+  })
+})
+
+describe("pr.open of a ticket run", () => {
+  const prOpen = createPrOpenTool()
+  // The owner cleared example/repo only (ticket loop spec 5.5).
+  const agent = defineAgent({
+    ...base,
+    id: "pr-cleared",
+    triggers: [
+      tickets({
+        label: "ready-for-builder",
+        repositories: ["example/repo", "example/other"],
+        openPullRequestsWithoutCard: ["Example/Repo"],
+      }),
+    ],
+    workspace: {},
+    result: z.object({ sentence: z.string(), url: z.string() }),
+    tools: [prOpen],
+  })
+  const head = "2".repeat(40)
+  const work: Received = {
+    base: "1".repeat(40),
+    head,
+    baseTree: "3".repeat(40),
+    headTree: "4".repeat(40),
+    files: [
+      {
+        path: "a.txt",
+        status: "added",
+        mode: "100644",
+        blob: "5".repeat(40),
+        added: 1,
+        removed: 0,
+      },
+    ],
+  }
+
+  // The sandbox of a ticket run on one repository. `published` gets the
+  // commit of each pull request that the handler opens.
+  function ticketSandbox(repository: string, published: string[]) {
+    const record = {
+      repository,
+      branch: "agent/pr-cleared/issue-7-1",
+      pullRequest: null,
+      branchHead: null,
+      pushedCommit: null,
+    }
+    const sandbox: ToolSandbox = {
+      commandSec: 60,
+      exec: async () => {},
+      status: async () => ({
+        state: "ended",
+        timedOut: false,
+        exitCode: 0,
+        output: "",
+        durationMs: 1,
+      }),
+      readFile: async () => new Uint8Array(),
+      writeFile: async () => {},
+      repository: {
+        name: repository,
+        branch: record.branch,
+        baseCommit: work.base,
+        ticket: { issue: 7, attempt: 1 },
+        receive: async () => work,
+        imported: async () => work,
+        record: async () => record,
+        changes: async () => [],
+        baseBranch: async () => "main",
+        pullRequest: () => Promise.reject(new Error("Not used.")),
+        branchHead: () => Promise.reject(new Error("Not used.")),
+        openPullRequest: async (opened) => {
+          published.push(opened.head)
+          return { url: `https://github.com/${repository}/pull/1` }
+        },
+        updatePullRequest: () => Promise.reject(new Error("Not used.")),
+        reconcile: () => Promise.reject(new Error("Not used.")),
+      },
+    }
+    return sandbox
+  }
+
+  const text = { title: "Add a file", body: "Adds it." }
+  const call = {
+    toolName: prOpen.name,
+    toolUseId: "toolu_pr",
+    input: { ...text, reason: "The ticket is done." },
+  }
+
+  async function decideCall(repository: string, ticketRun: boolean) {
+    const run = await createRun(db, {
+      agentId: agent.id,
+      trigger,
+      title: "Ticket run",
+      pool: "plan",
+    })
+    const published: string[] = []
+    const sandbox = ticketSandbox(repository, published)
+    const views = new Map()
+    const approvedCalls = new Map<string, ApprovedCall>()
+    const decision = await approvalDecider(
+      db,
+      agent,
+      run.id,
+      { sandbox, ticketRun },
+      views,
+      approvedCalls,
+    )(call)
+    return { run, published, sandbox, views, approvedCalls, decision }
+  }
+
+  // Bug: the owner cleared the repository, and the ticket run still holds
+  // the one run slot on a card that the owner always approves (round 1: 3 of
+  // 3 cards, 10m11s). Or the call runs, and its handler refuses it for want
+  // of an approved commit, so no pull request opens.
+  test("on a cleared repository opens the pull request with no card", async () => {
+    const { run, published, sandbox, views, approvedCalls, decision } =
+      await decideCall("example/repo", true)
+
+    expect(decision).toEqual({ decision: "allow" })
+    expect(views.size).toBe(0)
+    expect(await listApprovals(db, run.id)).toEqual([])
+
+    const answer = await callApprovals(
+      db,
+      agent,
+      run.id,
+      approvedCalls,
+    )({ ...call, restart: false })
+    if (answer?.state !== "approved") throw new Error("No approved card.")
+    const output = await prOpen.handler(text, {
+      ...callContext(
+        db,
+        agent,
+        { runId: run.id, toolUseId: call.toolUseId },
+        { sandbox },
+      ),
+      approvedCall: answer.approved,
+    })
+    expect(JSON.stringify(output)).toContain(
+      "https://github.com/example/repo/pull/1",
+    )
+    expect(published).toEqual([head])
+  })
+
+  // Bug: the setting of one repository lets a ticket run on another one, or
+  // a run that is not a ticket run, open a pull request with no owner.
+  test("on another repository, or in a run that is not a ticket run, still asks", async () => {
+    for (const [repository, ticketRun] of [
+      ["example/other", true],
+      ["example/repo", false],
+    ] as const) {
+      const { run, views, approvedCalls, decision } = await decideCall(
+        repository,
+        ticketRun,
+      )
+      expect(decision).toEqual({ decision: "defer" })
+      expect([...views.keys()]).toEqual([call.toolUseId])
+      expect(approvedCalls.size).toBe(0)
+      expect(
+        await callApprovals(
+          db,
+          agent,
+          run.id,
+          approvedCalls,
+        )({ ...call, restart: false }),
+      ).toBeNull()
+    }
   })
 })
