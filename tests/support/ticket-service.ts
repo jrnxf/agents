@@ -61,7 +61,9 @@ const coder: Agent = {
     title: () => "Ticket run",
     prompt: () => "Do the ticket.",
   }),
-  triggers: [tickets({ repositories: ["acme/shop"] })],
+  triggers: [
+    tickets({ label: "ready-for-builder", repositories: ["acme/shop"] }),
+  ],
 }
 const agents = [coder]
 const registry: Registry = {
