@@ -339,7 +339,7 @@ function statusesOf(
             ? `Run #${run.number} waits for your answer`
             : run.startedAt
               ? `${run.agentId} works on it now, for ${formatDuration(
-                  (nowMs - Date.parse(run.startedAt)) / 1000,
+                  shown(nowMs - Date.parse(run.startedAt)),
                 )}`
               : `${run.agentId} works on it now`
       const asking = run?.state === "waiting"
@@ -535,6 +535,12 @@ export function openLinks(
     blocks: model.blocksOf(t.number).filter(open),
     blockers: model.blockersIn(t.number).filter(open).length + outside,
   }
+}
+
+/** The card ticks once a minute: past a minute, drop the seconds that would be stale. */
+function shown(ms: number) {
+  const secs = Math.max(0, ms / 1000)
+  return secs >= 60 ? Math.floor(secs / 60) * 60 : secs
 }
 
 /** One list of the card, with its tree, its states and its questions. */

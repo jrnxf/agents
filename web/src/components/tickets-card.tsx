@@ -457,6 +457,11 @@ function TreeRow({
   )
 }
 
+/** The tickets of a list that are not done. A ticket outside the list stays open. */
+function openOf(model: ListModel, ns: number[]) {
+  return ns.filter((n) => model.statuses?.[n]?.kind !== "done")
+}
+
 /** "Also waits on #42": the other blockers of a ticket that sits under one of them. */
 function AlsoText({ node }: { node: TreeNode }) {
   if (node.also.length === 0) return null
@@ -689,7 +694,9 @@ function Later({ n }: { n: number }) {
  * direction when it can.
  */
 function depsCount(model: ListModel, t: ApiTicket) {
-  return openLinks(model, t, outsideOf(model, t).length)
+  // A released blocker outside the list is done.
+  const outside = outsideOf(model, t).filter((b) => !b.released)
+  return openLinks(model, t, outside.length)
 }
 
 function DepsMeta({ t }: { t: ApiTicket }) {
@@ -1422,9 +1429,12 @@ function Row({
         ),
         s.detail,
         // "Starts after #44 and #45 merge" already names each open blocker.
-        s.kind !== "waiting" && node.also.length > 0 && (
-          <AlsoText node={node} />
-        ),
+        // A done ticket, or a done blocker, is not waited on.
+        s.kind !== "waiting" &&
+          s.kind !== "done" &&
+          openOf(model, node.also).length > 0 && (
+            <AlsoText node={{ ...node, also: openOf(model, node.also) }} />
+          ),
       ])}
       meta={
         <>
