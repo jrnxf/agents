@@ -28,7 +28,7 @@ import {
 import { startTriggers } from "../triggers/queue"
 import { receiveDelivery, signBody } from "../triggers/webhook"
 import { dispatchTickets, type DispatchDeps } from "./dispatch"
-import { fakeGraphQL, type FakeIssue } from "./fake-github"
+import { fakeGraphQL, mergedCloser, type FakeIssue } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
 
 import type { Agent } from "../define"
@@ -214,6 +214,81 @@ test("a spec whose list the owner denied is never proposed again by the service"
     expect(report.watch.proposed).toEqual([])
   }
   expect(await listTicketLists(db)).toHaveLength(1)
+})
+
+test("a blocker link that comes after the service list reaches the pending list at the next tick, with no push", async () => {
+  // The service proposed #2 and #3 before /to-tickets linked their
+  // blockers. The builder names no repository, so only the list leads the
+  // tick to the spec.
+  const proposed = await insertTicketList(db, {
+    repository: "acme/shop",
+    specIssue: 1,
+    proposedBy: "service",
+    items: [2, 3].map((issueNumber) => ({
+      issueNumber,
+      nodeId: `I_${issueNumber}`,
+      title: `Issue ${issueNumber}`,
+      body: "",
+      blockedBy: [],
+    })),
+  })
+  const github: Record<number, FakeIssue> = {
+    1: { labels: ["ready-for-builder"], subIssueNumbers: [2, 3] },
+    // The late link: #2 waits on #3, which sends no sub_issues event.
+    2: {
+      title: "Issue 2",
+      body: "",
+      blockedBy: [{ number: 3, state: "OPEN" }],
+    },
+    3: { title: "Issue 3", body: "" },
+  }
+  const pushes: Notification[] = []
+  const first = await tick([builder], github, pushes)
+  expect(first.watch.refreshed.map((list) => list.id)).toEqual([proposed.id])
+  const [list] = await listTicketLists(db)
+  expect(list?.version).toBe(proposed.version + 1)
+  expect(list?.items.map((item) => item.issueNumber)).toEqual([3, 2])
+  expect(list?.items[1]?.blockedBy.map((blocker) => blocker.number)).toEqual([
+    3,
+  ])
+
+  // Nothing changed since, so the next tick writes nothing.
+  const second = await tick([builder], github, pushes)
+  expect(second.watch.refreshed).toEqual([])
+  expect((await listTicketLists(db))[0]?.version).toBe(proposed.version + 1)
+  expect(pushes).toEqual([])
+})
+
+test("a refused spec is proposed at the tick after its outside blocker closes, with one push for the refusal", async () => {
+  const github: Record<number, FakeIssue> = {
+    1: spec([2, 3]),
+    // #9 is no sub-issue of the spec, so the list cannot hold it.
+    2: { blockedBy: [{ number: 9, state: "OPEN" }] },
+    3: {},
+  }
+  const pushes: Notification[] = []
+  for (const _ of [1, 2, 3, 4, 5]) {
+    const report = await tick([ticketAgent], github, pushes)
+    expect(report.watch.proposed).toEqual([])
+  }
+  expect(pushes.map((push) => push.title)).toEqual(["No list for spec #1"])
+
+  github[2] = {
+    blockedBy: [
+      {
+        number: 9,
+        state: "CLOSED",
+        stateReason: "COMPLETED",
+        closer: mergedCloser,
+      },
+    ],
+  }
+  const after = await tick([ticketAgent], github, pushes)
+  expect(after.watch.proposed.map((list) => list.specIssue)).toEqual([1])
+  expect(pushes.map((push) => push.title)).toEqual([
+    "No list for spec #1",
+    "Approve 2 tickets for acme/shop?",
+  ])
 })
 
 function registryOf(agents: Agent[]): Registry {

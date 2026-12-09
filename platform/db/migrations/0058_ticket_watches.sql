@@ -16,8 +16,8 @@ CREATE TABLE ticket_spec_watches (
   -- The open sub-issues of the last read, in the order of the spec.
   sub_issues integer[] NOT NULL,
   quiet_ticks integer NOT NULL DEFAULT 0,
-  -- Why propose refused this set of sub-issues. It tries again only when the
-  -- set changes.
+  -- Why propose last refused this spec. Each tick tries again, and only a
+  -- new reason sends a push.
   refusal text,
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (repository, spec_issue)

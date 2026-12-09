@@ -8,6 +8,7 @@ import {
   insertTicketList,
   replacePendingItems,
   type NewTicketItem,
+  type PinnedBlocker,
   type TicketList,
   type TicketListProposer,
   type TicketPick,
@@ -421,13 +422,49 @@ export async function proposeTicketList(
 
 export type RefreshResult =
   | { refreshed: true; list: TicketList }
-  /** The owner answered the list, or another change came first. */
-  | { refreshed: false; reasons: string[] }
+  /** The tickets, their order, text and blockers are as in the list. */
+  | { refreshed: false; unchanged: true }
+  /** A refusal rule, or the owner answered the list, or another change came first. */
+  | { refreshed: false; unchanged: false; reasons: string[] }
+
+function blockerKey(blocker: PinnedBlocker): string {
+  return `${blocker.repository.toLowerCase()}#${blocker.number}`
+}
+
+function sameBlockers(
+  a: readonly PinnedBlocker[],
+  b: readonly PinnedBlocker[],
+): boolean {
+  const left = a.map(blockerKey).toSorted()
+  const right = b.map(blockerKey).toSorted()
+  return (
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  )
+}
+
+// True when the new tickets are the tickets of the list: the same issues in
+// the same order, with the same title, body and blockers.
+function sameItems(list: TicketList, items: readonly NewTicketItem[]): boolean {
+  return (
+    list.items.length === items.length &&
+    list.items.every((old, index) => {
+      const item = items[index]
+      return (
+        item !== undefined &&
+        old.issueNumber === item.issueNumber &&
+        old.revision === ticketRevision(item.title, item.body) &&
+        sameBlockers(old.blockedBy, item.blockedBy)
+      )
+    })
+  )
+}
 
 /**
  * Puts these issues in a pending list in place, with the same refusal rules
- * as a propose (spec 5.1.1). The list keeps its id, its version goes up, and
- * no push goes out: the owner has the push of the propose. A ticket with the
+ * as a propose (spec 5.1.1), when the tickets, their order, text or blockers
+ * differ from the list. The list keeps its id, its version goes up, and no
+ * push goes out: the owner has the push of the propose. A ticket with the
  * same title and body keeps its pick. It throws when GitHub or the database
  * fails.
  */
@@ -442,7 +479,10 @@ export async function refreshTicketList(
     issues,
     order: "blockers",
   })
-  if (!built.built) return { refreshed: false, reasons: built.reasons }
+  if (!built.built) {
+    return { refreshed: false, unchanged: false, reasons: built.reasons }
+  }
+  if (sameItems(list, built.items)) return { refreshed: false, unchanged: true }
   const kept = new Map<string, TicketPick>()
   for (const item of list.items) {
     if (item.model === null || item.effort === null) continue
@@ -461,6 +501,7 @@ export async function refreshTicketList(
   if (stored === null) {
     return {
       refreshed: false,
+      unchanged: false,
       reasons: [`The list ${list.id} is no longer pending at its version.`],
     }
   }

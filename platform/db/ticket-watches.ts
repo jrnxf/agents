@@ -14,7 +14,7 @@ export type SpecWatch = {
   subIssues: number[]
   /** The ticks in a row with the same set of open sub-issues. */
   quietTicks: number
-  /** Why propose refused this set. Null before a refusal. */
+  /** Why propose last refused the spec. Null before a refusal. */
   refusal: string | null
 }
 
@@ -157,6 +157,30 @@ export async function repositoriesWithOpenLists(db: Db): Promise<Set<string>> {
       .where(inArray(ticketLists.state, ["pending", "approved"])),
   )
   return new Set(rows.map((row) => row.repository))
+}
+
+/**
+ * The specs of the pending lists that the service proposed. The tick reads
+ * them again, so a late blocker link or a lost delivery still reaches the
+ * list (spec 5.1.1).
+ */
+export async function pendingServiceSpecs(
+  db: Db,
+): Promise<{ repository: string; specIssue: number }[]> {
+  return run(
+    db.orm
+      .select({
+        repository: ticketLists.repository,
+        specIssue: ticketLists.specIssue,
+      })
+      .from(ticketLists)
+      .where(
+        and(
+          eq(ticketLists.state, "pending"),
+          eq(ticketLists.proposedBy, "service"),
+        ),
+      ),
+  )
 }
 
 /** The queue task of a propose that a webhook scheduled. */

@@ -11,11 +11,19 @@
 //    tickets slowly, so a sub-issue can come after the list.
 // 2. Each dispatcher tick runs `watchTickets`, the fallback for a delivery
 //    that never came. It proposes a spec after 2 ticks in a row with the same
-//    open sub-issues.
+//    open sub-issues. It also reads each pending service list again, so a
+//    blocker link that comes after the list (it sends no sub_issues event),
+//    or a lost delivery, still reaches the list.
+//
+// A refused spec is tried again at each tick: each refusal of a propose
+// (a blocker that is open or closed with no merge, a nested sub-issue, a
+// hidden blocker, a ring) depends on GitHub state other than the set of
+// sub-issues. The owner gets a push and a log line only for a new reason.
 
 import {
   dropSpecWatch,
   listSpecWatches,
+  pendingServiceSpecs,
   refuseSpec,
   repositoriesWithOpenLists,
   seeSpec,
@@ -108,6 +116,11 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
   for (const watch of watches) {
     entry(watch.repository).numbers.add(watch.specIssue)
   }
+  // A pending service list gets the sub-issues and blockers of now, also
+  // for a tickets trigger that names no repository.
+  for (const pending of await pendingServiceSpecs(deps.db)) {
+    entry(pending.repository).numbers.add(pending.specIssue)
+  }
   if (watched.size === 0) return report
 
   const openLists = await repositoriesWithOpenLists(deps.db)
@@ -129,8 +142,8 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
       deps,
       { key, label: repository.label, open: openLists },
       read,
-      new Set(watchedHere),
-      { quiet: quietTicks, refresh: false },
+      { watched: new Set(watchedHere), read: repository.numbers },
+      quietTicks,
       report,
     )
   }
@@ -140,9 +153,10 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
 /**
  * The propose that a sub_issues webhook scheduled: one read of the spec, and
  * a list at once when it qualifies. The same checks as a tick apply, so a
- * spec with a list in any state, or one that propose refused with the same
- * sub-issues, gets no new list. A pending service list of the spec gets its
- * open sub-issues in place. It throws only when the database fails.
+ * spec with a list in any state gets no new list, and the same refusal as
+ * last time sends no second push. A pending service list of the spec gets
+ * its open sub-issues and blockers in place. It throws only when the
+ * database fails.
  */
 export async function proposeSpec(
   deps: WatchDeps,
@@ -173,8 +187,11 @@ export async function proposeSpec(
       open: await repositoriesWithOpenLists(deps.db),
     },
     read,
-    new Set([spec.specIssue]),
-    { quiet: 0, refresh: true },
+    {
+      watched: new Set([spec.specIssue]),
+      read: new Set([spec.specIssue]),
+    },
+    0,
     report,
   )
   return report
@@ -222,21 +239,23 @@ async function checkSpecs(
   deps: WatchDeps,
   repository: { key: string; label: string; open: Set<string> },
   read: ShapesRead,
-  watched: ReadonlySet<number>,
   /**
-   * `quiet`: the quiet ticks that a set of sub-issues needs. `refresh`: a
-   * pending service list of a spec gets its open sub-issues in place.
+   * `watched`: the specs with a watch row. `read`: each number that the
+   * read asked for, the watches and the specs of pending service lists.
    */
-  wait: { quiet: number; refresh: boolean },
+  numbers: { watched: ReadonlySet<number>; read: ReadonlySet<number> },
+  /** The quiet ticks that a set of sub-issues needs. */
+  quiet: number,
   report: WatchReport,
 ): Promise<void> {
+  const { watched } = numbers
   const { db } = deps
   const { key } = repository
   const context = { label: repository.label, ownerLogin: deps.ownerLogin }
   const specs = new Map<number, { issue: ShapeRead; subIssues: number[] }>()
   const candidates = [
     ...read.labeled,
-    ...[...watched].flatMap((number) => read.issues.get(number) ?? []),
+    ...[...numbers.read].flatMap((number) => read.issues.get(number) ?? []),
   ]
   for (const issue of candidates) {
     if (specs.has(issue.number)) continue
@@ -254,18 +273,17 @@ async function checkSpecs(
     // by itself.
     if (listed.has(specIssue)) {
       if (watched.has(specIssue)) await dropSpecWatch(db, key, specIssue)
-      if (wait.refresh) {
-        await refreshSpec(deps, { key, specIssue, subIssues, issue }, report)
-      }
+      await refreshSpec(deps, { key, specIssue, subIssues, issue }, report)
       continue
     }
     const watch = await seeSpec(db, key, specIssue, subIssues)
-    if (watch.quietTicks < wait.quiet || watch.refusal !== null) continue
+    if (watch.quietTicks < quiet) continue
+    const refusal = { key, specIssue, last: watch.refusal }
     // The read holds the first sub-issues only.
     if (issue.subIssueCount > issue.subIssues.length) {
       await refuse(
         deps,
-        { key, specIssue },
+        refusal,
         `Spec #${specIssue} has more than ${maxIssuesPerRead} sub-issues, and a list takes ${maxIssuesPerRead} at most.`,
       )
       continue
@@ -305,7 +323,7 @@ async function checkSpecs(
       continue
     }
     if (!result.proposed) {
-      await refuse(deps, { key, specIssue }, result.reasons.join(" "))
+      await refuse(deps, refusal, result.reasons.join(" "))
       continue
     }
     await dropSpecWatch(db, key, specIssue)
@@ -314,9 +332,9 @@ async function checkSpecs(
   }
 }
 
-// Puts the open sub-issues of a spec in its pending service list, when they
-// differ from its tickets. An approved, denied or closed list, or one that
-// the owner proposed, stays as it is.
+// Puts the open sub-issues of a spec in its pending service list, when they,
+// their order, text or blockers differ from its tickets. An approved, denied
+// or closed list, or one that the owner proposed, stays as it is.
 async function refreshSpec(
   deps: WatchDeps,
   spec: {
@@ -335,13 +353,6 @@ async function refreshSpec(
     deps.log(
       `The pending list ${list.id} of ${spec.key}#${spec.specIssue} keeps its tickets: the spec has more than ${maxIssuesPerRead} sub-issues, and a list takes ${maxIssuesPerRead} at most.`,
     )
-    return
-  }
-  const now = new Set(spec.subIssues)
-  if (
-    list.items.length === now.size &&
-    list.items.every((item) => now.has(item.issueNumber))
-  ) {
     return
   }
   const name = `${spec.key}#${spec.specIssue}`
@@ -364,6 +375,7 @@ async function refreshSpec(
     return
   }
   if (!result.refreshed) {
+    if (result.unchanged) return
     deps.log(
       `The pending list ${list.id} of ${name} keeps its tickets: ${result.reasons.join(" ")}`,
     )
@@ -377,13 +389,15 @@ async function refreshSpec(
   report.refreshed.push(result.list)
 }
 
-// A refusal holds until the set of sub-issues changes. The owner gets one
-// push for it, as the list never shows in the console.
+// Keeps the reason of a refusal. The owner gets one push for each new
+// reason, as the list never shows in the console. The same reason as last
+// time is quiet, so a refused spec that the tick tries again pushes once.
 async function refuse(
   deps: WatchDeps,
-  spec: { key: string; specIssue: number },
+  spec: { key: string; specIssue: number; last: string | null },
   reason: string,
 ): Promise<void> {
+  if (reason === spec.last) return
   await refuseSpec(deps.db, spec.key, spec.specIssue, reason)
   deps.log(
     `The service could not propose the tickets of ${spec.key}#${spec.specIssue}: ${reason}`,
