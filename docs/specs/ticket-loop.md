@@ -195,7 +195,11 @@ Picked by the owner on 2026-12-09: each agent has one label, `ready-for-<agent>`
 | A spec: it has sub-issues | Its sub-issues become a ticket list (5.1) |
 | A ticket: a sub-issue of a labeled spec | It runs through the approved list, after its blockers (this section) |
 
-The `tickets` trigger names the label: `tickets({ label: "ready-for-builder" })`. The `issueLabel` trigger skips an issue that has a parent issue or sub-issues, from the `parent_issue_url` and `sub_issues_summary` fields of the event. So one agent can use the same name in both triggers, and one label never starts two runs.
+The `tickets` trigger names the label: `tickets({ label: "ready-for-builder" })`. Three guards keep one label from starting two runs:
+
+1. When the same agent has a `tickets` trigger for the repository, its `issueLabel` trigger skips an issue that has a parent issue or sub-issues, from the `parent_issue_url` and `sub_issues_summary` fields of the event. An agent with no `tickets` trigger for the repository still runs such an issue, as nothing else would take it.
+2. The `issueLabel` trigger skips an issue that is a ticket of a pending or approved list (not left out, not stopped, with no done or released claim), whatever its shape. A ticket made with no parent is a lone issue by its shape. The journal names the issue and the reason.
+3. The dispatcher does not claim a ticket while an issue label run of its issue is queued, running or waiting. The ticket waits with that reason, and the next tick after that run ends claims it.
 
 The switch: the dispatcher also reads the shared label `ready-for-agent`, so a ticket that the owner labeled before the switch keeps working. Remove that read when no open ticket carries the label.
 
