@@ -753,7 +753,7 @@ function IssueRef({ n, className }: { n: number; className?: string }) {
 /** The repository and the spec issue, one line. */
 function ListSource({ className }: { className?: string }) {
   const { model } = useCard()
-  const { repository, specIssue } = model.list
+  const { repository, specIssue, proposedBy, state } = model.list
   return (
     <span
       className={cn(
@@ -770,6 +770,11 @@ function ListSource({ className }: { className?: string }) {
         >
           Spec #{specIssue}
         </Ext>
+        {/* The dispatcher proposed it when the spec got its sub-issues
+            (ticket loop spec 5.1.1). */}
+        {state === "pending" && proposedBy === "service" && (
+          <> · proposed by the service</>
+        )}
       </span>
     </span>
   )

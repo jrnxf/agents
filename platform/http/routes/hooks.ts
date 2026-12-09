@@ -1,5 +1,9 @@
 import { RunRejectedError, type Executor } from "../../runs/executor"
-import { receiveDelivery, type ReceiveOutcome } from "../../triggers/webhook"
+import {
+  receiveDelivery,
+  type ReceiveDeps,
+  type ReceiveOutcome,
+} from "../../triggers/webhook"
 import { HttpError, json, type Route } from "../router"
 import { readRawBody, toApiRun } from "./runs"
 
@@ -45,6 +49,8 @@ export function hookRoutes(deps: {
   executor: Executor
   webhookSecrets: Readonly<Record<string, string>>
   ownerLogin?: string
+  /** The ticket loop of the sub_issues event. With none, it is off. */
+  tickets?: ReceiveDeps["tickets"]
   log?: (message: string) => void
 }): Route[] {
   return [

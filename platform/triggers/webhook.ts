@@ -12,10 +12,21 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
 import { getRun, type RunRecord } from "../db/runs"
+import { scheduleSpecPropose, watchSpec } from "../db/ticket-watches"
 import { isOpenTicket } from "../db/tickets"
 import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
-import { isGroupedInput } from "../define/triggers"
-import { webhookAgents, type Registry } from "../registry"
+import {
+  isGroupedInput,
+  readIssueLabelEvent,
+  type IssueLabelOptions,
+} from "../define/triggers"
+import { ticketAgentOf, webhookAgents, type Registry } from "../registry"
+import { readyLabels } from "../tickets/ready"
+import {
+  proposeDelayMs,
+  receiveSubIssues,
+  type SubIssueDeps,
+} from "../tickets/sub-issues"
 
 import type { Json } from "@jrnxf/agents/chat/protocol"
 
@@ -212,13 +223,18 @@ export async function deliver(deps: {
   return { kind: "started", run }
 }
 
-type ReceiveDeps = {
+export type ReceiveDeps = {
   registry: Pick<Registry, "agents">
   db: Db
   executor: Pick<Executor, "submit">
   webhookSecrets: Readonly<Record<string, string>>
   /** `GITHUB_OWNER_LOGIN`, for the `select` of a trigger that needs it. */
   ownerLogin?: string
+  /**
+   * The ticket loop: a sub_issues event or the label of a spec schedules its
+   * propose (ticket loop spec 5.1.1). With none, the dispatcher is off.
+   */
+  tickets?: Pick<SubIssueDeps, "canceller" | "delayMs">
   log?: (message: string) => void
 }
 
@@ -335,6 +351,28 @@ export async function receiveDelivery(
   // keep the delivery from the others. The first error is thrown at the end,
   // so the sender tries again, and the agents that took it see a repeat.
   let failure: { error: unknown } | null = null
+  // The ticket loop reads the sub-issue changes of the GitHub App. No agent
+  // trigger owns them, so this step runs once for the source.
+  if (
+    event === "sub_issues" &&
+    first.source === "github" &&
+    deps.tickets !== undefined
+  ) {
+    try {
+      const result = await receiveSubIssues(
+        { ...deps.tickets, db: deps.db, registry: deps.registry, log },
+        body,
+      )
+      log(
+        result.kind === "scheduled"
+          ? `Delivery: tickets, id ${shownId(deliveryId)}, propose of ${result.repository}#${result.specIssue} scheduled.`
+          : `Delivery: tickets, id ${shownId(deliveryId)}, outcome ignored.`,
+      )
+    } catch (error) {
+      log(`Delivery: tickets, id ${shownId(deliveryId)}, outcome error.`)
+      failure ??= { error }
+    }
+  }
   for (const { agent, trigger } of targets) {
     try {
       const outcome = await agentSteps(deps, {
@@ -382,6 +420,16 @@ async function agentSteps(
   let groupKey: string | undefined
   let issue: number | undefined
   let repository: string | undefined
+  // The label of a spec starts no run here: it schedules the propose of the
+  // spec (spec 5.1.1, 5.2.1). `select` below then ignores the event.
+  if (trigger.issueLabel !== undefined) {
+    await proposeLabeledSpec(deps, trigger.issueLabel, {
+      event,
+      body,
+      receivedAt,
+    })
+  }
+
   // Before the claim, so an event of no interest writes nothing.
   if (trigger.select !== undefined) {
     try {
@@ -446,4 +494,55 @@ async function agentSteps(
     repository,
     log,
   })
+}
+
+/**
+ * True when the label is a ready label of the tickets trigger of the
+ * repository (ticket loop spec 5.2.1). Then one label names a lone issue, a
+ * spec and a ticket, and the shape at the time of the label can change.
+ */
+export function sharesTicketLabel(
+  registry: Pick<Registry, "agents">,
+  repository: string,
+  label: string,
+): boolean {
+  const found = ticketAgentOf(registry, repository)
+  return (
+    found !== undefined &&
+    readyLabels(found.label).includes(label.toLowerCase())
+  )
+}
+
+/**
+ * The owner's label on an open spec, when the label is also the ready label
+ * of the ticket agent of the repository: the propose of the spec comes after
+ * the debounce. A lone issue starts its run at once through `select`, and a
+ * later sub-issue cancels that run (platform/tickets/sub-issues.ts).
+ */
+async function proposeLabeledSpec(
+  deps: ReceiveDeps,
+  options: Readonly<IssueLabelOptions>,
+  delivery: { event: string | null; body: unknown; receivedAt: Date },
+): Promise<void> {
+  if (deps.tickets === undefined) return
+  let read: ReturnType<typeof readIssueLabelEvent>
+  try {
+    read = readIssueLabelEvent(options, {
+      ...delivery,
+      ownerLogin: deps.ownerLogin ?? null,
+    })
+  } catch {
+    // `select` reads the same event and answers for it.
+    return
+  }
+  if (read === null || read.shape !== "spec") return
+  const { repository, issue } = read.input
+  if (!sharesTicketLabel(deps.registry, repository, options.label)) return
+  const key = repository.toLowerCase()
+  await watchSpec(deps.db, key, issue)
+  await scheduleSpecPropose(
+    deps.db,
+    { repository: key, specIssue: issue },
+    deps.tickets.delayMs ?? proposeDelayMs,
+  )
 }

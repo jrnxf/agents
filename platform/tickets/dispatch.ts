@@ -8,7 +8,9 @@
 // ticket with its run when the loop has no live run (spec 5.3, 5.5).
 //
 // The move of a claim at the end of its run is in ../db/approvals.ts
-// (`endRun`), and the retry of the owner is in ./retry.ts.
+// (`endRun`), and the retry of the owner is in ./retry.ts. Each tick first
+// runs the watch of ./watch.ts: the fallback of the automatic propose of a
+// labeled spec (spec 5.1.1), for a sub_issues delivery that never came.
 
 import {
   claimTicket,
@@ -47,11 +49,13 @@ import {
 import { blockerCardNotice, needsHumanNotice } from "./notices"
 import { ticketStatus, type TicketStatus } from "./ready"
 import { settleSpecs } from "./spec-close"
+import { watchTickets, type WatchReport } from "./watch"
 
 import type { Json } from "@jrnxf/agents/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { Agent, Effort } from "../define"
+import type { PickModel } from "../model-pick/router"
 import type { NotificationChannel } from "../notify/channel"
 
 export const DISPATCH_TASK = "tickets:dispatch"
@@ -91,6 +95,8 @@ export type DispatchDeps = {
   ownerLogin: string
   /** With none, push is off and the console shows the claims and cards. */
   channel?: NotificationChannel
+  /** The router of the picks of a list that the service proposes. */
+  pickModel?: PickModel
   /** With none, the service leaves the spec issue of a closed list open. */
   specs?: SpecGitHub
   log?: (message: string) => void
@@ -111,6 +117,8 @@ export type DispatchReport = {
   closed: string[]
   /** The repositories whose read failed. The next tick reads them again. */
   failed: string[]
+  /** The lists that the watch proposed. */
+  watch: WatchReport
 }
 
 function describeError(error: unknown): string {
@@ -180,6 +188,15 @@ export async function dispatchTickets(
     cards: [],
     closed: [],
     failed: [],
+    watch: await watchTickets({
+      db,
+      registry: deps.registry,
+      reader,
+      ownerLogin: deps.ownerLogin,
+      ...(deps.channel === undefined ? {} : { channel: deps.channel }),
+      ...(deps.pickModel === undefined ? {} : { pickModel: deps.pickModel }),
+      log,
+    }),
   }
 
   async function push(

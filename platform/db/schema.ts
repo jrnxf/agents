@@ -197,9 +197,25 @@ export const ticketLists = pgTable("ticket_lists", {
     .defaultNow()
     .notNull(),
   closedAt: timestamp("closed_at", { withTimezone: true, mode: "date" }),
+  proposedBy: text("proposed_by").default("owner").notNull(),
   specCloseState: text("spec_close_state"),
   specCloseNote: text("spec_close_note"),
 })
+
+export const ticketSpecWatches = pgTable(
+  "ticket_spec_watches",
+  {
+    repository: text("repository").notNull(),
+    specIssue: integer("spec_issue").notNull(),
+    subIssues: integer("sub_issues").array().notNull(),
+    quietTicks: integer("quiet_ticks").default(0).notNull(),
+    refusal: text("refusal"),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.repository, table.specIssue] })],
+)
 
 export const ticketCards = pgTable("ticket_cards", {
   id: uuid("id").defaultRandom().primaryKey(),

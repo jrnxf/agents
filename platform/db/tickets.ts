@@ -95,7 +95,12 @@ export type NewTicketList = {
   specIssue: number
   /** In list order: the dispatcher claims the first ready ticket. */
   items: NewTicketItem[]
+  /** `service` for a list of the dispatcher (spec 5.1.1). The default is `owner`. */
+  proposedBy?: TicketListProposer
 }
+
+/** Who proposed a list: the owner (CLI or API), or the dispatcher. */
+export type TicketListProposer = "owner" | "service"
 
 export type TicketItem = NewTicketItem & {
   /** The order of the list, from 1. */
@@ -131,6 +136,7 @@ export type TicketList = {
   answeredAt: Date | null
   createdAt: Date
   closedAt: Date | null
+  proposedBy: TicketListProposer
   /** The state of the close of the spec issue. Null: not yet tried. */
   specClose: SpecCloseState | null
   /** Why the spec stays open, or what the owner must change. */
@@ -235,6 +241,7 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
     answeredAt: row.answeredAt,
     createdAt: row.createdAt,
     closedAt: row.closedAt,
+    proposedBy: row.proposedBy as TicketListProposer,
     specClose: row.specCloseState as SpecCloseState | null,
     specCloseNote: row.specCloseNote,
     items: items.map((item) => ({
@@ -346,41 +353,96 @@ export async function insertTicketList(
     const [row] = await run(
       tx
         .insert(ticketLists)
-        .values({ repository: list.repository, specIssue: list.specIssue })
+        .values({
+          repository: list.repository,
+          specIssue: list.specIssue,
+          proposedBy: list.proposedBy ?? "owner",
+        })
         .returning(),
     )
     if (!row) throw new Error("The insert of the ticket list returned no row.")
-    const items: ItemRow[] = []
-    for (const [index, item] of list.items.entries()) {
-      const [inserted] = await run(
-        tx
-          .insert(ticketListItems)
-          .values({
-            listId: row.id,
-            issueNumber: item.issueNumber,
-            position: index + 1,
-            nodeId: item.nodeId,
-            revision: ticketRevision(item.title, item.body),
-            title: item.title,
-            body: item.body,
-            blockedBy: item.blockedBy,
-            ...(item.pick === undefined
-              ? {}
-              : {
-                  model: item.pick.model,
-                  effort: item.pick.effort,
-                  modelPickId: item.pick.modelPickId,
-                }),
-          })
-          .returning(itemFields),
-      )
-      if (!inserted) throw new Error("The insert of a ticket returned no row.")
-      items.push(toItemRow(inserted))
-    }
+    const items = await insertItems(tx, row.id, list.items)
     await notifyTicketChangeIn(client, "list")
     return toList(row, items)
   })
   return stored
+}
+
+// Stores the tickets of a list in the given order.
+async function insertItems(
+  tx: Orm,
+  listId: string,
+  list: readonly NewTicketItem[],
+): Promise<ItemRow[]> {
+  const items: ItemRow[] = []
+  for (const [index, item] of list.entries()) {
+    const [inserted] = await run(
+      tx
+        .insert(ticketListItems)
+        .values({
+          listId,
+          issueNumber: item.issueNumber,
+          position: index + 1,
+          nodeId: item.nodeId,
+          revision: ticketRevision(item.title, item.body),
+          title: item.title,
+          body: item.body,
+          blockedBy: item.blockedBy,
+          ...(item.pick === undefined
+            ? {}
+            : {
+                model: item.pick.model,
+                effort: item.pick.effort,
+                modelPickId: item.pick.modelPickId,
+              }),
+        })
+        .returning(itemFields),
+    )
+    if (!inserted) throw new Error("The insert of a ticket returned no row.")
+    items.push(toItemRow(inserted))
+  }
+  return items
+}
+
+/**
+ * Puts new tickets in a `pending` list, in one transaction, and raises its
+ * version, so an answer to the old tickets gets "changed" (spec 5.1.1). The
+ * list keeps its id. Null when the list is not pending at `version` now: the
+ * owner answered it, or another change came first.
+ */
+export async function replacePendingItems(
+  db: Db,
+  list: { id: string; version: number },
+  items: readonly NewTicketItem[],
+): Promise<TicketList | null> {
+  if (items.length === 0) {
+    throw new Error("A ticket list needs at least one ticket.")
+  }
+  return inTransaction<TicketList | null>(db, async (client) => {
+    const tx = ormOf(client)
+    // The same lock as an answer, so the change and an answer never cross.
+    await takeLoopLock(client)
+    const [row] = await run(
+      tx
+        .update(ticketLists)
+        .set({ version: sql`${ticketLists.version} + 1` })
+        .where(
+          and(
+            eq(ticketLists.id, list.id),
+            eq(ticketLists.state, "pending"),
+            eq(ticketLists.version, list.version),
+          ),
+        )
+        .returning(),
+    )
+    if (!row) return null
+    await run(
+      tx.delete(ticketListItems).where(eq(ticketListItems.listId, list.id)),
+    )
+    const stored = await insertItems(tx, list.id, items)
+    await notifyTicketChangeIn(client, "list")
+    return toList(row, stored)
+  })
 }
 
 /** A list with its tickets in list order, or null. */
@@ -393,6 +455,32 @@ export async function getTicketList(
   )
   if (!row) return null
   return toList(row, await readItems(db.orm, [listId]))
+}
+
+/**
+ * The pending list that the service proposed for a spec, or null. A
+ * repository has one pending list at most.
+ */
+export async function pendingServiceList(
+  db: Db,
+  repository: string,
+  specIssue: number,
+): Promise<TicketList | null> {
+  const [row] = await run(
+    db.orm
+      .select()
+      .from(ticketLists)
+      .where(
+        and(
+          eq(ticketLists.repository, repository),
+          eq(ticketLists.specIssue, specIssue),
+          eq(ticketLists.state, "pending"),
+          eq(ticketLists.proposedBy, "service"),
+        ),
+      ),
+  )
+  if (!row) return null
+  return toList(row, await readItems(db.orm, [row.id]))
 }
 
 /** The repository of a ticket list, or null when no list has the id. */
