@@ -15,7 +15,6 @@ import {
   sseFrames,
   type SessionSegment,
 } from "@jrnxf/agents/chat/client"
-import { SessionGoneError } from "@jrnxf/agents/chat/protocol"
 
 import { api, ApiRequestError } from "./client"
 
@@ -157,8 +156,9 @@ export async function* chainFrames(
 /** The time limits of the read of an ended run. */
 export type EndedReadOptions = {
   /**
-   * A read that sends no frame but the clock for this long is cut. This
-   * time holds the wait for a free connection and the replay query.
+   * A read that sends no event and no end for this long is cut. This time
+   * holds the wait for a free connection, the read of the run before the
+   * response, and the read of the first page of events.
    */
   connectMs: number
   /** A read that then sends nothing for this long is cut. */
@@ -174,10 +174,10 @@ const endedReadDefaults: EndedReadOptions = {
  * The segment of a run that ended: its whole replay, read from nothing up to
  * its end. Each read builds a new view, so a read that fails in the middle
  * leaves nothing behind, and the next one shows no item twice. Throws
- * `SessionGoneError` when the service no longer has the run: a 4xx, or a
- * stream that closes before its first frame. Any other failure (a 5xx, a
- * network error, a cut, or a stream that closes before the end) throws an
- * `Error`, and a new read can work.
+ * `SessionGoneError` when the service no longer has the run: it answers a
+ * 4xx before the stream starts. Any other failure (a 5xx, a network error, a
+ * cut, or a stream that closes before the end, also after only the clock)
+ * throws an `Error`, and a new read can work.
  */
 export async function readEndedRun(
   runId: string,
@@ -204,9 +204,9 @@ export async function readEndedRun(
       from: null,
       signal: controller.signal,
     })) {
-      // The stream sends the clock before the replay query, so the clock
-      // does not start the shorter idle time.
-      if (frame.type !== "clock") answered = true
+      // The service reads the first page of events after the clock and the
+      // state, so only an event or the end starts the shorter idle time.
+      if (frame.type === "event" || frame.type === "end") answered = true
       if (answered) {
         clearTimeout(timer)
         timer = setTimeout(timeOut, options.idleMs)
@@ -243,9 +243,8 @@ export async function readEndedRun(
     clearTimeout(timer)
     signal.removeEventListener("abort", stop)
   }
-  // The stream closes with no frame when the run was removed after the
-  // check of the route.
-  if (!answered) throw new SessionGoneError(`Run ${runId} is gone.`)
+  // The service closes the body before the end when a read fails after the
+  // stream started, or when it stops.
   throw new Error(`The read of run ${runId} ended before the run did.`)
 }
 

@@ -1,9 +1,9 @@
-// The event stream of one session (spec 5.4). It sends the state of the
-// session, replays the stored events after the seq that the client saw last,
-// then sends one snapshot of what is open, then `live`, then follows the
-// session live until it ends. The frame id is the seq, so a client that
-// connects again sends it back as Last-Event-ID. The `id:` line is the cursor
-// of the session seam (chat/protocol/session.ts).
+// The event stream of one session (spec 5.4). It sends the clock and the
+// state of the session, replays the stored events after the seq that the
+// client saw last, then sends one snapshot of what is open, then `live`,
+// then follows the session live until it ends. The frame id is the seq, so
+// a client that connects again sends it back as Last-Event-ID. The `id:`
+// line is the cursor of the session seam (chat/protocol/session.ts).
 //
 // The app keeps its own storage. It gives the stream an EventLog: three
 // functions over its log and its live notices.
@@ -99,17 +99,67 @@ export function lastEventId(request: Request): number | null {
   return Number(raw)
 }
 
-// The stream reads in this order: subscribe and buffer, then read the
-// stored state, then send it, then send the buffer and follow. What the read
-// missed is in the buffer, and what both have is sent one time.
-export function streamSession(
+/** Writes the stream of a session that `openSession` found. */
+export type SessionWriter = (stream: SseStream) => Promise<void>
+
+/**
+ * Opens the stream of one session. It subscribes and buffers, then reads the
+ * stored state. The writer sends that state, then the buffer, and follows.
+ * What the read missed is in the buffer, and what both have is sent one
+ * time.
+ *
+ * The read of the state comes before the response starts. So a session that
+ * does not exist gives null, and the app answers 404. A read that fails
+ * throws, and the app answers an error status. After the start, a failure
+ * closes the body before an `end` frame, and the client tries again.
+ *
+ * The caller passes the writer to `sseResponse` at once. Until then, the log
+ * buffers its notices.
+ */
+export async function openSession(
   log: EventLog,
   options: SessionStreamOptions,
+): Promise<SessionWriter | null> {
+  const buffered: LogNotice[] = []
+  let deliver: ((notice: LogNotice) => void) | null = null
+  const stop = log.follow((notice) => {
+    if (deliver === null) buffered.push(notice)
+    else deliver(notice)
+  })
+  // Read now, in the same turn as the subscribe: no notice can come between.
+  const open = log.open()
+  let replay: Replay | null
+  try {
+    // The end state is read after the subscribe: a session that ends
+    // between a check of the route and the subscribe still ends this stream.
+    replay = await log.replay(options.after)
+  } catch (error) {
+    stop()
+    throw error
+  }
+  if (replay === null) {
+    stop()
+    return null
+  }
+  const found = replay
+  return (stream) => {
+    stream.onClose(stop)
+    if (stream.closed) return Promise.resolve()
+    return writeSession(stream, options, found, open, buffered, (handle) => {
+      deliver = handle
+    })
+  }
+}
+
+function writeSession(
   stream: SseStream,
+  options: SessionStreamOptions,
+  replay: Replay,
+  { block, toolOutputs }: OpenState,
+  buffered: LogNotice[],
+  follow: (handle: (notice: LogNotice) => void) => void,
 ): Promise<void> {
   const decorate = options.decorate ?? ((event: StoredEvent) => event)
-  const buffered: LogNotice[] = []
-  let following = false
   let lastSent = options.after
   // The blocks that the client knows as ended. A delta of such a block is
   // late, and its text is already in the step.end event.
@@ -165,23 +215,10 @@ export function streamSession(
     else end(notice.state)
   }
 
-  stream.onClose(
-    log.follow((notice) => {
-      if (following) handle(notice)
-      else buffered.push(notice)
-    }),
-  )
-  // Read now, in the same turn as the subscribe: no notice can come between.
-  const { block, toolOutputs } = log.open()
-
   const clock: ApiClock = { type: "clock", now: Date.now() }
   stream.send({ event: clock.type, data: clock })
 
   return (async () => {
-    // The end state is read after the subscribe: a session that ends between
-    // a check of the route and the subscribe still ends this stream.
-    const replay = await log.replay(lastSent)
-    if (replay === null) return stream.close()
     if (replay.reset) {
       const data: ApiReset = { type: "reset" }
       stream.send({ event: data.type, data })
@@ -207,7 +244,7 @@ export function streamSession(
     // No await between the drain and the switch, so nothing slips in. The
     // replay read the state of the session after the subscribe, so only the
     // newest buffered state can be newer than it.
-    following = true
+    follow(handle)
     const notices = buffered.splice(0)
     const lastSession = notices.findLast((notice) => notice.type === "session")
     for (const notice of notices) {

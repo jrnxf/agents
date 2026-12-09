@@ -1,11 +1,14 @@
 import { follow } from "@jrnxf/agents/chat/client"
+import {
+  SessionGoneError,
+  type SessionFrame,
+  type SessionInfo,
+} from "@jrnxf/agents/chat/protocol"
 import { QueryClient } from "@tanstack/react-query"
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { endedRunQuery, endedRunTries } from "./queries"
 import { chainFrames, chainSource, type ChainRuns } from "./session-source"
-
-import type { SessionFrame, SessionInfo } from "@jrnxf/agents/chat/protocol"
 
 // The stored events of each run, by seq. A run with `ended` sends its end
 // frame after the replay.
@@ -190,6 +193,21 @@ describe("endedRunQuery", () => {
     }) as unknown as typeof fetch
     await expect(client.fetchQuery(query("removed"))).rejects.toThrow("404")
     expect(tries).toBe(1)
+  })
+
+  // Bug: an earlier run whose replay read fails on the service after the
+  // clock is left out of the chat for good, with no "could not load" line.
+  test("a stream that closes after only the clock is read again, and fails after its tries", async () => {
+    let tries = 0
+    globalThis.fetch = (async () => {
+      tries += 1
+      return streamOf(sse({ type: "clock", now: 1 } as { type: string }))
+    }) as unknown as typeof fetch
+    const failure = await new QueryClient()
+      .fetchQuery(query("r1"))
+      .catch((error: unknown) => error)
+    expect(tries).toBe(endedRunTries)
+    expect(failure).not.toBeInstanceOf(SessionGoneError)
   })
 })
 
