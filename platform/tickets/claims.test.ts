@@ -66,6 +66,8 @@ const registry = { agents: () => [agent] }
 // The executor stores the run through the claim, as the real one does, and
 // starts nothing.
 const executor: DispatchDeps["executor"] = {
+  // No label event waits in this test (spec 5.2.1).
+  submit: () => Promise.reject(new Error("No label run in this test.")),
   submitWith: (input, create) =>
     create({
       agentId: input.agentId,

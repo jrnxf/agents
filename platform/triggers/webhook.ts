@@ -12,9 +12,15 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 
 import { getRun, type RunRecord } from "../db/runs"
+import { insertLabelWait, watchSpec } from "../db/ticket-watches"
 import { claimDelivery, releaseDelivery, setDeliveryRun } from "../db/triggers"
-import { isGroupedInput } from "../define/triggers"
-import { webhookAgents, type Registry } from "../registry"
+import {
+  isGroupedInput,
+  readIssueLabelEvent,
+  type IssueLabelOptions,
+} from "../define/triggers"
+import { ticketAgentOf, webhookAgents, type Registry } from "../registry"
+import { readyLabels } from "../tickets/ready"
 
 import type { Json } from "@jrnxf/agents/chat/protocol"
 
@@ -103,6 +109,9 @@ export type ReceiveOutcome =
   | { kind: "repeat"; run: RunRecord }
   // `select` returned null. No run, and nothing is stored.
   | { kind: "ignored" }
+  // The label of an issue waits for the dispatcher, which starts the run
+  // when the issue stays lone (ticket loop spec 5.2.1).
+  | { kind: "waiting" }
   // The same delivery gets the same answer each time. `message` is for the
   // sender. It can name a field of the body, so a log line takes `reason`.
   | {
@@ -235,8 +244,9 @@ type Delivery = {
 // again and the agents that took it see a repeat then. Only when every agent
 // rejects it does the sender see a rejection.
 const outcomeRank: Record<ReceiveOutcome["kind"], number> = {
-  busy: 4,
-  started: 3,
+  busy: 5,
+  started: 4,
+  waiting: 3,
   repeat: 2,
   ignored: 1,
   rejected: 0,
@@ -381,6 +391,19 @@ async function agentSteps(
   let groupKey: string | undefined
   let issue: number | undefined
   let repository: string | undefined
+  // A label that is also a ready label of the tickets trigger waits for the
+  // dispatcher, which checks the shape of the issue again (spec 5.2.1).
+  if (trigger.issueLabel !== undefined) {
+    const waited = await waitForShape(deps, trigger.issueLabel, {
+      agentId,
+      deliveryId,
+      event,
+      body,
+      receivedAt,
+    })
+    if (waited !== null) return waited
+  }
+
   // Before the claim, so an event of no interest writes nothing.
   if (trigger.select !== undefined) {
     try {
@@ -432,4 +455,70 @@ async function agentSteps(
     repository,
     log,
   })
+}
+
+/**
+ * True when the label is a ready label of the tickets trigger of the
+ * repository (ticket loop spec 5.2.1). Then one label names a lone issue, a
+ * spec and a ticket, and the shape at the time of the label can change.
+ */
+export function sharesTicketLabel(
+  registry: Pick<Registry, "agents">,
+  repository: string,
+  label: string,
+): boolean {
+  const found = ticketAgentOf(registry, repository)
+  return (
+    found !== undefined &&
+    readyLabels(found.label).includes(label.toLowerCase())
+  )
+}
+
+/**
+ * The outcome of a label event that the dispatcher takes over, or null for
+ * one that goes through `select` as before. A lone issue waits (spec
+ * 5.2.1). A spec goes to the watch of the automatic propose (spec 5.1.1). A
+ * ticket starts nothing here.
+ */
+async function waitForShape(
+  deps: ReceiveDeps,
+  options: Readonly<IssueLabelOptions>,
+  delivery: {
+    agentId: string
+    deliveryId: string
+    event: string | null
+    body: unknown
+    receivedAt: Date
+  },
+): Promise<ReceiveOutcome | null> {
+  let read: ReturnType<typeof readIssueLabelEvent>
+  try {
+    read = readIssueLabelEvent(options, {
+      event: delivery.event,
+      body: delivery.body,
+      receivedAt: delivery.receivedAt,
+      ownerLogin: deps.ownerLogin ?? null,
+    })
+  } catch {
+    // `select` reads the same event and answers for it.
+    return null
+  }
+  if (read === null) return null
+  const { repository, issue } = read.input
+  if (!sharesTicketLabel(deps.registry, repository, options.label)) return null
+  if (read.shape === "spec") {
+    await watchSpec(deps.db, repository.toLowerCase(), issue)
+    return { kind: "ignored" }
+  }
+  if (read.shape === "ticket") return { kind: "ignored" }
+  await insertLabelWait(deps.db, {
+    agentId: delivery.agentId,
+    deliveryId: delivery.deliveryId,
+    repository,
+    issueNumber: issue,
+    event: delivery.event,
+    input: read.input.input,
+    groupKey: read.input.groupKey,
+  })
+  return { kind: "waiting" }
 }

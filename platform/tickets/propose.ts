@@ -8,6 +8,7 @@ import {
   insertTicketList,
   type NewTicketItem,
   type TicketList,
+  type TicketListProposer,
 } from "../db/tickets"
 import { ticketAgentOf, type Registry } from "../registry"
 import {
@@ -86,6 +87,13 @@ export type ProposeRequest = {
   specIssue: number
   /** In list order. */
   issues: readonly number[]
+  /**
+   * `blockers`: each ticket comes after its blockers in the list, and else
+   * keeps its place in `issues`. The default keeps `issues` as given.
+   */
+  order?: "given" | "blockers"
+  /** The default is `owner`. The dispatcher proposes as `service`. */
+  proposedBy?: TicketListProposer
 }
 
 /** GitHub failed, so propose could not read the issues. */
@@ -202,6 +210,34 @@ export function blockerRings(blockers: Map<number, number[]>): number[][] {
   return rings
 }
 
+/**
+ * The tickets with each one after its blockers in the list. A ticket keeps
+ * its place among the tickets that can come next. The list has no ring, as
+ * propose refuses one first.
+ */
+export function blockerOrder<T extends { issueNumber: number }>(
+  items: readonly T[],
+  blockers: ReadonlyMap<number, readonly number[]>,
+): T[] {
+  const placed = new Set<number>()
+  const left = [...items]
+  const ordered: T[] = []
+  while (left.length > 0) {
+    const index = left.findIndex((item) =>
+      (blockers.get(item.issueNumber) ?? []).every(
+        (blocker) =>
+          placed.has(blocker) || !left.some((o) => o.issueNumber === blocker),
+      ),
+    )
+    // A ring keeps the rest in the given order.
+    const [next] = left.splice(index === -1 ? 0 : index, 1)
+    if (next === undefined) break
+    placed.add(next.issueNumber)
+    ordered.push(next)
+  }
+  return ordered
+}
+
 async function readAll(
   reader: TicketReader,
   repository: string,
@@ -300,19 +336,26 @@ export async function proposeTicketList(
   }
   if (reasons.length > 0) return { proposed: false, reasons }
 
+  const ordered =
+    request.order === "blockers" ? blockerOrder(items, inList) : items
+  const proposedBy = request.proposedBy ?? "owner"
   const list = await insertTicketList(deps.db, {
     repository,
     specIssue: request.specIssue,
+    proposedBy,
     items:
       deps.pickModel === undefined || named.agent.modelPick === undefined
-        ? items
-        : await pickTickets(deps.pickModel, named.agent, repository, items),
+        ? ordered
+        : await pickTickets(deps.pickModel, named.agent, repository, ordered),
   })
   if (deps.channel) {
     await deps.channel
       .send({
         title: `Approve ${plural(items.length, "ticket")} for ${repository}?`,
-        body: `Spec issue #${request.specIssue}.`,
+        body:
+          proposedBy === "service"
+            ? `Spec issue #${request.specIssue}. The service proposed its open sub-issues.`
+            : `Spec issue #${request.specIssue}.`,
         url: "/",
       })
       .catch((error: unknown) => {

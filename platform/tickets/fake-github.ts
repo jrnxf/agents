@@ -25,7 +25,15 @@ export type FakeIssue = {
   labels?: string[]
   /** Who added the first label, the newest add last. The default is `owner`. */
   labeledBy?: string[]
+  /** The count of sub-issues, when no fixture lists them. */
   subIssues?: number
+  /**
+   * The sub-issues, in the order of the spec. Each one takes its state from
+   * its own fixture. It sets the count too.
+   */
+  subIssueNumbers?: number[]
+  /** The number of the parent issue. */
+  parent?: number
   blockedBy?: FakeBlocker[]
   // More blockers than the token can read.
   hidden?: number
@@ -46,7 +54,11 @@ export const mergedCloser = {
   base: "main",
 } as const
 
-function rawIssue(number: number, fixture: FakeIssue) {
+function rawIssue(
+  number: number,
+  fixture: FakeIssue,
+  issues: Record<number, FakeIssue>,
+) {
   const nodes = (fixture.blockedBy ?? []).map((blocker) => ({
     id: `I_${blocker.number}`,
     number: blocker.number,
@@ -87,7 +99,14 @@ function rawIssue(number: number, fixture: FakeIssue) {
         actor: { login },
       })),
     },
-    subIssues: { totalCount: fixture.subIssues ?? 0 },
+    parent: fixture.parent === undefined ? null : { number: fixture.parent },
+    subIssues: {
+      totalCount: fixture.subIssueNumbers?.length ?? fixture.subIssues ?? 0,
+      nodes: (fixture.subIssueNumbers ?? []).map((child) => ({
+        number: child,
+        state: issues[child]?.state ?? "OPEN",
+      })),
+    },
     blockedBy: {
       totalCount: nodes.length + forbidden.length + (fixture.hidden ?? 0),
       pageInfo: { hasNextPage: false, endCursor: null },
@@ -99,7 +118,8 @@ function rawIssue(number: number, fixture: FakeIssue) {
 // Each alias `iN` reads the issue of `$nN`, and `pN` the pull request of
 // `$pN`. A number with no fixture gets null and a NOT_FOUND error, as GitHub
 // answers for a missing issue or pull request. Each `bN` lists the open pull
-// requests from the branch `$bN`.
+// requests from the branch `$bN`. Each `lN` lists the open issues with the
+// label `$lN`, and each `sN` reads the issue of `$sN`.
 export function fakeGraphQL(
   issues: Record<number, FakeIssue>,
   pullRequests: Record<number, FakePullRequest> = {},
@@ -145,11 +165,31 @@ export function fakeGraphQL(
           }
           continue
         }
-        const match = /^n(\d+)$/.exec(key)
+        const label = /^l(\d+)$/.exec(key)
+        if (label) {
+          const name = String(value).toLowerCase()
+          repository[`l${label[1]}`] = {
+            nodes: Object.entries(issues)
+              .filter(
+                ([, fixture]) =>
+                  (fixture.state ?? "OPEN") === "OPEN" &&
+                  (fixture.labels ?? [legacyReadyLabel]).some(
+                    (one) => one.toLowerCase() === name,
+                  ),
+              )
+              .map(([number, fixture]) =>
+                rawIssue(Number(number), fixture, issues),
+              ),
+          }
+          continue
+        }
+        const match = /^([ns])(\d+)$/.exec(key)
         if (!match) continue
-        const alias = `i${match[1]}`
+        const alias = `${match[1] === "n" ? "i" : "s"}${match[2]}`
         const fixture = issues[value as number]
-        repository[alias] = fixture ? rawIssue(value as number, fixture) : null
+        repository[alias] = fixture
+          ? rawIssue(value as number, fixture, issues)
+          : null
         for (let k = 0; k < (fixture?.forbidden ?? 0); k++) {
           errors.push({
             type: "FORBIDDEN",

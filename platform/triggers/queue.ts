@@ -81,7 +81,10 @@ export type TriggerOptions = {
    * The ticket dispatcher (ticket loop spec 5.2). With none, the GitHub App
    * or the owner login is not set, and the queue has no dispatcher line.
    */
-  tickets?: Pick<DispatchDeps, "reader" | "executor" | "ownerLogin" | "channel">
+  tickets?: Pick<
+    DispatchDeps,
+    "reader" | "executor" | "ownerLogin" | "channel" | "pickModel"
+  >
   log?: (message: string) => void
 }
 

@@ -104,8 +104,8 @@ export function ticketStatus(
         "The issue has sub-issues, and an issue with sub-issues never runs.",
     }
   }
-  const label = context.skipLabel ? null : labelStatus(issue, context)
-  if (label !== null) return label
+  const label = context.skipLabel ? null : readyLabelReason(issue, context)
+  if (label !== null) return { kind: "waiting", reason: label }
   const open = issue.blockedBy.filter(
     (blocker) => !blockerDone(blocker, context.released),
   )
@@ -130,21 +130,22 @@ export function readyLabels(label: string | null): string[] {
   return [...new Set([...names, legacyReadyLabel])]
 }
 
-// A ready label is on the issue, and its last add is from the owner. Each
-// ready label counts on its own: one add from the owner is enough.
-function labelStatus(
-  issue: IssueRead,
-  context: ReadyContext,
-): TicketStatus | null {
+/**
+ * Why the ready label does not count on the issue, or null when it does: a
+ * ready label is on the issue, and its last add is from the owner. Each
+ * ready label counts on its own: one add from the owner is enough. A spec
+ * takes the same rule (spec 5.1.1).
+ */
+export function readyLabelReason(
+  issue: Pick<IssueRead, "labels" | "labeledBy">,
+  context: Pick<ReadyContext, "label" | "ownerLogin">,
+): string | null {
   const labels = readyLabels(context.label)
   // GitHub label names do not depend on case.
   const carried = new Set(issue.labels.map((label) => label.toLowerCase()))
   const [first] = labels.filter((label) => carried.has(label))
   if (first === undefined) {
-    return {
-      kind: "waiting",
-      reason: `The issue has no ${labels[0] ?? legacyReadyLabel} label.`,
-    }
+    return `The issue has no ${labels[0] ?? legacyReadyLabel} label.`
   }
   const owner = context.ownerLogin.toLowerCase()
   const fromOwner = labels.some(
@@ -153,13 +154,7 @@ function labelStatus(
   )
   if (fromOwner) return null
   if ((issue.labeledBy.get(first) ?? null) === null) {
-    return {
-      kind: "waiting",
-      reason: `The add of the ${first} label is older than the last ${labelEventPage} label changes. Remove the label and add it again.`,
-    }
+    return `The add of the ${first} label is older than the last ${labelEventPage} label changes. Remove the label and add it again.`
   }
-  return {
-    kind: "waiting",
-    reason: `The ${first} label is not from ${context.ownerLogin}.`,
-  }
+  return `The ${first} label is not from ${context.ownerLogin}.`
 }

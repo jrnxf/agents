@@ -338,6 +338,7 @@ export function toApiTicketList(
     repository: list.repository,
     agentId: agent?.id ?? null,
     specIssue: list.specIssue,
+    proposedBy: list.proposedBy,
     state: list.state,
     version: list.version,
     note: list.answerNote,
