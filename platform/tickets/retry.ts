@@ -180,6 +180,7 @@ export async function retryTicket(
   const status = ticketStatus(item, issue ?? null, {
     repository,
     ownerLogin: "",
+    label: null,
     released: released.get(list.id) ?? new Set<string>(),
     skipLabel: true,
   })

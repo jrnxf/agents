@@ -1,8 +1,8 @@
 // The bug: the dispatcher starts a ticket that must not run yet, or must not
 // run at all: a blocker closed by hand, a ready label that another account
-// added, or a title that changed after the owner approved it (ticket loop
-// spec 5.2 step 2, 5.4, criteria 70 and 73). The answers are GraphQL
-// fixtures, read by the real reader.
+// added, the label of another agent, or a title that changed after the owner
+// approved it (ticket loop spec 5.2 step 2, 5.4, criteria 70 and 73). The
+// answers are GraphQL fixtures, read by the real reader.
 
 import { expect, test } from "bun:test"
 
@@ -22,16 +22,37 @@ type Case = {
   status: TicketStatus["kind"]
 }
 
+// The agent of these tickets reads the label `ready-for-ticket`.
 const cases: Case[] = [
-  { name: "no blocker, label from the owner", live: {}, status: "ready" },
   {
-    name: "label from the owner in another case",
-    live: { labeledBy: ["OWNER"] },
+    name: "the label of the agent from the owner",
+    live: { labels: ["ready-for-ticket"] },
     status: "ready",
   },
   {
-    name: "the label in another case",
-    live: { labels: ["Ready-For-Agent"] },
+    name: "the label of the agent in another case",
+    live: { labels: ["Ready-For-Ticket"] },
+    status: "ready",
+  },
+  // During the switch, a ticket that the owner labeled before still runs.
+  {
+    name: "the shared ready-for-agent label from the owner",
+    live: {},
+    status: "ready",
+  },
+  {
+    name: "the label of another agent",
+    live: { labels: ["ready-for-builder"] },
+    status: "waiting",
+  },
+  {
+    name: "the label of the agent from another account",
+    live: { labels: ["ready-for-ticket"], labeledBy: ["mallory"] },
+    status: "waiting",
+  },
+  {
+    name: "label from the owner in another case",
+    live: { labeledBy: ["OWNER"] },
     status: "ready",
   },
   {
@@ -173,6 +194,7 @@ for (const testCase of cases) {
     const status = ticketStatus(pinnedItem(pinned), issue, {
       repository: "acme/shop",
       ownerLogin: "owner",
+      label: "ready-for-ticket",
       released: new Set((testCase.released ?? []).map((n) => `I_${n}`)),
     })
     expect(status.kind).toBe(testCase.status)

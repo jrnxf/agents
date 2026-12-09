@@ -2,7 +2,7 @@
 // answer for one issue or pull request, read by the real reader of ./github.
 // A test can change a fixture between two reads, as an edit on GitHub does.
 
-import { readyLabel } from "./github"
+import { legacyReadyLabel } from "./github"
 
 import type { GitHubGraphQL } from "../github/app"
 
@@ -21,9 +21,9 @@ export type FakeIssue = {
   state?: "OPEN" | "CLOSED"
   title?: string
   body?: string
-  /** The default is the ready label alone. */
+  /** The default is the shared ready label alone. */
   labels?: string[]
-  /** Who added the ready label, the newest add last. The default is `owner`. */
+  /** Who added the first label, the newest add last. The default is `owner`. */
   labeledBy?: string[]
   subIssues?: number
   blockedBy?: FakeBlocker[]
@@ -72,7 +72,7 @@ function rawIssue(number: number, fixture: FakeIssue) {
     },
   }))
   const forbidden = Array.from({ length: fixture.forbidden ?? 0 }, () => null)
-  const labels = fixture.labels ?? [readyLabel]
+  const labels = fixture.labels ?? [legacyReadyLabel]
   return {
     id: `I_${number}`,
     number,
@@ -83,7 +83,7 @@ function rawIssue(number: number, fixture: FakeIssue) {
     labels: { nodes: labels.map((name) => ({ name })) },
     labelEvents: {
       nodes: (fixture.labeledBy ?? ["owner"]).map((login) => ({
-        label: { name: readyLabel },
+        label: { name: labels[0] ?? legacyReadyLabel },
         actor: { login },
       })),
     },

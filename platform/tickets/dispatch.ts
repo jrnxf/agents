@@ -13,6 +13,7 @@
 import {
   claimTicket,
   closeEndedTicketList,
+  hasLiveIssueRun,
   listOpenPullRequestClaims,
   listTicketClaims,
   listTicketLists,
@@ -278,20 +279,36 @@ export async function dispatchTickets(
     }
 
     if (!list || open.length === 0) continue
+    // The agent names the ready label of its tickets (spec 5.2).
+    const found = ticketAgentOf(deps.registry, repository)
     const context = {
       repository,
       ownerLogin: deps.ownerLogin,
+      label: found?.label ?? null,
       released: released.get(list.id) ?? new Set<string>(),
     }
     const statuses = new Map<number, TicketStatus>()
     report.statuses.set(list.id, statuses)
     const ready: TicketItem[] = []
     for (const item of open) {
-      const status = ticketStatus(
+      let status = ticketStatus(
         item,
         read.issues.get(item.issueNumber) ?? null,
         context,
       )
+      // A run that the issue label trigger started before the issue joined
+      // the list still works on it. The ticket waits for it to end, so one
+      // label never runs two at once (spec 5.2.1).
+      if (
+        status.kind === "ready" &&
+        (await hasLiveIssueRun(db, repository, item.issueNumber))
+      ) {
+        status = {
+          kind: "waiting",
+          reason:
+            "An issue label run of this issue is still live. The ticket waits until it ends.",
+        }
+      }
       statuses.set(item.issueNumber, status)
       if (status.kind === "ready") ready.push(item)
       if (status.kind !== "changed") continue
@@ -319,7 +336,6 @@ export async function dispatchTickets(
     }
 
     if (busy || report.claimed !== null || ready.length === 0) continue
-    const found = ticketAgentOf(deps.registry, repository)
     if (found === undefined) {
       log(
         `No agent has a tickets trigger that names ${repository}, so its list claims no ticket.`,

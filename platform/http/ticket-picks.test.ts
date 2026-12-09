@@ -43,7 +43,9 @@ const agent = {
   pool: "plan",
   workspace: { models: ["claude-sonnet-5-5"] },
   modelPick: { router: "haiku" },
-  triggers: [tickets({ repositories: ["acme/shop"] })],
+  triggers: [
+    tickets({ label: "ready-for-builder", repositories: ["acme/shop"] }),
+  ],
 } as unknown as Agent
 
 const registry: Registry = {
