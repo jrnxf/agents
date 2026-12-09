@@ -38,6 +38,7 @@ import {
   leftOutOf,
   issueUrl,
   listNames,
+  openLinks,
   sameRepository,
   showTickets,
   ticketsModel,
@@ -385,9 +386,14 @@ function TreeRow({
   const row = useRowTarget(node.n)
   const title = (
     <>
-      <span className="mr-1.5 font-mono text-xs text-muted-foreground num">
+      <a
+        href={issueUrl(model.list.repository, t.number)}
+        target="_blank"
+        rel="noreferrer"
+        className="mr-1.5 font-mono text-xs text-muted-foreground num underline decoration-muted-foreground/30 underline-offset-3 hover:text-foreground hover:decoration-foreground"
+      >
         #{t.number}
-      </span>
+      </a>
       {t.title}
     </>
   )
@@ -673,10 +679,7 @@ function Later({ n }: { n: number }) {
  * direction when it can.
  */
 function depsCount(model: ListModel, t: ApiTicket) {
-  return {
-    blocks: model.blocksOf(t.number),
-    blockers: model.blockersIn(t.number).length + outsideOf(model, t).length,
-  }
+  return openLinks(model, t, outsideOf(model, t).length)
 }
 
 function DepsMeta({ t }: { t: ApiTicket }) {
