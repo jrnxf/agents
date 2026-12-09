@@ -5,5 +5,9 @@
   "compilerOptions": {
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "files": ["chat/protocol/index.ts", "chat/client/index.ts"]
+  "files": [
+    "chat/protocol/index.ts",
+    "chat/client/index.ts",
+    "chat/server/index.ts"
+  ]
 }
