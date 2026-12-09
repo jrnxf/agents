@@ -9,7 +9,7 @@
 // narrow token). Issues: read covers the issues and their links. Pull
 // requests: read covers the pull request that closed a blocker (spec 5.4).
 
-import type { GitHubGraphQL, GraphQLError } from "../github/app"
+import type { GitHubClient, GitHubGraphQL, GraphQLError } from "../github/app"
 import type { PullRequestRead } from "./claim-moves"
 
 /** The most issues of one read. A list holds no more than this. */
@@ -512,5 +512,177 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
       }
       return open
     },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The spec issue (ticket loop spec 9): the read of its sub-issues, and the two
+// writes at the end of its list.
+
+/** The most sub-issues that the read of a spec looks at. */
+export const specSubIssuePage = 100
+
+/** A sub-issue of a spec, and the merged pull request that closed it. */
+export type SpecSubIssue = {
+  number: number
+  state: "OPEN" | "CLOSED"
+  /** `COMPLETED`, `NOT_PLANNED`, `DUPLICATE`, `REOPENED`, or null. */
+  stateReason: string | null
+  /** Set when a merged pull request closed the sub-issue. */
+  pullRequest: { number: number; url: string; title: string } | null
+}
+
+export type SpecRead = {
+  state: "OPEN" | "CLOSED"
+  subIssues: SpecSubIssue[]
+  /** The spec has more sub-issues than the read looked at. */
+  truncated: boolean
+}
+
+/** The refusal of GitHub to a write: the App lacks the permission. */
+export class SpecWriteDenied extends Error {
+  readonly status: number
+
+  constructor(status: number) {
+    super(`GitHub answered ${status} to the write on the spec issue.`)
+    this.name = "SpecWriteDenied"
+    this.status = status
+  }
+}
+
+export type SpecGitHub = {
+  /** Null when the issue does not exist. Throws when GitHub fails. */
+  readSpec(repository: string, number: number): Promise<SpecRead | null>
+  /** Adds one comment. Throws `SpecWriteDenied` on a 403. */
+  comment(repository: string, number: number, body: string): Promise<void>
+  /** Closes the issue with the reason completed. Same throws. */
+  close(repository: string, number: number): Promise<void>
+}
+
+const specQuery = `query Spec($owner: String!, $name: String!, $n: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $n) {
+      state
+      subIssues(first: ${specSubIssuePage}) {
+        totalCount
+        nodes {
+          number state stateReason
+          timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+            nodes {
+              ... on ClosedEvent {
+                closer {
+                  __typename
+                  ... on PullRequest { number url title merged }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+
+type RawSpec = {
+  state: "OPEN" | "CLOSED"
+  subIssues: {
+    totalCount: number
+    nodes: ({
+      number: number
+      state: "OPEN" | "CLOSED"
+      stateReason: string | null
+      timelineItems?: {
+        nodes?: ({
+          closer?: {
+            __typename?: string
+            number?: number
+            url?: string
+            title?: string
+            merged?: boolean
+          } | null
+        } | null)[]
+      } | null
+    } | null)[]
+  } | null
+} | null
+
+/**
+ * The spec client: the read with the narrow read token, and the writes with
+ * the token of the GitHub client.
+ */
+export function createGitHubSpecClient(
+  graphql: GitHubGraphQL,
+  client: Pick<GitHubClient, "writeIssue">,
+): SpecGitHub {
+  async function write(
+    repository: string,
+    number: number,
+    change: Parameters<GitHubClient["writeIssue"]>[2],
+  ): Promise<void> {
+    const response = await client.writeIssue(repository, number, change)
+    await response.body?.cancel()
+    if (response.status === 403) throw new SpecWriteDenied(403)
+    if (!response.ok) {
+      throw new Error(
+        `GitHub answered ${response.status} to the write on ${repository}#${number}.`,
+      )
+    }
+  }
+
+  return {
+    async readSpec(repository, number) {
+      const [owner, name] = repository.split("/")
+      const { data, errors } = await graphql.query(
+        repository,
+        ticketReadPermissions,
+        specQuery,
+        { owner, name, n: number },
+      )
+      // A missing issue is null with a NOT_FOUND error. Any other error
+      // fails the read, so a partial answer never closes a spec.
+      for (const error of errors) {
+        if (error.type === "NOT_FOUND" && error.path?.length === 2) continue
+        throw new Error(
+          `GitHub failed the spec read of ${repository}#${number}: ${error.type ?? "error"}.`,
+        )
+      }
+      const found = (data as { repository?: { issue?: RawSpec } } | null)
+        ?.repository
+      if (!found) throw new Error(`GitHub gave no repository ${repository}.`)
+      const issue = found.issue ?? null
+      if (issue === null) return null
+      const nodes = issue.subIssues?.nodes ?? []
+      return {
+        state: issue.state,
+        truncated: (issue.subIssues?.totalCount ?? 0) > nodes.length,
+        subIssues: nodes.flatMap((node): SpecSubIssue[] => {
+          if (node === null) return []
+          const closer = node.timelineItems?.nodes?.at(-1)?.closer
+          const pullRequest =
+            closer?.__typename === "PullRequest" &&
+            closer.merged === true &&
+            typeof closer.number === "number" &&
+            typeof closer.url === "string"
+              ? {
+                  number: closer.number,
+                  url: closer.url,
+                  title: closer.title ?? "",
+                }
+              : null
+          return [
+            {
+              number: node.number,
+              state: node.state,
+              stateReason: node.stateReason,
+              pullRequest,
+            },
+          ]
+        }),
+      }
+    },
+    comment: (repository, number, body) =>
+      write(repository, number, { comment: body }),
+    close: (repository, number) =>
+      write(repository, number, { close: "completed" }),
   }
 }

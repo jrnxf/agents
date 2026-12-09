@@ -1,0 +1,169 @@
+// The close of the spec issue (ticket loop spec 9). When a list has closed and
+// every sub-issue of its spec closed as completed, the service adds one
+// comment that lists the merged pull requests, then closes the spec with the
+// reason completed. The label stays. A spec with any sub-issue that is open,
+// not planned, a duplicate or cancelled stays open, and the console says why.
+//
+// The state of the work is on the list (migration 0057), so a restart or a
+// second tick does nothing more once the spec is settled, and a tick after a
+// half done close (the comment is posted, the close is not) posts no second
+// comment. The dispatcher calls `settleSpecs` once at the start of each tick.
+
+import {
+  listUnsettledSpecs,
+  setSpecClose,
+  type SpecCloseState,
+  type TicketList,
+} from "../db/tickets"
+import {
+  SpecWriteDenied,
+  type SpecGitHub,
+  type SpecRead,
+  type SpecSubIssue,
+} from "./github"
+
+import type { Db } from "../db/pool"
+
+export type SpecCloseDeps = {
+  db: Db
+  github: SpecGitHub
+  log: (message: string) => void
+}
+
+/** The sentence for an owner who must widen the App. */
+export function permissionMessage(specIssue: number): string {
+  return `The App needs Issues (write) to close spec #${specIssue}`
+}
+
+// Why a sub-issue blocks the close, or null when it closed as completed.
+function blocker(sub: SpecSubIssue): string | null {
+  if (sub.state === "OPEN") return `#${sub.number} is open`
+  if (sub.stateReason === "NOT_PLANNED") {
+    return `#${sub.number} closed as not planned`
+  }
+  if (sub.stateReason === "DUPLICATE") {
+    return `#${sub.number} closed as a duplicate`
+  }
+  return null
+}
+
+/**
+ * Why the spec stays open, or null when every sub-issue closed as completed.
+ * A spec with no sub-issue stays open: the service cannot tell what is done.
+ */
+export function keepReason(spec: SpecRead, specIssue: number): string | null {
+  if (spec.truncated) {
+    return `Spec #${specIssue} stays open: it has more sub-issues than the service reads.`
+  }
+  if (spec.subIssues.length === 0) {
+    return `Spec #${specIssue} stays open: it has no sub-issues.`
+  }
+  const why = spec.subIssues.map(blocker).filter((text) => text !== null)
+  if (why.length === 0) return null
+  return `Spec #${specIssue} stays open: ${why.slice(0, 5).join(", ")}${
+    why.length > 5 ? `, and ${why.length - 5} more` : ""
+  }.`
+}
+
+/** The one comment on the spec: the merged pull requests, once each. */
+export function closeComment(spec: SpecRead): string {
+  const seen = new Set<number>()
+  const lines: string[] = []
+  for (const sub of spec.subIssues.toSorted((a, b) => a.number - b.number)) {
+    const pull = sub.pullRequest
+    if (pull === null || seen.has(pull.number)) continue
+    seen.add(pull.number)
+    lines.push(`- #${pull.number} ${pull.title} (closes #${sub.number})`.trim())
+  }
+  return [
+    "Every ticket of this spec is done, so the service closes it.",
+    "",
+    lines.length === 0
+      ? "No merged pull request closed these tickets."
+      : `Merged pull requests:\n\n${lines.join("\n")}`,
+  ].join("\n")
+}
+
+async function store(
+  deps: SpecCloseDeps,
+  list: TicketList,
+  state: SpecCloseState,
+  note: string | null,
+): Promise<void> {
+  if (list.specClose === state && list.specCloseNote === note) return
+  await setSpecClose(deps.db, list.id, state, note)
+}
+
+// One list.
+async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
+  const { github, log } = deps
+  const { repository, specIssue } = list
+  let spec: SpecRead | null
+  try {
+    spec = await github.readSpec(repository, specIssue)
+  } catch (error) {
+    log(
+      `The service could not read spec #${specIssue} of ${repository}: ${describe(error)}`,
+    )
+    return
+  }
+  if (spec === null) {
+    const note = `Spec #${specIssue} stays open: GitHub has no such issue.`
+    await store(deps, list, "kept", note)
+    log(note)
+    return
+  }
+  // Closed by hand, or by an earlier list of the same spec: nothing to write.
+  if (spec.state === "CLOSED") {
+    await store(deps, list, "closed", null)
+    return
+  }
+  const why = keepReason(spec, specIssue)
+  if (why !== null) {
+    await store(deps, list, "kept", why)
+    log(why)
+    return
+  }
+
+  try {
+    if (list.specClose !== "commented") {
+      await github.comment(repository, specIssue, closeComment(spec))
+      await store(deps, list, "commented", null)
+      list = { ...list, specClose: "commented", specCloseNote: null }
+    }
+    await github.close(repository, specIssue)
+    await store(deps, list, "closed", null)
+  } catch (error) {
+    if (error instanceof SpecWriteDenied) {
+      // The comment is not posted when the state is not `commented`, so the
+      // next tick posts it. A `commented` state keeps its mark.
+      const message = permissionMessage(specIssue)
+      await store(
+        deps,
+        list,
+        list.specClose === "commented" ? "commented" : "blocked",
+        message,
+      )
+      log(message)
+      return
+    }
+    log(
+      `The service could not close spec #${specIssue} of ${repository}: ${describe(error)}`,
+    )
+  }
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Settles the spec issue of each closed list that has not settled it. A
+ * failure of one list goes to the log and leaves the next tick to try again.
+ * It throws only when the database fails.
+ */
+export async function settleSpecs(deps: SpecCloseDeps): Promise<void> {
+  for (const list of await listUnsettledSpecs(deps.db)) {
+    await settleOne(deps, list)
+  }
+}

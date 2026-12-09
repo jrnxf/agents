@@ -1350,6 +1350,11 @@ export type ApiTicketList = {
   answeredAt: string | null
   createdAt: string
   closedAt: string | null
+  // The close of the spec issue after the list ended. Null until tried.
+  specClose: {
+    state: "commented" | "closed" | "kept" | "blocked"
+    note: string | null
+  } | null
   tickets: ApiTicket[]
 }
 

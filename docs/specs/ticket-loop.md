@@ -357,11 +357,20 @@ The owner does these steps. `docs/host.md` gets them.
 | Issue settings | Not read | Sub-issues and issue dependencies on |
 | The App | One App on all repositories of the owner | Contents (write), Pull requests (write), Issues (read), Checks (read). No install step for `jrnxf/kb` |
 | The label proof | Not done | With an App token, add and remove a label on a test issue. If it fails, the App needs Issues (write), or the owner moves the labels |
+| The spec close | The spec stays open at 3/3 | When a list ends and every sub-issue of its spec closed as completed, the service adds one comment that lists the merged pull requests and closes the spec as completed. The label stays. A spec with a sub-issue that is open, not planned or a duplicate stays open, and the console says why. See "The spec close" below |
 | App env names | Clash (App env names) | One App, one set: `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The event watcher asks for read-only tokens (narrow token) |
 | `main` | Required check `test`, no force-push, no delete. No required pull request | Add: a pull request is required. Turn on "Delete head branches" |
 | CI | `test.yml`, `contents: read`, no secret | No change. Check the Workers Builds preview for an `agent/*` branch: what it deploys, and where |
 | Sandbox | The coding agent image | The network level of the repository (coding agent spec 6.15). `limited`, the default, reaches the npm registry, where the Claude Code CLI comes from. Playwright's browser download is from another host, which only `full` reaches, and only when the `maxNetwork` of the agent allows it. No data says which level the pilot needs |
 | `CLAUDE.md` | `@AGENTS.md`, no check command | Name the check commands: `bun test`, `bun run test:mod`, `bun run typecheck`, `bun run build` |
+
+### The spec close
+
+- The dispatcher calls `settleSpecs` (`platform/tickets/spec-close.ts`) at the start of each tick. It takes each closed list whose spec is not settled, reads the sub-issues of the spec, and decides.
+- The state is on the list (`spec_close_state`, migration 0057): null (not tried), `commented` (the comment is posted, the close is not), `closed`, `kept`, `blocked`. `closed` and `kept` end the work. The others try again at the next tick. So a restart or a second tick adds no second comment and no second close.
+- The writes use the token of `pr.open` (Contents and Pull requests: write). GitHub lists "update an issue" and "create an issue comment" under Issues: write or Pull requests: write. No data says which one suffices for an App token. The first live close is the proof.
+- On a 403 the service logs "The App needs Issues (write) to close spec #N" once (the log of a tick drops a line that the last tick said), keeps the message in `spec_close_note`, and tries again at each tick. The owner adds Issues: write to the App, and the next tick closes the spec.
+- A spec with no sub-issue, or with more than 100, stays open.
 
 ## 10. Test strategy
 
