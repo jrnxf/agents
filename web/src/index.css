@@ -107,10 +107,10 @@
   @keyframes hash-target {
     0%,
     65% {
-      box-shadow: 0 0 0 3px var(--ring);
+      outline-color: var(--ring);
     }
     100% {
-      box-shadow: 0 0 0 3px transparent;
+      outline-color: transparent;
     }
   }
 
@@ -590,13 +590,15 @@
   }
 }
 
+/* An inset outline, so the clipped card shell around a blocker keeps it. */
 [data-hash-target] {
+  outline: 3px solid var(--ring);
+  outline-offset: -3px;
   animation: hash-target 2.4s ease-out both;
 }
 
 @media (prefers-reduced-motion: reduce) {
   [data-hash-target] {
     animation: none;
-    box-shadow: 0 0 0 3px var(--ring);
   }
 }
