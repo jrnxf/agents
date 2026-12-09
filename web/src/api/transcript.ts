@@ -9,7 +9,10 @@ import {
   minutesLabel,
   modelName,
   placeSteps,
+  sessionItems,
   timeLabel,
+  type ChatFile,
+  type PlacedItem,
   type RunView,
   type Turn,
 } from "@jrnxf/agents/chat/client"
@@ -311,18 +314,7 @@ export function runTurns(input: TranscriptInput): Turn[] {
  * A file that a message of the owner sent. `removed`: the sweep took its
  * bytes (spec 5.5). Only the first message of a run knows that.
  */
-export type SentFile = {
-  id: string
-  name: string
-  kind: "image" | "file"
-  bytes: number
-  removed?: true
-  /**
-   * An object URL of the image in this browser. A message that the service
-   * did not take yet shows the image from it, with no wait for the network.
-   */
-  preview?: string
-}
+export type SentFile = ChatFile
 
 /** The files of a message, as a field to spread. None gives no field. */
 function filesField(
@@ -373,13 +365,14 @@ export function buildTranscript(
   // removed steer is gone. A dropped steer stays, so the owner sees that
   // the model never got it. A held steer is in the session history, with
   // no answer: a Send now cut its turn during a tool call.
-  const shown = view.steers.filter(
-    (s) => s.status === "read" || s.status === "dropped" || s.status === "held",
-  )
-  const steersWhere = (at: (afterStep: number | null) => boolean) =>
-    shown
-      .filter((s) => at(s.afterStep))
-      .map((s): TranscriptItem => ({
+  const steers = view.steers
+    .filter(
+      (s) =>
+        s.status === "read" || s.status === "dropped" || s.status === "held",
+    )
+    .map((s): PlacedItem<TranscriptItem> => ({
+      afterStep: s.afterStep,
+      item: {
         type: "user",
         id: `steer-${s.id}`,
         text: s.text,
@@ -389,60 +382,47 @@ export function buildTranscript(
           : s.status === "held"
             ? { note: "Held. Send now stopped its turn during a tool call." }
             : {}),
-      }))
+      },
+    }))
   // A refused model request shows as one line after the turn of its step.
-  const refusalsWhere = (at: (afterStep: number | null) => boolean) =>
-    view.refusals.flatMap((r, index): TranscriptItem[] =>
-      at(r.afterStep)
-        ? [
-            {
-              type: "marker",
-              id: `refusal-${index}`,
-              text: `Model request refused · ${r.message}`,
-            },
-          ]
-        : [],
-    )
-
+  const refusals = view.refusals.map(
+    (r, index): PlacedItem<TranscriptItem> => ({
+      afterStep: r.afterStep,
+      item: {
+        type: "marker",
+        id: `refusal-${index}`,
+        text: `Model request refused · ${r.message}`,
+      },
+    }),
+  )
   // A start at another network level shows as one line where it started.
   // The line names the level that the run uses from there (M4 6.15).
-  const networksWhere = (at: (afterStep: number | null) => boolean) =>
-    view.networkChanges.flatMap((n, index): TranscriptItem[] =>
-      at(n.afterStep)
-        ? [
-            {
-              type: "marker",
-              id: `network-${index}`,
-              text: `The network level of this run is now ${n.to}. It was ${n.from}.`,
-            },
-          ]
-        : [],
-    )
+  const networks = view.networkChanges.map(
+    (n, index): PlacedItem<TranscriptItem> => ({
+      afterStep: n.afterStep,
+      item: {
+        type: "marker",
+        id: `network-${index}`,
+        text: `The network level of this run is now ${n.to}. It was ${n.from}.`,
+      },
+    }),
+  )
 
-  items.push(...steersWhere((after) => after === null))
-  items.push(...refusalsWhere((after) => after === null))
-  items.push(...networksWhere((after) => after === null))
-  let sawFailed = false
-  const turns = input.turns ?? runTurns(input)
-  for (const [i, turn] of turns.entries()) {
-    const first = turn.steps[0]?.step ?? 0
-    // A message after a step of this turn, or after a step the stream
-    // has not shown yet, sits after the turn.
-    const next = turns[i + 1]?.steps[0]?.step ?? Infinity
-    const inTurn = (after: number | null) =>
-      after !== null && after >= first && after < next
-    const failed = turn.steps.some((s) => s.step === failedStep)
-    sawFailed ||= failed
-    items.push({
-      type: "turn",
-      id: turn.id,
-      turn,
-      failedStep: failed ? failedStep : null,
-    })
-    items.push(...steersWhere(inTurn))
-    items.push(...refusalsWhere(inTurn))
-    items.push(...networksWhere(inTurn))
-  }
+  // A run of agents is one segment with one run of the model, and no
+  // session event of its own: its messages are steers.
+  const placed = sessionItems<TranscriptItem>({
+    segment: { id: run.id, view, items: [] },
+    live: state === "running" || state === "waiting",
+    now,
+    turns: input.turns ?? runTurns(input),
+    failedStep,
+    item: () => null,
+    extra: [...steers, ...refusals, ...networks],
+  })
+  items.push(...placed)
+  const sawFailed = placed.some(
+    (item) => item.type === "turn" && item.failedStep !== null,
+  )
 
   if (state === "failed" && !sawFailed && run.failureMessage !== null) {
     items.push({ type: "failure", id: "failure", message: run.failureMessage })
