@@ -73,7 +73,9 @@ export function closeComment(spec: SpecRead): string {
     const pull = sub.pullRequest
     if (pull === null || seen.has(pull.number)) continue
     seen.add(pull.number)
-    lines.push(`- #${pull.number} ${pull.title} (closes #${sub.number})`.trim())
+    // A zero width space after "@" stops a mention in a title from pinging.
+    const title = pull.title.replaceAll("@", "@\u200B")
+    lines.push(`- #${pull.number} ${title} (closes #${sub.number})`.trim())
   }
   return [
     "Every ticket of this spec is done, so the service closes it.",
@@ -110,7 +112,7 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
   if (spec === null) {
     const note = `Spec #${specIssue} stays open: GitHub has no such issue.`
     await store(deps, list, "kept", note)
-    log(note)
+    if (list.specCloseNote !== note) log(note)
     return
   }
   // Closed by hand, or by an earlier list of the same spec: nothing to write.
@@ -121,7 +123,8 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
   const why = keepReason(spec, specIssue)
   if (why !== null) {
     await store(deps, list, "kept", why)
-    log(why)
+    // A `kept` list is read again for a while, so say it once.
+    if (list.specCloseNote !== why) log(why)
     return
   }
 
@@ -144,7 +147,8 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
         list.specClose === "commented" ? "commented" : "blocked",
         message,
       )
-      log(message)
+      // The next ticks try again, so say it once.
+      if (list.specCloseNote !== message) log(message)
       return
     }
     log(

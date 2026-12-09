@@ -224,6 +224,30 @@ test("a 403 stores the permission message and keeps the spec open, and a later t
   expect((await getTicketList(db, id))?.specClose).toBe("closed")
 })
 
+test("a sub-issue that GitHub closes a moment after the list ended does not keep the spec open for good, and a 403 is logged once", async () => {
+  const id = await closedList(60)
+  const specs: Record<number, FakeSpec> = {
+    60: { subIssues: [done(61, 71), { number: 62, state: "OPEN" }] },
+  }
+  const github = settle(specs, 403)
+  await github.run()
+  expect((await getTicketList(db, id))?.specClose).toBe("kept")
+
+  specs[60] = { subIssues: [done(61, 71), done(62, 72)] }
+  await github.run()
+  expect((await getTicketList(db, id))?.specClose).toBe("blocked")
+  await github.run()
+  await github.run()
+  expect(
+    github.said.filter((line) => line === permissionMessage(60)),
+  ).toHaveLength(1)
+
+  // End it, so the lists of the next tests share no open work with it.
+  github.answer.status = 200
+  await github.run()
+  expect((await getTicketList(db, id))?.specClose).toBe("closed")
+})
+
 test("a 403 on the close after the comment posted keeps the comment and posts no second one", async () => {
   const id = await closedList(50)
   const writes = fakeIssueWriter()
