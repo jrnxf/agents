@@ -1,31 +1,24 @@
-// The watch of the dispatcher (ticket loop spec 5.1.1, 5.2.1). At each tick,
-// before the lists, it does two things with one shape read per repository:
+// The automatic propose (ticket loop spec 5.1.1). It finds each open spec
+// with the ready label from the owner, 1 or more open sub-issues, and no list
+// in any state, and proposes its open sub-issues in blocker order, through
+// the same code as `agents tickets propose`. Two paths lead here:
 //
-// 1. It finds each open spec with the ready label from the owner, 1 or more
-//    open sub-issues, and no list in any state. After 2 ticks in a row with
-//    the same open sub-issues, it proposes them in blocker order, through the
-//    same code as `agents tickets propose`.
-// 2. It checks each waiting label event of an `issueLabel` trigger whose
-//    label is also a ready label of the repository. After 2 ticks at which
-//    the issue stays lone, the run starts. An issue that gets a parent or
-//    sub-issues starts no run: the ticket loop owns it.
+// 1. The sub_issues webhook schedules `proposeSpec` 15s after the last change
+//    of the spec (platform/triggers/webhook.ts). It reads the spec once and
+//    proposes at once.
+// 2. Each dispatcher tick runs `watchTickets`, the fallback for a delivery
+//    that never came. It proposes a spec after 2 ticks in a row with the same
+//    open sub-issues.
 
 import {
-  dropLabelWait,
   dropSpecWatch,
-  listLabelWaits,
   listSpecWatches,
   refuseSpec,
   repositoriesWithOpenLists,
   seeSpec,
   specsWithLists,
-  tickLabelWait,
-  watchSpec,
-  type LabelWait,
 } from "../db/ticket-watches"
 import { ticketAgentOf, type Registry } from "../registry"
-import { RunRejectedError, type Executor } from "../runs/executor"
-import { deliver } from "../triggers/webhook"
 import { maxIssuesPerRead, type ShapeRead, type ShapesRead } from "./github"
 import { proposeTicketList, TicketReadError } from "./propose"
 import { readyLabelReason, readyLabels } from "./ready"
@@ -37,7 +30,7 @@ import type { NotificationChannel } from "../notify/channel"
 import type { TicketReader } from "./github"
 
 /**
- * The ticks in a row with no change before the service acts. Round 1 data
+ * The ticks in a row with no change before a tick proposes. Round 1 data
  * (2026-12-09): the 3 sub-issues of a spec came within 5s of each other, so
  * one tick can see a part of them. The next tick sees them all, and the one
  * after it confirms the set.
@@ -48,7 +41,6 @@ export type WatchDeps = {
   db: Db
   registry: Pick<Registry, "agents">
   reader: TicketReader
-  executor: Pick<Executor, "submit">
   ownerLogin: string
   channel?: NotificationChannel
   pickModel?: PickModel
@@ -56,12 +48,8 @@ export type WatchDeps = {
 }
 
 export type WatchReport = {
-  /** The lists that the service proposed at this tick. */
+  /** The lists that the service proposed. */
   proposed: TicketList[]
-  /** The label events whose run started at this tick. */
-  started: { agentId: string; repository: string; issueNumber: number }[]
-  /** The label events that start no run, as the issue is not lone now. */
-  dropped: { agentId: string; repository: string; issueNumber: number }[]
 }
 
 function describeError(error: unknown): string {
@@ -77,12 +65,11 @@ type Watched = {
   /** True for a repository that a tickets trigger names: a label scan. */
   scan: boolean
   numbers: Set<number>
-  waits: LabelWait[]
 }
 
 /** One tick of the watch. It throws only when the database fails. */
 export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
-  const report: WatchReport = { proposed: [], started: [], dropped: [] }
+  const report: WatchReport = { proposed: [] }
   const watched = new Map<string, Watched>()
   function entry(name: string): Watched {
     const key = name.toLowerCase()
@@ -93,7 +80,6 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
         label: ticketAgentOf(deps.registry, name)?.label ?? null,
         scan: false,
         numbers: new Set(),
-        waits: [],
       }
       watched.set(key, found)
     }
@@ -101,7 +87,8 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
   }
 
   // A tickets trigger with no repository names none to scan. Its specs come
-  // from the label events of an `issueLabel` trigger (spec 5.1.1).
+  // from the webhook: a sub_issues event or the label event of an
+  // `issueLabel` trigger (spec 5.1.1).
   for (const agent of deps.registry.agents()) {
     for (const trigger of agent.triggers) {
       if (trigger.kind !== "tickets") continue
@@ -112,15 +99,11 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
   for (const watch of watches) {
     entry(watch.repository).numbers.add(watch.specIssue)
   }
-  for (const wait of await listLabelWaits(deps.db)) {
-    const found = entry(wait.repository)
-    found.numbers.add(wait.issueNumber)
-    found.waits.push(wait)
-  }
   if (watched.size === 0) return report
 
   const openLists = await repositoriesWithOpenLists(deps.db)
   for (const [key, repository] of watched) {
+    if (repository.label === null) continue
     let read: ShapesRead
     try {
       read = await readShapes(deps.reader, repository)
@@ -130,15 +113,6 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
       )
       continue
     }
-    for (const wait of repository.waits) {
-      await checkWait(
-        deps,
-        wait,
-        read.issues.get(wait.issueNumber) ?? null,
-        report,
-      )
-    }
-    if (repository.label === null) continue
     const watchedHere = watches
       .filter((watch) => watch.repository === key)
       .map((watch) => watch.specIssue)
@@ -147,9 +121,52 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
       { key, label: repository.label, open: openLists },
       read,
       new Set(watchedHere),
+      { quiet: quietTicks },
       report,
     )
   }
+  return report
+}
+
+/**
+ * The propose that a sub_issues webhook scheduled: one read of the spec, and
+ * a list at once when it qualifies. The same checks as a tick apply, so a
+ * spec with a list in any state, or one that propose refused with the same
+ * sub-issues, gets no new list. It throws only when the database fails.
+ */
+export async function proposeSpec(
+  deps: WatchDeps,
+  spec: { repository: string; specIssue: number },
+): Promise<WatchReport> {
+  const report: WatchReport = { proposed: [] }
+  const found = ticketAgentOf(deps.registry, spec.repository)
+  if (found === undefined) return report
+  let read: ShapesRead
+  try {
+    read = await readShapes(deps.reader, {
+      name: spec.repository,
+      label: found.label,
+      scan: false,
+      numbers: new Set([spec.specIssue]),
+    })
+  } catch (error) {
+    deps.log(
+      `The propose of ${spec.repository}#${spec.specIssue} could not read the spec: ${describeError(error)}. The next tick tries again.`,
+    )
+    return report
+  }
+  await checkSpecs(
+    deps,
+    {
+      key: spec.repository.toLowerCase(),
+      label: found.label,
+      open: await repositoriesWithOpenLists(deps.db),
+    },
+    read,
+    new Set([spec.specIssue]),
+    { quiet: 0 },
+    report,
+  )
   return report
 }
 
@@ -178,78 +195,6 @@ async function readShapes(
   return read
 }
 
-// A waiting label event: drop it when the issue is not lone now, and start
-// its run after the quiet ticks.
-async function checkWait(
-  deps: WatchDeps,
-  wait: LabelWait,
-  issue: ShapeRead | null,
-  report: WatchReport,
-): Promise<void> {
-  const name = `${wait.repository}#${wait.issueNumber}`
-  const drop = async (why: string) => {
-    deps.log(`The label of ${name} starts no run of ${wait.agentId}: ${why}`)
-    await dropLabelWait(deps.db, wait)
-    report.dropped.push({
-      agentId: wait.agentId,
-      repository: wait.repository,
-      issueNumber: wait.issueNumber,
-    })
-  }
-  if (!deps.registry.agents().some((agent) => agent.id === wait.agentId)) {
-    await drop("the agent is gone.")
-    return
-  }
-  if (issue === null || issue.state !== "OPEN") {
-    await drop("the issue is closed, or the App cannot read it.")
-    return
-  }
-  if (issue.parent !== null) {
-    await drop(`it is a sub-issue of #${issue.parent}, so the list runs it.`)
-    return
-  }
-  if (issue.subIssueCount > 0) {
-    // A spec: the automatic propose takes it from the next tick on.
-    await watchSpec(deps.db, wait.repository.toLowerCase(), wait.issueNumber)
-    await drop("it has sub-issues, so it is a spec.")
-    return
-  }
-  if ((await tickLabelWait(deps.db, wait)) < quietTicks) return
-  let outcome: Awaited<ReturnType<typeof deliver>>
-  try {
-    outcome = await deliver({
-      db: deps.db,
-      executor: deps.executor,
-      agentId: wait.agentId,
-      deliveryId: wait.deliveryId,
-      event: wait.event,
-      input: wait.input,
-      ...(wait.groupKey === null ? {} : { groupKey: wait.groupKey }),
-      issue: wait.issueNumber,
-      repository: wait.repository,
-      log: deps.log,
-    })
-  } catch (error) {
-    // The agent cannot run now (no env, or the service stops). The next
-    // tick tries again.
-    if (!(error instanceof RunRejectedError)) throw error
-    deps.log(
-      `The label run of ${name} could not start: ${describeError(error)}`,
-    )
-    return
-  }
-  // A busy delivery has a claim with no run yet. The next tick looks again.
-  if (outcome.kind === "busy") return
-  await dropLabelWait(deps.db, wait)
-  if (outcome.kind === "started") {
-    report.started.push({
-      agentId: wait.agentId,
-      repository: wait.repository,
-      issueNumber: wait.issueNumber,
-    })
-  }
-}
-
 // The open sub-issues of a spec that the service can propose, else null.
 function openSubIssues(
   issue: ShapeRead,
@@ -268,6 +213,8 @@ async function checkSpecs(
   repository: { key: string; label: string; open: Set<string> },
   read: ShapesRead,
   watched: ReadonlySet<number>,
+  /** The quiet ticks that a set of sub-issues needs. */
+  wait: { quiet: number },
   report: WatchReport,
 ): Promise<void> {
   const { db } = deps
@@ -297,7 +244,7 @@ async function checkSpecs(
       continue
     }
     const watch = await seeSpec(db, key, specIssue, subIssues)
-    if (watch.quietTicks < quietTicks || watch.refusal !== null) continue
+    if (watch.quietTicks < wait.quiet || watch.refusal !== null) continue
     // The read holds the first sub-issues only.
     if (issue.subIssueCount > issue.subIssues.length) {
       await refuse(

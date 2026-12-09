@@ -1,13 +1,11 @@
-// The queries of the automatic propose (ticket loop spec 5.1.1) and of the
-// wait of an `issueLabel` start (spec 5.2.1). The dispatcher in
-// platform/tickets/watch.ts calls them at each tick.
+// The queries of the automatic propose (ticket loop spec 5.1.1). The
+// sub_issues webhook schedules a propose, and platform/tickets/watch.ts
+// reads and writes the watches at each tick and at each scheduled propose.
 
 import { and, eq, inArray, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
-import { issueLabelWaits, ticketLists, ticketSpecWatches } from "./schema"
-
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import { runs, ticketLists, ticketSpecWatches } from "./schema"
 
 export type SpecWatch = {
   repository: string
@@ -161,85 +159,59 @@ export async function repositoriesWithOpenLists(db: Db): Promise<Set<string>> {
   return new Set(rows.map((row) => row.repository))
 }
 
-export type LabelWait = {
-  agentId: string
-  deliveryId: string
-  /** `owner/name`, as the event spells it. */
-  repository: string
-  issueNumber: number
-  event: string | null
-  input: Json
-  groupKey: string | null
-  /** The ticks in a row at which the issue was lone. */
-  quietTicks: number
-}
+/** The queue task of a propose that a webhook scheduled. */
+export const proposeTask = "tickets:propose"
 
-type WaitRow = typeof issueLabelWaits.$inferSelect
+/** The payload of a `proposeTask` job. */
+export type ProposeJob = { repository: string; specIssue: number }
 
-function toWait(row: WaitRow): LabelWait {
-  return {
-    agentId: row.agentId,
-    deliveryId: row.deliveryId,
-    repository: row.repository,
-    issueNumber: row.issueNumber,
-    event: row.event,
-    input: row.input as Json,
-    groupKey: row.groupKey,
-    quietTicks: row.quietTicks,
-  }
-}
-
-/** Stores a label event that waits. A repeat of the delivery changes nothing. */
-export async function insertLabelWait(
+/**
+ * Schedules the propose of one spec `delayMs` from now. The job key is the
+ * spec, in the `replace` mode of the queue: a second call before the job
+ * runs moves its time, so a burst of changes gives one propose after the
+ * last one (a debounce). A call while the job runs adds a new job.
+ */
+export async function scheduleSpecPropose(
   db: Db,
-  wait: Omit<LabelWait, "quietTicks">,
+  job: ProposeJob,
+  delayMs: number,
 ): Promise<void> {
-  await run(db.orm.insert(issueLabelWaits).values(wait).onConflictDoNothing())
-}
-
-/** Every label event that waits, the oldest first. */
-export async function listLabelWaits(db: Db): Promise<LabelWait[]> {
-  const rows = await run(
-    db.orm
-      .select()
-      .from(issueLabelWaits)
-      .orderBy(issueLabelWaits.createdAt, issueLabelWaits.deliveryId),
+  const key = `${proposeTask}:${job.repository}#${job.specIssue}`
+  await run(
+    db.orm.execute(
+      sql`SELECT graphile_worker.add_job(
+        ${proposeTask},
+        ${JSON.stringify(job)}::json,
+        run_at := now() + ${`${delayMs} milliseconds`}::interval,
+        max_attempts := 1,
+        job_key := ${key},
+        job_key_mode := 'replace'
+      )`,
+    ),
   )
-  return rows.map(toWait)
 }
 
-/** Adds 1 quiet tick, and returns the new count. */
-export async function tickLabelWait(
+/**
+ * The live runs (queued, running or waiting) that a webhook started on the
+ * issue, the oldest first. GitHub names are not case-sensitive.
+ */
+export async function liveIssueRuns(
   db: Db,
-  wait: Pick<LabelWait, "agentId" | "deliveryId">,
-): Promise<number> {
-  const [row] = await run(
+  repository: string,
+  issueNumber: number,
+): Promise<{ id: string; agentId: string; number: number }[]> {
+  return run(
     db.orm
-      .update(issueLabelWaits)
-      .set({ quietTicks: sql`${issueLabelWaits.quietTicks} + 1` })
+      .select({ id: runs.id, agentId: runs.agentId, number: runs.number })
+      .from(runs)
       .where(
         and(
-          eq(issueLabelWaits.agentId, wait.agentId),
-          eq(issueLabelWaits.deliveryId, wait.deliveryId),
+          sql`lower(${runs.repository}) = ${repository.toLowerCase()}`,
+          eq(runs.issueNumber, issueNumber),
+          eq(runs.triggerKind, "webhook"),
+          inArray(runs.state, ["queued", "running", "waiting"]),
         ),
       )
-      .returning({ quietTicks: issueLabelWaits.quietTicks }),
-  )
-  return row?.quietTicks ?? 0
-}
-
-export async function dropLabelWait(
-  db: Db,
-  wait: Pick<LabelWait, "agentId" | "deliveryId">,
-): Promise<void> {
-  await run(
-    db.orm
-      .delete(issueLabelWaits)
-      .where(
-        and(
-          eq(issueLabelWaits.agentId, wait.agentId),
-          eq(issueLabelWaits.deliveryId, wait.deliveryId),
-        ),
-      ),
+      .orderBy(runs.createdAt),
   )
 }

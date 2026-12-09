@@ -269,7 +269,6 @@ describe("the puller", () => {
     const state = harness.puller.state()
     expect(state.status === "on" && state.lastHour).toEqual({
       started: 1,
-      waiting: 0,
       repeat: 1,
       ignored: 1,
       rejected: 3,

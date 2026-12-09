@@ -9,8 +9,8 @@
 //
 // The move of a claim at the end of its run is in ../db/approvals.ts
 // (`endRun`), and the retry of the owner is in ./retry.ts. Each tick first
-// runs the watch of ./watch.ts: the automatic propose of a labeled spec
-// (spec 5.1.1) and the wait of an `issueLabel` start (spec 5.2.1).
+// runs the watch of ./watch.ts: the fallback of the automatic propose of a
+// labeled spec (spec 5.1.1), for a sub_issues delivery that never came.
 
 import {
   claimTicket,
@@ -87,8 +87,7 @@ export type DispatchDeps = {
   db: Db
   registry: Pick<Registry, "agents">
   reader: TicketReader
-  /** `submit` starts the run of a label event that waited (spec 5.2.1). */
-  executor: Pick<Executor, "submitWith" | "submit">
+  executor: Pick<Executor, "submitWith">
   /** The login whose add of the ready label counts (`GITHUB_OWNER_LOGIN`). */
   ownerLogin: string
   /** With none, push is off and the console shows the claims and cards. */
@@ -113,7 +112,7 @@ export type DispatchReport = {
   closed: string[]
   /** The repositories whose read failed. The next tick reads them again. */
   failed: string[]
-  /** The lists that the watch proposed, and the label runs it started. */
+  /** The lists that the watch proposed. */
   watch: WatchReport
 }
 
@@ -188,7 +187,6 @@ export async function dispatchTickets(
       db,
       registry: deps.registry,
       reader,
-      executor: deps.executor,
       ownerLogin: deps.ownerLogin,
       ...(deps.channel === undefined ? {} : { channel: deps.channel }),
       ...(deps.pickModel === undefined ? {} : { pickModel: deps.pickModel }),

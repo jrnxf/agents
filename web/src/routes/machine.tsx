@@ -412,9 +412,8 @@ function Updated({ at }: { at: number }) {
 
 /**
  * The outcomes of a message of the relay, in the order of the bar. Started,
- * waiting, repeat and ignored are normal: a waiting label starts its run at a
- * later tick, a repeat is a delivery that came two times, and an ignored
- * event is one that the agent does not want. The other three
+ * repeat and ignored are normal: a repeat is a delivery that came two times,
+ * and an ignored event is one that the agent does not want. The other three
  * are problems, and all three have the amber of a state that needs a look.
  */
 const RELAY_OUTCOMES: {
@@ -423,7 +422,6 @@ const RELAY_OUTCOMES: {
   fill: string
 }[] = [
   { kind: "started", problem: false, fill: "bg-foreground/75" },
-  { kind: "waiting", problem: false, fill: "bg-foreground/50" },
   { kind: "repeat", problem: false, fill: "bg-foreground/25" },
   { kind: "ignored", problem: false, fill: "bg-foreground/25" },
   { kind: "rejected", problem: true, fill: "bg-attn" },
