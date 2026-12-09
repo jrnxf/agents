@@ -1,0 +1,46 @@
+# 0005: The chat parts ship as shadcn registry items from their place in the web app
+
+Status: proposed on 2026-12-08. A throwaway base-vega Vite app installed the three items, and its type check and build passed on 2026-12-08.
+
+## Question
+
+A second host app shows a chat session with the same transcript and composer as the run page of Agents. Each app has its own `components/ui` and its own shadcn style (Agents is base-nova). How does the second app get the parts, with no copy that someone keeps by hand?
+
+## Decision
+
+The parts are three shadcn registry items in `registry.json` at the root. The source of each item is the file that the Agents web app imports, at the path where a host installs it.
+
+| Item | Files | What it holds |
+| --- | --- | --- |
+| `chat-elements` | `web/src/components/ai/*`, two hooks | The AI Elements, with the theme tokens and utilities of the chat in `cssVars` and `css` |
+| `chat-transcript` | `web/src/components/chat/*`, apart from the composer | Turns, steps, tool calls, messages, code, diff and terminal blocks, markers and the approval card |
+| `chat-composer` | `web/src/components/chat/composer*.tsx` | The text box, the attachments slot, the send and cancel buttons, and the queue |
+
+- A part takes the state of the chat client (`@jrnxf/agents/chat/client`) as props. It never calls the stream hook and never knows a URL.
+- A part imports `@/components/ui/*` as each shadcn app does, and the item lists those ui items in `registryDependencies`. So each host gets them in its own style.
+- The two items above `chat-elements` list it as `@agents/chat-elements`. A host sets `"registries": { "@agents": "<the build folder>/{name}.json" }` in `components.json`. shadcn 4.23.1 reads an absolute path or a URL there, not a relative path.
+- What only Agents has stays in `web/src/components/run/`. It reaches the parts through these seams:
+  - `renderers` of `Transcript`: a part for each kind of item that the host adds, by its `type`. Agents adds its pull request row and its failure row.
+  - `failure` of `Transcript`: a `TurnFailure` that says what shows at the failed step and after it. Agents gives its failure view and its retry card.
+  - `card` of `ApprovalControlsContext`: a card of the host for approvals of its own kind. Agents gives its pull request review card.
+  - The `can`-style props of section 2 of the session contract. A missing function hides a control. A session that cannot do it now turns the control off.
+- The `chat-wall` lint rule keeps each file of an item to what each host has. It reads `registry.json`, and it reports a file in a folder of the parts that no item lists.
+- `bun run registry:build` builds the item JSON into `dist/registry/`. Preflight runs it, so a broken `registry.json` fails the check.
+
+A host installs the items so:
+
+1. Install `@jrnxf/agents` at the version of the checkout. The parts import its chat doors.
+2. In a checkout of this repository at that version, run `bun run registry:build`.
+3. In the host, set the `@agents` registry to the absolute path of `dist/registry/{name}.json`.
+4. Run `bunx shadcn add <path>/chat-transcript.json <path>/chat-composer.json`.
+
+## Options that lost
+
+- **A `registry/` folder at the root, with the web app on an alias to it.** The web app then needs a new path alias in Vite, in its tsconfig and in the lint rules. The import paths in the source differ from the paths in a host, so the source is not what a host gets.
+- **Built item JSON in git, or in the npm package.** The JSON holds each file again. Every change to a part then needs a build and a commit of the copy, and a check that the two agree. A host also cannot point a registry at `node_modules` by a relative path.
+- **One item that holds every part.** A host that wants the transcript alone then gets the composer too.
+
+## Consequences
+
+- A change to a part changes the run page of Agents and each host at the next install. The screenshots of the run page are the check for Agents. The throwaway install is the check for a host.
+- A ui part that Agents changed for itself cannot carry a part of an item. The "Latest" pill of the conversation moved from `ui/message-scroller` into `ConversationScrollButton` for this reason.
