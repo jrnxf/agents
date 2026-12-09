@@ -109,6 +109,39 @@ describe("reduceSessionView", () => {
     expect(byText.sending.map((draft) => draft.id)).toEqual(["d1", "d2"])
   })
 
+  // Bug: after a reset, a queued draft that already took its sent draft
+  // takes a second sent draft of the same text, which then never shows as
+  // sending.
+  test("one queued draft across a reset takes only one sent draft", () => {
+    const queued = frame({
+      type: "session",
+      ...idle,
+      queued: [{ id: "q1", text: "hi" }],
+    })
+    const view = play([
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      { type: "sent", draft: { id: "d2", text: "hi" } },
+      queued,
+      frame({ type: "reset" }),
+      queued,
+    ])
+    expect(view.sending.map((draft) => draft.id)).toEqual(["d2"])
+  })
+
+  // Bug: a queued draft that leaves the queue with no message (the owner
+  // removed it) keeps a later sent draft of the same text in "sending" for
+  // ever.
+  test("a queued draft that left the queue with no message does not hold a later draft of its text", () => {
+    const view = play([
+      { type: "sent", draft: { id: "d1", text: "hi" } },
+      frame({ type: "session", ...idle, queued: [{ id: "q1", text: "hi" }] }),
+      frame({ type: "session", ...idle, queued: [] }),
+      { type: "sent", draft: { id: "d2", text: "hi" } },
+      event("5", { type: "user.message", text: "hi" }),
+    ])
+    expect(view.sending).toEqual([])
+  })
+
   // Bug: after the host rewrites the history, the page shows the old steps
   // under the new ones.
   test("a reset clears the history and keeps the drafts that wait", () => {

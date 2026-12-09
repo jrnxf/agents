@@ -12,7 +12,6 @@ import {
   type ApiToolOutput,
   type Cursor,
   type Draft,
-  type QueuedDraft,
   type SessionEvent,
   type SessionFrame,
   type SessionInfo,
@@ -70,10 +69,10 @@ export type SessionView = {
    */
   sending: Draft[]
   /**
-   * The queued drafts that took a sent draft away. When one comes back as a
-   * user message, it takes no other sent draft.
+   * The ids of the queued drafts of the last `session` frame. A reset keeps
+   * them, so a queued draft takes a sent draft only once.
    */
-  queuedSent: QueuedDraft[]
+  queuedIds: string[]
 }
 
 export function initialSessionView(): SessionView {
@@ -84,7 +83,7 @@ export function initialSessionView(): SessionView {
     live: false,
     clockOffsetMs: 0,
     sending: [],
-    queuedSent: [],
+    queuedIds: [],
   }
 }
 
@@ -112,16 +111,6 @@ export function isSentDraft(
   return message.draftId === undefined
     ? message.text === draft.text
     : message.draftId === draft.id
-}
-
-/** True when two messages of the stream are the same message. */
-function isSameMessage(
-  a: { text: string; draftId?: string },
-  b: { text: string; draftId?: string },
-): boolean {
-  return a.draftId !== undefined && b.draftId !== undefined
-    ? a.draftId === b.draftId
-    : a.text === b.text
 }
 
 /** The sent drafts less the first one that this message is. */
@@ -175,11 +164,11 @@ function reduceFrame(
   switch (frame.type) {
     case "reset":
       // The history changed: the page starts again from nothing. The drafts
-      // that wait, and the queued drafts that took one, stay.
+      // that wait, and the ids of the queue, stay.
       return {
         ...initialSessionView(),
         sending: view.sending,
-        queuedSent: view.queuedSent,
+        queuedIds: view.queuedIds,
       }
     case "live": {
       const next = view.live ? view : { ...view, live: true }
@@ -192,22 +181,16 @@ function reduceFrame(
       const { type: _, ...session } = frame
       // Each frame gives the whole queue. Only a queued draft that is new
       // since the last frame takes a sent draft away, so two sent drafts of
-      // the same text do not both go for one queued draft. After a reset,
-      // the queued drafts that took one are not new.
-      const before = new Set(
-        [...(view.session?.queued ?? []), ...view.queuedSent].map(
-          (queued) => queued.id,
-        ),
-      )
-      let { sending, queuedSent } = view
+      // the same text do not both go for one queued draft, also across a
+      // reset. A draft that left the queue is not remembered, so a host that
+      // gives a new draft the id of an old one still takes its sent draft.
+      const before = new Set(view.queuedIds)
+      let { sending } = view
       for (const queued of session.queued) {
-        if (before.has(queued.id)) continue
-        const left = withoutSent(sending, queued)
-        if (left === sending) continue
-        sending = left
-        queuedSent = [...queuedSent, queued]
+        if (!before.has(queued.id)) sending = withoutSent(sending, queued)
       }
-      return { ...view, session, sending, queuedSent }
+      const queuedIds = session.queued.map((queued) => queued.id)
+      return { ...view, session, sending, queuedIds }
     }
     case "clock": {
       if (at === undefined) return view
@@ -239,15 +222,13 @@ function reduceFrame(
           { event, afterStep: lastMainStep(segment.view) },
         ],
       }))
-      if (!isUserMessage(event)) return next
-      // A queued draft that took its sent draft takes no second one when it
-      // comes as a message.
-      const queued = next.queuedSent.findIndex((draft) =>
-        isSameMessage(draft, event),
-      )
-      return queued === -1
+      // A message with a draft id takes only that draft, so a queued draft
+      // that took its sent draft takes no second one when it comes as a
+      // message. A message with no draft id takes the first sent draft of
+      // its text.
+      return isUserMessage(event)
         ? { ...next, sending: withoutSent(next.sending, event) }
-        : { ...next, queuedSent: next.queuedSent.toSpliced(queued, 1) }
+        : next
     }
     case "delta": {
       const data: ApiRunDelta | ApiToolOutput =
