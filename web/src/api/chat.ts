@@ -8,7 +8,9 @@ import {
   type RunView,
   type StreamStep,
 } from "@jrnxf/agents/chat/client"
+import { SessionGoneError } from "@jrnxf/agents/chat/protocol"
 
+import { ApiRequestError } from "./client"
 import {
   buildTranscript,
   type ChatPullRequest,
@@ -188,10 +190,18 @@ function pastItems(part: ChatPart, retriedAbove: boolean): TranscriptItem[] {
 }
 
 /**
+ * An earlier run of the chat with no part yet: it loads now, or it failed to
+ * load after its tries. A run that the service no longer has is in neither.
+ */
+export type MissingRun = "loading" | "failed"
+
+/**
  * The transcript of the run of the screen with the runs of its chat before
  * it. `chain` lists the runs of the chat in the order of creation, and `parts`
  * holds the row and the items of each run up to the run of the screen. A run
- * of the chain with no part yet is left out.
+ * of the chain with no part holds its place by its state in `missing`: a
+ * skeleton while it loads, or a line that says it could not load. A run in
+ * neither is left out.
  */
 export function chatTranscript(input: {
   chain: readonly ApiChainRun[]
@@ -199,23 +209,38 @@ export function chatTranscript(input: {
   tip: string | null
   runId: string
   parts: ReadonlyMap<string, ChatPart>
+  missing?: ReadonlyMap<string, MissingRun>
   now: number
 }): TranscriptItem[] {
-  const { chain, tip, runId, parts, now } = input
+  const { chain, tip, runId, parts, missing, now } = input
   const current = parts.get(runId)
   if (current === undefined) return []
   const at = chain.findIndex((entry) => entry.id === runId)
   // A run from before the chain, or a chain that the API did not send.
   if (at === -1) return current.items
-  const shown = chain
-    .slice(0, at + 1)
-    .flatMap((entry) => parts.get(entry.id) ?? [])
+  const before = chain.slice(0, at + 1)
+  const shown = before.flatMap((entry) => parts.get(entry.id) ?? [])
   const pr = chatPullRequest(shown)
   const items: TranscriptItem[] = []
-  for (const [index, part] of shown.entries()) {
+  for (const entry of before) {
+    const part = parts.get(entry.id)
+    if (part === undefined) {
+      const state = missing?.get(entry.id)
+      if (state === "loading") {
+        items.push({ type: "loading", id: `${entry.id}:loading` })
+      } else if (state === "failed") {
+        items.push({
+          type: "marker",
+          id: `${entry.id}:missing`,
+          text: `Run #${entry.number} could not load. Reload to try again.`,
+          link: { runId: entry.id, number: entry.number },
+        })
+      }
+      continue
+    }
     const { run } = part
     const own = run.id === runId
-    if (index > 0 && run.trigger.kind === "followup") {
+    if (items.length > 0 && run.trigger.kind === "followup") {
       items.push({
         type: "marker",
         id: own ? "followup" : `${run.id}:followup`,
@@ -266,6 +291,27 @@ export function earlierRuns(
 ): string[] {
   const at = chain.findIndex((entry) => entry.id === runId)
   return at === -1 ? [] : chain.slice(0, at).map((entry) => entry.id)
+}
+
+/**
+ * What the page has of an earlier run, from the read of its row and the read
+ * of its events: both, or why it has no part. "gone" when the service no
+ * longer has the run (a 4xx), so the run is left out. Each read tries again
+ * a few times by itself, so an error here is final until a reload.
+ */
+export function earlierRunOf(
+  row: { data: ApiRun | undefined; error: unknown },
+  events: { data: RunView | undefined; error: unknown },
+): { run: ApiRun; view: RunView } | MissingRun | "gone" {
+  if (row.data !== undefined && events.data !== undefined) {
+    return { run: row.data, view: events.data }
+  }
+  const rowGone =
+    row.error instanceof ApiRequestError &&
+    row.error.status >= 400 &&
+    row.error.status < 500
+  if (rowGone || events.error instanceof SessionGoneError) return "gone"
+  return row.error != null || events.error != null ? "failed" : "loading"
 }
 
 const pastParts = new WeakMap<RunView, ChatPart>()

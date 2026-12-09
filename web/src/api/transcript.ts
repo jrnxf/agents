@@ -81,6 +81,8 @@ export type TranscriptItem =
   | { type: "failure"; id: string; message: string }
   /** The pull request of the chat, after the run that opened it. */
   | { type: "pr"; id: string; pr: ChatPullRequest }
+  /** An earlier run of the chat that loads now: a skeleton holds its place. */
+  | { type: "loading"; id: string }
 
 /**
  * The pull request of a chat (interactive session spec 5.8). A follow-up adds

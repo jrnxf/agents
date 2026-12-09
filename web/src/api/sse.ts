@@ -78,9 +78,11 @@ export function cachedChain(client: QueryClient, chain: string): ChainRuns {
 }
 
 /**
- * The session of one chat: its runs as one stream. Each run is a segment of
- * the view. The subscription goes on with each new run of the chat, so the
- * caller keys the component that uses it by the chat.
+ * The session of one chat: its runs as one stream, from the newest run on.
+ * Each run is a segment of the view. The subscription goes on with each new
+ * run of the chat, so the caller keys the component that uses it by the
+ * chat. The page reads the runs before the newest on its own
+ * (`endedRunQuery`).
  */
 export function useChatSession(chain: string): {
   view: SessionView
