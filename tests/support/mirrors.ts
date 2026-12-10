@@ -56,11 +56,17 @@ export function fakeMirrors(
  */
 export function untilStopped(signal: AbortSignal | undefined): Promise<never> {
   return new Promise((_resolve, reject) => {
-    if (signal?.aborted === true) {
+    // With no signal nothing can stop it, and the test would hang until its
+    // timeout with no word on why.
+    if (signal === undefined) {
+      reject(new Error("untilStopped needs an AbortSignal"))
+      return
+    }
+    if (signal.aborted) {
       reject(signal.reason)
       return
     }
-    signal?.addEventListener("abort", () => reject(signal.reason), {
+    signal.addEventListener("abort", () => reject(signal.reason), {
       once: true,
     })
   })
