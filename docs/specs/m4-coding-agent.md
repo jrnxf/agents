@@ -346,15 +346,15 @@ One small interface in `platform/sandbox/`. Only this module starts Podman.
 
 | Call | Purpose |
 |---|---|
-| `create(run, spec)` | Make the volume and the container of a run, from the image and the limits of the definition |
-| `start(run)`, `stop(run)` | Start the container again after a wait or a reboot. Stop it and keep the volume |
+| `create(run, spec)` | Make the volume, the scratch volume and the container of a run, from the image and the limits of the definition |
+| `start(run)`, `stop(run)` | Start the container again after a wait or a reboot. Stop it and keep the volume and the scratch volume |
 | `exec(run, callId, command, limits)` | Start one command detached, with a record under `/work/logs/<callId>` |
 | `status(run, callId)` | The state of that command: running, ended with an exit code, or lost. Its output so far |
 | `kill(run, callId)` | Stop one command. With no `callId`: stop every command of the run |
 | `attach(run, command, env)` | Start one process with its standard input and output open to the service. The runner starts `claude` with it (F8, F28). `kill(run)` ends it too |
 | `readFile`, `writeFile` | Move bytes in and out, through standard input and output of an exec. Never a host path |
 | `copyVolume(from, to)` | For a retry from the failed step (6.5) |
-| `remove(run)` | Delete the container and the volume |
+| `remove(run)` | Delete the container, the scratch volume and the volume |
 | `list()` | Every container, volume and scratch volume with its prefix and the `agents.instance` label of this service, for the sweeper |
 
 Two implementations: `podman`, and `fake`, which keeps files in memory and plays scripted command results. The fake is what makes every test below the container level free (section 10).
