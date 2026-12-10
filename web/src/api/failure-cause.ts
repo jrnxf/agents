@@ -525,7 +525,7 @@ export function causeView(input: CauseInput): CauseView {
       const parts = [
         // The raw error of this limit says only "exited with code 137".
         record?.limit === "run_memory"
-          ? `The kernel killed \`claude\` ${at}, because the sandbox was at its memory limit.`
+          ? `The kernel killed claude ${at}, because the sandbox was at its memory limit.`
           : "",
         use === null
           ? `${cap(name)} is at its limit.`
@@ -587,7 +587,10 @@ export function causeView(input: CauseInput): CauseView {
           ? "The agent gave no valid result"
           : cause.layer === "platform"
             ? "The service failed the run"
-            : `${cap(layer.name)} rejected ${layer.rejects}`
+            : cause.layer === "sandbox" && step !== null
+              ? // A failure at a step is the process, not the start.
+                "The claude process failed in the sandbox"
+              : `${cap(layer.name)} rejected ${layer.rejects}`
       say = `${subject} ${got} ${at}.${statusText ? ` ${statusText}` : ""}${kept}`
       fix = [
         "Read the raw error and the last message of the agent.",
