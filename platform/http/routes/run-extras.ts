@@ -46,6 +46,7 @@ function runPick(
   if (pick === undefined) return null
   return {
     reason: pick.reason,
+    router: pick.routerModel,
     fallback: pick.fallback,
     overridden: pick.overridden,
   }
