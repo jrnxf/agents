@@ -85,7 +85,7 @@ describe("causeView", () => {
     })
 
     expect(memory.title).toBe("The memory of this sandbox is at its limit")
-    expect(memory.say).toContain("killed `claude` at step 107")
+    expect(memory.say).toContain("killed claude at step 107")
     expect(memory.say).toContain("2048 MB of 2048 MB")
     expect(memory.fix[0]).toBe(
       "Raise `workspace.limits.memoryMb` in the agent file.",
