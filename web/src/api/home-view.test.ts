@@ -230,6 +230,37 @@ describe("homeAgentRow", () => {
     expect(row.next).toBe("When an approved ticket is ready")
   })
 
+  // The bugs: two webhook sources said "Webhook and 1 more", and a webhook
+  // beside tickets named only the delivery as the next run.
+  test("event triggers count once for each kind, and mixed kinds name no one kind", () => {
+    const hook = (source: string) => ({
+      kind: "webhook" as const,
+      source,
+      signatureHeader: "x-signature",
+      deliveryIdHeader: "x-delivery",
+      checksInput: false,
+      issueLabel: null,
+    })
+    const tickets = {
+      kind: "tickets" as const,
+      repositories: null,
+      openPullRequestsWithoutCard: [],
+    }
+    const twoHooks = homeAgentRow(
+      agent({ triggers: [hook("a"), hook("b")] }),
+      none,
+    )
+    expect(twoHooks.trigger.label).toBe("Webhook")
+    expect(twoHooks.next).toBe("On the next delivery")
+
+    const mixed = homeAgentRow(
+      agent({ triggers: [hook("a"), hook("b"), tickets] }),
+      none,
+    )
+    expect(mixed.trigger.label).toBe("Webhook and 1 more")
+    expect(mixed.next).toBe("On the next event")
+  })
+
   test("a live run takes the place of the next run", () => {
     const running = homeAgentRow(agent(), {
       ...none,
