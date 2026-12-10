@@ -13,7 +13,7 @@ Wave 1. Spec: [sandbox memory](../spec.md).
 
 ## Why
 
-The platform records no memory peak and no kill count. Run 17 showed only "exit code 137". The one hint for sandbox memory says "lower" (spec fact 7). Each later sizing choice must rest on a recorded number.
+The platform records no memory peak and no kill count. Run 17 showed only "exit code 137". The one hint for sandbox memory says "lower" (spec section 2). Each later sizing choice must rest on a recorded number.
 
 ## Acceptance check
 

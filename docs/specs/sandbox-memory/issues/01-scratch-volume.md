@@ -14,7 +14,7 @@ Mount `/tmp` of a sandbox from a second disk volume of the run, in place of the 
 
 ## Why
 
-`/tmp` is a tmpfs with no size, and the memory limit has no swap. Each file in `/tmp` is memory of the run (spec facts 3 and 4). The owner chose a volume of its own, not `TMPDIR` (decision 3).
+`/tmp` is a tmpfs with no size, and the memory limit has no swap. Each file in `/tmp` is memory of the run (spec section 2). The owner chose a volume of its own, not `TMPDIR` (an owner decision, spec section 3).
 
 ## Acceptance check
 

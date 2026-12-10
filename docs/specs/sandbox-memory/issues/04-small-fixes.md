@@ -9,8 +9,8 @@ Wave 1. Spec: [sandbox memory](../spec.md).
 
 ## Why
 
-1. In the sandbox the agent wrote a fake `systemd-run`, because `platform/repo/mirror.test.ts` calls it (spec fact 5).
-2. Lint fails with "Plugin name 'agents' is already registered" when a checkout holds worktrees (spec fact 9).
+1. In the sandbox the agent wrote a fake `systemd-run`, because `platform/repo/mirror.test.ts` calls it (spec section 2).
+2. Lint fails with "Plugin name 'agents' is already registered" when a checkout holds worktrees (spec section 2).
 
 ## Acceptance check
 

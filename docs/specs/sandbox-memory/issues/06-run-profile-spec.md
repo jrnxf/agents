@@ -12,7 +12,7 @@ Write `docs/specs/run-profile/spec.md`. Docs only.
 
 ## Why
 
-Today the limit belongs to the agent, and the agent downloads its own programs (spec facts 2 and 4). The limit, the image and the check command will belong to the repository (decision 4). This build writes only the spec.
+Today the limit belongs to the agent, and the agent downloads its own programs (spec section 2). The limit, the image and the check command will belong to the repository (an owner decision, spec section 3). This build writes only the spec.
 
 ## Acceptance check
 
