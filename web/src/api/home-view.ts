@@ -247,12 +247,13 @@ export function homeAgentRow(
   } else if (slot !== null) {
     next = slotLabel(slot, nowMs)
     nextSub = inWords(slot, nowMs)
+  } else if (event) {
+    // Events of more than one kind: no one of them comes first. A paused
+    // schedule does not stop an event trigger, so the event words come first.
+    next = events.length > 1 ? "On the next event" : event.next
+    nextSub = schedules.length > 0 ? `schedule paused, ${lastRun}` : lastRun
   } else if (schedules.length > 0) {
     next = "Paused"
-    nextSub = lastRun
-  } else if (event) {
-    // Events of more than one kind: no one of them comes first.
-    next = events.length > 1 ? "On the next event" : event.next
     nextSub = lastRun
   } else {
     next = "When you start it"

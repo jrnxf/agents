@@ -212,6 +212,28 @@ describe("homeAgentRow", () => {
     expect(row.nextSub).toBe("no run yet")
   })
 
+  // The bug: a paused schedule beside a webhook said "Paused", but each
+  // delivery still starts a run.
+  test("a paused schedule does not hide an event trigger", () => {
+    const row = homeAgentRow(
+      agent({
+        triggers: [
+          {
+            kind: "webhook",
+            source: null,
+            signatureHeader: "x-signature",
+            deliveryIdHeader: "x-delivery",
+            checksInput: false,
+            issueLabel: null,
+          },
+        ],
+      }),
+      { ...none, schedules: [schedule({ paused: true, nextRun: null })] },
+    )
+    expect(row.next).toBe("On the next delivery")
+    expect(row.nextSub).toBe("schedule paused, no run yet")
+  })
+
   // The bug: a ticket agent said "Manual start" and "When you start it".
   test("a ticket agent waits for a ready ticket, not for a start", () => {
     const row = homeAgentRow(
