@@ -94,7 +94,7 @@ Each test guards a named bug (`docs/testing.md`). The issue file of each task na
 
 ## 6. Done when
 
-1. The six code tasks of this repository are on `main`: tasks 01 to 04, 07 and 08. A wave 2 task that stops at its probe counts as done when its report is on the build record.
+1. The six code tasks of this repository are on `main`: the scratch volume, the memory record, the one test cluster, the small fixes, the pool parent limit and the kill order. A wave 2 task that stops at its probe counts as done when its report is on the build record.
 2. The owner deployed the host sizes: guest 16 GiB, pool 12 GiB.
 3. Ticket #216 ran to a pull request with no memory kill.
 4. The run page of that run shows its memory peak.
@@ -104,4 +104,4 @@ Each test guards a named bug (`docs/testing.md`). The issue file of each task na
 - Spec #215 and its tickets #216, #217 and #218 belong to the ticket loop. This build does not change them.
 - The build of the run profile. This build writes only its spec.
 - `sandbox/Containerfile`, `platform/tools/pr.ts` and `platform/attachments/`. The ticket loop changes them.
-- A burst or soft memory model (decision 1).
+- A burst or soft memory model (an owner decision, section 3).

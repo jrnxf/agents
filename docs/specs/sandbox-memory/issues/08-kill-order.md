@@ -12,7 +12,7 @@ A memory kill takes the command that the agent runs, not `claude`.
 
 ## Why
 
-Run 17 lost all of its work when the kill took `claude` (spec fact 1). When the kill takes only the command, `claude` sees a failed command and can go on. The memory record stores such a kill (task 02).
+Run 17 lost all of its work when the kill took `claude` (spec section 2). When the kill takes only the command, `claude` sees a failed command and can go on. The memory record stores such a kill (the memory record task).
 
 ## Acceptance check
 

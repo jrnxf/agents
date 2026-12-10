@@ -11,7 +11,7 @@ Wave 1. Spec: [sandbox memory](../spec.md).
 
 ## Why
 
-The test helper starts one throwaway cluster for each test file (`platform/testing/postgres.ts`). On a Mac, 3 clusters were alive at once, with 878 MiB of files (spec fact 4). In a sandbox, that is memory or disk of the run. Postgres stays (decision 2).
+The test helper starts one throwaway cluster for each test file (`platform/testing/postgres.ts`). On a Mac, 3 clusters were alive at once, with 878 MiB of files (spec section 2). In a sandbox, that is memory or disk of the run. Postgres stays (an owner decision, spec section 3).
 
 ## Acceptance check
 

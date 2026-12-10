@@ -12,7 +12,7 @@ Put all sandbox containers under one parent cgroup. The memory limit of that par
 
 ## Why
 
-Admission adds the hard limits of the live sandboxes (spec fact 6). It keeps the sum under the pool, but the kernel does not. A parent limit makes the kernel hold the pool too. Hard limits stay (decision 1).
+Admission adds the hard limits of the live sandboxes (spec section 2). It keeps the sum under the pool, but the kernel does not. A parent limit makes the kernel hold the pool too. Hard limits stay (an owner decision, spec section 3).
 
 ## Acceptance check
 

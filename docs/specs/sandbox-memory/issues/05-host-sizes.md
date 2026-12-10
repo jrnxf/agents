@@ -12,7 +12,7 @@ The pool is not a secret. It does not go in the vault.
 
 ## Why
 
-The owner's target is 3 builder runs of 4 GiB, in a pool of 12 GiB, on a guest of 16 GiB (decision 5). The host sets no pool today, so the default of 8192 MB holds (spec fact 6). The physical host has room: 12.4 GiB used of 32 GiB, with an alert at about 24.9 GiB (spec fact 8).
+The owner's target is 3 builder runs of 4 GiB, in a pool of 12 GiB, on a guest of 16 GiB (an owner decision, spec section 3). The host sets no pool today, so the default of 8192 MB holds (spec section 2). The physical host has room: 12.4 GiB used of 32 GiB, with an alert at about 24.9 GiB (spec section 2).
 
 ## Acceptance check
 

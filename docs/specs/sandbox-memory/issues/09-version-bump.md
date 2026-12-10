@@ -23,4 +23,4 @@ None.
 
 ## Dependencies
 
-After the wave 1 code is on `main`: tasks 01 to 04.
+After the wave 1 code is on `main`: the scratch volume, the memory record, the one test cluster and the small fixes.
