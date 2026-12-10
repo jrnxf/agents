@@ -536,6 +536,11 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`,
       expect(big.exitCode).not.toBe(0)
       expect(big.timedOut).toBe(false)
       expect(big.output).not.toContain("kept=")
+      // Bug: the service cannot tell a kill at the memory limit from another
+      // kill, so the run says only "exited with code 137".
+      const memory = await sandbox.memory(runId)
+      expect(memory.oomKills).toBeGreaterThan(0)
+      expect(memory.peakBytes).toBeGreaterThan(200 * 1024 * 1024)
 
       const small = await runToEnd(
         sandbox,

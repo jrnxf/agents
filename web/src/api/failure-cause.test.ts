@@ -54,6 +54,45 @@ function view(overrides: Partial<CauseInput>) {
 }
 
 describe("causeView", () => {
+  // Bug: a run that the kernel killed at its memory limit tells the owner
+  // to fix the input, and offers a retry from the step that fails again.
+  test("a kill at the memory limit names the kill and the setting to raise", () => {
+    const memory = view({
+      step: 107,
+      cause: cause({
+        layer: "sandbox",
+        class: "limit",
+        limits: [
+          budget({
+            limit: "run_memory",
+            scope: "run",
+            used: 2048,
+            max: 2048,
+            unit: "mb",
+            window: null,
+            resetsAt: null,
+            settings: [
+              {
+                key: "workspace.limits.memoryMb",
+                where: "agent",
+                change: "raise",
+              },
+            ],
+            overridable: false,
+          }),
+        ],
+      }),
+    })
+
+    expect(memory.title).toBe("The memory of this sandbox is at its limit")
+    expect(memory.say).toContain("killed `claude` at step 107")
+    expect(memory.say).toContain("2048 MB of 2048 MB")
+    expect(memory.fix[0]).toBe(
+      "Raise `workspace.limits.memoryMb` in the agent file.",
+    )
+    expect(memory.retry).toMatchObject({ from: "start", first: false })
+  })
+
   // Bug: a 529 puts the retry last, behind a fix that does not exist, and a
   // 401 offers the retry first, though it fails again the same way.
   test("only a cause out of reach puts the retry first", () => {

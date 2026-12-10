@@ -291,6 +291,13 @@ export type Sandbox = {
     options?: { timeLimitMs?: number },
   ): Promise<number>
   /**
+   * The memory of the running container of a run, from its control group,
+   * for the cause of a process that the kernel killed. The executor waits for
+   * this read at the end of a failed run, so it has a time limit: with no
+   * answer, it throws `no_answer`.
+   */
+  memory(runId: string): Promise<SandboxMemory>
+  /**
    * The free bytes of the disk that holds the volumes. A new run waits for
    * this read, so it has a time limit: with no answer, it throws
    * `no_answer`.
@@ -310,6 +317,17 @@ export type Sandbox = {
    * not wait for a hung Podman.
    */
   imageTools(image: string): Promise<string[] | undefined>
+}
+
+/** What the control group of a container says about its memory. */
+export type SandboxMemory = {
+  /**
+   * The processes that the kernel killed at the memory limit, since the
+   * container started.
+   */
+  oomKills: number
+  /** The most memory that the container held. Null when the kernel has no such count. */
+  peakBytes: number | null
 }
 
 export type SandboxStorage = {

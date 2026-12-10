@@ -679,6 +679,17 @@ export function modelSpendLimitMessage(maxUsd: number): string {
   return `The run reached its model spend limit of ${maxUsd} USD.`
 }
 
+/**
+ * The failure of a run whose `claude` the kernel killed at the memory limit
+ * of its sandbox (M4 6.9).
+ */
+export function memoryLimitMessage(memoryMb: number): string {
+  return `The sandbox reached its memory limit of ${memoryMb} MB, and the kernel killed claude.`
+}
+
+/** The exit code that Podman gives for a process that a SIGKILL ended. */
+const KILLED_EXIT_CODE = 137
+
 /** The failure of a run at the disk limit of its workspace (M4 6.9). */
 export function diskLimitMessage(diskGb: number): string {
   return `The workspace passed its disk limit of ${diskGb} GB.`
@@ -1287,6 +1298,28 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
+  // The most memory of the sandbox of a run in MB (null when the kernel
+  // does not count it), when the kernel killed a process of it at the memory
+  // limit. Undefined with no such kill, or when the sandbox gives no answer:
+  // the run then keeps the cause of its process.
+  async function memoryKillPeakMb(
+    runId: string,
+  ): Promise<number | null | undefined> {
+    if (deps.sandbox === undefined || !sandboxed.has(runId)) return undefined
+    try {
+      const memory = await deps.sandbox.memory(runId)
+      if (memory.oomKills === 0) return undefined
+      return memory.peakBytes === null
+        ? null
+        : Math.round(memory.peakBytes / (1024 * 1024))
+    } catch (error) {
+      log(
+        `The memory of the sandbox of the run ${runId} could not be read: ${describeError(error)}`,
+      )
+      return undefined
+    }
+  }
+
   async function fail(
     run: RunRecord,
     message: string,
@@ -1573,6 +1606,24 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             : failure.kind === "process"
               ? (failure.detail ?? null)
               : null
+        // A kill by the kernel at the memory limit says only "exited with
+        // code 137". The control group of the sandbox names the cause.
+        const memoryMb = agent.workspace?.limits.memoryMb
+        if (
+          failure.kind === "process" &&
+          failure.exitCode === KILLED_EXIT_CODE &&
+          memoryMb !== undefined
+        ) {
+          const peakMb = await memoryKillPeakMb(run.id)
+          if (peakMb !== undefined) {
+            await fail(run, memoryLimitMessage(memoryMb), stream.lastStep, {
+              kind: "process",
+              detail: [failure.message, detail].filter(Boolean).join("\n\n"),
+              facts: runLimitFacts("run_memory", memoryMb, peakMb),
+            })
+            return
+          }
+        }
         // moveRun gives the failure message as the sentence of the run.
         await fail(
           run,
