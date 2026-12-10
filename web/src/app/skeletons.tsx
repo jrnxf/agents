@@ -126,7 +126,6 @@ export function HomeSkeleton() {
         title="Home"
         // oxlint-disable-next-line react/purity -- the skeleton shows the day of this render
         sub={nowLabel(new Date())}
-        className={homeGutter}
       />
       <div className={cn(homeBody, "overflow-hidden")}>
         <div className={cn(homePanes, homeGutter)}>

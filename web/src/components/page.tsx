@@ -97,23 +97,16 @@ export function PageHeader({
   title,
   sub,
   toolbar,
-  className,
   children,
 }: {
   title: React.ReactNode
   sub?: React.ReactNode
   /** Controls right after the title, as wide as the rest of the header. */
   toolbar?: React.ReactNode
-  className?: string
   children?: React.ReactNode
 }) {
   return (
-    <header
-      className={cn(
-        "flex min-h-14 shrink-0 items-center gap-3 border-b px-6",
-        className,
-      )}
-    >
+    <header className="flex min-h-14 shrink-0 items-center gap-3 border-b px-6">
       <SidebarButton />
       <div className="flex min-w-0 items-baseline gap-3">
         <h3 className="shrink-0 text-[0.9375rem] font-medium tracking-[-0.005em]">

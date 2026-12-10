@@ -22,8 +22,8 @@ import { cn } from "@/lib/utils"
 
 import type { ApiAgentEntry } from "@platform/http/api-types"
 
-/** The header and the body of Home start 32px after the sidebar. */
-export const homeGutter = "px-6 md:px-8"
+/** The body of Home starts 24px after the sidebar, as its header does. */
+export const homeGutter = "px-6"
 
 /**
  * The body of Home scrolls, and it is the container that the two panes ask
@@ -93,7 +93,7 @@ function EmptyHome() {
   const { data: folder } = useSuspenseAgentsFolder()
   return (
     <div data-screen="home" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Home" sub={<Clock />} className={homeGutter} />
+      <PageHeader title="Home" sub={<Clock />} />
       <div
         className={cn("min-h-0 flex-1 overflow-y-auto pt-5 pb-8", homeGutter)}
       >
@@ -122,7 +122,7 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
   const stats = todayStats(runsByAgent, schedule.schedules, RECENT_LIMIT, now)
   return (
     <div data-screen="home" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Home" sub={<Clock />} className={homeGutter} />
+      <PageHeader title="Home" sub={<Clock />} />
       <div className={homeBody}>
         <div className={cn(homePanes, homeGutter)}>
           <div data-pane="main" className="grid min-w-0 gap-y-10">
