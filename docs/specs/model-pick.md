@@ -95,7 +95,7 @@ type ModelPick = {
 How it works:
 
 1. It builds one prompt: the allowed models with their input prices, the efforts, the `guide` of the agent, the repository name and the task text. It cuts the task text at 20,000 characters.
-2. It makes one Agent SDK `query()` on the host, with the router model, the credential of the agent's pool, no tools, `maxTurns: 1`, `settingSources: []` and a JSON schema for `{ model, effort, reason }`.
+2. It makes one Agent SDK `query()` on the host, with the router model, the credential of the agent's pool, no tools, `maxTurns: 3`, `settingSources: []` and a JSON schema for `{ model, effort, reason }`. `claude` gets the answer through its StructuredOutput tool. A model that answers in text first gets a second ask, and a schema error gets a retry, so one turn is not enough: with `maxTurns: 1`, such a pick ended with `error_max_turns`.
 3. It checks the answer: the model must be in `runModels(agent)` (an alias resolves) and the effort in `efforts`. Else it is a failure.
 4. On a failure or after 15 seconds, it returns the default model of the agent with effort `high`, `fallback: true` and the reason "The router failed: <short cause>. The run uses the default."
 5. It writes one row of `model_picks` in each case (section 9).

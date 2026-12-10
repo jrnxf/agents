@@ -1,6 +1,6 @@
 // The router's model call (model pick spec 5): one Agent SDK query() on the
-// host, with the credential of the agent's pool, no tools, one turn, no
-// settings and a JSON schema. The answer is the structured output only.
+// host, with the credential of the agent's pool, no tools, no settings and a
+// JSON schema. The answer is the structured output only.
 
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk"
 
@@ -23,6 +23,14 @@ export type SdkRouterDeps = {
 // this name.
 const routerDir = ".model-pick"
 
+// `claude` gets the JSON schema answer through its StructuredOutput tool.
+// When the model answers in text first, `claude` asks it again to call that
+// tool, and that takes one more turn. A schema error takes one more too.
+// With one turn, such a pick ended with error_max_turns and the run fell
+// back to the default model. The router has no other tool, so a turn can
+// only be a try at the answer, and the timeout of the router still holds.
+const routerMaxTurns = 3
+
 export function createSdkRouterCall(deps: SdkRouterDeps): RouterCall {
   const query = deps.query ?? sdkQuery
   return async ({ model, pool, prompt, schema, signal }) => {
@@ -35,7 +43,7 @@ export function createSdkRouterCall(deps: SdkRouterDeps): RouterCall {
         prompt,
         options: {
           model,
-          maxTurns: 1,
+          maxTurns: routerMaxTurns,
           cwd: dirs.cwd,
           env: buildChildEnv({
             pool,
@@ -58,7 +66,13 @@ export function createSdkRouterCall(deps: SdkRouterDeps): RouterCall {
       for await (const message of messages) {
         if (message.type !== "result") continue
         if (message.subtype !== "success") {
-          throw new Error(`the model call ended with ${message.subtype}`)
+          // The reason goes into the pick, which the run page shows.
+          const detail = message.errors[0]
+          throw new Error(
+            `the model call ended with ${message.subtype}${
+              detail === undefined ? "" : ` (${detail})`
+            }`,
+          )
         }
         return {
           output: message.structured_output,
