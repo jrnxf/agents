@@ -46,6 +46,7 @@ export type LimitName =
   | "sandbox_disk"
   | "run_memory"
   | "sandbox_memory"
+  | "host_memory"
   | "free_disk"
 
 export type LimitScope = "run" | "agent" | "pool" | "account" | "host"
@@ -118,6 +119,12 @@ const settingsOf: Record<LimitName, LimitSetting[]> = {
   sandbox_memory: [
     { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "raise" },
   ],
+  // A kill for want of memory of the host, with the sandbox under its own
+  // limit. A larger limit of the run does not help. The sandboxes must fit
+  // in the memory that the host can give.
+  host_memory: [
+    { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "lower" },
+  ],
   free_disk: [
     { key: "SANDBOX_MIN_FREE_DISK_GB", where: "host", change: "lower" },
   ],
@@ -134,6 +141,7 @@ const scopeOf: Record<LimitName, LimitScope> = {
   sandbox_disk: "run",
   run_memory: "run",
   sandbox_memory: "host",
+  host_memory: "host",
   free_disk: "host",
 }
 
@@ -342,6 +350,34 @@ export function runLimitFacts(
   return {
     layer: limit === "run_time" ? "platform" : "sandbox",
     limits: [record],
+  }
+}
+
+/**
+ * The facts of a run whose `claude` the kernel killed because the host ran
+ * out of memory, while the sandbox was under its own limit. The memory of
+ * the sandbox is context: it shows that the limit of the run was not hit.
+ */
+export function hostMemoryFacts(
+  memoryMb: number,
+  peakMb: number | null,
+): CauseFacts {
+  return {
+    layer: "sandbox",
+    limits: [
+      limitRecord("host_memory", {
+        held: true,
+        used: null,
+        max: null,
+        unit: "mb",
+      }),
+      limitRecord("run_memory", {
+        held: false,
+        used: peakMb,
+        max: memoryMb,
+        unit: "mb",
+      }),
+    ],
   }
 }
 

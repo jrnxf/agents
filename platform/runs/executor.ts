@@ -159,6 +159,7 @@ import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
 import {
   readFailureCause,
   runFailureFacts,
+  hostMemoryFacts,
   runLimitFacts,
   type CauseFacts,
   type FailureCause,
@@ -194,7 +195,7 @@ import type {
   HeldSteer,
   SteerRemoval,
 } from "../runtime/runner"
-import type { Egress, Sandbox } from "../sandbox"
+import type { Egress, Sandbox, SandboxMemory } from "../sandbox"
 import type { FailureKind } from "./lifecycle"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
@@ -687,6 +688,14 @@ export function memoryLimitMessage(memoryMb: number): string {
   return `The sandbox reached its memory limit of ${memoryMb} MB, and the kernel killed claude.`
 }
 
+/**
+ * The failure of a run whose `claude` the kernel killed because the host
+ * ran out of memory, while the sandbox was under its own limit.
+ */
+export function hostMemoryMessage(memoryMb: number): string {
+  return `The host ran out of memory, and the kernel killed claude. The sandbox was under its own limit of ${memoryMb} MB.`
+}
+
 /** The exit code that Podman gives for a process that a SIGKILL ended. */
 const KILLED_EXIT_CODE = 137
 
@@ -960,6 +969,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // The start of the stream of each live run, in the time of the database
   // records: the failure cause reads only the model requests of the stream.
   const streamStarts = new Map<string, Date>()
+  // The memory counts of the sandbox of each live run at the last time that
+  // claude was known to be alive (the start of its stream, then each tool
+  // result), for the cause of a kill of claude.
+  const memoryBaselines = new Map<string, Promise<SandboxMemory | undefined>>()
+  // The live runs with a read of a new baseline in flight.
+  const rebaselining = new Set<string>()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
@@ -1291,6 +1306,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           stream.budget?.observe(event)
         }
         notifyEvent(run, event, at)
+        if (event.type === "tool.result") rebaseline(run.id)
       }
       return null
     } catch (error) {
@@ -1298,25 +1314,58 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
-  // The most memory of the sandbox of a run in MB (null when the kernel
-  // does not count it), when the kernel killed a process of it at the memory
-  // limit. Undefined with no such kill, or when the sandbox gives no answer:
-  // the run then keeps the cause of its process.
-  async function memoryKillPeakMb(
-    runId: string,
-  ): Promise<number | null | undefined> {
+  // The memory of the sandbox of a run, or undefined when it has none or
+  // gives no answer.
+  async function readMemory(runId: string): Promise<SandboxMemory | undefined> {
     if (deps.sandbox === undefined || !sandboxed.has(runId)) return undefined
     try {
-      const memory = await deps.sandbox.memory(runId)
-      if (memory.oomKills === 0) return undefined
-      return memory.peakBytes === null
-        ? null
-        : Math.round(memory.peakBytes / (1024 * 1024))
+      return await deps.sandbox.memory(runId)
     } catch (error) {
       log(
         `The memory of the sandbox of the run ${runId} could not be read: ${describeError(error)}`,
       )
       return undefined
+    }
+  }
+
+  // A tool result shows that claude lived through each kill so far, such
+  // as the kill of a command at the memory limit. So the counts after it
+  // are the new baseline. A read in flight is recent enough.
+  function rebaseline(runId: string): void {
+    const previous = memoryBaselines.get(runId)
+    if (previous === undefined || rebaselining.has(runId)) return
+    rebaselining.add(runId)
+    const next = readMemory(runId).then(async (memory) => {
+      rebaselining.delete(runId)
+      return memory ?? (await previous)
+    })
+    memoryBaselines.set(runId, next)
+  }
+
+  // The kill of a process of the sandbox of a run by the kernel, for want of
+  // memory, since claude was last known to be alive. The counts of the
+  // control group cover the whole life of the container, and a command kill
+  // at the limit is part of a normal run, so only a rise over the baseline
+  // counts.
+  // The scope is "run" when the container reached its own limit, and "host"
+  // when the kill came from a parent group or the whole host. Undefined
+  // with no such kill, or when the sandbox gives no answer: the run then
+  // keeps the cause of its process.
+  async function memoryKill(
+    runId: string,
+  ): Promise<{ scope: "run" | "host"; peakMb: number | null } | undefined> {
+    const memory = await readMemory(runId)
+    if (memory === undefined) return undefined
+    // With no baseline (its read failed), each count since the container
+    // started counts.
+    const base = (await memoryBaselines.get(runId)) ?? { oomKills: 0, ooms: 0 }
+    if (memory.oomKills <= base.oomKills) return undefined
+    return {
+      scope: memory.ooms > base.ooms ? "run" : "host",
+      peakMb:
+        memory.peakBytes === null
+          ? null
+          : Math.round(memory.peakBytes / (1024 * 1024)),
     }
   }
 
@@ -1614,13 +1663,23 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           failure.exitCode === KILLED_EXIT_CODE &&
           memoryMb !== undefined
         ) {
-          const peakMb = await memoryKillPeakMb(run.id)
-          if (peakMb !== undefined) {
-            await fail(run, memoryLimitMessage(memoryMb), stream.lastStep, {
-              kind: "process",
-              detail: [failure.message, detail].filter(Boolean).join("\n\n"),
-              facts: runLimitFacts("run_memory", memoryMb, peakMb),
-            })
+          const kill = await memoryKill(run.id)
+          if (kill !== undefined) {
+            await fail(
+              run,
+              kill.scope === "run"
+                ? memoryLimitMessage(memoryMb)
+                : hostMemoryMessage(memoryMb),
+              stream.lastStep,
+              {
+                kind: "process",
+                detail: [failure.message, detail].filter(Boolean).join("\n\n"),
+                facts:
+                  kill.scope === "run"
+                    ? runLimitFacts("run_memory", memoryMb, kill.peakMb)
+                    : hostMemoryFacts(memoryMb, kill.peakMb),
+              },
+            )
             return
           }
         }
@@ -2415,6 +2474,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const proxied = proxy !== undefined
       proxiedStream = proxied
       streamStarts.set(runId, new Date())
+      // The memory counts before claude starts. The read runs beside the
+      // start of claude, which takes seconds before its first command.
+      if (sandboxed.has(runId)) memoryBaselines.set(runId, readMemory(runId))
       budget =
         enforcer?.openStream(run, entry, decide, { costFromProxy: proxied }) ??
         null
@@ -2539,6 +2601,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       breached.delete(runId)
       breachedFacts.delete(runId)
       streamStarts.delete(runId)
+      memoryBaselines.delete(runId)
+      rebaselining.delete(runId)
       sandboxed.delete(runId)
       skillLists.close(runId)
       if (began !== null) {

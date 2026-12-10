@@ -415,6 +415,7 @@ export type ApiLimitRecord = {
     | "sandbox_disk"
     | "run_memory"
     | "sandbox_memory"
+    | "host_memory"
     | "free_disk"
   scope: "run" | "agent" | "pool" | "account" | "host"
   // True for the limit that holds or failed the run. Else context, such as
