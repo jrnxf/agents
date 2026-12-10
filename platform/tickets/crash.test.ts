@@ -226,6 +226,7 @@ async function gate(
         const [row] = await db.query<{ pid: number }>(
           `SELECT pid FROM pg_locks
            WHERE locktype = 'advisory' AND NOT granted
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
              AND classid = 0 AND objid = $1`,
           [gateKey],
         )
@@ -357,6 +358,7 @@ test.each([
         const rows = await db.query(
           `SELECT 1 FROM pg_locks
          WHERE locktype = 'advisory' AND NOT granted AND pid <> $1
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
            AND NOT (classid = 0 AND objid = $2)`,
           [dead, gateKey],
         )
