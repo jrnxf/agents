@@ -437,9 +437,11 @@ describe("the token of the mirror", () => {
 })
 
 // True when this machine can start a scope of the user manager, as the host
-// does for the intake of a bundle.
+// does for the intake of a bundle. A sandbox has no systemd-run, and spawnSync
+// throws when the program is missing, so look it up first.
 const hasUserScope =
   process.platform === "linux" &&
+  Bun.which("systemd-run") !== null &&
   Bun.spawnSync(
     ["systemd-run", "--user", "--scope", "--quiet", "--collect", "true"],
     {
@@ -452,6 +454,11 @@ const hasUserScope =
       stderr: "ignore",
     },
   ).success
+if (process.platform === "linux" && !hasUserScope) {
+  console.warn(
+    "The git memory limit test is skipped: systemd-run --user --scope cannot start a scope here (no systemd-run on PATH, or no user manager).",
+  )
+}
 
 describe("the intake of a bundle", () => {
   // A clone of a run, and a function that commits a file in its workspace
