@@ -479,8 +479,10 @@ export function sandboxContract(target: ContractTarget) {
       async () => {
         const runId = await created()
         await rejectsWith(sandbox.create(runId, spec), "exists")
+        // A scratch volume of /tmp is a detail of Podman, which the fake
+        // does not have. The remove below must still take it.
         const mine = (await sandbox.list()).filter(
-          (entry) => entry.runId === runId,
+          (entry) => entry.runId === runId && entry.kind !== "scratch",
         )
         expect(mine.map((entry) => entry.kind).toSorted()).toEqual([
           "container",
