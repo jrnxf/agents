@@ -14,6 +14,9 @@ import {
   claimTicket,
   getTicketList,
   insertTicketList,
+  listTicketLists,
+  pendingServiceList,
+  replacePendingItems,
   stopTicket,
   syncBlockerCards,
   type ClaimResult,
@@ -375,3 +378,60 @@ test("a cancel of a blocker stops its walk at a claim that can still merge", asy
     [10, true],
   ])
 })
+
+// The bug: the owner answers a pending list that shows its new tickets with
+// its old version, so the answer is refused as "changed".
+test("a read of a pending list during a change gives the tickets of its version", async () => {
+  const repository = "acme/torn-read"
+  const item = (issueNumber: number) => ({
+    issueNumber,
+    nodeId: `I_${issueNumber}`,
+    title: `Ticket ${issueNumber}`,
+    body: "Do the thing.",
+    blockedBy: [],
+  })
+  // The count of the tickets follows the version: one at an odd version,
+  // two at an even one.
+  const itemsAt = (version: number) =>
+    version % 2 === 1 ? [item(2)] : [item(2), item(3)]
+  const first = await insertTicketList(db, {
+    repository,
+    specIssue: 1,
+    proposedBy: "service",
+    items: itemsAt(1),
+  })
+  expect(first.version).toBe(1)
+
+  let changing = true
+  const torn: string[] = []
+  const check = (read: string, list: { version: number; items: unknown[] }) => {
+    if (list.items.length !== itemsAt(list.version).length) {
+      torn.push(`${read}: version ${list.version}, ${list.items.length} items`)
+    }
+  }
+  const reader = (async () => {
+    while (changing) {
+      const [one, all, pending] = await Promise.all([
+        getTicketList(db, first.id),
+        listTicketLists(db),
+        pendingServiceList(db, repository, 1),
+      ])
+      if (one) check("getTicketList", one)
+      const listed = all.find((list) => list.id === first.id)
+      if (listed) check("listTicketLists", listed)
+      if (pending) check("pendingServiceList", pending)
+    }
+  })()
+  for (let version = 1; version <= 150; version += 1) {
+    const next = await replacePendingItems(
+      db,
+      { id: first.id, version },
+      itemsAt(version + 1),
+    )
+    expect(next?.version).toBe(version + 1)
+  }
+  changing = false
+  await reader
+
+  expect(torn).toEqual([])
+}, 60_000)
