@@ -10,10 +10,14 @@ import type {
   ApiTicketList,
 } from "@platform/http/api-types"
 
-/** What the card reads: the lists that wait or run, and the open questions. */
+/**
+ * What the card reads: the lists that wait or run, the lists that closed
+ * lately or whose spec close is not settled, and the open questions.
+ */
 export type TicketsData = {
   pending: ApiTicketList[]
   approved: ApiTicketList[]
+  closed: ApiTicketList[]
   cards: ApiTicketCard[]
 }
 
@@ -21,9 +25,13 @@ export type TicketsData = {
 export const sameRepository = (a: string, b: string) =>
   a.toLowerCase() === b.toLowerCase()
 
-/** The card shows when a list waits for an answer, a list runs, or a card asks. */
+/** The card shows when a list waits for an answer, runs or closed lately, or a card asks. */
 export const showTickets = (data: TicketsData) =>
-  data.pending.length + data.approved.length + data.cards.length > 0
+  data.pending.length +
+    data.approved.length +
+    data.closed.length +
+    data.cards.length >
+  0
 
 export type Kind =
   | "done"
@@ -96,9 +104,66 @@ export type ListModel = {
   statuses: Record<number, Status> | null
   rows: TreeNode[]
   questions: Question[]
+  /** The close of the spec issue, for a closed list. Null for the others. */
+  spec: SpecLine | null
   /** The tickets that count, as the badge counts them: not cancelled or left out. */
   counted: number
   badge: { tone: "attn" | "plain"; text: string }
+}
+
+/** The state of the spec issue of a closed list, in the words of the card. */
+export type SpecLine = {
+  tone: "attn" | "plain"
+  badge: string
+  /** Why the spec stays open, or that it closed. */
+  text: string
+  /** The words of the link to the spec issue. */
+  linkLabel: string
+}
+
+/**
+ * What the card says about the spec issue of a closed list. A refused or
+ * failed close asks the owner to act. The note of the service says why.
+ */
+export function specLine(list: ApiTicketList, nowMs: number): SpecLine {
+  const n = list.specIssue
+  const close = list.specClose
+  const open = `Open spec #${n}`
+  if (close?.state === "closed") {
+    return {
+      tone: "plain",
+      badge: "Spec closed",
+      text:
+        close.note ??
+        (close.closedAt === null
+          ? `The service closed spec #${n}.`
+          : `The service closed spec #${n} ${ago(close.closedAt, nowMs)}.`),
+      linkLabel: open,
+    }
+  }
+  if (close?.state === "kept") {
+    return {
+      tone: "plain",
+      badge: "Spec stays open",
+      text: close.note ?? `Spec #${n} stays open.`,
+      linkLabel: open,
+    }
+  }
+  if (close !== null && close.note !== null) {
+    return {
+      tone: "attn",
+      badge: "Spec stays open",
+      text: close.note,
+      linkLabel: `Close spec #${n} by hand`,
+    }
+  }
+  // Not tried yet, or the comment is posted and the close is next.
+  return {
+    tone: "plain",
+    badge: "Spec closes next",
+    text: `The list ended. The service checks spec #${n} at its next tick, and closes it when every ticket is done.`,
+    linkLabel: open,
+  }
 }
 
 const plural = (count: number, word: string) =>
@@ -589,6 +654,7 @@ export function listModel(
   const questions = own.map((card) => questionOf(card, base, nowMs))
   const counted = list.tickets.filter((t) => t.cancelledAt === null)
   const done = counted.filter((t) => t.claim?.state === "done").length
+  const spec = list.state === "closed" ? specLine(list, nowMs) : null
   return {
     list,
     numbers,
@@ -599,13 +665,16 @@ export function listModel(
     statuses,
     rows: treeRows(numbers, blockersIn, statuses),
     questions,
+    spec,
     counted: counted.length,
     badge:
-      list.state === "pending"
-        ? { tone: "attn", text: "Waits for your approval" }
-        : questions.length > 0
-          ? { tone: "attn", text: plural(questions.length, "question") }
-          : { tone: "plain", text: `${done} of ${counted.length} done` },
+      spec !== null
+        ? { tone: spec.tone, text: spec.badge }
+        : list.state === "pending"
+          ? { tone: "attn", text: "Waits for your approval" }
+          : questions.length > 0
+            ? { tone: "attn", text: plural(questions.length, "question") }
+            : { tone: "plain", text: `${done} of ${counted.length} done` },
   }
 }
 
@@ -613,6 +682,7 @@ export function listModel(
  * The lists of the card: the lists that wait for an answer first, then the
  * lists that run: the ones with a question, then the ones with a ticket that
  * needs the owner, then the others, and the ones with no open ticket last.
+ * The closed lists come at the end.
  * The live run of the loop is the one claim at `running` (spec 5.5).
  */
 export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
@@ -634,9 +704,18 @@ export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
     if (kinds.includes("human") || kinds.includes("asking")) return 1
     return kinds.every((k) => ended.has(k)) ? 3 : 2
   }
+  // A closed list comes after the lists that run: one whose spec close
+  // needs the owner first.
+  const closed = data.closed
+    .map((list) => listModel(list, [], liveRun, nowMs))
+    .toSorted(
+      (a, b) =>
+        (a.spec?.tone === "attn" ? 0 : 1) - (b.spec?.tone === "attn" ? 0 : 1),
+    )
   return [
     ...data.pending.map((list) => listModel(list, [], liveRun, nowMs)),
     ...approved.toSorted((a, b) => rank(a) - rank(b)),
+    ...closed,
   ]
 }
 

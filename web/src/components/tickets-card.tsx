@@ -45,6 +45,7 @@ import {
   type Kind,
   type ListModel,
   type Question,
+  type SpecLine,
   type Status,
   type StatusLink,
   type TreeNode,
@@ -1543,6 +1544,25 @@ function PendingList() {
   )
 }
 
+/** The state of the spec issue under a closed list, with a link to the spec. */
+function SpecFooter({ spec }: { spec: SpecLine }) {
+  const { model } = useCard()
+  const { repository, specIssue } = model.list
+  return (
+    <div
+      data-spec-close
+      className="border-t bg-subtle px-4 py-3 text-ui leading-5"
+    >
+      <p className={cn(spec.tone === "plain" && "text-muted-foreground")}>
+        {spec.text}
+      </p>
+      <Ext href={issueUrl(repository, specIssue)} className="mt-1.5">
+        {spec.linkLabel}
+      </Ext>
+    </div>
+  )
+}
+
 function RunningList() {
   const { model } = useCard()
   const statuses = model.statuses ?? {}
@@ -1562,6 +1582,7 @@ function RunningList() {
           )
         })}
       </div>
+      {model.spec && <SpecFooter spec={model.spec} />}
     </Shell>
   )
 }

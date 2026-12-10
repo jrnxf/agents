@@ -12,6 +12,7 @@ import {
   answerTicketList,
   getTicketList,
   insertTicketList,
+  listRecentClosedLists,
 } from "../db/tickets"
 import { tickets } from "../define/triggers"
 import {
@@ -211,9 +212,7 @@ test("a 403 stores the permission message and keeps the spec open, and a later t
   const stored = await getTicketList(db, id)
   expect(github.said).toEqual([permissionMessage(40)])
   expect(stored?.specClose).toBe("blocked")
-  expect(stored?.specCloseNote).toBe(
-    "The App needs Issues (write) to close spec #40",
-  )
+  expect(stored?.specCloseNote).toBe(permissionMessage(40))
 
   github.answer.status = 200
   await github.run()
@@ -276,4 +275,45 @@ test("a 403 on the close after the comment posted keeps the comment and posts no
   })
   expect(kinds(writes.calls)).toEqual(["comment", "close", "close"])
   expect((await getTicketList(db, id))?.specClose).toBe("closed")
+})
+
+test("a write that GitHub fails with a 500 keeps the spec open with a note for the console, and the later close stores its time", async () => {
+  const id = await closedList(70)
+  const github = settle({ 70: { subIssues: [done(71, 81)] } }, 500)
+
+  await github.run()
+  const failed = await getTicketList(db, id)
+  expect(failed?.specClose).toBe("blocked")
+  expect(failed?.specCloseNote).toContain("500")
+  expect(failed?.specClosedAt).toBeNull()
+
+  github.answer.status = 200
+  await github.run()
+  const closed = await getTicketList(db, id)
+  expect(closed?.specClose).toBe("closed")
+  expect(closed?.specCloseNote).toBeNull()
+  expect(closed?.specClosedAt).toBeInstanceOf(Date)
+})
+
+test("the Tickets card keeps a refused spec close until it settles, and drops a settled list after a day", async () => {
+  const refused = await closedList(90)
+  const kept = await closedList(92)
+  const fresh = await closedList(94)
+  await db.query(
+    "UPDATE ticket_lists SET closed_at = now() - interval '3 days', spec_close_state = 'blocked' WHERE id = $1",
+    [refused],
+  )
+  await db.query(
+    "UPDATE ticket_lists SET closed_at = now() - interval '3 days', spec_close_state = 'kept' WHERE id = $1",
+    [kept],
+  )
+  await db.query(
+    "UPDATE ticket_lists SET spec_close_state = 'closed' WHERE id = $1",
+    [fresh],
+  )
+
+  const shown = (await listRecentClosedLists(db)).map((list) => list.id)
+  expect(shown).toContain(refused)
+  expect(shown).toContain(fresh)
+  expect(shown).not.toContain(kept)
 })

@@ -141,6 +141,8 @@ export type TicketList = {
   specClose: SpecCloseState | null
   /** Why the spec stays open, or what the owner must change. */
   specCloseNote: string | null
+  /** When the service closed the spec issue. Null when it did not. */
+  specClosedAt: Date | null
   items: TicketItem[]
 }
 
@@ -244,6 +246,7 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
     proposedBy: row.proposedBy as TicketListProposer,
     specClose: row.specCloseState as SpecCloseState | null,
     specCloseNote: row.specCloseNote,
+    specClosedAt: row.specClosedAt,
     items: items.map((item) => ({
       issueNumber: item.issueNumber,
       position: item.position,
@@ -1157,19 +1160,68 @@ export async function listUnsettledSpecs(
   return rows.map((row) => toList(row, items.get(row.id) ?? []))
 }
 
-/** Stores the state of the spec close of a closed list. */
+/**
+ * Stores the state of the spec close of a closed list, and tells the console.
+ * `closedByService` stamps the time of the close.
+ */
 export async function setSpecClose(
   db: Db,
   listId: string,
   state: SpecCloseState,
   note: string | null,
+  closedByService = false,
 ): Promise<void> {
-  await run(
+  await inTransaction(db, async (client) => {
+    await run(
+      ormOf(client)
+        .update(ticketLists)
+        .set({
+          specCloseState: state,
+          specCloseNote: note,
+          specClosedAt: closedByService ? sql`now()` : null,
+        })
+        .where(
+          and(eq(ticketLists.id, listId), eq(ticketLists.state, "closed")),
+        ),
+    )
+    await notifyTicketChangeIn(client, "list")
+  })
+}
+
+/** How long the Tickets card shows a closed list whose spec settled. */
+export const closedListShownMs = 24 * 60 * 60 * 1000
+
+/**
+ * The closed lists that the Tickets card shows, the newest first: the ones
+ * whose spec close is not settled (not tried, half done or refused), and the
+ * ones that closed within the last day.
+ */
+export async function listRecentClosedLists(
+  db: Db,
+  limit = 20,
+): Promise<TicketList[]> {
+  const rows = await run(
     db.orm
-      .update(ticketLists)
-      .set({ specCloseState: state, specCloseNote: note })
-      .where(and(eq(ticketLists.id, listId), eq(ticketLists.state, "closed"))),
+      .select()
+      .from(ticketLists)
+      .where(
+        and(
+          eq(ticketLists.state, "closed"),
+          or(
+            isNull(ticketLists.specCloseState),
+            inArray(ticketLists.specCloseState, ["commented", "blocked"]),
+            gt(ticketLists.closedAt, new Date(Date.now() - closedListShownMs)),
+          ),
+        ),
+      )
+      .orderBy(desc(ticketLists.closedAt), ticketLists.id)
+      .limit(limit),
   )
+  const items = await itemsOf(
+    db,
+    rows.map((row) => row.id),
+  )
+  return rows.map((row) => toList(row, items.get(row.id) ?? []))
 }
 
 /**
