@@ -95,7 +95,7 @@ type ModelPick = {
 How it works:
 
 1. It builds one prompt: the allowed models with their input prices, the efforts, the `guide` of the agent, the repository name and the task text. It cuts the task text at 20,000 characters.
-2. It makes one Agent SDK `query()` on the host, with the router model, the credential of the agent's pool, no tools, `maxTurns: 1`, `settingSources: []` and a JSON schema for `{ model, effort, reason }`.
+2. It makes one Agent SDK `query()` on the host, with the router model, the credential of the agent's pool, no tools, `maxTurns: 3`, `settingSources: []` and a JSON schema for `{ model, effort, reason }`. `claude` gets the answer through its StructuredOutput tool. A model that answers in text first gets a second ask, and a schema error gets a retry, so one turn is not enough: with `maxTurns: 1`, such a pick ended with `error_max_turns`.
 3. It checks the answer: the model must be in `runModels(agent)` (an alias resolves) and the effort in `efforts`. Else it is a failure.
 4. On a failure or after 15 seconds, it returns the default model of the agent with effort `high`, `fallback: true` and the reason "The router failed: <short cause>. The run uses the default."
 5. It writes one row of `model_picks` in each case (section 9).
@@ -158,7 +158,7 @@ The outcome of a pick is the run that it points to: state, cost, turns, and for 
 
 - `POST /api/agents/:id/model-pick` with `{ input, repository? }` returns a `ModelPick`. It answers 404 for an agent without `modelPick`. It is limited to 10 calls per minute per agent.
 - `POST /api/runs` accepts `modelPickId` beside `model` and `effort`.
-- A run in the API gains `modelPick: { reason, fallback, overridden } | null`. The run header shows the model, the effort and the reason.
+- A run in the API gains `modelPick: { reason, router, fallback, overridden } | null`. `router` is the model that made the pick. The facts line of the run header shows the model and the effort, and its details panel shows the reason and the router.
 - A ticket of a pending list gains `pick: { model, effort, reason, fallback } | null`. The approve answer accepts `picks`. The claim retry answer accepts `model` and `effort`.
 - The start form gets a Model field under Task: a model select and an effort select (`web/src/components/ui/select.tsx`, Base UI). Today it has none (`start-dialog.tsx`). The router's pick shows as grey "router's pick" text in the open model select, not as a badge.
 - Under the selects, one grey line: the reason. After an owner change, the line names the router's pick and offers "Use the pick". When the router fails, the line says the run uses the default of the agent.

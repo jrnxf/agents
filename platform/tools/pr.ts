@@ -403,7 +403,7 @@ async function card(
 export function createPrOpenTool() {
   return defineTool({
     name: NAME,
-    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone, or add new commits to the open pull request of this chat. Commit the work first: changes that are not committed are not in it. The first call creates the branch of the chat (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. When the chat has an open pull request, a call adds one commit with the changes since the last call to its branch, with the title and the body as its message, and the pull request text does not change. When that pull request is merged or closed, the call fails, and the person starts a new run. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference or a link in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request, and \`action\` when the call wrote: \`opened\` or \`updated\`. Say that action in your result: a call that updated a pull request did not open it.`,
+    description: `Open a pull request with the commits of ${REPO} after the base commit of the clone, or add new commits to the open pull request of this chat. Commit the work first: changes that are not committed are not in it. The first call creates the branch of the chat (you do not choose it) with one commit of all the changes, with the title as its message, then opens the pull request against the default branch. When the chat has an open pull request, a call adds one commit with the changes since the last call to its branch, with the title and the body as its message, and the pull request text does not change. When that pull request is merged or closed, the call writes nothing and fails: the chat moves to a new branch on the head of the default branch, and the error gives the git rebase command for your work. Run it, then call again to open a new pull request. Do not write a closing keyword (close, fix, resolve and their forms) before an issue reference or a link in the title or the body: the call fails, and you can reword and try again. Returns the URL of the pull request, and \`action\` when the call wrote: \`opened\` or \`updated\`. Say that action in your result: a call that updated a pull request did not open it.`,
     effect: "write",
     needsSandbox: true,
     alwaysAsk: true,
@@ -430,9 +430,7 @@ export function createPrOpenTool() {
       if (!live.moved && live.same && target.pullRequest !== null) {
         const pull = await repository.pullRequest(target.pullRequest)
         if (pull.state !== "open") {
-          throw new ToolError(
-            `The pull request #${pull.number} is ${pull.state}. Start a new run for more changes.`,
-          )
+          await repository.renew(pull, context.signal)
         }
         throw new KnownResult(
           `The pull request #${pull.number} of this chat holds these commits already, so nothing was written: ${pull.url}`,

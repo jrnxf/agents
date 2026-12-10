@@ -1,4 +1,11 @@
-import { aboutDuration, averageSeconds, homeAgentRow } from "./home-view"
+import {
+  aboutDuration,
+  averageSeconds,
+  eventTrigger,
+  homeAgentRow,
+  isEventTrigger,
+  type EventTrigger,
+} from "./home-view"
 import { memoryWords } from "./machine-view"
 import {
   AT_BUDGET,
@@ -48,6 +55,33 @@ const KIND_WORD = {
   tickets: "tickets",
 } as const
 
+/** What starts a run of an event trigger, in a sentence or two. */
+function eventDetail(trigger: EventTrigger): string {
+  if (trigger.kind === "tickets") {
+    return [
+      `An approved ticket list of ${trigger.repositories === null ? "any repository of the GitHub App" : trigger.repositories.join(", ")} starts a run for each ready ticket.`,
+      trigger.openPullRequestsWithoutCard.length === 0
+        ? ""
+        : `On ${trigger.openPullRequestsWithoutCard.join(", ")}, the run opens its pull request with no card. You still merge it.`,
+    ]
+      .filter(Boolean)
+      .join(" ")
+  }
+  if (trigger.kind === "webhook" && trigger.issueLabel !== null) {
+    const { label, repository } = trigger.issueLabel
+    const where = repository ?? "any repository that the GitHub App reaches"
+    return `Your label "${label}" on an open issue of ${where} starts a run. Its pull request closes the issue.`
+  }
+  return [
+    trigger.source === null
+      ? "A signed delivery starts a run."
+      : `A signed delivery to the shared webhook ${trigger.source} starts a run.`,
+    trigger.checksInput ? "The agent checks the body." : "",
+  ]
+    .filter(Boolean)
+    .join(" ")
+}
+
 /** The triggers of an agent, in the order of its file. */
 export function triggerRows(
   entry: ApiAgent,
@@ -71,44 +105,12 @@ export function triggerRows(
           .join(" "),
       }
     }
-    if (trigger.kind === "webhook" && trigger.issueLabel !== null) {
-      const { label, repository } = trigger.issueLabel
-      const where = repository ?? "any repository that the GitHub App reaches"
+    if (isEventTrigger(trigger)) {
       return {
         key,
         kind: "event",
-        label: "Issue label",
-        detail: `Your label "${label}" on an open issue of ${where} starts a run. Its pull request closes the issue.`,
-      }
-    }
-    if (trigger.kind === "webhook") {
-      return {
-        key,
-        kind: "event",
-        label: "Webhook",
-        detail: [
-          trigger.source === null
-            ? "A signed delivery starts a run."
-            : `A signed delivery to the shared webhook ${trigger.source} starts a run.`,
-          trigger.checksInput ? "The agent checks the body." : "",
-        ]
-          .filter(Boolean)
-          .join(" "),
-      }
-    }
-    if (trigger.kind === "tickets") {
-      return {
-        key,
-        kind: "event",
-        label: "Tickets",
-        detail: [
-          `An approved ticket list of ${trigger.repositories === null ? "any repository of the GitHub App" : trigger.repositories.join(", ")} starts a run for each ready ticket.`,
-          trigger.openPullRequestsWithoutCard.length === 0
-            ? ""
-            : `On ${trigger.openPullRequestsWithoutCard.join(", ")}, the run opens its pull request with no card. You still merge it.`,
-        ]
-          .filter(Boolean)
-          .join(" "),
+        label: eventTrigger(trigger).label,
+        detail: eventDetail(trigger),
       }
     }
     return {
