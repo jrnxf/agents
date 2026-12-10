@@ -42,7 +42,9 @@ export function watchDisk(options: {
   // has two measures of one volume.
   async function measure(): Promise<void> {
     try {
+      // /tmp is a volume of the run too, and the limit counts it.
       const bytes = await sandbox.volumeBytes(runId, {
+        scratch: true,
         timeLimitMs: DISK_MEASURE_LIMIT_MS,
       })
       if (stopped) return

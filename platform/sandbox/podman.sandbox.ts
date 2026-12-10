@@ -618,7 +618,7 @@ echo "node $(node --version | tr -d v)"`,
     TIMEOUT_MS,
   )
 
-  // The home folder is in /tmp, which counts against the memory limit. An
+  // The home folder is in /tmp, which counts against the disk limit. An
   // install of this repository fills 1.28 GiB of cache (M4 3.1).
   test(
     "bun and npm keep their caches on the volume, not in memory",
@@ -663,6 +663,97 @@ for (const to of process.argv.slice(2)) {
 const response = await fetch("https://registry.npmjs.org/-/ping")
 console.log("fetch", response.status)
 `
+
+function volumeExists(name: string): boolean {
+  return Bun.spawnSync(["podman", "volume", "exists", name]).exitCode === 0
+}
+
+// /tmp is the scratch volume of the run, on the disk (M4 6.1, 6.6, 6.9).
+describe("/tmp of the Podman sandbox", () => {
+  let runId = ""
+
+  beforeEach(async () => {
+    runId = testRunId()
+    await sandbox.create(runId, spec)
+  }, TIMEOUT_MS)
+
+  afterEach(async () => {
+    await sandbox.remove(runId)
+  }, TIMEOUT_MS)
+
+  // On a tmpfs, a file is memory of the cgroup, and the limit has no swap: a
+  // run died at 2 GiB with a Postgres download in /tmp.
+  test(
+    "a file in /tmp does not count as memory of the run",
+    async () => {
+      // 384 MiB, over the limit of 256 MiB.
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `head -c 384m /dev/zero > /tmp/big && stat -c 'size=%s' /tmp/big
+stat -c 'mode=%a' /tmp; cd && touch .probe && echo "home=$(pwd)"`,
+      )
+      expect(status).toMatchObject({ state: "ended", exitCode: 0 })
+      if (status.state !== "ended") return
+      expect(status.output).toContain(`size=${384 * 1024 * 1024}`)
+      // Each user can make a file in /tmp, and none can remove the file of
+      // another. The home of the passwd entry is /tmp.
+      expect(status.output).toContain("mode=1777")
+      expect(status.output).toContain("home=/tmp")
+    },
+    TIMEOUT_MS,
+  )
+
+  test(
+    "scratch files go with the container at the end of a run",
+    async () => {
+      const scratch = `agents-scratch-${runId}`
+      const write = await runToEnd(sandbox, runId, "echo left > /tmp/left")
+      expect(write).toMatchObject({ state: "ended", exitCode: 0 })
+      expect(volumeExists(scratch)).toBe(true)
+
+      // A failed run keeps its volume for a retry, and not its /tmp.
+      await sandbox.removeContainer(runId)
+      expect(volumeExists(scratch)).toBe(false)
+      expect(volumeExists(`agents-run-${runId}`)).toBe(true)
+
+      // A container on the kept volume starts with an empty /tmp.
+      await sandbox.create(runId, spec)
+      const look = await runToEnd(sandbox, runId, "ls -A /tmp; echo end")
+      expect(look).toMatchObject({ state: "ended", exitCode: 0 })
+      if (look.state === "ended") expect(look.output).not.toContain("left")
+
+      // A crash between the two removals leaves the scratch volume alone.
+      // The sweeper finds it in the list and removes it.
+      Bun.spawnSync(["podman", "rm", "--force", `agents-run-${runId}`])
+      expect(
+        (await sandbox.list())
+          .filter((entry) => entry.runId === runId)
+          .map((entry) => entry.kind)
+          .toSorted(),
+      ).toEqual(["scratch", "volume"])
+      await sandbox.remove(runId)
+      expect(volumeExists(scratch)).toBe(false)
+    },
+    TIMEOUT_MS,
+  )
+
+  test(
+    "the disk limit counts the files in /tmp",
+    async () => {
+      const before = await sandbox.volumeBytes(runId, { scratch: true })
+      const fill = await runToEnd(
+        sandbox,
+        runId,
+        "head -c 16m /dev/urandom > /tmp/fill && sync",
+      )
+      expect(fill).toMatchObject({ state: "ended", exitCode: 0 })
+      const after = await sandbox.volumeBytes(runId, { scratch: true })
+      expect(after - before).toBeGreaterThanOrEqual(16 * 1024 * 1024)
+    },
+    TIMEOUT_MS,
+  )
+})
 
 describe("the egress of the Podman sandbox seen from inside (30)", () => {
   const runId = testRunId()
@@ -983,7 +1074,11 @@ test.skipIf(!postgresPrograms)(
       expect(await stat(way.socketDir).catch(() => undefined)).toBeUndefined()
       expect(
         (await other.list()).map((entry) => `${entry.kind} ${entry.runId}`),
-      ).toEqual([`container ${otherId}`, `volume ${otherId}`])
+      ).toEqual([
+        `container ${otherId}`,
+        `volume ${otherId}`,
+        `scratch ${otherId}`,
+      ])
       const proxy = Bun.spawnSync([
         "podman",
         "container",
