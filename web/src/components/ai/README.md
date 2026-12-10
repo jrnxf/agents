@@ -11,8 +11,9 @@ hand to the Base UI primitives of `components/ui`. Never add a Radix part.
   pinned bar can scroll to a message.
 - `Shimmer` uses the `shimmer` utility of shadcn, so it needs no keyframe of
   its own and stops for reduced motion.
-- `MessageResponse` draws the text of the model as it is, with its `code`
-  spans, not with streamdown.
+- `MessageResponse` renders the text of the model as Markdown (GFM) with
+  react-markdown, not with streamdown. It loads nothing from the text and
+  renders no raw HTML. The streaming caret sits at the end of the last text.
 - The types of the `ai` package are local, so no package was added.
 - `ChainOfThought` is the work of one reply: a line that opens to a timeline.
   A `Tool` is one quiet line in a step of it, not a card.
