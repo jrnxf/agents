@@ -526,8 +526,8 @@ export type ApiRunWorkspace = {
   // before the first start.
   network: ApiNetworkLevel | null
   // The memory of the sandbox, read before its container stops or goes
-  // (migration 0059). `kills` counts each process that the kernel killed at
-  // the limit, also a command that left claude alive. Null before the first
+  // (migration 0059). `kills` counts each process that the kernel killed for
+  // memory, also a command that left claude alive. Null before the first
   // read: a live run that has not paused yet, or a row from before it.
   memory: {
     peakBytes: number | null

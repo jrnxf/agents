@@ -685,7 +685,7 @@ describe("a run whose claude runs in its sandbox", () => {
   // Bug: the kill count covers the whole life of the container, so after a
   // command kill at the limit (which the run lives through), any later
   // 137 of claude is called a kill at the memory limit.
-  test("a claude kill after a command kill is called a memory limit kill", async () => {
+  test("a claude kill after a command kill is not called a memory limit kill", async () => {
     const { executor, killed } = memoryKills()
 
     const run = await killed(memory(1, 1), memory(1, 1))
@@ -698,7 +698,7 @@ describe("a run whose claude runs in its sandbox", () => {
   // Bug: a kill for want of memory of the host, with the sandbox under its
   // own limit, tells the owner to raise workspace.limits.memoryMb. That
   // takes more of the host and fails the same way.
-  test("a host memory kill tells the owner to raise the run limit", async () => {
+  test("a host memory kill tells the owner to lower the sandbox total", async () => {
     const { executor, killed } = memoryKills()
 
     const run = await killed(memory(1, 0))
