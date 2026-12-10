@@ -113,8 +113,9 @@ const settingsOf: Record<LimitName, LimitSetting[]> = {
   run_memory: [
     { key: "workspace.limits.memoryMb", where: "agent", change: "raise" },
   ],
+  // Not "lower workspace.limits.memoryMb": the memory of a sandbox fits
+  // what its run needs, and a run under that dies at the limit (run_memory).
   sandbox_memory: [
-    { key: "workspace.limits.memoryMb", where: "agent", change: "lower" },
     { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "raise" },
   ],
   free_disk: [

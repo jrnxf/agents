@@ -180,7 +180,7 @@ export function createAdmission(deps: AdmissionDeps): Admission {
         if (waiting.delete(runId)) onRoom()
         const cause = roomCause("refused", [memory(true)])
         return {
-          fail: `The run cannot start: the sandbox of the agent ${agent.id} needs ${need} MB of memory (workspace.limits.memoryMb), and ${total}. Lower the memory of the agent or raise SANDBOX_MEMORY_TOTAL_MB.`,
+          fail: `The run cannot start: the sandbox of the agent ${agent.id} needs ${need} MB of memory (workspace.limits.memoryMb), and ${total}. Raise SANDBOX_MEMORY_TOTAL_MB to at least ${need} MB.`,
           facts: cause,
         }
       }

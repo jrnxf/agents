@@ -80,7 +80,7 @@ The settings of each limit:
 | `run_time` | run | `limits.maxMinutes` (agent, raise) |
 | `sandbox_disk` | run | `workspace.limits.diskGb` (agent, raise) |
 | `run_memory` | run | `workspace.limits.memoryMb` (agent, raise) |
-| `sandbox_memory` | host | `workspace.limits.memoryMb` (agent, lower), `SANDBOX_MEMORY_TOTAL_MB` (host, raise) |
+| `sandbox_memory` | host | `SANDBOX_MEMORY_TOTAL_MB` (host, raise). Never "lower `workspace.limits.memoryMb`": a run under its need dies at the limit (`run_memory`) |
 | `free_disk` | host | `SANDBOX_MIN_FREE_DISK_GB` (host, lower) |
 
 The four budget limits (`agent_budget`, `agent_share`, `api_cap`, `plan_ceiling`) are overridable for a queued run.

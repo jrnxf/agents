@@ -381,6 +381,33 @@ describe("the memory total of all sandboxes", () => {
     }
   })
 
+  // Bug: the hint tells the owner to lower a limit that was too low. A run
+  // that needs its memory dies at a lower limit (run 17: exit code 137 at
+  // 2048 MB), so the only fix is a larger total.
+  test("a run that needs more than the total tells the owner to raise the total, not to lower the memory of the agent", async () => {
+    const s = setup()
+    try {
+      const never = await s.submit(huge)
+      await waitForState(never, "failed")
+      const run = await getRun(db, never)
+      expect(run?.failureMessage).toContain(
+        "Raise SANDBOX_MEMORY_TOTAL_MB to at least 4096 MB",
+      )
+      expect(run?.failureMessage).not.toMatch(/lower/i)
+      expect(run?.failureCause?.limits).toMatchObject([
+        {
+          limit: "sandbox_memory",
+          held: true,
+          settings: [
+            { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "raise" },
+          ],
+        },
+      ])
+    } finally {
+      await s.executor.suspend()
+    }
+  })
+
   // A waiting run holds memory for days, or the answer of the owner starts a
   // sandbox with no room, or it starts the run over.
   test("a waiting run gives its memory back, and its resume waits for memory", async () => {
