@@ -1363,10 +1363,13 @@ export type ApiTicketList = {
   // The close of the spec issue after the list ended. Null until tried.
   // `note` says why the spec stays open or what the owner must change.
   // `closedAt` is when the service closed it, null when it did not.
+  // `failure` says why the last write failed: `denied` (a 403, the owner must
+  // act) or `failed` (the next tick tries again). Null when none failed.
   specClose: {
     state: "commented" | "closed" | "kept" | "blocked"
     note: string | null
     closedAt: string | null
+    failure: "denied" | "failed" | null
   } | null
   tickets: ApiTicket[]
 }

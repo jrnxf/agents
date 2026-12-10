@@ -122,8 +122,9 @@ export type SpecLine = {
 }
 
 /**
- * What the card says about the spec issue of a closed list. A refused or
- * failed close asks the owner to act. The note of the service says why.
+ * What the card says about the spec issue of a closed list. Only a close
+ * that GitHub refused (a 403) asks the owner to act. The note of the service
+ * says why.
  */
 export function specLine(list: ApiTicketList, nowMs: number): SpecLine {
   const n = list.specIssue
@@ -149,12 +150,21 @@ export function specLine(list: ApiTicketList, nowMs: number): SpecLine {
       linkLabel: open,
     }
   }
-  if (close !== null && close.note !== null) {
+  // Only a refusal asks the owner to act. Another failure is tried again.
+  if (close?.failure === "denied" && close.note !== null) {
     return {
       tone: "attn",
       badge: "Spec stays open",
       text: close.note,
       linkLabel: `Close spec #${n} by hand`,
+    }
+  }
+  if (close?.failure === "failed" && close.note !== null) {
+    return {
+      tone: "plain",
+      badge: "Spec closes next",
+      text: close.note,
+      linkLabel: open,
     }
   }
   // Not tried yet, or the comment is posted and the close is next.
