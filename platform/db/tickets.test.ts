@@ -22,6 +22,7 @@ import {
   type ClaimResult,
   type NewTicketClaim,
 } from "./tickets"
+import { wrappedDb } from "@/tests/support/faulty-db"
 
 let postgres: TestPostgres
 let db: Db
@@ -380,7 +381,9 @@ test("a cancel of a blocker stops its walk at a claim that can still merge", asy
 })
 
 // The bug: the owner answers a pending list that shows its new tickets with
-// its old version, so the answer is refused as "changed".
+// its old version, so the answer is refused as "changed". Each read stops
+// after it reads the list row, a change of the list commits, and then the
+// read reads the tickets.
 test("a read of a pending list during a change gives the tickets of its version", async () => {
   const repository = "acme/torn-read"
   const item = (issueNumber: number) => ({
@@ -390,48 +393,62 @@ test("a read of a pending list during a change gives the tickets of its version"
     body: "Do the thing.",
     blockedBy: [],
   })
-  // The count of the tickets follows the version: one at an odd version,
-  // two at an even one.
+  // One ticket at an odd version, two at an even one.
   const itemsAt = (version: number) =>
     version % 2 === 1 ? [item(2)] : [item(2), item(3)]
-  const first = await insertTicketList(db, {
+  const list = await insertTicketList(db, {
     repository,
     specIssue: 1,
     proposedBy: "service",
     items: itemsAt(1),
   })
-  expect(first.version).toBe(1)
+  let version = list.version
 
-  let changing = true
-  const torn: string[] = []
-  const check = (read: string, list: { version: number; items: unknown[] }) => {
-    if (list.items.length !== itemsAt(list.version).length) {
-      torn.push(`${read}: version ${list.version}, ${list.items.length} items`)
+  let stop: { reached: () => void; go: Promise<void> } | undefined
+  const stopping = wrappedDb(db, async (text, _values, send) => {
+    const result = await send()
+    const hold = stop
+    if (hold && /^select .*from "ticket_lists"/i.test(text)) {
+      stop = undefined
+      hold.reached()
+      await hold.go
     }
-  }
-  const reader = (async () => {
-    while (changing) {
-      const [one, all, pending] = await Promise.all([
-        getTicketList(db, first.id),
-        listTicketLists(db),
-        pendingServiceList(db, repository, 1),
-      ])
-      if (one) check("getTicketList", one)
-      const listed = all.find((list) => list.id === first.id)
-      if (listed) check("listTicketLists", listed)
-      if (pending) check("pendingServiceList", pending)
+    return result
+  })
+  // Runs `read` on the stopping db, and changes the list while it stops.
+  async function readDuringChange<T>(
+    read: (reader: Db) => Promise<T>,
+  ): Promise<T> {
+    const reached = Promise.withResolvers<void>()
+    const go = Promise.withResolvers<void>()
+    stop = { reached: reached.resolve, go: go.promise }
+    const reading = read(stopping)
+    try {
+      await Promise.race([reached.promise, reading])
+      const next = await replacePendingItems(
+        db,
+        { id: list.id, version },
+        itemsAt(version + 1),
+      )
+      expect(next?.version).toBe(version + 1)
+    } finally {
+      go.resolve()
     }
-  })()
-  for (let version = 1; version <= 150; version += 1) {
-    const next = await replacePendingItems(
-      db,
-      { id: first.id, version },
-      itemsAt(version + 1),
-    )
-    expect(next?.version).toBe(version + 1)
+    const seen = await reading
+    version += 1
+    return seen
   }
-  changing = false
-  await reader
+  const shown = (read: { version: number; items: unknown[] } | undefined) => [
+    read?.version,
+    read?.items.length,
+  ]
 
-  expect(torn).toEqual([])
-}, 60_000)
+  const one = await readDuringChange((reader) => getTicketList(reader, list.id))
+  expect(shown(one ?? undefined)).toEqual([1, 1])
+  const all = await readDuringChange((reader) => listTicketLists(reader))
+  expect(shown(all.find((each) => each.id === list.id))).toEqual([2, 2])
+  const pending = await readDuringChange((reader) =>
+    pendingServiceList(reader, repository, 1),
+  )
+  expect(shown(pending ?? undefined)).toEqual([3, 1])
+})
