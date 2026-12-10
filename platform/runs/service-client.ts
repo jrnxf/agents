@@ -171,9 +171,9 @@ const maxStreamTries = 5
 /**
  * Reads the stored events of a run to `onEvent`. With `follow`, it goes on
  * to the end of the run and returns its final state, and a stream that
- * breaks starts again after the last event. A run that waits for the owner
- * does not end, so `follow` returns "waiting" for it, after the events so
- * far. An abort of `signal` returns "timeout". Without `follow`, it stops
+ * breaks starts again after the last event. A run that waits for the answer
+ * of an approval does not end, so `follow` returns "waiting" for it, after
+ * the events so far. An abort of `signal` returns "timeout". Without `follow`, it stops
  * when the replay is complete, and returns null for a run that goes on.
  */
 export async function readEvents(
@@ -184,6 +184,10 @@ export async function readEvents(
 ): Promise<ReadOutcome> {
   let after = 0
   let failures = 0
+  // The approvals with no answer. A run stays `waiting` for a moment after
+  // the owner answers, until it resumes, so only an open approval means
+  // that the run waits for the owner.
+  const open = new Set<string>()
   for (;;) {
     // The session frame before the replay gives the state now. The events
     // of the replay come after it, so the answer waits for the `live` frame.
@@ -205,13 +209,20 @@ export async function readEvents(
           live = true
         }
         if (frame.type === "session") waiting = frame.state === "waiting"
-        if (live && waiting) return "waiting"
         // The history changed below the cursor, so it starts again.
-        if (frame.type === "reset") after = 0
+        if (frame.type === "reset") {
+          after = 0
+          open.clear()
+        }
         if (typeof frame.seq === "number" && frame.seq > after) {
           after = frame.seq
+          if (typeof frame.id === "string") {
+            if (frame.type === "approval") open.add(frame.id)
+            if (frame.type === "approval.update") open.delete(frame.id)
+          }
           onEvent(frame)
         }
+        if (live && waiting && open.size > 0) return "waiting"
       }
     } catch (error) {
       if (settings.signal?.aborted === true) return "timeout"
@@ -248,8 +259,8 @@ export function cutText(
   return cut.length < text.length ? `${cut}\n... (cut, ${note})` : cut
 }
 
-// The SDK names a defined tool mcp__server__tool. The UI shows server.tool.
-function toolLabel(name: string): string {
+/** The SDK names a defined tool mcp__server__tool. The UI shows server.tool. */
+export function toolLabel(name: string): string {
   const match = /^mcp__(.+?)__(.+)$/.exec(name)
   return match ? `${match[1]}.${match[2]}` : name
 }
