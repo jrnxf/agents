@@ -187,6 +187,7 @@ Run each command in the folder of your project. It loads the agents of `./agents
 | `./node_modules/.bin/agents migrate` | Applies the database migrations |
 | `./node_modules/.bin/agents store list\|get\|set` | Reads or writes the store of an agent |
 | `./node_modules/.bin/agents runs start\|list\|show\|watch\|cancel\|steer\|retry\|follow-up` | Starts, reads and controls the runs of the service that runs now. See [Runs from the command line](#runs-from-the-command-line) |
+| `./node_modules/.bin/agents mcp [--owner-controls]` | Serves the API of the service that runs now to a coding session, as an MCP server over stdio. See [MCP server](#mcp-server) |
 | `./node_modules/.bin/agents reset [--all] [--yes]` | Deletes the run history, or every table with `--all` |
 | `./node_modules/.bin/agents sandbox ensure` | Builds the Podman image for agents with a workspace and pulls the egress proxy image, only when they are stale. Run it after each install |
 | `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace, always |
@@ -210,6 +211,39 @@ The `runs` commands call the HTTP API of the service, so the service must run. T
 - `watch` and `--wait` exit with 0 when the run succeeds, and with 1 when it fails or is cancelled. They exit with 2 when the run waits for your approval: answer it in the console, then run `watch` again. With `--timeout <seconds>` they exit with 3 when that time passes, and the run goes on. A queued run that a budget holds does not end by itself, so a script must set `--timeout`.
 - `show` prints the run and its transcript so far. A long tool result is cut. `--json` has all of it.
 - Each command takes `--json`, which prints one JSON value per line, and `--url <origin>`. With no `--url`, the command calls the service at `LISTEN_HOST` and `LISTEN_PORT`, by default `http://127.0.0.1:3000`.
+
+### MCP server
+
+`agents mcp` serves the HTTP API of the service to a coding session, such as Claude Code, as an MCP server over stdio. Like the `runs` commands, it calls the service that runs now, and needs no database access and no agents folder. It takes `--url <origin>`, with the same default.
+
+Add it to the MCP config of your client, for example `.mcp.json` in your project:
+
+```json
+{
+  "mcpServers": {
+    "agents": {
+      "command": "./node_modules/.bin/agents",
+      "args": ["mcp", "--url", "http://127.0.0.1:3000"]
+    }
+  }
+}
+```
+
+| Group | Tools |
+|---|---|
+| Agents | `agent_list`, `agent_show`, `agent_source`, `skill_list` |
+| Runs | `run_start`, `run_list`, `run_show`, `run_wait`, `run_cancel`, `run_steer`, `run_steer_remove`, `run_steer_send_now`, `run_retry`, `run_follow_up` |
+| Approvals | `approval_list`, `approval_changes` |
+| Threads | `thread_list` |
+| Tickets | `ticket_lists_show`, `ticket_list_propose`, `ticket_card_list` |
+| Schedule | `schedule_list`, `schedule_pause`, `schedule_resume`, `schedule_skip`, `schedule_unskip`, `schedule_run_now` |
+| Store | `store_get`, `store_set`, `store_delete` |
+| Service | `usage_show`, `machine_show`, `repository_list`, `repository_workflows` |
+| Owner controls, only with `--owner-controls` | `approval_answer`, `run_budget_override`, `ticket_list_answer`, `ticket_card_answer`, `ticket_claim_retry`, `ticket_claim_release`, `repository_network_set` |
+
+- `run_wait` always returns. It returns the answer of the agent when the run ends, `waiting` when the run waits for you to answer an approval, and `timeout` after `timeoutSeconds` (45 by default, 300 at most). The run goes on after a timeout. `run_start`, `run_retry` and `run_follow_up` take `wait` to do the same in one call.
+- A long transcript or tool output is cut, and the result says so. `run_show` with a `step` gives one step in full.
+- Your answer to an approval, and the other owner controls, are how you gate a risky step. A session that can give these answers to itself removes that gate. So the server adds those tools only when you start it with `--owner-controls`. Without the flag, a session can read an approval but not answer it: you answer it in the console.
 
 ## Two payment pools
 
