@@ -706,6 +706,20 @@ export class SpecWriteDenied extends Error {
   }
 }
 
+/**
+ * Another answer of GitHub to a write than a success or a 403. The message
+ * holds the details for the log. The status is the stable part.
+ */
+export class SpecWriteFailed extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = "SpecWriteFailed"
+    this.status = status
+  }
+}
+
 export type SpecGitHub = {
   /** Null when the issue does not exist. Throws when GitHub fails. */
   readSpec(repository: string, number: number): Promise<SpecRead | null>
@@ -779,7 +793,8 @@ export function createGitHubSpecClient(
     await response.body?.cancel()
     if (response.status === 403) throw new SpecWriteDenied(403)
     if (!response.ok) {
-      throw new Error(
+      throw new SpecWriteFailed(
+        response.status,
         `GitHub answered ${response.status} to the write on ${repository}#${number}.`,
       )
     }

@@ -28,7 +28,11 @@ import {
   type FakeSpec,
 } from "./fake-github"
 import { createGitHubSpecClient, createGitHubTicketReader } from "./github"
-import { permissionMessage, settleSpecs } from "./spec-close"
+import {
+  closedOnGitHubNote,
+  permissionMessage,
+  settleSpecs,
+} from "./spec-close"
 
 import type { Agent } from "../define"
 
@@ -210,7 +214,10 @@ test("a 403 stores the permission message and keeps the spec open, and a later t
 
   await github.run()
   const stored = await getTicketList(db, id)
-  expect(github.said).toEqual([permissionMessage(40)])
+  expect(github.said).toEqual([
+    expect.stringContaining(`acme/shop: ${permissionMessage(40)}`),
+  ])
+  expect(stored?.specCloseFailure).toBe("denied")
   expect(stored?.specClose).toBe("blocked")
   expect(stored?.specCloseNote).toBe(permissionMessage(40))
 
@@ -238,7 +245,7 @@ test("a sub-issue that GitHub closes a moment after the list ended does not keep
   await github.run()
   await github.run()
   expect(
-    github.said.filter((line) => line === permissionMessage(60)),
+    github.said.filter((line) => line.includes(permissionMessage(60))),
   ).toHaveLength(1)
 
   // End it, so the lists of the next tests share no open work with it.
@@ -266,7 +273,7 @@ test("a 403 on the close after the comment posted keeps the comment and posts no
 
   await settleSpecs(deps)
   expect((await getTicketList(db, id))?.specClose).toBe("commented")
-  expect(said).toEqual([permissionMessage(50)])
+  expect(said).toEqual([expect.stringContaining(permissionMessage(50))])
 
   writes.answer.status = 200
   await settleSpecs({
@@ -285,6 +292,7 @@ test("a write that GitHub fails with a 500 keeps the spec open with a note for t
   const failed = await getTicketList(db, id)
   expect(failed?.specClose).toBe("blocked")
   expect(failed?.specCloseNote).toContain("500")
+  expect(failed?.specCloseFailure).toBe("failed")
   expect(failed?.specClosedAt).toBeNull()
 
   github.answer.status = 200
@@ -292,7 +300,39 @@ test("a write that GitHub fails with a 500 keeps the spec open with a note for t
   const closed = await getTicketList(db, id)
   expect(closed?.specClose).toBe("closed")
   expect(closed?.specCloseNote).toBeNull()
+  expect(closed?.specCloseFailure).toBeNull()
   expect(closed?.specClosedAt).toBeInstanceOf(Date)
+})
+
+test("a second list of a spec that the service closed through the first list does not say that someone else closed it", async () => {
+  const first = await closedList(100)
+  const second = await closedList(100)
+  const specs: Record<number, FakeSpec> = {
+    100: { subIssues: [done(101, 111)] },
+  }
+  const github = settle(specs)
+  // The first tick settles the older list. The fake then reads the spec as
+  // closed, as GitHub does after the close.
+  await settleSpecs({
+    db,
+    github: {
+      ...createGitHubSpecClient(fakeSpecGraphQL(specs), github.client),
+      close: async (repository, number) => {
+        await github.client.writeIssue(repository, number, {
+          close: "completed",
+        })
+        specs[100] = { state: "CLOSED", subIssues: [done(101, 111)] }
+      },
+    },
+    log: () => {},
+  })
+
+  const a = await getTicketList(db, first)
+  const b = await getTicketList(db, second)
+  expect(a?.specClosedAt).toBeInstanceOf(Date)
+  expect(b?.specClose).toBe("closed")
+  expect(b?.specCloseNote).not.toBe(closedOnGitHubNote(100))
+  expect(kinds(github.calls)).toEqual(["comment", "close"])
 })
 
 test("the Tickets card keeps a refused spec close until it settles, and drops a settled list after a day", async () => {
@@ -316,4 +356,8 @@ test("the Tickets card keeps a refused spec close until it settles, and drops a 
   expect(shown).toContain(refused)
   expect(shown).toContain(fresh)
   expect(shown).not.toContain(kept)
+  // A full card keeps the refused close, though newer settled lists fill it.
+  expect((await listRecentClosedLists(db, 1)).map((list) => list.id)).toEqual([
+    refused,
+  ])
 })

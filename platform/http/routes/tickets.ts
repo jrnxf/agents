@@ -355,6 +355,7 @@ export function toApiTicketList(
             state: list.specClose,
             note: list.specCloseNote,
             closedAt: list.specClosedAt?.toISOString() ?? null,
+            failure: list.specCloseFailure,
           },
     tickets: list.items.map((item) => ({
       number: item.issueNumber,

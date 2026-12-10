@@ -10,6 +10,7 @@ import {
   getTableColumns,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lte,
   ne,
@@ -50,6 +51,12 @@ const LOOP_LOCK_KEY = 7_204_190_114
 
 /** See migration 0057. `kept` and `closed` end the work. */
 export type SpecCloseState = "commented" | "closed" | "kept" | "blocked"
+
+/**
+ * Why the last write on the spec failed: `denied` (a 403, the App lacks the
+ * permission) or `failed` (any other failure, tried again at the next tick).
+ */
+export type SpecCloseFailure = "denied" | "failed"
 
 export type TicketListState = "pending" | "approved" | "denied" | "closed"
 
@@ -143,6 +150,8 @@ export type TicketList = {
   specCloseNote: string | null
   /** When the service closed the spec issue. Null when it did not. */
   specClosedAt: Date | null
+  /** Why the last write on the spec failed. Null when none failed. */
+  specCloseFailure: SpecCloseFailure | null
   items: TicketItem[]
 }
 
@@ -247,6 +256,7 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
     specClose: row.specCloseState as SpecCloseState | null,
     specCloseNote: row.specCloseNote,
     specClosedAt: row.specClosedAt,
+    specCloseFailure: row.specCloseFailure as SpecCloseFailure | null,
     items: items.map((item) => ({
       issueNumber: item.issueNumber,
       position: item.position,
@@ -1167,18 +1177,22 @@ export async function listUnsettledSpecs(
 export async function setSpecClose(
   db: Db,
   listId: string,
-  state: SpecCloseState,
-  note: string | null,
-  closedByService = false,
+  change: {
+    state: SpecCloseState
+    note: string | null
+    failure?: SpecCloseFailure | null
+    closedByService?: boolean
+  },
 ): Promise<void> {
   await inTransaction(db, async (client) => {
     await run(
       ormOf(client)
         .update(ticketLists)
         .set({
-          specCloseState: state,
-          specCloseNote: note,
-          specClosedAt: closedByService ? sql`now()` : null,
+          specCloseState: change.state,
+          specCloseNote: change.note,
+          specCloseFailure: change.failure ?? null,
+          specClosedAt: change.closedByService === true ? sql`now()` : null,
         })
         .where(
           and(eq(ticketLists.id, listId), eq(ticketLists.state, "closed")),
@@ -1188,18 +1202,45 @@ export async function setSpecClose(
   })
 }
 
+/** True when the service closed the spec issue through some list of it. */
+export async function serviceClosedSpec(
+  db: Db,
+  repository: string,
+  specIssue: number,
+): Promise<boolean> {
+  const rows = await run(
+    db.orm
+      .select({ id: ticketLists.id })
+      .from(ticketLists)
+      .where(
+        and(
+          sql`lower(${ticketLists.repository}) = ${repository.toLowerCase()}`,
+          eq(ticketLists.specIssue, specIssue),
+          isNotNull(ticketLists.specClosedAt),
+        ),
+      )
+      .limit(1),
+  )
+  return rows.length > 0
+}
+
 /** How long the Tickets card shows a closed list whose spec settled. */
 export const closedListShownMs = 24 * 60 * 60 * 1000
 
 /**
- * The closed lists that the Tickets card shows, the newest first: the ones
- * whose spec close is not settled (not tried, half done or refused), and the
- * ones that closed within the last day.
+ * The closed lists that the Tickets card shows: the ones whose spec close is
+ * not settled (not tried, half done or failed), and the ones that closed
+ * within the last day. The unsettled ones come first, so the limit never
+ * drops one for a newer settled list. The newest first in each group.
  */
 export async function listRecentClosedLists(
   db: Db,
   limit = 20,
 ): Promise<TicketList[]> {
+  const unsettled = or(
+    isNull(ticketLists.specCloseState),
+    inArray(ticketLists.specCloseState, ["commented", "blocked"]),
+  )
   const rows = await run(
     db.orm
       .select()
@@ -1208,13 +1249,16 @@ export async function listRecentClosedLists(
         and(
           eq(ticketLists.state, "closed"),
           or(
-            isNull(ticketLists.specCloseState),
-            inArray(ticketLists.specCloseState, ["commented", "blocked"]),
+            unsettled,
             gt(ticketLists.closedAt, new Date(Date.now() - closedListShownMs)),
           ),
         ),
       )
-      .orderBy(desc(ticketLists.closedAt), ticketLists.id)
+      .orderBy(
+        sql`CASE WHEN ${unsettled} THEN 0 ELSE 1 END`,
+        desc(ticketLists.closedAt),
+        ticketLists.id,
+      )
       .limit(limit),
   )
   const items = await itemsOf(

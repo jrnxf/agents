@@ -204,6 +204,7 @@ export const ticketLists = pgTable("ticket_lists", {
     withTimezone: true,
     mode: "date",
   }),
+  specCloseFailure: text("spec_close_failure"),
 })
 
 export const ticketSpecWatches = pgTable(
