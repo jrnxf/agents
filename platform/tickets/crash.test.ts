@@ -258,15 +258,22 @@ type ClaimRow = {
 }
 type RunRow = { id: string; state: string }
 
+// The claims and the runs in one statement, so both come from one snapshot.
+// The end of a run moves its claim in the same transaction, but two reads
+// with a commit between them see the claim before the end and the run after
+// it: a running claim beside an ended run.
 async function claimsAndRuns(db: Db) {
-  const claims = await db.query<ClaimRow>(
-    `SELECT issue_number, state, attempt, run_id, pr_url
-     FROM ticket_claims ORDER BY issue_number`,
+  const [row] = await db.query<{ claims: ClaimRow[]; runs: RunRow[] }>(
+    `SELECT
+       (SELECT coalesce(json_agg(json_build_object(
+          'issue_number', issue_number, 'state', state, 'attempt', attempt,
+          'run_id', run_id, 'pr_url', pr_url) ORDER BY issue_number), '[]')
+        FROM ticket_claims) AS claims,
+       (SELECT coalesce(json_agg(json_build_object('id', id, 'state', state)
+          ORDER BY number), '[]')
+        FROM runs) AS runs`,
   )
-  const runs = await db.query<RunRow>(
-    "SELECT id, state FROM runs ORDER BY number",
-  )
-  return { claims, runs }
+  return { claims: row?.claims ?? [], runs: row?.runs ?? [] }
 }
 
 // Criterion 74: no claim and no run, or each claim with its own one run.
@@ -289,23 +296,6 @@ async function settled(db: Db) {
     )
     return state.runs.length > 0 && !live ? state : null
   })
-}
-
-// Waits until no run is live and the loop moved the claim of each run. The
-// end of a run and the move of its claim are two writes, so a read between
-// them sees an ended run with a running claim.
-async function settledClaims(db: Db) {
-  return waitUntil(
-    "the end of the runs and the move of their claims",
-    async () => {
-      const state = await claimsAndRuns(db)
-      const live = state.runs.some((run) =>
-        ["queued", "running", "waiting"].includes(run.state),
-      )
-      const moving = state.claims.some((claim) => claim.state === "running")
-      return state.runs.length > 0 && !live && !moving ? state : null
-    },
-  )
 }
 
 // The run of ticket 2 ended with its pull request, and it is the one run.
@@ -375,7 +365,7 @@ test.each([
     )
     await shut.open()
 
-    const state = await settledClaims(db)
+    const state = await settled(db)
     expectNoStrandedClaim(state)
     expectOneRunWithItsPullRequest(state)
   },
@@ -399,7 +389,7 @@ test("a kill after the claim commits and before its run starts keeps the queued 
   expect(second.recovered).toEqual(killed.runs.map((run) => run.id))
   // A tick while the run goes on claims nothing more.
   await tick(db)
-  const state = await settledClaims(db)
+  const state = await settled(db)
   expectNoStrandedClaim(state)
   expectOneRunWithItsPullRequest(state)
 }, 60_000)
@@ -437,7 +427,7 @@ test("a kill after the queue worker takes the job of a tick and before the tick 
   // The job used its one attempt, so the fire of the next minute claims.
   await start(setupDone, "finish")
   await tick(db)
-  const state = await settledClaims(db)
+  const state = await settled(db)
   expectNoStrandedClaim(state)
   expectOneRunWithItsPullRequest(state)
   // The start freed the lock of the dead worker.
@@ -469,7 +459,7 @@ test("a kill while the run of a claim streams resumes the run at the next start,
   const second = await start(setupDone, "finish")
   expect(second.recovered).toEqual([runId])
   await tick(db)
-  const state = await settledClaims(db)
+  const state = await settled(db)
   expectNoStrandedClaim(state)
   expectOneRunWithItsPullRequest(state)
 }, 60_000)
@@ -493,7 +483,7 @@ test("a kill in the end write of a run, between the run's end and the move of it
 
   const second = await start(setupDone, "finish")
   expect(second.recovered).toEqual(killed.runs.map((run) => run.id))
-  const state = await settledClaims(db)
+  const state = await settled(db)
   expectNoStrandedClaim(state)
   expectOneRunWithItsPullRequest(state)
 }, 60_000)
