@@ -1,21 +1,18 @@
 import {
   approvalCards,
   contextTokens,
-  formatCount,
   itemIdOfStep,
   toolArgument,
   type ApprovalCardState,
   type Connection,
   type RunView as RunStream,
 } from "@jrnxf/agents/chat/client"
-import { Link } from "@tanstack/react-router"
 import {
   ExternalLinkIcon,
   PencilIcon,
   RotateCcwIcon,
   SquareIcon,
 } from "lucide-react"
-import * as React from "react"
 
 import { SandboxChip, sandboxOf } from "./chat-parts"
 import { Composer } from "./composer"
@@ -33,6 +30,7 @@ import {
   type PinnedTarget,
 } from "./pinned-bar"
 import { ResultLinkButton } from "./result-link"
+import { RunDetailsPanel, RunFactsTrigger } from "./run-details"
 import { RunTranscript } from "./run-transcript"
 import { ResultIcon } from "./status"
 import {
@@ -67,22 +65,11 @@ import { SidebarButton } from "@/components/page"
 import { ChangesReview } from "@/components/review/changes-review"
 import { ReviewProvider, useReview } from "@/components/review/review-state"
 import { Button, buttonVariants } from "@/components/ui/button"
-import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
-} from "@/components/ui/hover-card"
+import { Collapsible } from "@/components/ui/collapsible"
 import {
   MessageScrollerProvider,
   useMessageScroller,
 } from "@/components/ui/message-scroller"
-import {
-  Popover,
-  PopoverContent,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverTrigger,
-} from "@/components/ui/popover"
 import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
@@ -121,43 +108,6 @@ export type RunViewProps = {
   className?: string
 }
 
-/** "1,664" below ten thousand, "44.9k" from there on. */
-function compactCount(n: number) {
-  if (n < 10_000) return formatCount(n)
-  return n < 100_000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`
-}
-
-/**
- * AI Elements: Context, on Hover Card. The events hold the size of the
- * context and not the window of the model, so the chip shows tokens and no
- * share of the window.
- */
-function ContextChip({ tokens }: { tokens: number }) {
-  return (
-    <HoverCard>
-      <HoverCardTrigger
-        delay={10}
-        closeDelay={100}
-        render={<Button variant="outline" size="xs" className="num" />}
-      >
-        {compactCount(tokens)} context
-      </HoverCardTrigger>
-      <HoverCardContent align="end" className="flex w-64 flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-3 text-sm">
-          <span className="font-medium">Context</span>
-          <span className="text-muted-foreground num">
-            {formatCount(tokens)} tokens
-          </span>
-        </div>
-        <p className="text-xs leading-5 text-muted-foreground">
-          What the newest model call read: the system prompt, the task and every
-          earlier step.
-        </p>
-      </HoverCardContent>
-    </HoverCard>
-  )
-}
-
 /** The hand-off that a passed run offers, or null (M4 6.14). */
 function handoffOffer(run: ApiRun, state: ApiRunState): HandoffOffer | null {
   if (state !== "succeeded" || run.handoff === null) return null
@@ -168,10 +118,8 @@ function handoffOffer(run: ApiRun, state: ApiRunState): HandoffOffer | null {
 }
 
 /**
- * The run header. A phone shows two rows: the title of the thread on top,
- * then the state with the sandbox and the actions. From the md width it is
- * one row: the state, the title over a line of facts, and the actions.
- * The title opens the facts of the run, which a phone leaves out.
+ * The run header: the state, the title over a line of facts, and the
+ * actions. The facts line opens a panel with every fact of the run.
  */
 function RunHeader({
   run,
@@ -205,154 +153,83 @@ function RunHeader({
     !view.ended && (live || state === "queued"),
   )
   const offer = handoffOffer(run, state)
-  const agentLink = (
-    <Link
-      to="/agents/$agentId"
-      params={{ agentId: run.agentId }}
-      className="rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-    >
-      {run.agentId}
-    </Link>
-  )
   return (
     <header
       data-slot="run-header"
-      className="@container/header shrink-0 border-b px-4 md:px-5"
+      className="@container/header shrink-0 border-b"
     >
-      <div className="mx-auto grid w-full max-w-3xl grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 pt-2 pb-2.5 [grid-template-areas:'menu_title_title'_'icon_facts_actions'] md:min-h-14 md:grid-cols-[auto_minmax(0,1fr)_auto] md:py-2 md:[grid-template-areas:'icon_title_actions'_'icon_facts_actions']">
-        <div className="[grid-area:menu] max-md:mb-1 md:hidden">
-          <SidebarButton />
-        </div>
-        <div className="flex justify-center [grid-area:icon] max-md:mt-1 max-md:-ml-1.5 max-md:w-7">
-          <ResultIcon status={runStatusOf(state)} level={run.resultLevel} />
-        </div>
-        <h1 className="min-w-0 text-base leading-snug font-medium text-foreground [grid-area:title] max-md:mb-1 md:self-end md:text-sm md:leading-5">
-          <Popover>
-            <PopoverTrigger
-              data-slot="run-facts"
-              render={
-                // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes the title as the text of the button
-                <button
-                  type="button"
-                  className="block max-w-full truncate rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-                />
-              }
+      <Collapsible>
+        <div className="mx-auto flex w-full max-w-3xl items-start gap-2 px-4 pt-2.5 pb-2 md:px-5">
+          <div className="-my-0.5 -ml-1.5 md:hidden">
+            <SidebarButton />
+          </div>
+          <div className="mt-0.5 flex size-5 shrink-0 items-center justify-center">
+            <ResultIcon status={runStatusOf(state)} level={run.resultLevel} />
+          </div>
+          <div className="min-w-0 flex-1">
+            {/* A phone wraps a long title to two lines, as it has no hover
+                to show the rest. */}
+            <h1
+              title={title}
+              className="line-clamp-2 text-sm leading-6 font-semibold tracking-tight text-foreground md:line-clamp-1"
             >
               {title}
-            </PopoverTrigger>
-            <PopoverContent
-              align="start"
-              className="w-80 max-w-[calc(100vw-2rem)]"
-            >
-              <PopoverHeader>
-                <PopoverTitle>{title}</PopoverTitle>
-              </PopoverHeader>
-              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs leading-5">
-                <dt className="text-muted-foreground">State</dt>
-                <dd>{head.lead}</dd>
-                <dt className="text-muted-foreground">Agent</dt>
-                <dd>{agentLink}</dd>
-                <dt className="text-muted-foreground">Run</dt>
-                <dd className="num">#{run.number}</dd>
-                {context !== null && (
-                  <>
-                    <dt className="text-muted-foreground">Context</dt>
-                    <dd className="num">{formatCount(context)} tokens</dd>
-                  </>
+            </h1>
+            <RunFactsTrigger run={run} head={head} />
+          </div>
+          <div className="flex shrink-0 items-center gap-1 pt-0.5">
+            {sandbox !== null && (
+              <SandboxChip
+                sandbox={sandbox}
+                now={now}
+                followUp={followUp}
+                repository={run.workspace?.repository ?? null}
+                network={run.workspace?.network ?? null}
+              />
+            )}
+            {live && (
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={cancel.isPending}
+                onClick={() => cancel.mutate()}
+              >
+                <SquareIcon className="size-2.5 fill-current" />
+                Cancel<span className="max-md:sr-only"> run</span>
+              </Button>
+            )}
+            {offer !== null && (
+              <HandoffButton
+                offer={offer}
+                className={cn("h-6 px-2 text-xs", docked && "max-md:hidden")}
+              />
+            )}
+            {link !== null && (
+              // A narrow header keeps the icon alone, so a phone keeps the
+              // link when the composer takes the place of the dock.
+              <a
+                href={link.url}
+                target="_blank"
+                rel="noreferrer"
+                data-result-link
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "xs" }),
+                  "@max-lg/header:size-6 @max-lg/header:px-0",
+                  docked && "max-md:hidden",
                 )}
-                <dt className="text-muted-foreground">Facts</dt>
-                <dd className="num">{head.parts.join(" · ")}</dd>
-                {run.modelPick !== null && (
-                  <>
-                    <dt className="text-muted-foreground">Pick</dt>
-                    <dd data-slot="run-pick-reason">
-                      {run.modelPick.reason}
-                      {run.modelPick.overridden &&
-                        " You changed the router's pick."}
-                    </dd>
-                  </>
-                )}
-              </dl>
-            </PopoverContent>
-          </Popover>
-        </h1>
-        <p className="min-w-0 truncate text-xs leading-4 text-muted-foreground num [grid-area:facts] max-md:mt-1 md:self-start">
-          <span className="font-medium text-foreground">{head.lead}</span>
-          {/* A phone keeps the time only. The title opens the rest. */}
-          {head.worked !== null && (
-            <span className="md:hidden">
-              {" · "}
-              {head.worked}
-            </span>
-          )}
-          <span className="max-md:hidden">
-            {" · "}
-            {agentLink}
-            {" · "}run #{run.number}
-            {head.parts.map((part) => (
-              <React.Fragment key={part}>
-                {" · "}
-                {part}
-              </React.Fragment>
-            ))}
-          </span>
-        </p>
-        {/* On a phone the actions share the row of the facts line. The
-            bottom margin keeps a 24px button to the height of that line, so
-            Cancel does not grow the header when a run goes live. */}
-        <div className="flex shrink-0 items-center gap-1 [grid-area:actions] max-md:-mb-1">
-          {sandbox !== null && (
-            <SandboxChip
-              sandbox={sandbox}
-              now={now}
-              followUp={followUp}
-              repository={run.workspace?.repository ?? null}
-              network={run.workspace?.network ?? null}
-            />
-          )}
-          {context !== null && (
-            <span className="hidden @2xl/header:contents">
-              <ContextChip tokens={context} />
-            </span>
-          )}
-          {live && (
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={cancel.isPending}
-              onClick={() => cancel.mutate()}
-            >
-              <SquareIcon className="size-2.5 fill-current" />
-              Cancel<span className="max-md:sr-only"> run</span>
-            </Button>
-          )}
-          {offer !== null && (
-            <HandoffButton
-              offer={offer}
-              className={cn("h-6 px-2 text-xs", docked && "max-md:hidden")}
-            />
-          )}
-          {link !== null && (
-            // A narrow header keeps the icon alone, so a phone keeps the
-            // link when the composer takes the place of the dock.
-            <a
-              href={link.url}
-              target="_blank"
-              rel="noreferrer"
-              data-result-link
-              className={cn(
-                buttonVariants({ variant: "outline", size: "xs" }),
-                "@max-lg/header:size-6 @max-lg/header:px-0",
-                docked && "max-md:hidden",
-              )}
-            >
-              <span className="@max-lg/header:sr-only">{link.open}</span>
-              <ExternalLinkIcon aria-hidden className="text-muted-foreground" />
-              <span className="sr-only">, opens in a new tab</span>
-            </a>
-          )}
+              >
+                <span className="@max-lg/header:sr-only">{link.open}</span>
+                <ExternalLinkIcon
+                  aria-hidden
+                  className="text-muted-foreground"
+                />
+                <span className="sr-only">, opens in a new tab</span>
+              </a>
+            )}
+          </div>
         </div>
-      </div>
+        <RunDetailsPanel run={run} head={head} context={context} link={link} />
+      </Collapsible>
     </header>
   )
 }
