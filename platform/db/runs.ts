@@ -366,6 +366,9 @@ export async function inTransaction<T>(
   }
 }
 
+/** The read part of the Drizzle query builder, on the pool or in a transaction. */
+export type OrmReader = Pick<Orm, "select">
+
 /**
  * Runs the reads of `work` in one read-only snapshot, so they all see the
  * same commits. Two plain reads of a row and of its children can see a
@@ -374,23 +377,14 @@ export async function inTransaction<T>(
  */
 export async function inSnapshot<T>(
   db: Db,
-  work: (tx: Orm) => Promise<T>,
+  work: (tx: OrmReader) => Promise<T>,
 ): Promise<T> {
-  const client = await db.pool.connect()
-  try {
-    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
-    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-    const result = await work(ormOf(client))
-    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
-    await client.query("COMMIT")
-    return result
-  } catch (error) {
-    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
-    await client.query("ROLLBACK").catch(() => undefined)
-    throw error
-  } finally {
-    client.release()
-  }
+  return run(
+    db.orm.transaction(work, {
+      isolationLevel: "repeatable read",
+      accessMode: "read only",
+    }),
+  )
 }
 
 /**
