@@ -1293,7 +1293,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   ): Promise<string | null> {
     try {
       for await (const event of handle.events) {
-        promoteBaseline(run.id)
+        if (event.type === "step.start" || event.type === "tool.result") {
+          promoteBaseline(run.id)
+        }
         let at: Date | undefined
         if (isStored(event)) {
           try {
@@ -1349,8 +1351,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     })
   }
 
-  // An event of claude after a read ended shows that claude lived after
-  // the read. So that read is the new baseline.
+  // A step start or a tool result after a read ended shows that claude
+  // lived after the read. Only claude makes these two events. So that read
+  // is the new baseline.
   function promoteBaseline(runId: string): void {
     const candidate = memoryCandidates.get(runId)
     if (candidate === undefined || !candidate.done) return
