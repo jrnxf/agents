@@ -70,6 +70,8 @@ These start after the scratch volume and the memory record are on `main`. Each s
 |---|---|
 | The version bump | [09-version-bump](issues/09-version-bump.md) |
 
+This release carries the wave 1 code only. The pool parent limit and the kill order ship in a later release.
+
 The tag waits for the owner's word.
 
 ### 4.4 The owner's steps
