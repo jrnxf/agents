@@ -212,6 +212,24 @@ describe("homeAgentRow", () => {
     expect(row.nextSub).toBe("no run yet")
   })
 
+  // The bug: a ticket agent said "Manual start" and "When you start it".
+  test("a ticket agent waits for a ready ticket, not for a start", () => {
+    const row = homeAgentRow(
+      agent({
+        triggers: [
+          {
+            kind: "tickets",
+            repositories: null,
+            openPullRequestsWithoutCard: [],
+          },
+        ],
+      }),
+      none,
+    )
+    expect(row.trigger).toEqual({ kind: "event", label: "Tickets" })
+    expect(row.next).toBe("When an approved ticket is ready")
+  })
+
   test("a live run takes the place of the next run", () => {
     const running = homeAgentRow(agent(), {
       ...none,

@@ -18,6 +18,7 @@ import {
 // What the Home screen shows, from GET /api/agents, GET /api/schedule, the
 // newest runs of each agent and the live runs of GET /api/events.
 import type {
+  ApiAgent,
   ApiAgentEntry,
   ApiLiveRun,
   ApiRun,
@@ -140,6 +141,25 @@ function nextSlot(schedules: ApiSchedule[]): number | null {
   return times.length > 0 ? Math.min(...times) : null
 }
 
+/**
+ * The Home label and the "Next run" words of a trigger that an event starts,
+ * or null for a schedule and a manual start.
+ */
+function eventWords(
+  trigger: ApiAgent["triggers"][number],
+): { label: string; next: string } | null {
+  if (trigger.kind === "webhook" && trigger.issueLabel !== null) {
+    return { label: "Issue label", next: "When you label an issue" }
+  }
+  if (trigger.kind === "webhook") {
+    return { label: "Webhook", next: "On the next delivery" }
+  }
+  if (trigger.kind === "tickets") {
+    return { label: "Tickets", next: "When an approved ticket is ready" }
+  }
+  return null
+}
+
 export function homeAgentRow(
   entry: ApiAgentEntry,
   input: {
@@ -166,17 +186,24 @@ export function homeAgentRow(
   }
   const { nowMs } = input
   const schedules = input.schedules.filter((s) => s.agentId === entry.id)
-  const hasWebhook = entry.triggers.some((t) => t.kind === "webhook")
+  const events = entry.triggers.flatMap((t) => {
+    const words = eventWords(t)
+    return words ? [words] : []
+  })
+  const event = events[0]
   const first = schedules[0]
   // The trigger that starts a run with no action of the owner comes first.
-  const more = schedules.length + (hasWebhook ? 1 : 0) - 1
+  const more = schedules.length + events.length - 1
   const trigger: HomeAgentRow["trigger"] = first
     ? {
         kind: "schedule",
         label: more > 0 ? `${first.words} and ${more} more` : first.words,
       }
-    : hasWebhook
-      ? { kind: "event", label: "Webhook" }
+    : event
+      ? {
+          kind: "event",
+          label: more > 0 ? `${event.label} and ${more} more` : event.label,
+        }
       : { kind: "manual", label: "Manual start" }
 
   const live = liveOf(input.live, entry.id)
@@ -205,8 +232,8 @@ export function homeAgentRow(
   } else if (schedules.length > 0) {
     next = "Paused"
     nextSub = lastRun
-  } else if (hasWebhook) {
-    next = "On the next delivery"
+  } else if (event) {
+    next = event.next
     nextSub = lastRun
   } else {
     next = "When you start it"
