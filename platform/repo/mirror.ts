@@ -40,6 +40,7 @@ const NO_ORIGIN = "/nonexistent/origin"
 // clone replaces them.
 const CLONE_DIR = "/work/.clone"
 const BUNDLE = "/work/.clone.bundle"
+const BASE_BUNDLE = "/work/.base.bundle"
 
 // Made when a clone is in place. The agent owns /work/repo and can remove or
 // replace its .git, so only this file tells that a clone was made.
@@ -100,6 +101,12 @@ export type Checkout = {
    * same time.
    */
   clone(sandbox: ToolSandbox, signal?: AbortSignal): Promise<boolean>
+  /**
+   * Fetches the base commit into the clone in `/work/repo` from a bundle,
+   * under `ref`, the way the clone takes it. The work of the agent and its
+   * branches stay as they are. Throws when the fetch fails.
+   */
+  fetch(sandbox: ToolSandbox, ref: string, signal?: AbortSignal): Promise<void>
 }
 
 /** The run and the call of one receive. */
@@ -514,6 +521,35 @@ async function cloneBundle(
   )
 }
 
+// A new base commit for a clone that is there (interactive session 5.8):
+// the commit goes under `to`, and nothing else in the clone changes.
+async function fetchBundle(
+  sandbox: ToolSandbox,
+  from: { bundle: Uint8Array; ref: string; to: string },
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  signal?.throwIfAborted()
+  const callId = `base-${randomUUID()}`
+  await sandbox.writeFile(BASE_BUNDLE, from.bundle)
+  await sandbox.exec(
+    callId,
+    [
+      "set -e",
+      `trap 'rm -f ${BASE_BUNDLE}' EXIT`,
+      `cd ${REPO}`,
+      `git fetch --quiet --no-tags ${BASE_BUNDLE} '+${from.ref}:${from.to}'`,
+    ].join("\n"),
+    { timeoutSeconds: CLONE_TIMEOUT_SEC },
+  )
+  const status = await follow(sandbox, callId, CLONE_TIMEOUT_SEC, { signal })
+  if (status.state === "ended" && status.exitCode === 0) return
+  const how =
+    status.state === "ended" ? `exit code ${status.exitCode}` : "it was lost"
+  throw new Error(
+    `The fetch of the new base commit into the sandbox failed (${how}): ${oneLine(status.output)}`,
+  )
+}
+
 // The result of the work, or the reason of the signal when that comes first.
 function untilAborted<T>(
   work: Promise<T>,
@@ -705,6 +741,8 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       baseCommit: commit,
       clone: (sandbox, stop) =>
         cloneBundle(sandbox, { bundle, ref, branch: run.branch, commit }, stop),
+      fetch: (sandbox, to, stop) =>
+        fetchBundle(sandbox, { bundle, ref, to }, stop),
     }
   }
 

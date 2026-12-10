@@ -31,6 +31,8 @@ export function fakeMirrors(
           await sandbox.writeFile("/work/.repo-cloned", new Uint8Array())
           return true
         },
+        fetch: () =>
+          Promise.reject(new Error("The fake mirror fetches no new base.")),
       }
     },
     async pin(run) {

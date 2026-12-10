@@ -69,11 +69,13 @@ import {
   insertWorkspace,
   keepWorkspace,
   markWorkspaceCopied,
+  moveWorkspaceBranch,
   setBaseCommit,
   setWorkspaceNetwork,
   setWorkspaceSession,
   type RunWorkspace,
 } from "../db/workspaces"
+import { ToolError } from "../define"
 import { defaultImage } from "../define/agent"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import { hasClone, type Mirrors } from "../repo/mirror"
@@ -180,6 +182,43 @@ export function workspaceBranch(
     ? `agent/${agentId}/${run.number}`
     : `agent/${agentId}/issue-${ticket.issue}-${ticket.attempt}`
 }
+
+/**
+ * True when the branch is the one of the run itself (`workspaceBranch`), or
+ * one that a renew gave it: that branch with the suffix `-2`, `-3` and so on.
+ */
+function ownBranch(
+  agentId: string,
+  run: { number: number; ticket?: RunTicket | null },
+  branch: string,
+): boolean {
+  const own = workspaceBranch(agentId, run)
+  return (
+    branch === own ||
+    (branch.startsWith(`${own}-`) && /^\d+$/.test(branch.slice(own.length + 1)))
+  )
+}
+
+/**
+ * The branch of a chat after its pull request merged or closed (interactive
+ * session 5.8): the branch of the current run, with the suffix `-2` when the
+ * chat is on it already, and the next number when it is on a suffix.
+ */
+export function renewedBranch(
+  agentId: string,
+  run: { number: number },
+  current: string,
+): string {
+  const own = workspaceBranch(agentId, run)
+  if (current === own) return `${own}-2`
+  const suffix = current.startsWith(`${own}-`)
+    ? current.slice(own.length + 1)
+    : ""
+  return /^\d+$/.test(suffix) ? `${own}-${Number(suffix) + 1}` : own
+}
+
+/** The ref of a new base commit in the clone of a run, after a renew (5.8). */
+export const NEW_BASE_REF = "refs/agents/base"
 
 /**
  * The branch of a new workspace row. A chat keeps one branch (interactive
@@ -740,7 +779,36 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           baseCommit,
           ticket: run.ticket ?? null,
           issue: run.issue ?? null,
-          inherited: row.branch !== workspaceBranch(agent.id, run),
+          inherited: !ownBranch(agent.id, run, row.branch),
+          // The steps of 5.8 in their order: the mirror, the clone, then the
+          // row, so a stop before the row leaves it as it was, and the next
+          // call does them again.
+          renew: async (from, stop) => {
+            const head = await mirrors.head(repository, stop)
+            const checkout = await mirrors.prepare(
+              {
+                agentId: agent.id,
+                repository,
+                runId: run.id,
+                branch: from,
+                baseCommit: head,
+              },
+              stop,
+            )
+            await checkout.fetch(bound, NEW_BASE_REF, stop)
+            const branch = renewedBranch(agent.id, run, from)
+            const moved = await moveWorkspaceBranch(db, run.id, {
+              from,
+              branch,
+              baseCommit: head,
+            })
+            if (!moved) {
+              throw new ToolError(
+                "The branch of this chat changed during the call, so nothing was written. Call pr.open again.",
+              )
+            }
+            return { branch, baseCommit: head, ref: NEW_BASE_REF }
+          },
         })
       }
       if (model === undefined) {
