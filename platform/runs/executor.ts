@@ -970,11 +970,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // records: the failure cause reads only the model requests of the stream.
   const streamStarts = new Map<string, Date>()
   // The memory counts of the sandbox of each live run at the last time that
-  // claude was known to be alive (the start of its stream, then each tool
-  // result), for the cause of a kill of claude.
+  // claude was known to be alive, for the cause of a kill of claude.
   const memoryBaselines = new Map<string, Promise<SandboxMemory | undefined>>()
-  // The live runs with a read of a new baseline in flight.
-  const rebaselining = new Set<string>()
+  // A newer read of the counts of each live run, taken at a tool result.
+  // It is the baseline only from a later event of claude on.
+  const memoryCandidates = new Map<
+    string,
+    { memory: SandboxMemory | undefined; done: boolean }
+  >()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
@@ -1290,6 +1293,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   ): Promise<string | null> {
     try {
       for await (const event of handle.events) {
+        promoteBaseline(run.id)
         let at: Date | undefined
         if (isStored(event)) {
           try {
@@ -1329,17 +1333,31 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   // A tool result shows that claude lived through each kill so far, such
-  // as the kill of a command at the memory limit. So the counts after it
-  // are the new baseline. A read in flight is recent enough.
+  // as the kill of a command at the memory limit. So it starts a read of
+  // the counts. The read is not the baseline yet: claude can die while it
+  // runs.
   function rebaseline(runId: string): void {
-    const previous = memoryBaselines.get(runId)
-    if (previous === undefined || rebaselining.has(runId)) return
-    rebaselining.add(runId)
-    const next = readMemory(runId).then(async (memory) => {
-      rebaselining.delete(runId)
-      return memory ?? (await previous)
+    if (!memoryBaselines.has(runId) || memoryCandidates.has(runId)) return
+    const candidate: { memory: SandboxMemory | undefined; done: boolean } = {
+      memory: undefined,
+      done: false,
+    }
+    memoryCandidates.set(runId, candidate)
+    void readMemory(runId).then((memory) => {
+      candidate.memory = memory
+      candidate.done = true
     })
-    memoryBaselines.set(runId, next)
+  }
+
+  // An event of claude after a read ended shows that claude lived after
+  // the read. So that read is the new baseline.
+  function promoteBaseline(runId: string): void {
+    const candidate = memoryCandidates.get(runId)
+    if (candidate === undefined || !candidate.done) return
+    memoryCandidates.delete(runId)
+    if (candidate.memory !== undefined) {
+      memoryBaselines.set(runId, Promise.resolve(candidate.memory))
+    }
   }
 
   // The kill of a process of the sandbox of a run by the kernel, for want of
@@ -2602,7 +2620,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       breachedFacts.delete(runId)
       streamStarts.delete(runId)
       memoryBaselines.delete(runId)
-      rebaselining.delete(runId)
+      memoryCandidates.delete(runId)
       sandboxed.delete(runId)
       skillLists.close(runId)
       if (began !== null) {

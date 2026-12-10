@@ -249,8 +249,8 @@ export function SandboxChip({
                   {memory.kills > 0 && (
                     <span className="block text-destructive">
                       {memory.kills === 1
-                        ? "1 process killed at the limit"
-                        : `${memory.kills} processes killed at the limit`}
+                        ? "1 process killed for memory"
+                        : `${memory.kills} processes killed for memory`}
                     </span>
                   )}
                 </dd>
