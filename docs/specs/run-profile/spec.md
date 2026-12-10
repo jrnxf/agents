@@ -1,6 +1,6 @@
 # Spec: the run profile
 
-Status: draft. Nothing is built. Section 6 holds the open choices for the owner. Each one has a recommended pick, marked **Recommended**. The design text in sections 3 to 5 follows the recommended picks. A different pick changes the sections that its row names.
+Status: decided. Nothing is built. The owner decided the 7 choices of section 6 on 2026-12-10. The design text in sections 3 to 5 follows the decisions. Section 6 keeps the other options as the record of what was weighed.
 Date: 2026-12-10.
 
 This is a delta spec on [SPEC.md](../../../SPEC.md) and [the coding agent spec](../m4-coding-agent.md). It changes only what it names. "M4 6.9" means section 6.9 of the coding agent spec.
@@ -39,6 +39,10 @@ Each fact has a plain name. "No data" means that nothing was measured and no sou
 | Postgres layer | A layer that installs `postgresql-17` on top of `agents-sandbox:2` built in 15 s, and in 1 s from the cache. It added 313 MB (1.196 GB to 1.509 GB). The labels of the base stayed | Measured on the development machine, 2026-12-10, rootless Podman |
 | Change rate | In the 30 days before 2026-12-10, the head of the default branch moved 203 times (first-parent history), about 7 times a day. 7 of these 203 head moves touched `sandbox/Containerfile` or `scripts/preflight.ts` (3.4%). Counted over the non-merge commits, not head moves, 9 of 1098 non-merge commits touched these files (0.8%) | `git log --first-parent`, `git log --no-merges` |
 | Postgres in tests | The test helper needs `initdb` and `pg_ctl` on `PATH`, or their folder in `PG_BIN`. Debian puts them in `/usr/lib/postgresql/17/bin` | `platform/testing/postgres.ts:58`, `docs/agents.md:342` |
+| Host measurement | The checks of `bun preflight` ran in a container with the flags of a run, a limit of 8 GiB and 2 processors. No memory kill. With `/tmp` in RAM, the peak was 2124 MiB (862 MiB of processes, 1077 MiB of file cache, 506 MiB of `/tmp`). With `/tmp` on disk, the peak was 1727 MiB (841 MiB of processes). The tests took 285 s. Not measured: the pack check, the browser tests, the `claude` process and a Postgres download | The service host, 2026-12-10 |
+| JSONC | `Bun.JSONC.parse` reads comments and trailing commas, and reads plain JSON unchanged | Bun 1.4.4, 2026-12-10 |
+| YAML types | `Bun.YAML.parse("ver: 1.10")` gives the number `1.1`, not the text `1.10` | Bun 1.4.4, 2026-12-10 |
+| Result schema | The platform already turns a zod schema into a JSON Schema with `z.toJSONSchema`, for agent results | `platform/define/agent.ts:440-444` |
 
 ## 3. The profile
 
@@ -46,13 +50,14 @@ Each fact has a plain name. "No data" means that nothing was measured and no sou
 
 A profile is two files in the folder `.agents/` of the repository (choice 1):
 
-- `.agents/profile.json`: the limits and the check command.
+- `.agents/profile.jsonc`: the limits and the check command, in JSONC (JSON with comments and trailing commas).
 - `.agents/Containerfile`: the image file. It is optional. With none, the run uses the base image.
 
-`.agents/profile.json`:
+`.agents/profile.jsonc`:
 
-```json
+```jsonc
 {
+  "$schema": "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json",
   "version": 1,
   "limits": { "memoryMb": 4096, "cpus": 2, "pids": 512, "diskGb": 4, "commandSec": 600 },
   "check": [
@@ -68,6 +73,20 @@ A profile is two files in the folder `.agents/` of the repository (choice 1):
 - `checkFiles` is a list of paths and folders that the check steps depend on. The `pr.open` card names a change to any of them (3.5).
 - An unknown key fails the load. A typo must not drop a limit to its default with no word.
 
+The file format:
+
+- The service reads the file with `Bun.JSONC.parse`, then checks it against the zod schema of the profile in the platform. The zod schema is the one source of truth. The editor help below never replaces this check.
+- A plain `.agents/profile.json` also works. Plain JSON is valid JSONC, and `Bun.JSONC.parse` reads it unchanged (fact "JSONC"). The service uses the one file that it finds.
+- A repository with both `.agents/profile.jsonc` and `.agents/profile.json` gets an error: "Two profile files in .agents/: keep one". One file holds the truth. The settings page shows the error and has no **Approve**, and a run treats the profile as one that waits for approval (3.7).
+- `$schema` is an optional text key. The service accepts it and ignores its value. It names the JSON Schema of the profile, so an editor completes the keys and marks a wrong type.
+
+The JSON Schema file:
+
+- A script of the platform writes it from the zod schema with `z.toJSONSchema(schema, { target: "draft-7" })`, as the platform already does for agent results (fact "Result schema"). Draft 7 is the dialect of the result schemas too. No data on which dialect each editor reads best.
+- It lives in the repository at `schemas/run-profile.v1.schema.json`, and the package publishes it (`files` in `package.json` gets `schemas/`). Its public address is `https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json`. A profile names this address in `$schema`.
+- The `v1` in the name is the `version` of the profile. A new version gets a new file, so the address of an old version never breaks.
+- The check of this repository (`bun preflight`) writes the schema again and fails when it differs from the file in the repository. So the file cannot drift from the zod schema.
+
 The image file:
 
 - Its first two instructions are `ARG AGENTS_BASE` and `FROM ${AGENTS_BASE}`. An argument in `FROM` must be declared before it, or it expands to nothing. The service passes the base image by its image id as the build argument `AGENTS_BASE`. So the profile cannot name another base, and a new base makes a new build.
@@ -78,13 +97,13 @@ The image file:
 
 The service reads the profile with git from its mirror, never from a workspace. It reads the two files at the head of the default branch. It hashes them:
 
-`profile hash = SHA-256("profile.json" \0 <bytes> \0 "Containerfile" \0 <bytes>)`
+`profile hash = SHA-256(<profile file name> \0 <bytes> \0 "Containerfile" \0 <bytes>)`
 
-A missing image file hashes as empty bytes. The approval pins this hash (choice 2).
+The profile file name is the name that the service found: `profile.jsonc` or `profile.json`. So a rename of the file, with the same bytes, asks for a new approval. A missing image file hashes as empty bytes. The approval pins this hash (choice 2).
 
 Two new tables hold the approvals:
 
-- `profiles` holds one row for each approved content: the profile hash, the repository, the content of both files, who approved it, and when. A row is never changed and never removed while a workspace names its hash. The content is kept so that a run never reads the profile from git again, and so that the service can build a swept image again.
+- `profiles` holds one row for each approved content: the profile hash, the repository, the name of the profile file, the content of both files, who approved it, and when. A row is never changed and never removed while a workspace names its hash. The content is kept so that a run never reads the profile from git again, and so that the service can build a swept image again.
 - `repository_profiles` holds one row for each repository with an approved profile: the repository, in lower case, and the hash of its current approved profile.
 
 The workspace row of a run keeps the profile hash that the run uses.
@@ -93,7 +112,7 @@ The owner approves in the web app:
 
 - The settings page of a repository shows "Profile: approved", "Profile: changed, awaits approval" or "No profile".
 - For a changed profile, it shows the full text of both files and a diff against the approved content. **Approve** writes the row. The button sends the hash that the page showed. The service refuses the approval when the hash on the default branch differs from it, so the owner approves only what they read.
-- The service checks the content before the button shows: the format of 3.1, the platform maximums, and the memory against the pool (3.4). A profile that fails a check shows the reason, and has no **Approve**.
+- The service checks the content before the button shows: one profile file only, the format of 3.1, the platform maximums, and the memory against the pool (3.4). A profile that fails a check shows the reason, and has no **Approve**.
 - No route lets a run or a tool approve a profile, as with the network level (M4 6.15).
 
 The service looks for a changed profile at two times. Today the mirror fetches the head of the default branch only when a run needs it (`platform/runs/skills.ts:221`), so a merge alone would show nothing until the next run.
@@ -114,11 +133,11 @@ A run may edit `.agents/` like any other file (choice 3). The `pr.open` card nam
 
 ### 3.4 The limits, the agent and the pool
 
-The limits of a run come from its profile. A repository with no approved profile uses the platform defaults. `workspace.limits` leaves the agent file (choice 5). An agent file that still has it fails to load, with the line "Move the limits to the profile of the repository (.agents/profile.json)".
+The limits of a run come from its profile. A repository with no approved profile uses the platform defaults. `workspace.limits` leaves the agent file (choice 5). An agent file that still has it fails to load, with the line "Move the limits to the profile of the repository (.agents/profile.jsonc)".
 
 The agent file keeps `limits.maxMinutes`, `limits.maxUsd` and `workspace.maxNetwork`. They cap the cost and the reach of the agent. A lower memory cap, in contrast, would only kill a run that the repository sized right.
 
-Admission reads the memory of the run, not of the agent. The queued run keeps its repository in `runs.repository` (M4 6.15), so admission finds its profile before the sandbox starts. The settings of the `sandbox_memory` limit record change: `memoryMb` in `.agents/profile.json` (where: `repository`, change: `lower`) and `SANDBOX_MEMORY_TOTAL_MB` (host, raise). The failure model of [run failure](../run-failure.md) gets the new value `repository` for `where`.
+Admission reads the memory of the run, not of the agent. The queued run keeps its repository in `runs.repository` (M4 6.15), so admission finds its profile before the sandbox starts. The settings of the `sandbox_memory` limit record change: `memoryMb` in `.agents/profile.jsonc` (where: `repository`, change: `lower`) and `SANDBOX_MEMORY_TOTAL_MB` (host, raise). The failure model of [run failure](../run-failure.md) gets the new value `repository` for `where`.
 
 The approval refuses a profile whose memory is over `SANDBOX_MEMORY_TOTAL_MB`, so a run cannot fail at its start for that reason while the pool stays at or above the approved memory. A later change of the pool to below an approved profile marks that profile "over the pool" on its page, and its runs fail at their start, as today.
 
@@ -163,11 +182,16 @@ The service builds the image of a profile when the owner approves it, and again 
 
 ## 4. The first profile: `jrnxf/agents`
 
-`.agents/profile.json`:
+`.agents/profile.jsonc`:
 
-```json
+```jsonc
 {
+  "$schema": "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json",
   "version": 1,
+  // 4096 MB: the checks of bun preflight peaked at 2124 MiB with /tmp in RAM
+  // and at 1727 MiB with /tmp on disk, with no memory kill at a limit of
+  // 8 GiB (host measurement, 2026-12-10). The rest is room for the claude
+  // process and the pack check, which were not measured.
   "limits": { "memoryMb": 4096, "cpus": 2, "pids": 512, "diskGb": 4, "commandSec": 600 },
   "check": [
     { "name": "lint", "run": ["bun", "run", "lint"] },
@@ -201,7 +225,7 @@ ENV PG_BIN=/usr/lib/postgresql/17/bin
 
 The reasons for each value:
 
-- **4096 MB.** The owner's target for the builder. Run 17 died at 2048 MB in `bun preflight` with five checks at once. The host measurement task of the sandbox memory build measures the peak of the serial check in the container, and can correct the value. The default pool of 8192 MB holds 2 runs at 4096 MB. The host sizes task of the sandbox memory build sets the pool to 12288 MB, the owner's target, which holds 3.
+- **4096 MB.** The owner's target for the builder. Run 17 died at 2048 MB in `bun preflight` with five checks at once. The host measurement ran the same checks at once in a container with the flags of a run, and found a peak of 2124 MiB with `/tmp` in RAM and 1727 MiB with `/tmp` on disk, with no memory kill at 8 GiB (fact "Host measurement"). The serial check of this profile starts fewer processes at once, so its peak is likely lower. No data yet for the serial check itself. The `claude` process and the pack check were not measured, and the rest of 4096 MB is room for them. The default pool of 8192 MB holds 2 runs at 4096 MB. The host sizes task of the sandbox memory build sets the pool to 12288 MB, the owner's target, which holds 3.
 - **2 processors, 512 processes, 4 GB disk.** The platform defaults (M4 6.9). The disk holds a clone of 1.24 GiB after install, typecheck, lint and build (M4 3.1). The scratch volume task of the sandbox memory build moves `/tmp` to disk, and may add to the disk of a run. No data yet for the sum.
 - **600 s for one command.** `bun test` took 115 s on the development machine (M4 6.9). The pack check takes 3 to 4 minutes (`docs/release.md:7`). 600 s is the platform maximum.
 - **The check, one step after the other.** The order of `bun preflight`, with no parallel group. A serial check trades time for a lower peak. No data yet for the time of the serial check in the container.
@@ -223,28 +247,30 @@ What stays possible:
 - The check command is code of the repository. It runs in the sandbox with the limits of the run, so it gets no more than the run already has.
 - A run can weaken the check through the scripts that its steps call, and pass the gate. The `checkFiles` line on the `pr.open` card shows it. It does not block it (3.5).
 
-## 6. Open choices
+## 6. Choices
 
-Each choice has 2 to 4 options. **Recommended** marks one pick, with its reason. The owner picks on the review page. The text of sections 3 to 5 follows the recommended picks.
+The owner decided each choice on 2026-12-10. **Decided** marks the pick, with its reason. The other options stay as the record of what was weighed. The text of sections 3 to 5 follows the decisions.
 
 ### 6.1 Where the profile lives, and its format
 
 | Option | What it means for the owner | Cost |
 |---|---|---|
-| **Recommended.** A: `.agents/profile.json` and `.agents/Containerfile` in the repository | The profile is reviewed in pull requests like code. The service reads JSON and runs no code of the repository to read it | A JSON file has no comments. The image file keeps comments |
-| B: `.agents/profile.toml` and `.agents/Containerfile` | Comments in the profile | `Bun.TOML.parse` reads it with no new dependency. The service still checks the shape itself, as for JSON. |
-| C: `agents.profile.ts`, a TypeScript file | Types and comments, like an agent file | The service must run code of the repository to read it. That breaks the rule of M4 4.4 that the service runs nothing from the sandbox side |
-| D: a row in the platform, set in the web app | No file in the repository | The owner decided that the profile belongs to the repository. A run cannot propose a change in its pull request |
+| **Decided (owner, 2026-12-10).** A: `.agents/profile.jsonc` with a `$schema` key, and `.agents/Containerfile`. A plain `.agents/profile.json` also works | Comments in the profile. The editor completes keys and marks wrong types from the JSON Schema. The service reads JSONC and runs no code of the repository to read it | A JSON Schema file to publish, made from the zod schema, and a check that it does not drift |
+| B: `.agents/profile.json`, plain JSON. The first recommendation | The service reads JSON and runs no code of the repository | A JSON file has no comments, so the reason for a limit lives elsewhere |
+| C: `.agents/profile.toml` | Comments in the profile. TOML has explicit value types | `Bun.TOML.parse` reads it with no new dependency. TOML has no schema of its own, so the editor gives no help |
+| D: `.agents/profile.yaml` | Comments in the profile | Implicit types change values: `ver: 1.10` reads as the number `1.1` (fact "YAML types") |
+| E: `agents.profile.ts`, a TypeScript file | Types and comments, like an agent file | The service reads the profile on the host before the sandbox starts, and a run can edit the file. So a TypeScript profile means running repository code outside the sandbox. That breaks the rule of M4 4.4 that the service runs nothing from the sandbox side |
+| F: a row in the platform, set in the web app | No file in the repository | The owner decided that the profile belongs to the repository. A run cannot propose a change in its pull request |
 
-Reason for A: the owner's decision puts the profile in the repository, and C runs repository code on the host. Between A and B there is no data on which one the owner reads faster. This repository holds 5 JSON config files at its root and 1 TOML file (`bunfig.toml`). JSON has no gap between what the file says and what `JSON.parse` reads, and `.agents/` keeps the profile apart from the tool files of other projects.
+Reason for A: JSONC gives comments and, with `$schema`, the editor help of a typed file, and the service still runs no repository code (E). JSONC reads what the file says, with no implicit types (D). TOML has explicit types but no schema, so the editor cannot help (C). Plain JSON stays valid, so B is a subset of A, not a rival. The zod schema stays the one check of the service, and the JSON Schema comes from it.
 
 ### 6.2 How the approval pins the content
 
 | Option | What it means for the owner | Cost |
 |---|---|---|
-| **Recommended.** A: a hash of the two profile files | One approval for each change of the profile, whatever else changes | A new table and a settings page |
+| **Decided (owner, 2026-12-10).** A: a hash of the two profile files | One approval for each change of the profile, whatever else changes | A new table and a settings page |
 | B: the commit of the default branch | One approval for each move of the head of the default branch | 203 head moves in 30 days (first-parent history): about 7 approvals a day. 196 of them touch no profile file |
-| C: a hash of `profile.json` only, the image file trusted after a merge | The owner approves the limits, not the image | An image file runs `RUN` lines on the host at build. A run can propose one, and a quick merge would build it with no approval |
+| C: a hash of the profile file only, the image file trusted after a merge | The owner approves the limits, not the image | An image file runs `RUN` lines on the host at build. A run can propose one, and a quick merge would build it with no approval |
 | D: no approval, the merge is the approval | No new step | The merge of a large pull request can carry a profile change that nobody looked at. The owner's rule asks for an approval of the exact content |
 
 Reason for A: in 30 days, 7 of 203 head moves of the default branch touched the image file or the check script (3.4%). A content hash asks for about 7 approvals a month, against about 200 for B. Counted over the non-merge commits, not head moves, 9 of 1098 non-merge commits touched these files (0.8%). The empty build context (3.1) keeps the hash to two files.
@@ -253,7 +279,7 @@ Reason for A: in 30 days, 7 of 203 head moves of the default branch touched the 
 
 | Option | What it means for the owner | Cost |
 |---|---|---|
-| **Recommended.** A: the edit goes into the pull request with a line on the card. It applies after the merge and an approval | A run can propose a better profile, for example a new package in the image | One line on the `pr.open` card |
+| **Decided (owner, 2026-12-10).** A: the edit goes into the pull request with a line on the card. It applies after the merge and an approval | A run can propose a better profile, for example a new package in the image | One line on the `pr.open` card |
 | B: `pr.open` refuses a commit that changes `.agents/` | A run never proposes a profile change. The owner writes each one by hand | A run that needs a new package in the image ends with "cannot do" |
 | C: the edit applies to the same run at once | The run can fix its own limits | A run raises its own memory. This breaks the reason for the approval |
 
@@ -263,7 +289,7 @@ Reason for A: the approval of 6.2 already guards the effect, so a refusal adds n
 
 | Option | What it means for the owner | Cost |
 |---|---|---|
-| **Recommended.** A: the service builds at the approval, and again at a run start when the image is missing | The first run after an approval starts at once. A run after a base change waits for one build | A build step in the service, and a sweep of old images |
+| **Decided (owner, 2026-12-10).** A: the service builds at the approval, and again at a run start when the image is missing | The first run after an approval starts at once. A run after a base change waits for one build | A build step in the service, and a sweep of old images |
 | B: the service builds only at a run start | No build until a run needs it | Each first run after a change waits for the build |
 | C: the owner builds by hand with `agents profile build owner/name`. A run fails at its start with the command | The owner controls each build | One more manual step after each approval and each deploy that changes the base |
 | D: CI builds the image and pushes it to a registry | Builds off the host | A registry credential on the host, a workflow in each repository, and the owner's rule of no GitHub Actions deploys |
@@ -274,7 +300,7 @@ Reason for A: the Postgres layer built in 15 s and in 1 s from the cache, and ad
 
 | Option | What it means for the owner | Cost |
 |---|---|---|
-| **Recommended.** A: the profile sets the sandbox limits. `workspace.limits` leaves the agent file. The pool stays a host setting, and the approval refuses a profile over it | One place for each limit. A repository that needs 4 GiB gets 4 GiB from any agent | Each agent file with `workspace.limits` changes once |
+| **Decided (owner, 2026-12-10).** A: the profile sets the sandbox limits. `workspace.limits` leaves the agent file. The pool stays a host setting, and the approval refuses a profile over it | One place for each limit. A repository that needs 4 GiB gets 4 GiB from any agent | Each agent file with `workspace.limits` changes once |
 | B: the agent caps the profile: a run gets the lower of the two, as with the network level | An agent can stay small | A cap below the need of the repository is a memory kill, as in run 17. Less network fails safe, less memory does not |
 | C: the agent sets a floor: a run gets the higher of the two | An agent can ask for more than a small profile | Two places to read for one number. No data on an agent that needs more than its repository |
 | D: the profile sets the limits, and the agent keeps an override | A test agent can force a value | Two sources again, and the override hides the profile |
@@ -285,7 +311,7 @@ Reason for A: run 17 died at the 2048 MB of its agent file, a number that the ag
 
 | Option | What it means for the owner | Cost |
 |---|---|---|
-| **Recommended.** A: a gate in `pr.open` and a `check.run` tool. A fail refuses the pull request and returns the failed step to the model. After 3 refusals the run ends with no pull request | A pull request never opens on a failed check. The transcript shows each step and a memory kill by name | The gate adds the time of the check to each `pr.open` call. No data yet for that time in the container |
+| **Decided (owner, 2026-12-10).** A: a gate in `pr.open` and a `check.run` tool. A fail refuses the pull request and returns the failed step to the model. After 3 refusals the run ends with no pull request | A pull request never opens on a failed check. The transcript shows each step and a memory kill by name | The gate adds the time of the check to each `pr.open` call. No data yet for that time in the container |
 | B: the prompt names the check, and the model runs it by hand | No new code | The model can skip it or run it in parallel, as run 17 did with `bun preflight` |
 | C: a gate that only reports: the pull request opens, and its body says which step failed | The owner sees every attempt | The owner reviews pull requests that fail their own check |
 | D: the service runs the check after the last turn, outside the tool loop | The model cannot skip it | The model cannot fix a failure, so the run ends with no pull request |
@@ -296,7 +322,7 @@ Reason for A: run 17 ran the check by hand, five checks at once, and died from a
 
 | Option | What it means for the owner | Cost |
 |---|---|---|
-| **Recommended.** A: the last approved profile, with a line that a newer one waits | Runs go on with the limits that the owner approved | The image may lack a package that the newer profile adds |
+| **Decided (owner, 2026-12-10).** A: the last approved profile, with a line that a newer one waits | Runs go on with the limits that the owner approved | The image may lack a package that the newer profile adds |
 | B: the platform defaults until the approval | A clear rule: only the newest content counts | A repository that needs 4 GiB drops to 2 GiB and gets the memory kill of run 17 |
 | C: the run waits in the queue until the approval | No run with an old profile | A merge of a profile change stops all runs of the repository until the owner acts |
 
@@ -305,7 +331,7 @@ Reason for A: the approved profile is content that the owner read, so it stays s
 ## 7. Success criteria
 
 1. A run on a repository with an approved profile gets the memory, processors, disk and image of the profile, whatever its agent file says.
-2. A run that edits `.agents/profile.json` gets the limits of its start. Its `pr.open` card names the change.
+2. A run that edits `.agents/profile.jsonc` gets the limits of its start. Its `pr.open` card names the change.
 3. A profile change on the default branch is not used until the owner approves the hash that the page showed.
 4. A profile over the pool or a platform maximum has no **Approve** button.
 5. `pr.open` refuses a commit whose check fails, and the model gets the failed step.
@@ -314,7 +340,7 @@ Reason for A: the approved profile is content that the owner read, so it stays s
 
 ## 8. Risks and unverified points
 
-- **4096 MB is not measured for the serial check.** The host measurement task of the sandbox memory build measures it.
+- **4096 MB is not measured for the serial check.** The host measurement covers the checks of `bun preflight` at once: peak 2124 MiB with `/tmp` in RAM, 1727 MiB on disk. It does not cover the serial check, the pack check or the `claude` process.
 - **The time of the serial check in the container is not measured.** With a command time of 600 s and a run time of 60 minutes, 3 checks of the pack step could fill much of a run.
 - **The build has the default network.** An approved `RUN` line can reach any host at build time. A build through the egress proxy at the level of the repository would close it. Not in this spec.
 - **One base image.** All profiles build on `agents-sandbox:2`. A repository in another language still gets Bun, Node and the compiler tool chain. No data on a repository that needs a smaller base.
@@ -326,9 +352,9 @@ Reason for A: the approved profile is content that the owner read, so it stays s
 - Profiles for more than one image per repository, or for a branch other than the default branch.
 - A change to the network level. It stays a setting of the repository in `repository_networks`.
 
-## 10. Tasks, after the owner's picks
+## 10. Tasks
 
-1. The profile loader: the JSON schema, the image file checks, the hash, and the two tables with their migration.
+1. The profile loader: the zod schema, the JSONC read, the two-file error, the JSON Schema file and its drift check, the image file checks, the hash, and the two tables with their migration.
 2. The approval page and the inbox item.
 3. The image build, the cache tag, the sweep and `agents sandbox ensure --profiles`.
 4. The limits from the profile: admission, the executor, the limit record, and the removal of `workspace.limits`.
