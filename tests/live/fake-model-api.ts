@@ -7,8 +7,9 @@
 //   while a tool runs. The turn after the tool result gets a text reply.
 // - "SLOW": a text reply that the API holds open for 20 s.
 // - A text that names "StructuredOutput", when the request offers that tool
-//   and the fake has a `structuredOutput`: a call of that tool with it. This
-//   is the ask of `claude` after a text answer to a JSON schema prompt.
+//   and the fake has a `structuredOutput`: a call of that tool with it, also
+//   next to a tool result. This is the ask of `claude` after a text answer
+//   to a JSON schema prompt.
 // - Anything else: the text "ECHO <n>: <the text>", at once.
 //
 // Port of spikes/interactive-session/fake-api.ts of the branch
@@ -54,7 +55,8 @@ export function userText(message: Message | undefined): string {
     .join(" ")
 }
 
-function lastUser(body: Record<string, unknown>): Message | undefined {
+/** The newest user message of a request. */
+export function lastUser(body: Record<string, unknown>): Message | undefined {
   return messagesOf(body).findLast((message) => message.role === "user")
 }
 
@@ -120,8 +122,7 @@ export function startFakeModelApi(
       const structured =
         options.structuredOutput !== undefined &&
         text.includes("StructuredOutput") &&
-        offersTool(body, "StructuredOutput") &&
-        !answered
+        offersTool(body, "StructuredOutput")
           ? options.structuredOutput
           : undefined
       const toolCall =

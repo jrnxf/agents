@@ -18,11 +18,16 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
+  lastUser,
   startFakeModelApi,
   userText,
   type FakeModelApi,
 } from "./fake-model-api"
-import { routerPrompt, routerSchema } from "@/platform/model-pick/router"
+import {
+  ROUTER_TIMEOUT_MS,
+  routerPrompt,
+  routerSchema,
+} from "@/platform/model-pick/router"
 import { createSdkRouterCall } from "@/platform/model-pick/sdk-call"
 
 import type { Agent } from "@/platform/define"
@@ -76,20 +81,18 @@ test("the router gets its answer when the model answers in text first", async ()
     pool: "plan",
     prompt: routerPrompt(agent, { text: "Fix the parser.", trigger: "manual" }),
     schema: routerSchema(agent),
-    signal: AbortSignal.timeout(60_000),
+    // The time limit of the router: the second ask must fit in it too.
+    signal: AbortSignal.timeout(ROUTER_TIMEOUT_MS),
   })
   expect(reply.output).toEqual(answer)
-  // The first answer was text, and `claude` asked again for the tool.
-  const asks = api
+  // The first request got a text reply (its newest text does not ask for
+  // the tool), and a later request is the ask of `claude` for the tool.
+  const texts = api
     .messages()
-    .map((request) => userText(lastOf(request.body)))
-    .filter((text) => text.includes("StructuredOutput"))
-  expect(asks.length).toBeGreaterThan(0)
+    .map((request) => userText(lastUser(request.body)))
+  expect(texts.length).toBeGreaterThanOrEqual(2)
+  expect(texts[0]).not.toContain("StructuredOutput")
+  expect(texts.slice(1).some((text) => text.includes("StructuredOutput"))).toBe(
+    true,
+  )
 }, 90_000)
-
-function lastOf(body: Record<string, unknown>) {
-  const messages = Array.isArray(body.messages)
-    ? (body.messages as { role: string; content: unknown }[])
-    : []
-  return messages.findLast((message) => message.role === "user")
-}
