@@ -32,7 +32,7 @@ export const runsUsage = `Usage:
   agents runs start <agent> [input] [--repository <owner/name>] [--model <id>] [--effort <level>] [--wait]
   agents runs list [--agent <id>] [--state <state>] [--limit <n>]
   agents runs show <run>
-  agents runs watch <run>
+  agents runs watch <run> [--timeout <seconds>]
   agents runs cancel <run>
   agents runs steer <run> <text>
   agents runs retry <run> [--from step|start] [--model <id>] [--effort <level>] [--wait]
@@ -43,7 +43,13 @@ Each command takes:
   --json          Print JSON, one value per line
 
 show prints the transcript so far. watch follows the run to its end, and so does --wait.
-watch and --wait exit with 1 when the run fails or is cancelled.`
+A command with --wait also takes --timeout <seconds>.
+
+watch and --wait exit with:
+  0  The run succeeded
+  1  The run failed or was cancelled
+  2  The run waits for your approval. Answer it in the console, then watch the run again
+  3  The time of --timeout passed, and the run goes on`
 
 export type RunsCommandDeps = {
   /** The origin of the service, such as http://127.0.0.1:3000. */
@@ -77,21 +83,25 @@ const options = {
   model: { type: "string" },
   effort: { type: "string" },
   from: { type: "string" },
+  timeout: { type: "string" },
 } as const
 
 type Flags = ReturnType<typeof parseArgs<{ options: typeof options }>>["values"]
 
 // The flags that each command takes, besides --url and --json.
 const flagsOf: Record<string, readonly (keyof Flags)[]> = {
-  start: ["repository", "model", "effort", "wait"],
+  start: ["repository", "model", "effort", "wait", "timeout"],
   list: ["agent", "state", "limit"],
   show: [],
-  watch: [],
+  watch: ["timeout"],
   cancel: [],
   steer: [],
-  retry: ["from", "model", "effort", "wait"],
-  "follow-up": ["model", "effort", "wait"],
+  retry: ["from", "model", "effort", "wait", "timeout"],
+  "follow-up": ["model", "effort", "wait", "timeout"],
 }
+
+/** The exit code of a command. The usage text names each one. */
+export type RunsExitCode = 0 | 1 | 2 | 3
 
 const maxStreamTries = 5
 
@@ -102,7 +112,7 @@ const maxStreamTries = 5
 type Client = {
   get<T>(path: string): Promise<T>
   post<T>(path: string, body?: unknown): Promise<T>
-  stream(path: string, after: number): Promise<Response>
+  stream(path: string, after: number, signal?: AbortSignal): Promise<Response>
 }
 
 function isApiError(value: unknown): value is ApiError {
@@ -150,8 +160,9 @@ function createClient(origin: string): Client {
       })
       return (await response.json()) as T
     },
-    stream(path, after) {
+    stream(path, after, signal) {
       return send(path, {
+        signal,
         headers: {
           accept: "text/event-stream",
           ...(after > 0 ? { "last-event-id": String(after) } : {}),
@@ -209,26 +220,41 @@ type FinalState = (typeof finalStates)[number]
 /**
  * Reads the stored events of a run to `onEvent`. With `follow`, it goes on
  * to the end of the run and returns its final state, and a stream that
- * breaks starts again after the last event. Without it, it stops when the
- * replay is complete, and returns null for a run that goes on.
+ * breaks starts again after the last event. A run that waits for the owner
+ * does not end, so `follow` returns "waiting" for it, after the events so
+ * far. An abort of `signal` returns "timeout". Without `follow`, it stops
+ * when the replay is complete, and returns null for a run that goes on.
  */
 async function readEvents(
   client: Client,
   runId: string,
-  settings: { follow: boolean; retryMs: number },
+  settings: { follow: boolean; retryMs: number; signal?: AbortSignal },
   onEvent: (event: Frame) => void,
-): Promise<FinalState | null> {
+): Promise<FinalState | "waiting" | "timeout" | null> {
   let after = 0
   let failures = 0
   for (;;) {
+    // The session frame before the replay gives the state now. The events
+    // of the replay come after it, so the answer waits for the `live` frame.
+    let live = false
+    let waiting = false
     try {
-      const response = await client.stream(`${runPath(runId)}/events`, after)
+      const response = await client.stream(
+        `${runPath(runId)}/events`,
+        after,
+        settings.signal,
+      )
       failures = 0
       for await (const frame of framesOf(response)) {
         if (frame.type === "end") {
           return finalStates.find((state) => state === frame.state) ?? "failed"
         }
-        if (frame.type === "live" && !settings.follow) return null
+        if (frame.type === "live") {
+          if (!settings.follow) return null
+          live = true
+        }
+        if (frame.type === "session") waiting = frame.state === "waiting"
+        if (live && waiting) return "waiting"
         // The history changed below the cursor, so it starts again.
         if (frame.type === "reset") after = 0
         if (typeof frame.seq === "number" && frame.seq > after) {
@@ -237,6 +263,7 @@ async function readEvents(
         }
       }
     } catch (error) {
+      if (settings.signal?.aborted === true) return "timeout"
       failures += 1
       // A 4xx, such as an unknown run, does not change on a new try.
       const refused =
@@ -248,6 +275,7 @@ async function readEvents(
       }
     }
     if (!settings.follow) return null
+    if (settings.signal?.aborted === true) return "timeout"
     await new Promise((resolve) => setTimeout(resolve, settings.retryMs))
   }
 }
@@ -286,7 +314,7 @@ export function transcriptLines(event: Frame): string | null {
       return `${indent(event.isError === true ? `Error: ${output}` : output)}\n`
     }
     case "approval.request":
-      return `Waits for your approval of ${toolLabel(String(event.toolName))}. Answer it in the console.\n`
+      return `Asks for your approval of ${toolLabel(String(event.toolName))}.\n`
     case "steer":
     case "note":
       return `You: ${String(event.text)}\n`
@@ -352,7 +380,7 @@ function modelFields(flags: Flags) {
 export async function runRunsCommand(
   args: readonly string[],
   deps: RunsCommandDeps,
-): Promise<0 | 1> {
+): Promise<RunsExitCode> {
   const [command, ...rest] = args
   const allowed = command === undefined ? undefined : flagsOf[command]
   if (allowed === undefined) {
@@ -391,26 +419,73 @@ export async function runRunsCommand(
   const print = (value: unknown, text: string) =>
     deps.out(json ? JSON.stringify(value) : text)
 
-  /** Follows a run to its end. The exit code is 0 only for a run that passed. */
-  async function watch(runId: string): Promise<0 | 1> {
-    const state = await readEvents(
-      client,
-      runId,
-      { follow: true, retryMs },
-      (event) => {
-        if (json) return deps.out(JSON.stringify(event))
-        const lines = transcriptLines(event)
-        if (lines !== null) deps.out(lines)
-      },
-    )
+  /**
+   * Follows a run to its end, or to the point where it can go no further
+   * without the owner. The exit code is 0 only for a run that passed.
+   */
+  async function watch(
+    runId: string,
+    seconds: number | undefined,
+  ): Promise<RunsExitCode> {
+    const abort = new AbortController()
+    const timer =
+      seconds === undefined
+        ? undefined
+        : setTimeout(() => abort.abort(), seconds * 1000)
+    let state: Awaited<ReturnType<typeof readEvents>>
+    try {
+      state = await readEvents(
+        client,
+        runId,
+        { follow: true, retryMs, signal: abort.signal },
+        (event) => {
+          if (json) return deps.out(JSON.stringify(event))
+          const lines = transcriptLines(event)
+          if (lines !== null) deps.out(lines)
+        },
+      )
+    } finally {
+      clearTimeout(timer)
+    }
+    const again = `agents runs watch ${runId}`
+    if (state === "waiting") {
+      print(
+        { type: "waiting" },
+        `The run waits for your approval. Answer it in the console, then follow the run again: ${again}`,
+      )
+      return 2
+    }
+    if (state === "timeout") {
+      print(
+        { type: "timeout", seconds },
+        `The run did not end in ${seconds}s. It goes on. Follow it again: ${again}`,
+      )
+      return 3
+    }
     print({ type: "end", state }, `Run ${state}.`)
     return state === "succeeded" ? 0 : 1
   }
 
   /** Prints a new run, then follows it when the command has --wait. */
-  async function started({ run }: RunResponse): Promise<0 | 1> {
+  async function started(
+    { run }: RunResponse,
+    seconds: number | undefined,
+  ): Promise<RunsExitCode> {
     print({ run }, runLine(run))
-    return flags.wait === true ? watch(run.id) : 0
+    return flags.wait === true ? watch(run.id, seconds) : 0
+  }
+
+  // The flags are checked before a request, so a bad one starts no run.
+  function timeoutSeconds(): number | undefined {
+    if (flags.timeout === undefined) return undefined
+    if (command !== "watch" && flags.wait !== true) {
+      throw new CommandError("--timeout needs --wait.")
+    }
+    const seconds = Number(flags.timeout)
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+      throw new CommandError("--timeout must be a number of seconds above 0.")
+    }
+    return seconds
   }
 
   const usage = (): 1 => {
@@ -420,6 +495,7 @@ export async function runRunsCommand(
   const [first, second, ...more] = positionals
 
   try {
+    const seconds = timeoutSeconds()
     switch (command) {
       case "start": {
         if (first === undefined || more.length > 0) return usage()
@@ -432,6 +508,7 @@ export async function runRunsCommand(
               : { repository: flags.repository }),
             ...modelFields(flags),
           }),
+          seconds,
         )
       }
       case "list": {
@@ -472,7 +549,7 @@ export async function runRunsCommand(
       }
       case "watch": {
         if (first === undefined || second !== undefined) return usage()
-        return await watch(first)
+        return await watch(first, seconds)
       }
       case "cancel": {
         if (first === undefined || second !== undefined) return usage()
@@ -507,6 +584,7 @@ export async function runRunsCommand(
             from,
             ...modelFields(flags),
           }),
+          seconds,
         )
       }
       case "follow-up": {
@@ -518,6 +596,7 @@ export async function runRunsCommand(
             text: second,
             ...modelFields(flags),
           }),
+          seconds,
         )
       }
       default:
