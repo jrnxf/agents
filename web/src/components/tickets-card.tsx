@@ -51,6 +51,16 @@ import {
 } from "@/api/tickets-view"
 import { InlinePick } from "@/components/model-pick"
 import { Mono, ScreenError, SectionLabel } from "@/components/page"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { ButtonGroup, ButtonGroupSeparator } from "@/components/ui/button-group"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -1183,6 +1193,8 @@ function HumanActions({ t, className }: { t: ApiTicket; className?: string }) {
   const release = useTicketClaimAnswer("release")
   const claim = t.claim
   const [chosen, setChosen] = React.useState<ModelEffort | null>(null)
+  // Release has no undo, so the owner confirms it first.
+  const [confirming, setConfirming] = React.useState(false)
   if (!claim) return null
   const key = {
     repository: model.list.repository,
@@ -1272,14 +1284,35 @@ function HumanActions({ t, className }: { t: ApiTicket; className?: string }) {
           variant="outline"
           className="bg-background"
           disabled={busy}
-          onClick={() => {
-            retry.reset()
-            release.mutate(key)
-          }}
+          onClick={() => setConfirming(true)}
         >
           Release
         </Button>
       </div>
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent data-slot="ticket-release-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Release #{t.number}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The ticket ends for good and never runs again. You cannot undo
+              this. Tickets that wait on it stay blocked until its issue closes.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                setConfirming(false)
+                retry.reset()
+                release.mutate(key)
+              }}
+            >
+              Release ticket
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {error && (
         <p role="alert" className="mt-2 text-xs leading-5 text-destructive">
           {error.message}
