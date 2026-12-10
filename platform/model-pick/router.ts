@@ -150,10 +150,17 @@ function oneLine(text: string, limit: number): string {
   return line.length <= limit ? line : `${line.slice(0, limit - 1)}…`
 }
 
+// The text around the cause in the reason of a fallback.
+const causePrefix = "The router failed: "
+const causeSuffix = ". The run uses the default."
+// The cause gets all the room that the reason has left, so the run page
+// shows the error of `claude` whole ("ended with error_max_turns (...)").
+const causeLimit = reasonLimit - causePrefix.length - causeSuffix.length
+
 function shortCause(error: unknown): string {
   if (error instanceof RouterTimeoutError) return "no answer in 15s"
   const message = error instanceof Error ? error.message : String(error)
-  return oneLine(message.split("\n")[0] ?? "", 80) || "unknown error"
+  return oneLine(message.split("\n")[0] ?? "", causeLimit) || "unknown error"
 }
 
 class RouterTimeoutError extends Error {
@@ -211,10 +218,7 @@ export function createModelPicker(deps: PickerDeps): PickModel {
       picked = {
         model: runModels(agent)[0] ?? agent.model,
         effort: fallbackEffort,
-        reason: oneLine(
-          `The router failed: ${cause}. The run uses the default.`,
-          reasonLimit,
-        ),
+        reason: oneLine(`${causePrefix}${cause}${causeSuffix}`, reasonLimit),
       }
     } finally {
       clearTimeout(timer)
