@@ -1,0 +1,155 @@
+import { describe, expect, test } from "bun:test"
+
+import { columnCount, ticketGraph } from "./ticket-graph"
+import { listModel } from "./tickets-view"
+
+import type {
+  ApiTicket,
+  ApiTicketClaim,
+  ApiTicketList,
+} from "@platform/http/api-types"
+
+const now = Date.parse("2026-11-27T14:22:00Z")
+
+function claim(
+  issue: number,
+  state: ApiTicketClaim["state"],
+  over: Partial<ApiTicketClaim> = {},
+): ApiTicketClaim {
+  return {
+    repository: "example/app",
+    issue,
+    state,
+    attempt: 1,
+    runId: `run-${issue}`,
+    reason: null,
+    prUrl: null,
+    updatedAt: "2026-11-27T14:00:00Z",
+    attempts: [
+      {
+        attempt: 1,
+        branch: `agent/builder/issue-${issue}-1`,
+        run: {
+          id: `run-${issue}`,
+          agentId: "builder",
+          number: 17,
+          state: state === "running" ? "running" : "succeeded",
+          model: null,
+          effort: null,
+          startedAt: "2026-11-27T14:10:00Z",
+          endedAt: null,
+        },
+      },
+    ],
+    stepUp: null,
+    ...over,
+  }
+}
+
+function ticket(
+  number: number,
+  blockers: number[] = [],
+  over: Partial<ApiTicket> = {},
+): ApiTicket {
+  return {
+    number,
+    title: `Ticket ${number}`,
+    summary: "",
+    blockers: blockers.map((b) => ({
+      repository: "example/app",
+      number: b,
+      released: false,
+    })),
+    cancelledAt: null,
+    stoppedAt: null,
+    stopReason: null,
+    claim: null,
+    pick: null,
+    ...over,
+  }
+}
+
+function graphOf(tickets: ApiTicket[]) {
+  const list: ApiTicketList = {
+    id: "list-1",
+    repository: "example/app",
+    agentId: "builder",
+    specIssue: 1,
+    proposedBy: "owner",
+    state: "approved",
+    version: 1,
+    note: null,
+    answeredAt: "2026-11-27T13:00:00Z",
+    createdAt: "2026-11-27T12:00:00Z",
+    closedAt: null,
+    specClose: null,
+    tickets,
+  }
+  return ticketGraph(listModel(list, [], null, now))
+}
+
+const shape = (graph: ReturnType<typeof graphOf>) =>
+  graph.columns.map((column) => column.map((node) => node.n))
+
+describe("ticketGraph", () => {
+  test("a ticket whose blocker is done starts in the first column", () => {
+    const graph = graphOf([
+      ticket(1, [], { claim: claim(1, "done") }),
+      ticket(2, [1], { claim: claim(2, "running") }),
+      ticket(3, [2]),
+    ])
+    expect(shape(graph)).toEqual([[2], [3]])
+    expect(graph.edges).toEqual([[2, 3]])
+    expect(graph.columns[0]?.[0]).toMatchObject({
+      mark: "running",
+      note: "",
+      run: { number: 17, agentId: "builder" },
+      link: { runId: "run-2" },
+    })
+    expect(graph.columns[1]?.[0]).toMatchObject({
+      mark: "blocked",
+      note: "after #2",
+    })
+  })
+
+  test("a ticket sits after its last blocker, and an implied edge is left out", () => {
+    // 3 waits on 1 and 2, and 2 waits on 1: the edge from 1 to 3 says nothing new.
+    const graph = graphOf([ticket(1), ticket(2, [1]), ticket(3, [1, 2])])
+    expect(shape(graph)).toEqual([[1], [2], [3]])
+    expect(graph.edges).toEqual([
+      [1, 2],
+      [2, 3],
+    ])
+    // The note still names each open blocker.
+    expect(graph.columns[2]?.[0]?.note).toBe("after #1, #2")
+  })
+
+  test("a ticket that left the list is not a node", () => {
+    const graph = graphOf([
+      ticket(1, [], { cancelledAt: "2026-11-27T13:30:00Z" }),
+      ticket(2, [], { claim: claim(2, "released") }),
+      ticket(3, [], { claim: claim(3, "needs_human") }),
+    ])
+    expect(shape(graph)).toEqual([[3]])
+    expect(graph.columns[0]?.[0]).toMatchObject({
+      mark: "attn",
+      note: "needs you",
+    })
+  })
+})
+
+describe("columnCount", () => {
+  test("a short graph keeps three columns, so a node is not a wide band", () => {
+    expect(columnCount(932, 1)).toEqual({ columns: 3, wrapped: false })
+  })
+
+  test("a chain that would need nodes under the minimum wraps", () => {
+    // Four nodes of 170 and three gaps of 48 need 824.
+    expect(columnCount(824, 4)).toEqual({ columns: 4, wrapped: false })
+    expect(columnCount(823, 4)).toEqual({ columns: 3, wrapped: true })
+  })
+
+  test("a narrow pane keeps one column", () => {
+    expect(columnCount(120, 3)).toEqual({ columns: 1, wrapped: true })
+  })
+})

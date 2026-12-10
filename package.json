@@ -80,7 +80,7 @@
     "prepack": "bun run types:build && bun run build",
     "pack:check": "bun scripts/pack-check.ts",
     "registry:build": "shadcn build -o dist/registry",
-    "lint": "oxlint --max-warnings 721 --report-unused-disable-directives-severity=error",
+    "lint": "oxlint --max-warnings 708 --report-unused-disable-directives-severity=error",
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
     "test": "bun test --pass-with-no-tests",

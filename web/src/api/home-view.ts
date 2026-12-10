@@ -4,6 +4,7 @@ import {
   addDays,
   averageCost,
   dayMonth,
+  formatCost,
   localDay,
   localTime,
   startedLabel,
@@ -26,22 +27,6 @@ import type {
 } from "@platform/http/api-types"
 
 const FINISHED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
-
-// The start of a run. A queued run has no start, so its createdAt stands in.
-function startStamp(run: ApiLiveRun): number {
-  return Date.parse(run.startedAt ?? run.createdAt)
-}
-
-/**
- * The order of the Now list: a run that waits for the owner first, then the
- * newest start. A queued run has no start, so its createdAt stands in.
- */
-export function nowListOrder(a: ApiLiveRun, b: ApiLiveRun): number {
-  return (
-    Number(b.state === "waiting") - Number(a.state === "waiting") ||
-    startStamp(b) - startStamp(a)
-  )
-}
 
 /** The clock line of the Home header, in the zone of the browser. */
 export function nowLabel(d: Date): string {
@@ -237,48 +222,6 @@ export function homeAgentRow(
   }
 }
 
-export type UpcomingRow = {
-  key: string
-  agentId: string
-  when: string
-  detail: string
-  estimate: string
-}
-
-/** The coming slots of all schedules, soonest first. */
-export function upcomingRows(
-  schedules: ApiSchedule[],
-  runsByAgent: Map<string, ApiRun[]>,
-  nowMs: number,
-  count = 3,
-): UpcomingRow[] {
-  return schedules
-    .flatMap((s) => (s.nextRun ? [{ schedule: s, at: s.nextRun }] : []))
-    .toSorted((a, b) => Date.parse(a.at.at) - Date.parse(b.at.at))
-    .slice(0, count)
-    .map(({ schedule, at }) => {
-      const atMs = Date.parse(at.at)
-      const day = localDay(new Date(atMs))
-      const seconds = averageSeconds(runsByAgent.get(schedule.agentId) ?? [])
-      return {
-        key: `${schedule.id}-${at.key}`,
-        agentId: schedule.agentId,
-        when: startedLabel(
-          day,
-          localTime(new Date(atMs)),
-          localDay(new Date(nowMs)),
-        ),
-        detail: `${schedule.words}, ${inWords(atMs, nowMs)}`,
-        estimate:
-          seconds === null
-            ? ""
-            : seconds < 60
-              ? `${Math.max(1, Math.round(seconds))}s est.`
-              : `${Math.round(seconds / 60)}m est.`,
-      }
-    })
-}
-
 /** The newest of the given runs, newest first. */
 export function newestRuns(
   runs: ApiRun[],
@@ -295,4 +238,225 @@ export function newestRuns(
     )
     .slice(0, count)
     .map((r) => toViewRun(r, nowMs))
+}
+
+/** A coming slot in few words, for a tile: "Today 18:00", "Fri 07:00". */
+export function nextLabel(atMs: number, nowMs: number): string {
+  const day = localDay(new Date(atMs))
+  const today = localDay(new Date(nowMs))
+  const time = localTime(new Date(atMs))
+  return day === today ? `Today ${time}` : startedLabel(day, time, today)
+}
+
+/** The bars of a tile. Fewer runs leave empty bars on the left. */
+export const TILE_BARS = 11
+
+export type AgentTile = {
+  id: string
+  setup: boolean
+  /** What a placeholder will do, shown in place of a state. */
+  description: string
+  avgCost: string
+  /**
+   * The dot of the state line: a live run, a run that waits for the owner,
+   * the result of the last run, or none for an agent with no result yet.
+   */
+  dot: "live" | "attn" | "pass" | "fail" | "none"
+  state: string
+  /** More on the state, for the tooltip: the env variables that are not set. */
+  stateNote: string
+  /** Oldest first, `TILE_BARS` long. Empty with no run. */
+  bars: (StripState | "empty")[]
+  barsNote: string
+}
+
+/** One agent as a tile of the Home rail. */
+export function agentTile(
+  entry: ApiAgentEntry,
+  input: {
+    schedules: ApiSchedule[]
+    runs: ApiRun[]
+    live: ApiLiveRun[]
+    nowMs: number
+  },
+): AgentTile {
+  const row = homeAgentRow(entry, input)
+  if (entry.kind === "placeholder") {
+    return {
+      id: entry.id,
+      setup: false,
+      description: entry.description,
+      avgCost: "",
+      dot: "none",
+      state: "",
+      stateNote: "",
+      bars: [],
+      barsNote: "",
+    }
+  }
+  const schedules = input.schedules.filter((s) => s.agentId === entry.id)
+  const slot = nextSlot(schedules)
+  const ended = row.strip.findLast((s) => s !== "run" && s !== "wait")
+  const result = ended === "ok" ? "pass" : ended === "fail" ? "fail" : "none"
+  let dot: AgentTile["dot"] = result
+  let state: string
+  if (row.broken) {
+    dot = "fail"
+    state = "Broken"
+  } else if (row.live) {
+    dot =
+      row.live.state === "running"
+        ? "live"
+        : row.live.state === "waiting"
+          ? "attn"
+          : result
+    state =
+      row.live.state === "running"
+        ? "Busy now"
+        : row.live.state === "waiting"
+          ? "Waiting for you"
+          : "Queued"
+  } else if (slot !== null) {
+    state = nextLabel(slot, input.nowMs)
+  } else if (schedules.length > 0) {
+    state = "Paused"
+  } else if (entry.triggers.some((t) => t.kind === "webhook")) {
+    state = "Next delivery"
+  } else {
+    state = "Manual start"
+  }
+  return {
+    id: entry.id,
+    setup: true,
+    description: entry.description,
+    avgCost: row.avgCost === "-" ? "" : row.avgCost,
+    dot,
+    state,
+    stateNote: row.broken ? row.nextSub : "",
+    bars:
+      row.strip.length === 0
+        ? []
+        : [
+            ...Array.from<"empty">({
+              length: TILE_BARS - row.strip.length,
+            }).fill("empty"),
+            ...row.strip,
+          ],
+    barsNote: row.stripNote,
+  }
+}
+
+export type ActivityRow = {
+  id: string
+  /** The thread of a run that has not ended. Null for an ended run. */
+  thread: string | null
+  time: string
+  /**
+   * The dot: the result of an ended run (a pass with a warn or an alert
+   * level shows that level), or the state of a run that has not ended.
+   */
+  mark: "pass" | "warn" | "fail" | "cancel" | "live" | "attn" | "queued"
+  /** A state that needs a word. A pass has none. */
+  word: string | null
+  agent: string
+  n: number
+  summary: string
+  dur: string
+  /** The start of a run that works now, so its duration counts up. */
+  since: number | null
+  cost: string
+}
+
+const activityMark = (run: Run): ActivityRow["mark"] => {
+  if (run.status === "succeeded") {
+    return run.level === "alert"
+      ? "fail"
+      : run.level === "warn"
+        ? "warn"
+        : "pass"
+  }
+  const marks = {
+    failed: "fail",
+    cancelled: "cancel",
+    running: "live",
+    waiting: "attn",
+    scheduled: "queued",
+  } as const
+  return marks[run.status]
+}
+
+const activityWord: Partial<Record<Run["status"], string>> = {
+  failed: "Failed",
+  cancelled: "Cancelled",
+  waiting: "Needs you",
+  scheduled: "Queued",
+}
+
+/**
+ * The newest runs of all agents, newest first. `skip` holds the runs that
+ * show elsewhere on the screen: the run of a ticket shows as its node.
+ */
+export function activityRows(
+  runs: ApiRun[],
+  skip: ReadonlySet<string>,
+  count: number,
+  nowMs: number,
+): ActivityRow[] {
+  const chains = new Map(runs.map((r) => [r.id, r.chain]))
+  return newestRuns(
+    runs.filter((r) => !skip.has(r.id)),
+    count,
+    "all",
+    nowMs,
+  ).map((run) => {
+    const ended = FINISHED.some((state) => state === run.status)
+    return {
+      id: run.id,
+      thread: ended ? null : (chains.get(run.id) ?? null),
+      time: run.started,
+      mark: activityMark(run),
+      word: activityWord[run.status] ?? null,
+      agent: run.agent,
+      n: run.n,
+      summary: run.summary,
+      dur: run.dur,
+      since: run.status === "running" ? run.liveSince : null,
+      cost: run.cost,
+    }
+  })
+}
+
+export type TodayStats = {
+  /** "31", or "40+" when the loaded runs may not hold the whole day. */
+  runs: string
+  cost: string
+  failed: number
+  /** The next slot of any schedule, or "None". */
+  next: string
+}
+
+/**
+ * The runs of this calendar day, from the newest runs of each agent. Each
+ * list holds at most `limit` runs. When all runs of a full list are of this
+ * day, the day may hold more, so the count gets a plus.
+ */
+export function todayStats(
+  runsByAgent: ReadonlyMap<string, ApiRun[]>,
+  schedules: ApiSchedule[],
+  limit: number,
+  nowMs: number,
+): TodayStats {
+  const today = localDay(new Date(nowMs))
+  const ofToday = (r: ApiRun) =>
+    localDay(new Date(r.startedAt ?? r.createdAt)) === today
+  const lists = [...runsByAgent.values()]
+  const runs = lists.flat().filter(ofToday)
+  const more = lists.some((list) => list.length >= limit && list.every(ofToday))
+  const slot = nextSlot(schedules)
+  return {
+    runs: `${runs.length}${more ? "+" : ""}`,
+    cost: formatCost(runs.reduce((sum, r) => sum + r.costUsd, 0)),
+    failed: runs.filter((r) => r.state === "failed").length,
+    next: slot === null ? "None" : nextLabel(slot, nowMs),
+  }
 }
