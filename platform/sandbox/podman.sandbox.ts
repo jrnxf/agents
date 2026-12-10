@@ -541,6 +541,7 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`,
       const memory = await sandbox.memory(runId)
       expect(memory.oomKills).toBeGreaterThan(0)
       expect(memory.peakBytes).toBeGreaterThan(200 * 1024 * 1024)
+      expect(memory.limitBytes).toBe(256 * 1024 * 1024)
 
       const small = await runToEnd(
         sandbox,

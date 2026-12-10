@@ -185,6 +185,7 @@ function RunHeader({
                 followUp={followUp}
                 repository={run.workspace?.repository ?? null}
                 network={run.workspace?.network ?? null}
+                memory={run.workspace?.memory ?? null}
               />
             )}
             {live && (

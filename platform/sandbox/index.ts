@@ -31,6 +31,7 @@ export type {
   SandboxEgress,
   SandboxEntry,
   SandboxLimits,
+  SandboxMemory,
   SandboxModel,
   SandboxSpec,
   SandboxStorage,
