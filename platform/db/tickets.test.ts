@@ -14,11 +14,15 @@ import {
   claimTicket,
   getTicketList,
   insertTicketList,
+  listTicketLists,
+  pendingServiceList,
+  replacePendingItems,
   stopTicket,
   syncBlockerCards,
   type ClaimResult,
   type NewTicketClaim,
 } from "./tickets"
+import { wrappedDb } from "@/tests/support/faulty-db"
 
 let postgres: TestPostgres
 let db: Db
@@ -256,7 +260,8 @@ test("a list written on another connection reaches the change listener", async (
     for (let i = 0; i < 100; i++) {
       const rows = await db.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM pg_stat_activity
-         WHERE application_name = 'agents-ticket-changes'
+         WHERE datname = current_database()
+           AND application_name = 'agents-ticket-changes'
            AND query LIKE 'LISTEN%'`,
       )
       if ((rows[0]?.n ?? 0) > 0) break
@@ -374,4 +379,77 @@ test("a cancel of a blocker stops its walk at a claim that can still merge", asy
     [8, false],
     [10, true],
   ])
+})
+
+// The bug: the owner answers a pending list that shows its new tickets with
+// its old version, so the answer is refused as "changed". Each read stops
+// after it reads the list row, a change of the list commits, and then the
+// read reads the tickets.
+test("a read of a pending list during a change gives the tickets of its version", async () => {
+  const repository = "acme/torn-read"
+  const item = (issueNumber: number) => ({
+    issueNumber,
+    nodeId: `I_${issueNumber}`,
+    title: `Ticket ${issueNumber}`,
+    body: "Do the thing.",
+    blockedBy: [],
+  })
+  // One ticket at an odd version, two at an even one.
+  const itemsAt = (version: number) =>
+    version % 2 === 1 ? [item(2)] : [item(2), item(3)]
+  const list = await insertTicketList(db, {
+    repository,
+    specIssue: 1,
+    proposedBy: "service",
+    items: itemsAt(1),
+  })
+  let version = list.version
+
+  let stop: { reached: () => void; go: Promise<void> } | undefined
+  const stopping = wrappedDb(db, async (text, _values, send) => {
+    const result = await send()
+    const hold = stop
+    if (hold && /^select .*from "ticket_lists"/i.test(text)) {
+      stop = undefined
+      hold.reached()
+      await hold.go
+    }
+    return result
+  })
+  // Runs `read` on the stopping db, and changes the list while it stops.
+  async function readDuringChange<T>(
+    read: (reader: Db) => Promise<T>,
+  ): Promise<T> {
+    const reached = Promise.withResolvers<void>()
+    const go = Promise.withResolvers<void>()
+    stop = { reached: reached.resolve, go: go.promise }
+    const reading = read(stopping)
+    try {
+      await Promise.race([reached.promise, reading])
+      const next = await replacePendingItems(
+        db,
+        { id: list.id, version },
+        itemsAt(version + 1),
+      )
+      expect(next?.version).toBe(version + 1)
+    } finally {
+      go.resolve()
+    }
+    const seen = await reading
+    version += 1
+    return seen
+  }
+  const shown = (read: { version: number; items: unknown[] } | undefined) => [
+    read?.version,
+    read?.items.length,
+  ]
+
+  const one = await readDuringChange((reader) => getTicketList(reader, list.id))
+  expect(shown(one ?? undefined)).toEqual([1, 1])
+  const all = await readDuringChange((reader) => listTicketLists(reader))
+  expect(shown(all.find((each) => each.id === list.id))).toEqual([2, 2])
+  const pending = await readDuringChange((reader) =>
+    pendingServiceList(reader, repository, 1),
+  )
+  expect(shown(pending ?? undefined)).toEqual([3, 1])
 })

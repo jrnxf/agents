@@ -21,6 +21,7 @@ import {
 } from "../define"
 import { githubErrorBody, type GitHubClient } from "../github/app"
 import { GitHubError } from "../github/error"
+import { REPO } from "../tools/sandbox"
 
 import type { GitHubWrite } from "../db/github-writes"
 import type { Mirrors } from "./mirror"
@@ -65,6 +66,18 @@ export type RunRepositoryOptions = {
   issue?: number | null
   /** True when the run took its branch from an earlier run of its chat. */
   inherited: boolean
+  /**
+   * After the pull request of the chat merged or closed (interactive session
+   * 5.8): takes the head of the default branch into the mirror and into the
+   * clone in the sandbox, then moves the workspace row of this run off the
+   * branch `from`, to a new branch on that commit with no GitHub record.
+   * Returns the new branch and base commit, and the ref of that commit in
+   * the clone. A stop before the row changes leaves the row as it was.
+   */
+  renew(
+    from: string,
+    signal: AbortSignal | undefined,
+  ): Promise<{ branch: string; baseCommit: string; ref: string }>
 }
 
 // GitHub keeps a deleted path in a tree entry with no blob. The mode must
@@ -147,8 +160,10 @@ export function updateMessage(text: PullRequestText): string {
 export function createRunRepository(
   options: RunRepositoryOptions,
 ): ToolRepository {
-  const { github, mirrors, records, name, runId, branch, baseCommit, ticket } =
-    options
+  const { github, mirrors, records, name, runId, ticket } = options
+  // A merged or closed pull request moves the chat to a new branch on a new
+  // base (5.8), so the next call of this run opens a new pull request.
+  let { branch, baseCommit, inherited } = options
   const closes = ticket?.issue ?? options.issue ?? null
   const key = (from: string | null) => ({
     repository: name,
@@ -386,15 +401,45 @@ export function createRunRepository(
     throw new ToolError(foreign)
   }
 
-  // Step 5: the pull request of the chat, which must be open and from the
-  // branch.
-  async function openOfChat(number: number): Promise<PullRequestState> {
-    const found = await pullRequest(number)
-    if (found.state !== "open") {
+  // A pull request of the chat that merged or closed (5.8). A ticket run
+  // never takes the update mode, and keeps one pull request. Any other chat
+  // moves to a new branch on the head of the default branch, and the model
+  // rebases its work there. Nothing is written to GitHub, and the next call
+  // takes the create mode.
+  async function renew(
+    pull: PullRequestState,
+    signal: AbortSignal | undefined,
+  ): Promise<never> {
+    if (ticket !== null) {
       throw new ToolError(
-        `The pull request #${found.number} is ${found.state}. Start a new run for more changes.`,
+        `The pull request #${pull.number} is ${pull.state}. Start a new run for more changes.`,
       )
     }
+    const { pushedCommit } = await records.read()
+    const oldBase = baseCommit
+    const next = await options.renew(branch, signal)
+    branch = next.branch
+    baseCommit = next.baseCommit
+    inherited = false
+    // After a merge, the default branch holds the work up to the pushed
+    // commit. After a close, it holds none of it.
+    const merged = pull.state === "merged" && pushedCommit !== null
+    const move = merged
+      ? `Move the commits after ${pushedCommit}, the last commit that pr.open sent, onto it`
+      : "Move all the work of this chat onto it"
+    throw new ToolError(
+      `The pull request #${pull.number} is ${pull.state}, so nothing was written to GitHub. This chat now has a new branch from the head of the default branch, the commit ${next.baseCommit}, which ${REPO} holds as ${next.ref}. ${move}: cd ${REPO} && git rebase --onto ${next.baseCommit} ${merged ? pushedCommit : oldBase}. Fix any conflict, then call pr.open again: it opens a new pull request.`,
+    )
+  }
+
+  // Step 5: the pull request of the chat, which must be open and from the
+  // branch.
+  async function openOfChat(
+    number: number,
+    signal: AbortSignal | undefined,
+  ): Promise<PullRequestState> {
+    const found = await pullRequest(number)
+    if (found.state !== "open") return renew(found, signal)
     if (found.head !== branch) {
       throw new ToolError(
         `The pull request #${found.number} is not from the branch ${branch}. Tell the owner.`,
@@ -511,7 +556,7 @@ export function createRunRepository(
       own = head === commit ? write : await records.late(head)
       if (own === null && !(await sameWork(head, work))) {
         throw new ToolError(
-          options.inherited
+          inherited
             ? "The pull request of this chat opened before the service could update it. Start a new run for more changes."
             : `The branch ${branch} exists on GitHub already, with other commits. The service never moves a branch that exists, so no pull request was opened. Tell the owner.`,
         )
@@ -572,7 +617,7 @@ export function createRunRepository(
       number = (await findPullRequest("all"))?.number ?? null
       if (number !== null) await records.pullRequest(number)
     }
-    let pull = number === null ? null : await openOfChat(number)
+    let pull = number === null ? null : await openOfChat(number, signal)
     // The tree of the branch head, not the diff: after a late write whose
     // import the mirror lost, the diff is from an older commit (step 9).
     const same = (await readCommit(before)).tree?.sha === work.headTree
@@ -585,7 +630,9 @@ export function createRunRepository(
     signal?.throwIfAborted()
     // Step 5 again: the pull request can close during step 6, which sends a
     // request for each file. The move comes right after this read.
-    if (pull !== null && commit !== null) pull = await openOfChat(pull.number)
+    if (pull !== null && commit !== null) {
+      pull = await openOfChat(pull.number, signal)
+    }
     if (commit === null) {
       // With no pull request: a cut after the branch of the create mode.
       return pull === null ? openOnHead(text, before) : { url: pull.url }
@@ -715,9 +762,14 @@ export function createRunRepository(
 
   return {
     name,
-    branch,
+    get branch() {
+      return branch
+    },
     ticket,
-    baseCommit,
+    get baseCommit() {
+      return baseCommit
+    },
+    renew: (pull, signal) => renew(pull, signal),
     record: () => records.read(),
     receive: (callId, bundle, from, signal) =>
       mirrors.receive({ ...key(from), callId }, bundle, signal),

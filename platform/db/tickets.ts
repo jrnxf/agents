@@ -24,6 +24,7 @@ import { ticketRevision } from "../tickets/revision"
 import { run, type Db, type Orm } from "./pool"
 import {
   createRunIn,
+  inSnapshot,
   inTransaction,
   ormOf,
   type NewRun,
@@ -450,11 +451,15 @@ export async function getTicketList(
   db: Db,
   listId: string,
 ): Promise<TicketList | null> {
-  const [row] = await run(
-    db.orm.select().from(ticketLists).where(eq(ticketLists.id, listId)),
-  )
-  if (!row) return null
-  return toList(row, await readItems(db.orm, [listId]))
+  // One snapshot: a change between the two reads would give the new tickets
+  // with the old version.
+  return inSnapshot(db, async (tx) => {
+    const [row] = await run(
+      tx.select().from(ticketLists).where(eq(ticketLists.id, listId)),
+    )
+    if (!row) return null
+    return toList(row, await readItems(tx, [listId]))
+  })
 }
 
 /**
@@ -466,21 +471,23 @@ export async function pendingServiceList(
   repository: string,
   specIssue: number,
 ): Promise<TicketList | null> {
-  const [row] = await run(
-    db.orm
-      .select()
-      .from(ticketLists)
-      .where(
-        and(
-          eq(ticketLists.repository, repository),
-          eq(ticketLists.specIssue, specIssue),
-          eq(ticketLists.state, "pending"),
-          eq(ticketLists.proposedBy, "service"),
+  return inSnapshot(db, async (tx) => {
+    const [row] = await run(
+      tx
+        .select()
+        .from(ticketLists)
+        .where(
+          and(
+            eq(ticketLists.repository, repository),
+            eq(ticketLists.specIssue, specIssue),
+            eq(ticketLists.state, "pending"),
+            eq(ticketLists.proposedBy, "service"),
+          ),
         ),
-      ),
-  )
-  if (!row) return null
-  return toList(row, await readItems(db.orm, [row.id]))
+    )
+    if (!row) return null
+    return toList(row, await readItems(tx, [row.id]))
+  })
 }
 
 /** The repository of a ticket list, or null when no list has the id. */
@@ -583,12 +590,12 @@ export async function hasLiveIssueRun(
 }
 
 async function itemsOf(
-  db: Db,
+  orm: Orm,
   listIds: readonly string[],
 ): Promise<Map<string, ItemRow[]>> {
   const byList = new Map<string, ItemRow[]>()
   if (listIds.length === 0) return byList
-  for (const row of await readItems(db.orm, listIds)) {
+  for (const row of await readItems(orm, listIds)) {
     const items = byList.get(row.listId) ?? []
     items.push(row)
     byList.set(row.listId, items)
@@ -605,38 +612,41 @@ export async function listTicketLists(
   db: Db,
   options: { state?: TicketListState; limit?: number } = {},
 ): Promise<TicketList[]> {
-  const ranked = db.orm
-    .select({
-      ...getTableColumns(ticketLists),
-      rank: sql<number>`row_number() OVER (ORDER BY ${ticketLists.createdAt} DESC, ${ticketLists.id})`
-        // row_number() is a bigint, which the driver gives as a string.
-        .mapWith(Number)
-        .as("rank"),
-    })
-    .from(ticketLists)
-    .where(
-      options.state === undefined
-        ? undefined
-        : eq(ticketLists.state, options.state),
-    )
-    .as("l")
-  const rows = await run(
-    db.orm
-      .select()
-      .from(ranked)
+  // One snapshot, as in getTicketList.
+  return inSnapshot(db, async (tx) => {
+    const ranked = tx
+      .select({
+        ...getTableColumns(ticketLists),
+        rank: sql<number>`row_number() OVER (ORDER BY ${ticketLists.createdAt} DESC, ${ticketLists.id})`
+          // row_number() is a bigint, which the driver gives as a string.
+          .mapWith(Number)
+          .as("rank"),
+      })
+      .from(ticketLists)
       .where(
-        or(
-          lte(ranked.rank, options.limit ?? 50),
-          inArray(ranked.state, ["pending", "approved"]),
-        ),
+        options.state === undefined
+          ? undefined
+          : eq(ticketLists.state, options.state),
       )
-      .orderBy(desc(ranked.createdAt), ranked.id),
-  )
-  const items = await itemsOf(
-    db,
-    rows.map((row) => row.id),
-  )
-  return rows.map((row) => toList(row, items.get(row.id) ?? []))
+      .as("l")
+    const rows = await run(
+      tx
+        .select()
+        .from(ranked)
+        .where(
+          or(
+            lte(ranked.rank, options.limit ?? 50),
+            inArray(ranked.state, ["pending", "approved"]),
+          ),
+        )
+        .orderBy(desc(ranked.createdAt), ranked.id),
+    )
+    const items = await itemsOf(
+      tx,
+      rows.map((row) => row.id),
+    )
+    return rows.map((row) => toList(row, items.get(row.id) ?? []))
+  })
 }
 
 export type TicketListAnswer = {
@@ -1151,7 +1161,7 @@ export async function listUnsettledSpecs(
       .limit(limit),
   )
   const items = await itemsOf(
-    db,
+    db.orm,
     rows.map((row) => row.id),
   )
   return rows.map((row) => toList(row, items.get(row.id) ?? []))
@@ -1646,7 +1656,9 @@ export async function listTicketCards(
       )
       .limit(200),
   )
-  const items = await itemsOf(db, [...new Set(rows.map((row) => row.listId))])
+  const items = await itemsOf(db.orm, [
+    ...new Set(rows.map((row) => row.listId)),
+  ])
   return rows.map((row) =>
     toCard(row, row.repository, items.get(row.listId) ?? []),
   )
