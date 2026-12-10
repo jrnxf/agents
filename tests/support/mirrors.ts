@@ -49,9 +49,19 @@ export function fakeMirrors(
   return { mirrors, prepared, pinned }
 }
 
-/** A fetch or a clone that goes on until its signal stops it. */
+/**
+ * A fetch or a clone that goes on until its signal stops it. A signal that a
+ * stop aborted before the call ends it at once, as the real clone does: an
+ * abort event fires only one time, so a listener added later never hears it.
+ */
 export function untilStopped(signal: AbortSignal | undefined): Promise<never> {
   return new Promise((_resolve, reject) => {
-    signal?.addEventListener("abort", () => reject(signal.reason))
+    if (signal?.aborted === true) {
+      reject(signal.reason)
+      return
+    }
+    signal?.addEventListener("abort", () => reject(signal.reason), {
+      once: true,
+    })
   })
 }
