@@ -23,6 +23,7 @@ Commands:
   migrate                Apply the database migrations
   store list|get|set     Read or write the store of an agent
   runs <command>         Start, read and control the runs of the service that runs now
+  mcp [--owner-controls] Serve the API of the service that runs now to a coding session (MCP, stdio)
   tickets propose|list   Propose a ticket list, or show the ticket lists
   model-picks [--days N] Show the router's picks per model, of the last 30 days by default
   reset [--all] [--yes]  Delete the run history, or every table with --all
@@ -98,11 +99,10 @@ async function store(args: readonly string[]): Promise<number> {
   }
 }
 
-// The run commands call the service over HTTP, so they need no database and
-// no agents folder. A wildcard listen address is not an address to call.
-async function runs(args: readonly string[]): Promise<number> {
+// The origin of the service of LISTEN_HOST and LISTEN_PORT, for the commands
+// that call it over HTTP. A wildcard listen address is not an address to call.
+async function serviceUrl(): Promise<string> {
   const { z } = await import("zod")
-  const { runRunsCommand } = await import("./runs/cli")
   const env = z
     .object({
       LISTEN_HOST: z.string().min(1).default("127.0.0.1"),
@@ -112,11 +112,69 @@ async function runs(args: readonly string[]): Promise<number> {
   const wildcard = ["0.0.0.0", "::", "[::]"].includes(env.LISTEN_HOST)
   const name = wildcard ? "127.0.0.1" : env.LISTEN_HOST
   const host = name.includes(":") && !name.startsWith("[") ? `[${name}]` : name
+  return `http://${host}:${env.LISTEN_PORT}`
+}
+
+// The run commands call the service over HTTP, so they need no database and
+// no agents folder.
+async function runs(args: readonly string[]): Promise<number> {
+  const { runRunsCommand } = await import("./runs/cli")
   return runRunsCommand(args, {
-    url: `http://${host}:${env.LISTEN_PORT}`,
+    url: await serviceUrl(),
     out: console.log,
     err: console.error,
   })
+}
+
+const mcpUsage = `Usage: agents mcp [--url <origin>] [--owner-controls]
+
+Serves the HTTP API of the service that runs now to a coding session, as an
+MCP server over stdio.
+  --url <origin>     The service to call. The default is the service of LISTEN_HOST and LISTEN_PORT
+  --owner-controls   Add the tools that answer for the owner: approvals, budget
+                     overrides, ticket lists, blocker cards, ticket claims and
+                     the network level of a repository`
+
+// The MCP server is a client of the service, as the run commands are. Stdout
+// carries the protocol, so this prints nothing to it.
+async function mcp(args: readonly string[]): Promise<number | null> {
+  const { parseArgs } = await import("node:util")
+  let flags: { url?: string; "owner-controls"?: boolean }
+  try {
+    flags = parseArgs({
+      args: [...args],
+      options: {
+        url: { type: "string" },
+        "owner-controls": { type: "boolean" },
+      },
+      strict: true,
+    }).values
+  } catch {
+    console.error(mcpUsage)
+    return 1
+  }
+  const { StdioServerTransport } =
+    await import("@modelcontextprotocol/sdk/server/stdio.js")
+  const { createClient } = await import("./runs/service-client")
+  const { createMcpServer } = await import("./mcp/server")
+  const pkg: unknown = await Bun.file(
+    resolve(import.meta.dir, "../package.json"),
+  ).json()
+  const version =
+    typeof pkg === "object" && pkg !== null && "version" in pkg
+      ? String(pkg.version)
+      : undefined
+  const url = (flags.url ?? (await serviceUrl())).replace(/\/+$/, "")
+  const server = createMcpServer({
+    client: createClient(url),
+    ownerControls: flags["owner-controls"] === true,
+    version,
+  })
+  await server.connect(new StdioServerTransport())
+  console.error(
+    `agents mcp serves ${url}${flags["owner-controls"] === true ? ", with the owner controls" : ""}`,
+  )
+  return null
 }
 
 function logError(line: string): void {
@@ -306,6 +364,7 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
   if (command === "migrate" && none) return migrateCommand()
   if (command === "store") return store(rest)
   if (command === "runs") return runs(rest)
+  if (command === "mcp") return mcp(rest)
   if (command === "model-picks") return modelPicks(rest)
   if (command === "tickets") return tickets(rest)
   if (command === "reset") return reset(rest)
