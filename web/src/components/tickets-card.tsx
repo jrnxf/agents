@@ -7,10 +7,11 @@ import {
   CircleAlertIcon,
   GitBranchIcon,
 } from "lucide-react"
-// The Tickets card of the home screen (ticket loop spec 5.1, 5.3, 5.4): each
-// list as one tree of rows in the pulse task-row style, the answers of a
-// pending list, the review of a ticket that needs the owner, and the blocker
-// question at the top of its list.
+// The parts of the Tickets section of the home screen where the owner acts
+// (ticket loop spec 5.1, 5.3, 5.4): a pending list as one tree of rows in the
+// pulse task-row style with its answers, the review of a ticket that needs
+// the owner, and the blocker question of a list. The graph of an approved
+// list is in home/tickets.tsx.
 import * as React from "react"
 
 import {
@@ -26,7 +27,6 @@ import {
   useAgents,
   useAnswerTicketCard,
   useAnswerTicketList,
-  useSuspenseTickets,
   useTicketClaimAnswer,
 } from "@/api/queries"
 import { modelLabel } from "@/api/run-pick"
@@ -40,8 +40,6 @@ import {
   listNames,
   openLinks,
   sameRepository,
-  showTickets,
-  ticketsModel,
   type Kind,
   type ListModel,
   type Question,
@@ -68,7 +66,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Textarea } from "@/components/ui/textarea"
-import { useMinute } from "@/hooks/use-minute"
 import { cn } from "@/lib/utils"
 
 import type {
@@ -82,7 +79,7 @@ type Width = "phone" | "desktop"
 const wideQuery = "(min-width: 48rem)"
 
 /** Phone below 768 px, as the sidebar sheet. */
-function useWidth(): Width {
+export function useWidth(): Width {
   const wide = React.useSyncExternalStore(
     (onChange) => {
       const media = window.matchMedia(wideQuery)
@@ -106,14 +103,14 @@ type CardState = {
 
 const CardContext = React.createContext<CardState | null>(null)
 
-function useCard(): CardState {
+export function useCard(): CardState {
   const card = React.useContext(CardContext)
   if (!card) throw new Error("A ticket row needs its card.")
   return card
 }
 
 /** The tickets of one list, so that a link in a popover can move to a row. */
-function RelationProvider({
+export function RelationProvider({
   model,
   phone,
   children,
@@ -132,7 +129,7 @@ function RelationProvider({
   }, [target])
   const jump = React.useCallback(
     (n: number) => {
-      const row = document.getElementById(`${scope}-t${n}`)
+      const row = document.getElementById(ticketTargetId(scope, n))
       row?.scrollIntoView({ block: "nearest" })
       setTarget(n)
       return row?.querySelector<HTMLElement>("[data-deps-trigger]") ?? row
@@ -146,11 +143,14 @@ function RelationProvider({
   )
 }
 
+/** The id of a ticket in its list. A link in a popover moves to the element that has it. */
+export const ticketTargetId = (scope: string, n: number) => `${scope}-t${n}`
+
 /** The id of a ticket row, so a popover link can move to it, and the mark of that move: the selected row of pulse. */
 function useRowTarget(n: number) {
   const card = useCard()
   return {
-    props: { id: `${card.scope}-t${n}` },
+    props: { id: ticketTargetId(card.scope, n) },
     className: cn(
       card.target === n &&
         "bg-accent after:absolute after:inset-y-0 after:left-0 after:w-0.5 after:bg-foreground hover:bg-accent",
@@ -715,7 +715,7 @@ function RefLink({ n }: { n: number }) {
   const card = useCard()
   return (
     <a
-      href={`#${card.scope}-t${n}`}
+      href={`#${ticketTargetId(card.scope, n)}`}
       onClick={(e) => {
         e.preventDefault()
         card.jump(n)?.focus({ preventScroll: true })
@@ -1525,7 +1525,8 @@ function Shell({ children }: { children: React.ReactNode }) {
   )
 }
 
-function PendingList() {
+/** A list that waits for the owner's answer: its tickets as a tree, then Approve and Deny. */
+export function PendingList() {
   const { model } = useCard()
   const pick = usePick(model)
   const picks = useModelPicks(model)
@@ -1543,51 +1544,56 @@ function PendingList() {
   )
 }
 
-function RunningList() {
+/** The blocker questions of an approved list, over its graph. Nothing with no question. */
+export function ListQuestions({ className }: { className?: string }) {
   const { model } = useCard()
-  const statuses = model.statuses ?? {}
+  if (model.questions.length === 0) return null
   return (
-    <Shell>
+    <div
+      data-card="questions"
+      className={cn("divide-y overflow-hidden rounded-xl border", className)}
+    >
       {model.questions.map((q) => (
-        <BlockerQuestion key={q.card.id} q={q} className="border-b px-4 py-3" />
+        <BlockerQuestion key={q.card.id} q={q} className="px-4 py-3" />
       ))}
-      <div className="divide-y">
-        {model.rows.map((node) => {
-          const s = statuses[node.n]
-          if (!s) return null
-          return s.kind === "human" ? (
-            <HumanRow key={node.n} node={node} s={s} />
-          ) : (
-            <Row key={node.n} node={node} s={s} />
-          )
-        })}
-      </div>
-    </Shell>
+    </div>
   )
 }
 
 /**
- * The Tickets section of the home screen. It shows only when a list waits
- * for an answer, a list runs, or a blocker card asks.
+ * The tickets of an approved list that need the owner, under its graph: each
+ * one as a row with Review, which opens the reason, the attempts, Retry and
+ * Release. Nothing when no ticket needs the owner.
  */
-export function TicketsSection({ className }: { className?: string }) {
-  const { data } = useSuspenseTickets()
-  const now = useMinute()
-  const phone = useWidth() === "phone"
-  if (!showTickets(data)) return null
-  const models = ticketsModel(data, now)
-  const count = models.reduce((sum, m) => sum + m.counted, 0)
+export function ListReviews({ className }: { className?: string }) {
+  const { model } = useCard()
+  const statuses = model.statuses ?? {}
+  const rows = model.numbers.flatMap((n) => {
+    const s = statuses[n]
+    return s?.kind === "human" ? [{ n, s }] : []
+  })
+  if (rows.length === 0) return null
   return (
-    <section data-section="tickets" className={className}>
-      <SectionLabel count={count}>Tickets</SectionLabel>
-      <div className="mt-2 grid gap-3">
-        {models.map((model) => (
-          <RelationProvider key={model.list.id} model={model} phone={phone}>
-            {model.list.state === "pending" ? <PendingList /> : <RunningList />}
-          </RelationProvider>
-        ))}
-      </div>
-    </section>
+    <div
+      data-card="reviews"
+      className={cn("divide-y overflow-hidden rounded-xl border", className)}
+    >
+      {rows.map(({ n, s }) => (
+        <HumanRow
+          key={n}
+          // The graph shows where the ticket sits, so the row has no tree.
+          node={{
+            n,
+            depth: 0,
+            last: true,
+            rails: [],
+            hasKids: false,
+            also: [],
+          }}
+          s={s}
+        />
+      ))}
+    </div>
   )
 }
 

@@ -9,8 +9,8 @@ import type { ApiLiveRun } from "@platform/http/api-types"
 const LiveRunsContext = React.createContext<ApiLiveRun[]>([])
 
 /**
- * One `/api/events` stream for the whole shell. The sidebar and the home
- * "Now" list read it. A run change also refreshes the stored run lists, and
+ * One `/api/events` stream for the whole shell. The sidebar and the agent
+ * tiles of Home read it. A run change also refreshes the stored run lists, and
  * so does a snapshot after the stream came back.
  */
 export function LiveRunsProvider({ children }: { children: React.ReactNode }) {
