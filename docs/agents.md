@@ -233,10 +233,10 @@ modelPick: { guide: "Use Sonnet for a small change in one file." },
 
 ### The pull request of a follow-up
 
-All the runs of a thread use one branch and one pull request. When a follow-up calls `pr.open`, the call adds the new commits to the open pull request as one commit. It does not open a second pull request. The card asks "Update pull request #n?" and the approval binds to the exact commit, as for `pr.open` above.
+The runs of a thread use one branch and one pull request while that pull request is open. When a follow-up calls `pr.open`, the call adds the new commits to the open pull request as one commit. It does not open a second pull request while the first is open. The card asks "Update pull request #n?" and the approval binds to the exact commit, as for `pr.open` above.
 
 - The service moves the branch forward only. It never forces a push.
-- If the pull request is merged or closed, `pr.open` fails, and the owner starts a new run.
+- If the pull request is merged or closed, the next `pr.open` writes nothing on GitHub. The run moves to a new branch, `agent/<agent>/<run number>`, on the head of the default branch, and the call tells the model how to rebase its work there: the commits after the last pushed commit after a merge, and all the work after a close. The call after the rebase opens a new pull request, with the card "Open this pull request?". The earlier runs of the thread keep the card of the first pull request.
 - A ticket run takes no follow-up and always opens its own pull request.
 
 ## defineTool
