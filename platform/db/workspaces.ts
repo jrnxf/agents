@@ -82,7 +82,7 @@ export type WorkspaceMemory = {
   peakBytes: number | null
   /** The memory limit of the container at the last read. */
   limitBytes: number | null
-  /** The processes that the kernel killed at the memory limit. */
+  /** The processes that the kernel killed for memory. */
   kills: number
 }
 

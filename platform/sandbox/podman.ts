@@ -248,7 +248,9 @@ function podmanEnv(): Record<string, string> {
  * processors.
  */
 const READ_LIMITS = {
-  // One `cat` in the container, at the end of a failed run.
+  // One `podman container inspect` for the control group path, then a read
+  // of its files on the host: at a stream start, a tool result, a stop or a
+  // failed run.
   memoryMs: 10_000,
   imageToolsMs: 5_000,
   storageMs: 15_000,
