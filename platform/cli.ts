@@ -22,6 +22,7 @@ Commands:
   check                  Load the agents of ./agents and print their ids
   migrate                Apply the database migrations
   store list|get|set     Read or write the store of an agent
+  runs <command>         Start, read and control the runs of the service that runs now
   tickets propose|list   Propose a ticket list, or show the ticket lists
   model-picks [--days N] Show the router's picks per model, of the last 30 days by default
   reset [--all] [--yes]  Delete the run history, or every table with --all
@@ -95,6 +96,27 @@ async function store(args: readonly string[]): Promise<number> {
   } finally {
     await db.close()
   }
+}
+
+// The run commands call the service over HTTP, so they need no database and
+// no agents folder. A wildcard listen address is not an address to call.
+async function runs(args: readonly string[]): Promise<number> {
+  const { z } = await import("zod")
+  const { runRunsCommand } = await import("./runs/cli")
+  const env = z
+    .object({
+      LISTEN_HOST: z.string().min(1).default("127.0.0.1"),
+      LISTEN_PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+    })
+    .parse(process.env)
+  const wildcard = ["0.0.0.0", "::", "[::]"].includes(env.LISTEN_HOST)
+  const name = wildcard ? "127.0.0.1" : env.LISTEN_HOST
+  const host = name.includes(":") && !name.startsWith("[") ? `[${name}]` : name
+  return runRunsCommand(args, {
+    url: `http://${host}:${env.LISTEN_PORT}`,
+    out: console.log,
+    err: console.error,
+  })
 }
 
 function logError(line: string): void {
@@ -283,6 +305,7 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
   if (command === "check" && none) return check()
   if (command === "migrate" && none) return migrateCommand()
   if (command === "store") return store(rest)
+  if (command === "runs") return runs(rest)
   if (command === "model-picks") return modelPicks(rest)
   if (command === "tickets") return tickets(rest)
   if (command === "reset") return reset(rest)
