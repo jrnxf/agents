@@ -12,6 +12,7 @@ import {
   answerTicketList,
   listTicketCards,
   listTicketClaims,
+  listRecentClosedLists,
   listTicketLists,
   listTicketRuns,
   releasedBlockers,
@@ -350,7 +351,11 @@ export function toApiTicketList(
     specClose:
       list.specClose === null
         ? null
-        : { state: list.specClose, note: list.specCloseNote },
+        : {
+            state: list.specClose,
+            note: list.specCloseNote,
+            closedAt: list.specClosedAt?.toISOString() ?? null,
+          },
     tickets: list.items.map((item) => ({
       number: item.issueNumber,
       title: item.title,
@@ -434,9 +439,20 @@ export function ticketRoutes(deps: {
             `The state must be one of ${listStates.join(", ")}.`,
           )
         }
-        const lists = await listTicketLists(deps.db, {
-          state: (state ?? undefined) as TicketList["state"] | undefined,
-        })
+        const recent = url.searchParams.get("recent")
+        if (recent !== null && (recent !== "true" || state !== "closed")) {
+          throw new HttpError(
+            400,
+            "bad_request",
+            "recent takes only true, with state=closed.",
+          )
+        }
+        const lists =
+          recent === null
+            ? await listTicketLists(deps.db, {
+                state: (state ?? undefined) as TicketList["state"] | undefined,
+              })
+            : await listRecentClosedLists(deps.db)
         const body: TicketListsResponse = {
           lists: await withClaims(deps.db, deps.registry, lists),
         }

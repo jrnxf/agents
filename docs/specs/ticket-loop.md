@@ -407,7 +407,9 @@ The owner does these steps. `docs/host.md` gets them.
 - The dispatcher calls `settleSpecs` (`platform/tickets/spec-close.ts`) at the start of each tick. It takes each closed list whose spec is not settled, reads the sub-issues of the spec, and decides.
 - The state is on the list (`spec_close_state`, migration 0057): null (not tried), `commented` (the comment is posted, the close is not), `closed`, `kept`, `blocked`. `closed` ends the work. `kept` ends it one hour after the list closed, because GitHub closes a sub-issue a moment after its merge. The others try again at the next tick. So a restart or a second tick adds no second comment and no second close.
 - The writes use the token of `pr.open` (Contents and Pull requests: write). GitHub lists "update an issue" and "create an issue comment" under Issues: write or Pull requests: write. No data says which one suffices for an App token. The first live close is the proof.
-- On a 403 the service logs "The App needs Issues (write) to close spec #N" once (a tick does not repeat the note of the last tick), keeps the message in `spec_close_note`, and tries again at each tick. The owner adds Issues: write to the App, and the next tick closes the spec.
+- On a 403 the service logs the permission message once (a tick does not repeat the note of the last tick), keeps the message in `spec_close_note`, and tries again at each tick. The owner adds Issues: write to the App, and the next tick closes the spec. Another write failure keeps its own message in the same way.
+- A close by the service stores its time in `spec_closed_at` (migration 0059). A spec that was closed on GitHub first gets a note that says so, and no time.
+- The Tickets card shows each closed list whose spec close is not settled, and each list that closed within the last day (`GET /api/ticket-lists?state=closed&recent=true`). Under its tickets the card says why the spec stays open, or that it closed and when, with a link to the spec issue.
 - A spec with no sub-issue, or with more than 100, stays open.
 
 ## 10. Test strategy

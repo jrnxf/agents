@@ -1361,14 +1361,20 @@ export type ApiTicketList = {
   createdAt: string
   closedAt: string | null
   // The close of the spec issue after the list ended. Null until tried.
+  // `note` says why the spec stays open or what the owner must change.
+  // `closedAt` is when the service closed it, null when it did not.
   specClose: {
     state: "commented" | "closed" | "kept" | "blocked"
     note: string | null
+    closedAt: string | null
   } | null
   tickets: ApiTicket[]
 }
 
 // GET /api/ticket-lists?state=pending: the newest lists first.
+// GET /api/ticket-lists?state=closed&recent=true: the closed lists that the
+// Tickets card shows, the ones whose spec close is not settled and the ones
+// that closed within the last day.
 export type TicketListsResponse = { lists: ApiTicketList[] }
 
 // POST /api/ticket-lists. A refused list gets 400, with one sentence per
