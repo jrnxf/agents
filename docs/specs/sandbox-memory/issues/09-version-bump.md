@@ -12,6 +12,8 @@ No tag. The tag waits for the owner's word.
 
 The host runs a release. The wave 1 code reaches the host only in a new release.
 
+This release carries the wave 1 code only. The pool parent limit and the kill order ship in a later release.
+
 ## Acceptance check
 
 - The pull request changes only the version and what `docs/release.md` asks for.
