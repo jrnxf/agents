@@ -456,14 +456,14 @@ export async function startPostgres(): Promise<TestPostgres> {
     stop: async () => {
       const urls = [...made]
       const results = await Promise.allSettled(urls.map(dropDatabase))
-      results.forEach((result, index) => {
+      for (const [index, result] of results.entries()) {
         if (result.status === "rejected") {
           console.warn(
             `Could not drop the test database ${urls[index]}:`,
             result.reason,
           )
         }
-      })
+      }
     },
   }
 }
