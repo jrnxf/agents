@@ -413,6 +413,7 @@ export type ApiLimitRecord = {
     | "run_spend"
     | "run_time"
     | "sandbox_disk"
+    | "run_memory"
     | "sandbox_memory"
     | "free_disk"
   scope: "run" | "agent" | "pool" | "account" | "host"
