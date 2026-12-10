@@ -60,6 +60,8 @@ export type TestPostgres = {
   /**
    * Drops `url` and each database from `createDatabase` that is not dropped
    * yet. The cluster stays up for the next test file. Safe to call twice.
+   * Never throws: it warns about a database it cannot drop, which stays until
+   * the cluster stops at the end of the run.
    */
   stop: () => Promise<void>
 }
@@ -452,7 +454,16 @@ export async function startPostgres(): Promise<TestPostgres> {
     createDatabase,
     dropDatabase,
     stop: async () => {
-      await Promise.all([...made].map(dropDatabase))
+      const urls = [...made]
+      const results = await Promise.allSettled(urls.map(dropDatabase))
+      results.forEach((result, index) => {
+        if (result.status === "rejected") {
+          console.warn(
+            `Could not drop the test database ${urls[index]}:`,
+            result.reason,
+          )
+        }
+      })
     },
   }
 }
