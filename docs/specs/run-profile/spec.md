@@ -37,7 +37,7 @@ Each fact has a plain name. "No data" means that nothing was measured and no sou
 | Admission | Admission adds the memory limits of the live sandboxes and holds a run when the sum is over `SANDBOX_MEMORY_TOTAL_MB` (default 8192). It reads the limit from the agent | `platform/runs/admission.ts:153-198`, `platform/sandbox/defaults.ts:6` |
 | A repository setting | The network level is already a setting of the repository, kept in `repository_networks` and set only by the owner in the web app | M4 6.15, migration 0051 |
 | Postgres layer | A layer that installs `postgresql-17` on top of `agents-sandbox:2` built in 15 s, and in 1 s from the cache. It added 313 MB (1.196 GB to 1.509 GB). The labels of the base stayed | Measured on the development machine, 2026-12-10, rootless Podman |
-| Change rate | In the 30 days before 2026-12-10, 9 of 1098 commits of this repository touched `sandbox/Containerfile` or `scripts/preflight.ts` (0.8%) | `git log` |
+| Change rate | In the 30 days before 2026-12-10, the head of the default branch moved 203 times (first-parent history), about 7 times a day. 7 of these 203 head moves touched `sandbox/Containerfile` or `scripts/preflight.ts` (3.4%). Counted over all commits, not head moves, 9 of 1098 commits touched these files (0.8%) | `git log --first-parent`, `git log` |
 | Postgres in tests | The test helper needs `initdb` and `pg_ctl` on `PATH`, or their folder in `PG_BIN`. Debian puts them in `/usr/lib/postgresql/17/bin` | `platform/testing/postgres.ts:58`, `docs/agents.md:342` |
 
 ## 3. The profile
@@ -243,11 +243,11 @@ Reason for A: the owner's decision puts the profile in the repository, and C run
 | Option | What it means for the owner | Cost |
 |---|---|---|
 | **Recommended.** A: a hash of the two profile files | One approval for each change of the profile, whatever else changes | A new table and a settings page |
-| B: the commit of the default branch | One approval for each commit | 1098 commits in 30 days: about 37 approvals a day. Nearly all of them touch no profile file |
+| B: the commit of the default branch | One approval for each move of the head of the default branch | 203 head moves in 30 days (first-parent history): about 7 approvals a day. 196 of them touch no profile file |
 | C: a hash of `profile.json` only, the image file trusted after a merge | The owner approves the limits, not the image | An image file runs `RUN` lines on the host at build. A run can propose one, and a quick merge would build it with no approval |
 | D: no approval, the merge is the approval | No new step | The merge of a large pull request can carry a profile change that nobody looked at. The owner's rule asks for an approval of the exact content |
 
-Reason for A: 9 of 1098 commits in 30 days touched the image file or the check script (0.8%). A content hash asks only for those. The empty build context (3.1) keeps the hash to two files.
+Reason for A: in 30 days, 7 of 203 head moves of the default branch touched the image file or the check script (3.4%). A content hash asks for about 7 approvals a month, against about 200 for B. Counted over all commits, not head moves, 9 of 1098 commits touched these files (0.8%). The empty build context (3.1) keeps the hash to two files.
 
 ### 6.3 What happens when a run edits the profile
 
