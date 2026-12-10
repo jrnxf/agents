@@ -61,6 +61,7 @@ import {
   type Egress,
   type EgressLogLine,
 } from "./egress"
+import { COMMAND_OOM_SCORE, ownOomScore } from "./kill-order"
 import { egressNetwork } from "./network"
 import { createPodmanSandbox } from "./podman"
 import { sweep } from "./sweeper"
@@ -540,6 +541,8 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`,
       // kill, so the run says only "exited with code 137".
       const memory = await sandbox.memory(runId)
       expect(memory.oomKills).toBeGreaterThan(0)
+      // The kill came from the limit of the container, not of the host.
+      expect(memory.ooms).toBeGreaterThan(0)
       expect(memory.peakBytes).toBeGreaterThan(200 * 1024 * 1024)
       expect(memory.limitBytes).toBe(256 * 1024 * 1024)
 
@@ -557,8 +560,17 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`,
   )
 
   // Bug: at the memory limit the kernel kills `claude`, the largest process,
-  // and not the command that took the memory, so the whole run fails.
-  test(
+  // and not the command that took the memory, so the whole run fails. The
+  // process beside the command gets the OOM score of this test, as `claude`
+  // gets the one of the service. At the score of a command, the two tie and
+  // the order cannot hold, so the test cannot pass.
+  const tiedScore = (ownOomScore() ?? 0) >= COMMAND_OOM_SCORE
+  if (tiedScore) {
+    console.warn(
+      `The kill order test is skipped: this test runs with an OOM score of ${ownOomScore()}, the score of each command. Run it from a shell with a lower score.`,
+    )
+  }
+  test.skipIf(tiedScore)(
     "at the memory limit the kernel kills a command of the Bash prefix, not a larger process beside it",
     async () => {
       // The process beside it stands for `claude`: it holds 150 MiB of the

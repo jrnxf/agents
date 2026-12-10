@@ -323,10 +323,17 @@ export type Sandbox = {
 /** What the control group of a container says about its memory. */
 export type SandboxMemory = {
   /**
-   * The processes that the kernel killed at the memory limit, since the
-   * container started.
+   * The processes of the container that the kernel killed for memory, since
+   * the container started (`oom_kill`). Any OOM killer counts here: the one
+   * of the container limit, of a parent group, or of the whole host.
    */
   oomKills: number
+  /**
+   * The times the container reached its own memory limit (`oom`), since it
+   * started. A kill at the limit of a parent group or of the host does not
+   * count here.
+   */
+  ooms: number
   /** The most memory that the container held. Null when the kernel has no such count. */
   peakBytes: number | null
   /** The memory limit of the container. Null when it has none. */
