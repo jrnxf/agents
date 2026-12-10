@@ -630,7 +630,11 @@ describe("a run whose claude runs in its sandbox", () => {
     const killed = async (oomKills: number) => {
       const { id } = await executor.submit({ agentId: coder.id, trigger })
       await waitFor(async () => attaches(id).length === 1, "claude to start")
-      fake.setMemory(id, { oomKills, peakBytes: 900 * 1024 * 1024 })
+      fake.setMemory(id, {
+        oomKills,
+        peakBytes: 900 * 1024 * 1024,
+        limitBytes: 1024 * 1024 * 1024,
+      })
       fake.attaches(id)[0]?.process.exit(137)
       await executor.idle()
       return getRun(db, id)
@@ -639,6 +643,12 @@ describe("a run whose claude runs in its sandbox", () => {
 
     const atLimit = await killed(1)
     expect(atLimit?.failureMessage).toContain(`memory limit of ${memoryMb} MB`)
+    // The record of the run keeps the number for the next size.
+    expect((await getWorkspace(db, atLimit?.id ?? ""))?.memory).toEqual({
+      peakBytes: 900 * 1024 * 1024,
+      limitBytes: 1024 * 1024 * 1024,
+      kills: 1,
+    })
     expect(atLimit?.failureCause).toMatchObject({
       layer: "sandbox",
       limits: [{ limit: "run_memory", held: true, used: 900, max: memoryMb }],

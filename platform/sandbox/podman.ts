@@ -392,6 +392,15 @@ function parseStatus(stdout: Uint8Array): CommandStatus {
   throw new Error(`The status script printed ${JSON.stringify(head)}.`)
 }
 
+/**
+ * The byte count after `key` on a line of the memory script. A missing file
+ * prints the key alone, and `max` in memory.max is no limit, so both are null.
+ */
+function cgroupBytes(text: string, key: string): number | null {
+  const found = new RegExp(`^${key} (\\d+)$`, "m").exec(text)?.[1]
+  return found === undefined ? null : Number(found)
+}
+
 // The JSON list that a `podman ... ls --format json` prints, empty for no output.
 function jsonList(bytes: Uint8Array): unknown[] {
   return JSON.parse(new TextDecoder().decode(bytes) || "[]") as unknown[]
@@ -989,18 +998,19 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           sandboxName(runId),
           "sh",
           "-c",
-          "cat /sys/fs/cgroup/memory.events; echo; cat /sys/fs/cgroup/memory.peak 2>/dev/null",
+          // Each file has its own key, so a kernel with no memory.peak
+          // cannot shift the limit into the place of the peak.
+          "cat /sys/fs/cgroup/memory.events; echo peak $(cat /sys/fs/cgroup/memory.peak 2>/dev/null); echo limit $(cat /sys/fs/cgroup/memory.max 2>/dev/null)",
         ],
         { timeLimitMs: readLimits.memoryMs },
       )
-      const [events = "", peak = ""] = new TextDecoder()
-        .decode(result.stdout)
-        .split("\n\n")
-      const kills = /^oom_kill (\d+)$/m.exec(events)?.[1]
+      const text = new TextDecoder().decode(result.stdout)
+      const kills = /^oom_kill (\d+)$/m.exec(text)?.[1]
       if (kills === undefined) fail(runId, "exec cat memory.events", result)
       return {
         oomKills: Number(kills),
-        peakBytes: /^\d+$/.test(peak.trim()) ? Number(peak.trim()) : null,
+        peakBytes: cgroupBytes(text, "peak"),
+        limitBytes: cgroupBytes(text, "limit"),
       }
     },
 
