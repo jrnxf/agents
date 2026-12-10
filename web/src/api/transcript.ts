@@ -232,51 +232,90 @@ function leadWords(state: ApiRunState, cancelledAtStep: number | null): string {
   }
 }
 
+// The state in one word, for the facts line of the header.
+function shortLead(state: ApiRunState): string {
+  switch (state) {
+    case "queued":
+      return "Queued"
+    case "running":
+      return "Running"
+    case "waiting":
+      return "Waiting"
+    case "succeeded":
+      return "Finished"
+    case "failed":
+      return "Failed"
+    case "cancelled":
+      return "Cancelled"
+  }
+}
+
+const capitalize = (text: string) =>
+  text.charAt(0).toUpperCase() + text.slice(1)
+
+/** The facts of the run header, and of its details panel. */
+export type HeadLine = {
+  /** "Run finished", "You cancelled the run at step 2". */
+  lead: string
+  /** "Finished", "Cancelled". */
+  short: string
+  /** True while the run has not ended. */
+  live: boolean
+  /** The time that the run worked, or null before it started. */
+  worked: string | null
+  /** "$0.18", or null for a live run before its first result. */
+  cost: string | null
+  /** The pool of the run: "plan limits", "API credits". */
+  pool: string
+  /** The name of the model ("Haiku"), or null when none is known. */
+  model: string | null
+  effort: string | null
+  /** How and when the run started: "By hand, Wed 21:05". */
+  start: string
+}
+
 /**
- * The line above the turns: "Run finished", then the time, the cost, the
- * model and how the run started.
+ * The facts of the run header: the state, the time, the cost, the model and
+ * how the run started.
  */
 export function headLine(input: {
   run: ApiRun
   view: RunView
   model: string | null
   now: number
-}): { lead: string; worked: string | null; parts: string[] } {
+}): HeadLine {
   const { run, view, model, now } = input
   const state = runStateOf(run, view)
-  const parts: string[] = []
   const ms = workedMs(run, view, now)
-  const worked = ms === null ? null : minutesLabel(ms)
-  if (worked !== null) parts.push(worked)
   const { costUsd } = liveTotals(run, view)
   // The cost comes with the result of a query, so a live run has none
   // before its first result.
-  if (costUsd > 0 || !(state === "running" || state === "queued")) {
-    const cost = formatAmount(costUsd)
-    parts.push(run.pool === "plan" ? `${cost} at API prices` : cost)
-  }
-  const pool = POOL_WORDS[run.pool]
-  // The effort shows with the model, as the router picks both (model pick
-  // spec 10).
-  const effort = run.effort === null ? "" : ` · ${run.effort}`
-  parts.push(
-    model === null ? `on ${pool}` : `${modelName(model)}${effort} on ${pool}`,
-  )
+  const cost =
+    costUsd > 0 || !(state === "running" || state === "queued")
+      ? formatAmount(costUsd)
+      : null
   const slot = scheduleSlot(run)
+  let start = `${capitalize(TRIGGER_NAMES[run.trigger.kind])}, ${timeLabel(run.startedAt ?? run.createdAt, now)}`
   if (slot !== null) {
-    parts.push(`schedule slot ${timeLabel(slot.slotAt, now)}`)
+    start = `Schedule slot ${timeLabel(slot.slotAt, now)}`
     if (slot.late && run.startedAt !== null) {
-      const started = new Date(run.startedAt)
-      parts.push(
-        `started late at ${pad(started.getHours())}:${pad(started.getMinutes())}`,
-      )
+      const at = new Date(run.startedAt)
+      start += `, started late at ${pad(at.getHours())}:${pad(at.getMinutes())}`
     }
-  } else {
-    parts.push(
-      `${TRIGGER_NAMES[run.trigger.kind]} ${timeLabel(run.startedAt ?? run.createdAt, now)}`,
-    )
   }
-  return { lead: leadWords(state, view.cancelledAtStep), worked, parts }
+  return {
+    lead: leadWords(state, view.cancelledAtStep),
+    short: shortLead(state),
+    live: state === "running" || state === "waiting" || state === "queued",
+    worked: ms === null ? null : minutesLabel(ms),
+    cost,
+    pool: POOL_WORDS[run.pool],
+    // The effort shows with the model, as the router picks both (model pick
+    // spec 10).
+    model: model === null ? null : modelName(model),
+    effort: run.effort,
+    start,
+  }
 }
 
 export type TranscriptInput = {
