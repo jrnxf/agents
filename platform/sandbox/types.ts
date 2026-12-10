@@ -291,10 +291,11 @@ export type Sandbox = {
     options?: { timeLimitMs?: number },
   ): Promise<number>
   /**
-   * The memory of the running container of a run, from its control group,
-   * for the cause of a process that the kernel killed. The executor waits for
-   * this read at the end of a failed run, so it has a time limit: with no
-   * answer, it throws `no_answer`.
+   * The memory of the running container of a run, from its control group:
+   * for the cause of a process that the kernel killed, and for the memory
+   * record of the run before its container stops or goes. The end of a run
+   * waits for this read, so it has a time limit: with no answer, it throws
+   * `no_answer`.
    */
   memory(runId: string): Promise<SandboxMemory>
   /**
@@ -328,6 +329,8 @@ export type SandboxMemory = {
   oomKills: number
   /** The most memory that the container held. Null when the kernel has no such count. */
   peakBytes: number | null
+  /** The memory limit of the container. Null when it has none. */
+  limitBytes: number | null
 }
 
 export type SandboxStorage = {
