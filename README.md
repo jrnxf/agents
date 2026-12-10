@@ -186,12 +186,30 @@ Run each command in the folder of your project. It loads the agents of `./agents
 | `./node_modules/.bin/agents check` | Loads each agent and prints its id. Use it in CI |
 | `./node_modules/.bin/agents migrate` | Applies the database migrations |
 | `./node_modules/.bin/agents store list\|get\|set` | Reads or writes the store of an agent |
+| `./node_modules/.bin/agents runs start\|list\|show\|watch\|cancel\|steer\|retry\|follow-up` | Starts, reads and controls the runs of the service that runs now. See [Runs from the command line](#runs-from-the-command-line) |
 | `./node_modules/.bin/agents reset [--all] [--yes]` | Deletes the run history, or every table with `--all` |
 | `./node_modules/.bin/agents sandbox ensure` | Builds the Podman image for agents with a workspace and pulls the egress proxy image, only when they are stale. Run it after each install |
 | `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace, always |
 | `./node_modules/.bin/agents dev` | Plays recorded runs with the fake service. It needs no key |
 
 [Run it on your own server](docs/host.md) lists each environment variable and the full install on a Linux machine with systemd.
+
+### Runs from the command line
+
+The `runs` commands call the HTTP API of the service, so the service must run. They need no database access and no agents folder. A script or a coding agent can use them to hand work to an agent and read the answer.
+
+```sh
+./node_modules/.bin/agents runs start hello Ada --wait
+./node_modules/.bin/agents runs list --state failed
+./node_modules/.bin/agents runs show <run id>
+./node_modules/.bin/agents runs steer <run id> "Use the short form."
+./node_modules/.bin/agents runs retry <run id> --from start
+```
+
+- `start`, `retry` and `follow-up` print the new run. With `--wait` they follow it to its end, as `watch` does, and exit with 1 when the run fails or is cancelled.
+- `show` prints the run and its transcript so far. A long tool result is cut. `--json` has all of it.
+- Each command takes `--json`, which prints one JSON value per line, and `--url <origin>`. With no `--url`, the command calls the service at `LISTEN_HOST` and `LISTEN_PORT`, by default `http://127.0.0.1:3000`.
+- A run that waits for an approval keeps `watch` open. Answer the approval in the console.
 
 ## Two payment pools
 
