@@ -37,7 +37,5 @@ test("a manual start opens the live run and it streams to Success", async ({
   await expect(view).toHaveAttribute("data-run-state", "succeeded", {
     timeout: 30_000,
   })
-  await expect(
-    page.locator("[data-slot=run-header]").getByText("Run finished"),
-  ).toBeVisible()
+  await expect(page.locator("[data-slot=run-facts]")).toContainText("Finished")
 })

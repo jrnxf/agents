@@ -35,8 +35,13 @@ test("the stop button cancels a live run and keeps its text", async ({
   await expect(view).toHaveAttribute("data-run-state", "cancelled", {
     timeout: 5_000,
   })
-  const header = page.locator("[data-slot=run-header]")
-  await expect(header.getByText(/You cancelled the run/)).toBeVisible()
+  const facts = page.locator("[data-slot=run-facts]")
+  await expect(facts).toContainText("Cancelled")
+  // The details panel says how the run ended.
+  await facts.click()
+  await expect(page.locator("[data-slot=run-details]")).toContainText(
+    /You cancelled the run/,
+  )
   // The partial text stays, and it is not the whole plan.
   await expect(text).toBeVisible()
   await expect(text).not.toHaveText(/five notes\.$/)
