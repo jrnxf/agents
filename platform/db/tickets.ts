@@ -28,6 +28,7 @@ import {
   inTransaction,
   ormOf,
   type NewRun,
+  type OrmReader,
   type RunRecord,
 } from "./runs"
 import {
@@ -280,7 +281,7 @@ function toClaim(row: ClaimRow): TicketClaim {
 
 // The tickets of these lists, in list order.
 async function readItems(
-  orm: Orm,
+  orm: OrmReader,
   listIds: readonly string[],
 ): Promise<ItemRow[]> {
   const rows = await run(
@@ -588,7 +589,7 @@ export async function hasLiveIssueRun(
 }
 
 async function itemsOf(
-  orm: Orm,
+  orm: OrmReader,
   listIds: readonly string[],
 ): Promise<Map<string, ItemRow[]>> {
   const byList = new Map<string, ItemRow[]>()
@@ -1137,31 +1138,36 @@ export async function listUnsettledSpecs(
   db: Db,
   limit = 20,
 ): Promise<TicketList[]> {
-  const rows = await run(
-    db.orm
-      .select()
-      .from(ticketLists)
-      .where(
-        and(
-          eq(ticketLists.state, "closed"),
-          or(
-            isNull(ticketLists.specCloseState),
-            inArray(ticketLists.specCloseState, ["commented", "blocked"]),
-            and(
-              eq(ticketLists.specCloseState, "kept"),
-              gt(ticketLists.closedAt, new Date(Date.now() - specKeptRetryMs)),
+  return inSnapshot(db, async (tx) => {
+    const rows = await run(
+      tx
+        .select()
+        .from(ticketLists)
+        .where(
+          and(
+            eq(ticketLists.state, "closed"),
+            or(
+              isNull(ticketLists.specCloseState),
+              inArray(ticketLists.specCloseState, ["commented", "blocked"]),
+              and(
+                eq(ticketLists.specCloseState, "kept"),
+                gt(
+                  ticketLists.closedAt,
+                  new Date(Date.now() - specKeptRetryMs),
+                ),
+              ),
             ),
           ),
-        ),
-      )
-      .orderBy(ticketLists.closedAt, ticketLists.id)
-      .limit(limit),
-  )
-  const items = await itemsOf(
-    db.orm,
-    rows.map((row) => row.id),
-  )
-  return rows.map((row) => toList(row, items.get(row.id) ?? []))
+        )
+        .orderBy(ticketLists.closedAt, ticketLists.id)
+        .limit(limit),
+    )
+    const items = await itemsOf(
+      tx,
+      rows.map((row) => row.id),
+    )
+    return rows.map((row) => toList(row, items.get(row.id) ?? []))
+  })
 }
 
 /** Stores the state of the spec close of a closed list. */
@@ -1629,36 +1635,36 @@ export async function listTicketCards(
   db: Db,
   options: { state?: TicketCardState } = {},
 ): Promise<TicketCard[]> {
-  const pending = options.state === "pending"
-  const rows = await run(
-    db.orm
-      .select({
-        ...getTableColumns(ticketCards),
-        repository: ticketLists.repository,
-      })
-      .from(ticketCards)
-      .innerJoin(ticketLists, eq(ticketLists.id, ticketCards.listId))
-      .where(
-        and(
-          options.state === undefined
-            ? undefined
-            : eq(ticketCards.state, options.state),
-          pending ? eq(ticketLists.state, "approved") : undefined,
-        ),
-      )
-      .orderBy(
-        ...(pending
-          ? [ticketCards.createdAt, ticketCards.id]
-          : [desc(ticketCards.createdAt), desc(ticketCards.id)]),
-      )
-      .limit(200),
-  )
-  const items = await itemsOf(db.orm, [
-    ...new Set(rows.map((row) => row.listId)),
-  ])
-  return rows.map((row) =>
-    toCard(row, row.repository, items.get(row.listId) ?? []),
-  )
+  return inSnapshot(db, async (tx) => {
+    const pending = options.state === "pending"
+    const rows = await run(
+      tx
+        .select({
+          ...getTableColumns(ticketCards),
+          repository: ticketLists.repository,
+        })
+        .from(ticketCards)
+        .innerJoin(ticketLists, eq(ticketLists.id, ticketCards.listId))
+        .where(
+          and(
+            options.state === undefined
+              ? undefined
+              : eq(ticketCards.state, options.state),
+            pending ? eq(ticketLists.state, "approved") : undefined,
+          ),
+        )
+        .orderBy(
+          ...(pending
+            ? [ticketCards.createdAt, ticketCards.id]
+            : [desc(ticketCards.createdAt), desc(ticketCards.id)]),
+        )
+        .limit(200),
+    )
+    const items = await itemsOf(tx, [...new Set(rows.map((row) => row.listId))])
+    return rows.map((row) =>
+      toCard(row, row.repository, items.get(row.listId) ?? []),
+    )
+  })
 }
 
 export type TicketCardAnswer = {
