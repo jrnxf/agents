@@ -29,6 +29,7 @@ export type NewModelPick = {
 export type StoredModelPick = {
   id: string
   agentId: string
+  routerModel: string
   model: string
   effort: Effort
   reason: string
@@ -53,6 +54,7 @@ export async function insertModelPick(
 const pickFields = {
   id: modelPicks.id,
   agentId: modelPicks.agentId,
+  routerModel: modelPicks.routerModel,
   model: modelPicks.model,
   effort: modelPicks.effort,
   reason: modelPicks.reason,

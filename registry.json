@@ -8,7 +8,12 @@
       "type": "registry:block",
       "title": "Chat elements",
       "description": "The AI Elements that the chat parts build on: conversation, message, prompt input, queue, tool, reasoning and thinking, with the theme tokens of the chat.",
-      "dependencies": ["@jrnxf/agents", "lucide-react"],
+      "dependencies": [
+        "@jrnxf/agents",
+        "lucide-react",
+        "react-markdown",
+        "remark-gfm"
+      ],
       "registryDependencies": [
         "button",
         "collapsible",
@@ -29,6 +34,11 @@
           "path": "web/src/components/ai/conversation.tsx",
           "type": "registry:component",
           "target": "@components/ai/conversation.tsx"
+        },
+        {
+          "path": "web/src/components/ai/markdown.tsx",
+          "type": "registry:component",
+          "target": "@components/ai/markdown.tsx"
         },
         {
           "path": "web/src/components/ai/message.tsx",

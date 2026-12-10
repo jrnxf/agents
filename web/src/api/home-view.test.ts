@@ -212,6 +212,77 @@ describe("homeAgentRow", () => {
     expect(row.nextSub).toBe("no run yet")
   })
 
+  // The bug: a paused schedule beside a webhook said "Paused", but each
+  // delivery still starts a run.
+  test("a paused schedule does not hide an event trigger", () => {
+    const row = homeAgentRow(
+      agent({
+        triggers: [
+          {
+            kind: "webhook",
+            source: null,
+            signatureHeader: "x-signature",
+            deliveryIdHeader: "x-delivery",
+            checksInput: false,
+            issueLabel: null,
+          },
+        ],
+      }),
+      { ...none, schedules: [schedule({ paused: true, nextRun: null })] },
+    )
+    expect(row.next).toBe("On the next delivery")
+    expect(row.nextSub).toBe("schedule paused, no run yet")
+  })
+
+  // The bug: a ticket agent said "Manual start" and "When you start it".
+  test("a ticket agent waits for a ready ticket, not for a start", () => {
+    const row = homeAgentRow(
+      agent({
+        triggers: [
+          {
+            kind: "tickets",
+            repositories: null,
+            openPullRequestsWithoutCard: [],
+          },
+        ],
+      }),
+      none,
+    )
+    expect(row.trigger).toEqual({ kind: "event", label: "Tickets" })
+    expect(row.next).toBe("When an approved ticket is ready")
+  })
+
+  // The bugs: two webhook sources said "Webhook and 1 more", and a webhook
+  // beside tickets named only the delivery as the next run.
+  test("event triggers count once for each kind, and mixed kinds name no one kind", () => {
+    const hook = (source: string) => ({
+      kind: "webhook" as const,
+      source,
+      signatureHeader: "x-signature",
+      deliveryIdHeader: "x-delivery",
+      checksInput: false,
+      issueLabel: null,
+    })
+    const tickets = {
+      kind: "tickets" as const,
+      repositories: null,
+      openPullRequestsWithoutCard: [],
+    }
+    const twoHooks = homeAgentRow(
+      agent({ triggers: [hook("a"), hook("b")] }),
+      none,
+    )
+    expect(twoHooks.trigger.label).toBe("Webhook")
+    expect(twoHooks.next).toBe("On the next delivery")
+
+    const mixed = homeAgentRow(
+      agent({ triggers: [hook("a"), hook("b"), tickets] }),
+      none,
+    )
+    expect(mixed.trigger.label).toBe("Webhook and 1 more")
+    expect(mixed.next).toBe("On the next event")
+  })
+
   test("a live run takes the place of the next run", () => {
     const running = homeAgentRow(agent(), {
       ...none,

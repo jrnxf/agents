@@ -13,7 +13,6 @@ import { useAnchorRef, type AnchorRef, type RegisterAnchor } from "./anchors"
 import { ApprovalCard, AnswerError } from "./approval-card"
 import { opensInSheet } from "./call-sheet"
 import { ChatTool, groupIcon } from "./chat-tool"
-import { CodeSpans } from "./code-spans"
 import { CopyAction } from "./copy-action"
 import {
   ChainOfThought,
@@ -97,10 +96,12 @@ function writes(turn: Turn): boolean {
 function TurnText({ turn, className }: { turn: Turn; className?: string }) {
   const streaming = writes(turn)
   return (
-    <MessageResponse data-slot="turn-text" className={className}>
-      <CodeSpans text={turn.text} />
-      {streaming && <span className="caret" />}
-    </MessageResponse>
+    <MessageResponse
+      data-slot="turn-text"
+      className={className}
+      text={turn.text}
+      streaming={streaming}
+    />
   )
 }
 
@@ -379,9 +380,7 @@ export function AgentMessage({
       )}
       {reply?.kind === "result" && (
         <MessageContent>
-          <MessageResponse data-slot="turn-text">
-            <CodeSpans text={reply.text} />
-          </MessageResponse>
+          <MessageResponse data-slot="turn-text" text={reply.text} />
         </MessageContent>
       )}
       {reply !== null && !live && !active && (

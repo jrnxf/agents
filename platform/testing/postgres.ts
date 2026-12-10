@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs"
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { once } from "node:events"
+import { existsSync, readFileSync, rmSync } from "node:fs"
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -21,28 +22,33 @@ const TIMEOUT_MS = {
   initdb: 30_000,
   start: 15_000,
   ready: 10_000,
-  createDatabase: 10_000,
-  // Less than 5s, the default timeout of the `afterAll` hook that stops.
+  // The connection and the query of a CREATE DATABASE each have this limit.
+  create: 10_000,
+  // The connection and the query of a DROP DATABASE each have this limit.
+  // Both together stay under 5s, the default timeout of the `afterAll` hook
+  // that calls `stop`.
+  drop: 2_000,
   stop: 4_000,
 }
 
 /**
- * The timeout for a `beforeAll` hook that starts a cluster. It is longer than
- * all the steps of a start together, so a stuck step fails with its own message
- * before the hook times out.
+ * The timeout for a `beforeAll` hook that calls `startPostgres`. It is longer
+ * than all the steps of a cluster start together, so a stuck step fails with
+ * its own message before the hook times out.
  */
 export const POSTGRES_START_TIMEOUT_MS =
+  // The check of a cluster that runs already.
+  TIMEOUT_MS.ready +
   TIMEOUT_MS.initdb +
   TIMEOUT_MS.start +
   TIMEOUT_MS.ready +
-  // The connection and the query each have this limit.
-  2 * TIMEOUT_MS.createDatabase +
-  // The sweep of an orphan, and the stop after a failed start.
-  2 * TIMEOUT_MS.stop +
+  2 * TIMEOUT_MS.create +
+  // The stop after a failed start.
+  TIMEOUT_MS.stop +
   5_000
 
 export type TestPostgres = {
-  /** URL of a fresh, empty database made for this cluster start. */
+  /** URL of a fresh, empty database made for this test file. */
   url: string
   /** Makes one more empty database and returns its URL. */
   createDatabase: () => Promise<string>
@@ -51,7 +57,12 @@ export type TestPostgres = {
    * still open to it. Safe to call twice.
    */
   dropDatabase: (url: string) => Promise<void>
-  /** Stops the server and removes the data folder. Safe to call twice. */
+  /**
+   * Drops `url` and each database from `createDatabase` that is not dropped
+   * yet. The cluster stays up for the next test file. Safe to call twice.
+   * Never throws: it warns about a database it cannot drop, which stays until
+   * the cluster stops at the end of the run.
+   */
   stop: () => Promise<void>
 }
 
@@ -127,7 +138,7 @@ function freePort(): Promise<number> {
   })
 }
 
-// The settings trade durability for speed: the cluster lives for one test file.
+// The settings trade durability for speed: the cluster lives for one test run.
 const serverOptions = [
   "fsync=off",
   "synchronous_commit=off",
@@ -135,6 +146,10 @@ const serverOptions = [
   "listen_addresses=127.0.0.1",
   "unix_socket_directories=",
   "max_connections=100",
+  "wal_level=minimal",
+  "max_wal_senders=0",
+  "min_wal_size=32MB",
+  "max_wal_size=64MB",
 ]
 
 async function waitUntilReady(url: string): Promise<void> {
@@ -163,69 +178,6 @@ async function waitUntilReady(url: string): Promise<void> {
   }
 }
 
-const FOLDER_PREFIX = "agents-pg-"
-const OWNER_FILE = "owner.pid"
-const STARTING_GRACE_MS = 60_000
-const OWNERLESS_MAX_AGE_MS = 60 * 60_000
-
-function processExists(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    // EPERM means the process exists but belongs to someone else.
-    return (error as NodeJS.ErrnoException).code !== "ESRCH"
-  }
-}
-
-/**
- * Stops the server and removes the folder of each cluster whose owner process
- * is gone. A hard kill (SIGKILL) skips the `exit` handler and leaves such a
- * cluster behind.
- */
-async function sweepOrphans(): Promise<void> {
-  const root = tmpdir()
-  let names: string[]
-  try {
-    names = (await readdir(root)).filter((n) => n.startsWith(FOLDER_PREFIX))
-  } catch {
-    return
-  }
-  for (const name of names) {
-    const folder = join(root, name)
-    try {
-      const raw = await readFile(join(folder, OWNER_FILE), "utf8").catch(
-        () => null,
-      )
-      const pid = raw === null ? Number.NaN : Number.parseInt(raw, 10)
-      if (raw !== null && Number.isInteger(pid) && pid > 0) {
-        if (processExists(pid)) continue
-      } else {
-        // No usable owner file: the cluster may still be starting.
-        const age = Date.now() - statSync(folder).mtimeMs
-        if (age < (raw === null ? OWNERLESS_MAX_AGE_MS : STARTING_GRACE_MS)) {
-          continue
-        }
-      }
-      try {
-        run(
-          "pg_ctl stop of an orphan",
-          "pg_ctl",
-          ["stop", "-m", "immediate", "-D", join(folder, "data")],
-          TIMEOUT_MS.stop,
-        )
-      } catch (error) {
-        // pg_ctl also fails when the server is gone, which is normal here.
-        if ((error as StepError).timedOut) console.warn(error)
-      }
-      await rm(folder, { recursive: true, force: true })
-      console.log(`swept orphaned test postgres ${name}`)
-    } catch {
-      // Another process may sweep the same folder at once.
-    }
-  }
-}
-
 function logTail(file: string): string {
   try {
     return readFileSync(file, "utf8").trim().split("\n").slice(-10).join("\n")
@@ -234,43 +186,179 @@ function logTail(file: string): string {
   }
 }
 
-/**
- * Starts a throwaway PostgreSQL cluster in a temp folder. Call `stop` in
- * `afterAll`. If a run is killed before that, the process `exit` handler stops
- * the server. After a hard kill (SIGKILL) a folder keeps an `owner.pid` file.
- * The next `startPostgres` call sees that the owner is gone, stops the server
- * and removes the folder, so nothing needs cleaning by hand.
- */
-export async function startPostgres(): Promise<TestPostgres> {
-  await sweepOrphans()
-  const folder = await mkdtemp(join(tmpdir(), FOLDER_PREFIX))
-  await writeFile(join(folder, OWNER_FILE), String(process.pid))
-  const data = join(folder, "data")
+type Cluster = {
+  createDatabase: () => Promise<string>
+  dropDatabase: (url: string) => Promise<void>
+}
 
-  // Stops the server, if one runs, and removes the folder. It never throws:
-  // an error here would hide the error that came first.
-  const cleanUp = (mode: "fast" | "immediate") => {
-    try {
-      if (existsSync(join(data, "postmaster.pid"))) {
-        run(
-          "pg_ctl stop",
-          "pg_ctl",
-          ["stop", "-D", data, "-m", mode],
-          TIMEOUT_MS.stop,
-        )
-      }
-    } catch (error) {
-      console.warn(error)
+type Shared = {
+  cluster: Cluster
+  port: number
+  folder: string
+}
+
+// The folder of the cluster of this process. The pid in the name lets a test
+// file that `bun test --isolate` loads with fresh modules find the cluster.
+const FOLDER_PREFIX = `agents-pg-${process.pid}-`
+// Holds the port, once the server runs.
+const PORT_FILE = "port"
+
+// Waits until the process with the pid `$1` is gone, then stops the server and
+// removes the folder. The other arguments are pg_ctl, the data folder and the
+// cluster folder. The subshell runs in the background, so the reaper outlives
+// the `sh` that starts it: `bun test --isolate` kills the children of a test
+// file and closes its pipes when the file ends.
+const REAPER_SCRIPT = `(
+  while kill -0 "$1" 2>/dev/null; do sleep 1; done
+  "$2" stop -D "$3" -m immediate -t 10
+  rm -rf "$4"
+) </dev/null >/dev/null 2>&1 &`
+
+/**
+ * Starts the process that stops the cluster when this process ends. `bun test`
+ * fires no `exit` event, and a signal or a hard kill (SIGKILL) skips any
+ * handler, so the reaper watches the pid. It runs in a session of its own, so
+ * the Ctrl-C that ends the test run does not reach it.
+ */
+async function startReaper(data: string, folder: string): Promise<void> {
+  const args = [String(process.pid), binary("pg_ctl"), data, folder]
+  const starter = spawn("sh", ["-c", REAPER_SCRIPT, "reaper", ...args], {
+    detached: true,
+    env,
+    stdio: "ignore",
+  })
+  let code: number | null
+  try {
+    ;[code] = (await once(starter, "exit")) as [number | null]
+  } catch (error) {
+    code = null
+    console.warn(error)
+  }
+  if (code !== 0) {
+    throw new Error(
+      `The start of the reaper of the test cluster failed (exit ${code ?? "none"}).`,
+    )
+  }
+}
+
+/**
+ * Stops the server, if one runs, and removes the folder. It never throws: an
+ * error here would hide the error that came first.
+ */
+function cleanUpSync(folder: string): void {
+  const data = join(folder, "data")
+  try {
+    if (existsSync(join(data, "postmaster.pid"))) {
+      run(
+        "pg_ctl stop",
+        "pg_ctl",
+        ["stop", "-D", data, "-m", "immediate"],
+        TIMEOUT_MS.stop,
+      )
     }
+  } catch (error) {
+    // A server that crashed leaves its pid file, and the stop then fails.
+    if ((error as StepError).timedOut) console.warn(error)
+  }
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 3 })
+  } catch (error) {
+    console.warn(error)
+  }
+}
+
+/** The databases of the server at `port`. */
+function clusterAt(port: number): Cluster {
+  const adminUrl = `postgres://postgres@127.0.0.1:${port}/postgres`
+  const admin = async (step: string, query: string, timeoutMs: number) => {
+    const client = new Client({
+      connectionString: adminUrl,
+      connectionTimeoutMillis: timeoutMs,
+      query_timeout: timeoutMs,
+    })
     try {
-      rmSync(folder, { recursive: true, force: true, maxRetries: 3 })
+      await client.connect()
+      await client.query(query)
     } catch (error) {
-      console.warn(error)
+      throw new Error(
+        `${step} failed (timeout ${timeoutMs}ms): ${(error as Error).message}`,
+        { cause: error },
+      )
+    } finally {
+      await client.end().catch(() => undefined)
     }
   }
-  const stopSync = () => cleanUp("immediate")
 
+  return {
+    createDatabase: async () => {
+      const name = `test_${randomBytes(8).toString("hex")}`
+      await admin(
+        "CREATE DATABASE",
+        `CREATE DATABASE ${name}`,
+        TIMEOUT_MS.create,
+      )
+      return `postgres://postgres@127.0.0.1:${port}/${name}`
+    },
+    dropDatabase: async (url) => {
+      const parsed = new URL(url)
+      const name = parsed.pathname.slice(1)
+      if (parsed.port !== String(port) || !/^test_[0-9a-f]{16}$/.test(name)) {
+        throw new Error(`${url} is not a test database of this cluster.`)
+      }
+      // A closed pool can still hold a connection for a moment, so FORCE.
+      await admin(
+        "DROP DATABASE",
+        `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`,
+        TIMEOUT_MS.drop,
+      )
+    },
+  }
+}
+
+/**
+ * Finds a running cluster of this process that a module instance of an
+ * earlier test file started.
+ */
+async function findCluster(): Promise<Shared | undefined> {
+  const root = tmpdir()
+  const names = await readdir(root).catch(() => [] as string[])
+  for (const name of names.filter((n) => n.startsWith(FOLDER_PREFIX))) {
+    const raw = await readFile(join(root, name, PORT_FILE), "utf8").catch(
+      () => "",
+    )
+    const port = Number.parseInt(raw, 10)
+    if (Number.isInteger(port) && (await answers(port))) {
+      return { cluster: clusterAt(port), port, folder: join(root, name) }
+    }
+  }
+  return undefined
+}
+
+/** Whether a server answers at `port`. A server that is gone refuses at once. */
+async function answers(port: number): Promise<boolean> {
+  const client = new Client({
+    connectionString: `postgres://postgres@127.0.0.1:${port}/postgres`,
+    connectionTimeoutMillis: TIMEOUT_MS.ready,
+  })
   try {
+    await client.connect()
+    return true
+  } catch {
+    return false
+  } finally {
+    await client.end().catch(() => undefined)
+  }
+}
+
+/**
+ * Starts a throwaway PostgreSQL cluster in a temp folder. It runs until this
+ * process ends, and then its reaper stops the server and removes the folder.
+ */
+async function startCluster(): Promise<Shared> {
+  const folder = await mkdtemp(join(tmpdir(), FOLDER_PREFIX))
+  const data = join(folder, "data")
+  try {
+    await startReaper(data, folder)
     run(
       "initdb",
       "initdb",
@@ -318,60 +406,64 @@ export async function startPostgres(): Promise<TestPostgres> {
         throw failure
       }
     }
-    process.once("exit", stopSync)
 
-    const adminUrl = `postgres://postgres@127.0.0.1:${port}/postgres`
-    await waitUntilReady(adminUrl)
-
-    const createDatabase = async () => {
-      const name = `test_${randomBytes(8).toString("hex")}`
-      const admin = new Client({
-        connectionString: adminUrl,
-        connectionTimeoutMillis: TIMEOUT_MS.createDatabase,
-        query_timeout: TIMEOUT_MS.createDatabase,
-      })
-      try {
-        await admin.connect()
-        await admin.query(`CREATE DATABASE ${name}`)
-      } catch (error) {
-        throw new Error(
-          `CREATE DATABASE failed (timeout ${TIMEOUT_MS.createDatabase}ms): ${(error as Error).message}`,
-          { cause: error },
-        )
-      } finally {
-        await admin.end()
-      }
-      return `postgres://postgres@127.0.0.1:${port}/${name}`
-    }
-
-    const dropDatabase = async (url: string) => {
-      const parsed = new URL(url)
-      const name = parsed.pathname.slice(1)
-      if (parsed.port !== String(port) || !/^test_[0-9a-f]{16}$/.test(name)) {
-        throw new Error(`${url} is not a test database of this cluster.`)
-      }
-      const admin = new Client({ connectionString: adminUrl })
-      await admin.connect()
-      try {
-        // A closed pool can still hold a connection for a moment, so FORCE.
-        await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
-      } finally {
-        await admin.end()
-      }
-    }
-
-    return {
-      url: await createDatabase(),
-      createDatabase,
-      dropDatabase,
-      stop: async () => {
-        process.removeListener("exit", stopSync)
-        cleanUp("fast")
-      },
-    }
+    await waitUntilReady(`postgres://postgres@127.0.0.1:${port}/postgres`)
+    await writeFile(join(folder, PORT_FILE), String(port))
+    return { cluster: clusterAt(port), port, folder }
   } catch (error) {
-    process.removeListener("exit", stopSync)
-    stopSync()
+    cleanUpSync(folder)
     throw error
+  }
+}
+
+// The cluster of this process. A failed start stays failed, so the next test
+// file fails at once and does not wait for the same stuck step again.
+let shared: Promise<Shared> | undefined
+
+/**
+ * Gives a test file its own empty database. The first call of a process
+ * starts a throwaway PostgreSQL cluster, and each later call reuses it, so a
+ * whole `bun test` run holds one cluster and not one for each file. The
+ * cluster stops and its folder goes when the process ends, also on Ctrl-C or a
+ * kill. Call `stop` in `afterAll`: it drops the databases of this file.
+ */
+export async function startPostgres(): Promise<TestPostgres> {
+  shared ??= findCluster().then((found) => found ?? startCluster())
+  let current = await shared
+  // A server that died (a crash, the OOM killer) would fail every later file.
+  if (!(await answers(current.port))) {
+    cleanUpSync(current.folder)
+    shared = startCluster()
+    current = await shared
+  }
+  const { cluster } = current
+  const made = new Set<string>()
+
+  const createDatabase = async () => {
+    const url = await cluster.createDatabase()
+    made.add(url)
+    return url
+  }
+  const dropDatabase = async (url: string) => {
+    await cluster.dropDatabase(url)
+    made.delete(url)
+  }
+
+  return {
+    url: await createDatabase(),
+    createDatabase,
+    dropDatabase,
+    stop: async () => {
+      const urls = [...made]
+      const results = await Promise.allSettled(urls.map(dropDatabase))
+      for (const [index, result] of results.entries()) {
+        if (result.status === "rejected") {
+          console.warn(
+            `Could not drop the test database ${urls[index]}:`,
+            result.reason,
+          )
+        }
+      }
+    },
   }
 }
