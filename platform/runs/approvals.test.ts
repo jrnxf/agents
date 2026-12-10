@@ -645,6 +645,7 @@ describe("a rerun of pr.open after a crash", () => {
           return { url: "https://github.com/example/repo/pull/1" }
         },
         updatePullRequest: () => Promise.reject(new Error("Not used.")),
+        renew: () => Promise.reject(new Error("Not used.")),
         // The crash came after the branch and before the pull request.
         reconcile: () => Promise.reject(new Error("The result is not known.")),
       },
@@ -782,6 +783,7 @@ describe("pr.open of a ticket run", () => {
           return { url: `https://github.com/${repository}/pull/1` }
         },
         updatePullRequest: () => Promise.reject(new Error("Not used.")),
+        renew: () => Promise.reject(new Error("Not used.")),
         reconcile: () => Promise.reject(new Error("Not used.")),
       },
     }

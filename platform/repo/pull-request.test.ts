@@ -165,6 +165,7 @@ function setup(
         pin: () => Promise.reject(new Error("not used")),
       },
       records,
+      renew: () => Promise.reject(new Error("not used")),
       agentId: "coder",
       name: repository,
       runId: "run-1",
@@ -550,6 +551,9 @@ async function updateSetup(
     pushedCommit: "a".repeat(40),
   }
   const { records, record, writes } = memoryRecords(recorded)
+  // The branches that the chat left after its pull request merged or closed.
+  const renewed: string[] = []
+  const newBase = "e".repeat(40)
   const added = treeWith(first, "two.txt", "two\n")
   const followUp: Received = {
     base: recorded.pushedCommit,
@@ -583,6 +587,14 @@ async function updateSetup(
         Promise.reject(new Error("cannot update ref: nonexistent object")),
     },
     records,
+    renew: async (from) => {
+      renewed.push(from)
+      return {
+        branch: `${branch}-2`,
+        baseCommit: newBase,
+        ref: "refs/agents/base",
+      }
+    },
     agentId: "coder",
     name: repository,
     runId: "run-2",
@@ -617,6 +629,8 @@ async function updateSetup(
     git,
     remote,
     repo,
+    renewed,
+    newBase,
     record,
     writes,
     first,
@@ -643,12 +657,13 @@ describe("the update of the pull request of a chat", () => {
     expect(chat.head()).toBe(owner)
 
     chat.git(["update-ref", chat.ref, chat.first])
-    for (const state of ["merged", "closed"] as const) {
-      chat.remote.pulls[0]!.state = state
-      await expect(chat.update()).rejects.toThrow(
-        `The pull request #1 is ${state}. Start a new run for more changes.`,
-      )
-    }
+    chat.remote.pulls[0]!.state = "merged"
+    // The chat moves to a new base, and the model rebases the work after the
+    // pushed commit onto it.
+    await expect(chat.update()).rejects.toThrow(
+      `git rebase --onto ${chat.newBase} ${"a".repeat(40)}`,
+    )
+    expect(chat.renewed).toEqual([branch])
     expect(chat.head()).toBe(chat.first)
     expect(chat.writesOnGitHub()).toBe(0)
     expect(chat.writes).toEqual([])
@@ -730,8 +745,9 @@ describe("the update of the pull request of a chat", () => {
       },
     }))
     await expect(chat.update()).rejects.toThrow(
-      "The pull request #1 is closed. Start a new run for more changes.",
+      `The pull request #1 is closed, so nothing was written to GitHub.`,
     )
+    expect(chat.renewed).toEqual([branch])
     expect(chat.head()).toBe(chat.first)
     expect(chat.writes).toEqual([])
   })
@@ -835,7 +851,7 @@ describe("the update of a chat with no pull request", () => {
     await expect(
       chat.update(call, { target: { pullRequest: null } }),
     ).rejects.toThrow(
-      "The pull request #1 is closed. Start a new run for more changes.",
+      `The pull request #1 is closed, so nothing was written to GitHub.`,
     )
     expect(chat.remote.pulls).toHaveLength(1)
     expect(chat.record).toMatchObject({ pullRequest: 1 })
