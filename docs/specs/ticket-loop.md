@@ -3,6 +3,8 @@
 Status: built, on `main` since release 0.1.0-pre.11. The owner accepted the design on 2026-12-03, after six review rounds, and answered the picks (section 12.1). The pick of section 5.6 is closed: `claude` runs in the sandbox (coding agent spec, decision D1, 2026-12-04). The module review of 2026-12-07 checked the code against criteria 69 to 89. Lines that start with "Built:" say where the build differs from the design. The pilot (criteria 87 and 88) has not run.
 Date: 2026-12-03. Updated 2026-12-07.
 
+> Note (2026-12-10): the agent `builder-agent` is now named `builder`, and the ticket agent is merged into it. `review-agent` is now `pr-review`. The text below keeps the names of its time.
+
 This is a delta spec against `SPEC.md`. It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.7" means section 5.7 of `SPEC.md`. It builds on the coding agent spec (`docs/specs/m4-coding-agent.md`) and on the change to that spec in pull request 39 (the coding agent works on any repository through a GitHub App). Section 2 says where it depends on them.
 
 Names in this file: each check, fact, decision, assumption and risk has a plain name, not a code. Success criteria have numbers, 69 to 89 (V1 ends at 28, the coding agent spec holds 29 to 49, the event watcher spec holds 50 to 68).
