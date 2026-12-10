@@ -348,6 +348,7 @@ export async function inTransaction<T>(
   work: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await db.pool.connect()
+  let broken: Error | true | undefined
   // BEGIN, COMMIT and ROLLBACK wrap the Drizzle queries of `work`. Drizzle's
   // own transaction() would hand `work` a builder, not this pool client.
   try {
@@ -359,10 +360,13 @@ export async function inTransaction<T>(
     return result
   } catch (error) {
     // oxlint-disable-next-line agents/no-raw-sql -- transaction control
-    await client.query("ROLLBACK").catch(() => undefined)
+    await client.query("ROLLBACK").catch((rollbackError: unknown) => {
+      broken = rollbackError instanceof Error ? rollbackError : true
+    })
     throw error
   } finally {
-    client.release()
+    // A client whose ROLLBACK failed is broken: the pool drops it.
+    client.release(broken)
   }
 }
 
@@ -376,6 +380,7 @@ export async function inSnapshot<T>(
   work: (tx: Orm) => Promise<T>,
 ): Promise<T> {
   const client = await db.pool.connect()
+  let broken: Error | true | undefined
   try {
     // oxlint-disable-next-line agents/no-raw-sql -- transaction control
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -385,10 +390,13 @@ export async function inSnapshot<T>(
     return result
   } catch (error) {
     // oxlint-disable-next-line agents/no-raw-sql -- transaction control
-    await client.query("ROLLBACK").catch(() => undefined)
+    await client.query("ROLLBACK").catch((rollbackError: unknown) => {
+      broken = rollbackError instanceof Error ? rollbackError : true
+    })
     throw error
   } finally {
-    client.release()
+    // A client whose ROLLBACK failed is broken: the pool drops it.
+    client.release(broken)
   }
 }
 
