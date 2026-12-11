@@ -151,7 +151,7 @@ export function RunDetailsPanel({
     <CollapsibleContent render={<div className={panelMotion} />}>
       <dl
         data-slot="run-details"
-        className="mx-auto grid w-full max-w-3xl grid-cols-2 gap-x-3.5 gap-y-3 px-4 pt-1 pb-3.5 md:grid-cols-5 md:pr-5 md:pl-12"
+        className="mx-auto grid w-full max-w-3xl grid-cols-2 gap-x-3.5 gap-y-3 pt-1 pb-3.5 md:grid-cols-5 md:pl-7"
       >
         {(model !== null || pick !== null) && (
           <Cell
