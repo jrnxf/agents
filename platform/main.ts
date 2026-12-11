@@ -392,6 +392,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         relay: () => relay?.state() ?? relayOff,
         log,
         ticketReader,
+        closesSpecs: tickets?.specs !== undefined,
         pickModel,
         channel,
         watchers,

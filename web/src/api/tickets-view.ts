@@ -160,7 +160,8 @@ export function specLine(list: ApiTicketList, nowMs: number): SpecLine {
       linkLabel: `Close spec #${n} by hand`,
     }
   }
-  if (close?.failure === "failed" && close.note !== null) {
+  // A write that failed, or a read that failed: the service tries again.
+  if (close !== null && close.note !== null) {
     return {
       tone: "plain",
       badge: "Spec closes next",

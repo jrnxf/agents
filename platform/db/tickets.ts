@@ -14,6 +14,7 @@ import {
   isNull,
   lte,
   ne,
+  not,
   notExists,
   or,
   sql,
@@ -149,6 +150,10 @@ export type TicketList = {
   specClose: SpecCloseState | null
   /** Why the spec stays open, or what the owner must change. */
   specCloseNote: string | null
+  /** When the comment of the service was on the spec. Null: not yet. */
+  specCommentPostedAt: Date | null
+  /** When the service last sent the close request, before it went out. */
+  specCloseSentAt: Date | null
   /** When the service closed the spec issue. Null when it did not. */
   specClosedAt: Date | null
   /** Why the last write on the spec failed. Null when none failed. */
@@ -256,6 +261,8 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
     proposedBy: row.proposedBy as TicketListProposer,
     specClose: row.specCloseState as SpecCloseState | null,
     specCloseNote: row.specCloseNote,
+    specCommentPostedAt: row.specCommentPostedAt,
+    specCloseSentAt: row.specCloseSentAt,
     specClosedAt: row.specClosedAt,
     specCloseFailure: row.specCloseFailure as SpecCloseFailure | null,
     items: items.map((item) => ({
@@ -1197,7 +1204,10 @@ export async function setSpecClose(
     state: SpecCloseState | null
     note: string | null
     failure?: SpecCloseFailure | null
-    closedByService?: boolean
+    /** The facts of the GitHub writes. A fact is set, never cleared. */
+    commentPostedAt?: Date
+    closeSentAt?: Date
+    closedAt?: Date
   },
 ): Promise<void> {
   await inTransaction(db, async (client) => {
@@ -1208,8 +1218,14 @@ export async function setSpecClose(
           specCloseState: change.state,
           specCloseNote: change.note,
           specCloseFailure: change.failure ?? null,
-          ...(change.closedByService === true && {
-            specClosedAt: sql`now()`,
+          ...(change.commentPostedAt !== undefined && {
+            specCommentPostedAt: change.commentPostedAt,
+          }),
+          ...(change.closeSentAt !== undefined && {
+            specCloseSentAt: change.closeSentAt,
+          }),
+          ...(change.closedAt !== undefined && {
+            specClosedAt: change.closedAt,
           }),
         })
         .where(
@@ -1250,10 +1266,12 @@ export const closedListShownMs = 24 * 60 * 60 * 1000
  * not settled (not tried, half done or failed), and the ones that closed
  * within the last day. The unsettled ones come first, so the limit never
  * drops one for a newer settled list. The newest first in each group.
+ * `unsettled: false` leaves the unsettled ones out: with no spec client,
+ * nothing settles them, and the card must not say the spec closes next.
  */
 export async function listRecentClosedLists(
   db: Db,
-  limit = 20,
+  { unsettled: withUnsettled = true, limit = 20 } = {},
 ): Promise<TicketList[]> {
   const unsettled = or(
     isNull(ticketLists.specCloseState),
@@ -1266,10 +1284,21 @@ export async function listRecentClosedLists(
       .where(
         and(
           eq(ticketLists.state, "closed"),
-          or(
-            unsettled,
-            gt(ticketLists.closedAt, new Date(Date.now() - closedListShownMs)),
-          ),
+          withUnsettled
+            ? or(
+                unsettled,
+                gt(
+                  ticketLists.closedAt,
+                  new Date(Date.now() - closedListShownMs),
+                ),
+              )
+            : and(
+                not(unsettled ?? sql`false`),
+                gt(
+                  ticketLists.closedAt,
+                  new Date(Date.now() - closedListShownMs),
+                ),
+              ),
         ),
       )
       .orderBy(

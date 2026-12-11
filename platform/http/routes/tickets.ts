@@ -407,6 +407,11 @@ export function ticketRoutes(deps: {
   executor: Pick<Executor, "submitWith">
   /** The GitHub read. With none, the GitHub App is not set up. */
   ticketReader?: TicketReader
+  /**
+   * True when the dispatcher closes specs. With false, the closed lists
+   * leave out the ones whose spec close is not settled.
+   */
+  closesSpecs?: boolean
   /** The router of the picks at propose (model pick spec 6). */
   pickModel?: PickModel
   channel?: NotificationChannel
@@ -453,7 +458,9 @@ export function ticketRoutes(deps: {
             ? await listTicketLists(deps.db, {
                 state: (state ?? undefined) as TicketList["state"] | undefined,
               })
-            : await listRecentClosedLists(deps.db)
+            : await listRecentClosedLists(deps.db, {
+                unsettled: deps.closesSpecs === true,
+              })
         const body: TicketListsResponse = {
           lists: await withClaims(deps.db, deps.registry, lists),
         }

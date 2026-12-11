@@ -53,6 +53,14 @@ export function writeFailedMessage(specIssue: number, error: unknown): string {
 }
 
 /**
+ * The sentence for a read of the spec that failed. It names no error, so a
+ * read that fails each tick stores the same note. The log has the details.
+ */
+export function readFailedMessage(specIssue: number): string {
+  return `The service could not read spec #${specIssue} on GitHub. It tries again at the next tick.`
+}
+
+/**
  * The note of a spec that someone closed outside the service: no close write
  * of the service went through, or GitHub refused each one.
  */
@@ -126,30 +134,65 @@ export function closeComment(spec: SpecRead): string {
   ].join("\n")
 }
 
+/** The facts of the GitHub writes that a store records. */
+type Facts = {
+  failure?: SpecCloseFailure
+  /** The comment of the service is on the spec. */
+  commentPosted?: true
+  /** The close request goes out now. */
+  closeSent?: true
+  /** The service closed the spec, at this time. */
+  closedAt?: Date
+}
+
+/**
+ * Stores the state, the note and the facts of a list, and gives the list as
+ * stored. A store that changes nothing writes nothing.
+ */
 async function store(
   deps: SpecCloseDeps,
   list: TicketList,
   state: SpecCloseState | null,
   note: string | null,
-  options: { failure?: SpecCloseFailure; closedByService?: boolean } = {},
-): Promise<void> {
-  const failure = options.failure ?? null
+  facts: Facts = {},
+): Promise<TicketList> {
+  const failure = facts.failure ?? null
+  const now = new Date()
+  const commentPostedAt = facts.commentPosted === true ? now : undefined
+  const closeSentAt = facts.closeSent === true ? now : undefined
   if (
+    commentPostedAt === undefined &&
+    closeSentAt === undefined &&
+    facts.closedAt === undefined &&
     list.specClose === state &&
     list.specCloseNote === note &&
     list.specCloseFailure === failure
   ) {
-    return
+    return list
   }
   await setSpecClose(deps.db, list.id, {
     state,
     note,
     failure,
-    closedByService: options.closedByService,
+    commentPostedAt,
+    closeSentAt,
+    closedAt: facts.closedAt,
   })
+  return {
+    ...list,
+    specClose: state,
+    specCloseNote: note,
+    specCloseFailure: failure,
+    specCommentPostedAt: commentPostedAt ?? list.specCommentPostedAt,
+    specCloseSentAt: closeSentAt ?? list.specCloseSentAt,
+    specClosedAt: facts.closedAt ?? list.specClosedAt,
+  }
 }
 
-// One list.
+// One list. Each GitHub write leaves a fact on the list when it happens: the
+// comment is on the spec, the close request goes out, the close went
+// through. Only a GitHub call is caught: a database error throws, and the
+// next tick reads the list and the spec again.
 async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
   const { github, log } = deps
   const { repository, specIssue } = list
@@ -157,9 +200,7 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
   try {
     spec = await github.readSpec(repository, specIssue)
   } catch (error) {
-    log(
-      `The service could not read spec #${specIssue} of ${repository}: ${describe(error)}`,
-    )
+    await storeReadFailure(deps, list, error)
     return
   }
   if (spec === null) {
@@ -168,7 +209,7 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
     if (list.specCloseNote !== note) log(note)
     return
   }
-  // The spec is closed: nothing to write, only the note to choose.
+  // The spec is closed: nothing to write, only who closed it to record.
   if (spec.state === "CLOSED") {
     await storeClosed(deps, list)
     return
@@ -181,75 +222,56 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
     return
   }
 
-  // True once the comment is on the spec, so a later failure never stores a
-  // state that posts the comment again. Only a GitHub write is caught here:
-  // a database error throws, and the next tick reads the list again.
-  let commented = list.specClose === "commented"
-  // A comment write that failed may still have reached GitHub: the read
-  // finds its marker, and the service does not post it again.
-  if (!commented && spec.commented) {
-    await store(deps, list, "commented", null)
-    commented = true
-    list = {
-      ...list,
-      specClose: "commented",
-      specCloseNote: null,
-      specCloseFailure: null,
-    }
+  // A comment write that failed may still have reached GitHub, or its store
+  // failed: the read finds its marker, and the service does not post it
+  // again.
+  if (list.specCommentPostedAt === null && spec.commented) {
+    list = await store(deps, list, "commented", null, { commentPosted: true })
   }
-  if (!commented) {
+  if (list.specCommentPostedAt === null) {
     const posted = await attempt(() =>
       github.comment(repository, specIssue, closeComment(spec)),
     )
     if (!posted.ok) {
-      await storeFailure(deps, list, false, posted.error)
+      await storeFailure(deps, list, posted.error)
       return
     }
-    commented = true
-    try {
-      await store(deps, list, "commented", null)
-    } catch (error) {
-      // The close goes on: its own store records the comment, so a blip of
-      // the database here does not post the comment twice.
-      log(
-        `${repository}: the service could not store the comment on spec #${specIssue} (${describe(error)})`,
-      )
-    }
-    list = {
-      ...list,
-      specClose: "commented",
-      specCloseNote: null,
-      specCloseFailure: null,
-    }
+    list = await store(deps, list, "commented", null, { commentPosted: true })
   }
+  // The fact of the request is stored before the request goes out, with no
+  // failure: a close whose answer or whose store is lost is then known.
+  list = await store(deps, list, "commented", null, { closeSent: true })
   const closed = await attempt(() => github.close(repository, specIssue))
   if (!closed.ok) {
-    await storeFailure(deps, list, commented, closed.error)
+    await storeFailure(deps, list, closed.error)
     return
   }
-  await store(deps, list, "closed", null, { closedByService: true })
+  await store(deps, list, "closed", null, { closedAt: new Date() })
 }
 
 /**
- * The note of a list that finds its spec closed. A list at `commented` with
- * no failure got as far as the close: the close went through and its store
- * failed, so the service closed it. Otherwise another list of the spec may
- * have closed it. A write that failed may still have reached GitHub, so its
- * note is neutral. A spec with no write of the service on it, or only
- * refused ones, was closed outside the service.
+ * Records who closed a spec that the read found closed, from the facts
+ * alone. The last close request of the service went out and got no answer
+ * that the service stored (the answer, or the store of the close, was lost):
+ * the service closed it, at the time of the request. GitHub answered that
+ * request with an error that may still have closed it (a timeout, a 5xx):
+ * the note says only that the spec was closed. Else another list of the spec
+ * may have closed it. Else it closed outside the service: no close request
+ * went out (no row from before migration 0061 has one), or GitHub refused it.
  */
 async function storeClosed(
   deps: SpecCloseDeps,
   list: TicketList,
 ): Promise<void> {
   const { repository, specIssue } = list
-  if (list.specClose === "commented" && list.specCloseFailure === null) {
-    await store(deps, list, "closed", null, { closedByService: true })
+  const sent = list.specCloseSentAt
+  if (sent !== null && list.specCloseFailure === null) {
+    await store(deps, list, "closed", null, { closedAt: sent })
     return
   }
   const note = (await serviceClosedSpec(deps.db, repository, specIssue))
     ? closedByEarlierListNote(specIssue)
-    : list.specCloseFailure === "failed"
+    : sent !== null && list.specCloseFailure === "failed"
       ? alreadyClosedNote(specIssue)
       : closedOnGitHubNote(specIssue)
   await store(deps, list, "closed", note)
@@ -263,7 +285,6 @@ async function storeClosed(
 async function storeFailure(
   deps: SpecCloseDeps,
   list: TicketList,
-  commented: boolean,
   error: unknown,
 ): Promise<void> {
   const { repository, specIssue } = list
@@ -274,12 +295,38 @@ async function storeFailure(
   await store(
     deps,
     list,
-    commented ? "commented" : denied ? "blocked" : null,
+    list.specCommentPostedAt !== null ? "commented" : denied ? "blocked" : null,
     message,
     { failure: denied ? "denied" : "failed" },
   )
   // The next ticks try again, so say it once. The log has the repository and
   // the full error.
+  if (list.specCloseNote !== message) {
+    deps.log(`${repository}: ${message} (${describe(error)})`)
+  }
+}
+
+/**
+ * Stores a read of the spec that failed, so the console says why the spec
+ * waits. The read is no write: the state, the failure and the facts stay.
+ */
+async function storeReadFailure(
+  deps: SpecCloseDeps,
+  list: TicketList,
+  error: unknown,
+): Promise<void> {
+  const { repository, specIssue } = list
+  const { log } = deps
+  const message = readFailedMessage(specIssue)
+  // A `kept` list keeps its reason: the read only checks it again.
+  if (list.specClose === "kept") {
+    log(`${repository}: ${message} (${describe(error)})`)
+    return
+  }
+  await store(deps, list, list.specClose, message, {
+    failure: list.specCloseFailure ?? undefined,
+  })
+  // The next ticks try again, so say it once.
   if (list.specCloseNote !== message) {
     deps.log(`${repository}: ${message} (${describe(error)})`)
   }
