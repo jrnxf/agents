@@ -238,7 +238,7 @@ The suite is in this repository, not in the package. To run it on a host in that
 
 1. Clone this repository to a folder that the account owns. Check out the commit of the `@jrnxf/agents` version that your project installs, so that the suite tests the code and the images that the service runs.
 2. Run `bun install` in that folder as the account.
-3. Check that the sandbox image and the proxy image are in place, as in setup steps 5 to 7.
+3. Check that the sandbox image and the proxy image are in place, as in setup steps 5 to 7. The suite refuses a sandbox image that does not fit the files and the Agent SDK of the checkout. At the commit of step 1, the image of the service fits.
 4. Run the suite from a system unit:
 
    ```
