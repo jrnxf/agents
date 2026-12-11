@@ -156,10 +156,10 @@ function RunHeader({
   return (
     <header
       data-slot="run-header"
-      className="@container/header shrink-0 border-b"
+      className="@container/header shrink-0 border-b px-4 md:px-5"
     >
       <Collapsible>
-        <div className="mx-auto flex w-full max-w-3xl items-start gap-2 px-4 pt-2.5 pb-2 md:px-5">
+        <div className="mx-auto flex w-full max-w-3xl items-start gap-2 pt-2.5 pb-2">
           <div className="-my-0.5 -ml-1.5 md:hidden">
             <SidebarButton />
           </div>
