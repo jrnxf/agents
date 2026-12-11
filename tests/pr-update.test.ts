@@ -212,6 +212,54 @@ async function prOpen(
   return { card, result }
 }
 
+// The error of a call of pr.open that fails, or null.
+const failure = (call: Promise<unknown>) =>
+  call.then(
+    () => null,
+    (error: Error) => error,
+  )
+
+// The owner merges the pull request with one squash commit on main, or
+// closes it after main moved on. Returns the new head of main.
+function endPullRequest(index: number, how: "merged" | "closed"): string {
+  const pull = remote.pulls[index]!
+  const main = remote.git(["rev-parse", "refs/heads/main"])
+  const tree =
+    how === "merged"
+      ? remote.git(["rev-parse", `refs/heads/${pull.head}^{tree}`])
+      : remote.git(["rev-parse", "refs/heads/main^{tree}"])
+  const merge = remote.git(
+    ["commit-tree", tree, "-p", main, "-m", `The ${how} pull request`],
+    undefined,
+    gitEnv,
+  )
+  remote.git(["update-ref", "refs/heads/main", merge])
+  pull.state = how
+  return merge
+}
+
+// The writes of the service on GitHub so far.
+const githubWrites = () =>
+  github.requests.filter(
+    ({ method, path }) => method === "POST" && !path.endsWith("/access_tokens"),
+  ).length
+
+// The rebase that the failed call asks for, run in the workspace.
+function rebase(runId: string, message: string): [string, string] {
+  const found = /git rebase --onto ([0-9a-f]{40}) ([0-9a-f]{40})/.exec(message)
+  if (found === null) throw new Error(`No rebase command in: ${message}`)
+  const [, onto = "", upstream = ""] = found
+  git(join(dirOf(runId), "repo"), "rebase", "--quiet", "--onto", onto, upstream)
+  return [onto, upstream]
+}
+
+// The paths that a commit on GitHub changes against its parent.
+const changedPaths = (commit: string) =>
+  remote
+    .git(["diff", "--name-only", `${commit}^`, commit])
+    .split("\n")
+    .filter(Boolean)
+
 // Bug: a run opens its pull request and then fails, and its retry from the
 // failed step opens a second pull request or pushes to another branch.
 test("a run that opened its pull request and then failed, retried from the failed step, pushes to the same pull request", async () => {
@@ -286,4 +334,128 @@ test("a run that opened its pull request and then failed, retried from the faile
     branchHead: head,
     pushedCommit: updated.card.commit,
   })
+})
+
+// Bug: "a chat is dead after its pull request merges": each later pr.open of
+// the chat fails, and the chat can write nothing more to GitHub.
+test("a chat whose pull request merged rebases its new work and opens a second pull request on a new branch", async () => {
+  const run = await newRun()
+  const open = await workspaces.open(run, agent)
+  const sandbox = open!.sandbox
+  commit(run.id, "one.txt", "one\n")
+  const first = await prOpen(run, sandbox, "toolu_merge_1", "Add one")
+  const pulls = remote.pulls.length
+  const branch = remote.pulls[pulls - 1]!.head
+  const pushed = first.card.commit!
+  const main = endPullRequest(pulls - 1, "merged")
+  commit(run.id, "two.txt", "two\n")
+  const writes = githubWrites()
+
+  const failed = await failure(prOpen(run, sandbox, "toolu_merge_2", "Add two"))
+  expect(failed?.name).toBe("ToolError")
+  // Nothing on GitHub: no object, no branch, no pull request.
+  expect(githubWrites()).toBe(writes)
+  expect(remote.pulls).toHaveLength(pulls)
+  // The new work goes onto the merge, from the commit that merged.
+  expect(rebase(run.id, failed!.message)).toEqual([main, pushed])
+
+  const second = await prOpen(run, sandbox, "toolu_merge_3", "Add two")
+  expect(second.card.target).toMatchObject({
+    mode: "create",
+    branch: `${branch}-2`,
+    branchHead: null,
+    pullRequest: null,
+  })
+  expect(second.result).toMatchObject({ action: "opened" })
+  expect(remote.pulls).toHaveLength(pulls + 1)
+  expect(remote.pulls[pulls]!.head).toBe(`${branch}-2`)
+  const head = remote.git(["rev-parse", `refs/heads/${branch}-2`])
+  expect(remote.git(["rev-parse", `${head}^`])).toBe(main)
+  expect(changedPaths(head)).toEqual(["two.txt"])
+})
+
+// Bug: "a new pull request repeats work that was closed, or loses it": after
+// a close with no merge, the new pull request must carry all the work again.
+test("a chat whose pull request closed with no merge opens a second pull request with all its work", async () => {
+  const run = await newRun()
+  const open = await workspaces.open(run, agent)
+  const sandbox = open!.sandbox
+  const base = (await getWorkspace(db, run.id))!.baseCommit!
+  commit(run.id, "three.txt", "three\n")
+  await prOpen(run, sandbox, "toolu_close_1", "Add three")
+  const pulls = remote.pulls.length
+  const main = endPullRequest(pulls - 1, "closed")
+  commit(run.id, "four.txt", "four\n")
+  const writes = githubWrites()
+
+  const failed = await failure(
+    prOpen(run, sandbox, "toolu_close_2", "Add four"),
+  )
+  expect(failed?.name).toBe("ToolError")
+  expect(githubWrites()).toBe(writes)
+  // All the work goes onto the new head of main, from the old base.
+  expect(rebase(run.id, failed!.message)).toEqual([main, base])
+
+  await prOpen(run, sandbox, "toolu_close_3", "Add three and four")
+  expect(remote.pulls).toHaveLength(pulls + 1)
+  const head = remote.git([
+    "rev-parse",
+    `refs/heads/${remote.pulls[pulls]!.head}`,
+  ])
+  expect(remote.git(["rev-parse", `${head}^`])).toBe(main)
+  expect(changedPaths(head)).toEqual(["four.txt", "three.txt"])
+})
+
+// Bug: "the chat loses the card of its first pull request": the move to a
+// new branch changes the row of the run that opened the first one.
+test("a follow-up that opens a second pull request leaves the first one on the row of its run", async () => {
+  const first = await newRun()
+  const before = await workspaces.open(first, agent)
+  commit(first.id, "five.txt", "five\n")
+  await prOpen(first, before!.sandbox, "toolu_card_1", "Add five")
+  const number = remote.pulls.length
+  const row = await getWorkspace(db, first.id)
+  const main = endPullRequest(number - 1, "merged")
+
+  const followUp = await newRun({
+    trigger: { kind: "followup" },
+    continues: first.id,
+  })
+  const after = await workspaces.open(followUp, agent, { copyFrom: first.id })
+  commit(followUp.id, "six.txt", "six\n")
+  const failed = await failure(
+    prOpen(followUp, after!.sandbox, "toolu_card_2", "Add six"),
+  )
+  rebase(followUp.id, failed!.message)
+  await prOpen(followUp, after!.sandbox, "toolu_card_3", "Add six")
+
+  expect(remote.pulls).toHaveLength(number + 1)
+  expect(await getWorkspace(db, first.id)).toEqual(row)
+  expect(row).toMatchObject({ pullRequest: number })
+  expect(await getWorkspace(db, followUp.id)).toMatchObject({
+    branch: `agent/${agent.id}/${followUp.number}`,
+    baseCommit: main,
+    pullRequest: number + 1,
+  })
+})
+
+// Bug: "a ticket run opens a second pull request": the ticket loop counts
+// one pull request for each attempt.
+test("a ticket run whose pull request merged still opens no second one", async () => {
+  const run = await newRun({ ticket: { issue: 7, attempt: 1 } })
+  const open = await workspaces.open(run, agent)
+  const sandbox = open!.sandbox
+  commit(run.id, "seven.txt", "seven\n")
+  await prOpen(run, sandbox, "toolu_ticket_1", "Add seven")
+  const pulls = remote.pulls.length
+  endPullRequest(pulls - 1, "merged")
+  const row = await getWorkspace(db, run.id)
+  commit(run.id, "eight.txt", "eight\n")
+
+  const failed = await failure(
+    prOpen(run, sandbox, "toolu_ticket_2", "Add eight"),
+  )
+  expect(failed?.message).toContain("exists on GitHub already")
+  expect(remote.pulls).toHaveLength(pulls)
+  expect(await getWorkspace(db, run.id)).toEqual(row)
 })

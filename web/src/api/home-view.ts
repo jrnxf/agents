@@ -19,6 +19,7 @@ import {
 // What the Home screen shows, from GET /api/agents, GET /api/schedule, the
 // newest runs of each agent and the live runs of GET /api/events.
 import type {
+  ApiAgent,
   ApiAgentEntry,
   ApiLiveRun,
   ApiRun,
@@ -125,6 +126,46 @@ function nextSlot(schedules: ApiSchedule[]): number | null {
   return times.length > 0 ? Math.min(...times) : null
 }
 
+/** A trigger that an event starts: a webhook, an issue label or tickets. */
+export type EventTrigger = Exclude<
+  ApiAgent["triggers"][number],
+  { kind: "schedule" | "manual" }
+>
+
+export function isEventTrigger(
+  trigger: ApiAgent["triggers"][number],
+): trigger is EventTrigger {
+  return trigger.kind !== "schedule" && trigger.kind !== "manual"
+}
+
+/**
+ * The label and the "Next run" words of an event trigger. Home and the
+ * trigger card of the agent page both read it.
+ */
+export function eventTrigger(trigger: EventTrigger): {
+  label: string
+  next: string
+} {
+  if (trigger.kind === "tickets") {
+    return { label: "Tickets", next: "When an approved ticket is ready" }
+  }
+  return trigger.issueLabel === null
+    ? { label: "Webhook", next: "On the next delivery" }
+    : { label: "Issue label", next: "When you label an issue" }
+}
+
+/** The event triggers of an agent, one for each kind, in the order of its file. */
+function eventKinds(
+  triggers: ApiAgent["triggers"],
+): { label: string; next: string }[] {
+  const kinds = new Map<string, { label: string; next: string }>()
+  for (const t of triggers.filter(isEventTrigger)) {
+    const words = eventTrigger(t)
+    if (!kinds.has(words.label)) kinds.set(words.label, words)
+  }
+  return [...kinds.values()]
+}
+
 export function homeAgentRow(
   entry: ApiAgentEntry,
   input: {
@@ -151,17 +192,21 @@ export function homeAgentRow(
   }
   const { nowMs } = input
   const schedules = input.schedules.filter((s) => s.agentId === entry.id)
-  const hasWebhook = entry.triggers.some((t) => t.kind === "webhook")
+  const events = eventKinds(entry.triggers)
+  const event = events[0]
   const first = schedules[0]
   // The trigger that starts a run with no action of the owner comes first.
-  const more = schedules.length + (hasWebhook ? 1 : 0) - 1
+  const more = schedules.length + events.length - 1
   const trigger: HomeAgentRow["trigger"] = first
     ? {
         kind: "schedule",
         label: more > 0 ? `${first.words} and ${more} more` : first.words,
       }
-    : hasWebhook
-      ? { kind: "event", label: "Webhook" }
+    : event
+      ? {
+          kind: "event",
+          label: more > 0 ? `${event.label} and ${more} more` : event.label,
+        }
       : { kind: "manual", label: "Manual start" }
 
   const live = liveOf(input.live, entry.id)
@@ -187,11 +232,13 @@ export function homeAgentRow(
   } else if (slot !== null) {
     next = slotLabel(slot, nowMs)
     nextSub = inWords(slot, nowMs)
+  } else if (event) {
+    // Events of more than one kind: no one of them comes first. A paused
+    // schedule does not stop an event trigger, so the event words come first.
+    next = events.length > 1 ? "On the next event" : event.next
+    nextSub = schedules.length > 0 ? `schedule paused, ${lastRun}` : lastRun
   } else if (schedules.length > 0) {
     next = "Paused"
-    nextSub = lastRun
-  } else if (hasWebhook) {
-    next = "On the next delivery"
     nextSub = lastRun
   } else {
     next = "When you start it"

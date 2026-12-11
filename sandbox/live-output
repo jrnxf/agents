@@ -26,4 +26,10 @@ case $target in
   fi
   ;;
 esac
+# At the memory limit of the sandbox, the kernel kills the process with the
+# highest score. With the highest value here, that is a process of the
+# command and not `claude`, so the run goes on and `claude` sees the exit
+# code 137. A process may always raise its own value, and its children get
+# it too.
+echo 1000 >"/proc/$$/oom_score_adj" 2>/dev/null
 exec /bin/bash -c "$1"
