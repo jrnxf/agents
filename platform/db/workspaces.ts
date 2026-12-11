@@ -209,6 +209,35 @@ export async function setBaseCommit(
   )
 }
 
+/**
+ * Moves the chat of a run to a new branch on a new base commit, after its
+ * pull request merged or closed (interactive session 5.8): the row of this
+ * run forgets its GitHub record, so the next pr.open opens a new pull
+ * request. The rows of earlier runs keep theirs. One statement, so the row
+ * changes all at once. It changes nothing when the row is no longer on
+ * `from`, and returns false then.
+ */
+export async function moveWorkspaceBranch(
+  db: Db,
+  runId: string,
+  move: { from: string; branch: string; baseCommit: string },
+): Promise<boolean> {
+  const rows = await run(
+    db.orm
+      .update(workspaces)
+      .set({
+        branch: move.branch,
+        baseCommit: move.baseCommit,
+        pullRequest: null,
+        branchHead: null,
+        pushedCommit: null,
+      })
+      .where(and(eq(workspaces.runId, runId), eq(workspaces.branch, move.from)))
+      .returning({ runId: workspaces.runId }),
+  )
+  return rows.length > 0
+}
+
 /** Stores the session of `claude` in the volume of a run (M4 6.5). */
 export async function setWorkspaceSession(
   db: Db,
