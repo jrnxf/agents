@@ -61,6 +61,8 @@ import type {
   AnswerTicketCardResponse,
   AnswerTicketListRequest,
   AnswerTicketListResponse,
+  PauseTicketRequest,
+  PauseTicketResponse,
   TicketCardsResponse,
   TicketClaimRequest,
   TicketClaimResponse,
@@ -831,6 +833,26 @@ export function useAnswerTicketCard(cardId: string) {
       api.post<AnswerTicketCardResponse>(
         `/api/ticket-cards/${encodeURIComponent(cardId)}/answer`,
         request,
+      ),
+    onSettled: () => refresh(client, keys.tickets),
+  })
+}
+
+/**
+ * Pauses or resumes one ticket of an approved list (ticket loop spec 5.2).
+ * A paused ticket does not start until the owner resumes it.
+ */
+export function useTicketPause() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      listId,
+      issue,
+      paused,
+    }: { listId: string; issue: number } & PauseTicketRequest) =>
+      api.post<PauseTicketResponse>(
+        `/api/ticket-lists/${listId}/tickets/${issue}/pause`,
+        { paused },
       ),
     onSettled: () => refresh(client, keys.tickets),
   })

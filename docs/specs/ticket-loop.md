@@ -160,7 +160,7 @@ What a list fixes:
 
 When a list ends: a list is open until each of its tickets is `done` or cancelled. The owner can also close an open list in the console. Built: a ticket that the owner released (5.3) also counts as ended. The console has no close button yet, so a list with a stopped ticket stays open until the owner approves a new list for its spec. A spec has one open list at a time, and a repository has one for each spec (migration 0060, 2026-12-11). Before that, a repository had one open list, so a second labeled spec waited, with no word to the owner, until the first list ended. A new list for the same spec replaces the open one when the owner approves it. The open list closes. The lists of the other specs stay. Its claims stay, so a ticket with a claim in the new list keeps its state and gets no second run. A changed ticket therefore needs only a new list of its spec with its new text. A new pending list closes only the pending list of its own spec.
 - The run's input is the pinned title and body, not the live text. A later edit cannot change what a run reads.
-- Comments are not input. Labels are not pinned: the label is a pause switch (5.2).
+- Comments are not input. Labels are not pinned, and a ticket needs no label: the approval makes its tickets ready (5.2). The owner pauses one ticket in the console.
 
 Evidence: the design's conflicts table (a label records nothing about the tickets, so a later ticket would inherit the approval). No data on how often a ticket changes after approval.
 
@@ -171,7 +171,7 @@ Picked by the owner on 2026-12-09: "Propose: auto when the spec gets sub-issues"
 A spec is an issue that:
 
 - is open,
-- has a ready label whose last add is from `GITHUB_OWNER_LOGIN` (the rule of 5.2),
+- has a ready label of its agent (5.2.1) whose last add is from `GITHUB_OWNER_LOGIN`. A label from another login does not count. During the switch, the shared label `ready-for-agent` also counts,
 - has 1 or more open sub-issues,
 - has no list in any state.
 
@@ -199,10 +199,10 @@ A graphile-worker cron job, `tickets:dispatch`, runs every minute. It makes no m
 
 At each tick, for each repository with an approved list:
 
-1. One GraphQL query reads the approved issues: state, `stateReason`, title, body, labels, the last `LabeledEvent` with its actor (the newest timeline items, filtered to `LABELED_EVENT`), `blockedBy`, `subIssues`, and for each blocker its last `ClosedEvent` with its `closer` (the issue fields, the closer). The same query reads the state and `merged` flag of the pull request of each `pr_open` claim. The query asks for the last item of each timeline, so it needs no second page. If a connection still has more pages (more than 50 blockers or sub-issues), the job reads the next page, and the ticket is not ready until it has every page.
+1. One GraphQL query reads the approved issues: state, `stateReason`, title, body, `blockedBy`, `subIssues`, and for each blocker its last `ClosedEvent` with its `closer` (the issue fields, the closer). The same query reads the state and `merged` flag of the pull request of each `pr_open` claim. The query asks for the last item of each timeline, so it needs no second page. If a connection still has more pages (more than 50 blockers or sub-issues), the job reads the next page, and the ticket is not ready until it has every page.
 2. A ticket is ready when all of these hold:
    - It is open, in an approved list, with its pinned revision and blockers.
-   - It has the ready label of its agent (5.2.1), and the actor of its last `LabeledEvent` for that label is the owner's login (`GITHUB_OWNER_LOGIN`). A label from another login does not count. During the switch, the shared label `ready-for-agent` also counts.
+   - The owner did not pause it in the console.
    - It has no sub-issues.
    - Each blocker is done (5.4).
    - It has no claim.
@@ -214,7 +214,13 @@ Why a timer and not a webhook: GitHub sends no event that says "this ticket is n
 
 Why 60 seconds: no data picks the interval. The queue's cron has a step of one minute (queue cron). One read per repository per minute is 60 requests an hour, against at least 5 000 for an installation (REST rate limit, GraphQL rate limit). A run and a review take far longer than a minute. A webhook "kick" can come later if the delay matters.
 
-Remove the ready label to pause one ticket. The pause holds only before its claim.
+The approval makes the tickets ready. A ticket needs no label of its own. The ready label stays on the spec: it makes the service propose the list (5.1.1).
+
+Pause one ticket with Pause on its row of the list card in the console. Resume undoes it. Only the owner can pause, and the pause is stored on the ticket of the list. A paused ticket is not claimed. The pause holds only before its claim: a ticket with a claim shows no Pause. Its dependents wait on it as on any open blocker.
+
+The console shows the reason of the dispatcher. Each tick stores the waiting reason of each ticket it read (such as "It waits on #12." or "You paused it."), and the card shows it. The card says "Ready" only when the last tick found the ticket ready. A ticket that no tick read yet shows "Checking".
+
+Picked by the owner on 2026-12-11: the approval makes the tickets ready, and the per-ticket label check is gone. Why: the approval is the stronger signal. Only the owner gives it, in the console, and it pins the node id, the revision and the blockers of each ticket (5.1). A label pins nothing (5.1). A retry already skipped the label, as the owner's click is the newer signal (5.3). The label was a second gate that failed with no word: on 2026-12-11 the owner approved two lists of labeled specs whose tickets carried no label, the card said "Ready", and nothing ran. Rejected: tickets inherit the label of their spec. It is still a hidden second gate, and a removed spec label would pause each ticket.
 
 #### 5.2.1 The label convention
 
@@ -224,7 +230,7 @@ Picked by the owner on 2026-12-09: each agent has one label, `ready-for-<agent>`
 |---|---|
 | A lone issue: no parent issue and no sub-issues | The `issueLabel` trigger starts one run now (M4 6.13) |
 | A spec: it has sub-issues | Its sub-issues become a ticket list (5.1) |
-| A ticket: a sub-issue of a labeled spec | It runs through the approved list, after its blockers (this section) |
+| A ticket: a sub-issue of a labeled spec | Nothing. A ticket needs no label. It runs through the approved list, after its blockers (5.2) |
 
 The `tickets` trigger names the label: `tickets({ label: "ready-for-builder" })`. Three guards keep one label from starting two runs:
 
@@ -236,7 +242,7 @@ A shared label on a lone issue that becomes a spec: `/to-spec` labels the spec b
 
 A label event on a spec, with a ready label of the `tickets` trigger of the repository, schedules the propose of 5.1.1. Under rule 1, a label event on a spec or a ticket starts no run of an agent whose `tickets` trigger covers the repository. An `issueLabel` trigger whose label no `tickets` trigger reads works as before.
 
-The switch: the dispatcher also reads the shared label `ready-for-agent`, so a ticket that the owner labeled before the switch keeps working. Remove that read when no open ticket carries the label.
+The switch: the service also reads the shared label `ready-for-agent` on a spec, so a spec that the owner labeled before the switch keeps working. Remove that read when no open spec carries the label.
 
 The mattpocock skills write `ready-for-agent` unless the repository has `docs/agents/triage-labels.md`. A repository of the loop maps that role to the label of its ticket agent in that file.
 
@@ -265,7 +271,7 @@ Built: the service moves no label, in step 4 of the retry either. The App has Is
 
 Retry: the dispatcher never starts a second run for a claimed ticket by itself. A retry comes from the owner, on a `needs_human` claim, in the console. The steps:
 
-1. The service checks the ticket as the dispatcher would: the pinned revision and blockers, each blocker done, no sub-issues. The label is not checked, because the owner's click is the newer signal. If a check fails, the retry is refused with the reason.
+1. The service checks the ticket as the dispatcher would: the pinned revision and blockers, each blocker done, no sub-issues. A ticket has no label check (5.2), and a retry does not check a pause, as the pause holds only before the claim. If a check fails, the retry is refused with the reason.
 2. The service asks GitHub for an open pull request from a branch of this ticket. If one exists, the retry is refused with its link.
 3. In one transaction, under the loop lock, the service adds 1 to the claim's attempt number, sets the claim to `running`, and makes the new run.
 4. The service moves the ready label of the agent back, if it can (label permission).
@@ -345,7 +351,7 @@ What the loop changes:
 | What must stay safe | Guarantee | How |
 |---|---|---|
 | The approval | A ticket runs only in the form that the owner approved | Pinned revision and blockers (5.1). The input is the pinned text |
-| The label switch | A label from another account starts nothing | The actor check (5.2) |
+| The ready label | A label from another account proposes no list | The actor check (5.1.1). A ticket runs only after the owner approves its list in the console (5.2) |
 | Issues | A pull request of the loop closes its own ticket only | The service writes the line, and `pr.open` refuses a keyword from the model (5.7) |
 | The API token | It can read lists and answer cards. So it can start runs: an approve or a release makes the dispatcher claim tickets. It can do this only for a list or a card that the service already made, never for issues of its own choice. It cannot propose a list, approve a tool call, or read a run | Its routes are only those of section 8. `pr.open` still asks the owner on a repository that is not cleared, so a run started with a stolen token writes nothing to GitHub there without the owner. On a cleared repository it cannot approve a list or release a blocker (owner decision of 2026-12-09), so it starts no run there. The token approval risk (section 14) |
 | Other repositories | A run writes to its ticket's repository only | Each token names one repository (narrow token), and the trigger names the repositories of the loop (5.5) |
@@ -421,7 +427,7 @@ The owner does these steps. `docs/host.md` gets them.
 
 | Level | Tool | What it covers |
 |---|---|---|
-| Unit | `bun test` | The ready rule of 5.2 on fixture GraphQL answers: a changed revision, a label from another login, a blocker closed by hand, closed as not planned, released, opened again. The keyword refusal of 5.7 |
+| Unit | `bun test` | The ready rule of 5.2 on fixture GraphQL answers: a changed revision, a ticket with no label, a blocker closed by hand, closed as not planned, released, opened again. The keyword refusal of 5.7 |
 | Integration | `bun test` with Postgres and a fake GitHub | A list from propose to approve to claim to `done`. A crash between each pair of writes of 5.3. A retry with a branch on GitHub. The 409 of a stale answer. The token refused on another route |
 | Live | `bun run test:live` | One list of two tickets, one blocking the other, on a scratch repository. A real run, a real pull request, a merge by the test, and the second ticket claimed on the next tick |
 
@@ -440,7 +446,7 @@ The list:
 
 The dispatcher:
 
-73. A ticket with all blockers done and the label from the owner's login is claimed on the next tick. A label from another login starts nothing.
+73. A ticket of an approved list with all blockers done is claimed on the next tick, with no label of its own. A ticket that the owner paused in the console is not claimed.
 74. A kill of the service between any two writes of 5.3 leaves either no claim and no run, or one claim with one run. After a start, the run goes on with no user action.
 75. Two ticks at the same time claim one ticket in total, also when two different tickets are ready.
 76. With one live run of the loop, no second ticket is claimed, also while that run is `queued` for budget or `waiting`.
@@ -491,6 +497,7 @@ Engineering:
 | The record of a service approval | "Store it": when the service approves `pr.open` for a ticket run on a cleared repository, it stores an approved row with the approved commit and input (no card, no event). A rerun after a crash takes that commit, not the workspace commit of that time | 2026-12-09 |
 | The label pick | One `ready-for-<agent>` label per agent. The shape of the issue picks a run now, a list, or a ticket (5.2.1) | 2026-12-09 |
 | The propose pick | The service proposes the list when the labeled spec gets its sub-issues (5.1.1) | 2026-12-09 |
+| The approval pick | The approval of a list makes its tickets ready. A ticket needs no label of its own, and the owner pauses one ticket in the console (5.2) | 2026-12-11 |
 
 ### 12.2 Made by this spec
 
@@ -500,7 +507,7 @@ Each is open to the owner's correction.
 |---|---|---|
 | The pinned text decision | The run reads the pinned text, not the live issue | 5.1. A later edit cannot reach a run |
 | The revision decision | A revision is a hash of the title and the body. Labels and comments are not in it | 5.1. Labels change as the loop works. Comments are not input |
-| The label switch decision | The ready label of the agent from the owner's login is a pause switch, on top of the list (5.2.1) | The actor field (the closer). The design names it |
+| The label switch decision | Replaced on 2026-12-11 by the approval pick (12.1): a ticket needs no label, and Pause in the console pauses it (5.2) | The ticket label was a second gate that failed with no word (5.2) |
 | The claim table decision | One claim per ticket, written with its run in one transaction | Run create, delivery claim, queued recovery |
 | The branch decision | A ticket run's branch is `agent/<agent id>/issue-<n>-<attempt>` | The retry check needs a key per ticket. The attempt number lets a retry start after a closed pull request, because the service never deletes a branch. "Create a reference" fails on a branch that exists (branch name) |
 | The no auto retry decision | The dispatcher never starts a second run for a ticket by itself | No data on how often a retry passes. A retry costs a run |

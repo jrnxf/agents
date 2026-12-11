@@ -1,6 +1,8 @@
 // The ready rule of the dispatcher (ticket loop spec 5.2 step 2, 5.4). It
 // compares one pinned ticket of an approved list with its live read from
-// GitHub. It makes no read and no write: the dispatcher does both.
+// GitHub. It makes no read and no write: the dispatcher does both. A ticket
+// needs no label: the approval makes it ready (spec 5.2). The ready label
+// rule below is the one of a spec (spec 5.1.1).
 
 import {
   closedByMerge,
@@ -8,6 +10,7 @@ import {
   legacyReadyLabel,
   type BlockerRead,
   type IssueRead,
+  type ShapeRead,
 } from "./github"
 import { ticketRevision } from "./revision"
 
@@ -17,7 +20,7 @@ import type { TicketItem } from "../db/tickets"
  * What the dispatcher does with a ticket at this tick.
  *
  * - `ready`: it can be claimed.
- * - `waiting`: not now, and maybe at a later tick (a blocker, the label).
+ * - `waiting`: not now, and maybe at a later tick (a blocker, a pause).
  * - `changed`: it differs from the approved form. It stops for good in this
  *   list, and runs again only from a new list (spec 5.1).
  */
@@ -29,6 +32,12 @@ export type TicketStatus =
 export type ReadyContext = {
   /** `owner/name`, in lower case, as the list stores it. */
   repository: string
+  /** The blockers that the owner released on a blocker card of this list. */
+  released: ReadonlySet<string>
+}
+
+/** Who counts for the ready label of a spec (spec 5.1.1). */
+export type LabelContext = {
   /** The login whose add of the ready label counts (`GITHUB_OWNER_LOGIN`). */
   ownerLogin: string
   /**
@@ -36,13 +45,6 @@ export type ReadyContext = {
    * trigger names it. Null when no agent has a tickets trigger for it.
    */
   label: string | null
-  /** The blockers that the owner released on a blocker card of this list. */
-  released: ReadonlySet<string>
-  /**
-   * A retry of the owner skips the label check, as the owner's click is the
-   * newer signal (spec 5.3 retry step 1).
-   */
-  skipLabel?: boolean
 }
 
 function blockerName(blocker: BlockerRead, repository: string): string {
@@ -104,8 +106,6 @@ export function ticketStatus(
         "The issue has sub-issues, and an issue with sub-issues never runs.",
     }
   }
-  const label = context.skipLabel ? null : readyLabelReason(issue, context)
-  if (label !== null) return { kind: "waiting", reason: label }
   const open = issue.blockedBy.filter(
     (blocker) => !blockerDone(blocker, context.released),
   )
@@ -131,14 +131,14 @@ export function readyLabels(label: string | null): string[] {
 }
 
 /**
- * Why the ready label does not count on the issue, or null when it does: a
+ * Why the ready label does not count on a spec, or null when it does: a
  * ready label is on the issue, and its last add is from the owner. Each
- * ready label counts on its own: one add from the owner is enough. A spec
- * takes the same rule (spec 5.1.1).
+ * ready label counts on its own: one add from the owner is enough (spec
+ * 5.1.1).
  */
 export function readyLabelReason(
-  issue: Pick<IssueRead, "labels" | "labeledBy">,
-  context: Pick<ReadyContext, "label" | "ownerLogin">,
+  issue: Pick<ShapeRead, "labels" | "labeledBy">,
+  context: LabelContext,
 ): string | null {
   const labels = readyLabels(context.label)
   // GitHub label names do not depend on case.

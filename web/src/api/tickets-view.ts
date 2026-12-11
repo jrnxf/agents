@@ -41,6 +41,7 @@ export type Kind =
   | "asking"
   | "ready"
   | "waiting"
+  | "paused"
   | "human"
   | "changed"
   | "held"
@@ -255,6 +256,7 @@ const rank: Record<Kind, number> = {
   ready: 3,
   human: 3,
   waiting: 4,
+  paused: 4,
   held: 4,
   changed: 5,
   closed: 5,
@@ -474,6 +476,12 @@ function statusesOf(
         word: "Held",
         detail: `Waits on your answer about ${held.get(n)}`,
       }
+    } else if (t.pausedAt !== null) {
+      status = {
+        kind: "paused",
+        word: "Paused",
+        detail: `You paused it ${ago(t.pausedAt, nowMs)}. It starts after you resume it`,
+      }
     } else {
       const inList = t.blockers.filter(
         (b) =>
@@ -496,21 +504,42 @@ function statusesOf(
             ? `#${b.number}`
             : `${b.repository}#${b.number}`,
         )
-      if (open.length > 0) {
-        status = {
+      const blocked: Status | null =
+        open.length > 0
+          ? {
+              kind: "waiting",
+              word: "Blocked",
+              detail: `Starts after ${listNames(open)} ${open.length === 1 ? "merges" : "merge"}`,
+            }
+          : outside.length > 0
+            ? {
+                kind: "waiting",
+                word: "Blocked",
+                detail: `Starts after ${
+                  outside.length === 1
+                    ? outside[0]
+                    : `${outside.slice(0, -1).join(", ")} and ${outside.at(-1)}`
+                } ${outside.length === 1 ? "closes" : "close"}`,
+              }
+            : null
+      // The dispatcher has the last word: the card says ready only when the
+      // last tick found the ticket ready (ticket loop spec 5.2). An open
+      // blocker of the list keeps its own words, as they name the ticket to
+      // wait for.
+      const checked = t.dispatch
+      if (open.length > 0 && blocked !== null) {
+        status = blocked
+      } else if (checked === null) {
+        status = blocked ?? {
           kind: "waiting",
-          word: "Blocked",
-          detail: `Starts after ${listNames(open)} ${open.length === 1 ? "merges" : "merge"}`,
+          word: "Checking",
+          detail: "The dispatcher reads it within 1m",
         }
-      } else if (outside.length > 0) {
-        const names =
-          outside.length === 1
-            ? outside[0]
-            : `${outside.slice(0, -1).join(", ")} and ${outside.at(-1)}`
+      } else if (checked.reason !== null) {
         status = {
           kind: "waiting",
-          word: "Blocked",
-          detail: `Starts after ${names} ${outside.length === 1 ? "closes" : "close"}`,
+          word: "Waiting",
+          detail: checked.reason.replace(/\.$/, ""),
         }
       } else {
         status = {

@@ -15,6 +15,7 @@ import {
   listRecentClosedLists,
   listTicketLists,
   listTicketRuns,
+  pauseTicket,
   releasedBlockers,
   ticketCardRepository,
   ticketListRepository,
@@ -56,6 +57,7 @@ import type {
   AnswerTicketCardResponse,
   AnswerTicketListResponse,
   ApiTicket,
+  PauseTicketResponse,
   ApiTicketCard,
   ApiTicketClaim,
   ApiTicketList,
@@ -114,6 +116,16 @@ const cardAnswerBody = z.strictObject({
   version: z.number().int().min(1),
   note: z.string().max(2000).optional(),
 })
+
+const pauseBody = z.strictObject({ paused: z.boolean() })
+
+const pauseRefusals = {
+  not_approved: "The list is not approved, so its tickets cannot pause.",
+  cancelled: "The ticket is left out of the list.",
+  stopped: "The ticket stopped, as it changed since approval.",
+  claimed:
+    "The ticket has a claim already. A pause holds only before the claim.",
+} as const
 
 const listStates = ["pending", "approved", "denied", "closed"] as const
 const cardStates = ["pending", "answered", "closed"] as const
@@ -379,6 +391,14 @@ export function toApiTicketList(
           : null
       })(),
       pick: itemPick(item, picks),
+      pausedAt: item.pausedAt?.toISOString() ?? null,
+      dispatch:
+        item.checkedAt === null
+          ? null
+          : {
+              reason: item.waitReason,
+              checkedAt: item.checkedAt.toISOString(),
+            },
     })),
   }
 }
@@ -580,6 +600,42 @@ export function ticketRoutes(deps: {
               `The list is at version ${result.version}, not ${answer.version}. Read it again before you answer.`,
             )
         }
+      },
+    },
+    {
+      // The owner only: the route takes no ticket API token (spec 5.2).
+      method: "POST",
+      path: "/api/ticket-lists/:id/tickets/:issue/pause",
+      handler: async ({ params, request }) => {
+        const id = params.id ?? ""
+        const issue = Number(params.issue)
+        if (!uuidPattern.test(id) || !issueNumber.safeParse(issue).success) {
+          throw new HttpError(
+            404,
+            "not_found",
+            `No ticket ${params.issue ?? ""} in a list with id "${id}".`,
+          )
+        }
+        const { paused } = parseBody(pauseBody, await readBody(request))
+        const result = await pauseTicket(deps.db, {
+          listId: id,
+          issueNumber: issue,
+          paused,
+        })
+        if (!result.applied) {
+          if (result.reason === "not_found") {
+            throw new HttpError(
+              404,
+              "not_found",
+              `No ticket #${issue} in a list with id "${id}".`,
+            )
+          }
+          throw new HttpError(409, "conflict", pauseRefusals[result.reason])
+        }
+        const [list] = await withClaims(deps.db, deps.registry, [result.list])
+        if (!list) throw new Error("The list is gone.")
+        const body: PauseTicketResponse = { list }
+        return json(body)
       },
     },
     {
