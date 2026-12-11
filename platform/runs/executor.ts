@@ -974,7 +974,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // claude was known to be alive, for the cause of a kill of claude.
   const memoryBaselines = new Map<string, Promise<SandboxMemory | undefined>>()
   // A newer read of the counts of each live run, taken at a tool result.
-  // It is the baseline only from a later event of claude on.
+  // It is the baseline only from a later step start or tool result on.
   const memoryCandidates = new Map<string, MemoryRead>()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
