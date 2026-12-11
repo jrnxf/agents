@@ -158,6 +158,8 @@ export type TicketList = {
   specClosedAt: Date | null
   /** Why the last write on the spec failed. Null when none failed. */
   specCloseFailure: SpecCloseFailure | null
+  /** When a read of the spec started to fail. Null once a read goes through. */
+  specReadFailedAt: Date | null
   items: TicketItem[]
 }
 
@@ -265,6 +267,7 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
     specCloseSentAt: row.specCloseSentAt,
     specClosedAt: row.specClosedAt,
     specCloseFailure: row.specCloseFailure as SpecCloseFailure | null,
+    specReadFailedAt: row.specReadFailedAt,
     items: items.map((item) => ({
       issueNumber: item.issueNumber,
       position: item.position,
@@ -1158,9 +1161,10 @@ export const specKeptRetryMs = 60 * 60 * 1000
 /**
  * The closed lists whose spec issue is not settled: not yet tried, half done
  * (`commented`), refused (`blocked`), or kept open within the last hour. The
- * lists with no failed write come first, so lists that fail at each tick
- * never take the whole limit from a list that just closed. The oldest first
- * in each group.
+ * fresh lists come first: no failed write, no failed read, and not kept.
+ * So lists that fail at each tick, or wait out their hour as kept, never take
+ * the whole limit from a list that just closed. The oldest first in each
+ * group.
  */
 export async function listUnsettledSpecs(
   db: Db,
@@ -1184,7 +1188,7 @@ export async function listUnsettledSpecs(
         ),
       )
       .orderBy(
-        sql`CASE WHEN ${ticketLists.specCloseFailure} IS NULL THEN 0 ELSE 1 END`,
+        sql`CASE WHEN ${ticketLists.specCloseFailure} IS NULL AND ${ticketLists.specReadFailedAt} IS NULL AND ${ticketLists.specCloseState} IS DISTINCT FROM 'kept' THEN 0 ELSE 1 END`,
         ticketLists.closedAt,
         ticketLists.id,
       )
@@ -1214,6 +1218,8 @@ export async function setSpecClose(
     commentPostedAt?: Date
     closeSentAt?: Date
     closedAt?: Date
+    /** A read that failed (a time), or one that went through (null). */
+    readFailedAt?: Date | null
   },
 ): Promise<void> {
   await inTransaction(db, async (client) => {
@@ -1232,6 +1238,9 @@ export async function setSpecClose(
           }),
           ...(change.closedAt !== undefined && {
             specClosedAt: change.closedAt,
+          }),
+          ...(change.readFailedAt !== undefined && {
+            specReadFailedAt: change.readFailedAt,
           }),
         })
         .where(

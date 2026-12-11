@@ -814,9 +814,7 @@ export function createGitHubSpecClient(
     change: Parameters<GitHubClient["writeIssue"]>[2],
   ): Promise<Response> {
     const response = await client.writeIssue(repository, number, change)
-    if (response.status === 403 || !response.ok) {
-      await response.body?.cancel()
-    }
+    if (!response.ok) await response.body?.cancel()
     if (response.status === 403) throw new SpecWriteDenied(403)
     if (!response.ok) {
       throw new SpecWriteFailed(

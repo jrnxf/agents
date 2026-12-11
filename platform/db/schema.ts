@@ -215,6 +215,10 @@ export const ticketLists = pgTable("ticket_lists", {
     withTimezone: true,
     mode: "date",
   }),
+  specReadFailedAt: timestamp("spec_read_failed_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
   specCloseFailure: text("spec_close_failure"),
 })
 
