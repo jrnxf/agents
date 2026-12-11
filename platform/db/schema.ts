@@ -203,6 +203,14 @@ export const ticketLists = pgTable("ticket_lists", {
   proposedBy: text("proposed_by").default("owner").notNull(),
   specCloseState: text("spec_close_state"),
   specCloseNote: text("spec_close_note"),
+  specCommentPostedAt: timestamp("spec_comment_posted_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
+  specCloseSentAt: timestamp("spec_close_sent_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
   specClosedAt: timestamp("spec_closed_at", {
     withTimezone: true,
     mode: "date",

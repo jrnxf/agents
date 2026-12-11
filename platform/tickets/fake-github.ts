@@ -294,7 +294,11 @@ export function fakeSpecGraphQL(
  * `answer.status`, which a test can change: 403 is an App that lacks Issues:
  * write.
  */
-export function fakeIssueWriter(initial = 200) {
+export function fakeIssueWriter(
+  initial = 200,
+  /** The specs of a `fakeSpecGraphQL`: a write that GitHub takes changes them. */
+  specs?: Record<number, FakeSpec>,
+) {
   const answer = { status: initial }
   const calls: {
     repository: string
@@ -305,6 +309,13 @@ export function fakeIssueWriter(initial = 200) {
   const client: Pick<GitHubClient, "writeIssue"> = {
     async writeIssue(repository, number, change) {
       calls.push({ repository, number, change, status: answer.status })
+      const spec = specs?.[number]
+      if (specs !== undefined && spec !== undefined && answer.status < 300) {
+        specs[number] =
+          "comment" in change
+            ? { ...spec, comments: [...(spec.comments ?? []), change.comment] }
+            : { ...spec, state: "CLOSED" }
+      }
       return new Response(null, { status: answer.status })
     },
   }

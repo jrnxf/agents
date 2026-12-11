@@ -36,6 +36,7 @@ import {
 import {
   closedOnGitHubNote,
   permissionMessage,
+  readFailedMessage,
   settleSpecs,
 } from "./spec-close"
 
@@ -90,7 +91,7 @@ async function closedList(specIssue: number): Promise<string> {
 }
 
 function settle(specs: Record<number, FakeSpec>, status = 200) {
-  const writer = fakeIssueWriter(status)
+  const writer = fakeIssueWriter(status, specs)
   const said: string[] = []
   const run = () =>
     settleSpecs({
@@ -371,9 +372,9 @@ test("the Tickets card keeps a refused spec close until it settles, and drops a 
   expect(shown).toContain(fresh)
   expect(shown).not.toContain(kept)
   // A full card keeps the refused close, though newer settled lists fill it.
-  expect((await listRecentClosedLists(db, 1)).map((list) => list.id)).toEqual([
-    refused,
-  ])
+  expect(
+    (await listRecentClosedLists(db, { limit: 1 })).map((list) => list.id),
+  ).toEqual([refused])
 })
 
 test("a comment whose store fails is not posted again at the next tick", async () => {
@@ -535,4 +536,48 @@ test("a comment that GitHub answered with a 502 but posted is not posted again",
 
   expect(kinds(github.calls)).toEqual(["comment", "close"])
   expect((await getTicketList(db, id))?.specClose).toBe("closed")
+})
+
+test("a spec whose read fails each tick says why, and with no spec client the card leaves its list out", async () => {
+  const id = await closedList(180)
+  const said: string[] = []
+  const client = settle({}).client
+  const deps = {
+    db,
+    github: {
+      ...createGitHubSpecClient(fakeSpecGraphQL({}), client),
+      readSpec: () => Promise.reject(new Error("GraphQL answered 502")),
+    },
+    log: (message: string) => said.push(message),
+  }
+  await settleSpecs(deps)
+  await settleSpecs(deps)
+
+  const stored = await getTicketList(db, id)
+  expect(stored?.specClose).toBeNull()
+  expect(stored?.specCloseNote).toBe(readFailedMessage(180))
+  expect(said.filter((line) => line.includes("#180"))).toHaveLength(1)
+  const shown = async (unsettled: boolean) =>
+    (await listRecentClosedLists(db, { unsettled })).map((list) => list.id)
+  expect(await shown(true)).toContain(id)
+  expect(await shown(false)).not.toContain(id)
+})
+
+test("a spec closed by hand after the comment, with no close request sent, says it closed outside the service", async () => {
+  const id = await closedList(190)
+  // The comment is on the spec. The service stopped before the close.
+  await db.query(
+    "UPDATE ticket_lists SET spec_close_state = 'commented', spec_comment_posted_at = now() WHERE id = $1",
+    [id],
+  )
+  const github = settle({
+    190: { state: "CLOSED", subIssues: [done(191, 201)] },
+  })
+  await github.run()
+
+  const stored = await getTicketList(db, id)
+  expect(stored?.specClose).toBe("closed")
+  expect(stored?.specCloseNote).toBe(closedOnGitHubNote(190))
+  expect(stored?.specClosedAt).toBeNull()
+  expect(github.calls).toEqual([])
 })
