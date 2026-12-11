@@ -42,6 +42,24 @@ function isApiError(value: unknown): value is ApiError {
  * machine that the service does not trust (platform/http/guards.ts).
  */
 export function createClient(origin: string, token?: string): ServiceClient {
+  // Another program can answer at the address, such as a web app on the
+  // default port that sends HTML. Each read of an answer checks its shape, so
+  // the command names the address and not a JSON parse error. The status
+  // stays on the error, so readEvents does not try a 4xx again.
+  function notAgents(response: Response, what: string): ServiceError {
+    return new ServiceError(
+      `${origin} does not answer as an agents service (status ${response.status}, ${what}). Name the service with --url or AGENTS_URL.`,
+      response.status,
+    )
+  }
+  async function json<T>(response: Response): Promise<T> {
+    const text = await response.text()
+    try {
+      return JSON.parse(text) as T
+    } catch {
+      throw notAgents(response, "a body that is not JSON")
+    }
+  }
   // The service checks the Origin of each request that changes state
   // (platform/http/guards.ts). The origin of the service itself passes.
   async function request(path: string, init: RequestInit): Promise<Response> {
@@ -56,19 +74,14 @@ export function createClient(origin: string, token?: string): ServiceClient {
       )
     }
     if (response.ok) return response
-    const text = await response.text()
-    let message = `The service answered ${response.status}.`
-    try {
-      const body: unknown = JSON.parse(text)
-      if (isApiError(body)) message = body.error.message
-    } catch {
-      // Not JSON: the status is the message.
-    }
-    throw new ServiceError(message, response.status)
+    // Each error of the service has the ApiError shape.
+    const body = await json<unknown>(response)
+    if (!isApiError(body)) throw notAgents(response, "an error with no message")
+    throw new ServiceError(body.error.message, response.status)
   }
   return {
     async get<T>(path: string) {
-      return (await (await request(path, {})).json()) as T
+      return json<T>(await request(path, {}))
     },
     async send<T>(
       method: "POST" | "PUT" | "DELETE",
@@ -80,16 +93,24 @@ export function createClient(origin: string, token?: string): ServiceClient {
         headers: { origin, "content-type": "application/json" },
         body: JSON.stringify(body ?? {}),
       })
-      return (await response.json()) as T
+      return json<T>(response)
     },
-    stream(path, after, signal) {
-      return request(path, {
+    async stream(path, after, signal) {
+      const response = await request(path, {
         signal,
         headers: {
           accept: "text/event-stream",
           ...(after > 0 ? { "last-event-id": String(after) } : {}),
         },
       })
+      // chat/server/sse.ts sends this type. With another, framesOf would
+      // find no frame, and a follow would try again with no end.
+      const type = response.headers.get("content-type") ?? ""
+      if (!type.toLowerCase().startsWith("text/event-stream")) {
+        await response.body?.cancel()
+        throw notAgents(response, "not an event stream")
+      }
+      return response
     },
   }
 }
