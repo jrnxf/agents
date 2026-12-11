@@ -875,8 +875,6 @@ export function TicketsSection({ className }: { className?: string }) {
     ended === models.length
       ? `${ended} ${ended === 1 ? "list" : "lists"} ended`
       : `${open} open`
-  const depth = Math.max(0, ...graphs.map((graph) => graph.columns.length))
-  const { columns, wrapped } = columnCount(width, depth)
   const marks = new Set(nodes.map((node) => node.mark))
   return (
     <OpenContext value={{ open: shown, moved, toggle, close }}>
@@ -893,6 +891,11 @@ export function TicketsSection({ className }: { className?: string }) {
             const graph = graphOf.get(model.list.id)
             if (!graph) return null
             const SpecOf = model.list.state === "pending" ? PendingSpec : Spec
+            // Each graph takes its own columns, so its nodes fill the width.
+            const { columns, wrapped } = columnCount(
+              width,
+              graph.columns.length,
+            )
             return (
               <RelationProvider key={model.list.id} model={model} phone={phone}>
                 <SpecOf graph={graph} columns={columns} wrapped={wrapped} />
