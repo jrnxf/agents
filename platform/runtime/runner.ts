@@ -197,7 +197,17 @@ export type RunFailure =
    * The child failed or ended with no result. The detail holds the full
    * error and the facts of the start, null when the child threw nothing.
    */
-  | { kind: "process"; message: string; detail?: string | null }
+  | {
+      kind: "process"
+      message: string
+      detail?: string | null
+      /**
+       * The exit code of `claude` in the sandbox, as Podman gave it: 137
+       * after a SIGKILL. Null or none when the child did not exit, or ran
+       * on the host.
+       */
+      exitCode?: number | null
+    }
 
 /** A steer that got an id and never entered the context of the model. */
 export type UndeliveredSteer = {
@@ -325,6 +335,8 @@ export type StreamEnd = {
   thrown: string | null
   /** All of what the stream threw, with the start facts. Null with thrown. */
   thrownDetail?: string | null
+  /** The exit code of `claude` in the sandbox, for a failed process. */
+  childExitCode?: number | null
 }
 
 /**
@@ -353,7 +365,12 @@ export function streamOutcome(end: StreamEnd): RunOutcome {
     return {
       ...base,
       status: "failed",
-      failure: { kind: "process", message, detail: end.thrownDetail ?? null },
+      failure: {
+        kind: "process",
+        message,
+        detail: end.thrownDetail ?? null,
+        exitCode: end.childExitCode ?? null,
+      },
       result: null,
     }
   }

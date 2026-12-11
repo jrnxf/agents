@@ -258,6 +258,7 @@ function play(
   const { container } = input
   let child: AttachedProcess | null = null
   let childGone = false
+  let childExitCode: number | null = null
 
   const push = (events: PlatformEvent[]) => {
     for (const event of events) {
@@ -402,7 +403,8 @@ function play(
             cwd: REPO_DIR,
           },
         )
-        child.once("exit", () => {
+        child.once("exit", (code) => {
+          childExitCode = code
           childGone = true
           wake?.()
         })
@@ -430,6 +432,7 @@ function play(
               kind: "process",
               message: "The child failed: it exited before its last result.",
               detail: null,
+              exitCode: childExitCode,
             }
           }
           break
@@ -532,6 +535,7 @@ function play(
       deferred,
       undeliveredSteers: [...steers],
       thrown,
+      childExitCode,
     }),
   )
 

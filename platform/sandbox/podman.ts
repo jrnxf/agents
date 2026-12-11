@@ -247,6 +247,8 @@ function podmanEnv(): Record<string, string> {
  * processors.
  */
 const READ_LIMITS = {
+  // One `cat` in the container, at the end of a failed run.
+  memoryMs: 10_000,
   imageToolsMs: 5_000,
   storageMs: 15_000,
   freeDiskMs: 5_000,
@@ -292,7 +294,7 @@ export type PodmanSandboxOptions = {
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
   /** The time limits of the reads. Default: `READ_LIMITS`. */
-  readLimits?: typeof READ_LIMITS
+  readLimits?: Partial<typeof READ_LIMITS>
 }
 
 const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -399,7 +401,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const binary = options.binary ?? "podman"
   const instance = checkInstance(options.instance)
   const instanceLabel = `${INSTANCE_LABEL}=${instance}`
-  const readLimits = options.readLimits ?? READ_LIMITS
+  const readLimits = { ...READ_LIMITS, ...options.readLimits }
 
   /** The host folder that the container of a run mounts at `SKILLS`. */
   function skillFolder(runId: string): string {
@@ -975,6 +977,31 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       const kib = /^(\d+)\s/.exec(new TextDecoder().decode(used.stdout))?.[1]
       if (kib === undefined) fail(runId, "unshare du", used)
       return Number(kib) * 1024
+    },
+
+    // The container has its own control group as the root of this folder,
+    // and each exec of the run is in it. `memory.peak` needs Linux 5.19.
+    async memory(runId) {
+      const result = await ok(
+        runId,
+        [
+          "exec",
+          sandboxName(runId),
+          "sh",
+          "-c",
+          "cat /sys/fs/cgroup/memory.events; echo; cat /sys/fs/cgroup/memory.peak 2>/dev/null",
+        ],
+        { timeLimitMs: readLimits.memoryMs },
+      )
+      const [events = "", peak = ""] = new TextDecoder()
+        .decode(result.stdout)
+        .split("\n\n")
+      const kills = /^oom_kill (\d+)$/m.exec(events)?.[1]
+      if (kills === undefined) fail(runId, "exec cat memory.events", result)
+      return {
+        oomKills: Number(kills),
+        peakBytes: /^\d+$/.test(peak.trim()) ? Number(peak.trim()) : null,
+      }
     },
 
     async freeDiskBytes() {
