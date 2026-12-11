@@ -13,6 +13,7 @@ import {
   getTicketList,
   insertTicketList,
   listRecentClosedLists,
+  setSpecClose,
 } from "../db/tickets"
 import { tickets } from "../define/triggers"
 import {
@@ -290,7 +291,8 @@ test("a write that GitHub fails with a 500 keeps the spec open with a note for t
 
   await github.run()
   const failed = await getTicketList(db, id)
-  expect(failed?.specClose).toBe("blocked")
+  // Only a 403 is `blocked`. The state stays as it was, for the next tick.
+  expect(failed?.specClose).toBeNull()
   expect(failed?.specCloseNote).toContain("500")
   expect(failed?.specCloseFailure).toBe("failed")
   expect(failed?.specClosedAt).toBeNull()
@@ -302,6 +304,12 @@ test("a write that GitHub fails with a 500 keeps the spec open with a note for t
   expect(closed?.specCloseNote).toBeNull()
   expect(closed?.specCloseFailure).toBeNull()
   expect(closed?.specClosedAt).toBeInstanceOf(Date)
+
+  // A later store of the list keeps the time of the close.
+  await setSpecClose(db, id, { state: "closed", note: "A later note." })
+  expect((await getTicketList(db, id))?.specClosedAt).toEqual(
+    closed?.specClosedAt ?? null,
+  )
 })
 
 test("a second list of a spec that the service closed through the first list does not say that someone else closed it", async () => {
@@ -407,4 +415,88 @@ test("a comment whose store fails is not posted again at the next tick", async (
       DROP SEQUENCE spec_130_store;
     `)
   }
+})
+
+test("a close that went through but whose store failed counts as closed by the service", async () => {
+  const id = await closedList(140)
+  // The store of `closed` after the close fails once.
+  await db.query(`
+    CREATE SEQUENCE spec_140_store;
+    CREATE FUNCTION spec_140_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.spec_close_state = 'closed' AND nextval('spec_140_store') = 1 THEN
+        RAISE EXCEPTION 'the store failed';
+      END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER spec_140_fail BEFORE UPDATE ON ticket_lists
+      FOR EACH ROW WHEN (NEW.spec_issue = 140) EXECUTE FUNCTION spec_140_fail();
+  `)
+  try {
+    const specs: Record<number, FakeSpec> = {
+      140: { subIssues: [done(141, 151)] },
+    }
+    const github = settle(specs)
+    const client = createGitHubSpecClient(fakeSpecGraphQL(specs), github.client)
+    const said: string[] = []
+    // The database error throws, and no GitHub failure is stored or said.
+    await expect(
+      settleSpecs({
+        db,
+        github: {
+          ...client,
+          close: async (repository, number) => {
+            await client.close(repository, number)
+            specs[140] = { state: "CLOSED", subIssues: [done(141, 151)] }
+          },
+        },
+        log: (message) => said.push(message),
+      }),
+    ).rejects.toThrow("the store failed")
+    expect(said).toEqual([])
+    await github.run()
+
+    const stored = await getTicketList(db, id)
+    expect(stored?.specClose).toBe("closed")
+    expect(stored?.specCloseNote).toBeNull()
+    expect(stored?.specClosedAt).toBeInstanceOf(Date)
+    expect(kinds(github.calls)).toEqual(["comment", "close"])
+  } finally {
+    await db.query(`
+      DROP TRIGGER spec_140_fail ON ticket_lists;
+      DROP FUNCTION spec_140_fail();
+      DROP SEQUENCE spec_140_store;
+    `)
+  }
+})
+
+test("a spec that GitHub refused to close and the owner closed by hand says it closed outside the service", async () => {
+  const id = await closedList(150)
+  const specs: Record<number, FakeSpec> = {
+    150: { subIssues: [done(151, 161)] },
+  }
+  const github = settle(specs)
+  const client = createGitHubSpecClient(fakeSpecGraphQL(specs), github.client)
+  // The comment goes through, then GitHub answers 403 to the close.
+  await settleSpecs({
+    db,
+    github: {
+      ...client,
+      comment: async (repository, number, body) => {
+        await client.comment(repository, number, body)
+        github.answer.status = 403
+      },
+    },
+    log: () => {},
+  })
+  const refused = await getTicketList(db, id)
+  expect(refused?.specClose).toBe("commented")
+  expect(refused?.specCloseFailure).toBe("denied")
+
+  specs[150] = { state: "CLOSED", subIssues: [done(151, 161)] }
+  await github.run()
+  const stored = await getTicketList(db, id)
+  expect(stored?.specClose).toBe("closed")
+  expect(stored?.specCloseNote).toBe(closedOnGitHubNote(150))
+  expect(stored?.specClosedAt).toBeNull()
 })

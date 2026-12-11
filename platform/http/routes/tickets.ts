@@ -349,7 +349,7 @@ export function toApiTicketList(
     createdAt: list.createdAt.toISOString(),
     closedAt: list.closedAt?.toISOString() ?? null,
     specClose:
-      list.specClose === null
+      list.specClose === null && list.specCloseNote === null
         ? null
         : {
             state: list.specClose,
