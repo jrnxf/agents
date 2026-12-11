@@ -37,6 +37,12 @@ export type UploadInput = {
   /** The Content-Length of the request, which the store reserves. */
   length: number
   body: ReadableStream<Uint8Array>
+  /**
+   * Refuses an image over `attachmentLimits.imagePixels` on a side, the
+   * limit of the API. Default true. A file that an agent shows to the owner
+   * never goes to the model, so it skips this.
+   */
+  pixelLimit?: boolean
 }
 
 export type AttachmentStore = {
@@ -186,6 +192,7 @@ export function createAttachmentStore(deps: StoreDeps): AttachmentStore {
         : ({ kind: "file" } as const)
       if (
         sniffed.kind === "image" &&
+        input.pixelLimit !== false &&
         Math.max(sniffed.width, sniffed.height) > attachmentLimits.imagePixels
       ) {
         throw new UploadError(

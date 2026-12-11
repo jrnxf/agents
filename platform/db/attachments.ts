@@ -8,6 +8,7 @@ import {
   eq,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lt,
   or,
@@ -50,6 +51,8 @@ export type AttachmentRecord = {
   createdAt: Date
   unsentSince: Date
   removedAt: Date | null
+  /** The call of chat.show that showed it, or null for a file of the owner. */
+  shownBy: string | null
 }
 
 type AttachmentRow = typeof attachments.$inferSelect
@@ -69,6 +72,7 @@ function toAttachment(row: AttachmentRow): AttachmentRecord {
     createdAt: row.createdAt,
     unsentSince: row.unsentSince,
     removedAt: row.removedAt,
+    shownBy: row.shownBy,
   }
 }
 
@@ -264,7 +268,10 @@ export type ChatTotals = {
   fileBytes: number
 }
 
-/** What the messages of these runs sent, for the limits of a chat. */
+/**
+ * What the messages of these runs sent, for the limits of a chat. The files
+ * that an agent showed do not count: they never reach the model.
+ */
 export async function chatTotalsIn(
   client: PoolClient,
   scope: ChatScope,
@@ -293,7 +300,7 @@ export async function chatTotalsIn(
         bytes: sum(attachments.bytes).mapWith(Number),
       })
       .from(attachments)
-      .where(or(...held))
+      .where(and(or(...held), isNull(attachments.shownBy)))
       .groupBy(attachments.kind),
   )
   const image = rows.find((row) => row.kind === "image")
@@ -303,6 +310,57 @@ export async function chatTotalsIn(
     imageBytes: image?.bytes ?? 0,
     fileBytes: file?.bytes ?? 0,
   }
+}
+
+/**
+ * The bytes of the files that the agents of the chain of `runId` showed with
+ * chat.show and that the sweep did not remove. The limit of a chat counts
+ * them apart from the uploads of the owner.
+ */
+export async function shownBytesIn(
+  client: PoolClient,
+  runId: string,
+): Promise<number> {
+  const orm = ormOf(client)
+  const chain = orm
+    .select({ chain: runs.chain })
+    .from(runs)
+    .where(eq(runs.id, runId))
+  const [row] = await run(
+    orm
+      .select({ total: sum(attachments.bytes).mapWith(Number) })
+      .from(attachments)
+      .innerJoin(runs, eq(runs.id, attachments.runId))
+      .where(
+        and(
+          inArray(runs.chain, chain),
+          isNull(attachments.removedAt),
+          isNotNull(attachments.shownBy),
+        ),
+      ),
+  )
+  return row?.total ?? 0
+}
+
+/**
+ * Marks the stored upload `id` as a file that the call `toolUseId` of the
+ * run showed. It is sent from the start: the sweep of unsent uploads never
+ * takes it.
+ */
+export async function markShownIn(
+  client: PoolClient,
+  id: string,
+  shown: { runId: string; toolUseId: string },
+): Promise<AttachmentRecord> {
+  const [row] = await run(
+    ormOf(client)
+      .update(attachments)
+      .set({ runId: shown.runId, shownBy: shown.toolUseId })
+      .where(and(eq(attachments.id, id), isNull(attachments.runId)))
+      .returning(),
+  )
+  if (row === undefined) throw new Error(`The upload ${id} is gone.`)
+  return toAttachment(row)
 }
 
 /**
@@ -368,7 +426,11 @@ export async function firstMessageAttachments(
       .select()
       .from(attachments)
       .where(
-        and(inArray(attachments.runId, originIds), isNull(attachments.steerId)),
+        and(
+          inArray(attachments.runId, originIds),
+          isNull(attachments.steerId),
+          isNull(attachments.shownBy),
+        ),
       )
       .orderBy(
         asc(attachments.position),

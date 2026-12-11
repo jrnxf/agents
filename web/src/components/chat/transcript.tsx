@@ -106,15 +106,22 @@ function rowsOf<I extends ChatItem>(items: readonly I[]): Row<I>[] {
 }
 
 /**
- * One file of a sent message. An image that does not load shows as a file
- * chip. Only the host knows that a file was removed.
+ * One file of a sent message, or of a file that the agent showed. An image
+ * that does not load shows as a file chip. Only the host knows that a file
+ * was removed.
  */
-function SentAttachment({
+export function SentAttachment({
   file,
   parts,
+  href,
+  detail,
 }: {
   file: ChatFile
   parts: FileParts | undefined
+  /** Where a click goes: the full image, or the download of a file. */
+  href?: string
+  /** The second line of a file chip. Unset: the extension of the name. */
+  detail?: React.ReactNode
 }) {
   const removed = file.removed === true
   const [failed, setFailed] = React.useState(false)
@@ -129,6 +136,8 @@ function SentAttachment({
         filename: file.name,
       }}
       onImageError={() => setFailed(true)}
+      {...(href === undefined || removed ? {} : { href })}
+      {...(detail === undefined ? {} : { detail })}
       note={
         removed
           ? "Removed"
