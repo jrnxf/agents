@@ -21,6 +21,7 @@ export type DotKind =
   | "solid"
   | "grey"
   | "ring"
+  | "queued"
 
 const dotClass: Record<DotKind, string> = {
   pass: "bg-pass-fill",
@@ -30,6 +31,7 @@ const dotClass: Record<DotKind, string> = {
   solid: "bg-foreground",
   grey: "bg-muted-foreground",
   ring: "border border-muted-foreground",
+  queued: "border border-live-dot",
 }
 
 /**

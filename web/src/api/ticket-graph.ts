@@ -12,7 +12,13 @@ import {
 } from "./tickets-view"
 
 /** The dot of a node. The legend names each one. */
-export type NodeMark = "ready" | "blocked" | "running" | "pr" | "attn"
+export type NodeMark =
+  | "ready"
+  | "blocked"
+  | "queued"
+  | "running"
+  | "pr"
+  | "attn"
 
 export type GraphNode = {
   n: number
@@ -116,7 +122,11 @@ function nodeOf(model: ListModel, n: number): GraphNode | null {
     n,
     title: t.title,
     kind: status.kind,
-    mark: markOf[status.kind],
+    // A claimed ticket whose run waits in the run queue does not run yet.
+    mark:
+      status.kind === "running" && run?.state === "queued"
+        ? "queued"
+        : markOf[status.kind],
     note: notes[status.kind],
     detail: [status.word, status.detail].filter(Boolean).join(": "),
     run:
