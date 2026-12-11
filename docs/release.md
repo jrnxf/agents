@@ -34,15 +34,17 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 6. Wait for the Check workflow on the merge commit. It must pass. If the release changes `relay/`, check that the Cloudflare build of `agents-relay` passed.
 7. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. The deploy must run `agents sandbox ensure` as the account of the service after the install and before the restart (step 5 of "The sandbox" in `docs/host.md`). It builds the sandbox image when the version of the Agent SDK or a file of `sandbox/` changed, and pulls a new proxy image, and does nothing otherwise. A run of an agent with a workspace fails at its start when the image does not fit the service. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
 
-## A change of the Agent SDK or of Bun
+## A change of the Agent SDK, of Bun or of the browser
 
-The sandbox image holds its own `claude` and its own Bun. Do these steps in the pull request that changes either version.
+The sandbox image holds its own `claude`, its own Bun and its own browser. Do these steps in the pull request that changes one of them.
 
 1. After a bump of `@anthropic-ai/claude-agent-sdk`, read the `version` in the `manifest.json` of the new SDK. That is the version of its bundled `claude`. When it changed, the service refuses each image that holds the old `claude`.
 2. Build the image again and check it. In this repository, run `bun platform/cli.ts sandbox ensure` as the account that runs the sandbox tests. It builds a new image when the `claude` version changed, and checks its labels.
 3. Read the label `agents.claude` of the new image, as step 6 of "The sandbox" in `docs/host.md` shows. It must equal the version of step 1.
 4. Run `bun run test:sandbox` and the two live checks of the coding agent (steps 2 and 3 of "Before the merge").
 5. After a bump of Bun in `package.json`, also change `BUN_VERSION` and `BUN_SHA256` in `sandbox/Containerfile`. `BUN_VERSION` is in two stages of that file. Take the checksum from the release page of that Bun version. No check finds a Bun version in the image that differs from `package.json`.
+6. To change `agent-browser`, change `AGENT_BROWSER_VERSION` in both stages of `sandbox/Containerfile` and `AGENT_BROWSER_SHA256` to the checksum of `agent-browser-linux-x64` of that GitHub release. To change the browser, change `CHROMIUM_VERSION` to the version of `chromium-headless-shell` at `DEBIAN_SNAPSHOT`. The build opens a page and takes a screenshot, so a browser that does not work fails it.
+7. Each change of a file of `sandbox/` needs a new build of the image on the host before the service restarts: `agents sandbox ensure` (step 5 of "The sandbox" in `docs/host.md`) builds it, with the check that `agents sandbox build` skips. The change that added the browser and `agent-browser` is one.
 
 ## The 7-day digest check
 

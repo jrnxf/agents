@@ -146,6 +146,10 @@ export function githubReadLines(agent: Agent): string[] {
     : []
 }
 
+/** The prompt line of the browser of the image (M4 6.12). */
+const BROWSER_LINE =
+  "The sandbox has a headless browser: `agent-browser open <url>` opens a page, `agent-browser snapshot -i` reads it as text, `agent-browser screenshot <file>` saves a screenshot (`--full` for the whole page), and `agent-browser set viewport <w> <h>` sets the size. A page of the project comes from its dev server on localhost in this sandbox."
+
 /** The run whose suggestion the owner started this run from (M4 6.16). */
 export type HandoffSource = { agentId: string; number: number }
 
@@ -202,6 +206,9 @@ export function sandboxPromptLines(
     agent.tools.some((tool) => tool.name === "pr.open")
       ? "`git push` does not work. Commit your work, then call pr.open: it sends the commits of the run."
       : "`git push` does not work, and no tool of this run sends commits.",
+    BROWSER_LINE,
+    // The line of chat.show follows the browser, and only for an agent with
+    // that tool.
     ...(agent.tools.some((tool) => tool.name === "chat.show")
       ? [
           "When the owner asks to see something, such as a screenshot, a chart or a log, save it as a file under /work and show it with chat.show.",
