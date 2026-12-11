@@ -163,7 +163,8 @@ export type LogBytes = { from: number; bytes: Uint8Array }
 
 /** One container or volume with the prefix of the platform, for the sweeper. */
 export type SandboxEntry = {
-  kind: "container" | "volume"
+  /** `scratch`: the volume of `/tmp`, which goes with the container. */
+  kind: "container" | "volume" | "scratch"
   runId: string
   createdAt: Date
 }
@@ -256,9 +257,9 @@ export type Sandbox = {
    */
   copyVolume(fromRunId: string, toRunId: string, image: string): Promise<void>
   /**
-   * Deletes the container and keeps the volume, for a run that failed or was
-   * cancelled (M4 6.6). Every command of the run ends. Nothing to delete is
-   * not an error.
+   * Deletes the container and its scratch volume (`/tmp`), and keeps the
+   * volume, for a run that failed or was cancelled (M4 6.6). Every command of
+   * the run ends. Nothing to delete is not an error.
    */
   removeContainer(runId: string): Promise<void>
   /**
@@ -272,23 +273,27 @@ export type Sandbox = {
    */
   writeSkills(runId: string, files: readonly SkillSetFile[]): Promise<string>
   /**
-   * Deletes the container, the skill folder and the volume. Nothing to delete
-   * is not an error.
+   * Deletes the container, the scratch volume, the skill folder and the
+   * volume. Nothing to delete is not an error.
    */
   remove(runId: string): Promise<void>
   /**
-   * Each container and volume of this service instance, for the sweeper and
-   * the retry check. With `timeLimitMs`, as for `volumeBytes`.
+   * Each container, volume and scratch volume of this service instance, for
+   * the sweeper and the retry check. With `timeLimitMs`, as for
+   * `volumeBytes`.
    */
   list(options?: { timeLimitMs?: number }): Promise<SandboxEntry[]>
   /**
-   * The bytes that the volume of a run holds on the disk, for its disk limit
-   * (M4 6.9). The volume needs no container. With `timeLimitMs`, for a caller
-   * that must not wait, a read that takes longer is killed and fails.
+   * The bytes that the volume of a run holds on the disk. The volume needs
+   * no container. With `scratch`, for the disk limit (M4 6.9), the scratch
+   * volume (`/tmp`) counts too, when the run has one: a copy for a retry
+   * takes only the volume, so its size check leaves `scratch` off. With
+   * `timeLimitMs`, for a caller that must not wait, a read that takes longer
+   * is killed and fails.
    */
   volumeBytes(
     runId: string,
-    options?: { timeLimitMs?: number },
+    options?: { timeLimitMs?: number; scratch?: boolean },
   ): Promise<number>
   /**
    * The memory of the running container of a run, from its control group,
@@ -391,6 +396,18 @@ export function hasInstance(
 /** The name of the container and of the volume of a run. */
 export function sandboxName(runId: string): string {
   return `${SANDBOX_PREFIX}${runId}`
+}
+
+/**
+ * The prefix of the scratch volume of a run, which the container mounts at
+ * `/tmp` (M4 6.1). It differs from `SANDBOX_PREFIX`, so a scratch volume is
+ * never taken for the volume of another run.
+ */
+export const SCRATCH_PREFIX = "agents-scratch-"
+
+/** The name of the scratch volume of a run. */
+export function scratchName(runId: string): string {
+  return `${SCRATCH_PREFIX}${runId}`
 }
 
 export class SandboxError extends Error {
