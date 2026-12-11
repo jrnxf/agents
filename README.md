@@ -208,7 +208,7 @@ The `runs` commands call the HTTP API of the service, so the service must run. T
 ```
 
 - `start`, `retry` and `follow-up` print the new run. With `--wait` they follow it to its end, as `watch` does.
-- `watch` and `--wait` exit with 0 when the run succeeds, and with 1 when it fails or is cancelled. They exit with 2 when the run waits for your approval: answer it in the console, then run `watch` again. With `--timeout <seconds>` they exit with 3 when that time passes, and the run goes on. A queued run that a budget holds does not end by itself, so a script must set `--timeout`.
+- `watch` and `--wait` exit with 0 when the run succeeds, and with 1 when it fails or is cancelled. They exit with 2 when the run waits for your approval: answer it in the console, then run `watch` again. With `--timeout <seconds>` they exit with 3 when that time passes, and the run goes on. A queued run that a budget holds does not end by itself, and neither does a run that waits for a free slot after your answer, so a script must set `--timeout`.
 - `show` prints the run and its transcript so far. A long tool result is cut. `--json` has all of it.
 - Each command takes `--json`, which prints one JSON value per line, and `--url <origin>`. With no `--url`, the command calls the service at `LISTEN_HOST` and `LISTEN_PORT`, by default `http://127.0.0.1:3000`.
 
@@ -241,8 +241,8 @@ Add it to the MCP config of your client, for example `.mcp.json` in your project
 | Service | `usage_show`, `machine_show`, `repository_list`, `repository_workflows` |
 | Owner controls, only with `--owner-controls` | `approval_answer`, `run_budget_override`, `ticket_list_answer`, `ticket_card_answer`, `ticket_claim_retry`, `ticket_claim_release`, `repository_network_set` |
 
-- `run_wait` always returns. It returns the answer of the agent when the run ends, `waiting` when the run waits for you to answer an approval, and `timeout` after `timeoutSeconds` (45 by default, 300 at most). The run goes on after a timeout. `run_start`, `run_retry` and `run_follow_up` take `wait` to do the same in one call.
-- A long transcript or tool output is cut, and the result says so. `run_show` with a `step` gives one step in full.
+- `run_wait` always returns. It returns the answer of the agent when the run ends, `waiting` when the run waits for you to answer an approval, and `timeout` after `timeoutSeconds` (45 by default, 300 at most). The run goes on after a timeout. After your answer, a run can stay in the waiting state until the service has a free slot for it: `run_wait` then returns `timeout`, not `waiting`. `run_start`, `run_retry` and `run_follow_up` take `wait` to do the same in one call.
+- A long transcript or tool output is cut, and the result says so. `run_show` with a `step` gives one step in full. A long list (`agent_list`, `schedule_list`, `repository_list`, `usage_show`, `approval_list`) comes in parts: each part names the `offset` of the next one.
 - Your answer to an approval, and the other owner controls, are how you gate a risky step. A session that can give these answers to itself removes that gate. So the server adds those tools only when you start it with `--owner-controls`. Without the flag, a session can read an approval but not answer it: you answer it in the console.
 
 ## Two payment pools
