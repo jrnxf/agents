@@ -209,7 +209,10 @@ The `runs` commands call the HTTP API of the service, so the service must run. T
 - `start`, `retry` and `follow-up` print the new run. With `--wait` they follow it to its end, as `watch` does.
 - `watch` and `--wait` exit with 0 when the run succeeds, and with 1 when it fails or is cancelled. They exit with 2 when the run waits for your approval: answer it in the console, then run `watch` again. With `--timeout <seconds>` they exit with 3 when that time passes, and the run goes on. A queued run that a budget holds does not end by itself, so a script must set `--timeout`.
 - `show` prints the run and its transcript so far. A long tool result is cut. `--json` has all of it.
-- Each command takes `--json`, which prints one JSON value per line, and `--url <origin>`. With no `--url`, the command calls the service at `LISTEN_HOST` and `LISTEN_PORT`, by default `http://127.0.0.1:3000`.
+- Each command takes `--json`, which prints one JSON value per line, and `--url <origin>`. With no `--url`, the command calls the origin in `AGENTS_URL`. With neither, it calls the service at `LISTEN_HOST` and `LISTEN_PORT`, by default `http://127.0.0.1:3000`.
+- On another machine, give `--url` or `AGENTS_URL` the address of the console, such as `https://agents.example.com`. The service takes a state-changing request only from its own origin, and the command sends that origin, so the address must be the `PUBLIC_ORIGIN` of the service.
+- The `runs` commands import no npm package. Another machine can run them from a copy of `package.json`, `tsconfig.json`, `platform/` and `chat/` with `bun --no-install platform/cli.ts runs ...`, with no `bun install`. A test keeps it so.
+- [`skills/agents-runs`](skills/agents-runs/SKILL.md) is a skill that tells a coding agent how to hand work to an agent with these commands.
 
 ## Two payment pools
 
