@@ -54,7 +54,14 @@ export type Run = {
   n: number
   status: RunStatus
   title: string
-  trigger: "Manual" | "Schedule" | "Webhook" | "Retry" | "Ticket" | "Follow-up"
+  trigger:
+    | "Manual"
+    | "Schedule"
+    | "Webhook"
+    | "Retry"
+    | "Ticket"
+    | "Follow-up"
+    | "Reminder"
   started: string
   dur: string
   cost: string
@@ -214,6 +221,7 @@ const TRIGGER_WORD: Record<ApiRun["trigger"]["kind"], Run["trigger"]> = {
   retry: "Retry",
   ticket: "Ticket",
   followup: "Follow-up",
+  reminder: "Reminder",
 }
 
 export function toViewRun(run: ApiRun, nowMs: number = Date.now()): Run {

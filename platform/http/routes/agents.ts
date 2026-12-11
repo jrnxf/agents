@@ -129,6 +129,8 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
           trigger.repositories === null ? null : [...trigger.repositories],
         openPullRequestsWithoutCard: [...trigger.openPullRequestsWithoutCard],
       }
+    case "reminder":
+      return { kind: "reminder", checksInput: trigger.input !== undefined }
   }
 }
 
