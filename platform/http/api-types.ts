@@ -415,6 +415,7 @@ export type ApiLimitRecord = {
     | "sandbox_disk"
     | "run_memory"
     | "sandbox_memory"
+    | "host_memory"
     | "free_disk"
   scope: "run" | "agent" | "pool" | "account" | "host"
   // True for the limit that holds or failed the run. Else context, such as
@@ -524,6 +525,15 @@ export type ApiRunWorkspace = {
   // The network level of the last start of the sandbox (M4 6.15). Null
   // before the first start.
   network: ApiNetworkLevel | null
+  // The memory of the sandbox, read before its container stops or goes
+  // (migration 0059). `kills` counts each process that the kernel killed for
+  // memory, also a command that left claude alive. Null before the first
+  // read: a live run that has not paused yet, or a row from before it.
+  memory: {
+    peakBytes: number | null
+    limitBytes: number | null
+    kills: number
+  } | null
 }
 
 export type ApiStep = {

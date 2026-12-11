@@ -53,6 +53,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rename,
   rm,
@@ -264,7 +265,9 @@ function podmanEnv(): Record<string, string> {
  * processors.
  */
 const READ_LIMITS = {
-  // One `cat` in the container, at the end of a failed run.
+  // One `podman container inspect` for the control group path, then a read
+  // of its files on the host: at a stream start, a tool result, a stop or a
+  // failed run.
   memoryMs: 10_000,
   imageToolsMs: 5_000,
   storageMs: 15_000,
@@ -407,6 +410,19 @@ function parseStatus(stdout: Uint8Array): CommandStatus {
     }
   }
   throw new Error(`The status script printed ${JSON.stringify(head)}.`)
+}
+
+/** Where the host mounts the control groups (cgroup v2). */
+const CGROUP_ROOT = "/sys/fs/cgroup"
+
+/**
+ * The byte count in a file of a control group. A kernel with no such file
+ * gives null, and so does `max` in memory.max, which is no limit.
+ */
+async function cgroupBytes(path: string): Promise<number | null> {
+  const text = await readFile(path, "utf8").catch(() => "")
+  const found = /^(\d+)$/.exec(text.trim())?.[1]
+  return found === undefined ? null : Number(found)
 }
 
 // The JSON list that a `podman ... ls --format json` prints, empty for no output.
@@ -1055,28 +1071,63 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       return (workKib + (tmp === null ? 0 : (sizes.get(tmp) ?? 0))) * 1024
     },
 
-    // The container has its own control group as the root of this folder,
-    // and each exec of the run is in it. `memory.peak` needs Linux 5.19.
+    // The control group of the container, read on the host, so no process
+    // of the sandbox can change the answer. crun puts the memory limit on the
+    // scope of the container and again on the group `container` below it,
+    // which is all that a read inside the container sees. At the limit the
+    // kernel can count the `oom` on the scope alone (seen with crun 1.21 on
+    // Linux 7.0), so only the scope tells a kill at the limit from a kill of
+    // a parent group or the host. `memory.peak` needs Linux 5.19.
     async memory(runId) {
-      const result = await ok(
+      const found = await ok(
         runId,
         [
-          "exec",
+          "container",
+          "inspect",
+          "--format",
+          "{{.State.Running}} {{.State.CgroupPath}}",
           sandboxName(runId),
-          "sh",
-          "-c",
-          "cat /sys/fs/cgroup/memory.events; echo; cat /sys/fs/cgroup/memory.peak 2>/dev/null",
         ],
         { timeLimitMs: readLimits.memoryMs },
       )
-      const [events = "", peak = ""] = new TextDecoder()
-        .decode(result.stdout)
-        .split("\n\n")
+      const [running, path = ""] = new TextDecoder()
+        .decode(found.stdout)
+        .trim()
+        .split(" ")
+      if (running !== "true") {
+        throw new SandboxError(
+          "stopped",
+          `The sandbox of run ${runId} is stopped.`,
+        )
+      }
+      if (!path.startsWith("/") || path.split("/").includes("..")) {
+        throw new Error(
+          `The control group of the sandbox of run ${runId} is not known: ${JSON.stringify(path)}.`,
+        )
+      }
+      const dir = join(CGROUP_ROOT, path)
+      // The scope goes away when the container stops after the inspect.
+      const events = await readFile(join(dir, "memory.events"), "utf8").catch(
+        (error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+          throw new SandboxError(
+            "stopped",
+            `The sandbox of run ${runId} is stopped.`,
+          )
+        },
+      )
       const kills = /^oom_kill (\d+)$/m.exec(events)?.[1]
-      if (kills === undefined) fail(runId, "exec cat memory.events", result)
+      const ooms = /^oom (\d+)$/m.exec(events)?.[1]
+      if (kills === undefined || ooms === undefined) {
+        throw new Error(
+          `The memory events of the sandbox of run ${runId} have no OOM counts.`,
+        )
+      }
       return {
         oomKills: Number(kills),
-        peakBytes: /^\d+$/.test(peak.trim()) ? Number(peak.trim()) : null,
+        ooms: Number(ooms),
+        peakBytes: await cgroupBytes(join(dir, "memory.peak")),
+        limitBytes: await cgroupBytes(join(dir, "memory.max")),
       }
     },
 

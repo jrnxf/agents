@@ -232,6 +232,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
                   copy: await copyOf(run, row, late.promise),
                   repository: row.repository,
                   network: row.network,
+                  memory: row.memory,
                 },
         }
       }),
