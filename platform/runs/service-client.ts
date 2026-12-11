@@ -1,6 +1,5 @@
 // A client of the HTTP API of the service that runs now. The `agents runs`
-// commands and the `agents mcp` server use it, so they open no database and
-// load no agents folder.
+// commands use it, so they open no database and load no agents folder.
 
 import type { ApiError, ApiRun } from "../http/api-types"
 
