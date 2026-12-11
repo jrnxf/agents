@@ -361,3 +361,50 @@ test("the Tickets card keeps a refused spec close until it settles, and drops a 
     refused,
   ])
 })
+
+test("a comment whose store fails is not posted again at the next tick", async () => {
+  const id = await closedList(130)
+  // The store of `commented` after the comment fails once, as a database
+  // blip does. A sequence is not rolled back with the failed update.
+  await db.query(`
+    CREATE SEQUENCE spec_130_store;
+    CREATE FUNCTION spec_130_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.spec_close_state = 'commented' AND NEW.spec_close_note IS NULL
+        AND nextval('spec_130_store') = 1 THEN
+        RAISE EXCEPTION 'the store failed';
+      END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER spec_130_fail BEFORE UPDATE ON ticket_lists
+      FOR EACH ROW WHEN (NEW.spec_issue = 130) EXECUTE FUNCTION spec_130_fail();
+  `)
+  try {
+    const specs = { 130: { subIssues: [done(131, 141)] } }
+    const github = settle(specs)
+    const client = createGitHubSpecClient(fakeSpecGraphQL(specs), github.client)
+    // The comment goes through, then GitHub answers 500 to the close.
+    await settleSpecs({
+      db,
+      github: {
+        ...client,
+        comment: async (repository, number, body) => {
+          await client.comment(repository, number, body)
+          github.answer.status = 500
+        },
+      },
+      log: () => {},
+    }).catch(() => {})
+    github.answer.status = 200
+    await github.run()
+
+    expect(kinds(github.calls).filter((k) => k === "comment")).toHaveLength(1)
+    expect((await getTicketList(db, id))?.specClose).toBe("closed")
+  } finally {
+    await db.query(`
+      DROP TRIGGER spec_130_fail ON ticket_lists;
+      DROP FUNCTION spec_130_fail();
+      DROP SEQUENCE spec_130_store;
+    `)
+  }
+})

@@ -178,9 +178,13 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
     return
   }
 
+  // True once the comment is on the spec, so a failure after it never
+  // stores a state that posts the comment again.
+  let commented = list.specClose === "commented"
   try {
-    if (list.specClose !== "commented") {
+    if (!commented) {
       await github.comment(repository, specIssue, closeComment(spec))
+      commented = true
       await store(deps, list, "commented", null)
       list = {
         ...list,
@@ -199,13 +203,9 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
     const message = denied
       ? permissionMessage(specIssue)
       : writeFailedMessage(specIssue, error)
-    await store(
-      deps,
-      list,
-      list.specClose === "commented" ? "commented" : "blocked",
-      message,
-      { failure: denied ? "denied" : "failed" },
-    )
+    await store(deps, list, commented ? "commented" : "blocked", message, {
+      failure: denied ? "denied" : "failed",
+    })
     // The next ticks try again, so say it once. The log has the repository
     // and the full error.
     if (list.specCloseNote !== message) {
