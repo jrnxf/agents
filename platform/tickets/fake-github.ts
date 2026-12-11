@@ -218,7 +218,12 @@ export type FakeSubIssue = {
   pullRequest?: number
 }
 
-export type FakeSpec = { state?: "OPEN" | "CLOSED"; subIssues: FakeSubIssue[] }
+export type FakeSpec = {
+  state?: "OPEN" | "CLOSED"
+  subIssues: FakeSubIssue[]
+  /** The bodies of the comments on the spec, oldest first. */
+  comments?: string[]
+}
 
 /**
  * The GraphQL answer for the spec read of ./github, from fixtures by issue
@@ -271,6 +276,9 @@ export function fakeSpecGraphQL(
           repository: {
             issue: {
               state: fixture.state ?? "OPEN",
+              comments: {
+                nodes: (fixture.comments ?? []).map((body) => ({ body })),
+              },
               subIssues: { totalCount: nodes.length, nodes },
             },
           },

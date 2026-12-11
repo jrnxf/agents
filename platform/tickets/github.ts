@@ -688,8 +688,20 @@ export type SpecSubIssue = {
   pullRequest: { number: number; url: string; title: string } | null
 }
 
+/**
+ * The fixed line at the end of the comment of the service on a spec. A read
+ * finds it, so a comment whose write failed but reached GitHub is not posted
+ * twice.
+ */
+export const specCommentMarker = "<!-- agents:spec-close -->"
+
+/** The last comments of a spec that the read looks at for the marker. */
+export const specCommentPage = 50
+
 export type SpecRead = {
   state: "OPEN" | "CLOSED"
+  /** The comment of the service (with `specCommentMarker`) is on the spec. */
+  commented: boolean
   subIssues: SpecSubIssue[]
   /** The spec has more sub-issues than the read looked at. */
   truncated: boolean
@@ -733,6 +745,7 @@ const specQuery = `query Spec($owner: String!, $name: String!, $n: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $n) {
       state
+      comments(last: ${specCommentPage}) { nodes { body } }
       subIssues(first: ${specSubIssuePage}) {
         totalCount
         nodes {
@@ -755,6 +768,7 @@ const specQuery = `query Spec($owner: String!, $name: String!, $n: Int!) {
 
 type RawSpec = {
   state: "OPEN" | "CLOSED"
+  comments?: { nodes?: ({ body?: string } | null)[] } | null
   subIssues: {
     totalCount: number
     nodes: ({
@@ -825,6 +839,9 @@ export function createGitHubSpecClient(
       const nodes = issue.subIssues?.nodes ?? []
       return {
         state: issue.state,
+        commented: (issue.comments?.nodes ?? []).some(
+          (node) => node?.body?.includes(specCommentMarker) === true,
+        ),
         truncated: (issue.subIssues?.totalCount ?? 0) > nodes.length,
         subIssues: nodes.flatMap((node): SpecSubIssue[] => {
           if (node === null) return []
