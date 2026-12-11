@@ -323,6 +323,17 @@ test("a write that GitHub fails with a 500 keeps the spec open with a note for t
 test("a second list of a spec that the service closed through the first list does not say that someone else closed it", async () => {
   const first = await closedList(100)
   const second = await closedList(100)
+  // The service stores its close in milliseconds, and Postgres keeps the close
+  // of a list in microseconds. In one millisecond, the close of the second
+  // list can sort after the service close, so the lists close 1s apart first.
+  await db.query(
+    "UPDATE ticket_lists SET closed_at = now() - interval '2 seconds' WHERE id = $1",
+    [first],
+  )
+  await db.query(
+    "UPDATE ticket_lists SET closed_at = now() - interval '1 second' WHERE id = $1",
+    [second],
+  )
   const specs: Record<number, FakeSpec> = {
     100: { subIssues: [done(101, 111)] },
   }

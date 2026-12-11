@@ -28,6 +28,7 @@ import {
   useAnswerTicketCard,
   useAnswerTicketList,
   useTicketClaimAnswer,
+  useTicketPause,
 } from "@/api/queries"
 import { modelLabel } from "@/api/run-pick"
 import {
@@ -223,6 +224,7 @@ const dotOf: Record<Kind, DotKind> = {
   asking: "attn",
   ready: "todo",
   waiting: "wait",
+  paused: "wait",
   human: "attn",
   changed: "now",
   held: "later",
@@ -1245,6 +1247,53 @@ export function HumanActions({
           ? `Attempt ${next} starts on a new branch, one step stronger than attempt ${claim.attempt}.`
           : `Attempt ${next} starts on a new branch.`}{" "}
         Release ends the ticket for good.
+      </p>
+    </div>
+  )
+}
+
+/**
+ * Pause or Resume of a ticket with no claim (ticket loop spec 5.2). The
+ * approval makes a ticket ready, so this is how the owner holds one back.
+ * The pause holds only until the dispatcher claims the ticket.
+ */
+export function PauseActions({
+  t,
+  className,
+}: {
+  t: ApiTicket
+  className?: string
+}) {
+  const { model, phone } = useCard()
+  const pause = useTicketPause()
+  if (t.claim !== null) return null
+  const paused = t.pausedAt !== null
+  return (
+    <div className={className}>
+      <Button
+        size={phone ? "default" : "sm"}
+        variant="outline"
+        className={cn(phone && "w-full")}
+        disabled={pause.isPending}
+        onClick={() =>
+          pause.mutate({
+            listId: model.list.id,
+            issue: t.number,
+            paused: !paused,
+          })
+        }
+      >
+        {paused ? `Resume #${t.number}` : `Pause #${t.number}`}
+      </Button>
+      {pause.error && (
+        <p role="alert" className="mt-2 text-xs leading-5 text-destructive">
+          {pause.error.message}
+        </p>
+      )}
+      <p className="mt-2 text-xs leading-5 text-muted-foreground">
+        {paused
+          ? "Resume lets the dispatcher start it at its next tick."
+          : "A paused ticket does not start. Its dependents wait on it."}
       </p>
     </div>
   )
