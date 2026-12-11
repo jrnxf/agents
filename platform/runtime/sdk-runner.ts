@@ -503,6 +503,7 @@ function launch(
         ...(attachments === undefined ? {} : { attachments }),
       }))
 
+  let childExitCode: number | null = null
   const outcomeBase = () => ({
     sessionId,
     mapperState: mapper.state(),
@@ -586,7 +587,21 @@ function launch(
             sourceEnv: deps.sourceEnv,
             sessionStore: deps.sessionStore,
           })
-        : buildSandboxQueryOptions({ ...common, container })),
+        : buildSandboxQueryOptions({
+            ...common,
+            // The exit code of `claude` is a fact of a failed process: the
+            // error of the SDK holds it only as text.
+            container: {
+              ...container,
+              attach: (command, attachOptions) => {
+                const child = container.attach(command, attachOptions)
+                child.once("exit", (code) => {
+                  childExitCode = code
+                })
+                return child
+              },
+            },
+          })),
       ...(resume
         ? {
             resume: resume.sessionId,
@@ -864,6 +879,7 @@ function launch(
             kind: "process",
             message: `The child failed: ${firstLine(thrown)}`,
             detail: thrownDetail,
+            exitCode: childExitCode,
           }
         : failure,
       interrupted,
@@ -871,6 +887,7 @@ function launch(
       deferred,
       thrown: thrown === null ? null : firstLine(thrown),
       thrownDetail,
+      childExitCode,
     })
   })
 

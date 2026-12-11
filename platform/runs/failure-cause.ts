@@ -44,6 +44,7 @@ export type LimitName =
   | "run_spend"
   | "run_time"
   | "sandbox_disk"
+  | "run_memory"
   | "sandbox_memory"
   | "free_disk"
 
@@ -109,6 +110,9 @@ const settingsOf: Record<LimitName, LimitSetting[]> = {
   sandbox_disk: [
     { key: "workspace.limits.diskGb", where: "agent", change: "raise" },
   ],
+  run_memory: [
+    { key: "workspace.limits.memoryMb", where: "agent", change: "raise" },
+  ],
   sandbox_memory: [
     { key: "workspace.limits.memoryMb", where: "agent", change: "lower" },
     { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "raise" },
@@ -127,6 +131,7 @@ const scopeOf: Record<LimitName, LimitScope> = {
   run_spend: "run",
   run_time: "run",
   sandbox_disk: "run",
+  run_memory: "run",
   sandbox_memory: "host",
   free_disk: "host",
 }
@@ -313,18 +318,24 @@ export function factsOf(cause: FailureCause): FailureFacts {
   }
 }
 
+const runLimitUnits = {
+  run_time: "minutes",
+  sandbox_disk: "gb",
+  run_memory: "mb",
+  run_spend: "usd",
+} as const
+
 /**
  * The facts of a limit of the run that failed it: the time limit (a limit
- * of the service), the disk limit of the sandbox, or the spend cap (the
- * proxy record gives the layer of that one).
+ * of the service), the disk limit or the memory limit of the sandbox, or
+ * the spend cap (the proxy record gives the layer of that one).
  */
 export function runLimitFacts(
-  limit: "run_time" | "sandbox_disk" | "run_spend",
+  limit: keyof typeof runLimitUnits,
   max: number | null,
   used: number | null,
 ): CauseFacts {
-  const unit =
-    limit === "run_time" ? "minutes" : limit === "sandbox_disk" ? "gb" : "usd"
+  const unit = runLimitUnits[limit]
   const record = limitRecord(limit, { held: true, used, max, unit })
   if (limit === "run_spend") return { limits: [record] }
   return {

@@ -72,9 +72,7 @@ test("text shows while the model writes it", async ({ page, request }) => {
     timeout: 25_000,
   })
   await expect(text).toHaveText(finalText())
-  await expect(
-    page.locator("[data-slot=run-header]").getByText("Run finished"),
-  ).toBeVisible()
+  await expect(page.locator("[data-slot=run-facts]")).toContainText("Finished")
 })
 
 test("a reload in the middle of a turn keeps the transcript", async ({
