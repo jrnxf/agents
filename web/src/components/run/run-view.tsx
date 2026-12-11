@@ -13,6 +13,7 @@ import {
   RotateCcwIcon,
   SquareIcon,
 } from "lucide-react"
+import * as React from "react"
 
 import { SandboxChip, sandboxOf } from "./chat-parts"
 import { Composer } from "./composer"
@@ -62,7 +63,7 @@ import { CallSheetProvider } from "@/components/chat/call-sheet"
 import { type Outgoing } from "@/components/chat/transcript"
 import { HandoffButton } from "@/components/handoff-dialog"
 import { SidebarButton } from "@/components/page"
-import { ChangesReview } from "@/components/review/changes-review"
+import { ChangesReviewDialog } from "@/components/review/changes-review"
 import { ReviewProvider, useReview } from "@/components/review/review-state"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Collapsible } from "@/components/ui/collapsible"
@@ -489,16 +490,19 @@ function RunViewInner({
   const thinking = state === "running" && view.openStep === null && !view.ended
   const thinkingSince = thinking ? idleSince(view) : null
 
-  // The review of the changed files of a call takes the whole page. The
-  // chat stays laid out behind it, so it keeps its scroll spot.
+  // The review of the changed files of a call opens in a dialog over the
+  // chat. The last review stays in place while the dialog fades out.
   const review = useReview()
   const controls = useRunControls()
+  const [lastReview, setLastReview] = React.useState<string | null>(null)
+  if (review.open !== null && review.open !== lastReview) {
+    setLastReview(review.open)
+  }
+  const shown = review.open ?? lastReview
   const reviewed =
-    review.open === null
+    shown === null
       ? null
-      : (view.steps.find((s) => s.approval?.id === review.open)?.approval ??
-        null)
-  const reviewing = reviewed?.id != null && reviewed.changes !== null
+      : (view.steps.find((s) => s.approval?.id === shown)?.approval ?? null)
 
   return (
     <div
@@ -511,13 +515,7 @@ function RunViewInner({
         className,
       )}
     >
-      <div
-        inert={reviewing}
-        className={cn(
-          "flex min-h-0 min-w-0 flex-1 flex-col",
-          reviewing && "invisible",
-        )}
-      >
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <RunHeader
           run={run}
           title={threadTitle}
@@ -601,27 +599,26 @@ function RunViewInner({
           </div>
         )}
       </div>
-      {reviewing && reviewed?.id != null && reviewed.changes !== null && (
-        <div className="absolute inset-0 z-30">
-          <ChangesReview
-            key={reviewed.id}
-            approvalId={reviewed.id}
-            summary={reviewed.changes}
-            answer={
-              reviewed.state === "pending" && state === "waiting"
-                ? {
-                    busy: controls.answering !== null,
-                    onAnswer: (decision) => {
-                      if (reviewed.id === null) return
-                      controls.answer(reviewed.id, decision)
-                      review.setOpen(null)
-                    },
-                  }
-                : null
-            }
-            onClose={() => review.setOpen(null)}
-          />
-        </div>
+      {reviewed?.id != null && reviewed.changes !== null && (
+        <ChangesReviewDialog
+          key={reviewed.id}
+          open={review.open === reviewed.id}
+          approvalId={reviewed.id}
+          summary={reviewed.changes}
+          answer={
+            reviewed.state === "pending" && state === "waiting"
+              ? {
+                  busy: controls.answering !== null,
+                  onAnswer: (decision) => {
+                    if (reviewed.id === null) return
+                    controls.answer(reviewed.id, decision)
+                    review.setOpen(null)
+                  },
+                }
+              : null
+          }
+          onClose={() => review.setOpen(null)}
+        />
       )}
     </div>
   )

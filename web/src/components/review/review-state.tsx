@@ -17,18 +17,21 @@ const NO_MARKS: FileMarks = {
 }
 
 type ReviewState = {
-  /** The approval whose review takes the page, or null for the chat. */
+  /** The approval whose review is open in the dialog, or null for the chat. */
   open: string | null
   setOpen: (approvalId: string | null) => void
   marks: (approvalId: string) => FileMarks
   update: (approvalId: string, change: (marks: FileMarks) => FileMarks) => void
+  /** The scroll spot of the files of a review, so it opens again at the same spot. */
+  scroll: (approvalId: string) => number
+  setScroll: (approvalId: string, top: number) => void
 }
 
 const ReviewContext = React.createContext<ReviewState | null>(null)
 
 /**
  * The review of the changed files of an approval. The card and the review
- * page read one state, so the card counts the files that the page marked.
+ * dialog read one state, so the card counts the files that the dialog marked.
  * It lives as long as the run page, and a reload starts it again.
  */
 export function ReviewProvider({ children }: { children: React.ReactNode }) {
@@ -36,10 +39,15 @@ export function ReviewProvider({ children }: { children: React.ReactNode }) {
   const [all, setAll] = React.useState<ReadonlyMap<string, FileMarks>>(
     new Map(),
   )
+  // The scroll spot changes on each frame of a scroll, and no view shows it,
+  // so it lives in a ref and does not render the run page again.
+  const scrolls = React.useRef(new Map<string, number>())
   const value = React.useMemo<ReviewState>(
     () => ({
       open,
       setOpen,
+      scroll: (approvalId) => scrolls.current.get(approvalId) ?? 0,
+      setScroll: (approvalId, top) => scrolls.current.set(approvalId, top),
       marks: (approvalId) => all.get(approvalId) ?? NO_MARKS,
       update: (approvalId, change) =>
         setAll((before) =>
