@@ -301,8 +301,8 @@ export type Sandbox = {
   /**
    * Sets the memory limit of the pool of all sandboxes, and checks that the
    * kernel holds it. Null when it holds, else why not, as one line for the
-   * log. The service calls it at its start. Each create sets it too, and
-   * fails when it does not hold.
+   * log. The service calls it at its start. Each create and each start
+   * set it too, and fail when it does not hold.
    */
   poolProblem(): Promise<string | null>
   /**

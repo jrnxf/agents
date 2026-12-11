@@ -10,8 +10,8 @@
 // `--cgroup-parent=<slice>` in a scope under that slice, and its conmon in a
 // scope beside it. systemd owns the attributes of its units, so the limit
 // goes through `systemctl --user set-property`, not a write to memory.max.
-// `--runtime` keeps the setting in /run: each start of the service, and each
-// new container, sets it again from the config.
+// `--runtime` keeps the setting in /run: each start of the service, each
+// new container and each start of a container set it again from the config.
 
 import { readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
