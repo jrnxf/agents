@@ -293,10 +293,11 @@ async function readItems(
   return rows.map(toItemRow)
 }
 
-// Closes the lists of a repository in one state, with no answer.
+// Closes the lists of one spec in one state, with no answer. The lists of
+// the other specs of the repository stay open.
 async function closeLists(
   tx: Orm,
-  repository: string,
+  spec: { repository: string; specIssue: number },
   state: "pending" | "approved",
 ): Promise<void> {
   await run(
@@ -309,7 +310,8 @@ async function closeLists(
       })
       .where(
         and(
-          eq(ticketLists.repository, repository),
+          eq(ticketLists.repository, spec.repository),
+          eq(ticketLists.specIssue, spec.specIssue),
           eq(ticketLists.state, state),
         ),
       ),
@@ -336,8 +338,9 @@ async function hasRunningClaim(orm: Orm): Promise<boolean> {
 
 /**
  * Stores a `pending` list with its pinned tickets, in one transaction. A
- * pending list of the same repository closes with no answer: the newer list
- * replaces it, so the owner never answers a list that is out of date.
+ * pending list of the same spec closes with no answer: the newer list
+ * replaces it, so the owner never answers a list that is out of date. A
+ * pending list of another spec stays.
  */
 export async function insertTicketList(
   db: Db,
@@ -350,7 +353,7 @@ export async function insertTicketList(
     const tx = ormOf(client)
     // The lock keeps the close of the older list and an answer to it apart.
     await takeLoopLock(client)
-    await closeLists(tx, list.repository, "pending")
+    await closeLists(tx, list, "pending")
     const [row] = await run(
       tx
         .insert(ticketLists)
@@ -463,8 +466,8 @@ export async function getTicketList(
 }
 
 /**
- * The pending list that the service proposed for a spec, or null. A
- * repository has one pending list at most.
+ * The pending list that the service proposed for a spec, or null. A spec
+ * has one pending list at most.
  */
 export async function pendingServiceList(
   db: Db,
@@ -606,7 +609,7 @@ async function itemsOf(
 /**
  * The newest lists first, with their tickets. The limit leaves out only
  * denied and closed lists: a pending or approved list always shows, and a
- * repository has at most one of each.
+ * spec has at most one of each.
  */
 export async function listTicketLists(
   db: Db,
@@ -726,9 +729,10 @@ function keptProblem(
 /**
  * Approves or denies a pending list (spec 5.1). The answer must name the
  * version of the list. An approval closes the approved list of the same
- * repository first: a repository has one open list. The claims of the closed
- * list stay, so a ticket it claimed gets no second run. An approval that
- * names its tickets cancels the others in the same transaction.
+ * spec first: a spec has one open list. The approved lists of the other
+ * specs of the repository stay. The claims of the closed list stay, so a
+ * ticket it claimed gets no second run. An approval that names its tickets
+ * cancels the others in the same transaction.
  */
 export async function answerTicketList(
   db: Db,
@@ -812,7 +816,7 @@ export async function answerTicketList(
           )
         }
       }
-      await closeLists(tx, row.repository, "approved")
+      await closeLists(tx, row, "approved")
       // now() is the start time of the transaction, so a left-out ticket has
       // its cancel time equal to the answer time of the list.
       if (leftOut.length > 0) {

@@ -589,3 +589,48 @@ async function waitFor<T>(check: () => Promise<T | undefined>): Promise<T> {
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
 }
+
+// Bug: the owner labels a second spec while the list of the first one is
+// open. The service waits for the first list to end, with no word to the
+// owner, and a stuck ticket there holds the second spec for good.
+test("a second labeled spec gets its own list while the list of another spec is approved", async () => {
+  const first = await insertTicketList(db, {
+    repository: "acme/shop",
+    specIssue: 1,
+    items: [
+      {
+        issueNumber: 2,
+        nodeId: "I_2",
+        title: "Ticket 2",
+        body: "Do the thing.",
+        blockedBy: [],
+      },
+    ],
+  })
+  const approved = await answerTicketList(db, {
+    listId: first.id,
+    answer: "approve",
+    version: first.version,
+  })
+  expect(approved.answered).toBe(true)
+
+  const github: Record<number, FakeIssue> = {
+    1: spec([2]),
+    2: {},
+    5: spec([6]),
+    6: {},
+  }
+  const pushes: Notification[] = []
+  for (const _ of [1, 2]) await tick([ticketAgent], github, pushes)
+  const third = await tick([ticketAgent], github, pushes)
+  expect(third.watch.proposed.map((list) => list.specIssue)).toEqual([5])
+
+  const lists = await listTicketLists(db)
+  expect(lists.map((list) => [list.specIssue, list.state]).toSorted()).toEqual([
+    [1, "approved"],
+    [5, "pending"],
+  ])
+  expect(pushes.map((push) => push.title)).toEqual([
+    "Approve 1 ticket for acme/shop?",
+  ])
+})
