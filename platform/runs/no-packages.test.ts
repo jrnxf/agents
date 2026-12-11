@@ -1,8 +1,10 @@
 // A machine that is not the service host (the owner's laptop, a coding
 // session elsewhere) installs the agents command as a copy of the source with
-// no node_modules, and names the service with AGENTS_URL. The bug this guards:
-// an npm import in the path of `agents runs` makes that install fail with
-// "Cannot find package", or the command ignores AGENTS_URL and calls loopback.
+// no node_modules, and names the service with AGENTS_URL. The bugs this
+// guards: an npm import in the path of a client command (`agents runs`,
+// `agents tickets`) makes that install fail with "Cannot find package", or
+// the command ignores AGENTS_URL and calls loopback. A host command there
+// must say that it needs the service's own install, not crash on a package.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { cpSync, mkdtempSync, rmSync } from "node:fs"
@@ -24,7 +26,21 @@ afterAll(() => {
   rmSync(copy, { recursive: true, force: true })
 })
 
-test("agents runs works from a copy with no node_modules, at AGENTS_URL", async () => {
+async function run(args: string[], url: string) {
+  const child = Bun.spawn(["bun", "--no-install", "platform/cli.ts", ...args], {
+    cwd: copy,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, AGENTS_URL: url },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [code, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stderr).text(),
+  ])
+  return { args, code, stderr }
+}
+
+test("the client commands work from a copy with no node_modules, at AGENTS_URL", async () => {
   const paths: string[] = []
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -37,27 +53,25 @@ test("agents runs works from a copy with no node_modules, at AGENTS_URL", async 
       )
     },
   })
+  const url = `http://127.0.0.1:${server.port}`
   try {
-    const child = Bun.spawn(
-      ["bun", "--no-install", "platform/cli.ts", "runs", "list"],
-      {
-        cwd: copy,
-        env: {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
-          AGENTS_URL: `http://127.0.0.1:${server.port}`,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    )
-    const [code, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stderr).text(),
-    ])
-    expect(stderr).toContain("The test service answered.")
-    expect(code).toBe(1)
-    expect(paths.length).toBeGreaterThan(0)
+    for (const args of [
+      ["runs", "list"],
+      ["tickets", "list"],
+    ]) {
+      expect(await run(args, url)).toEqual({
+        args,
+        code: 1,
+        stderr: expect.stringContaining("The test service answered."),
+      })
+    }
+    expect(paths).toEqual(["/api/runs", "/api/ticket-lists"])
+
+    expect(await run(["migrate"], url)).toEqual({
+      args: ["migrate"],
+      code: 1,
+      stderr: expect.stringContaining("needs the npm packages"),
+    })
   } finally {
     await server.stop(true)
   }
