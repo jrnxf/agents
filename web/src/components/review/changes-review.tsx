@@ -293,9 +293,12 @@ function FileTree({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                // Esc empties the filter first, and goes back only when it is empty.
+                // Esc empties the filter first, and closes the review only
+                // when it is empty. The dialog does not check preventDefault,
+                // so the key stops here.
                 if (event.key === "Escape" && query !== "") {
                   event.preventDefault()
+                  event.stopPropagation()
                   setQuery("")
                 }
               }}
@@ -462,7 +465,6 @@ function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
   )
   const scroller = React.useRef<HTMLDivElement>(null)
   const [active, setActive] = React.useState<string | null>(null)
-  const [tree, setTree] = React.useState(true)
   const current = active ?? files[0]?.path ?? null
   const total = query.data === undefined ? summary.files : files.length
   const seen = files.filter((file) => marks.viewed.has(file.path)).length
@@ -483,13 +485,11 @@ function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
   // The file at the top of the scroll is the active one.
   const frame = React.useRef(0)
   const onScroll = () => {
-    if (scroller.current !== null) {
-      review.setScroll(approvalId, scroller.current.scrollTop)
-    }
     cancelAnimationFrame(frame.current)
     frame.current = requestAnimationFrame(() => {
       const box = scroller.current
       if (box === null) return
+      review.setScroll(approvalId, box.scrollTop)
       const top = box.getBoundingClientRect().top + 8
       let found = files[0]?.path ?? null
       for (const section of box.querySelectorAll<HTMLElement>(
@@ -551,10 +551,9 @@ function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
     return () => window.removeEventListener("keydown", onKey)
   }, [])
 
-  const showTree = !phone && tree
+  const showTree = !phone && review.tree
   return (
     <section
-      aria-label="Changes"
       data-slot="changes-review"
       className="flex h-full min-h-0 flex-col bg-background"
     >
@@ -563,9 +562,11 @@ function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label={tree ? "Hide the file list" : "Show the file list"}
-            aria-pressed={tree}
-            onClick={() => setTree((on) => !on)}
+            aria-label={
+              review.tree ? "Hide the file list" : "Show the file list"
+            }
+            aria-pressed={review.tree}
+            onClick={() => review.setTree(!review.tree)}
           >
             <PanelLeftIcon />
           </Button>

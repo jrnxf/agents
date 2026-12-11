@@ -25,6 +25,9 @@ type ReviewState = {
   /** The scroll spot of the files of a review, so it opens again at the same spot. */
   scroll: (approvalId: string) => number
   setScroll: (approvalId: string, top: number) => void
+  /** Whether the review shows its file list. It stays for the next open. */
+  tree: boolean
+  setTree: (tree: boolean) => void
 }
 
 const ReviewContext = React.createContext<ReviewState | null>(null)
@@ -36,6 +39,7 @@ const ReviewContext = React.createContext<ReviewState | null>(null)
  */
 export function ReviewProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = React.useState<string | null>(null)
+  const [tree, setTree] = React.useState(true)
   const [all, setAll] = React.useState<ReadonlyMap<string, FileMarks>>(
     new Map(),
   )
@@ -48,6 +52,8 @@ export function ReviewProvider({ children }: { children: React.ReactNode }) {
       setOpen,
       scroll: (approvalId) => scrolls.current.get(approvalId) ?? 0,
       setScroll: (approvalId, top) => scrolls.current.set(approvalId, top),
+      tree,
+      setTree,
       marks: (approvalId) => all.get(approvalId) ?? NO_MARKS,
       update: (approvalId, change) =>
         setAll((before) =>
@@ -57,7 +63,7 @@ export function ReviewProvider({ children }: { children: React.ReactNode }) {
           ),
         ),
     }),
-    [open, all],
+    [open, all, tree],
   )
   return <ReviewContext value={value}>{children}</ReviewContext>
 }
