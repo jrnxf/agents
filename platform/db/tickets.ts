@@ -25,6 +25,7 @@ import { ticketRevision } from "../tickets/revision"
 import { run, type Db, type Orm } from "./pool"
 import {
   createRunIn,
+  inSnapshot,
   inTransaction,
   ormOf,
   type NewRun,
@@ -305,10 +306,11 @@ async function readItems(
   return rows.map(toItemRow)
 }
 
-// Closes the lists of a repository in one state, with no answer.
+// Closes the lists of one spec in one state, with no answer. The lists of
+// the other specs of the repository stay open.
 async function closeLists(
   tx: Orm,
-  repository: string,
+  spec: { repository: string; specIssue: number },
   state: "pending" | "approved",
 ): Promise<void> {
   await run(
@@ -321,7 +323,8 @@ async function closeLists(
       })
       .where(
         and(
-          eq(ticketLists.repository, repository),
+          eq(ticketLists.repository, spec.repository),
+          eq(ticketLists.specIssue, spec.specIssue),
           eq(ticketLists.state, state),
         ),
       ),
@@ -348,8 +351,9 @@ async function hasRunningClaim(orm: Orm): Promise<boolean> {
 
 /**
  * Stores a `pending` list with its pinned tickets, in one transaction. A
- * pending list of the same repository closes with no answer: the newer list
- * replaces it, so the owner never answers a list that is out of date.
+ * pending list of the same spec closes with no answer: the newer list
+ * replaces it, so the owner never answers a list that is out of date. A
+ * pending list of another spec stays.
  */
 export async function insertTicketList(
   db: Db,
@@ -362,7 +366,7 @@ export async function insertTicketList(
     const tx = ormOf(client)
     // The lock keeps the close of the older list and an answer to it apart.
     await takeLoopLock(client)
-    await closeLists(tx, list.repository, "pending")
+    await closeLists(tx, list, "pending")
     const [row] = await run(
       tx
         .insert(ticketLists)
@@ -463,37 +467,43 @@ export async function getTicketList(
   db: Db,
   listId: string,
 ): Promise<TicketList | null> {
-  const [row] = await run(
-    db.orm.select().from(ticketLists).where(eq(ticketLists.id, listId)),
-  )
-  if (!row) return null
-  return toList(row, await readItems(db.orm, [listId]))
+  // One snapshot: a change between the two reads would give the new tickets
+  // with the old version.
+  return inSnapshot(db, async (tx) => {
+    const [row] = await run(
+      tx.select().from(ticketLists).where(eq(ticketLists.id, listId)),
+    )
+    if (!row) return null
+    return toList(row, await readItems(tx, [listId]))
+  })
 }
 
 /**
- * The pending list that the service proposed for a spec, or null. A
- * repository has one pending list at most.
+ * The pending list that the service proposed for a spec, or null. A spec
+ * has one pending list at most.
  */
 export async function pendingServiceList(
   db: Db,
   repository: string,
   specIssue: number,
 ): Promise<TicketList | null> {
-  const [row] = await run(
-    db.orm
-      .select()
-      .from(ticketLists)
-      .where(
-        and(
-          eq(ticketLists.repository, repository),
-          eq(ticketLists.specIssue, specIssue),
-          eq(ticketLists.state, "pending"),
-          eq(ticketLists.proposedBy, "service"),
+  return inSnapshot(db, async (tx) => {
+    const [row] = await run(
+      tx
+        .select()
+        .from(ticketLists)
+        .where(
+          and(
+            eq(ticketLists.repository, repository),
+            eq(ticketLists.specIssue, specIssue),
+            eq(ticketLists.state, "pending"),
+            eq(ticketLists.proposedBy, "service"),
+          ),
         ),
-      ),
-  )
-  if (!row) return null
-  return toList(row, await readItems(db.orm, [row.id]))
+    )
+    if (!row) return null
+    return toList(row, await readItems(tx, [row.id]))
+  })
 }
 
 /** The repository of a ticket list, or null when no list has the id. */
@@ -596,12 +606,12 @@ export async function hasLiveIssueRun(
 }
 
 async function itemsOf(
-  db: Db,
+  orm: Orm,
   listIds: readonly string[],
 ): Promise<Map<string, ItemRow[]>> {
   const byList = new Map<string, ItemRow[]>()
   if (listIds.length === 0) return byList
-  for (const row of await readItems(db.orm, listIds)) {
+  for (const row of await readItems(orm, listIds)) {
     const items = byList.get(row.listId) ?? []
     items.push(row)
     byList.set(row.listId, items)
@@ -612,44 +622,47 @@ async function itemsOf(
 /**
  * The newest lists first, with their tickets. The limit leaves out only
  * denied and closed lists: a pending or approved list always shows, and a
- * repository has at most one of each.
+ * spec has at most one of each.
  */
 export async function listTicketLists(
   db: Db,
   options: { state?: TicketListState; limit?: number } = {},
 ): Promise<TicketList[]> {
-  const ranked = db.orm
-    .select({
-      ...getTableColumns(ticketLists),
-      rank: sql<number>`row_number() OVER (ORDER BY ${ticketLists.createdAt} DESC, ${ticketLists.id})`
-        // row_number() is a bigint, which the driver gives as a string.
-        .mapWith(Number)
-        .as("rank"),
-    })
-    .from(ticketLists)
-    .where(
-      options.state === undefined
-        ? undefined
-        : eq(ticketLists.state, options.state),
-    )
-    .as("l")
-  const rows = await run(
-    db.orm
-      .select()
-      .from(ranked)
+  // One snapshot, as in getTicketList.
+  return inSnapshot(db, async (tx) => {
+    const ranked = tx
+      .select({
+        ...getTableColumns(ticketLists),
+        rank: sql<number>`row_number() OVER (ORDER BY ${ticketLists.createdAt} DESC, ${ticketLists.id})`
+          // row_number() is a bigint, which the driver gives as a string.
+          .mapWith(Number)
+          .as("rank"),
+      })
+      .from(ticketLists)
       .where(
-        or(
-          lte(ranked.rank, options.limit ?? 50),
-          inArray(ranked.state, ["pending", "approved"]),
-        ),
+        options.state === undefined
+          ? undefined
+          : eq(ticketLists.state, options.state),
       )
-      .orderBy(desc(ranked.createdAt), ranked.id),
-  )
-  const items = await itemsOf(
-    db,
-    rows.map((row) => row.id),
-  )
-  return rows.map((row) => toList(row, items.get(row.id) ?? []))
+      .as("l")
+    const rows = await run(
+      tx
+        .select()
+        .from(ranked)
+        .where(
+          or(
+            lte(ranked.rank, options.limit ?? 50),
+            inArray(ranked.state, ["pending", "approved"]),
+          ),
+        )
+        .orderBy(desc(ranked.createdAt), ranked.id),
+    )
+    const items = await itemsOf(
+      tx,
+      rows.map((row) => row.id),
+    )
+    return rows.map((row) => toList(row, items.get(row.id) ?? []))
+  })
 }
 
 export type TicketListAnswer = {
@@ -729,9 +742,10 @@ function keptProblem(
 /**
  * Approves or denies a pending list (spec 5.1). The answer must name the
  * version of the list. An approval closes the approved list of the same
- * repository first: a repository has one open list. The claims of the closed
- * list stay, so a ticket it claimed gets no second run. An approval that
- * names its tickets cancels the others in the same transaction.
+ * spec first: a spec has one open list. The approved lists of the other
+ * specs of the repository stay. The claims of the closed list stay, so a
+ * ticket it claimed gets no second run. An approval that names its tickets
+ * cancels the others in the same transaction.
  */
 export async function answerTicketList(
   db: Db,
@@ -815,7 +829,7 @@ export async function answerTicketList(
           )
         }
       }
-      await closeLists(tx, row.repository, "approved")
+      await closeLists(tx, row, "approved")
       // now() is the start time of the transaction, so a left-out ticket has
       // its cancel time equal to the answer time of the list.
       if (leftOut.length > 0) {
@@ -1164,7 +1178,7 @@ export async function listUnsettledSpecs(
       .limit(limit),
   )
   const items = await itemsOf(
-    db,
+    db.orm,
     rows.map((row) => row.id),
   )
   return rows.map((row) => toList(row, items.get(row.id) ?? []))
@@ -1262,7 +1276,7 @@ export async function listRecentClosedLists(
       .limit(limit),
   )
   const items = await itemsOf(
-    db,
+    db.orm,
     rows.map((row) => row.id),
   )
   return rows.map((row) => toList(row, items.get(row.id) ?? []))
@@ -1742,7 +1756,9 @@ export async function listTicketCards(
       )
       .limit(200),
   )
-  const items = await itemsOf(db, [...new Set(rows.map((row) => row.listId))])
+  const items = await itemsOf(db.orm, [
+    ...new Set(rows.map((row) => row.listId)),
+  ])
   return rows.map((row) =>
     toCard(row, row.repository, items.get(row.listId) ?? []),
   )

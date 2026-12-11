@@ -99,21 +99,30 @@ async function store(args: readonly string[]): Promise<number> {
 }
 
 // The run commands call the service over HTTP, so they need no database and
-// no agents folder. A wildcard listen address is not an address to call.
+// no agents folder. They also import no npm package: a machine that is not the
+// service host runs them from a copy of the source with no node_modules.
+// AGENTS_URL names the service on such a machine. With none, the command calls
+// the service of LISTEN_HOST and LISTEN_PORT. A wildcard listen address is not
+// an address to call.
 async function runs(args: readonly string[]): Promise<number> {
-  const { z } = await import("zod")
   const { runRunsCommand } = await import("./runs/cli")
-  const env = z
-    .object({
-      LISTEN_HOST: z.string().min(1).default("127.0.0.1"),
-      LISTEN_PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
-    })
-    .parse(process.env)
-  const wildcard = ["0.0.0.0", "::", "[::]"].includes(env.LISTEN_HOST)
-  const name = wildcard ? "127.0.0.1" : env.LISTEN_HOST
-  const host = name.includes(":") && !name.startsWith("[") ? `[${name}]` : name
+  const env = process.env
+  let url = env.AGENTS_URL ?? ""
+  if (url === "") {
+    const listenHost = env.LISTEN_HOST || "127.0.0.1"
+    const port = Number(env.LISTEN_PORT || 3000)
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+      console.error(`LISTEN_PORT is not a port: ${env.LISTEN_PORT}`)
+      return 1
+    }
+    const wildcard = ["0.0.0.0", "::", "[::]"].includes(listenHost)
+    const name = wildcard ? "127.0.0.1" : listenHost
+    const host =
+      name.includes(":") && !name.startsWith("[") ? `[${name}]` : name
+    url = `http://${host}:${port}`
+  }
   return runRunsCommand(args, {
-    url: `http://${host}:${env.LISTEN_PORT}`,
+    url,
     out: console.log,
     err: console.error,
   })

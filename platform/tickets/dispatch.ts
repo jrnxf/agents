@@ -211,7 +211,8 @@ export async function dispatchTickets(
 
   if (deps.specs) await settleSpecs({ db, github: deps.specs, log })
 
-  // The oldest approval first. A repository has one approved list.
+  // The oldest approval first. A repository has one approved list for each
+  // spec, so the list approved first claims first.
   const lists = (await listTicketLists(db, { state: "approved" })).toSorted(
     (a, b) => (a.answeredAt?.getTime() ?? 0) - (b.answeredAt?.getTime() ?? 0),
   )
@@ -225,7 +226,13 @@ export async function dispatchTickets(
       ...pullRequestClaims.map((claim) => claim.repository),
     ]),
   ]
-  const listOf = new Map(lists.map((list) => [list.repository, list]))
+  const listsOf = new Map<string, TicketList[]>()
+  for (const list of lists) {
+    listsOf.set(list.repository, [
+      ...(listsOf.get(list.repository) ?? []),
+      list,
+    ])
+  }
   const claims = new Set(
     (
       await listTicketClaims(db, [...new Set(lists.map((l) => l.repository))])
@@ -239,17 +246,25 @@ export async function dispatchTickets(
   let busy = await loopHasLiveRun(db)
 
   for (const repository of repositories) {
-    let list = listOf.get(repository)
-    if (list && (await closeEndedTicketList(db, list.id))) {
-      report.closed.push(list.id)
-      list = undefined
+    // The open lists of the repository, each with its tickets that wait.
+    const live: { list: TicketList; open: TicketItem[] }[] = []
+    for (const list of listsOf.get(repository) ?? []) {
+      if (await closeEndedTicketList(db, list.id)) {
+        report.closed.push(list.id)
+        continue
+      }
+      const open = list.items.filter(
+        (item) =>
+          item.cancelledAt === null &&
+          item.stoppedAt === null &&
+          !claims.has(claimKey(repository, item.issueNumber)),
+      )
+      if (open.length > 0) live.push({ list, open })
     }
-    const open = (list?.items ?? []).filter(
-      (item) =>
-        item.cancelledAt === null &&
-        item.stoppedAt === null &&
-        !claims.has(claimKey(repository, item.issueNumber)),
-    )
+    // One read for the repository. A ticket in two lists is read once.
+    const numbers = [
+      ...new Set(live.flatMap(({ open }) => open.map((i) => i.issueNumber))),
+    ]
     const pulls = new Map<number, OpenPullRequestClaim[]>()
     for (const claim of pullRequestClaims) {
       if (claim.repository !== repository) continue
@@ -262,15 +277,11 @@ export async function dispatchTickets(
       }
       pulls.set(number, [...(pulls.get(number) ?? []), claim])
     }
-    if (open.length === 0 && pulls.size === 0) continue
+    if (numbers.length === 0 && pulls.size === 0) continue
 
     let read: TickRead
     try {
-      read = await reader.readTick(
-        repository,
-        open.map((item) => item.issueNumber),
-        [...pulls.keys()],
-      )
+      read = await reader.readTick(repository, numbers, [...pulls.keys()])
     } catch (error) {
       log(
         `The dispatcher could not read the tickets of ${repository}: ${describeError(error)}`,
@@ -301,115 +312,121 @@ export async function dispatchTickets(
       }
     }
 
-    if (!list || open.length === 0) continue
     // The agent names the ready label of its tickets (spec 5.2).
     const found = ticketAgentOf(deps.registry, repository)
-    const context = {
-      repository,
-      ownerLogin: deps.ownerLogin,
-      label: found?.label ?? null,
-      released: released.get(list.id) ?? new Set<string>(),
-    }
-    const statuses = new Map<number, TicketStatus>()
-    report.statuses.set(list.id, statuses)
-    const ready: TicketItem[] = []
-    for (const item of open) {
-      let status = ticketStatus(
-        item,
-        read.issues.get(item.issueNumber) ?? null,
-        context,
-      )
-      // A run that the issue label trigger started before the issue joined
-      // the list still works on it. The ticket waits for it to end, so one
-      // label never runs two at once (spec 5.2.1).
-      if (
-        status.kind === "ready" &&
-        (await hasLiveIssueRun(db, repository, item.issueNumber))
-      ) {
-        status = {
-          kind: "waiting",
-          reason:
-            "An issue label run of this issue is still live. The ticket waits until it ends.",
+    // True when the agent cannot take a run now. The next tick tries again.
+    let rejected = false
+    for (const { list, open } of live) {
+      const context = {
+        repository,
+        ownerLogin: deps.ownerLogin,
+        label: found?.label ?? null,
+        released: released.get(list.id) ?? new Set<string>(),
+      }
+      const statuses = new Map<number, TicketStatus>()
+      report.statuses.set(list.id, statuses)
+      const ready: TicketItem[] = []
+      for (const item of open) {
+        let status = ticketStatus(
+          item,
+          read.issues.get(item.issueNumber) ?? null,
+          context,
+        )
+        // A run that the issue label trigger started before the issue joined
+        // the list still works on it. The ticket waits for it to end, so one
+        // label never runs two at once (spec 5.2.1).
+        if (
+          status.kind === "ready" &&
+          (await hasLiveIssueRun(db, repository, item.issueNumber))
+        ) {
+          status = {
+            kind: "waiting",
+            reason:
+              "An issue label run of this issue is still live. The ticket waits until it ends.",
+          }
         }
+        statuses.set(item.issueNumber, status)
+        if (status.kind === "ready") ready.push(item)
+        if (status.kind !== "changed") continue
+        const stop = {
+          listId: list.id,
+          issueNumber: item.issueNumber,
+          reason: status.reason,
+        }
+        if (await stopTicket(db, stop)) report.stopped.push(stop)
       }
-      statuses.set(item.issueNumber, status)
-      if (status.kind === "ready") ready.push(item)
-      if (status.kind !== "changed") continue
-      const stop = {
-        listId: list.id,
-        issueNumber: item.issueNumber,
-        reason: status.reason,
-      }
-      if (await stopTicket(db, stop)) report.stopped.push(stop)
-    }
 
-    const cards = await syncBlockerCards(
-      db,
-      list.id,
-      seenBlockers(open, read.issues, statuses),
-    )
-    for (const card of cards) {
-      report.cards.push(card)
-      // The dependents are the open tickets that a cancel drops, also those
-      // that wait through others, so the push counts what the button does.
-      await push(
-        blockerCardNotice(card, card.dependents.length),
-        `the blocker card ${card.id}`,
+      const cards = await syncBlockerCards(
+        db,
+        list.id,
+        seenBlockers(open, read.issues, statuses),
       )
-    }
-
-    if (busy || report.claimed !== null || ready.length === 0) continue
-    if (found === undefined) {
-      log(
-        `No agent has a tickets trigger that names ${repository}, so its list claims no ticket.`,
-      )
-      continue
-    }
-    const claimFrom = list
-    // The first ready ticket in list order. A refusal for this ticket alone
-    // (a claim or a cancel since the read) goes on to the next one.
-    for (const item of ready) {
-      const outcome: { result?: ClaimResult } = {}
-      const pinned = pinnedPick(found.agent, item, log)
-      try {
-        await deps.executor.submitWith(
-          {
-            agentId: found.agent.id,
-            input: runInput(claimFrom, item) as Json,
-            repository,
-            ...pinned,
-          },
-          async (run) => {
-            outcome.result = await claimTicket(db, {
-              listId: claimFrom.id,
-              issueNumber: item.issueNumber,
-              run,
-            })
-            return outcome.result.claimed ? outcome.result.run : null
-          },
+      for (const card of cards) {
+        report.cards.push(card)
+        // The dependents are the open tickets that a cancel drops, also those
+        // that wait through others, so the push counts what the button does.
+        await push(
+          blockerCardNotice(card, card.dependents.length),
+          `the blocker card ${card.id}`,
         )
-      } catch (error) {
-        // A database failure fails the tick.
-        if (!(error instanceof RunRejectedError)) throw error
-        // The agent cannot run (no env, or the service stops). The next tick
-        // tries again.
+      }
+
+      if (busy || rejected || report.claimed !== null || ready.length === 0) {
+        continue
+      }
+      if (found === undefined) {
         log(
-          `The dispatcher could not claim #${item.issueNumber} of ${repository}: ${describeError(error)}`,
+          `No agent has a tickets trigger that names ${repository}, so its list claims no ticket.`,
         )
-        break
+        continue
       }
-      const result = outcome.result
-      if (result === undefined) break
-      if (result.claimed) {
-        report.claimed = result.claim
-        busy = true
-        break
+      const claimFrom = list
+      // The first ready ticket in list order. A refusal for this ticket alone
+      // (a claim or a cancel since the read) goes on to the next one.
+      for (const item of ready) {
+        const outcome: { result?: ClaimResult } = {}
+        const pinned = pinnedPick(found.agent, item, log)
+        try {
+          await deps.executor.submitWith(
+            {
+              agentId: found.agent.id,
+              input: runInput(claimFrom, item) as Json,
+              repository,
+              ...pinned,
+            },
+            async (run) => {
+              outcome.result = await claimTicket(db, {
+                listId: claimFrom.id,
+                issueNumber: item.issueNumber,
+                run,
+              })
+              return outcome.result.claimed ? outcome.result.run : null
+            },
+          )
+        } catch (error) {
+          // A database failure fails the tick.
+          if (!(error instanceof RunRejectedError)) throw error
+          // The agent cannot run (no env, or the service stops). The next tick
+          // tries again.
+          log(
+            `The dispatcher could not claim #${item.issueNumber} of ${repository}: ${describeError(error)}`,
+          )
+          rejected = true
+          break
+        }
+        const result = outcome.result
+        if (result === undefined) break
+        if (result.claimed) {
+          report.claimed = result.claim
+          busy = true
+          break
+        }
+        if (result.reason === "busy") {
+          busy = true
+          break
+        }
+        if (result.reason === "not_approved") break
       }
-      if (result.reason === "busy") {
-        busy = true
-        break
-      }
-      if (result.reason === "not_approved") break
     }
   }
   return report

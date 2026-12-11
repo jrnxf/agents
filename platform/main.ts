@@ -51,6 +51,7 @@ import { createSdkRunner } from "./runtime/sdk-runner"
 import { PostgresSessionStore } from "./runtime/session-store"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { sandboxStartProblems } from "./sandbox/image-fit"
+import { killOrderProblem } from "./sandbox/kill-order"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { publishTicketChange } from "./tickets/changes"
 import {
@@ -145,10 +146,17 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     const sandbox = createPodmanSandbox({
       instance: config.sandbox.instance,
       skillsDir: join(resolve(config.dataDir), "skills"),
+      memoryTotalMb: config.sandbox.memoryTotalMb,
     })
     // Once, at the start: these reads stay fixed until a restart.
     if (registry.agents().some((agent) => agent.workspace !== undefined)) {
       for (const line of sandboxStartProblems()) log(line)
+      // Runs start with it, but a memory kill can take claude.
+      const killOrder = killOrderProblem()
+      if (killOrder !== null) log(killOrder)
+      // The pool takes a changed SANDBOX_MEMORY_TOTAL_MB here, before a run.
+      const pool = await sandbox.poolProblem()
+      if (pool !== null) log(pool)
     }
     const egressDir = join(resolve(config.dataDir), "egress")
     const egress = createEgress({

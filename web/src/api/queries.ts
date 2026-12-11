@@ -88,7 +88,8 @@ export const queryClient = new QueryClient({
   },
 })
 
-const RECENT_LIMIT = 20
+/** How many of its newest runs each agent gives to Home and the command menu. */
+export const RECENT_LIMIT = 20
 
 // The query options are shared by the route loaders, which fetch before a
 // screen renders, and by the hooks of the screens.

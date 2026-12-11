@@ -12,16 +12,18 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import askAgent from "@/tests/fixtures/agents/ask-agent"
 import echo from "@/tests/fixtures/agents/echo"
 
 import type { RunResponse } from "../http/api-types"
 import type { Registry } from "../registry"
 
+const agents = [echo, askAgent]
 const registry: Registry = {
-  list: () => [echo],
-  agents: () => [echo],
-  get: (id) => (id === echo.id ? echo : undefined),
-  getAgent: (id) => (id === echo.id ? echo : undefined),
+  list: () => agents,
+  agents: () => agents,
+  get: (id) => agents.find((agent) => agent.id === id),
+  getAgent: (id) => agents.find((agent) => agent.id === id),
   source: () => undefined,
 }
 
@@ -39,7 +41,12 @@ beforeAll(async () => {
     registry,
     liveRunLimit: 4,
     log: () => undefined,
-    runner: createFakeRunner({ recordings: () => ({ start: "echo-read" }) }),
+    // The recording of ask-agent ends at a call that waits for an approval.
+    runner: createFakeRunner({
+      recordings: (agent) => ({
+        start: agent.id === "ask-agent" ? "defer-allow.start" : "echo-read",
+      }),
+    }),
   })
   server = startServer({
     config: loadConfig({
@@ -109,5 +116,57 @@ describe("the runs command", () => {
       err: "The run already ended as succeeded.",
     })
     expect((await run("watch", "no-such-run")).code).toBe(1)
+  })
+
+  // The bug: a session starts a run with --wait, the run asks the owner for
+  // an approval, and the command never returns.
+  test("--wait returns with 2 when the run waits for an approval", async () => {
+    const started = await run("start", "ask-agent", "--wait", "--json")
+
+    expect(started.code).toBe(2)
+    const lines = started.out.split("\n")
+    expect(JSON.parse(lines.at(-1) ?? "")).toEqual({ type: "waiting" })
+    const { run: created } = JSON.parse(lines[0] ?? "") as RunResponse
+    // The run is not ended: the owner can still answer it.
+    expect((await run("cancel", created.id)).code).toBe(0)
+  })
+
+  // The bug: the owner approves, a session follows the run again at once,
+  // and watch says that the run still waits, as the run resumes a moment
+  // after the answer.
+  test("watch right after an approval follows the run on", async () => {
+    const started = await run("start", "ask-agent", "--wait", "--json")
+    const lines = started.out.split("\n").map((line) => JSON.parse(line))
+    const { run: created } = lines[0] as RunResponse
+    const approval = lines.find(
+      (line: { type?: string }) => line.type === "approval",
+    ) as { id: string }
+    const origin = `http://127.0.0.1:${server.port}`
+    const answered = await fetch(`${origin}/api/approvals/${approval.id}`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ decision: "approve" }),
+    })
+    expect(answered.status).toBe(200)
+
+    const watched = await run("watch", created.id, "--json")
+
+    expect(JSON.parse(watched.out.split("\n").at(-1) ?? "")).toMatchObject({
+      type: "end",
+    })
+  })
+
+  // The bug: a command with a bad flag fails, but its run started.
+  test("a bad --timeout starts no run", async () => {
+    const count = async () =>
+      (JSON.parse((await run("list", "--json")).out) as { runs: unknown[] })
+        .runs.length
+    const before = await count()
+
+    expect((await run("start", "echo", "x", "--timeout", "5")).code).toBe(1)
+    expect(
+      (await run("start", "echo", "x", "--wait", "--timeout", "soon")).code,
+    ).toBe(1)
+    expect(await count()).toBe(before)
   })
 })

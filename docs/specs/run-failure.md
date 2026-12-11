@@ -55,7 +55,7 @@ One record shape for every limit. `failure_facts.limits` holds the records of a 
 
 | Field | Meaning |
 |---|---|
-| `limit` | Which limit: `agent_budget`, `agent_share`, `api_cap`, `plan_ceiling`, `plan_window`, `run_spend`, `run_time`, `sandbox_disk`, `sandbox_memory`, `free_disk` |
+| `limit` | Which limit: `agent_budget`, `agent_share`, `api_cap`, `plan_ceiling`, `plan_window`, `run_spend`, `run_time`, `sandbox_disk`, `run_memory`, `sandbox_memory`, `host_memory`, `pool_memory`, `free_disk` |
 | `scope` | Whose limit: `run`, `agent`, `pool` (all agents of a pool), `account` (the Claude account), `host` |
 | `held` | True for the limit that holds or failed the run. The other records are context, for example the budget of the agent, which is fine |
 | `used`, `max`, `unit` | The use and the limit, in `usd`, `fraction` (0 to 1), `mb`, `gb` or `minutes`. For `free_disk`, `used` is the free disk and `max` is the free disk that a start needs: the run waits while `used` is below `max` |
@@ -79,7 +79,10 @@ The settings of each limit:
 | `run_spend` | run | `limits.maxUsd` (agent, raise) |
 | `run_time` | run | `limits.maxMinutes` (agent, raise) |
 | `sandbox_disk` | run | `workspace.limits.diskGb` (agent, raise) |
-| `sandbox_memory` | host | `workspace.limits.memoryMb` (agent, lower), `SANDBOX_MEMORY_TOTAL_MB` (host, raise) |
+| `run_memory` | run | `workspace.limits.memoryMb` (agent, raise) |
+| `sandbox_memory` | host | `SANDBOX_MEMORY_TOTAL_MB` (host, raise). Never "lower `workspace.limits.memoryMb`": a run under its need dies at the limit (`run_memory`) |
+| `host_memory` | host | `SANDBOX_MEMORY_TOTAL_MB` (host, lower), so the sandboxes fit in the memory of the host. Never "raise `workspace.limits.memoryMb`": the sandbox was under its limit |
+| `pool_memory` | host | `SANDBOX_MEMORY_TOTAL_MB` (host, raise). The pool of all sandboxes was full. Never "raise `workspace.limits.memoryMb`": the sandbox was under its limit |
 | `free_disk` | host | `SANDBOX_MIN_FREE_DISK_GB` (host, lower) |
 
 The four budget limits (`agent_budget`, `agent_share`, `api_cap`, `plan_ceiling`) are overridable for a queued run.
@@ -110,6 +113,9 @@ The class reads the limit records, the status and the layer, in this order. It r
 | Another error result (kind `result`) | `schema` | Null, the terminal reason or the subtype of the result | None |
 | The `claude` process failed, or the start failed after the sandbox was made | `sandbox` | Null | None |
 | The time limit or the disk limit of the run | `platform` for the time, `sandbox` for the disk | Null | `run_time` or `sandbox_disk`, held |
+| The kernel killed `claude` at the memory limit of the sandbox: the process exited with code 137, and since claude was last known to be alive the control group of the container counts one more kill (`oom_kill` in `memory.events`) and one more time at its own limit (`oom`). The counts cover the whole life of the container, and a command killed at the limit is part of a normal run, so only a rise counts. The service reads the scope of the container on the host: crun puts the limit on the scope and on the group `container` below it, and the kernel can count the `oom` on the scope alone. The baseline is the read at the start of the stream. Each tool result starts a new read, and that read becomes the baseline only at a step start or tool result that came from the runner after the read ended, since only claude makes these two events, so they show claude lived after the read. The service numbers each event as it comes, because it stores the events one at a time and can handle an event late. Command output, steers, service lines and the events at the end of the stream do not count. So a kill of claude while a read runs still counts. The `oom` count is compared with the newest read that ended before the kill, so a command killed at the limit after the baseline does not make a host kill look like a kill at the limit | `sandbox` | Null | `run_memory`, held. `used` is the memory peak of the container in MB, `max` is `workspace.limits.memoryMb` |
+| The kernel killed `claude` at the memory pool of all sandboxes: as above, but `oom` of the container did not rise. The `oom` count in `memory.events.local` of the pool rose, and the rise of `oom_kill` in the tree of the pool is not above the rise of `oom` in that tree. So the pool hit its own limit and killed inside itself | `sandbox` | Null | `pool_memory`, held. `max` is `SANDBOX_MEMORY_TOTAL_MB`, the setting. The pool holds it plus 64 MiB of headroom for conmon. `run_memory` as context, not held, with the peak and the limit of the container |
+| The kernel killed `claude` because the host ran out of memory: as above, but `oom` of the container did not rise, and the `oom` of the pool does not explain the kill. So the kill came from a group above the pool or from the whole host | `sandbox` | Null | `host_memory`, held. `run_memory` as context, not held, with the peak and the limit of the container |
 | The run can never fit in the sandbox memory | `sandbox` | `"refused"` | `sandbox_memory`, held |
 | Anything else | `platform` | Null | None |
 

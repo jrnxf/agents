@@ -144,6 +144,7 @@ function fakeContext() {
         changes: async () => [],
         baseBranch: async () => "main",
         pullRequest: () => Promise.reject(new Error("Not used.")),
+        renew: () => Promise.reject(new Error("Not used.")),
         branchHead: () => Promise.reject(new Error("Not used.")),
         updatePullRequest: async (published: Received) => {
           state.published.push(published)

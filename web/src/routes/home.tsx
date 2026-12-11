@@ -1,255 +1,51 @@
-import { formatDuration } from "@jrnxf/agents/chat/client"
-import { Link } from "@tanstack/react-router"
 import { Suspense } from "react"
 
+import { agentTile, nowLabel, todayStats } from "@/api/home-view"
 import {
-  homeAgentRow,
-  newestRuns,
-  nowLabel,
-  nowListOrder,
-  upcomingRows,
-  type HomeAgentRow,
-  type UpcomingRow,
-} from "@/api/home-view"
-import {
+  RECENT_LIMIT,
   useSuspenseAgents,
   useSuspenseAgentsFolder,
   useSuspenseRecentRuns,
   useSuspenseSchedule,
 } from "@/api/queries"
-import { runStatusOf, type Run } from "@/api/view"
 import { useLive } from "@/app/live-runs"
-import { TicketsSkeleton } from "@/app/skeletons"
-import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
-import {
-  RunStrip,
-  StatusIcon,
-  StatusText,
-  TriggerIcon,
-} from "@/components/run/status"
-import { TicketsBoundary, TicketsSection } from "@/components/tickets-card"
+import { TicketsSkeleton, ticketsShown } from "@/app/skeletons"
+import { Activity } from "@/components/home/activity"
+import { Fleet, Today } from "@/components/home/fleet"
+import { TicketsSection } from "@/components/home/tickets"
+import { Mono, PageHeader, SectionLabel } from "@/components/page"
+import { TicketsBoundary } from "@/components/tickets-card"
 import { useHashTarget } from "@/hooks/use-hash-target"
 import { useMinute } from "@/hooks/use-minute"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
 
-import type { ApiAgentEntry, ApiLiveRun } from "@platform/http/api-types"
+import type { ApiAgentEntry } from "@platform/http/api-types"
 
-/** The columns of the Agents table. The skeleton uses the same ones. */
-export const agentGrid =
-  "grid grid-cols-[minmax(0,1.5fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_4.5rem] items-center gap-x-4"
+/** The body of Home starts 24px after the sidebar, as its header does. */
+export const homeGutter = "px-6"
 
-/** The columns of the "Upcoming and recent" list. */
-export const recentGrid =
-  "grid grid-cols-[4.5rem_6.5rem_minmax(0,11rem)_minmax(0,1fr)_4.5rem_3.5rem] items-center gap-x-3"
+/**
+ * The body of Home scrolls, and it is the container that the two panes ask
+ * for their layout: its width puts the rail beside the left pane or under
+ * it, and its height caps the sticky rail.
+ */
+export const homeBody = "min-h-0 flex-1 overflow-y-auto [container:home/size]"
 
-function liveWord(run: ApiLiveRun, nowMs: number) {
-  if (run.state === "waiting") return "Waiting"
-  if (run.state === "queued") return "Queued"
-  const started = run.startedAt ? Date.parse(run.startedAt) : nowMs
-  return `Running ${formatDuration((nowMs - started) / 1000)}`
-}
+/**
+ * The two panes. Only the left one grows, up to a cap on the right side.
+ * From 1100px the rail sits beside it. Below that it drops under it.
+ */
+export const homePanes =
+  "grid max-w-[94rem] grid-cols-1 items-start gap-x-11 gap-y-10 pt-6 pb-10 @min-[1100px]/home:grid-cols-[minmax(0,1fr)_29.25rem]"
 
-function NowRow({
-  run,
-  agent,
-  now,
-}: {
-  run: ApiLiveRun
-  agent: ApiAgentEntry | undefined
-  now: number
-}) {
-  const status = runStatusOf(run.state)
-  const pool =
-    agent?.kind === "agent"
-      ? agent.pool === "plan"
-        ? "plan limits"
-        : "API credits"
-      : ""
-  return (
-    <Link
-      to="/threads/$threadId"
-      params={{ threadId: run.chain }}
-      data-run={run.id}
-      data-state={run.state}
-      className={cn(
-        "grid w-full grid-cols-[1rem_minmax(0,1fr)_auto_auto] items-center gap-x-3 px-3.5 py-3 text-left",
-        rowFocus,
-      )}
-    >
-      <StatusIcon status={status} />
-      <span className="min-w-0">
-        <span className="flex items-baseline gap-2">
-          <Mono className="truncate">{run.agentId}</Mono>
-          <span className="shrink-0 text-xs text-muted-foreground num">
-            run #{run.number}
-            {run.threadRuns > 1 && ` · ${run.threadRuns} runs`}
-          </span>
-        </span>
-        {/* The title of the thread: a follow-up has the message as its own. */}
-        <span className="mt-0.5 block truncate text-[0.8125rem] leading-5 text-muted-foreground">
-          {run.threadTitle}
-        </span>
-      </span>
-      <span className="min-w-28 text-right">
-        <StatusText
-          status={status}
-          className="justify-end [&>*:first-child]:hidden"
-        >
-          {liveWord(run, now)}
-        </StatusText>
-        <span className="mt-0.5 block text-xs leading-5 text-muted-foreground num">
-          {[run.step !== null ? `step ${run.step}` : "starting", pool]
-            .filter(Boolean)
-            .join(", ")}
-        </span>
-      </span>
-      <span
-        className={cn(
-          "inline-flex h-7 w-[4.25rem] items-center justify-center rounded-md border text-[0.8rem] font-medium",
-          run.state === "waiting"
-            ? "border-transparent bg-primary text-primary-foreground"
-            : "bg-background",
-        )}
-      >
-        {run.state === "waiting" ? "Review" : "Open"}
-      </span>
-    </Link>
-  )
-}
-
-function AgentRow({ row }: { row: HomeAgentRow }) {
-  return (
-    <Link
-      to="/agents/$agentId"
-      params={{ agentId: row.id }}
-      data-agent={row.id}
-      className={cn(
-        agentGrid,
-        "w-full px-3.5 py-2.5 text-left text-[0.8125rem] leading-5",
-        rowFocus,
-      )}
-    >
-      {/* An agent that is not set up shows in the muted color, as in the
-          sidebar. Opacity on muted text gives too little contrast. */}
-      <span className="min-w-0">
-        <Mono
-          className={cn(
-            "block truncate",
-            !row.setup && "text-muted-foreground",
-          )}
-        >
-          {row.id}
-        </Mono>
-        <span className="block truncate text-xs text-muted-foreground">
-          {row.sub}
-        </span>
-      </span>
-      {row.setup ? (
-        <>
-          <span
-            data-cell="trigger"
-            className="flex min-w-0 items-center gap-1.5"
-          >
-            <TriggerIcon kind={row.trigger.kind} />
-            <span className="truncate">{row.trigger.label}</span>
-          </span>
-          <span data-cell="next" className="min-w-0">
-            {row.live ? (
-              <StatusText status={runStatusOf(row.live.state)}>
-                {row.next}
-              </StatusText>
-            ) : (
-              <span
-                className={cn(
-                  "block truncate",
-                  row.broken && "text-destructive",
-                )}
-              >
-                {row.next}
-              </span>
-            )}
-            <span
-              className="block truncate text-xs text-muted-foreground num"
-              title={row.broken ? row.nextSub : undefined}
-            >
-              {row.nextSub}
-            </span>
-          </span>
-          <span data-cell="recent" className="min-w-0">
-            <RunStrip states={row.strip} />
-            <span className="block truncate text-xs text-muted-foreground num">
-              {row.stripNote}
-            </span>
-          </span>
-          <span data-cell="cost" className="text-right num">
-            {row.avgCost}
-          </span>
-        </>
-      ) : (
-        <>
-          <span className="text-muted-foreground">Not set up yet</span>
-          <span className="text-muted-foreground">None</span>
-          <span className="text-muted-foreground">No runs</span>
-          <span className="text-right text-xs font-medium underline underline-offset-3">
-            Set up
-          </span>
-        </>
-      )}
-    </Link>
-  )
-}
-
-function UpcomingLine({ row }: { row: UpcomingRow }) {
-  return (
-    <Link
-      to="/agents/$agentId"
-      params={{ agentId: row.agentId }}
-      data-upcoming={row.agentId}
-      className={cn(
-        recentGrid,
-        "w-full px-3.5 py-2 text-left text-[0.8125rem] leading-5",
-        rowFocus,
-      )}
-    >
-      <span className="text-muted-foreground num">{row.when}</span>
-      <StatusText status="scheduled" />
-      <span className="truncate">
-        <Mono>{row.agentId}</Mono>
-      </span>
-      <span className="truncate text-muted-foreground num">{row.detail}</span>
-      <span className="text-right text-muted-foreground num">
-        {row.estimate}
-      </span>
-      <span />
-    </Link>
-  )
-}
-
-function RecentLine({ run }: { run: Run }) {
-  return (
-    <Link
-      to="/runs/$runId"
-      params={{ runId: run.id }}
-      data-run={run.id}
-      className={cn(
-        recentGrid,
-        "w-full px-3.5 py-2 text-left text-[0.8125rem] leading-5",
-        rowFocus,
-      )}
-    >
-      <span className="text-muted-foreground num">{run.started}</span>
-      <StatusText status={run.status} />
-      <span className="truncate">
-        <Mono>{run.agent}</Mono>{" "}
-        <span className="text-xs text-muted-foreground num">#{run.n}</span>
-      </span>
-      <span className="truncate text-muted-foreground">{run.summary}</span>
-      <span className="text-right text-muted-foreground num">{run.dur}</span>
-      <span className="text-right text-muted-foreground num">{run.cost}</span>
-    </Link>
-  )
-}
+/**
+ * The rail stays in view while the left pane scrolls. It scrolls by itself
+ * only when it is taller than the window. The 4px around it keep a focus
+ * ring of a tile from the cut of its scroll box.
+ */
+export const homeRail =
+  "grid min-w-0 max-w-[40rem] gap-y-8 @min-[1100px]/home:sticky @min-[1100px]/home:top-5 @min-[1100px]/home:-m-1 @min-[1100px]/home:max-h-[calc(100cqh-2.5rem)] @min-[1100px]/home:max-w-none @min-[1100px]/home:overflow-x-hidden @min-[1100px]/home:overflow-y-auto @min-[1100px]/home:overscroll-contain @min-[1100px]/home:p-1 @min-[1100px]/home:[scrollbar-width:thin]"
 
 /** The guide to an agent file, in the repository of the app. */
 export const agentsGuideUrl =
@@ -262,7 +58,7 @@ function NoAgents({ folder }: { folder: string | null }) {
       <SectionLabel count={0}>Agents</SectionLabel>
       <p
         data-section="no-agents"
-        className="mt-2 rounded-xl border px-3.5 py-5 text-[0.8125rem] leading-5 text-muted-foreground"
+        className="mt-2 rounded-xl border px-3.5 py-5 text-ui leading-5 text-muted-foreground"
       >
         No agents are loaded. Add an agent file to{" "}
         <Mono>{folder ?? "agents/"}</Mono> and start the service again, as{" "}
@@ -285,37 +81,6 @@ function Clock() {
   return <>{nowLabel(new Date(useNow()))}</>
 }
 
-/** The live and waiting runs. Its clock redraws only this list each second. */
-function NowList({ agents }: { agents: ApiAgentEntry[] }) {
-  const live = useLive()
-  const now = useNow()
-  // A run that waits for the owner comes first.
-  const runs = [...live].toSorted(nowListOrder)
-  return (
-    <>
-      <SectionLabel count={runs.length}>Now</SectionLabel>
-      <div
-        data-section="now"
-        className="mt-2 divide-y overflow-hidden rounded-xl border"
-      >
-        {runs.length === 0 && (
-          <div className="px-3.5 py-5 text-[0.8125rem] leading-5 text-muted-foreground">
-            No run is live and no run waits for you.
-          </div>
-        )}
-        {runs.map((run) => (
-          <NowRow
-            key={run.id}
-            run={run}
-            agent={agents.find((a) => a.id === run.agentId)}
-            now={now}
-          />
-        ))}
-      </div>
-    </>
-  )
-}
-
 export function HomeScreen() {
   useHashTarget()
   const { data: agents } = useSuspenseAgents()
@@ -329,7 +94,9 @@ function EmptyHome() {
   return (
     <div data-screen="home" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Home" sub={<Clock />} />
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
+      <div
+        className={cn("min-h-0 flex-1 overflow-y-auto pt-5 pb-8", homeGutter)}
+      >
         <NoAgents folder={folder} />
       </div>
     </div>
@@ -344,78 +111,37 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
   const runsByAgent = new Map(
     agents.map((a, i) => [a.id, recent[i]?.data.runs ?? []]),
   )
-  const rows = agents.map((entry) =>
-    homeAgentRow(entry, {
+  const tiles = agents.map((entry) =>
+    agentTile(entry, {
       schedules: schedule.schedules,
       runs: runsByAgent.get(entry.id) ?? [],
       live,
       nowMs: now,
     }),
   )
-  const upcoming = upcomingRows(schedule.schedules, runsByAgent, now)
-  const finished = newestRuns(
-    [...runsByAgent.values()].flat(),
-    5,
-    "finished",
-    now,
-  )
+  const stats = todayStats(runsByAgent, schedule.schedules, RECENT_LIMIT, now)
   return (
     <div data-screen="home" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Home" sub={<Clock />} />
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
-        <NowList agents={agents} />
-
-        <TicketsBoundary className="mt-7">
-          <Suspense fallback={<TicketsSkeleton className="mt-7" />}>
-            <TicketsSection className="mt-7" />
-          </Suspense>
-        </TicketsBoundary>
-
-        <SectionLabel className="mt-7" count={agents.length}>
-          Agents
-        </SectionLabel>
-        <div
-          data-section="agents"
-          className="mt-2 overflow-x-auto rounded-xl border"
-        >
-          <div className="min-w-[38rem]">
-            <div
-              className={cn(
-                agentGrid,
-                "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground",
-              )}
-            >
-              <span>Agent</span>
-              <span>Trigger</span>
-              <span>Next run</span>
-              <span>Recent runs</span>
-              <span className="text-right">Avg cost</span>
-            </div>
-            <div className="divide-y">
-              {rows.map((row) => (
-                <AgentRow key={row.id} row={row} />
-              ))}
-            </div>
+      <div className={homeBody}>
+        <div className={cn(homePanes, homeGutter)}>
+          <div data-pane="main" className="grid min-w-0 gap-y-10">
+            <TicketsBoundary>
+              <Suspense
+                // No place for a section that the last read did not show.
+                fallback={ticketsShown() ? <TicketsSkeleton /> : null}
+              >
+                <TicketsSection />
+              </Suspense>
+            </TicketsBoundary>
+            <Activity
+              runs={[...runsByAgent.values()].flat()}
+              today={stats.runs}
+            />
           </div>
-        </div>
-
-        <SectionLabel className="mt-7">Upcoming and recent</SectionLabel>
-        <div
-          data-section="upcoming-recent"
-          className="mt-2 overflow-x-auto rounded-xl border"
-        >
-          <div className="min-w-[38rem] divide-y">
-            {upcoming.length === 0 && finished.length === 0 && (
-              <div className="px-3.5 py-5 text-[0.8125rem] leading-5 text-muted-foreground">
-                No run is scheduled and no run has ended yet.
-              </div>
-            )}
-            {upcoming.map((row) => (
-              <UpcomingLine key={row.key} row={row} />
-            ))}
-            {finished.map((run) => (
-              <RecentLine key={run.id} run={run} />
-            ))}
+          <div data-pane="rail" className={homeRail}>
+            <Fleet tiles={tiles} />
+            <Today stats={stats} />
           </div>
         </div>
       </div>

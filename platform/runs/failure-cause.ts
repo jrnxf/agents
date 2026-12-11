@@ -44,7 +44,10 @@ export type LimitName =
   | "run_spend"
   | "run_time"
   | "sandbox_disk"
+  | "run_memory"
   | "sandbox_memory"
+  | "host_memory"
+  | "pool_memory"
   | "free_disk"
 
 export type LimitScope = "run" | "agent" | "pool" | "account" | "host"
@@ -109,8 +112,24 @@ const settingsOf: Record<LimitName, LimitSetting[]> = {
   sandbox_disk: [
     { key: "workspace.limits.diskGb", where: "agent", change: "raise" },
   ],
+  run_memory: [
+    { key: "workspace.limits.memoryMb", where: "agent", change: "raise" },
+  ],
+  // Not "lower workspace.limits.memoryMb": the memory of a sandbox fits
+  // what its run needs, and a run under that dies at the limit (run_memory).
   sandbox_memory: [
-    { key: "workspace.limits.memoryMb", where: "agent", change: "lower" },
+    { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "raise" },
+  ],
+  // A kill for want of memory of the host, with the sandbox under its own
+  // limit. A larger limit of the run does not help. The sandboxes must fit
+  // in the memory that the host can give.
+  host_memory: [
+    { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "lower" },
+  ],
+  // A kill at the memory pool of all sandboxes, the parent control group
+  // with SANDBOX_MEMORY_TOTAL_MB as its limit, with the sandbox under its
+  // own limit. A larger limit of the run does not help.
+  pool_memory: [
     { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "raise" },
   ],
   free_disk: [
@@ -127,7 +146,10 @@ const scopeOf: Record<LimitName, LimitScope> = {
   run_spend: "run",
   run_time: "run",
   sandbox_disk: "run",
+  run_memory: "run",
   sandbox_memory: "host",
+  host_memory: "host",
+  pool_memory: "host",
   free_disk: "host",
 }
 
@@ -313,23 +335,86 @@ export function factsOf(cause: FailureCause): FailureFacts {
   }
 }
 
+const runLimitUnits = {
+  run_time: "minutes",
+  sandbox_disk: "gb",
+  run_memory: "mb",
+  run_spend: "usd",
+} as const
+
 /**
  * The facts of a limit of the run that failed it: the time limit (a limit
- * of the service), the disk limit of the sandbox, or the spend cap (the
- * proxy record gives the layer of that one).
+ * of the service), the disk limit or the memory limit of the sandbox, or
+ * the spend cap (the proxy record gives the layer of that one).
  */
 export function runLimitFacts(
-  limit: "run_time" | "sandbox_disk" | "run_spend",
+  limit: keyof typeof runLimitUnits,
   max: number | null,
   used: number | null,
 ): CauseFacts {
-  const unit =
-    limit === "run_time" ? "minutes" : limit === "sandbox_disk" ? "gb" : "usd"
+  const unit = runLimitUnits[limit]
   const record = limitRecord(limit, { held: true, used, max, unit })
   if (limit === "run_spend") return { limits: [record] }
   return {
     layer: limit === "run_time" ? "platform" : "sandbox",
     limits: [record],
+  }
+}
+
+/**
+ * The facts of a run whose `claude` the kernel killed because the host ran
+ * out of memory, while the sandbox was under its own limit. The memory of
+ * the sandbox is context: it shows that the limit of the run was not hit.
+ */
+export function hostMemoryFacts(
+  memoryMb: number,
+  peakMb: number | null,
+): CauseFacts {
+  return {
+    layer: "sandbox",
+    limits: [
+      limitRecord("host_memory", {
+        held: true,
+        used: null,
+        max: null,
+        unit: "mb",
+      }),
+      limitRecord("run_memory", {
+        held: false,
+        used: peakMb,
+        max: memoryMb,
+        unit: "mb",
+      }),
+    ],
+  }
+}
+
+/**
+ * The facts of a run whose `claude` the kernel killed because the sandboxes
+ * together reached their memory pool, while the sandbox was under its own
+ * limit. The memory of the sandbox is context, as for a host kill.
+ */
+export function poolMemoryFacts(
+  memoryMb: number,
+  peakMb: number | null,
+  poolMb: number,
+): CauseFacts {
+  return {
+    layer: "sandbox",
+    limits: [
+      limitRecord("pool_memory", {
+        held: true,
+        used: null,
+        max: poolMb,
+        unit: "mb",
+      }),
+      limitRecord("run_memory", {
+        held: false,
+        used: peakMb,
+        max: memoryMb,
+        unit: "mb",
+      }),
+    ],
   }
 }
 
