@@ -161,6 +161,7 @@ import {
   readFailureCause,
   runFailureFacts,
   hostMemoryFacts,
+  poolMemoryFacts,
   runLimitFacts,
   type CauseFacts,
   type FailureCause,
@@ -695,6 +696,15 @@ export function memoryLimitMessage(memoryMb: number): string {
  */
 export function hostMemoryMessage(memoryMb: number): string {
   return `The host ran out of memory, and the kernel killed claude. The sandbox was under its own limit of ${memoryMb} MB.`
+}
+
+/**
+ * The failure of a run whose `claude` the kernel killed because the
+ * sandboxes together reached their memory pool, while the sandbox was under
+ * its own limit.
+ */
+export function poolMemoryMessage(memoryMb: number, poolMb: number): string {
+  return `The sandboxes together reached their memory pool of ${poolMb} MB (SANDBOX_MEMORY_TOTAL_MB), and the kernel killed claude. The sandbox was under its own limit of ${memoryMb} MB.`
 }
 
 /** The exit code that Podman gives for a process that a SIGKILL ended. */
@@ -1374,18 +1384,26 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // control group cover the whole life of the container, and a command kill
   // at the limit is part of a normal run, so only a rise over the baseline
   // counts.
-  // The scope is "run" when the container reached its own limit, and "host"
-  // when the kill came from a parent group or the whole host. Undefined
-  // with no such kill, or when the sandbox gives no answer: the run then
-  // keeps the cause of its process.
+  // The scope is "run" when the container reached its own limit, "pool"
+  // when the pool of all sandboxes reached its limit, and "host" when the
+  // kill came from the whole host. Undefined with no such kill, or when the
+  // sandbox gives no answer: the run then keeps the cause of its process.
   async function memoryKill(
     runId: string,
-  ): Promise<{ scope: "run" | "host"; peakMb: number | null } | undefined> {
+  ): Promise<
+    { scope: "run" | "pool" | "host"; peakMb: number | null } | undefined
+  > {
     const memory = await readMemory(runId)
     if (memory === undefined) return undefined
     // With no baseline (its read failed), each count since the container
     // started counts.
-    const base = (await memoryBaselines.get(runId)) ?? { oomKills: 0, ooms: 0 }
+    // The count of the pool covers all runs since the pool was made, so
+    // with no baseline it tells nothing.
+    const base = (await memoryBaselines.get(runId)) ?? {
+      oomKills: 0,
+      ooms: 0,
+      pool: null,
+    }
     if (memory.oomKills <= base.oomKills) return undefined
     // A read at a tool result that is not the baseline yet still counts
     // for the scope, when it ended before the kill: a command can reach the
@@ -1393,8 +1411,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const latest = memoryCandidates.get(runId)?.memory
     const since =
       latest !== undefined && latest.oomKills < memory.oomKills ? latest : base
+    // The pool counts the events of all its runs. It names the kill only
+    // when it reached its own limit, and each kill in it since came from a
+    // limit (one kill at most each). A kill by the host has no limit event,
+    // so then the kill stays "host".
+    const now = memory.pool
+    const then = since.pool
+    const pool =
+      now !== null &&
+      then !== null &&
+      now.ooms > then.ooms &&
+      now.treeKills - then.treeKills <= now.treeOoms - then.treeOoms
     return {
-      scope: memory.ooms > since.ooms ? "run" : "host",
+      scope: memory.ooms > since.ooms ? "run" : pool ? "pool" : "host",
       peakMb:
         memory.peakBytes === null
           ? null
@@ -1702,7 +1731,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
               run,
               kill.scope === "run"
                 ? memoryLimitMessage(memoryMb)
-                : hostMemoryMessage(memoryMb),
+                : kill.scope === "pool"
+                  ? poolMemoryMessage(memoryMb, limits.memoryTotalMb)
+                  : hostMemoryMessage(memoryMb),
               stream.lastStep,
               {
                 kind: "process",
@@ -1710,7 +1741,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
                 facts:
                   kill.scope === "run"
                     ? runLimitFacts("run_memory", memoryMb, kill.peakMb)
-                    : hostMemoryFacts(memoryMb, kill.peakMb),
+                    : kill.scope === "pool"
+                      ? poolMemoryFacts(
+                          memoryMb,
+                          kill.peakMb,
+                          limits.memoryTotalMb,
+                        )
+                      : hostMemoryFacts(memoryMb, kill.peakMb),
               },
             )
             return

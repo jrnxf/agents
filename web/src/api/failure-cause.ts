@@ -277,6 +277,8 @@ function limitName(record: ApiLimitRecord, agentId: string): string {
       return "the sandbox memory of the host"
     case "host_memory":
       return "the memory of the host"
+    case "pool_memory":
+      return "the memory pool of the sandboxes"
     case "free_disk":
       return "the free disk of the host"
   }
@@ -294,6 +296,7 @@ const LIMIT_LABELS: Record<ApiLimitRecord["limit"], string> = {
   run_memory: "Run memory",
   sandbox_memory: "Sandbox memory",
   host_memory: "Host memory",
+  pool_memory: "Sandbox pool",
   free_disk: "Free disk",
 }
 
@@ -531,9 +534,11 @@ export function causeView(input: CauseInput): CauseView {
       const use = record ? usage(record) : null
       const reset = record?.resetsAt ? nearTime(record.resetsAt, now) : null
       const hostKill = record?.limit === "host_memory"
-      const sandboxUse = hostKill
-        ? cause.limits.find((l) => l.limit === "run_memory")
-        : undefined
+      const poolKill = record?.limit === "pool_memory"
+      const sandboxUse =
+        hostKill || poolKill
+          ? cause.limits.find((l) => l.limit === "run_memory")
+          : undefined
       // The peak covers the whole life of the container, so the text names
       // only the limit.
       const sandboxMax = sandboxUse?.max ?? null
@@ -546,12 +551,12 @@ export function causeView(input: CauseInput): CauseView {
         record?.limit === "run_memory"
           ? `The kernel killed claude ${at}, because the sandbox was at its memory limit.`
           : "",
-        hostKill
-          ? `The kernel killed claude ${at}, because the host ran out of memory. The sandbox did not reach its own limit${sandboxLimit === null ? "" : ` of ${sandboxLimit}`} at that kill, so a larger limit of the run does not help.`
+        hostKill || poolKill
+          ? `The kernel killed claude ${at}, because ${poolKill ? `the sandboxes together reached their memory pool${record.max === null ? "" : ` of ${amount(record.max, record.unit)}`}` : "the host ran out of memory"}. The sandbox did not reach its own limit${sandboxLimit === null ? "" : ` of ${sandboxLimit}`} at that kill, so a larger limit of the run does not help.`
           : use === null
             ? `${cap(name)} is at its limit.`
             : `${cap(name)}: ${use}.`,
-        hostKill
+        hostKill || poolKill
           ? ""
           : reset === null
             ? "It does not reset by itself."
@@ -577,9 +582,11 @@ export function causeView(input: CauseInput): CauseView {
       if (hostKill) {
         fix.push("Free memory on the host, or give the host more memory.")
       }
+      if (poolKill) fix.push("Wait until fewer runs are live.")
       for (const s of record?.settings ?? []) {
-        fix.push(settingWords(s, hostKill))
+        fix.push(settingWords(s, hostKill || poolKill))
       }
+      if (poolKill) fix.push("The host must have that memory free.")
       if (!queued && (record?.settings.length ?? 0) > 0) {
         fix.push(`Then retry from ${from}.`)
       }
@@ -596,9 +603,11 @@ export function causeView(input: CauseInput): CauseView {
           : `No action is needed. The run starts at the reset, ${reset}.`
         : hostKill
           ? "While the host is short of memory, a retry fails the same way."
-          : reset === null
-            ? "With the same settings, a retry fails the same way."
-            : `Before the reset, ${reset}, a retry fails the same way.`
+          : poolKill
+            ? "While the other runs hold the pool, a retry can fail the same way."
+            : reset === null
+              ? "With the same settings, a retry fails the same way."
+              : `Before the reset, ${reset}, a retry fails the same way.`
       break
     }
     case "unreachable": {
@@ -656,10 +665,13 @@ export function causeView(input: CauseInput): CauseView {
   const others = held?.holds ?? []
   if (others.length > 0) facts.push(["Also held", others.join(", ")])
 
-  // The service knows no use or size of the memory of the host, so it has
-  // no meter. The meter of the run memory below it shows the peak.
+  // The service reads no use of the memory of the host or of the pool at a
+  // kill, so neither has a meter. The meter of the run memory shows the peak.
   const meters = [...cause.limits]
-    .filter((record) => record.limit !== "host_memory")
+    .filter(
+      (record) =>
+        record.limit !== "host_memory" && record.limit !== "pool_memory",
+    )
     .toSorted((a, b) => Number(b.held) - Number(a.held))
     .map((record) => meterOf(record, now))
 
