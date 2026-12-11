@@ -23,7 +23,7 @@ import {
 } from "@/api/transcript"
 import { runStatusOf } from "@/api/view"
 import { ApprovalBody } from "@/components/chat/approval-card"
-import { ChangesReview } from "@/components/review/changes-review"
+import { ChangesReviewDialog } from "@/components/review/changes-review"
 import { Counts } from "@/components/review/parts"
 import { ReviewProvider } from "@/components/review/review-state"
 import { RunView } from "@/components/run/run-view"
@@ -261,30 +261,32 @@ function Ask({
   onAnswer: (decision: Decision, note: string) => void
 }) {
   const [note, setNote] = React.useState("")
-  // The review of the changed files takes the screen, and the marks stay
-  // when the owner goes back to the call.
+  // The review of the changed files opens in a dialog, and the marks and the
+  // scroll spot stay when the owner goes back to the call.
   const [reviewing, setReviewing] = React.useState(false)
   const effectId = React.useId()
   const effect = effectLines(approval.effect)
   const hasFacts = approval.fields.length > 0 || Boolean(approval.body)
   const { changes } = approval
-  if (reviewing && changes !== null) {
-    return (
-      <Screen>
-        <ChangesReview
+  return (
+    <Screen>
+      {changes !== null && (
+        <ChangesReviewDialog
+          open={reviewing}
           approvalId={approval.id}
           summary={changes}
           answer={{
             busy: busy !== null,
-            onAnswer: (decision) => onAnswer(decision, note),
+            // The dialog closes, so the call screen shows the answer, or
+            // why it did not count.
+            onAnswer: (decision) => {
+              setReviewing(false)
+              onAnswer(decision, note)
+            },
           }}
           onClose={() => setReviewing(false)}
         />
-      </Screen>
-    )
-  }
-  return (
-    <Screen>
+      )}
       <TopBar />
       <Content>
         <StatusBadge status="waiting">

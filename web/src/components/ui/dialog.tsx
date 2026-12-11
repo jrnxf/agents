@@ -81,6 +81,36 @@ function DialogContent({
   )
 }
 
+/**
+ * A dialog that takes nearly the whole screen, for work that needs the room:
+ * a 16px gap on each side, and the whole screen on a phone. The blur of the
+ * backdrop keeps the app behind it in view.
+ */
+function DialogWideContent({
+  className,
+  children,
+  ...props
+}: DialogPrimitive.Popup.Props) {
+  return (
+    <DialogPortal>
+      <DialogPrimitive.Backdrop
+        data-slot="dialog-overlay"
+        className="fixed inset-0 isolate z-50 bg-black/25 duration-200 supports-backdrop-filter:backdrop-blur-[3px] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+      />
+      <DialogPrimitive.Popup
+        data-slot="dialog-content"
+        className={cn(
+          "fixed inset-0 z-50 flex flex-col overflow-hidden bg-background text-sm text-foreground shadow-2xl duration-200 ease-out outline-none md:inset-4 md:rounded-xl md:ring-1 md:ring-foreground/15 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-[0.98] data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-[0.98]",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </DialogPrimitive.Popup>
+    </DialogPortal>
+  )
+}
+
 function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
@@ -158,4 +188,5 @@ export {
   DialogPortal,
   DialogTitle,
   DialogTrigger,
+  DialogWideContent,
 }
