@@ -188,6 +188,22 @@ describe("ticketGraph", () => {
       note: "needs you",
     })
   })
+
+  // The bug: the approval of a new list of a spec closes the old one, so a
+  // ticket that needs review showed under both lists, counted twice.
+  test("a closed list has no node and no question, as its open tickets show under the new list", () => {
+    const graph = graphOf(
+      [
+        ticket(1, [], { claim: claim(1, "done") }),
+        ticket(2, [], { claim: claim(2, "needs_human") }),
+        ticket(3, [1]),
+      ],
+      { state: "closed", closedAt: "2026-11-27T14:00:00Z" },
+      [card(1, [3])],
+    )
+    expect(graph.columns).toEqual([])
+    expect(graph.loose).toEqual([])
+  })
 })
 
 describe("columnCount", () => {

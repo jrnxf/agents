@@ -65,6 +65,9 @@ export type ServerDeps = {
   // The GitHub read of the ticket loop. With none, the GitHub App is not set
   // up, and a proposed ticket list gets 503.
   ticketReader?: TicketReader
+  // True when the dispatcher closes specs. With none, the Tickets card leaves
+  // out the closed lists whose spec close is not settled.
+  closesSpecs?: boolean
   // The push of a proposed ticket list. With none, push is off.
   channel?: NotificationChannel
   // The run pages in view, which the push channel skips. With none, the
