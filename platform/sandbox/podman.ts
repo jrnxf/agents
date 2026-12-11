@@ -54,12 +54,14 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 
 import { readDisk } from "../disk"
+import { sandboxDefaults } from "./defaults"
 import { IMAGE_LABELS_FORMAT, parseImageLabels } from "./image-fit"
 import { inFolder, inVolume, SKILLS, skillSetName, WORK } from "./paths"
 import { runPodman, type PodmanResult } from "./podman-run"
+import { CGROUP_ROOT, poolSlice, setPool } from "./pool"
 import {
   badPath,
   tooLarge,
@@ -296,6 +298,12 @@ export type PodmanSandboxOptions = {
   skillsDir: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
+  /**
+   * The memory pool of all sandboxes of the instance, in MB
+   * (SANDBOX_MEMORY_TOTAL_MB): the hard limit of their parent control group
+   * (pool.ts). Default: `sandboxDefaults.memoryTotalMb`.
+   */
+  memoryTotalMb?: number
   /** The time limits of the reads. Default: `READ_LIMITS`. */
   readLimits?: Partial<typeof READ_LIMITS>
 }
@@ -395,9 +403,6 @@ function parseStatus(stdout: Uint8Array): CommandStatus {
   throw new Error(`The status script printed ${JSON.stringify(head)}.`)
 }
 
-/** Where the host mounts the control groups (cgroup v2). */
-const CGROUP_ROOT = "/sys/fs/cgroup"
-
 /**
  * The byte count in a file of a control group. A kernel with no such file
  * gives null, and so does `max` in memory.max, which is no limit.
@@ -405,6 +410,20 @@ const CGROUP_ROOT = "/sys/fs/cgroup"
 async function cgroupBytes(path: string): Promise<number | null> {
   const text = await readFile(path, "utf8").catch(() => "")
   const found = /^(\d+)$/.exec(text.trim())?.[1]
+  return found === undefined ? null : Number(found)
+}
+
+/**
+ * The times that the pool reached its own limit (`oom` of
+ * memory.events.local: a kill at the limit of a container below it does
+ * not count), or null when `dir` is not a pool.
+ */
+async function poolOoms(dir: string, slice: string): Promise<number | null> {
+  if (basename(dir) !== slice) return null
+  const events = await readFile(join(dir, "memory.events.local"), "utf8").catch(
+    () => "",
+  )
+  const found = /^oom (\d+)$/m.exec(events)?.[1]
   return found === undefined ? null : Number(found)
 }
 
@@ -418,6 +437,15 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const instance = checkInstance(options.instance)
   const instanceLabel = `${INSTANCE_LABEL}=${instance}`
   const readLimits = { ...READ_LIMITS, ...options.readLimits }
+  const memoryTotalMb = options.memoryTotalMb ?? sandboxDefaults.memoryTotalMb
+
+  /**
+   * Sets the limit of the pool again, from the config, and checks it. Each
+   * create calls it, so no container starts outside a pool that holds.
+   */
+  function pool() {
+    return setPool(instance, memoryTotalMb)
+  }
 
   /** The host folder that the container of a run mounts at `SKILLS`. */
   function skillFolder(runId: string): string {
@@ -626,12 +654,16 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         await chmod(skillFolder(runId), 0o755)
       }
       const { memoryMb, cpus, pids } = spec.limits
+      const { slice } = await pool()
       await ok(runId, [
         "run",
         "--detach",
         `--name=${name}`,
         "--label",
         instanceLabel,
+        // The parent of the container, with the pool as its memory limit:
+        // the sandboxes together never take more than the pool.
+        `--cgroup-parent=${slice}`,
         // A reaper as process 1: a detached command outlives its exec and
         // must not stay a zombie that counts against the process limit.
         "--init",
@@ -678,7 +710,13 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       ) as {
         Mounts?: { Source?: string; Destination?: string }[] | null
         Config?: { Cmd?: string[] | null }
+        HostConfig?: { CgroupParent?: string }
       }[]
+      // A container from before the pool sits outside it, and a start does
+      // not move it.
+      if (container?.HostConfig?.CgroupParent !== poolSlice(instance)) {
+        return false
+      }
       const mount = container?.Mounts?.find(
         (one) => one.Destination === MODEL_DIR,
       )
@@ -1001,7 +1039,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     // which is all that a read inside the container sees. At the limit the
     // kernel can count the `oom` on the scope alone (seen with crun 1.21 on
     // Linux 7.0), so only the scope tells a kill at the limit from a kill of
-    // a parent group or the host. `memory.peak` needs Linux 5.19.
+    // a parent group or the host. `memory.peak` needs Linux 5.19. The
+    // parent of the scope is the pool (pool.ts), whose own `oom` tells a
+    // kill at the pool from a kill of the host.
     async memory(runId) {
       const found = await ok(
         runId,
@@ -1050,9 +1090,18 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       return {
         oomKills: Number(kills),
         ooms: Number(ooms),
+        poolOoms: await poolOoms(dirname(dir), poolSlice(instance)),
         peakBytes: await cgroupBytes(join(dir, "memory.peak")),
         limitBytes: await cgroupBytes(join(dir, "memory.max")),
       }
+    },
+
+    async poolProblem() {
+      return pool().then(
+        () => null,
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+      )
     },
 
     async freeDiskBytes() {
