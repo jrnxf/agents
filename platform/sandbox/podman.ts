@@ -453,7 +453,8 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
 
   /**
    * Sets the limit of the pool again, from the config, and checks it. Each
-   * create calls it, so no container starts outside a pool that holds.
+   * create and each start call it, so no container starts outside a pool
+   * that holds.
    */
   function pool() {
     return setPool(instance, memoryTotalMb)
