@@ -53,6 +53,7 @@ const KIND_WORD = {
   webhook: "webhook",
   manual: "manual",
   tickets: "tickets",
+  reminder: "reminder",
 } as const
 
 /** What starts a run of an event trigger, in a sentence or two. */
@@ -63,6 +64,14 @@ function eventDetail(trigger: EventTrigger): string {
       trigger.openPullRequestsWithoutCard.length === 0
         ? ""
         : `On ${trigger.openPullRequestsWithoutCard.join(", ")}, the run opens its pull request with no card. You still merge it.`,
+    ]
+      .filter(Boolean)
+      .join(" ")
+  }
+  if (trigger.kind === "reminder") {
+    return [
+      "A reminder that you or the agent set starts a run at its time.",
+      trigger.checksInput ? "The agent checks the input." : "",
     ]
       .filter(Boolean)
       .join(" ")
