@@ -3,24 +3,9 @@ import { ChartNoAxesColumnIcon } from "lucide-react"
 import * as React from "react"
 
 import { useUsage } from "@/api/queries"
-import {
-  resetLabel,
-  ringOf,
-  sevenDayWindow,
-  wholePercent,
-  type RingState,
-} from "@/api/usage-view"
-import { formatCost } from "@/api/view"
-import { Meter } from "@/components/chat/meter"
-import {
-  HoverCard,
-  HoverCardContent,
-  HoverCardTrigger,
-} from "@/components/ui/hover-card"
+import { ringOf } from "@/api/usage-view"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
-
-import type { UsageResponse } from "@platform/http/api-types"
 
 const circumference = 2 * Math.PI * 5
 
@@ -57,85 +42,9 @@ export function UsageRing({
   )
 }
 
-function Line({
-  label,
-  children,
-}: {
-  label: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex items-baseline justify-between gap-3">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <span className="text-right">{children}</span>
-    </div>
-  )
-}
-
-function UsageDetails({
-  usage,
-  ring,
-}: {
-  usage: UsageResponse
-  ring: RingState
-}) {
-  const { agentShare, ceiling } = usage.plan
-  const week = sevenDayWindow(usage)
-  const weekEnd = agentShare.periodFollowsPlan
-    ? `resets ${resetLabel(agentShare.periodEnd)}`
-    : "the last 7 days"
-  const apiCap = usage.api.monthlyCreditUsd
-  const capped = agentShare.capUsd !== null && agentShare.capUsd > 0
-  return (
-    <div data-panel="usage-popover" className="num">
-      <Line label="Agents on the plan">
-        <span className="text-muted-foreground">{weekEnd}</span>
-      </Line>
-      {capped ? (
-        <>
-          <div className="mt-1.5 flex items-baseline gap-1.5">
-            <span className="text-2xl/7 font-medium tracking-tight">
-              {ring.percent}%
-            </span>
-            <span className="text-muted-foreground">
-              {formatCost(agentShare.spentUsd)} of{" "}
-              {formatCost(agentShare.capUsd ?? 0)}
-            </span>
-          </div>
-          <Meter
-            value={ring.percent ?? 0}
-            label="Agents on the plan"
-            className="my-1.5"
-          />
-        </>
-      ) : (
-        <p className="mt-1.5 mb-1.5 text-muted-foreground">
-          {formatCost(agentShare.spentUsd)} spent. No agent share cap is set.
-          Set AGENT_PLAN_USD_PER_WEEK.
-        </p>
-      )}
-      <Line label="Account week">
-        {week?.utilization != null
-          ? `${wholePercent(week.utilization)}, safety stop at ${wholePercent(ceiling)}`
-          : "No sample yet"}
-      </Line>
-      <hr className="-mx-3 my-2.5 border-border" />
-      <Line label="API, this month">
-        {formatCost(usage.api.spentUsd)} of {formatCost(apiCap)}
-      </Line>
-      <Meter
-        label="API credits this month"
-        value={apiCap > 0 ? (usage.api.spentUsd / apiCap) * 100 : 0}
-        className="mt-1.5"
-      />
-    </div>
-  )
-}
-
 /**
  * The Usage row of the sidebar. The ring sits at the right end with one
- * percent. The row keeps its height while the data loads. The details come in
- * a popover on hover and on keyboard focus.
+ * percent. The row keeps its height while the data loads.
  */
 export function UsageNavLink({
   className,
@@ -185,23 +94,5 @@ export function UsageNavLink({
       </span>
     </>
   )
-  if (usage === undefined || ring === null) {
-    return React.cloneElement(link, undefined, content)
-  }
-  return (
-    <HoverCard>
-      <HoverCardTrigger delay={150} closeDelay={100} render={link}>
-        {content}
-      </HoverCardTrigger>
-      <HoverCardContent
-        side="right"
-        align="start"
-        sideOffset={16}
-        alignOffset={-6}
-        className="w-62 rounded-[10px] p-3 text-xs leading-5"
-      >
-        <UsageDetails usage={usage} ring={ring} />
-      </HoverCardContent>
-    </HoverCard>
-  )
+  return React.cloneElement(link, undefined, content)
 }
