@@ -70,19 +70,31 @@ export type Pool = {
   cgroup: string
 }
 
+/**
+ * The pool holds this much above `SANDBOX_MEMORY_TOTAL_MB`. Admission fills
+ * the total with sandbox limits, but conmon of each sandbox also sits in the
+ * pool: measured 2 MB at peak per sandbox. With no headroom, a run that fills
+ * its own limit while the others are full gets a pool kill, not the message
+ * of its own limit. The default live run limit is 4, so 64 MiB is 8 times
+ * what conmon needs.
+ */
+export const POOL_HEADROOM_MB = 64
+
 const FIX =
   "Each run with a sandbox fails to start until the pool holds. The user manager of the account must run (linger), and it must have the memory controller (docs/host.md, The sandbox, steps 3 and 4)."
 
 /**
- * Sets the memory limit of the pool of an instance to `memoryMb`, with no
+ * Sets the memory limit of the pool of an instance to `totalMb` plus
+ * POOL_HEADROOM_MB, with no
  * swap, and checks it in the control group. Throws when the kernel does not
  * hold that limit: a container must never start outside the pool.
  */
 export async function setPool(
   instance: string,
-  memoryMb: number,
+  totalMb: number,
 ): Promise<Pool> {
   const slice = poolSlice(instance)
+  const memoryMb = totalMb + POOL_HEADROOM_MB
   const call = async (args: string[]) => {
     const result = await runSystemctl(args).catch((error: unknown) => {
       const why = error instanceof Error ? error.message : String(error)
@@ -123,7 +135,7 @@ export async function setPool(
   ).trim()
   if (max !== String(want)) {
     throw new Error(
-      `The memory pool of the sandboxes (${slice}) has a memory limit of ${max}, not ${want} bytes (SANDBOX_MEMORY_TOTAL_MB ${memoryMb}). ${FIX}`,
+      `The memory pool of the sandboxes (${slice}) has a memory limit of ${max}, not ${want} bytes (SANDBOX_MEMORY_TOTAL_MB ${totalMb} and ${POOL_HEADROOM_MB} MB of headroom). ${FIX}`,
     )
   }
   return { slice, cgroup }
