@@ -131,6 +131,7 @@ import {
   type ModelProxyEnd,
 } from "../model-proxy"
 import { createLedger } from "../runtime/ledger"
+import { createEventChannel } from "../runtime/runner"
 import {
   sandboxRecoveryPrompt,
   sandboxSessionLostMessage,
@@ -159,6 +160,7 @@ import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
 import {
   readFailureCause,
   runFailureFacts,
+  hostMemoryFacts,
   runLimitFacts,
   type CauseFacts,
   type FailureCause,
@@ -194,7 +196,7 @@ import type {
   HeldSteer,
   SteerRemoval,
 } from "../runtime/runner"
-import type { Egress, Sandbox } from "../sandbox"
+import type { Egress, Sandbox, SandboxMemory } from "../sandbox"
 import type { FailureKind } from "./lifecycle"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
@@ -687,6 +689,14 @@ export function memoryLimitMessage(memoryMb: number): string {
   return `The sandbox reached its memory limit of ${memoryMb} MB, and the kernel killed claude.`
 }
 
+/**
+ * The failure of a run whose `claude` the kernel killed because the host
+ * ran out of memory, while the sandbox was under its own limit.
+ */
+export function hostMemoryMessage(memoryMb: number): string {
+  return `The host ran out of memory, and the kernel killed claude. The sandbox was under its own limit of ${memoryMb} MB.`
+}
+
 /** The exit code that Podman gives for a process that a SIGKILL ended. */
 const KILLED_EXIT_CODE = 137
 
@@ -960,6 +970,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // The start of the stream of each live run, in the time of the database
   // records: the failure cause reads only the model requests of the stream.
   const streamStarts = new Map<string, Date>()
+  // The memory counts of the sandbox of each live run at the last time that
+  // claude was known to be alive, for the cause of a kill of claude.
+  const memoryBaselines = new Map<string, Promise<SandboxMemory | undefined>>()
+  // A newer read of the counts of each live run, taken at a tool result.
+  // It is the baseline only from a later step start or tool result on.
+  const memoryCandidates = new Map<string, MemoryRead>()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
@@ -1274,7 +1290,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     stream: StreamState,
   ): Promise<string | null> {
     try {
-      for await (const event of handle.events) {
+      const arrivals = numberArrivals(handle.events)
+      for await (const item of arrivals.events) {
+        if ("error" in item) throw item.error
+        const { event, arrival } = item
+        if (event.type === "step.start" || event.type === "tool.result") {
+          promoteBaseline(run.id, arrival)
+        }
         let at: Date | undefined
         if (isStored(event)) {
           try {
@@ -1291,6 +1313,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           stream.budget?.observe(event)
         }
         notifyEvent(run, event, at)
+        if (event.type === "tool.result") rebaseline(run.id, arrivals.count)
       }
       return null
     } catch (error) {
@@ -1298,25 +1321,84 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
   }
 
-  // The most memory of the sandbox of a run in MB (null when the kernel
-  // does not count it), when the kernel killed a process of it at the memory
-  // limit. Undefined with no such kill, or when the sandbox gives no answer:
-  // the run then keeps the cause of its process.
-  async function memoryKillPeakMb(
+  // The memory of the sandbox of a run, or undefined when it has none or
+  // gives no answer. A quiet read logs no failure: a run reads at each tool
+  // result, and a host where the read fails would log each time.
+  async function readMemory(
     runId: string,
-  ): Promise<number | null | undefined> {
+    quiet = false,
+  ): Promise<SandboxMemory | undefined> {
     if (deps.sandbox === undefined || !sandboxed.has(runId)) return undefined
     try {
-      const memory = await deps.sandbox.memory(runId)
-      if (memory.oomKills === 0) return undefined
-      return memory.peakBytes === null
-        ? null
-        : Math.round(memory.peakBytes / (1024 * 1024))
+      return await deps.sandbox.memory(runId)
     } catch (error) {
-      log(
-        `The memory of the sandbox of the run ${runId} could not be read: ${describeError(error)}`,
-      )
+      if (!quiet)
+        log(
+          `The memory of the sandbox of the run ${runId} could not be read: ${describeError(error)}`,
+        )
       return undefined
+    }
+  }
+
+  // A tool result shows that claude lived through each kill so far, such
+  // as the kill of a command at the memory limit. So it starts a read of
+  // the counts. The read is not the baseline yet: claude can die while it
+  // runs. It keeps the count of the events that had come when it ended.
+  function rebaseline(runId: string, arrived: () => number): void {
+    if (!memoryBaselines.has(runId) || memoryCandidates.has(runId)) return
+    const candidate: MemoryRead = { memory: undefined, endArrival: null }
+    memoryCandidates.set(runId, candidate)
+    void readMemory(runId, true).then((memory) => {
+      candidate.memory = memory
+      candidate.endArrival = arrived()
+    })
+  }
+
+  // A step start or a tool result that came after a read ended shows that
+  // claude lived after the read. Only claude makes these two events. So
+  // that read is the new baseline. An event that came before the end does
+  // not count, even when consume handles it after the end.
+  function promoteBaseline(runId: string, arrival: number): void {
+    const candidate = memoryCandidates.get(runId)
+    if (candidate?.endArrival == null || arrival <= candidate.endArrival) {
+      return
+    }
+    memoryCandidates.delete(runId)
+    if (candidate.memory !== undefined) {
+      memoryBaselines.set(runId, Promise.resolve(candidate.memory))
+    }
+  }
+
+  // The kill of a process of the sandbox of a run by the kernel, for want of
+  // memory, since claude was last known to be alive. The counts of the
+  // control group cover the whole life of the container, and a command kill
+  // at the limit is part of a normal run, so only a rise over the baseline
+  // counts.
+  // The scope is "run" when the container reached its own limit, and "host"
+  // when the kill came from a parent group or the whole host. Undefined
+  // with no such kill, or when the sandbox gives no answer: the run then
+  // keeps the cause of its process.
+  async function memoryKill(
+    runId: string,
+  ): Promise<{ scope: "run" | "host"; peakMb: number | null } | undefined> {
+    const memory = await readMemory(runId)
+    if (memory === undefined) return undefined
+    // With no baseline (its read failed), each count since the container
+    // started counts.
+    const base = (await memoryBaselines.get(runId)) ?? { oomKills: 0, ooms: 0 }
+    if (memory.oomKills <= base.oomKills) return undefined
+    // A read at a tool result that is not the baseline yet still counts
+    // for the scope, when it ended before the kill: a command can reach the
+    // limit after the baseline, and then the host can kill claude.
+    const latest = memoryCandidates.get(runId)?.memory
+    const since =
+      latest !== undefined && latest.oomKills < memory.oomKills ? latest : base
+    return {
+      scope: memory.ooms > since.ooms ? "run" : "host",
+      peakMb:
+        memory.peakBytes === null
+          ? null
+          : Math.round(memory.peakBytes / (1024 * 1024)),
     }
   }
 
@@ -1614,13 +1696,23 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           failure.exitCode === KILLED_EXIT_CODE &&
           memoryMb !== undefined
         ) {
-          const peakMb = await memoryKillPeakMb(run.id)
-          if (peakMb !== undefined) {
-            await fail(run, memoryLimitMessage(memoryMb), stream.lastStep, {
-              kind: "process",
-              detail: [failure.message, detail].filter(Boolean).join("\n\n"),
-              facts: runLimitFacts("run_memory", memoryMb, peakMb),
-            })
+          const kill = await memoryKill(run.id)
+          if (kill !== undefined) {
+            await fail(
+              run,
+              kill.scope === "run"
+                ? memoryLimitMessage(memoryMb)
+                : hostMemoryMessage(memoryMb),
+              stream.lastStep,
+              {
+                kind: "process",
+                detail: [failure.message, detail].filter(Boolean).join("\n\n"),
+                facts:
+                  kill.scope === "run"
+                    ? runLimitFacts("run_memory", memoryMb, kill.peakMb)
+                    : hostMemoryFacts(memoryMb, kill.peakMb),
+              },
+            )
             return
           }
         }
@@ -2415,6 +2507,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       const proxied = proxy !== undefined
       proxiedStream = proxied
       streamStarts.set(runId, new Date())
+      // The memory counts before claude starts. The read runs beside the
+      // start of claude, which takes seconds before its first command.
+      if (sandboxed.has(runId)) memoryBaselines.set(runId, readMemory(runId))
       budget =
         enforcer?.openStream(run, entry, decide, { costFromProxy: proxied }) ??
         null
@@ -2539,6 +2634,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       breached.delete(runId)
       breachedFacts.delete(runId)
       streamStarts.delete(runId)
+      memoryBaselines.delete(runId)
+      memoryCandidates.delete(runId)
       sandboxed.delete(runId)
       skillLists.close(runId)
       if (began !== null) {
@@ -2932,4 +3029,38 @@ function repositoryOfStart(
 /** The first message of a follow-up: the text of the owner, as stored. */
 function followUpText(input: Json | null): string {
   return typeof input === "string" ? input : ""
+}
+
+// A read of the memory of a sandbox, and the count of the events of the
+// stream that had come when it ended (null while it runs).
+type MemoryRead = {
+  memory: SandboxMemory | undefined
+  endArrival: number | null
+}
+
+// The runner buffers its events, and consume stores each one before it
+// takes the next, so consume can lag behind claude. This takes each event
+// as it comes and numbers it, so the number is the order of arrival, not
+// the order of handling.
+function numberArrivals<T>(source: AsyncIterable<T>): {
+  count: () => number
+  events: AsyncIterable<{ event: T; arrival: number } | { error: unknown }>
+} {
+  const out = createEventChannel<
+    { event: T; arrival: number } | { error: unknown }
+  >()
+  let count = 0
+  void (async () => {
+    try {
+      for await (const event of source) {
+        count += 1
+        out.push({ event, arrival: count })
+      }
+    } catch (error) {
+      out.push({ error })
+    } finally {
+      out.close()
+    }
+  })()
+  return { count: () => count, events: out.iterable }
 }
