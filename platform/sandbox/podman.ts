@@ -633,6 +633,8 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       }
       // Before the volume, so a run with no image leaves nothing behind.
       await requireImage(runId, spec.image)
+      // A run whose pool does not hold leaves nothing behind either.
+      const { slice } = await pool()
       // A volume with no container is the copy of a retry: the container
       // goes on it.
       if (!(await exists("volume", name))) {
@@ -654,7 +656,6 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         await chmod(skillFolder(runId), 0o755)
       }
       const { memoryMb, cpus, pids } = spec.limits
-      const { slice } = await pool()
       await ok(runId, [
         "run",
         "--detach",
