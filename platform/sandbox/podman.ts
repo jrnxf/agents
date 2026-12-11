@@ -1030,7 +1030,16 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         )
       }
       const dir = join(CGROUP_ROOT, path)
-      const events = await readFile(join(dir, "memory.events"), "utf8")
+      // The scope goes away when the container stops after the inspect.
+      const events = await readFile(join(dir, "memory.events"), "utf8").catch(
+        (error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+          throw new SandboxError(
+            "stopped",
+            `The sandbox of run ${runId} is stopped.`,
+          )
+        },
+      )
       const kills = /^oom_kill (\d+)$/m.exec(events)?.[1]
       const ooms = /^oom (\d+)$/m.exec(events)?.[1]
       if (kills === undefined || ooms === undefined) {
