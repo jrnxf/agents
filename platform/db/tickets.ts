@@ -1158,7 +1158,9 @@ export const specKeptRetryMs = 60 * 60 * 1000
 /**
  * The closed lists whose spec issue is not settled: not yet tried, half done
  * (`commented`), refused (`blocked`), or kept open within the last hour. The
- * oldest first.
+ * lists with no failed write come first, so lists that fail at each tick
+ * never take the whole limit from a list that just closed. The oldest first
+ * in each group.
  */
 export async function listUnsettledSpecs(
   db: Db,
@@ -1181,7 +1183,11 @@ export async function listUnsettledSpecs(
           ),
         ),
       )
-      .orderBy(ticketLists.closedAt, ticketLists.id)
+      .orderBy(
+        sql`CASE WHEN ${ticketLists.specCloseFailure} IS NULL THEN 0 ELSE 1 END`,
+        ticketLists.closedAt,
+        ticketLists.id,
+      )
       .limit(limit),
   )
   const items = await itemsOf(
