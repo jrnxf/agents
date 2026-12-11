@@ -138,7 +138,7 @@ export function specLine(list: ApiTicketList, nowMs: number): SpecLine {
       text:
         close.note ??
         (close.closedAt === null
-          ? `The service closed spec #${n}.`
+          ? `Spec #${n} is closed.`
           : `The service closed spec #${n} ${ago(close.closedAt, nowMs)}.`),
       linkLabel: open,
     }

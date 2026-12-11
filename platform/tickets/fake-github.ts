@@ -223,6 +223,8 @@ export type FakeSpec = {
   subIssues: FakeSubIssue[]
   /** The bodies of the comments on the spec, oldest first. */
   comments?: string[]
+  /** The kind of account that closed the spec: a person, or the App. */
+  closedBy?: "User" | "Bot"
 }
 
 /**
@@ -311,10 +313,21 @@ export function fakeIssueWriter(
       calls.push({ repository, number, change, status: answer.status })
       const spec = specs?.[number]
       if (specs !== undefined && spec !== undefined && answer.status < 300) {
+        const closed =
+          spec.state === "CLOSED"
+            ? spec
+            : { ...spec, state: "CLOSED" as const, closedBy: "Bot" as const }
         specs[number] =
           "comment" in change
             ? { ...spec, comments: [...(spec.comments ?? []), change.comment] }
-            : { ...spec, state: "CLOSED" }
+            : closed
+        // GitHub answers with the issue: a close names who closed it.
+        if ("close" in change) {
+          return Response.json(
+            { state: "closed", closed_by: { type: closed.closedBy ?? "User" } },
+            { status: answer.status },
+          )
+        }
       }
       return new Response(null, { status: answer.status })
     },

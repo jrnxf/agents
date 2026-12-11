@@ -21,6 +21,7 @@ import {
   specCommentMarker,
   SpecWriteDenied,
   SpecWriteFailed,
+  type SpecClosed,
   type SpecGitHub,
   type SpecRead,
   type SpecSubIssue,
@@ -112,7 +113,7 @@ export function keepReason(spec: SpecRead, specIssue: number): string | null {
 }
 
 /** The one comment on the spec: the merged pull requests, once each. */
-export function closeComment(spec: SpecRead): string {
+export function closeComment(spec: SpecRead, listId: string): string {
   const seen = new Set<number>()
   const lines: string[] = []
   for (const sub of spec.subIssues.toSorted((a, b) => a.number - b.number)) {
@@ -130,7 +131,7 @@ export function closeComment(spec: SpecRead): string {
       ? "No merged pull request closed these tickets."
       : `Merged pull requests:\n\n${lines.join("\n")}`,
     "",
-    specCommentMarker,
+    specCommentMarker(listId),
   ].join("\n")
 }
 
@@ -223,14 +224,17 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
   }
 
   // A comment write that failed may still have reached GitHub, or its store
-  // failed: the read finds its marker, and the service does not post it
-  // again.
-  if (list.specCommentPostedAt === null && spec.commented) {
+  // failed: the read finds the marker of this list, and the service does not
+  // post it again. The comment of an earlier list does not count.
+  if (
+    list.specCommentPostedAt === null &&
+    spec.commentedLists.includes(list.id)
+  ) {
     list = await store(deps, list, "commented", null, { commentPosted: true })
   }
   if (list.specCommentPostedAt === null) {
     const posted = await attempt(() =>
-      github.comment(repository, specIssue, closeComment(spec)),
+      github.comment(repository, specIssue, closeComment(spec, list.id)),
     )
     if (!posted.ok) {
       await storeFailure(deps, list, posted.error)
@@ -238,12 +242,25 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
     }
     list = await store(deps, list, "commented", null, { commentPosted: true })
   }
-  // The fact of the request is stored before the request goes out, with no
-  // failure: a close whose answer or whose store is lost is then known.
-  list = await store(deps, list, "commented", null, { closeSent: true })
-  const closed = await attempt(() => github.close(repository, specIssue))
+  // The fact of the first request is stored before it goes out: a close
+  // whose answer or whose store is lost is then known. A retry keeps the
+  // stored answer of the last request (its note and failure), so a retry
+  // that fails the same way writes nothing.
+  if (list.specCloseSentAt === null) {
+    list = await store(deps, list, list.specClose, list.specCloseNote, {
+      failure: list.specCloseFailure ?? undefined,
+      closeSent: true,
+    })
+  }
+  const closed = await attemptClose(() => github.close(repository, specIssue))
   if (!closed.ok) {
     await storeFailure(deps, list, closed.error)
+    return
+  }
+  // GitHub answers 200 to a close of a closed issue: a person who closed the
+  // spec after the read stays its closer.
+  if (closed.value.byOther) {
+    await storeClosed(deps, { ...list, specCloseSentAt: null })
     return
   }
   await store(deps, list, "closed", null, { closedAt: new Date() })
@@ -251,13 +268,13 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
 
 /**
  * Records who closed a spec that the read found closed, from the facts
- * alone. The last close request of the service went out and got no answer
- * that the service stored (the answer, or the store of the close, was lost):
- * the service closed it, at the time of the request. GitHub answered that
- * request with an error that may still have closed it (a timeout, a 5xx):
- * the note says only that the spec was closed. Else another list of the spec
- * may have closed it. Else it closed outside the service: no close request
- * went out (no row from before migration 0061 has one), or GitHub refused it.
+ * alone. A close request went out and no failure is stored (the answer, or
+ * the store of the close, was lost): the service closed it, at the time of
+ * the first request. The last stored answer is an error that may still have
+ * closed it (a timeout, a 5xx): the note says only that the spec was closed.
+ * Else another list of the spec closed it after this list closed. Else it
+ * closed outside the service: no close request went out (no row from before
+ * migration 0061 has one), or GitHub refused it.
  */
 async function storeClosed(
   deps: SpecCloseDeps,
@@ -269,7 +286,12 @@ async function storeClosed(
     await store(deps, list, "closed", null, { closedAt: sent })
     return
   }
-  const note = (await serviceClosedSpec(deps.db, repository, specIssue))
+  const note = (await serviceClosedSpec(
+    deps.db,
+    repository,
+    specIssue,
+    list.closedAt,
+  ))
     ? closedByEarlierListNote(specIssue)
     : sent !== null && list.specCloseFailure === "failed"
       ? alreadyClosedNote(specIssue)
@@ -333,6 +355,17 @@ async function storeReadFailure(
 }
 
 type Attempt = { ok: true } | { ok: false; error: unknown }
+
+/** Runs the close, and gives its answer or its error instead of a throw. */
+async function attemptClose(
+  close: () => Promise<SpecClosed>,
+): Promise<{ ok: true; value: SpecClosed } | { ok: false; error: unknown }> {
+  try {
+    return { ok: true, value: await close() }
+  } catch (error) {
+    return { ok: false, error }
+  }
+}
 
 /** Runs one GitHub write, and gives its error instead of a throw. */
 async function attempt(write: () => Promise<void>): Promise<Attempt> {
