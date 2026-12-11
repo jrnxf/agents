@@ -43,6 +43,7 @@ import {
   type DispatchDeps,
 } from "../tickets/dispatch"
 import { proposeSpec } from "../tickets/watch"
+import { handleReminder, REMINDER_TASK } from "./reminder"
 import {
   crontabFor,
   handleSlot,
@@ -50,6 +51,7 @@ import {
   SCHEDULE_TASK,
 } from "./schedule"
 
+import type { NotificationChannel } from "../notify/channel"
 import type { Registry } from "../registry"
 import type { Executor } from "../runs/executor"
 
@@ -87,6 +89,8 @@ export type TriggerOptions = {
     DispatchDeps,
     "reader" | "specs" | "executor" | "ownerLogin" | "channel" | "pickModel"
   >
+  /** The push channel of reminders. Undefined when push is not set up. */
+  channel?: NotificationChannel
   log?: (message: string) => void
 }
 
@@ -211,6 +215,20 @@ export async function startTriggers(
         [SCHEDULE_TASK]: async (payload) => {
           await handleSlot(
             { db, registry, submit: (input) => executor.submit(input) },
+            payload,
+          )
+        },
+        // A throw makes the queue run the job again later, so a fire that a
+        // stop cut short still fires (reminders spec 4.5).
+        [REMINDER_TASK]: async (payload, helpers) => {
+          await handleReminder(
+            {
+              db,
+              registry,
+              submit: (input, lock) => executor.submit(input, lock),
+              channel: options.channel,
+              lastAttempt: helpers.job.attempts >= helpers.job.max_attempts,
+            },
             payload,
           )
         },

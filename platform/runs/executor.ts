@@ -131,6 +131,7 @@ import {
   type ModelProxy,
   type ModelProxyEnd,
 } from "../model-proxy"
+import { reminderNoteOf } from "../reminders/note"
 import { createLedger } from "../runtime/ledger"
 import { createEventChannel } from "../runtime/runner"
 import {
@@ -581,6 +582,8 @@ export type Executor = {
 
 export type ExecutorDeps = {
   db: Db
+  /** `config.publicOrigin`, for the link to run A in a note block. */
+  publicOrigin?: string
   /**
    * The router of the model pick (model pick spec 5). With none, a run with
    * no model uses the default of its agent.
@@ -2608,6 +2611,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             model,
             effort: run.effort,
             handoffFrom: await handoffSourceOf(db, run),
+            reminderNote:
+              resume === null
+                ? await reminderNoteOf(db, run, deps.publicOrigin)
+                : null,
           },
           context: { now, input: firstInput, runNumber: run.number },
           decide: budget?.decide ?? decide,
