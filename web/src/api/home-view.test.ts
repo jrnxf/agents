@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test"
 
 import {
+  activityRows,
+  agentTile,
   averageSeconds,
   homeAgentRow,
   inWords,
-  nowListOrder,
   newestRuns,
   slotLabel,
-  upcomingRows,
+  todayStats,
 } from "./home-view"
 
 import type {
@@ -305,31 +306,6 @@ describe("homeAgentRow", () => {
   })
 })
 
-describe("upcomingRows", () => {
-  test("the coming slots are soonest first, with the typical length", () => {
-    const rows = upcomingRows(
-      [
-        schedule({
-          id: "late-s0",
-          agentId: "late",
-          nextRun: { at: iso(at(30, 7)), key: "late" },
-        }),
-        schedule({ id: "paused-s0", agentId: "paused", nextRun: null }),
-        schedule(),
-      ],
-      new Map([["echo", [apiRun()]]]),
-      now,
-    )
-    expect(rows.map((row) => row.agentId)).toEqual(["echo", "late"])
-    expect(rows[0]).toMatchObject({
-      when: "Sat 07:00",
-      detail: "At 07:00 (Etc/UTC), in 16h 38m",
-      estimate: "4m est.",
-    })
-    expect(rows[1]?.estimate).toBe("")
-  })
-})
-
 describe("newestRuns", () => {
   test("it sorts by the start and can leave live runs out", () => {
     const runs = [
@@ -348,33 +324,100 @@ describe("newestRuns", () => {
   })
 })
 
-describe("the order of the Now list", () => {
-  test("a waiting run comes first, then the newest start", () => {
-    const runs = [
-      liveRun({ id: "old", startedAt: iso(at(27, 13, 0)) }),
-      liveRun({ id: "new", startedAt: iso(at(27, 14, 0)) }),
-      liveRun({ id: "wait", state: "waiting", startedAt: iso(at(27, 12, 0)) }),
-    ]
-    expect([...runs].toSorted(nowListOrder).map((r) => r.id)).toEqual([
-      "wait",
-      "new",
-      "old",
-    ])
+describe("agentTile", () => {
+  test("a run that waits for the owner shows before the next slot", () => {
+    const tile = agentTile(agent(), {
+      ...none,
+      schedules: [schedule()],
+      runs: [apiRun()],
+      live: [liveRun({ state: "waiting" })],
+    })
+    expect(tile).toMatchObject({ dot: "attn", state: "Waiting for you" })
   })
 
-  test("a queued run sorts by its createdAt, and no compare gives NaN", () => {
-    const queued = liveRun({
-      id: "queued",
-      state: "queued",
-      startedAt: null,
-      createdAt: iso(at(27, 14, 21)),
+  test("an idle agent shows its next slot and the result of its last run", () => {
+    const tile = agentTile(agent(), {
+      ...none,
+      schedules: [schedule()],
+      runs: [
+        apiRun({ number: 2, state: "failed" }),
+        apiRun({ number: 1, state: "succeeded" }),
+      ],
     })
-    const running = liveRun({ id: "running", startedAt: iso(at(27, 14, 0)) })
-    expect(Number.isNaN(nowListOrder(queued, running))).toBe(false)
-    expect(Number.isNaN(nowListOrder(running, queued))).toBe(false)
-    expect([running, queued].toSorted(nowListOrder).map((r) => r.id)).toEqual([
-      "queued",
-      "running",
+    expect(tile).toMatchObject({ dot: "fail", state: "Sat 07:00" })
+    // Two runs fill the last two of the bars. The rest stay empty.
+    expect(tile.bars.slice(-3)).toEqual(["empty", "ok", "fail"])
+  })
+
+  test("an agent with a missing env variable is broken, with a live run too", () => {
+    const tile = agentTile(agent({ missingEnv: ["GITHUB_TOKEN"] }), {
+      ...none,
+      live: [liveRun()],
+    })
+    expect(tile).toMatchObject({
+      dot: "fail",
+      state: "Broken",
+      stateNote: "Not set: GITHUB_TOKEN",
+    })
+  })
+})
+
+describe("activityRows", () => {
+  test("the run of a ticket node does not show a second time", () => {
+    const runs = [
+      apiRun({ id: "ticket-run", number: 3, state: "running", endedAt: null }),
+      apiRun({ id: "ended", number: 2, startedAt: iso(at(27, 13)) }),
+    ]
+    const rows = activityRows(runs, new Set(["ticket-run"]), 5, now)
+    expect(rows.map((r) => r.id)).toEqual(["ended"])
+  })
+
+  test("a run that has not ended opens its thread, and an ended one its run", () => {
+    const runs = [
+      apiRun({ id: "live", number: 3, state: "waiting", endedAt: null }),
+      apiRun({ id: "failed", number: 2, state: "failed" }),
+    ]
+    const rows = activityRows(runs, new Set(), 5, now)
+    expect(rows.map((r) => [r.thread, r.mark, r.word])).toEqual([
+      ["chain-1", "attn", "Needs you"],
+      [null, "fail", "Failed"],
     ])
+  })
+})
+
+describe("todayStats", () => {
+  test("only the runs of this day count", () => {
+    const stats = todayStats(
+      new Map([
+        [
+          "echo",
+          [
+            apiRun({ number: 3, state: "failed", costUsd: 0.5 }),
+            apiRun({ number: 2, costUsd: 0.25 }),
+            apiRun({ number: 1, costUsd: 9, startedAt: iso(at(26, 9)) }),
+          ],
+        ],
+      ]),
+      [schedule()],
+      20,
+      now,
+    )
+    expect(stats).toEqual({
+      runs: "2",
+      cost: "$0.75",
+      failed: 1,
+      next: "Sat 07:00",
+    })
+  })
+
+  test("a full list of runs of this day gives a count with a plus", () => {
+    const full = [apiRun({ number: 2 }), apiRun({ number: 1 })]
+    expect(todayStats(new Map([["echo", full]]), [], 2, now).runs).toBe("2+")
+    // The oldest run of the list is of another day, so the day is whole.
+    const whole = [
+      apiRun({ number: 2 }),
+      apiRun({ number: 1, startedAt: iso(at(26, 9)) }),
+    ]
+    expect(todayStats(new Map([["echo", whole]]), [], 2, now).runs).toBe("1")
   })
 })
