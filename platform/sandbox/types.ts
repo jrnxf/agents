@@ -163,7 +163,8 @@ export type LogBytes = { from: number; bytes: Uint8Array }
 
 /** One container or volume with the prefix of the platform, for the sweeper. */
 export type SandboxEntry = {
-  kind: "container" | "volume"
+  /** `scratch`: the volume of `/tmp`, which goes with the container. */
+  kind: "container" | "volume" | "scratch"
   runId: string
   createdAt: Date
 }
@@ -256,9 +257,9 @@ export type Sandbox = {
    */
   copyVolume(fromRunId: string, toRunId: string, image: string): Promise<void>
   /**
-   * Deletes the container and keeps the volume, for a run that failed or was
-   * cancelled (M4 6.6). Every command of the run ends. Nothing to delete is
-   * not an error.
+   * Deletes the container and its scratch volume (`/tmp`), and keeps the
+   * volume, for a run that failed or was cancelled (M4 6.6). Every command of
+   * the run ends. Nothing to delete is not an error.
    */
   removeContainer(runId: string): Promise<void>
   /**
@@ -272,31 +273,43 @@ export type Sandbox = {
    */
   writeSkills(runId: string, files: readonly SkillSetFile[]): Promise<string>
   /**
-   * Deletes the container, the skill folder and the volume. Nothing to delete
-   * is not an error.
+   * Deletes the container, the scratch volume, the skill folder and the
+   * volume. Nothing to delete is not an error.
    */
   remove(runId: string): Promise<void>
   /**
-   * Each container and volume of this service instance, for the sweeper and
-   * the retry check. With `timeLimitMs`, as for `volumeBytes`.
+   * Each container, volume and scratch volume of this service instance, for
+   * the sweeper and the retry check. With `timeLimitMs`, as for
+   * `volumeBytes`.
    */
   list(options?: { timeLimitMs?: number }): Promise<SandboxEntry[]>
   /**
-   * The bytes that the volume of a run holds on the disk, for its disk limit
-   * (M4 6.9). The volume needs no container. With `timeLimitMs`, for a caller
-   * that must not wait, a read that takes longer is killed and fails.
+   * The bytes that the volume of a run holds on the disk. The volume needs
+   * no container. With `scratch`, for the disk limit (M4 6.9), the scratch
+   * volume (`/tmp`) counts too, when the run has one: a copy for a retry
+   * takes only the volume, so its size check leaves `scratch` off. With
+   * `timeLimitMs`, for a caller that must not wait, a read that takes longer
+   * is killed and fails.
    */
   volumeBytes(
     runId: string,
-    options?: { timeLimitMs?: number },
+    options?: { timeLimitMs?: number; scratch?: boolean },
   ): Promise<number>
   /**
-   * The memory of the running container of a run, from its control group,
-   * for the cause of a process that the kernel killed. The executor waits for
-   * this read at the end of a failed run, so it has a time limit: with no
-   * answer, it throws `no_answer`.
+   * The memory of the running container of a run, from its control group:
+   * for the cause of a process that the kernel killed, and for the memory
+   * record of the run before its container stops or goes. The end of a run
+   * waits for this read, so it has a time limit: with no answer, it throws
+   * `no_answer`.
    */
   memory(runId: string): Promise<SandboxMemory>
+  /**
+   * Sets the memory limit of the pool of all sandboxes, and checks that the
+   * kernel holds it. Null when it holds, else why not, as one line for the
+   * log. The service calls it at its start. Each create and each start
+   * set it too, and fail when it does not hold.
+   */
+  poolProblem(): Promise<string | null>
   /**
    * The free bytes of the disk that holds the volumes. A new run waits for
    * this read, so it has a time limit: with no answer, it throws
@@ -319,15 +332,47 @@ export type Sandbox = {
   imageTools(image: string): Promise<string[] | undefined>
 }
 
+/** The OOM counts of the pool of the sandboxes. */
+export type SandboxPoolCounts = {
+  /** The times the pool reached its own limit (`oom` of memory.events.local). */
+  ooms: number
+  /**
+   * The times the pool or a sandbox in it reached its limit (`oom` of
+   * memory.events). Each such time kills at most one process.
+   */
+  treeOoms: number
+  /**
+   * The processes in the pool that the kernel killed for memory (`oom_kill`
+   * of memory.events), by any OOM killer, the one of the host too.
+   */
+  treeKills: number
+}
+
 /** What the control group of a container says about its memory. */
 export type SandboxMemory = {
   /**
-   * The processes that the kernel killed at the memory limit, since the
-   * container started.
+   * The processes of the container that the kernel killed for memory, since
+   * the container started (`oom_kill`). Any OOM killer counts here: the one
+   * of the container limit, of a parent group, or of the whole host.
    */
   oomKills: number
+  /**
+   * The times the container reached its own memory limit (`oom`), since it
+   * started. A kill at the limit of a parent group or of the host does not
+   * count here.
+   */
+  ooms: number
+  /**
+   * The counts of the pool of all sandboxes of the service (their parent
+   * control group, platform/sandbox/pool.ts), since the pool was made: the
+   * counts of the pool, not of this container. Null when the container is
+   * not in a pool.
+   */
+  pool: SandboxPoolCounts | null
   /** The most memory that the container held. Null when the kernel has no such count. */
   peakBytes: number | null
+  /** The memory limit of the container. Null when it has none. */
+  limitBytes: number | null
 }
 
 export type SandboxStorage = {
@@ -391,6 +436,18 @@ export function hasInstance(
 /** The name of the container and of the volume of a run. */
 export function sandboxName(runId: string): string {
   return `${SANDBOX_PREFIX}${runId}`
+}
+
+/**
+ * The prefix of the scratch volume of a run, which the container mounts at
+ * `/tmp` (M4 6.1). It differs from `SANDBOX_PREFIX`, so a scratch volume is
+ * never taken for the volume of another run.
+ */
+export const SCRATCH_PREFIX = "agents-scratch-"
+
+/** The name of the scratch volume of a run. */
+export function scratchName(runId: string): string {
+  return `${SCRATCH_PREFIX}${runId}`
 }
 
 export class SandboxError extends Error {

@@ -30,6 +30,7 @@ esac
 # highest score. With the highest value here, that is a process of the
 # command and not `claude`, so the run goes on and `claude` sees the exit
 # code 137. A process may always raise its own value, and its children get
-# it too.
+# it too. `claude` gets the value of the service, so the order holds only
+# while the service runs below 1000: the service logs a warning at its start.
 echo 1000 >"/proc/$$/oom_score_adj" 2>/dev/null
 exec /bin/bash -c "$1"

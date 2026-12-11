@@ -45,6 +45,9 @@
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
+  /* Two steps above the border: a card that stands out, and its hover. */
+  --color-border-strong: var(--border-strong);
+  --color-border-hover: var(--border-hover);
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
@@ -125,6 +128,16 @@
       opacity: 0;
     }
   }
+  /* The quiet live dot of Home: no ring and no scale, only a slow fade. */
+  @keyframes live-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
+  }
   @keyframes caret-blink {
     0%,
     45% {
@@ -164,6 +177,8 @@
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.55 0.21 27);
   --border: oklch(0.922 0 0);
+  --border-strong: oklch(0.87 0 0);
+  --border-hover: oklch(0.78 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
   --radius: 0.625rem;
@@ -214,6 +229,8 @@
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.72 0.17 22);
   --border: oklch(1 0 0 / 10%);
+  --border-strong: oklch(1 0 0 / 15%);
+  --border-hover: oklch(1 0 0 / 24%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
   --sidebar: oklch(0.17 0 0);
@@ -572,6 +589,63 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .live-dot::after {
+      animation: none;
+    }
+  }
+  .pulse-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background: var(--live-dot);
+    flex: none;
+    animation: live-pulse 2s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse-dot {
+      animation: none;
+    }
+  }
+  /* The dot of a node that needs the owner: a ring grows from it and fades,
+     then rests. Only transform and opacity move. */
+  .ping-dot {
+    position: relative;
+  }
+  .ping-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 99px;
+    border: 1px solid var(--attn-dot);
+    animation: needs-ping 2.8s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+  }
+  @keyframes needs-ping {
+    from {
+      transform: scale(1);
+      opacity: 1;
+    }
+    57%,
+    to {
+      transform: scale(3.4);
+      opacity: 0;
+    }
+  }
+  /* The strip of a node, when a click opens it. */
+  .strip-in {
+    animation: strip-in 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  @keyframes strip-in {
+    from {
+      transform: translateY(-4px);
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ping-dot::after {
+      inset: -3px;
+      animation: none;
+    }
+    .strip-in {
       animation: none;
     }
   }

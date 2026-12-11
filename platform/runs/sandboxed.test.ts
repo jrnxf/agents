@@ -45,6 +45,7 @@ import {
   type AttachedProcess,
   type AttachOptions,
   type Sandbox,
+  type SandboxMemory,
 } from "../sandbox"
 import { createExecutor } from "./executor"
 import { createWorkspaces } from "./workspace"
@@ -607,10 +608,18 @@ describe("a run whose claude runs in its sandbox", () => {
     await executor.close()
   })
 
-  // Bug: a run whose claude the kernel kills at the memory limit says only
-  // "exited with code 137", so the owner cannot tell that memory is the fix.
-  test("a run whose claude the kernel kills at the memory limit fails on that limit", async () => {
-    const { fake, sandbox, attaches } = spySandbox()
+  // A run whose claude exits with 137 while the control group of its
+  // sandbox reads `start` at the start of the stream and `end` after.
+  function memoryKills() {
+    const spy = spySandbox()
+    let start: SandboxMemory | undefined
+    const sandbox: Sandbox = {
+      ...spy.sandbox,
+      memory: async (runId) =>
+        start !== undefined && spy.attaches(runId).length === 0
+          ? start
+          : spy.fake.memory(runId),
+    }
     const executor = createExecutor({
       db,
       registry,
@@ -627,26 +636,120 @@ describe("a run whose claude runs in its sandbox", () => {
         runTools: true,
       }),
     })
-    const killed = async (oomKills: number) => {
+    const killed = async (end: SandboxMemory, before?: SandboxMemory) => {
+      start = before
       const { id } = await executor.submit({ agentId: coder.id, trigger })
-      await waitFor(async () => attaches(id).length === 1, "claude to start")
-      fake.setMemory(id, { oomKills, peakBytes: 900 * 1024 * 1024 })
-      fake.attaches(id)[0]?.process.exit(137)
+      await waitFor(
+        async () => spy.attaches(id).length === 1,
+        "claude to start",
+      )
+      spy.fake.setMemory(id, end)
+      spy.fake.attaches(id)[0]?.process.exit(137)
       await executor.idle()
       return getRun(db, id)
     }
-    const memoryMb = coder.workspace?.limits.memoryMb
+    return { executor, killed }
+  }
+  const memory = (
+    oomKills: number,
+    ooms: number,
+    pool: SandboxMemory["pool"] = null,
+  ): SandboxMemory => ({
+    oomKills,
+    ooms,
+    pool,
+    peakBytes: 900 * 1024 * 1024,
+    limitBytes: 1024 * 1024 * 1024,
+  })
+  const memoryMb = coder.workspace?.limits.memoryMb
 
-    const atLimit = await killed(1)
+  // Bug: a run whose claude the kernel kills at the memory limit says only
+  // "exited with code 137", so the owner cannot tell that memory is the fix.
+  test("a run whose claude the kernel kills at the memory limit fails on that limit", async () => {
+    const { executor, killed } = memoryKills()
+
+    const atLimit = await killed(memory(1, 1))
     expect(atLimit?.failureMessage).toContain(`memory limit of ${memoryMb} MB`)
+    // The record of the run keeps the number for the next size.
+    expect((await getWorkspace(db, atLimit?.id ?? ""))?.memory).toEqual({
+      peakBytes: 900 * 1024 * 1024,
+      limitBytes: 1024 * 1024 * 1024,
+      kills: 1,
+    })
     expect(atLimit?.failureCause).toMatchObject({
       layer: "sandbox",
       limits: [{ limit: "run_memory", held: true, used: 900, max: memoryMb }],
     })
     // A kill of claude with no kill by the kernel is not the limit.
-    const other = await killed(0)
+    const other = await killed(memory(0, 0))
     expect(other?.state).toBe("failed")
     expect(other?.failureCause?.limits).toEqual([])
+    await executor.close()
+  })
+
+  // Bug: the kill count covers the whole life of the container, so after a
+  // command kill at the limit (which the run lives through), any later
+  // 137 of claude is called a kill at the memory limit.
+  test("a claude kill after a command kill is not called a memory limit kill", async () => {
+    const { executor, killed } = memoryKills()
+
+    const run = await killed(memory(1, 1), memory(1, 1))
+    expect(run?.state).toBe("failed")
+    expect(run?.failureMessage).not.toContain("memory")
+    expect(run?.failureCause?.limits).toEqual([])
+    await executor.close()
+  })
+
+  // Bug: a kill for want of memory of the host, with the sandbox under its
+  // own limit, tells the owner to raise workspace.limits.memoryMb. That
+  // takes more of the host and fails the same way.
+  test("a host memory kill tells the owner to lower the sandbox total", async () => {
+    const { executor, killed } = memoryKills()
+
+    const run = await killed(memory(1, 0))
+    expect(run?.failureMessage).toContain("host ran out of memory")
+    expect(run?.failureCause).toMatchObject({
+      layer: "sandbox",
+      limits: [
+        {
+          limit: "host_memory",
+          held: true,
+          settings: [
+            { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "lower" },
+          ],
+        },
+        { limit: "run_memory", held: false, used: 900, max: memoryMb },
+      ],
+    })
+    await executor.close()
+  })
+
+  // Bug: a kill at the memory pool of all sandboxes, with the sandbox under
+  // its own limit, says that the host ran out of memory, so the owner looks
+  // for a host problem that is not there.
+  test("a pool memory kill names the pool, not the host", async () => {
+    const { executor, killed } = memoryKills()
+
+    // The pool reached its limit once, and that one time killed claude.
+    const run = await killed(
+      memory(1, 0, { ooms: 3, treeOoms: 5, treeKills: 5 }),
+      memory(0, 0, { ooms: 2, treeOoms: 4, treeKills: 4 }),
+    )
+    expect(run?.failureMessage).toContain("memory pool of 8192 MB")
+    expect(run?.failureCause).toMatchObject({
+      layer: "sandbox",
+      limits: [
+        { limit: "pool_memory", held: true, max: 8192 },
+        { limit: "run_memory", held: false, used: 900, max: memoryMb },
+      ],
+    })
+    // The pool killed a command of another run, and then the host killed
+    // claude: one kill more than the limits explain.
+    const host = await killed(
+      memory(1, 0, { ooms: 3, treeOoms: 5, treeKills: 6 }),
+      memory(0, 0, { ooms: 2, treeOoms: 4, treeKills: 4 }),
+    )
+    expect(host?.failureMessage).toContain("host ran out of memory")
     await executor.close()
   })
 

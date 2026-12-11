@@ -21,9 +21,32 @@ import { Spinner } from "@/components/ui/spinner"
 
 type TextareaProps = React.ComponentProps<typeof PromptInputTextarea>
 
-export type ComposerShellProps = {
+/** The plain text field: the shell draws it, and the host owns its value. */
+type PlainField = {
   value: string
   onChange: NonNullable<TextareaProps["onChange"]>
+  /** The props of the field that the shell does not set. */
+  textarea?: Omit<
+    TextareaProps,
+    "value" | "onChange" | "placeholder" | "aria-label" | "disabled"
+  >
+  field?: never
+}
+
+/**
+ * A field of the host in place of the text field, as a rich editor. It gets
+ * the submit of the shell for its Enter key, which sends only while Send is
+ * on, and whether the field is off. It shows the placeholder and the label
+ * itself, and it takes no pasted files from the shell.
+ */
+type HostField = {
+  field(props: { submit(): void; disabled: boolean }): React.ReactNode
+  value?: never
+  onChange?: never
+  textarea?: never
+}
+
+export type ComposerShellProps = (PlainField | HostField) & {
   /** Sends the message. The shell calls it only when Send is on. */
   onSubmit(): void
   placeholder: string
@@ -69,11 +92,6 @@ export type ComposerShellProps = {
   error?: React.ReactNode
   /** Why the session takes no message now. The field is off with it. */
   disabled?: string
-  /** The props of the field that the shell does not set. */
-  textarea?: Omit<
-    TextareaProps,
-    "value" | "onChange" | "placeholder" | "aria-label" | "disabled"
-  >
 }
 
 /**
@@ -98,6 +116,7 @@ export function ComposerShell({
   error,
   disabled,
   textarea,
+  field,
 }: ComposerShellProps) {
   const fileInput = React.useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = React.useState(false)
@@ -154,22 +173,26 @@ export function ComposerShell({
               {attachments}
             </PromptInputHeader>
           )}
-          <PromptInputTextarea
-            {...textarea}
-            value={value}
-            onChange={onChange}
-            placeholder={placeholder}
-            aria-label={label}
-            disabled={disabled !== undefined}
-            onPaste={(event) => {
-              textarea?.onPaste?.(event)
-              if (!takesFiles) return
-              const pasted = Array.from(event.clipboardData.files)
-              if (pasted.length === 0) return
-              event.preventDefault()
-              files.add(pasted)
-            }}
-          />
+          {field !== undefined ? (
+            field({ submit, disabled: disabled !== undefined })
+          ) : (
+            <PromptInputTextarea
+              {...textarea}
+              value={value}
+              onChange={onChange}
+              placeholder={placeholder}
+              aria-label={label}
+              disabled={disabled !== undefined}
+              onPaste={(event) => {
+                textarea?.onPaste?.(event)
+                if (!takesFiles) return
+                const pasted = Array.from(event.clipboardData.files)
+                if (pasted.length === 0) return
+                event.preventDefault()
+                files.add(pasted)
+              }}
+            />
+          )}
           <PromptInputFooter>
             <PromptInputTools>
               {files !== undefined && (

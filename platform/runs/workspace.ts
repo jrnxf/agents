@@ -70,6 +70,7 @@ import {
   keepWorkspace,
   markWorkspaceCopied,
   moveWorkspaceBranch,
+  recordWorkspaceMemory,
   setBaseCommit,
   setWorkspaceNetwork,
   setWorkspaceSession,
@@ -97,6 +98,7 @@ import {
   sandboxName,
   type Egress,
   type Sandbox,
+  type SandboxMemory,
   type SandboxSpec,
 } from "../sandbox"
 import {
@@ -417,6 +419,37 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     }
   }
 
+  // The memory of the container of a run, read before it stops or goes: the
+  // control group goes with the container. A failed read gives none, and the
+  // stop goes on. A container that is gone or stopped has nothing to read:
+  // the stop that ended its life kept its read.
+  async function readMemory(runId: string): Promise<SandboxMemory | null> {
+    if (sandbox === undefined) return null
+    try {
+      return await sandbox.memory(runId)
+    } catch (error) {
+      if (
+        error instanceof SandboxError &&
+        (error.code === "no_sandbox" || error.code === "stopped")
+      ) {
+        return null
+      }
+      log(
+        `The memory of the sandbox of the run ${runId} could not be read: ${describeError(error)}`,
+      )
+      return null
+    }
+  }
+
+  // Keeps a read in the record of the run, once its container stopped or
+  // went: a container that lives on would count its kills again.
+  async function keepMemory(runId: string, read: SandboxMemory | null) {
+    if (read === null) return
+    await quietly(`The memory record of the run ${runId}`, () =>
+      recordWorkspaceMemory(db, runId, read),
+    )
+  }
+
   // The state of the container of a run, in its log, outside a stream
   // (interactive session 5.7). The seq comes after every event in the log,
   // and the next stream starts after it. A failed write changes nothing for
@@ -722,7 +755,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           (await fitsImage(sandbox, run.id))
         )
       ) {
+        // A container that ran on through a deploy still holds the memory
+        // of its life.
+        const memory = await readMemory(run.id)
         await sandbox.removeContainer(run.id)
+        await keepMemory(run.id, memory)
       }
       const started =
         !copying && known !== null && (await startAgain(sandbox, run.id))
@@ -855,6 +892,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     async pause(runId, agent) {
       if (sandbox !== undefined && agent.workspace !== undefined) {
         let stopped = false
+        const memory = await readMemory(runId)
         await quietly(
           `The stop of the sandbox of the run ${runId}`,
           async () => {
@@ -863,6 +901,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           },
         )
         if (stopped) {
+          await keepMemory(runId, memory)
           await writeState({ id: runId, agentId: agent.id }, "stopped")
         }
         if (egress !== undefined) {
@@ -884,9 +923,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         async () => {
           const row = await getWorkspace(db, runId)
           if (row === null || row.state !== "live") return
+          const memory = await readMemory(runId)
           // A succeeded run keeps its volume too: a follow-up goes on in a
           // copy of it (interactive session 5.2).
           await sandbox.removeContainer(runId)
+          await keepMemory(runId, memory)
           // After the sandbox: its container mounts the folder of the proxy.
           await egress?.remove(runId)
           await keepWorkspace(

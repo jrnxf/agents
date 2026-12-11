@@ -1,5 +1,6 @@
 import { ArrowUpRightIcon, GitPullRequestIcon } from "lucide-react"
 
+import { formatBytes } from "@/api/machine-view"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Popover,
@@ -11,7 +12,11 @@ import {
 } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 
-import type { ApiNetworkLevel, ApiRun } from "@platform/http/api-types"
+import type {
+  ApiNetworkLevel,
+  ApiRun,
+  ApiRunWorkspace,
+} from "@platform/http/api-types"
 
 import type { ChatPullRequest } from "@/api/transcript"
 
@@ -140,6 +145,19 @@ function noteText(sandbox: Sandbox, followUp: boolean): string {
   return "The container of this run, with its workspace."
 }
 
+/** "1.9 GiB peak of 2.0 GiB", or "1.9 GiB peak" with no known limit. */
+function peakText(memory: NonNullable<ApiRunWorkspace["memory"]>): string {
+  if (memory.peakBytes === null) {
+    return memory.limitBytes === null
+      ? "Not measured"
+      : `Peak not measured, limit ${formatBytes(memory.limitBytes)}`
+  }
+  const peak = `${formatBytes(memory.peakBytes)} peak`
+  return memory.limitBytes === null
+    ? peak
+    : `${peak} of ${formatBytes(memory.limitBytes)}`
+}
+
 /**
  * AI Elements: a chip on Popover. It says if the container runs, and how
  * long the workspace stays.
@@ -150,6 +168,7 @@ export function SandboxChip({
   followUp,
   repository = null,
   network = null,
+  memory = null,
 }: {
   sandbox: Sandbox
   now: number
@@ -159,6 +178,8 @@ export function SandboxChip({
   repository?: string | null
   /** The network level of the last start of the sandbox (M4 6.15). */
   network?: ApiNetworkLevel | null
+  /** The memory record of the sandbox, from the stops and the end of the run. */
+  memory?: ApiRunWorkspace["memory"]
 }) {
   const gone = sandbox.kind === "removed"
   return (
@@ -220,6 +241,21 @@ export function SandboxChip({
             <dd>
               {gone ? "Removed" : <span className="font-mono">/work/repo</span>}
             </dd>
+            {memory !== null && (
+              <>
+                <dt className="text-muted-foreground">Memory</dt>
+                <dd className="num" data-slot="sandbox-memory">
+                  {peakText(memory)}
+                  {memory.kills > 0 && (
+                    <span className="block text-destructive">
+                      {memory.kills === 1
+                        ? "1 process killed for memory"
+                        : `${memory.kills} processes killed for memory`}
+                    </span>
+                  )}
+                </dd>
+              </>
+            )}
             {sandbox.kind === "kept" && sandbox.keepUntil !== null && (
               <>
                 <dt className="text-muted-foreground">Kept until</dt>
