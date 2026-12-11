@@ -683,11 +683,12 @@ cd /work
 printf '#include <stdio.h>\\nint main(void) { puts("built"); return 0; }\\n' > a.c
 cc a.c -o a && ./a
 git init -q repo && rg --version > /dev/null
-for p in git ripgrep build-essential; do
+for p in git ripgrep build-essential chromium-headless-shell; do
   echo "$p $(dpkg-query -W -f='\${Version}' "$p")"
 done
 echo "bun $(bun --version)"
-echo "node $(node --version | tr -d v)"`,
+echo "node $(node --version | tr -d v)"
+echo "agent-browser $(agent-browser --version | cut -d ' ' -f 2)"`,
       )
       expect(status).toMatchObject({ state: "ended", exitCode: 0 })
       if (status.state !== "ended") return
@@ -725,6 +726,76 @@ bun pm cache && echo && npm config get cache`,
       const paths = status.output.split("\n").filter(Boolean)
       expect(paths).toHaveLength(2)
       for (const path of paths) expect(path).toStartWith("/work/")
+    },
+    TIMEOUT_MS,
+  )
+})
+
+// The browser of the image under the limits of a run (M4 6.12): a read-only
+// root, uid 1000 with no user namespace for the sandbox of Chromium, a small
+// /dev/shm, and the home folder on the volume. The build checks the browser
+// as root in a writable container, so only this probe sees those limits.
+describe("agent-browser in the Podman sandbox", () => {
+  const runId = testRunId()
+
+  beforeAll(async () => {
+    await sandbox.create(runId, {
+      ...spec,
+      limits: { ...spec.limits, pids: 512, memoryMb: 2048 },
+    })
+  }, TIMEOUT_MS)
+
+  afterAll(async () => {
+    await sandbox.remove(runId)
+  }, TIMEOUT_MS)
+
+  // The bug: "an agent cannot take a screenshot of its dev server in a run,
+  // because the browser or the daemon of agent-browser does not start there,
+  // or the command never ends while the daemon lives".
+  test(
+    "reads and screenshots a page of a local server with no flag of the run, and its daemon outlives the command",
+    async () => {
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `set -e
+export HOME=/work/.home
+mkdir -p "$HOME" /work/site
+cd /work/site
+printf '<!doctype html><title>probe</title><p>%s</p>\\n' 'Served in the sandbox' > index.html
+cat > serve.ts <<'EOF'
+Bun.serve({ port: 4173, fetch: () => new Response(Bun.file("index.html"), { headers: { "content-type": "text/html" } }) })
+await Bun.write("ready", "")
+EOF
+bun serve.ts > /dev/null 2>&1 &
+until [ -e ready ]; do sleep 0.1; done
+agent-browser open http://localhost:4173/ > /dev/null
+agent-browser set viewport 800 600 > /dev/null
+agent-browser get text body
+agent-browser screenshot /work/shot.png > /dev/null
+kill $!
+test -S "$HOME/.agent-browser/default.sock" && echo "socket on the volume"
+echo "png $(head -c 8 /work/shot.png | od -An -tx1 | tr -d ' \\n')"`,
+      )
+      expect(status).toMatchObject({
+        state: "ended",
+        exitCode: 0,
+        timedOut: false,
+      })
+      if (status.state !== "ended") return
+      expect(status.output).toContain("Served in the sandbox")
+      expect(status.output).toContain("socket on the volume")
+      expect(status.output).toContain("png 89504e470d0a1a0a")
+
+      // A later command of the run finds the daemon and the page again.
+      const again = await runToEnd(
+        sandbox,
+        runId,
+        "HOME=/work/.home agent-browser get url && HOME=/work/.home agent-browser close > /dev/null",
+      )
+      expect(again).toMatchObject({ state: "ended", exitCode: 0 })
+      if (again.state !== "ended") return
+      expect(again.output).toContain("http://localhost:4173/")
     },
     TIMEOUT_MS,
   )
