@@ -47,7 +47,7 @@ export const runsUsage = `Usage:
   agents runs follow-up <run> <text> [--model <id>] [--effort <level>] [--wait]
 
 Each command takes:
-  --url <origin>  The service to call. The default is the service of LISTEN_HOST and LISTEN_PORT
+  --url <origin>  The service to call. The default is AGENTS_URL, else the service of LISTEN_HOST and LISTEN_PORT
   --json          Print JSON, one value per line
 
 show prints the transcript so far. watch follows the run to its end, and so does --wait.
