@@ -114,10 +114,13 @@ function item(
   }
 }
 
-async function approveList(items: NewTicketItem[]): Promise<string> {
+async function approveList(
+  items: NewTicketItem[],
+  specIssue = 1,
+): Promise<string> {
   const list = await insertTicketList(db, {
     repository: "acme/shop",
-    specIssue: 1,
+    specIssue,
     items,
   })
   const approved = await answerTicketList(db, {
@@ -412,4 +415,28 @@ test("a cancel drops every ticket that waits on the blocker, directly or through
     [23, true],
     [24, false],
   ])
+})
+
+// Bug: the owner approves a second spec while a ticket of the first one
+// needs them. Retry then looks in the newest list of the repository, finds
+// no such ticket, and refuses.
+test("a retry runs the ticket from its own list when another spec of the repository has a newer approved list", async () => {
+  // The tests above leave live claims, and the loop runs one at a time.
+  await db.query(
+    `UPDATE ticket_claims SET state = 'done', reason = NULL,
+       pr_url = 'https://github.com/acme/shop/pull/1'`,
+  )
+  const own = await approveList([item(31)], 30)
+  const github: GitHub = { issues: { 31: {} }, pulls: {} }
+  const claimed = (await tick(github, [])).claimed
+  if (claimed === null) throw new Error("ticket 31 was not claimed")
+  await succeed(claimed.runId, null)
+  await approveList([item(41)], 40)
+
+  const retried = await retryTicket(
+    { db, registry, reader: reader(github), executor },
+    { repository: "acme/shop", issueNumber: 31, attempt: 1 },
+  )
+  if (!retried.applied) throw new Error(`no retry: ${retried.message}`)
+  expect(retried.claim).toMatchObject({ listId: own, attempt: 2 })
 })
