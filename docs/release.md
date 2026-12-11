@@ -2,6 +2,15 @@
 
 Run these steps in order before each release of the app. A merge to `main` deploys no part of the app: this repository holds the app and no agents. The one thing that deploys from `main` is the relay Worker in `relay/`. Cloudflare Workers Builds deploys it, once the owner connects it. CI runs `bun run check` on each pull request and on `main` (`.github/workflows/check.yml`). A host gets a new version when its project updates `@jrnxf/agents`. See "Update" in `docs/host.md`.
 
+## Contents
+
+- [Before the merge](#before-the-merge)
+- [After the merge](#after-the-merge)
+- [A change of the Agent SDK or of Bun](#a-change-of-the-agent-sdk-or-of-bun)
+- [The 7-day digest check](#the-7-day-digest-check)
+- [The event watcher checks](#the-event-watcher-checks)
+- [Version and tag](#version-and-tag)
+
 ## Before the merge
 
 1. Run `bun run check`. It must pass with no warning (criteria 28 and 68). It runs typecheck, lint, format check, `bun test` (with the tests of `relay/`), the pack check (`bun run pack:check`) and the Playwright tests. The pack check packs the app, installs the tarball into a copy of each example project, and runs the type check, the tests and `agents check` of each copy. It needs the network for `bun install`, or a warm Bun cache, and Postgres 17. It takes about 3 to 4 minutes.
