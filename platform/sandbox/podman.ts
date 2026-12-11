@@ -414,6 +414,12 @@ async function cgroupBytes(path: string): Promise<number | null> {
   return found === undefined ? null : Number(found)
 }
 
+/** The count of a key in a memory.events file, or null with none. */
+function eventCount(text: string, key: string): number | null {
+  const found = new RegExp(`^${key} (\\d+)$`, "m").exec(text)?.[1]
+  return found === undefined ? null : Number(found)
+}
+
 /** The OOM counts of the pool in `dir`, or null when `dir` is not a pool. */
 async function poolCounts(
   dir: string,
@@ -422,17 +428,13 @@ async function poolCounts(
   if (basename(dir) !== slice) return null
   const read = (file: string) =>
     readFile(join(dir, file), "utf8").catch(() => "")
-  const count = (text: string, key: string) => {
-    const found = new RegExp(`^${key} (\\d+)$`, "m").exec(text)?.[1]
-    return found === undefined ? null : Number(found)
-  }
   const [local, tree] = await Promise.all([
     read("memory.events.local"),
     read("memory.events"),
   ])
-  const ooms = count(local, "oom")
-  const treeOoms = count(tree, "oom")
-  const treeKills = count(tree, "oom_kill")
+  const ooms = eventCount(local, "oom")
+  const treeOoms = eventCount(tree, "oom")
+  const treeKills = eventCount(tree, "oom_kill")
   if (ooms === null || treeOoms === null || treeKills === null) return null
   return { ooms, treeOoms, treeKills }
 }
