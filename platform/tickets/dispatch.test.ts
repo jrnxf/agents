@@ -188,3 +188,49 @@ test("a ticket with a live issue label run waits, and runs after that run ends",
   const second = await tick({ 5: {} })
   expect(second.claimed?.issueNumber).toBe(5)
 })
+
+// Bug: the owner approves the lists of two specs of one repository. The
+// second approval closes the first list, or the tick reads only one list,
+// so the tickets of one spec never run.
+test("two approved specs of one repository both run, the older approval first", async () => {
+  // The tests above leave a live claim, and the loop runs one at a time.
+  const done = `UPDATE ticket_claims SET state = 'done',
+    pr_url = 'https://github.com/acme/shop/pull/9'`
+  await db.query(done)
+  async function approve(specIssue: number, issueNumber: number) {
+    const list = await insertTicketList(db, {
+      repository: "acme/shop",
+      specIssue,
+      items: [
+        {
+          issueNumber,
+          nodeId: `I_${issueNumber}`,
+          title: `Ticket ${issueNumber}`,
+          body: "Do the thing.",
+          blockedBy: [],
+        },
+      ],
+    })
+    const approved = await answerTicketList(db, {
+      listId: list.id,
+      answer: "approve",
+      version: list.version,
+    })
+    if (!approved.answered) throw new Error(`not approved: ${approved.reason}`)
+    return list
+  }
+  const older = await approve(10, 11)
+  const newer = await approve(20, 21)
+  expect((await getTicketList(db, older.id))?.state).toBe("approved")
+
+  const github = { 11: {}, 21: {} }
+  const first = await tick(github)
+  expect(first.claimed?.issueNumber).toBe(11)
+  expect(first.statuses.get(newer.id)?.get(21)?.kind).toBe("ready")
+
+  await db.query(`${done} WHERE run_id = $1`, [first.claimed?.runId])
+  const second = await tick(github)
+  expect(second.closed).toEqual([older.id])
+  expect(second.claimed?.issueNumber).toBe(21)
+  expect(second.claimed?.listId).toBe(newer.id)
+})

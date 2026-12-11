@@ -145,21 +145,6 @@ export async function specsWithLists(
 }
 
 /**
- * The repositories with a pending or an approved list. A new list closes a
- * pending list of its repository, and its approval closes the approved one,
- * so the service proposes no list there by itself.
- */
-export async function repositoriesWithOpenLists(db: Db): Promise<Set<string>> {
-  const rows = await run(
-    db.orm
-      .selectDistinct({ repository: ticketLists.repository })
-      .from(ticketLists)
-      .where(inArray(ticketLists.state, ["pending", "approved"])),
-  )
-  return new Set(rows.map((row) => row.repository))
-}
-
-/**
  * The specs of the pending lists that the service proposed. The tick reads
  * them again, so a late blocker link or a lost delivery still reaches the
  * list (spec 5.1.1).
