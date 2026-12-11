@@ -3,6 +3,8 @@
 Status: built, on `main` since release 0.1.0-pre.11. The owner accepted the design on 2026-12-03, after six review rounds, and answered the picks (section 12.1). The pick of section 5.6 is closed: `claude` runs in the sandbox (coding agent spec, decision D1, 2026-12-04). The module review of 2026-12-07 checked the code against criteria 69 to 89. Lines that start with "Built:" say where the build differs from the design. The pilot (criteria 87 and 88) has not run.
 Date: 2026-12-03. Updated 2026-12-07.
 
+> Note (2026-12-10): the agent `builder-agent` is now named `builder`, and the ticket agent is merged into it. `review-agent` is now `pr-review`. The text below keeps the names of its time.
+
 This is a delta spec against `SPEC.md`. It changes only what it names. Where it is silent, `SPEC.md` holds. "V1 5.7" means section 5.7 of `SPEC.md`. It builds on the coding agent spec (`docs/specs/m4-coding-agent.md`) and on the change to that spec in pull request 39 (the coding agent works on any repository through a GitHub App). Section 2 says where it depends on them.
 
 Names in this file: each check, fact, decision, assumption and risk has a plain name, not a code. Success criteria have numbers, 69 to 89 (V1 ends at 28, the coding agent spec holds 29 to 49, the event watcher spec holds 50 to 68).
@@ -156,7 +158,7 @@ What a list fixes:
 
 - A ticket runs only if its revision and its `blockedBy` list equal the pinned ones. A ticket that changed drops out, and the console marks it "changed since approval". It runs again only after the owner approves a new list.
 
-When a list ends: a list is open until each of its tickets is `done` or cancelled. The owner can also close an open list in the console. Built: a ticket that the owner released (5.3) also counts as ended. The console has no close button yet, so a list with a stopped ticket stays open until the owner approves a new list for its repository. A repository has one open list at a time. A new list for the same repository replaces the open one when the owner approves it. The open list closes. Its claims stay, so a ticket with a claim in the new list keeps its state and gets no second run. A changed ticket therefore needs only a new list with its new text.
+When a list ends: a list is open until each of its tickets is `done` or cancelled. The owner can also close an open list in the console. Built: a ticket that the owner released (5.3) also counts as ended. The console has no close button yet, so a list with a stopped ticket stays open until the owner approves a new list for its spec. A spec has one open list at a time, and a repository has one for each spec (migration 0060, 2026-12-11). Before that, a repository had one open list, so a second labeled spec waited, with no word to the owner, until the first list ended. A new list for the same spec replaces the open one when the owner approves it. The open list closes. The lists of the other specs stay. Its claims stay, so a ticket with a claim in the new list keeps its state and gets no second run. A changed ticket therefore needs only a new list of its spec with its new text. A new pending list closes only the pending list of its own spec.
 - The run's input is the pinned title and body, not the live text. A later edit cannot change what a run reads.
 - Comments are not input. Labels are not pinned: the label is a pause switch (5.2).
 
@@ -183,7 +185,7 @@ A change after the list. While the list that the service proposed for the spec i
 
 The tick path, the fallback for a delivery that never came. At each tick, before the lists (5.2), the dispatcher reads the open issues of each repository that a `tickets` trigger names, with the ready labels of its agent (5.2.1), and each spec in `ticket_spec_watches`. A webhook adds the spec of each delivery to that table. When a tick sees the same set of open sub-issues as the tick before, the spec gets 1 quiet tick. A new set starts the count again at 0. After 2 quiet ticks, the service proposes the spec as the job does. So a lost delivery gives the list 2m to 3m after the last sub-issue, and the webhook path never waits for a tick.
 
-The service proposes no list in a repository that has a pending or an approved list, because a new list closes the pending one, and its approval closes the approved one (5.1). The spec waits, and the service proposes it after that list ends.
+A list of another spec of the same repository does not hold a spec back: each spec gets its own list (5.1). A spec with a list in any state gets no second list from the service, as above. A sub-issue of the new spec that waits on an open ticket of another spec is a blocker outside the list, so the service refuses the spec with that reason (5.1 step 3) and proposes it at the tick after the blocker closes by a merge.
 
 When propose refuses the set (5.1 step 3), the service keeps the reasons and sends one push "No list for spec #N" with them. Each refusal rule depends on GitHub state other than the set of sub-issues (a blocker outside the spec that is open, or closed with no merge, a nested sub-issue, a hidden blocker, a blocker ring), so each tick tries the spec again: one read of its sub-issues. A new reason sends a new push and a log line. The same reason as last time is quiet. When the state is fixed, for example the blocker outside the spec closes by a merge, the next tick proposes the list.
 
@@ -204,7 +206,7 @@ At each tick, for each repository with an approved list:
    - It has no sub-issues.
    - Each blocker is done (5.4).
    - It has no claim.
-3. If the loop has no live run (5.5), the job claims the first ready ticket in list order and makes its run (5.3).
+3. If the loop has no live run (5.5), the job claims the first ready ticket in list order and makes its run (5.3). With two approved lists in one repository, the list that the owner approved first claims first. The job reads the tickets of all lists of the repository in its one query.
 
 Two ticks never overlap. The job has a fixed graphile-worker job key, so a cron fire while a tick still runs adds no second job. The claim transaction also takes a Postgres advisory lock for the loop, and checks again for a live claim under that lock. So a slow tick and a fresh tick cannot each claim a different ticket.
 
@@ -408,7 +410,7 @@ The owner does these steps. `docs/host.md` gets them.
 - The state is on the list (`spec_close_state`, migration 0057): null (not tried), `commented` (the comment is posted, the close is not), `closed`, `kept`, `blocked`. `closed` ends the work. `kept` ends it one hour after the list closed, because GitHub closes a sub-issue a moment after its merge. The others try again at the next tick. So a restart or a second tick adds no second comment and no second close.
 - The writes use the token of `pr.open` (Contents and Pull requests: write). GitHub lists "update an issue" and "create an issue comment" under Issues: write or Pull requests: write. No data says which one suffices for an App token. The first live close is the proof.
 - On a 403 the service logs the permission message once (a tick does not repeat the note of the last tick), keeps the message in `spec_close_note` with `spec_close_failure` = `denied`, and tries again at each tick. The owner adds Issues: write to the App, and the next tick closes the spec. Another write failure keeps a note built from its status (`failed`), so a retry that fails the same way writes nothing new. The log line names the repository and the full error.
-- A close by the service stores its time in `spec_closed_at` (migration 0059). A list that finds its spec closed says "closed on GitHub, not by the service" only when no list of the spec has `spec_closed_at` and the list is not at `commented`. Otherwise it says the spec was already closed.
+- A close by the service stores its time in `spec_closed_at` (migration 0061). A list that finds its spec closed says "closed on GitHub, not by the service" only when no list of the spec has `spec_closed_at` and the list is not at `commented`. Otherwise it says the spec was already closed.
 - The Tickets card shows each closed list whose spec close is not settled, first, and each list that closed within the last day (`GET /api/ticket-lists?state=closed&recent=true`). Under its tickets the card says why the spec stays open, or that it closed and when, with a link to the spec issue. Only a `denied` close asks the owner to act.
 - A spec with no sub-issue, or with more than 100, stays open.
 
@@ -516,7 +518,7 @@ Each one is a guess of the author, not a decision.
 
 | Name | Assumption |
 |---|---|
-| The one list assumption | One repository has one open list at a time. A newly approved list replaces it (5.1). No data says the owner needs two lists at once on one repository |
+| The one list assumption | One spec has one open list at a time. A newly approved list of the spec replaces it (5.1). Two specs of one repository each have a list, and the older approval runs first. Until 2026-12-11 the limit was one list per repository. The owner asked for more after two labeled specs showed one list |
 | The order assumption | Ready tickets run in the order of the list, which is the order `/to-tickets` filed them |
 | The owner login assumption | One GitHub login is the owner. No second person can approve |
 | The default branch assumption | Every pull request of the loop targets the default branch |

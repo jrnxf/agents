@@ -330,8 +330,13 @@ export type ApiRun = {
   handoff: ApiRunHandoff | null
   // The router's pick of the run, with its reason (model pick spec 10). Null
   // for a run that no pick started, and in the answer of a control or a
-  // start.
-  modelPick: { reason: string; fallback: boolean; overridden: boolean } | null
+  // start. `router` is the model that made the pick.
+  modelPick: {
+    reason: string
+    router: string
+    fallback: boolean
+    overridden: boolean
+  } | null
   // What is left of the workspace of the run. Null for a run with none, and
   // in the answer of a control.
   workspace: ApiRunWorkspace | null
@@ -408,7 +413,10 @@ export type ApiLimitRecord = {
     | "run_spend"
     | "run_time"
     | "sandbox_disk"
+    | "run_memory"
     | "sandbox_memory"
+    | "host_memory"
+    | "pool_memory"
     | "free_disk"
   scope: "run" | "agent" | "pool" | "account" | "host"
   // True for the limit that holds or failed the run. Else context, such as
@@ -518,6 +526,15 @@ export type ApiRunWorkspace = {
   // The network level of the last start of the sandbox (M4 6.15). Null
   // before the first start.
   network: ApiNetworkLevel | null
+  // The memory of the sandbox, read before its container stops or goes
+  // (migration 0059). `kills` counts each process that the kernel killed for
+  // memory, also a command that left claude alive. Null before the first
+  // read: a live run that has not paused yet, or a row from before it.
+  memory: {
+    peakBytes: number | null
+    limitBytes: number | null
+    kills: number
+  } | null
 }
 
 export type ApiStep = {

@@ -258,6 +258,7 @@ function play(
   const { container } = input
   let child: AttachedProcess | null = null
   let childGone = false
+  let childExitCode: number | null = null
 
   const push = (events: PlatformEvent[]) => {
     for (const event of events) {
@@ -275,8 +276,14 @@ function play(
 
   // A wait yields to the timers even at 0 ms, so a reader that acts on an
   // event (a steer, an interrupt) acts before the next message plays.
+  // A child that exited between two pauses already called the wake of the
+  // last one, so the next pause must not wait its full delay.
   const pause = (ms: number) =>
     new Promise<void>((resolve) => {
+      if (childGone) {
+        resolve()
+        return
+      }
       const timer = setTimeout(resolve, ms)
       wake = () => {
         clearTimeout(timer)
@@ -402,7 +409,8 @@ function play(
             cwd: REPO_DIR,
           },
         )
-        child.once("exit", () => {
+        child.once("exit", (code) => {
+          childExitCode = code
           childGone = true
           wake?.()
         })
@@ -430,6 +438,7 @@ function play(
               kind: "process",
               message: "The child failed: it exited before its last result.",
               detail: null,
+              exitCode: childExitCode,
             }
           }
           break
@@ -532,6 +541,7 @@ function play(
       deferred,
       undeliveredSteers: [...steers],
       thrown,
+      childExitCode,
     }),
   )
 

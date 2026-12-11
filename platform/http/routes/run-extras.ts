@@ -46,6 +46,7 @@ function runPick(
   if (pick === undefined) return null
   return {
     reason: pick.reason,
+    router: pick.routerModel,
     fallback: pick.fallback,
     overridden: pick.overridden,
   }
@@ -231,6 +232,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
                   copy: await copyOf(run, row, late.promise),
                   repository: row.repository,
                   network: row.network,
+                  memory: row.memory,
                 },
         }
       }),

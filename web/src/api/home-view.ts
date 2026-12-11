@@ -4,6 +4,7 @@ import {
   addDays,
   averageCost,
   dayMonth,
+  formatCost,
   localDay,
   localTime,
   startedLabel,
@@ -18,6 +19,7 @@ import {
 // What the Home screen shows, from GET /api/agents, GET /api/schedule, the
 // newest runs of each agent and the live runs of GET /api/events.
 import type {
+  ApiAgent,
   ApiAgentEntry,
   ApiLiveRun,
   ApiRun,
@@ -26,22 +28,6 @@ import type {
 } from "@platform/http/api-types"
 
 const FINISHED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
-
-// The start of a run. A queued run has no start, so its createdAt stands in.
-function startStamp(run: ApiLiveRun): number {
-  return Date.parse(run.startedAt ?? run.createdAt)
-}
-
-/**
- * The order of the Now list: a run that waits for the owner first, then the
- * newest start. A queued run has no start, so its createdAt stands in.
- */
-export function nowListOrder(a: ApiLiveRun, b: ApiLiveRun): number {
-  return (
-    Number(b.state === "waiting") - Number(a.state === "waiting") ||
-    startStamp(b) - startStamp(a)
-  )
-}
 
 /** The clock line of the Home header, in the zone of the browser. */
 export function nowLabel(d: Date): string {
@@ -140,6 +126,46 @@ function nextSlot(schedules: ApiSchedule[]): number | null {
   return times.length > 0 ? Math.min(...times) : null
 }
 
+/** A trigger that an event starts: a webhook, an issue label or tickets. */
+export type EventTrigger = Exclude<
+  ApiAgent["triggers"][number],
+  { kind: "schedule" | "manual" }
+>
+
+export function isEventTrigger(
+  trigger: ApiAgent["triggers"][number],
+): trigger is EventTrigger {
+  return trigger.kind !== "schedule" && trigger.kind !== "manual"
+}
+
+/**
+ * The label and the "Next run" words of an event trigger. Home and the
+ * trigger card of the agent page both read it.
+ */
+export function eventTrigger(trigger: EventTrigger): {
+  label: string
+  next: string
+} {
+  if (trigger.kind === "tickets") {
+    return { label: "Tickets", next: "When an approved ticket is ready" }
+  }
+  return trigger.issueLabel === null
+    ? { label: "Webhook", next: "On the next delivery" }
+    : { label: "Issue label", next: "When you label an issue" }
+}
+
+/** The event triggers of an agent, one for each kind, in the order of its file. */
+function eventKinds(
+  triggers: ApiAgent["triggers"],
+): { label: string; next: string }[] {
+  const kinds = new Map<string, { label: string; next: string }>()
+  for (const t of triggers.filter(isEventTrigger)) {
+    const words = eventTrigger(t)
+    if (!kinds.has(words.label)) kinds.set(words.label, words)
+  }
+  return [...kinds.values()]
+}
+
 export function homeAgentRow(
   entry: ApiAgentEntry,
   input: {
@@ -166,17 +192,21 @@ export function homeAgentRow(
   }
   const { nowMs } = input
   const schedules = input.schedules.filter((s) => s.agentId === entry.id)
-  const hasWebhook = entry.triggers.some((t) => t.kind === "webhook")
+  const events = eventKinds(entry.triggers)
+  const event = events[0]
   const first = schedules[0]
   // The trigger that starts a run with no action of the owner comes first.
-  const more = schedules.length + (hasWebhook ? 1 : 0) - 1
+  const more = schedules.length + events.length - 1
   const trigger: HomeAgentRow["trigger"] = first
     ? {
         kind: "schedule",
         label: more > 0 ? `${first.words} and ${more} more` : first.words,
       }
-    : hasWebhook
-      ? { kind: "event", label: "Webhook" }
+    : event
+      ? {
+          kind: "event",
+          label: more > 0 ? `${event.label} and ${more} more` : event.label,
+        }
       : { kind: "manual", label: "Manual start" }
 
   const live = liveOf(input.live, entry.id)
@@ -202,11 +232,13 @@ export function homeAgentRow(
   } else if (slot !== null) {
     next = slotLabel(slot, nowMs)
     nextSub = inWords(slot, nowMs)
+  } else if (event) {
+    // Events of more than one kind: no one of them comes first. A paused
+    // schedule does not stop an event trigger, so the event words come first.
+    next = events.length > 1 ? "On the next event" : event.next
+    nextSub = schedules.length > 0 ? `schedule paused, ${lastRun}` : lastRun
   } else if (schedules.length > 0) {
     next = "Paused"
-    nextSub = lastRun
-  } else if (hasWebhook) {
-    next = "On the next delivery"
     nextSub = lastRun
   } else {
     next = "When you start it"
@@ -237,48 +269,6 @@ export function homeAgentRow(
   }
 }
 
-export type UpcomingRow = {
-  key: string
-  agentId: string
-  when: string
-  detail: string
-  estimate: string
-}
-
-/** The coming slots of all schedules, soonest first. */
-export function upcomingRows(
-  schedules: ApiSchedule[],
-  runsByAgent: Map<string, ApiRun[]>,
-  nowMs: number,
-  count = 3,
-): UpcomingRow[] {
-  return schedules
-    .flatMap((s) => (s.nextRun ? [{ schedule: s, at: s.nextRun }] : []))
-    .toSorted((a, b) => Date.parse(a.at.at) - Date.parse(b.at.at))
-    .slice(0, count)
-    .map(({ schedule, at }) => {
-      const atMs = Date.parse(at.at)
-      const day = localDay(new Date(atMs))
-      const seconds = averageSeconds(runsByAgent.get(schedule.agentId) ?? [])
-      return {
-        key: `${schedule.id}-${at.key}`,
-        agentId: schedule.agentId,
-        when: startedLabel(
-          day,
-          localTime(new Date(atMs)),
-          localDay(new Date(nowMs)),
-        ),
-        detail: `${schedule.words}, ${inWords(atMs, nowMs)}`,
-        estimate:
-          seconds === null
-            ? ""
-            : seconds < 60
-              ? `${Math.max(1, Math.round(seconds))}s est.`
-              : `${Math.round(seconds / 60)}m est.`,
-      }
-    })
-}
-
 /** The newest of the given runs, newest first. */
 export function newestRuns(
   runs: ApiRun[],
@@ -295,4 +285,225 @@ export function newestRuns(
     )
     .slice(0, count)
     .map((r) => toViewRun(r, nowMs))
+}
+
+/** A coming slot in few words, for a tile: "Today 18:00", "Fri 07:00". */
+export function nextLabel(atMs: number, nowMs: number): string {
+  const day = localDay(new Date(atMs))
+  const today = localDay(new Date(nowMs))
+  const time = localTime(new Date(atMs))
+  return day === today ? `Today ${time}` : startedLabel(day, time, today)
+}
+
+/** The bars of a tile. Fewer runs leave empty bars on the left. */
+export const TILE_BARS = 11
+
+export type AgentTile = {
+  id: string
+  setup: boolean
+  /** What a placeholder will do, shown in place of a state. */
+  description: string
+  avgCost: string
+  /**
+   * The dot of the state line: a live run, a run that waits for the owner,
+   * the result of the last run, or none for an agent with no result yet.
+   */
+  dot: "live" | "attn" | "pass" | "fail" | "none"
+  state: string
+  /** More on the state, for the tooltip: the env variables that are not set. */
+  stateNote: string
+  /** Oldest first, `TILE_BARS` long. Empty with no run. */
+  bars: (StripState | "empty")[]
+  barsNote: string
+}
+
+/** One agent as a tile of the Home rail. */
+export function agentTile(
+  entry: ApiAgentEntry,
+  input: {
+    schedules: ApiSchedule[]
+    runs: ApiRun[]
+    live: ApiLiveRun[]
+    nowMs: number
+  },
+): AgentTile {
+  const row = homeAgentRow(entry, input)
+  if (entry.kind === "placeholder") {
+    return {
+      id: entry.id,
+      setup: false,
+      description: entry.description,
+      avgCost: "",
+      dot: "none",
+      state: "",
+      stateNote: "",
+      bars: [],
+      barsNote: "",
+    }
+  }
+  const schedules = input.schedules.filter((s) => s.agentId === entry.id)
+  const slot = nextSlot(schedules)
+  const ended = row.strip.findLast((s) => s !== "run" && s !== "wait")
+  const result = ended === "ok" ? "pass" : ended === "fail" ? "fail" : "none"
+  let dot: AgentTile["dot"] = result
+  let state: string
+  if (row.broken) {
+    dot = "fail"
+    state = "Broken"
+  } else if (row.live) {
+    dot =
+      row.live.state === "running"
+        ? "live"
+        : row.live.state === "waiting"
+          ? "attn"
+          : result
+    state =
+      row.live.state === "running"
+        ? "Busy now"
+        : row.live.state === "waiting"
+          ? "Waiting for you"
+          : "Queued"
+  } else if (slot !== null) {
+    state = nextLabel(slot, input.nowMs)
+  } else if (schedules.length > 0) {
+    state = "Paused"
+  } else if (entry.triggers.some((t) => t.kind === "webhook")) {
+    state = "Next delivery"
+  } else {
+    state = "Manual start"
+  }
+  return {
+    id: entry.id,
+    setup: true,
+    description: entry.description,
+    avgCost: row.avgCost === "-" ? "" : row.avgCost,
+    dot,
+    state,
+    stateNote: row.broken ? row.nextSub : "",
+    bars:
+      row.strip.length === 0
+        ? []
+        : [
+            ...Array.from<"empty">({
+              length: TILE_BARS - row.strip.length,
+            }).fill("empty"),
+            ...row.strip,
+          ],
+    barsNote: row.stripNote,
+  }
+}
+
+export type ActivityRow = {
+  id: string
+  /** The thread of a run that has not ended. Null for an ended run. */
+  thread: string | null
+  time: string
+  /**
+   * The dot: the result of an ended run (a pass with a warn or an alert
+   * level shows that level), or the state of a run that has not ended.
+   */
+  mark: "pass" | "warn" | "fail" | "cancel" | "live" | "attn" | "queued"
+  /** A state that needs a word. A pass has none. */
+  word: string | null
+  agent: string
+  n: number
+  summary: string
+  dur: string
+  /** The start of a run that works now, so its duration counts up. */
+  since: number | null
+  cost: string
+}
+
+const activityMark = (run: Run): ActivityRow["mark"] => {
+  if (run.status === "succeeded") {
+    return run.level === "alert"
+      ? "fail"
+      : run.level === "warn"
+        ? "warn"
+        : "pass"
+  }
+  const marks = {
+    failed: "fail",
+    cancelled: "cancel",
+    running: "live",
+    waiting: "attn",
+    scheduled: "queued",
+  } as const
+  return marks[run.status]
+}
+
+const activityWord: Partial<Record<Run["status"], string>> = {
+  failed: "Failed",
+  cancelled: "Cancelled",
+  waiting: "Needs you",
+  scheduled: "Queued",
+}
+
+/**
+ * The newest runs of all agents, newest first. `skip` holds the runs that
+ * show elsewhere on the screen: the run of a ticket shows as its node.
+ */
+export function activityRows(
+  runs: ApiRun[],
+  skip: ReadonlySet<string>,
+  count: number,
+  nowMs: number,
+): ActivityRow[] {
+  const chains = new Map(runs.map((r) => [r.id, r.chain]))
+  return newestRuns(
+    runs.filter((r) => !skip.has(r.id)),
+    count,
+    "all",
+    nowMs,
+  ).map((run) => {
+    const ended = FINISHED.some((state) => state === run.status)
+    return {
+      id: run.id,
+      thread: ended ? null : (chains.get(run.id) ?? null),
+      time: run.started,
+      mark: activityMark(run),
+      word: activityWord[run.status] ?? null,
+      agent: run.agent,
+      n: run.n,
+      summary: run.summary,
+      dur: run.dur,
+      since: run.status === "running" ? run.liveSince : null,
+      cost: run.cost,
+    }
+  })
+}
+
+export type TodayStats = {
+  /** "31", or "40+" when the loaded runs may not hold the whole day. */
+  runs: string
+  cost: string
+  failed: number
+  /** The next slot of any schedule, or "None". */
+  next: string
+}
+
+/**
+ * The runs of this calendar day, from the newest runs of each agent. Each
+ * list holds at most `limit` runs. When all runs of a full list are of this
+ * day, the day may hold more, so the count gets a plus.
+ */
+export function todayStats(
+  runsByAgent: ReadonlyMap<string, ApiRun[]>,
+  schedules: ApiSchedule[],
+  limit: number,
+  nowMs: number,
+): TodayStats {
+  const today = localDay(new Date(nowMs))
+  const ofToday = (r: ApiRun) =>
+    localDay(new Date(r.startedAt ?? r.createdAt)) === today
+  const lists = [...runsByAgent.values()]
+  const runs = lists.flat().filter(ofToday)
+  const more = lists.some((list) => list.length >= limit && list.every(ofToday))
+  const slot = nextSlot(schedules)
+  return {
+    runs: `${runs.length}${more ? "+" : ""}`,
+    cost: formatCost(runs.reduce((sum, r) => sum + r.costUsd, 0)),
+    failed: runs.filter((r) => r.state === "failed").length,
+    next: slot === null ? "None" : nextLabel(slot, nowMs),
+  }
 }

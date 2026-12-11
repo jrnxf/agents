@@ -15,10 +15,11 @@
 // container, a volume or a proxy that no run owns stays for ever" (45); "an
 // orphan `claude` goes on and calls the model after a cancel or a restart".
 //
-// It needs rootless Podman, the image of `agents sandbox build` and the
-// Envoy image (docs/host.md) on the machine. It pulls nothing. The egress
-// probes need HTTPS to the npm registry. The probe of the sweeper starts a
-// Postgres, as the unit tests do.
+// It needs rootless Podman, the image of `agents sandbox ensure` built from
+// the files of this checkout, and the Envoy image (docs/host.md) on the
+// machine. It pulls nothing. The egress probes need HTTPS to the npm
+// registry. The probe of the sweeper starts a Postgres, as the unit tests
+// do.
 
 import {
   afterAll,
@@ -52,7 +53,7 @@ import { migrate } from "../db/migrate"
 import { createDb } from "../db/pool"
 import { defaultImage } from "../define/agent"
 import { createMirrors, hasClone } from "../repo/mirror"
-import { bundledCliVersion } from "../runtime/child-detail"
+import { bundledCli, bundledCliVersion } from "../runtime/child-detail"
 import { isBlockedAddress } from "../tools/address-guard"
 import {
   createEgress,
@@ -61,8 +62,16 @@ import {
   type Egress,
   type EgressLogLine,
 } from "./egress"
+import {
+  expectedImage,
+  IMAGE_LABELS_FORMAT,
+  imageMismatch,
+  parseImageLabels,
+} from "./image-fit"
+import { COMMAND_OOM_SCORE, ownOomScore } from "./kill-order"
 import { egressNetwork } from "./network"
 import { createPodmanSandbox } from "./podman"
+import { POOL_HEADROOM_MB, poolSlice, runSystemctl } from "./pool"
 import { sweep } from "./sweeper"
 import {
   EGRESS_SOCKET,
@@ -73,7 +82,7 @@ import {
   type SandboxSpec,
 } from "./types"
 
-// The name that `agents sandbox build` gives the image.
+// The name that `agents sandbox ensure` gives the image.
 const image = defaultImage
 
 const spec: SandboxSpec = {
@@ -95,10 +104,40 @@ const skillFile = (path: string, body: string, executable = false) => ({
 })
 
 beforeAll(async () => {
-  const found = Bun.spawnSync(["podman", "image", "exists", image])
-  if (found.exitCode !== 0) {
+  // Bug: a probe runs the files of an older image, not the ones of this
+  // checkout, and fails or passes by chance. With an image from before the
+  // OOM score of live-output, the kill order test failed at random.
+  const cli = bundledCli()
+  if ("error" in cli) {
     throw new Error(
-      `The image ${image} is not on this machine. Build it with: agents sandbox ensure`,
+      `The sandbox tests cannot read the claude version of the Agent SDK: ${cli.error}. Run: bun install`,
+    )
+  }
+  const inspect = Bun.spawnSync([
+    "podman",
+    "image",
+    "inspect",
+    image,
+    "--format",
+    IMAGE_LABELS_FORMAT,
+  ])
+  const stderr = inspect.stderr.toString().trim()
+  if (
+    inspect.exitCode !== 0 &&
+    !/image not known|no such image/i.test(stderr)
+  ) {
+    throw new Error(`podman image inspect ${image} failed: ${stderr}`)
+  }
+  const why =
+    inspect.exitCode !== 0
+      ? "is not on this machine"
+      : imageMismatch(
+          parseImageLabels(inspect.stdout.toString()),
+          expectedImage(cli.version),
+        )
+  if (why !== undefined) {
+    throw new Error(
+      `The image ${image} ${why}. Build it with: bun platform/cli.ts sandbox ensure. That command moves the tag of the service, so on an account with a live service, first check out the commit that the service installs (docs/host.md).`,
     )
   }
   const envoy = Bun.spawnSync(["podman", "image", "exists", ENVOY_IMAGE])
@@ -111,7 +150,15 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await rm(skillsDir, { recursive: true, force: true })
+  await dropPool(instance)
 })
+
+// The pool of a test instance outlives its containers. Its setting stays
+// in /run until a reboot, so the tests remove both.
+async function dropPool(of: string) {
+  await runSystemctl(["stop", poolSlice(of)])
+  await runSystemctl(["revert", poolSlice(of)])
+}
 
 sandboxContract({ name: "podman", sandbox, spec, timeoutMs: TIMEOUT_MS })
 
@@ -536,6 +583,14 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`,
       expect(big.exitCode).not.toBe(0)
       expect(big.timedOut).toBe(false)
       expect(big.output).not.toContain("kept=")
+      // Bug: the service cannot tell a kill at the memory limit from another
+      // kill, so the run says only "exited with code 137".
+      const memory = await sandbox.memory(runId)
+      expect(memory.oomKills).toBeGreaterThan(0)
+      // The kill came from the limit of the container, not of the host.
+      expect(memory.ooms).toBeGreaterThan(0)
+      expect(memory.peakBytes).toBeGreaterThan(200 * 1024 * 1024)
+      expect(memory.limitBytes).toBe(256 * 1024 * 1024)
 
       const small = await runToEnd(
         sandbox,
@@ -546,6 +601,42 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`,
       if (small.state === "ended")
         expect(small.output).toContain("kept=41943040")
       await expect(stat(stray)).rejects.toThrow()
+    },
+    TIMEOUT_MS,
+  )
+
+  // Bug: at the memory limit the kernel kills `claude`, the largest process,
+  // and not the command that took the memory, so the whole run fails. The
+  // process beside the command gets the OOM score of this test, as `claude`
+  // gets the one of the service. At the score of a command, the two tie and
+  // the order cannot hold, so the test cannot pass.
+  const tiedScore = (ownOomScore() ?? 0) >= COMMAND_OOM_SCORE
+  if (tiedScore) {
+    console.warn(
+      `The kill order test is skipped: this test runs with an OOM score of ${ownOomScore()}, the score of each command. Run it from a shell with a lower score.`,
+    )
+  }
+  test.skipIf(tiedScore)(
+    "at the memory limit the kernel kills a command of the Bash prefix, not a larger process beside it",
+    async () => {
+      // The process beside it stands for `claude`: it holds 150 MiB of the
+      // 256 MiB, so it is larger than the command at the limit.
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `node -e 'const held = Buffer.alloc(150 * 1024 * 1024, 1); console.log("held", held.length); setTimeout(() => {}, 60000)' > /tmp/beside.log &
+beside=$!
+until grep -q held /tmp/beside.log; do sleep 0.1; done
+/usr/local/bin/live-output 'x=$(head -c 300m /dev/zero | tr "\\0" a); echo "kept=\${#x}"'
+echo "command=$?"
+kill -0 $beside && echo "beside=alive"
+kill $beside`,
+      )
+      expect(status.state).toBe("ended")
+      if (status.state !== "ended") return
+      expect(status.output).toContain("command=137")
+      expect(status.output).toContain("beside=alive")
+      expect(status.output).not.toContain("kept=")
     },
     TIMEOUT_MS,
   )
@@ -618,7 +709,7 @@ echo "node $(node --version | tr -d v)"`,
     TIMEOUT_MS,
   )
 
-  // The home folder is in /tmp, which counts against the memory limit. An
+  // The home folder is in /tmp, which counts against the disk limit. An
   // install of this repository fills 1.28 GiB of cache (M4 3.1).
   test(
     "bun and npm keep their caches on the volume, not in memory",
@@ -663,6 +754,97 @@ for (const to of process.argv.slice(2)) {
 const response = await fetch("https://registry.npmjs.org/-/ping")
 console.log("fetch", response.status)
 `
+
+function volumeExists(name: string): boolean {
+  return Bun.spawnSync(["podman", "volume", "exists", name]).exitCode === 0
+}
+
+// /tmp is the scratch volume of the run, on the disk (M4 6.1, 6.6, 6.9).
+describe("/tmp of the Podman sandbox", () => {
+  let runId = ""
+
+  beforeEach(async () => {
+    runId = testRunId()
+    await sandbox.create(runId, spec)
+  }, TIMEOUT_MS)
+
+  afterEach(async () => {
+    await sandbox.remove(runId)
+  }, TIMEOUT_MS)
+
+  // On a tmpfs, a file is memory of the cgroup, and the limit has no swap: a
+  // run died at 2 GiB with a Postgres download in /tmp.
+  test(
+    "a file in /tmp does not count as memory of the run",
+    async () => {
+      // 384 MiB, over the limit of 256 MiB.
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `head -c 384m /dev/zero > /tmp/big && stat -c 'size=%s' /tmp/big
+stat -c 'mode=%a' /tmp; cd && touch .probe && echo "home=$(pwd)"`,
+      )
+      expect(status).toMatchObject({ state: "ended", exitCode: 0 })
+      if (status.state !== "ended") return
+      expect(status.output).toContain(`size=${384 * 1024 * 1024}`)
+      // Each user can make a file in /tmp, and none can remove the file of
+      // another. The home of the passwd entry is /tmp.
+      expect(status.output).toContain("mode=1777")
+      expect(status.output).toContain("home=/tmp")
+    },
+    TIMEOUT_MS,
+  )
+
+  test(
+    "scratch files go with the container at the end of a run",
+    async () => {
+      const scratch = `agents-scratch-${runId}`
+      const write = await runToEnd(sandbox, runId, "echo left > /tmp/left")
+      expect(write).toMatchObject({ state: "ended", exitCode: 0 })
+      expect(volumeExists(scratch)).toBe(true)
+
+      // A failed run keeps its volume for a retry, and not its /tmp.
+      await sandbox.removeContainer(runId)
+      expect(volumeExists(scratch)).toBe(false)
+      expect(volumeExists(`agents-run-${runId}`)).toBe(true)
+
+      // A container on the kept volume starts with an empty /tmp.
+      await sandbox.create(runId, spec)
+      const look = await runToEnd(sandbox, runId, "ls -A /tmp; echo end")
+      expect(look).toMatchObject({ state: "ended", exitCode: 0 })
+      if (look.state === "ended") expect(look.output).not.toContain("left")
+
+      // A crash between the two removals leaves the scratch volume alone.
+      // The sweeper finds it in the list and removes it.
+      Bun.spawnSync(["podman", "rm", "--force", `agents-run-${runId}`])
+      expect(
+        (await sandbox.list())
+          .filter((entry) => entry.runId === runId)
+          .map((entry) => entry.kind)
+          .toSorted(),
+      ).toEqual(["scratch", "volume"])
+      await sandbox.remove(runId)
+      expect(volumeExists(scratch)).toBe(false)
+    },
+    TIMEOUT_MS,
+  )
+
+  test(
+    "the disk limit counts the files in /tmp",
+    async () => {
+      const before = await sandbox.volumeBytes(runId, { scratch: true })
+      const fill = await runToEnd(
+        sandbox,
+        runId,
+        "head -c 16m /dev/urandom > /tmp/fill && sync",
+      )
+      expect(fill).toMatchObject({ state: "ended", exitCode: 0 })
+      const after = await sandbox.volumeBytes(runId, { scratch: true })
+      expect(after - before).toBeGreaterThanOrEqual(16 * 1024 * 1024)
+    },
+    TIMEOUT_MS,
+  )
+})
 
 describe("the egress of the Podman sandbox seen from inside (30)", () => {
   const runId = testRunId()
@@ -944,8 +1126,9 @@ test.skipIf(!postgresPrograms)(
       skillsDir: join(dir, "skills"),
     })
     const ownEgress = createEgress({ dir, instance })
+    const otherInstance = testInstance()
     const other = createPodmanSandbox({
-      instance: testInstance(),
+      instance: otherInstance,
       skillsDir: join(otherDir, "skills"),
     })
     const otherEgress = createEgress({
@@ -983,7 +1166,11 @@ test.skipIf(!postgresPrograms)(
       expect(await stat(way.socketDir).catch(() => undefined)).toBeUndefined()
       expect(
         (await other.list()).map((entry) => `${entry.kind} ${entry.runId}`),
-      ).toEqual([`container ${otherId}`, `volume ${otherId}`])
+      ).toEqual([
+        `container ${otherId}`,
+        `volume ${otherId}`,
+        `scratch ${otherId}`,
+      ])
       const proxy = Bun.spawnSync([
         "podman",
         "container",
@@ -996,6 +1183,8 @@ test.skipIf(!postgresPrograms)(
       await ownEgress.remove(runId)
       await other.remove(otherId)
       await otherEgress.remove(otherId)
+      await dropPool(instance)
+      await dropPool(otherInstance)
       await rm(dir, { recursive: true, force: true })
       await rm(otherDir, { recursive: true, force: true })
       await db.close()
@@ -1563,3 +1752,54 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
     TIMEOUT_MS,
   )
 })
+
+// Bug: the sandboxes together can take more memory than the pool that
+// admission counts, and then the kernel kills a process of the host. With
+// the pool as the limit of their parent, the kill stays in the pool.
+test(
+  "two sandboxes over the pool lose a process to the pool limit, not the host",
+  async () => {
+    const poolInstance = testInstance()
+    const pooled = createPodmanSandbox({
+      instance: poolInstance,
+      skillsDir,
+      // A pool of 160 MiB with its headroom.
+      memoryTotalMb: 160 - POOL_HEADROOM_MB,
+    })
+    const problem = await pooled.poolProblem()
+    if (problem !== null) {
+      console.warn(`Skipped: this machine cannot make the pool. ${problem}`)
+      return
+    }
+    const small = { ...spec, limits: { ...spec.limits, memoryMb: 150 } }
+    // Each command holds 90 MiB: with the runtime of bun, well under the
+    // limit of its sandbox, and the two together over the pool.
+    const hold =
+      "bun -e 'globalThis.a=[];for(let i=0;i<90;i++)globalThis.a.push(Buffer.alloc(1<<20,1));console.log(\"held\");setInterval(()=>globalThis.a.length,1000)'"
+    const runs = [testRunId(), testRunId()]
+    try {
+      for (const runId of runs) await pooled.create(runId, small)
+      const before = await pooled.memory(runs[0] ?? "")
+      for (const runId of runs) {
+        await pooled.exec(runId, "call_hold", hold, { timeoutSeconds: 60 })
+      }
+      const after = await until(
+        "a memory kill in the pool",
+        async () => {
+          const read = await Promise.all(runs.map((id) => pooled.memory(id)))
+          return read.some((one) => one.oomKills > 0) ? read : null
+        },
+        30_000,
+      )
+      // The pool reached its own limit. No sandbox reached its own.
+      for (const one of after) {
+        expect(one.pool?.ooms).toBeGreaterThan(before.pool?.ooms ?? Infinity)
+        expect(one.ooms).toBe(0)
+      }
+    } finally {
+      for (const runId of runs) await pooled.remove(runId)
+      await dropPool(poolInstance)
+    }
+  },
+  TIMEOUT_MS,
+)

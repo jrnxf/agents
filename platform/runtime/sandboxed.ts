@@ -195,7 +195,7 @@ export function sandboxPromptLines(
     ...runKindLines(interactive),
     ...(interactive && pullRequest !== null
       ? [
-          `The pull request #${pullRequest} of this chat uses the branch ${branch}. While it is open, pr.open adds your new commits to it as one commit. When it is merged or closed, pr.open fails, and the person starts a new run. pr.open cannot open a second pull request. When pr.open adds a commit, say that you updated the pull request #${pullRequest}, not that you opened it.`,
+          `The pull request #${pullRequest} of this chat uses the branch ${branch}. While it is open, pr.open adds your new commits to it as one commit. When it is merged or closed, the next pr.open writes nothing: it moves this chat to a new branch on the head of the default branch and tells you how to rebase your work there. The call after the rebase opens a new pull request. When pr.open adds a commit, say that you updated the pull request #${pullRequest}, not that you opened it.`,
         ]
       : []),
     `The repository ${repository} is in ${REPO_DIR}, on the branch ${branch}.`,
@@ -203,6 +203,7 @@ export function sandboxPromptLines(
       ? "`git push` does not work. Commit your work, then call pr.open: it sends the commits of the run."
       : "`git push` does not work, and no tool of this run sends commits.",
     hosts,
+    `All the processes of the sandbox share ${workspace.limits.memoryMb} MB of memory, and the files in /tmp count in it. At that limit the kernel kills a command, and the command exits with code 137. Then run the heavy commands one at a time, not in parallel, and keep large files in /work.`,
     ...githubReadLines(agent),
     ...handoffLines(agent, source),
     interactive

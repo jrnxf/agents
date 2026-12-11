@@ -68,6 +68,22 @@ export type RunWorkspace = {
    * measure (migration 0055).
    */
   endDiskBytes: number | null
+  /**
+   * The memory record of the sandbox (migration 0059), from the control
+   * group of its container before the container stops or goes. Null before
+   * the first read.
+   */
+  memory: WorkspaceMemory | null
+}
+
+/** What the record of a run keeps of the memory of its sandbox. */
+export type WorkspaceMemory = {
+  /** The highest memory of each life of the container. */
+  peakBytes: number | null
+  /** The memory limit of the container at the last read. */
+  limitBytes: number | null
+  /** The processes that the kernel killed for memory. */
+  kills: number
 }
 
 type WorkspaceRow = typeof workspaces.$inferSelect
@@ -91,6 +107,14 @@ export function toWorkspace(row: WorkspaceRow): RunWorkspace {
     network: row.network as NetworkLevel | null,
     peakDiskBytes: row.peakDiskBytes,
     endDiskBytes: row.endDiskBytes,
+    memory:
+      row.memoryKills === null
+        ? null
+        : {
+            peakBytes: row.peakMemoryBytes,
+            limitBytes: row.memoryLimitBytes,
+            kills: row.memoryKills,
+          },
   }
 }
 
@@ -169,6 +193,36 @@ export async function recordWorkspaceDisk(
   )
 }
 
+/**
+ * Adds one read of the memory of the container of a run to its record: the
+ * higher peak, the last limit, and the kills of this life of the container
+ * on top of those of the lives before it. Call it once for each life, after
+ * its container stopped or went, as a new life counts from zero.
+ */
+export async function recordWorkspaceMemory(
+  db: Db,
+  runId: string,
+  read: {
+    peakBytes: number | null
+    limitBytes: number | null
+    oomKills: number
+  },
+): Promise<void> {
+  await run(
+    db.orm
+      .update(workspaces)
+      .set({
+        peakMemoryBytes:
+          read.peakBytes === null
+            ? workspaces.peakMemoryBytes
+            : sql`greatest(${workspaces.peakMemoryBytes}, ${read.peakBytes})`,
+        memoryLimitBytes: read.limitBytes ?? workspaces.memoryLimitBytes,
+        memoryKills: sql`coalesce(${workspaces.memoryKills}, 0) + ${read.oomKills}`,
+      })
+      .where(eq(workspaces.runId, runId)),
+  )
+}
+
 export async function getWorkspace(
   db: Db,
   runId: string,
@@ -207,6 +261,35 @@ export async function setBaseCommit(
       .set({ baseCommit })
       .where(eq(workspaces.runId, runId)),
   )
+}
+
+/**
+ * Moves the chat of a run to a new branch on a new base commit, after its
+ * pull request merged or closed (interactive session 5.8): the row of this
+ * run forgets its GitHub record, so the next pr.open opens a new pull
+ * request. The rows of earlier runs keep theirs. One statement, so the row
+ * changes all at once. It changes nothing when the row is no longer on
+ * `from`, and returns false then.
+ */
+export async function moveWorkspaceBranch(
+  db: Db,
+  runId: string,
+  move: { from: string; branch: string; baseCommit: string },
+): Promise<boolean> {
+  const rows = await run(
+    db.orm
+      .update(workspaces)
+      .set({
+        branch: move.branch,
+        baseCommit: move.baseCommit,
+        pullRequest: null,
+        branchHead: null,
+        pushedCommit: null,
+      })
+      .where(and(eq(workspaces.runId, runId), eq(workspaces.branch, move.from)))
+      .returning({ runId: workspaces.runId }),
+  )
+  return rows.length > 0
 }
 
 /** Stores the session of `claude` in the volume of a run (M4 6.5). */

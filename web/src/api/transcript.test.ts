@@ -175,10 +175,9 @@ describe("headLine", () => {
       view(),
     )
     expect(line.lead).toBe("Running")
-    expect(line.parts.slice(1)).toEqual([
-      "Haiku on plan limits",
-      "schedule slot Fri 07:00",
-    ])
+    expect(line.model).toBe("Haiku")
+    expect(line.pool).toBe("plan limits")
+    expect(line.start).toBe("Schedule slot Fri 07:00")
   })
 
   test("a late scheduled run says when it started", () => {
@@ -195,10 +194,7 @@ describe("headLine", () => {
       }),
       view(),
     )
-    expect(line.parts.slice(-2)).toEqual([
-      "schedule slot Fri 07:00",
-      "started late at 07:04",
-    ])
+    expect(line.start).toBe("Schedule slot Fri 07:00, started late at 07:04")
   })
 
   test("a run that passed shows its time and cost", () => {
@@ -212,8 +208,8 @@ describe("headLine", () => {
     )
     expect(line.lead).toBe("Run finished")
     // The values are the contract, not the words around them.
-    expect(line.parts).toContain("4m 12s")
-    expect(line.parts).toContain("$0.18")
+    expect(line.worked).toBe("4m 12s")
+    expect(line.cost).toBe("$0.18")
   })
 
   test("the time of a run leaves out its waits for the owner", () => {
@@ -227,7 +223,7 @@ describe("headLine", () => {
         waits: [{ from: 10_000, to: 70_000 }],
       }),
     )
-    expect(line.parts[0]).toBe("30s")
+    expect(line.worked).toBe("30s")
   })
 
   test("a run that passed with a tiny cost does not show zero", () => {
@@ -239,7 +235,8 @@ describe("headLine", () => {
       }),
       view({ steps: steps(1), state: "succeeded", ended: true }),
     )
-    expect(line.parts.slice(0, 2)).toEqual(["2s", "<$0.001"])
+    expect(line.worked).toBe("2s")
+    expect(line.cost).toBe("<$0.001")
   })
 
   test("a cancelled run says the step it was cancelled at", () => {

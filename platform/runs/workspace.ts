@@ -69,11 +69,14 @@ import {
   insertWorkspace,
   keepWorkspace,
   markWorkspaceCopied,
+  moveWorkspaceBranch,
+  recordWorkspaceMemory,
   setBaseCommit,
   setWorkspaceNetwork,
   setWorkspaceSession,
   type RunWorkspace,
 } from "../db/workspaces"
+import { ToolError } from "../define"
 import { defaultImage } from "../define/agent"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import { hasClone, type Mirrors } from "../repo/mirror"
@@ -95,6 +98,7 @@ import {
   sandboxName,
   type Egress,
   type Sandbox,
+  type SandboxMemory,
   type SandboxSpec,
 } from "../sandbox"
 import {
@@ -180,6 +184,43 @@ export function workspaceBranch(
     ? `agent/${agentId}/${run.number}`
     : `agent/${agentId}/issue-${ticket.issue}-${ticket.attempt}`
 }
+
+/**
+ * True when the branch is the one of the run itself (`workspaceBranch`), or
+ * one that a renew gave it: that branch with the suffix `-2`, `-3` and so on.
+ */
+function ownBranch(
+  agentId: string,
+  run: { number: number; ticket?: RunTicket | null },
+  branch: string,
+): boolean {
+  const own = workspaceBranch(agentId, run)
+  return (
+    branch === own ||
+    (branch.startsWith(`${own}-`) && /^\d+$/.test(branch.slice(own.length + 1)))
+  )
+}
+
+/**
+ * The branch of a chat after its pull request merged or closed (interactive
+ * session 5.8): the branch of the current run, with the suffix `-2` when the
+ * chat is on it already, and the next number when it is on a suffix.
+ */
+export function renewedBranch(
+  agentId: string,
+  run: { number: number },
+  current: string,
+): string {
+  const own = workspaceBranch(agentId, run)
+  if (current === own) return `${own}-2`
+  const suffix = current.startsWith(`${own}-`)
+    ? current.slice(own.length + 1)
+    : ""
+  return /^\d+$/.test(suffix) ? `${own}-${Number(suffix) + 1}` : own
+}
+
+/** The ref of a new base commit in the clone of a run, after a renew (5.8). */
+export const NEW_BASE_REF = "refs/agents/base"
 
 /**
  * The branch of a new workspace row. A chat keeps one branch (interactive
@@ -376,6 +417,37 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     } catch (error) {
       log(`${what} failed: ${describeError(error)}`)
     }
+  }
+
+  // The memory of the container of a run, read before it stops or goes: the
+  // control group goes with the container. A failed read gives none, and the
+  // stop goes on. A container that is gone or stopped has nothing to read:
+  // the stop that ended its life kept its read.
+  async function readMemory(runId: string): Promise<SandboxMemory | null> {
+    if (sandbox === undefined) return null
+    try {
+      return await sandbox.memory(runId)
+    } catch (error) {
+      if (
+        error instanceof SandboxError &&
+        (error.code === "no_sandbox" || error.code === "stopped")
+      ) {
+        return null
+      }
+      log(
+        `The memory of the sandbox of the run ${runId} could not be read: ${describeError(error)}`,
+      )
+      return null
+    }
+  }
+
+  // Keeps a read in the record of the run, once its container stopped or
+  // went: a container that lives on would count its kills again.
+  async function keepMemory(runId: string, read: SandboxMemory | null) {
+    if (read === null) return
+    await quietly(`The memory record of the run ${runId}`, () =>
+      recordWorkspaceMemory(db, runId, read),
+    )
   }
 
   // The state of the container of a run, in its log, outside a stream
@@ -683,7 +755,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           (await fitsImage(sandbox, run.id))
         )
       ) {
+        // A container that ran on through a deploy still holds the memory
+        // of its life.
+        const memory = await readMemory(run.id)
         await sandbox.removeContainer(run.id)
+        await keepMemory(run.id, memory)
       }
       const started =
         !copying && known !== null && (await startAgain(sandbox, run.id))
@@ -740,7 +816,36 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           baseCommit,
           ticket: run.ticket ?? null,
           issue: run.issue ?? null,
-          inherited: row.branch !== workspaceBranch(agent.id, run),
+          inherited: !ownBranch(agent.id, run, row.branch),
+          // The steps of 5.8 in their order: the mirror, the clone, then the
+          // row, so a stop before the row leaves it as it was, and the next
+          // call does them again.
+          renew: async (from, stop) => {
+            const head = await mirrors.head(repository, stop)
+            const checkout = await mirrors.prepare(
+              {
+                agentId: agent.id,
+                repository,
+                runId: run.id,
+                branch: from,
+                baseCommit: head,
+              },
+              stop,
+            )
+            await checkout.fetch(bound, NEW_BASE_REF, stop)
+            const branch = renewedBranch(agent.id, run, from)
+            const moved = await moveWorkspaceBranch(db, run.id, {
+              from,
+              branch,
+              baseCommit: head,
+            })
+            if (!moved) {
+              throw new ToolError(
+                "The branch of this chat changed during the call, so nothing was written. Call pr.open again.",
+              )
+            }
+            return { branch, baseCommit: head, ref: NEW_BASE_REF }
+          },
         })
       }
       if (model === undefined) {
@@ -787,6 +892,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     async pause(runId, agent) {
       if (sandbox !== undefined && agent.workspace !== undefined) {
         let stopped = false
+        const memory = await readMemory(runId)
         await quietly(
           `The stop of the sandbox of the run ${runId}`,
           async () => {
@@ -795,6 +901,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           },
         )
         if (stopped) {
+          await keepMemory(runId, memory)
           await writeState({ id: runId, agentId: agent.id }, "stopped")
         }
         if (egress !== undefined) {
@@ -816,9 +923,11 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         async () => {
           const row = await getWorkspace(db, runId)
           if (row === null || row.state !== "live") return
+          const memory = await readMemory(runId)
           // A succeeded run keeps its volume too: a follow-up goes on in a
           // copy of it (interactive session 5.2).
           await sandbox.removeContainer(runId)
+          await keepMemory(runId, memory)
           // After the sandbox: its container mounts the folder of the proxy.
           await egress?.remove(runId)
           await keepWorkspace(

@@ -116,12 +116,15 @@ An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_A
    Restart=on-failure
    KillMode=mixed
    TimeoutStopSec=90
+   OOMScoreAdjust=0
 
    [Install]
    WantedBy=multi-user.target
    ```
 
    Set `ExecStart` to the real path of `bun` on the host. It runs the `agents` command of the package that your project installed. Do not use `bun x agents start`: if the install is missing, it fetches the npm package `agents`, which is not this app, and runs it with the secrets of the service. Put the id of the account (`id -u agents`) in place of `<uid>`.
+
+   Keep `OOMScoreAdjust=0`. Each `podman exec` gets the OOM score of the service, so each `claude` gets it too. The service sets each command in a sandbox to 1000, the maximum. `claude` must score under 1000, or the kernel can kill `claude` in place of the command when a sandbox runs out of memory. 0 is the default of a system unit, and the line keeps it there.
 
    Keep `KillMode=mixed`. A stop then sends SIGTERM to the service only, and the service suspends its live runs, so they resume at the next start. With the default (`control-group`), systemd also sends SIGTERM to the `podman exec` client of each run. Podman exits with code 1 on it and ends the command in the sandbox, so the run fails with "Claude Code process exited with code 1" before the service can suspend it. The order after `user@<uid>.service` starts the service after the user manager of the account (step 3 of [The sandbox](#the-sandbox)). Without it, a Podman call after a boot can find no user session and fall back to cgroupfs, which leaves the process that holds the container in this unit, where a stop kills it.
 
@@ -209,12 +212,23 @@ The env file can set three limits and the instance of the sandboxes. Each has a 
 
 | Setting | Default | What it does |
 |---|---|---|
-| `SANDBOX_MEMORY_TOTAL_MB` | 8192 | The memory of all sandboxes that run. A run that does not fit stays queued. A run whose agent needs more than this fails at its start. |
+| `SANDBOX_MEMORY_TOTAL_MB` | 8192 | The memory of all sandboxes that run. A run that does not fit stays queued. A run whose agent needs more than this fails at its start. The pool, the parent control group of all sandboxes, holds it plus 64 MiB as its hard memory limit (see below). |
 | `SANDBOX_KEEP_DAYS` | 7 | The days that the volume of an ended run stays, so a retry or a follow-up can copy it. It holds for a succeeded, a failed and a cancelled run. The value is a whole number from 1 to 3650. The sweeper removes the volume after that time. A follow-up of such a run then fails with "the workspace is gone". A run that waits for disk, and each hourly sweep, can remove kept volumes before this time (see `SANDBOX_MIN_FREE_DISK_GB`). |
 | `SANDBOX_MIN_FREE_DISK_GB` | 4 | The free disk of the container storage that a new run with a workspace needs. The run also waits while Podman does not answer the read in 5 s. When the free disk is lower, the service removes kept volumes until this much is free, at once when a run waits and again at each hourly sweep: those of succeeded runs first, then those of failed and cancelled runs, the oldest keep time first in each. It never removes the volume of a live run, or one that a follow-up is copying. 0 turns the check off, and then a kept volume goes only at its keep time. The upload store reads the same value for the disk of the data folder (see [Attachments](#attachments)). |
 | `SANDBOX_INSTANCE` | `db-` and a hash of the host, port and name of the database | The value of the label `agents.instance` on each container, volume and egress proxy of this service. |
 
-The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. They must run the same version of `@jrnxf/agents`: both use the one tag `agents-sandbox:2`, and each version refuses an image built from other build files. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
+All sandboxes of the service sit in one pool: a slice of the user manager of the account, `agents-<instance>.slice`, with `MemoryMax` equal to `SANDBOX_MEMORY_TOTAL_MB` plus 64 MiB and no swap. The 64 MiB is for conmon, the Podman monitor of each sandbox, which also sits in the pool: it takes about 2 MB at peak per sandbox. With it, a run that fills its own limit gets the message of its own limit, not a pool kill. A `-` in the instance shows as `\x2d`, as `systemd-escape` writes it. Admission keeps the sum of the sandbox limits under the pool, and the pool makes the kernel hold it too. When the sandboxes together reach the pool, the kernel kills a process in the pool, never a process of the host. The run then fails with a message that names the pool. The service sets the limit with `systemctl --user set-property --runtime` at its start, before each new container and at each start of a container, and checks `memory.max` of the slice. If the limit does not hold, the service logs why at its start, and each new run with a sandbox fails at its start with the same text. A container from before the pool moves into it at the next start of its run. A lower `SANDBOX_MEMORY_TOTAL_MB` applies at the next start of the service, also to live sandboxes: if they hold more than the new pool, the kernel kills a process in one of them. To see the pool and its kills, as the account:
+
+```
+systemctl --user status 'agents-*.slice'
+cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/agents.slice/agents-*.slice/memory.events.local
+```
+
+In `memory.events.local`, `oom` counts the times the pool reached its limit. A kill at the limit of one sandbox does not count there.
+
+`/tmp` of a sandbox is a second Podman volume of its run, `agents-scratch-<run id>`, on the disk of the container storage, not in memory. So a large file in `/tmp` uses disk, not the memory limit of the run, and the disk limit of the run counts it with the workspace volume. Plan the free disk of the container storage for it. The service removes the scratch volume with the container of the run, also when it keeps the workspace volume. Do not mount a tmpfs over the volume folder of Podman: the files in `/tmp` would count as memory of the host again.
+
+The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. They must run the same version of `@jrnxf/agents`: both use the one tag `agents-sandbox:2`, and each version refuses an image built from other build files. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended. A container from before the scratch volume has a tmpfs at `/tmp`. A run with `claude` in the sandbox that waits in such a container gets a new container on the same volume when it goes on. Another run keeps the tmpfs until it ends.
 
 After each install of a new version of `@jrnxf/agents`, and before the restart of the service, run `agents sandbox ensure` as the account (step 5). A deploy tool must stop when it fails, so the old version keeps running. A build with no change in `sandbox/` reuses its cache. Between the build and the restart, a new run of the old version fails at its start if the new image does not fit the old version. The service reads the hash of its build files and the `claude` version of its SDK at its start. If the deploy updates the files in place and the restart does not come, the error of such a run says to restart the service. If the service cannot read one of them at its start, it logs why one time, and each run with a sandbox fails. An install alone does not fix it: install the dependencies again, then restart the service. A live run keeps the image of its container. While the proxy image is absent, a run at the level `limited` or `full` does not start, and the error gives the command to pull it. While the image is absent or does not fit, no sandbox starts, and the error gives the command to bring it up to date.
 
@@ -224,7 +238,7 @@ The suite is in this repository, not in the package. To run it on a host in that
 
 1. Clone this repository to a folder that the account owns. Check out the commit of the `@jrnxf/agents` version that your project installs, so that the suite tests the code and the images that the service runs.
 2. Run `bun install` in that folder as the account.
-3. Check that the sandbox image and the proxy image are in place, as in setup steps 5 to 7.
+3. Check that the sandbox image and the proxy image are in place, as in setup steps 5 to 7. The suite refuses a sandbox image that does not fit the files and the Agent SDK of the checkout. At the commit of step 1, the image of the service fits.
 4. Run the suite from a system unit:
 
    ```

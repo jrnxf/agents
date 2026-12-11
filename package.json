@@ -1,6 +1,6 @@
 {
   "name": "@jrnxf/agents",
-  "version": "0.1.0-pre.14",
+  "version": "0.1.0-pre.17",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -80,7 +80,7 @@
     "prepack": "bun run types:build && bun run build",
     "pack:check": "bun scripts/pack-check.ts",
     "registry:build": "shadcn build -o dist/registry",
-    "lint": "oxlint --max-warnings 721 --report-unused-disable-directives-severity=error",
+    "lint": "oxlint --max-warnings 699 --report-unused-disable-directives-severity=error --disable-nested-config",
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
     "test": "bun test --pass-with-no-tests",

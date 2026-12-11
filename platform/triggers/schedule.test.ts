@@ -636,7 +636,7 @@ describe("startTriggers on a real queue", () => {
       await triggers.stop()
     }
     const connections = await db.query<{ count: string }>(
-      "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE 'agents-queue%'",
+      "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE 'agents-queue%'",
     )
     expect(Number(connections[0]?.count)).toBe(0)
     // A second stop is safe.
@@ -658,13 +658,14 @@ describe("startTriggers on a real queue", () => {
       try {
         await db.query(
           `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-           WHERE application_name = 'agents-queue-lock'`,
+           WHERE datname = current_database()
+             AND application_name = 'agents-queue-lock'`,
         )
         await waitFor(
           "the stop of the queue",
           async () => {
             const [row] = await db.query<{ count: string }>(
-              "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'agents-queue'",
+              "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'agents-queue'",
             )
             return Number(row?.count) === 0 ? true : undefined
           },

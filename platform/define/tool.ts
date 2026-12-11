@@ -187,6 +187,13 @@ export type ToolRepository = {
   /** Reads a pull request of the repository. */
   pullRequest(number: number): Promise<PullRequestState>
   /**
+   * After the pull request of the chat merged or closed (interactive session
+   * 5.8): moves the chat to a new branch on the head of the default branch,
+   * with no write to GitHub, and throws the ToolError that tells the model
+   * how to rebase its work there. A ticket run only throws.
+   */
+  renew(pull: PullRequestState, signal?: AbortSignal): Promise<never>
+  /**
    * The head commit of the branch of the chat on GitHub and its tree, or null
    * with no branch.
    */

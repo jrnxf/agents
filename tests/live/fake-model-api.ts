@@ -6,6 +6,10 @@
 // - "TOOLSLOW": a Bash call of `sleep 15; echo slept`, so a test can act
 //   while a tool runs. The turn after the tool result gets a text reply.
 // - "SLOW": a text reply that the API holds open for 20 s.
+// - A text that names "StructuredOutput", when the request offers that tool
+//   and the fake has a `structuredOutput`: a call of that tool with it, also
+//   next to a tool result. This is the ask of `claude` after a text answer
+//   to a JSON schema prompt.
 // - Anything else: the text "ECHO <n>: <the text>", at once.
 //
 // Port of spikes/interactive-session/fake-api.ts of the branch
@@ -51,7 +55,8 @@ export function userText(message: Message | undefined): string {
     .join(" ")
 }
 
-function lastUser(body: Record<string, unknown>): Message | undefined {
+/** The newest user message of a request. */
+export function lastUser(body: Record<string, unknown>): Message | undefined {
   return messagesOf(body).findLast((message) => message.role === "user")
 }
 
@@ -66,7 +71,26 @@ const usage = {
   cache_read_input_tokens: 0,
 }
 
-export function startFakeModelApi(): FakeModelApi {
+export type FakeModelApiOptions = {
+  /** The input of a StructuredOutput call, as described above. */
+  structuredOutput?: Record<string, unknown>
+}
+
+function offersTool(body: Record<string, unknown>, name: string): boolean {
+  return (
+    Array.isArray(body.tools) &&
+    body.tools.some(
+      (tool) =>
+        typeof tool === "object" &&
+        tool !== null &&
+        (tool as { name?: unknown }).name === name,
+    )
+  )
+}
+
+export function startFakeModelApi(
+  options: FakeModelApiOptions = {},
+): FakeModelApi {
   const requests: FakeRequest[] = []
   const server = Bun.serve({
     port: 0,
@@ -95,7 +119,24 @@ export function startFakeModelApi(): FakeModelApi {
       const answered = blocksOf(user).some(
         (block) => block.type === "tool_result",
       )
-      const wantTool = text.includes("TOOLSLOW") && !answered
+      const structured =
+        options.structuredOutput !== undefined &&
+        text.includes("StructuredOutput") &&
+        offersTool(body, "StructuredOutput")
+          ? options.structuredOutput
+          : undefined
+      const toolCall =
+        structured === undefined
+          ? text.includes("TOOLSLOW") && !answered
+            ? {
+                name: "Bash",
+                input: {
+                  command: "sleep 15; echo slept",
+                  description: "Sleep",
+                },
+              }
+            : undefined
+          : { name: "StructuredOutput", input: structured }
       const slow = text.includes("SLOW") && !text.includes("TOOLSLOW")
       const start = {
         type: "message_start",
@@ -133,14 +174,14 @@ export function startFakeModelApi(): FakeModelApi {
             controller.close()
           }
           send("message_start", start)
-          if (wantTool) {
+          if (toolCall !== undefined) {
             send("content_block_start", {
               type: "content_block_start",
               index: 0,
               content_block: {
                 type: "tool_use",
                 id: `toolu_fake_${n}`,
-                name: "Bash",
+                name: toolCall.name,
                 input: {},
               },
             })
@@ -149,10 +190,7 @@ export function startFakeModelApi(): FakeModelApi {
               index: 0,
               delta: {
                 type: "input_json_delta",
-                partial_json: JSON.stringify({
-                  command: "sleep 15; echo slept",
-                  description: "Sleep",
-                }),
+                partial_json: JSON.stringify(toolCall.input),
               },
             })
             end("tool_use")
