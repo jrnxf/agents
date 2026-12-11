@@ -1186,13 +1186,15 @@ export async function listUnsettledSpecs(
 
 /**
  * Stores the state of the spec close of a closed list, and tells the console.
- * `closedByService` stamps the time of the close.
+ * `closedByService` stamps the time of the close. No other store touches
+ * that time, so a later note never erases it. A null state is a list whose
+ * close the next tick tries again.
  */
 export async function setSpecClose(
   db: Db,
   listId: string,
   change: {
-    state: SpecCloseState
+    state: SpecCloseState | null
     note: string | null
     failure?: SpecCloseFailure | null
     closedByService?: boolean
@@ -1206,7 +1208,9 @@ export async function setSpecClose(
           specCloseState: change.state,
           specCloseNote: change.note,
           specCloseFailure: change.failure ?? null,
-          specClosedAt: change.closedByService === true ? sql`now()` : null,
+          ...(change.closedByService === true && {
+            specClosedAt: sql`now()`,
+          }),
         })
         .where(
           and(eq(ticketLists.id, listId), eq(ticketLists.state, "closed")),

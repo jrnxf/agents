@@ -51,12 +51,23 @@ export function writeFailedMessage(specIssue: number, error: unknown): string {
   return `The service could not close spec #${specIssue}: ${why}. It tries again at the next tick.`
 }
 
-/** The note of a spec that someone closed on GitHub before the service did. */
+/**
+ * The note of a spec that someone closed outside the service: no close write
+ * of the service went through, or GitHub refused each one.
+ */
 export function closedOnGitHubNote(specIssue: number): string {
   return `Spec #${specIssue} was closed on GitHub, not by the service.`
 }
 
-/** The note of a spec that was closed when the list read it, by any hand. */
+/** The note of a spec that the service closed through an earlier list. */
+export function closedByEarlierListNote(specIssue: number): string {
+  return `The service closed spec #${specIssue} for an earlier list.`
+}
+
+/**
+ * The note of a spec that was closed when the list read it, after a write
+ * that failed in a way that may still have reached GitHub (a timeout, a 5xx).
+ */
 export function alreadyClosedNote(specIssue: number): string {
   return `Spec #${specIssue} was already closed.`
 }
@@ -115,7 +126,7 @@ export function closeComment(spec: SpecRead): string {
 async function store(
   deps: SpecCloseDeps,
   list: TicketList,
-  state: SpecCloseState,
+  state: SpecCloseState | null,
   note: string | null,
   options: { failure?: SpecCloseFailure; closedByService?: boolean } = {},
 ): Promise<void> {
@@ -154,20 +165,9 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
     if (list.specCloseNote !== note) log(note)
     return
   }
-  // Closed by hand, or by an earlier list of the same spec: nothing to write.
-  // A list at `commented` may have closed it in a tick whose store failed,
-  // and another list of the spec may have closed it, so the note says that
-  // someone else closed it only when neither holds.
+  // The spec is closed: nothing to write, only the note to choose.
   if (spec.state === "CLOSED") {
-    const ours =
-      list.specClose === "commented" ||
-      (await serviceClosedSpec(deps.db, repository, specIssue))
-    await store(
-      deps,
-      list,
-      "closed",
-      ours ? alreadyClosedNote(specIssue) : closedOnGitHubNote(specIssue),
-    )
+    await storeClosed(deps, list)
     return
   }
   const why = keepReason(spec, specIssue)
@@ -178,39 +178,107 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
     return
   }
 
-  // True once the comment is on the spec, so a failure after it never
-  // stores a state that posts the comment again.
+  // True once the comment is on the spec, so a later failure never stores a
+  // state that posts the comment again. Only a GitHub write is caught here:
+  // a database error throws, and the next tick reads the list again.
   let commented = list.specClose === "commented"
-  try {
-    if (!commented) {
-      await github.comment(repository, specIssue, closeComment(spec))
-      commented = true
+  if (!commented) {
+    const posted = await attempt(() =>
+      github.comment(repository, specIssue, closeComment(spec)),
+    )
+    if (!posted.ok) {
+      await storeFailure(deps, list, false, posted.error)
+      return
+    }
+    commented = true
+    try {
       await store(deps, list, "commented", null)
-      list = {
-        ...list,
-        specClose: "commented",
-        specCloseNote: null,
-        specCloseFailure: null,
-      }
+    } catch (error) {
+      // The close goes on: its own store records the comment, so a blip of
+      // the database here does not post the comment twice.
+      log(
+        `${repository}: the service could not store the comment on spec #${specIssue} (${describe(error)})`,
+      )
     }
-    await github.close(repository, specIssue)
+    list = {
+      ...list,
+      specClose: "commented",
+      specCloseNote: null,
+      specCloseFailure: null,
+    }
+  }
+  const closed = await attempt(() => github.close(repository, specIssue))
+  if (!closed.ok) {
+    await storeFailure(deps, list, commented, closed.error)
+    return
+  }
+  await store(deps, list, "closed", null, { closedByService: true })
+}
+
+/**
+ * The note of a list that finds its spec closed. A list at `commented` with
+ * no failure got as far as the close: the close went through and its store
+ * failed, so the service closed it. Otherwise another list of the spec may
+ * have closed it. A write that failed may still have reached GitHub, so its
+ * note is neutral. A spec with no write of the service on it, or only
+ * refused ones, was closed outside the service.
+ */
+async function storeClosed(
+  deps: SpecCloseDeps,
+  list: TicketList,
+): Promise<void> {
+  const { repository, specIssue } = list
+  if (list.specClose === "commented" && list.specCloseFailure === null) {
     await store(deps, list, "closed", null, { closedByService: true })
+    return
+  }
+  const note = (await serviceClosedSpec(deps.db, repository, specIssue))
+    ? closedByEarlierListNote(specIssue)
+    : list.specCloseFailure === "failed"
+      ? alreadyClosedNote(specIssue)
+      : closedOnGitHubNote(specIssue)
+  await store(deps, list, "closed", note)
+}
+
+/**
+ * Stores a GitHub write that failed. A 403 is `blocked` until the owner acts.
+ * Any other failure keeps the state (`commented` once the comment is on the
+ * spec, else none), so the next tick tries again.
+ */
+async function storeFailure(
+  deps: SpecCloseDeps,
+  list: TicketList,
+  commented: boolean,
+  error: unknown,
+): Promise<void> {
+  const { repository, specIssue } = list
+  const denied = error instanceof SpecWriteDenied
+  const message = denied
+    ? permissionMessage(specIssue)
+    : writeFailedMessage(specIssue, error)
+  await store(
+    deps,
+    list,
+    commented ? "commented" : denied ? "blocked" : null,
+    message,
+    { failure: denied ? "denied" : "failed" },
+  )
+  // The next ticks try again, so say it once. The log has the repository and
+  // the full error.
+  if (list.specCloseNote !== message) {
+    deps.log(`${repository}: ${message} (${describe(error)})`)
+  }
+}
+
+type Attempt = { ok: true } | { ok: false; error: unknown }
+
+/** Runs one GitHub write, and gives its error instead of a throw. */
+async function attempt(write: () => Promise<void>): Promise<Attempt> {
+  try {
+    await write()
+    return { ok: true }
   } catch (error) {
-    // The comment is not posted when the state is not `commented`, so the
-    // next tick posts it. A `commented` state keeps its mark. The note tells
-    // the console why the spec is still open.
-    const denied = error instanceof SpecWriteDenied
-    const message = denied
-      ? permissionMessage(specIssue)
-      : writeFailedMessage(specIssue, error)
-    await store(deps, list, commented ? "commented" : "blocked", message, {
-      failure: denied ? "denied" : "failed",
-    })
-    // The next ticks try again, so say it once. The log has the repository
-    // and the full error.
-    if (list.specCloseNote !== message) {
-      log(`${repository}: ${message} (${describe(error)})`)
-    }
+    return { ok: false, error }
   }
 }
 

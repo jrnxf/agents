@@ -101,7 +101,7 @@ export type ListModel = {
   blocksOf: (n: number) => number[]
   /** The tickets that wait on a ticket, directly or through others. */
   dependentsOf: (n: number) => number[]
-  /** Null for a pending list: no ticket has started. */
+  /** Null for a pending list: no ticket has started. Empty for a closed list. */
   statuses: Record<number, Status> | null
   rows: TreeNode[]
   questions: Question[]
@@ -656,12 +656,18 @@ export function listModel(
     visit(n)
     return numbers.filter((m) => seen.has(m))
   }
-  const own = cards.filter((card) => card.listId === list.id)
+  // A closed list shows only its progress and its spec close. Since a new
+  // list of a spec closes the old one, an open ticket of the old list is a
+  // ticket of the new list too, and shows there once.
+  const closed = list.state === "closed"
+  const own = closed ? [] : cards.filter((card) => card.listId === list.id)
   const base = { numbers, ticket, dependentsOf }
   const statuses =
     list.state === "pending"
       ? null
-      : statusesOf(list, base, own, liveRun, nowMs)
+      : closed
+        ? {}
+        : statusesOf(list, base, own, liveRun, nowMs)
   const questions = own.map((card) => questionOf(card, base, nowMs))
   const counted = list.tickets.filter((t) => t.cancelledAt === null)
   const done = counted.filter((t) => t.claim?.state === "done").length
