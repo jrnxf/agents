@@ -448,22 +448,23 @@ test("a close that went through but whose store failed counts as closed by the s
     const github = settle(specs)
     const client = createGitHubSpecClient(fakeSpecGraphQL(specs), github.client)
     const said: string[] = []
-    // The database error throws, and no GitHub failure is stored or said.
-    await expect(
-      settleSpecs({
-        db,
-        github: {
-          ...client,
-          close: async (repository, number) => {
-            const answer = await client.close(repository, number)
-            specs[140] = { state: "CLOSED", subIssues: [done(141, 151)] }
-            return answer
-          },
+    // The database error goes to the log, and no GitHub failure is stored.
+    await settleSpecs({
+      db,
+      github: {
+        ...client,
+        close: async (repository, number) => {
+          const answer = await client.close(repository, number)
+          specs[140] = { state: "CLOSED", subIssues: [done(141, 151)] }
+          return answer
         },
-        log: (message) => said.push(message),
-      }),
-    ).rejects.toThrow("the store failed")
-    expect(said).toEqual([])
+      },
+      log: (message) => said.push(message),
+    })
+    expect(said.filter((line) => line.includes("#140"))).toEqual([
+      expect.stringContaining("the store failed"),
+    ])
+    expect((await getTicketList(db, id))?.specCloseFailure).toBeNull()
     await github.run()
 
     const stored = await getTicketList(db, id)
@@ -558,8 +559,11 @@ test("a spec whose read fails each tick says why, and with no spec client the ca
 
   const stored = await getTicketList(db, id)
   expect(stored?.specClose).toBeNull()
-  expect(stored?.specCloseNote).toBe(readFailedMessage(180))
-  expect(said.filter((line) => line.includes("#180"))).toHaveLength(1)
+  expect(stored?.specCloseNote).toBeNull()
+  expect(stored?.specReadFailedAt).toBeInstanceOf(Date)
+  expect(said.filter((line) => line.includes("#180"))).toEqual([
+    expect.stringContaining(readFailedMessage(180)),
+  ])
   const shown = async (unsettled: boolean) =>
     (await listRecentClosedLists(db, { unsettled })).map((list) => list.id)
   expect(await shown(true)).toContain(id)
@@ -585,18 +589,30 @@ test("a spec closed by hand after the comment, with no close request sent, says 
   expect(github.calls).toEqual([])
 })
 
-test("lists whose close fails at each tick do not starve a list that just closed", async () => {
+test("lists whose close or read fails at each tick, or that wait as kept, do not starve a list that just closed", async () => {
   const refused = await closedList(200)
+  const unread = await closedList(204)
+  const kept = await closedList(206)
   const fresh = await closedList(202)
   await db.query(
     "UPDATE ticket_lists SET closed_at = now() - interval '2 days', spec_close_state = 'blocked', spec_close_failure = 'denied' WHERE id = $1",
     [refused],
   )
-  // The batch takes the new list before the older refused one, so a full
-  // batch of refused lists still leaves room for it.
+  await db.query(
+    "UPDATE ticket_lists SET closed_at = now() - interval '2 days', spec_read_failed_at = now() WHERE id = $1",
+    [unread],
+  )
+  await db.query(
+    "UPDATE ticket_lists SET closed_at = now() - interval '30 minutes', spec_close_state = 'kept' WHERE id = $1",
+    [kept],
+  )
+  // The batch takes the new list before the older ones, so a full batch of
+  // them still leaves room for it.
   const batch = (await listUnsettledSpecs(db, 100)).map((list) => list.id)
   expect(batch.indexOf(fresh)).toBeGreaterThanOrEqual(0)
-  expect(batch.indexOf(fresh)).toBeLessThan(batch.indexOf(refused))
+  for (const older of [refused, unread, kept]) {
+    expect(batch.indexOf(fresh)).toBeLessThan(batch.indexOf(older))
+  }
 })
 
 test("a close that GitHub refuses at each tick logs once and writes the row no more", async () => {
@@ -697,4 +713,128 @@ test("a spec that the service closed for a list before a reopen does not count f
   expect((await getTicketList(db, later))?.specCloseNote).toBe(
     closedOnGitHubNote(270),
   )
+})
+
+test("a list whose store fails at each tick does not stop the other lists or the dispatch", async () => {
+  const broken = await closedList(300)
+  const other = await closedList(302)
+  await approvedList(304)
+  await db.query(`
+    CREATE FUNCTION spec_300_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      RAISE EXCEPTION 'the store failed';
+    END $$;
+    CREATE TRIGGER spec_300_fail BEFORE UPDATE ON ticket_lists
+      FOR EACH ROW WHEN (NEW.spec_issue = 300) EXECUTE FUNCTION spec_300_fail();
+  `)
+  try {
+    const writer = fakeIssueWriter()
+    const agent = {
+      id: "coder",
+      triggers: [
+        tickets({ label: "ready-for-builder", repositories: ["acme/shop"] }),
+      ],
+    } as unknown as Agent
+    const said: string[] = []
+    const result = await dispatchTickets({
+      db,
+      registry: { agents: () => [agent] },
+      reader: createGitHubTicketReader(
+        fakeGraphQL({
+          305: { title: "Ticket", labels: ["ready-for-builder"] },
+        }),
+      ),
+      specs: createGitHubSpecClient(
+        fakeSpecGraphQL({
+          300: { subIssues: [done(301, 311)] },
+          302: { subIssues: [done(303, 313)] },
+        }),
+        writer.client,
+      ),
+      executor: {
+        submitWith: (input, create) =>
+          create({
+            agentId: input.agentId,
+            input: input.input,
+            title: "Ticket run",
+            pool: "api",
+          }),
+      },
+      ownerLogin: "owner",
+      log: (line) => said.push(line),
+    })
+
+    expect(result.claimed?.issueNumber).toBe(305)
+    expect((await getTicketList(db, other))?.specClose).toBe("closed")
+    expect((await getTicketList(db, broken))?.specClose).toBeNull()
+    expect(said).toContainEqual(expect.stringContaining("#300"))
+    // The store of the comment fails, so the broken list stops before its
+    // close.
+    expect(kinds(writer.calls.filter((call) => call.number === 300))).toEqual([
+      "comment",
+    ])
+  } finally {
+    await db.query(`
+      DROP TRIGGER spec_300_fail ON ticket_lists;
+      DROP FUNCTION spec_300_fail();
+    `)
+  }
+})
+
+test("a spec that a person closed after the read says so, though the service closed it for a list before", async () => {
+  const id = await closedList(320)
+  const earlier = await closedList(320)
+  // The service closed the spec for the other list after this list closed.
+  // Then the spec was opened again.
+  await db.query(
+    "UPDATE ticket_lists SET spec_close_state = 'closed', spec_closed_at = now() + interval '1 second' WHERE id = $1",
+    [earlier],
+  )
+  const specs: Record<number, FakeSpec> = {
+    320: { subIssues: [done(321, 331)] },
+  }
+  const github = settle(specs)
+  const client = createGitHubSpecClient(fakeSpecGraphQL(specs), github.client)
+  await settleSpecs({
+    db,
+    github: {
+      ...client,
+      // The owner closes the spec while the comment is posted.
+      comment: async (repository, number, body) => {
+        await client.comment(repository, number, body)
+        specs[320] = {
+          ...specs[320],
+          subIssues: [done(321, 331)],
+          state: "CLOSED",
+          closedBy: "User",
+        }
+      },
+    },
+    log: () => {},
+  })
+
+  expect((await getTicketList(db, id))?.specCloseNote).toBe(
+    closedOnGitHubNote(320),
+  )
+})
+
+test("a read that fails after a refusal keeps the refusal on the card", async () => {
+  const id = await closedList(340)
+  await db.query(
+    "UPDATE ticket_lists SET spec_close_state = 'blocked', spec_close_failure = 'denied', spec_close_note = $2 WHERE id = $1",
+    [id, permissionMessage(340)],
+  )
+  await settleSpecs({
+    db,
+    github: {
+      ...createGitHubSpecClient(fakeSpecGraphQL({}), settle({}).client),
+      readSpec: () => Promise.reject(new Error("GraphQL answered 502")),
+    },
+    log: () => {},
+  })
+
+  const stored = await getTicketList(db, id)
+  expect(stored?.specCloseNote).toBe(permissionMessage(340))
+  expect(stored?.specCloseFailure).toBe("denied")
+  expect(stored?.specReadFailedAt).toBeInstanceOf(Date)
 })

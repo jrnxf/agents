@@ -38,7 +38,6 @@ import {
   RetryReadError,
   type ClaimAnswerOutcome,
 } from "../../tickets/retry"
-import { readFailedMessage } from "../../tickets/spec-close"
 import { HttpError, json, type Route } from "../router"
 import {
   parseBody,
@@ -350,18 +349,16 @@ export function toApiTicketList(
     createdAt: list.createdAt.toISOString(),
     closedAt: list.closedAt?.toISOString() ?? null,
     specClose:
-      list.specClose === null && list.specCloseNote === null
+      list.specClose === null &&
+      list.specCloseNote === null &&
+      list.specReadFailedAt === null
         ? null
         : {
             state: list.specClose,
             note: list.specCloseNote,
             closedAt: list.specClosedAt?.toISOString() ?? null,
-            // A read that failed after a refusal is no refusal of its own:
-            // the card shows its note without the call to act.
-            failure:
-              list.specCloseNote === readFailedMessage(list.specIssue)
-                ? null
-                : list.specCloseFailure,
+            failure: list.specCloseFailure,
+            readFailed: list.specReadFailedAt !== null,
           },
     tickets: list.items.map((item) => ({
       number: item.issueNumber,

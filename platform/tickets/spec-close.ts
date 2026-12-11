@@ -144,6 +144,8 @@ type Facts = {
   closeSent?: true
   /** The service closed the spec, at this time. */
   closedAt?: Date
+  /** A read of the spec failed (true), or went through (false). */
+  readFailed?: boolean
 }
 
 /**
@@ -161,9 +163,12 @@ async function store(
   const now = new Date()
   const commentPostedAt = facts.commentPosted === true ? now : undefined
   const closeSentAt = facts.closeSent === true ? now : undefined
+  const readFailedAt =
+    facts.readFailed === undefined ? undefined : facts.readFailed ? now : null
   if (
     commentPostedAt === undefined &&
     closeSentAt === undefined &&
+    readFailedAt === undefined &&
     facts.closedAt === undefined &&
     list.specClose === state &&
     list.specCloseNote === note &&
@@ -178,6 +183,7 @@ async function store(
     commentPostedAt,
     closeSentAt,
     closedAt: facts.closedAt,
+    readFailedAt,
   })
   return {
     ...list,
@@ -187,6 +193,8 @@ async function store(
     specCommentPostedAt: commentPostedAt ?? list.specCommentPostedAt,
     specCloseSentAt: closeSentAt ?? list.specCloseSentAt,
     specClosedAt: facts.closedAt ?? list.specClosedAt,
+    specReadFailedAt:
+      readFailedAt === undefined ? list.specReadFailedAt : readFailedAt,
   }
 }
 
@@ -203,6 +211,13 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
   } catch (error) {
     await storeReadFailure(deps, list, error)
     return
+  }
+  // The read went through: the mark of a failed read goes.
+  if (list.specReadFailedAt !== null) {
+    list = await store(deps, list, list.specClose, list.specCloseNote, {
+      failure: list.specCloseFailure ?? undefined,
+      readFailed: false,
+    })
   }
   if (spec === null) {
     const note = `Spec #${specIssue} stays open: GitHub has no such issue.`
@@ -260,7 +275,7 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
   // GitHub answers 200 to a close of a closed issue: a person who closed the
   // spec after the read stays its closer.
   if (closed.value.byOther) {
-    await storeClosed(deps, { ...list, specCloseSentAt: null })
+    await store(deps, list, "closed", closedOnGitHubNote(specIssue))
     return
   }
   await store(deps, list, "closed", null, { closedAt: new Date() })
@@ -329,29 +344,24 @@ async function storeFailure(
 }
 
 /**
- * Stores a read of the spec that failed, so the console says why the spec
- * waits. The read is no write: the state, the failure and the facts stay.
+ * Marks a read of the spec that failed, apart from the note and the failure,
+ * so a refusal stays on the card. The first failure of a run of them marks
+ * and logs. The next ones write and say nothing.
  */
 async function storeReadFailure(
   deps: SpecCloseDeps,
   list: TicketList,
   error: unknown,
 ): Promise<void> {
+  if (list.specReadFailedAt !== null) return
   const { repository, specIssue } = list
-  const { log } = deps
-  const message = readFailedMessage(specIssue)
-  // A `kept` list keeps its reason: the read only checks it again.
-  if (list.specClose === "kept") {
-    log(`${repository}: ${message} (${describe(error)})`)
-    return
-  }
-  await store(deps, list, list.specClose, message, {
+  await store(deps, list, list.specClose, list.specCloseNote, {
     failure: list.specCloseFailure ?? undefined,
+    readFailed: true,
   })
-  // The next ticks try again, so say it once.
-  if (list.specCloseNote !== message) {
-    deps.log(`${repository}: ${message} (${describe(error)})`)
-  }
+  deps.log(
+    `${repository}: ${readFailedMessage(specIssue)} (${describe(error)})`,
+  )
 }
 
 type Attempt = { ok: true } | { ok: false; error: unknown }
@@ -384,10 +394,27 @@ function describe(error: unknown): string {
 /**
  * Settles the spec issue of each closed list that has not settled it. A
  * failure of one list goes to the log and leaves the next tick to try again.
- * It throws only when the database fails.
+ * A database error goes to the log too: it never stops the tick.
  */
 export async function settleSpecs(deps: SpecCloseDeps): Promise<void> {
-  for (const list of await listUnsettledSpecs(deps.db)) {
-    await settleOne(deps, list)
+  let lists: TicketList[]
+  try {
+    lists = await listUnsettledSpecs(deps.db)
+  } catch (error) {
+    deps.log(
+      `The service could not list the specs to settle: ${describe(error)}`,
+    )
+    return
+  }
+  for (const list of lists) {
+    // A database error stops this list, before its next GitHub write. The
+    // other lists and the dispatch of the tick go on.
+    try {
+      await settleOne(deps, list)
+    } catch (error) {
+      deps.log(
+        `${list.repository}: the service could not settle spec #${list.specIssue} (${describe(error)})`,
+      )
+    }
   }
 }
