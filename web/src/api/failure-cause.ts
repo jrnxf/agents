@@ -534,14 +534,20 @@ export function causeView(input: CauseInput): CauseView {
       const sandboxUse = hostKill
         ? cause.limits.find((l) => l.limit === "run_memory")
         : undefined
-      const sandboxUsage = sandboxUse ? usage(sandboxUse) : null
+      // The peak covers the whole life of the container, so the text names
+      // only the limit.
+      const sandboxMax = sandboxUse?.max ?? null
+      const sandboxLimit =
+        sandboxUse && sandboxMax !== null
+          ? amount(sandboxMax, sandboxUse.unit)
+          : null
       const parts = [
         // The raw error of these limits says only "exited with code 137".
         record?.limit === "run_memory"
           ? `The kernel killed claude ${at}, because the sandbox was at its memory limit.`
           : "",
         hostKill
-          ? `The kernel killed claude ${at}, because the host ran out of memory. The sandbox was under its own limit${sandboxUsage === null ? "" : ` (${sandboxUsage})`}, so a larger limit of the run does not help.`
+          ? `The kernel killed claude ${at}, because the host ran out of memory. The sandbox did not reach its own limit${sandboxLimit === null ? "" : ` of ${sandboxLimit}`} at that kill, so a larger limit of the run does not help.`
           : use === null
             ? `${cap(name)} is at its limit.`
             : `${cap(name)}: ${use}.`,
