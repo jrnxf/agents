@@ -46,7 +46,7 @@ export function createClient(origin: string): ServiceClient {
       response = await fetch(`${origin}${path}`, init)
     } catch {
       throw new ServiceError(
-        `No service answers at ${origin}. Start it with "agents start", or name it with --url.`,
+        `No service answers at ${origin}. Start it with "agents start", or name it with --url or AGENTS_URL.`,
       )
     }
     if (response.ok) return response
