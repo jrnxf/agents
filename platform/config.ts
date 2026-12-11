@@ -1,4 +1,5 @@
 import { createHash, createPrivateKey } from "node:crypto"
+import { isIP } from "node:net"
 import { z } from "zod"
 
 import { agentIdPattern } from "./define/ids"
@@ -83,6 +84,33 @@ const rsaPrivateKey = z.string().transform((value, ctx) => {
   return z.NEVER
 })
 
+// The characters of a bearer token (RFC 6750). 32 hex characters hold 128
+// bits.
+const bearerToken = z
+  .string()
+  .regex(
+    /^(?=.{32})[A-Za-z0-9._~+/-]+=*$/,
+    "must be at least 32 characters that a bearer token can hold",
+  )
+
+// IP addresses, split by commas. An IPv6 address has no brackets.
+const addressList = z.string().transform((value, ctx) => {
+  const addresses = value
+    .split(",")
+    .map((address) => address.trim().toLowerCase())
+    .filter((address) => address !== "")
+  const bad = addresses.filter((address) => isIP(address) === 0)
+  if (addresses.length === 0 || bad.length > 0) {
+    ctx.issues.push({
+      code: "custom",
+      message: "must be IP addresses, split by commas",
+      input: value,
+    })
+    return z.NEVER
+  }
+  return addresses
+})
+
 const schema = z.object({
   DATABASE_URL: z.url(),
   DATA_DIR: text.default("./data"),
@@ -152,15 +180,18 @@ const schema = z.object({
   CLOUDFLARE_BUILDS_READ_TOKEN: text.optional(),
   // The bearer token of the external status app (ticket loop spec 8). It
   // reads and answers ticket lists and cards, and no other route takes it.
-  // With none, no route takes a bearer token. The characters are those of a
-  // bearer token (RFC 6750), and 32 hex characters hold 128 bits.
-  TICKETS_API_TOKEN: z
-    .string()
-    .regex(
-      /^(?=.{32})[A-Za-z0-9._~+/-]+=*$/,
-      "must be at least 32 characters that a bearer token can hold",
-    )
-    .optional(),
+  // With none, no route takes it.
+  TICKETS_API_TOKEN: bearerToken.optional(),
+  // The bearer token of `agents runs` on a machine that is not a trusted
+  // peer. It starts, reads, cancels, steers, retries and follows up runs,
+  // and no other route takes it: no owner control. With none, no route
+  // takes it.
+  RUNS_API_TOKEN: bearerToken.optional(),
+  // The addresses that may call every route with no token, such as the
+  // reverse proxy. Loopback and LISTEN_HOST are always trusted. Any other
+  // address may call only the run routes, with RUNS_API_TOKEN. With none
+  // set, every address is trusted.
+  TRUSTED_PEERS: addressList.optional(),
 })
 
 const mailVariables = [
@@ -367,6 +398,8 @@ export function loadConfig(source: Env) {
     githubOwnerLogin: values.GITHUB_OWNER_LOGIN,
     cloudflareBuilds,
     ticketsApiToken: values.TICKETS_API_TOKEN,
+    runsApiToken: values.RUNS_API_TOKEN,
+    trustedPeers: values.TRUSTED_PEERS,
     webhookSecrets,
   }
 }

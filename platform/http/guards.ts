@@ -10,8 +10,14 @@ export type GuardPolicy = {
   // Origins that a state-changing request may carry.
   origins: ReadonlySet<string>
   // The bearer token of the external status app. With none, no route takes
-  // a bearer token.
+  // it.
   ticketToken?: string
+  // The bearer token of `agents runs` on a machine that is not trusted. With
+  // none, no route takes it.
+  runsToken?: string
+  // The peer addresses that may call every route with no token. Undefined:
+  // every peer is trusted. Loopback is always trusted.
+  trustedPeers?: ReadonlySet<string>
 }
 
 // Spec 5.13 names the configured origin. For local use we also allow the
@@ -51,7 +57,40 @@ export function guardPolicy(config: Config, boundPort: number): GuardPolicy {
       ...[...local].map((host) => `http://${host}`),
     ]),
     ticketToken: config.ticketsApiToken,
+    runsToken: config.runsApiToken,
+    trustedPeers:
+      config.trustedPeers === undefined
+        ? undefined
+        : new Set([
+            ...config.trustedPeers,
+            config.listenHost.replace(/^\[(.*)\]$/, "$1").toLowerCase(),
+          ]),
   }
+}
+
+// The address of a peer as one form: lowercase, and an IPv4 address that a
+// dual-stack socket gives as `::ffff:10.0.0.5` in its plain form.
+function plainAddress(address: string): string {
+  const lower = address.toLowerCase()
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)
+  return mapped?.[1] ?? lower
+}
+
+function isLoopback(address: string): boolean {
+  return address === "::1" || /^127\.\d+\.\d+\.\d+$/.test(address)
+}
+
+// True when the peer may call every route with no token: the service trusts
+// every peer, or this one is loopback or on the list. A request with no peer
+// address is not trusted.
+export function isTrustedPeer(
+  policy: Pick<GuardPolicy, "trustedPeers">,
+  peer: string | null,
+): boolean {
+  if (policy.trustedPeers === undefined) return true
+  if (peer === null) return false
+  const address = plainAddress(peer)
+  return isLoopback(address) || policy.trustedPeers.has(address)
 }
 
 // The token of an `Authorization: Bearer` header, or null for no header and
@@ -89,42 +128,74 @@ export function provenByTicketToken(
   )
 }
 
+const unauthorized = (message: string) =>
+  new HttpError(401, "unauthorized", message, { "WWW-Authenticate": "Bearer" })
+
 // Returns the error to send, or null when the request may go on. `route` is
-// null when no route matched: such a request gets the strict checks.
+// null when no route matched: such a request gets the strict checks. `peer`
+// is the address of the connection, from the server, never from a header.
 export function checkRequest(
   request: Request,
   policy: GuardPolicy,
   route: Pick<
     Route,
-    "exemptOrigin" | "acceptsTicketToken" | "acceptsBytes"
+    "exemptOrigin" | "acceptsTicketToken" | "acceptsRunsToken" | "acceptsBytes"
   > | null,
+  peer: string | null,
 ): HttpError | null {
+  const bearer = bearerOf(request.headers.get("authorization"))
+  // The caller rule. A peer that is not trusted reaches the run routes alone,
+  // and only with the runs token. The Host and Origin checks cannot stop it:
+  // it can send the listen address of the service in both.
+  if (!isTrustedPeer(policy, peer)) {
+    if (route?.acceptsRunsToken !== true || policy.runsToken === undefined) {
+      return new HttpError(
+        403,
+        "forbidden",
+        "This address may call only the run routes, with the runs token.",
+      )
+    }
+    if (bearer === null) return unauthorized("This route needs the runs token.")
+  }
   const host = request.headers.get("host")?.toLowerCase()
   if (host === undefined || !policy.hosts.has(host)) {
     return new HttpError(403, "forbidden", "This Host is not allowed.")
   }
-  // Reads too: a route with no mark must not answer a request with the token
+  // Reads too: a route with no mark must not answer a request with a token
   // (ticket loop spec 8).
-  const bearer = bearerOf(request.headers.get("authorization"))
   let provenByToken = false
   if (bearer !== null) {
-    const token = policy.ticketToken
-    if (route?.acceptsTicketToken === true) {
-      if (token === undefined) {
+    const tokens = [
+      {
+        token: policy.ticketToken,
+        name: "the ticket API token",
+        taken: route?.acceptsTicketToken === true,
+      },
+      {
+        token: policy.runsToken,
+        name: "the runs token",
+        taken: route?.acceptsRunsToken === true,
+      },
+    ]
+    // A token of another kind than the route takes is refused by name.
+    for (const { token, name, taken } of tokens) {
+      if (!taken && token !== undefined && sameToken(bearer, token)) {
+        return new HttpError(
+          403,
+          "forbidden",
+          `This route does not take ${name}.`,
+        )
+      }
+    }
+    const kind = tokens.find(({ taken }) => taken)
+    if (kind !== undefined) {
+      if (kind.token === undefined) {
         return new HttpError(404, "not_found", "Not found.")
       }
-      if (!sameToken(bearer, token)) {
-        return new HttpError(401, "unauthorized", "This token is not valid.", {
-          "WWW-Authenticate": "Bearer",
-        })
+      if (!sameToken(bearer, kind.token)) {
+        return unauthorized("This token is not valid.")
       }
       provenByToken = true
-    } else if (token !== undefined && sameToken(bearer, token)) {
-      return new HttpError(
-        403,
-        "forbidden",
-        "This route does not take the ticket API token.",
-      )
     }
   }
   if (!changesState(request.method)) return null
