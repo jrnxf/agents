@@ -28,7 +28,11 @@ import {
   fakeSpecGraphQL,
   type FakeSpec,
 } from "./fake-github"
-import { createGitHubSpecClient, createGitHubTicketReader } from "./github"
+import {
+  createGitHubSpecClient,
+  createGitHubTicketReader,
+  SpecWriteFailed,
+} from "./github"
 import {
   closedOnGitHubNote,
   permissionMessage,
@@ -121,6 +125,8 @@ test("a list that ended with every sub-issue completed gets one comment of its m
           "",
           "- #21 Pull request 21 (closes #11)",
           "- #22 Pull request 22 (closes #12)",
+          "",
+          "<!-- agents:spec-close -->",
         ].join("\n"),
       },
     },
@@ -499,4 +505,34 @@ test("a spec that GitHub refused to close and the owner closed by hand says it c
   expect(stored?.specClose).toBe("closed")
   expect(stored?.specCloseNote).toBe(closedOnGitHubNote(150))
   expect(stored?.specClosedAt).toBeNull()
+})
+
+test("a comment that GitHub answered with a 502 but posted is not posted again", async () => {
+  const id = await closedList(160)
+  const specs: Record<number, FakeSpec> = {
+    160: { subIssues: [done(161, 171)] },
+  }
+  const github = settle(specs)
+  const client = createGitHubSpecClient(fakeSpecGraphQL(specs), github.client)
+  // The comment lands on the spec, and the answer is lost as a 502.
+  await settleSpecs({
+    db,
+    github: {
+      ...client,
+      comment: async (repository, number, body) => {
+        await client.comment(repository, number, body)
+        specs[160] = {
+          ...specs[160],
+          subIssues: [done(161, 171)],
+          comments: [body],
+        }
+        throw new SpecWriteFailed(502, "GitHub answered 502.")
+      },
+    },
+    log: () => {},
+  })
+  await github.run()
+
+  expect(kinds(github.calls)).toEqual(["comment", "close"])
+  expect((await getTicketList(db, id))?.specClose).toBe("closed")
 })

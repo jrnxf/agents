@@ -18,6 +18,7 @@ import {
   type TicketList,
 } from "../db/tickets"
 import {
+  specCommentMarker,
   SpecWriteDenied,
   SpecWriteFailed,
   type SpecGitHub,
@@ -120,6 +121,8 @@ export function closeComment(spec: SpecRead): string {
     lines.length === 0
       ? "No merged pull request closed these tickets."
       : `Merged pull requests:\n\n${lines.join("\n")}`,
+    "",
+    specCommentMarker,
   ].join("\n")
 }
 
@@ -182,6 +185,18 @@ async function settleOne(deps: SpecCloseDeps, list: TicketList): Promise<void> {
   // state that posts the comment again. Only a GitHub write is caught here:
   // a database error throws, and the next tick reads the list again.
   let commented = list.specClose === "commented"
+  // A comment write that failed may still have reached GitHub: the read
+  // finds its marker, and the service does not post it again.
+  if (!commented && spec.commented) {
+    await store(deps, list, "commented", null)
+    commented = true
+    list = {
+      ...list,
+      specClose: "commented",
+      specCloseNote: null,
+      specCloseFailure: null,
+    }
+  }
   if (!commented) {
     const posted = await attempt(() =>
       github.comment(repository, specIssue, closeComment(spec)),
