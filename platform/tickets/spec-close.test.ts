@@ -13,6 +13,7 @@ import {
   getTicketList,
   insertTicketList,
   listRecentClosedLists,
+  listUnsettledSpecs,
   setSpecClose,
 } from "../db/tickets"
 import { tickets } from "../define/triggers"
@@ -580,4 +581,18 @@ test("a spec closed by hand after the comment, with no close request sent, says 
   expect(stored?.specCloseNote).toBe(closedOnGitHubNote(190))
   expect(stored?.specClosedAt).toBeNull()
   expect(github.calls).toEqual([])
+})
+
+test("lists whose close fails at each tick do not starve a list that just closed", async () => {
+  const refused = await closedList(200)
+  const fresh = await closedList(202)
+  await db.query(
+    "UPDATE ticket_lists SET closed_at = now() - interval '2 days', spec_close_state = 'blocked', spec_close_failure = 'denied' WHERE id = $1",
+    [refused],
+  )
+  // The batch takes the new list before the older refused one, so a full
+  // batch of refused lists still leaves room for it.
+  const batch = (await listUnsettledSpecs(db, 100)).map((list) => list.id)
+  expect(batch.indexOf(fresh)).toBeGreaterThanOrEqual(0)
+  expect(batch.indexOf(fresh)).toBeLessThan(batch.indexOf(refused))
 })
