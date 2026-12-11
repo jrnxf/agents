@@ -26,6 +26,7 @@ import {
   type ExecLimits,
   type Sandbox,
   type SandboxEntry,
+  type SandboxMemory,
   type SandboxSpec,
   type SkillSetFile,
 } from "./types"
@@ -136,6 +137,8 @@ export type FakeSandbox = Sandbox & {
   grow(runId: string, bytes: number): void
   /** The free bytes of the disk. Default: far more than any limit. */
   setFreeDisk(bytes: number): void
+  /** What `memory` gives for a run. Default: no kill and no peak. */
+  setMemory(runId: string, memory: SandboxMemory): void
   /** The skill set in the skill folder of a run, by its container path. */
   skillSet(
     runId: string,
@@ -187,6 +190,7 @@ export function createFakeSandbox(
   const now = options.now ?? (() => new Date())
   const runs = new Map<string, FakeRun>()
   let freeDisk = Number.MAX_SAFE_INTEGER
+  const memories = new Map<string, SandboxMemory>()
 
   function volume(runId: string): FakeRun {
     const run = runs.get(runId)
@@ -462,6 +466,11 @@ export function createFakeSandbox(
       return bytes
     },
 
+    async memory(runId) {
+      volume(runId)
+      return memories.get(runId) ?? { oomKills: 0, peakBytes: null }
+    },
+
     async freeDiskBytes() {
       return freeDisk
     },
@@ -485,6 +494,10 @@ export function createFakeSandbox(
 
     grow(runId, bytes) {
       volume(runId).grown += bytes
+    },
+
+    setMemory(runId, memory) {
+      memories.set(runId, memory)
     },
 
     setFreeDisk(bytes) {

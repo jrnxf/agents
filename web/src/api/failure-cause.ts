@@ -271,6 +271,8 @@ function limitName(record: ApiLimitRecord, agentId: string): string {
       return "the time of this run"
     case "sandbox_disk":
       return "the disk of this sandbox"
+    case "run_memory":
+      return "the memory of this sandbox"
     case "sandbox_memory":
       return "the sandbox memory of the host"
     case "free_disk":
@@ -287,6 +289,7 @@ const LIMIT_LABELS: Record<ApiLimitRecord["limit"], string> = {
   run_spend: "Run spend",
   run_time: "Run time",
   sandbox_disk: "Sandbox disk",
+  run_memory: "Run memory",
   sandbox_memory: "Sandbox memory",
   free_disk: "Free disk",
 }
@@ -520,6 +523,10 @@ export function causeView(input: CauseInput): CauseView {
       const use = record ? usage(record) : null
       const reset = record?.resetsAt ? nearTime(record.resetsAt, now) : null
       const parts = [
+        // The raw error of this limit says only "exited with code 137".
+        record?.limit === "run_memory"
+          ? `The kernel killed claude ${at}, because the sandbox was at its memory limit.`
+          : "",
         use === null
           ? `${cap(name)} is at its limit.`
           : `${cap(name)}: ${use}.`,
@@ -545,6 +552,11 @@ export function causeView(input: CauseInput): CauseView {
         queued && record?.overridable === true && record.override === null
       if (canPass) fix.push("Start past the limit, for this run only.")
       for (const s of record?.settings ?? []) fix.push(settingWords(s))
+      if (record?.limit === "run_memory") {
+        fix.push(
+          "Or tell the agent to run its heavy commands one at a time, so the run needs less memory.",
+        )
+      }
       if (!queued && (record?.settings.length ?? 0) > 0) {
         fix.push(`Then retry from ${from}.`)
       }
@@ -575,7 +587,10 @@ export function causeView(input: CauseInput): CauseView {
           ? "The agent gave no valid result"
           : cause.layer === "platform"
             ? "The service failed the run"
-            : `${cap(layer.name)} rejected ${layer.rejects}`
+            : cause.layer === "sandbox" && step !== null
+              ? // A failure at a step is the process, not the start.
+                "The claude process failed in the sandbox"
+              : `${cap(layer.name)} rejected ${layer.rejects}`
       say = `${subject} ${got} ${at}.${statusText ? ` ${statusText}` : ""}${kept}`
       fix = [
         "Read the raw error and the last message of the agent.",
