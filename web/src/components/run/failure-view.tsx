@@ -114,11 +114,14 @@ export function CauseFacts({ facts }: { facts: CauseView["facts"] }) {
   )
 }
 
-/** The raw texts, behind a disclosure, as the service kept them. */
-function RawDisclosure({ raw }: { raw: RawText[] }) {
+/**
+ * The raw texts, behind a disclosure, as the service kept them. It starts
+ * open for the input class: there the raw error is the first step of the fix.
+ */
+function RawDisclosure({ raw, open }: { raw: RawText[]; open: boolean }) {
   if (raw.length === 0) return null
   return (
-    <Collapsible data-slot="cause-raw">
+    <Collapsible data-slot="cause-raw" defaultOpen={open}>
       <CollapsibleTrigger className="group/raw -ml-1 flex items-center gap-1 rounded-sm px-1 text-xs leading-5 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
         <ChevronRightIcon
           aria-hidden
@@ -275,7 +278,7 @@ export function FailedCallStep({
       <div className="mt-2 flex flex-col gap-3">
         <LimitMeters meters={view.meters} tone={tone} />
         <CauseFacts facts={view.facts} />
-        <RawDisclosure raw={raw} />
+        <RawDisclosure raw={raw} open={view.class === "input"} />
       </div>
     </ChainOfThoughtStep>
   )
@@ -296,7 +299,7 @@ export function ToolCauseFacts({
     <div data-slot="failed-call" className="mt-2 flex flex-col gap-3">
       <LimitMeters meters={view.meters} tone="failed" />
       <CauseFacts facts={view.facts} />
-      <RawDisclosure raw={raw} />
+      <RawDisclosure raw={raw} open={view.class === "input"} />
     </div>
   )
 }
