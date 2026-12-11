@@ -18,11 +18,19 @@ import { parseArgs } from "node:util"
 
 import { efforts } from "../define/run-model"
 import { feedFilters } from "./feed"
+import {
+  createClient,
+  readEvents,
+  runHead,
+  runLine,
+  runPath,
+  ServiceError,
+  transcriptLines,
+  type Frame,
+} from "./service-client"
 
 import type {
   AllRunsResponse,
-  ApiError,
-  ApiRun,
   RunDetailResponse,
   RunResponse,
   SteerRunResponse,
@@ -62,15 +70,8 @@ export type RunsCommandDeps = {
   retryMs?: number
 }
 
-/** A failure with a message for the owner. The command exits with 1. */
-class CommandError extends Error {
-  /** The status of the answer. Undefined when no service answered. */
-  readonly status?: number
-  constructor(message: string, status?: number) {
-    super(message)
-    this.status = status
-  }
-}
+/** A bad flag, with a message for the owner. The command exits with 1. */
+class CommandError extends Error {}
 
 const options = {
   url: { type: "string" },
@@ -103,262 +104,9 @@ const flagsOf: Record<string, readonly (keyof Flags)[]> = {
 /** The exit code of a command. The usage text names each one. */
 export type RunsExitCode = 0 | 1 | 2 | 3
 
-const maxStreamTries = 5
-
-/* ------------------------------------------------------------------
-   HTTP
------------------------------------------------------------------- */
-
-type Client = {
-  get<T>(path: string): Promise<T>
-  post<T>(path: string, body?: unknown): Promise<T>
-  stream(path: string, after: number, signal?: AbortSignal): Promise<Response>
-}
-
-function isApiError(value: unknown): value is ApiError {
-  if (typeof value !== "object" || value === null) return false
-  const error = (value as { error?: unknown }).error
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    typeof (error as { message?: unknown }).message === "string"
-  )
-}
-
-function createClient(origin: string): Client {
-  // The service checks the Origin of each request that changes state
-  // (platform/http/guards.ts). The origin of the service itself passes.
-  async function send(path: string, init: RequestInit): Promise<Response> {
-    let response: Response
-    try {
-      response = await fetch(`${origin}${path}`, init)
-    } catch {
-      throw new CommandError(
-        `No service answers at ${origin}. Start it with "agents start", or name it with --url.`,
-      )
-    }
-    if (response.ok) return response
-    const text = await response.text()
-    let message = `The service answered ${response.status}.`
-    try {
-      const body: unknown = JSON.parse(text)
-      if (isApiError(body)) message = body.error.message
-    } catch {
-      // Not JSON: the status is the message.
-    }
-    throw new CommandError(message, response.status)
-  }
-  return {
-    async get<T>(path: string) {
-      return (await (await send(path, {})).json()) as T
-    },
-    async post<T>(path: string, body?: unknown) {
-      const response = await send(path, {
-        method: "POST",
-        headers: { origin, "content-type": "application/json" },
-        body: JSON.stringify(body ?? {}),
-      })
-      return (await response.json()) as T
-    },
-    stream(path, after, signal) {
-      return send(path, {
-        signal,
-        headers: {
-          accept: "text/event-stream",
-          ...(after > 0 ? { "last-event-id": String(after) } : {}),
-        },
-      })
-    },
-  }
-}
-
-/* ------------------------------------------------------------------
-   The transcript
------------------------------------------------------------------- */
-
-/** One frame of the run stream (chat/protocol/stream.ts). */
-type Frame = { type: string; seq?: number } & Record<string, unknown>
-
-/** The frames of one SSE body, in order. */
-async function* framesOf(response: Response): AsyncGenerator<Frame> {
-  if (response.body === null) return
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
-  let buffer = ""
-  try {
-    for (;;) {
-      const chunk = await reader.read()
-      if (chunk.done) return
-      buffer += chunk.value
-      for (;;) {
-        const cut = buffer.indexOf("\n\n")
-        if (cut === -1) break
-        const message = buffer.slice(0, cut)
-        buffer = buffer.slice(cut + 2)
-        const data = message
-          .split("\n")
-          .filter((line) => line.startsWith("data: "))
-          .map((line) => line.slice(6))
-        if (data.length === 0) continue
-        const frame: unknown = JSON.parse(data.join("\n"))
-        if (
-          typeof frame === "object" &&
-          frame !== null &&
-          typeof (frame as Frame).type === "string"
-        ) {
-          yield frame as Frame
-        }
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined)
-  }
-}
-
-const finalStates = ["succeeded", "failed", "cancelled"] as const
-type FinalState = (typeof finalStates)[number]
-
-/**
- * Reads the stored events of a run to `onEvent`. With `follow`, it goes on
- * to the end of the run and returns its final state, and a stream that
- * breaks starts again after the last event. A run that waits for the owner
- * does not end, so `follow` returns "waiting" for it, after the events so
- * far. An abort of `signal` returns "timeout". Without `follow`, it stops
- * when the replay is complete, and returns null for a run that goes on.
- */
-async function readEvents(
-  client: Client,
-  runId: string,
-  settings: { follow: boolean; retryMs: number; signal?: AbortSignal },
-  onEvent: (event: Frame) => void,
-): Promise<FinalState | "waiting" | "timeout" | null> {
-  let after = 0
-  let failures = 0
-  for (;;) {
-    // The session frame before the replay gives the state now. The events
-    // of the replay come after it, so the answer waits for the `live` frame.
-    let live = false
-    let waiting = false
-    try {
-      const response = await client.stream(
-        `${runPath(runId)}/events`,
-        after,
-        settings.signal,
-      )
-      failures = 0
-      for await (const frame of framesOf(response)) {
-        if (frame.type === "end") {
-          return finalStates.find((state) => state === frame.state) ?? "failed"
-        }
-        if (frame.type === "live") {
-          if (!settings.follow) return null
-          live = true
-        }
-        if (frame.type === "session") waiting = frame.state === "waiting"
-        if (live && waiting) return "waiting"
-        // The history changed below the cursor, so it starts again.
-        if (frame.type === "reset") after = 0
-        if (typeof frame.seq === "number" && frame.seq > after) {
-          after = frame.seq
-          onEvent(frame)
-        }
-      }
-    } catch (error) {
-      if (settings.signal?.aborted === true) return "timeout"
-      failures += 1
-      // A 4xx, such as an unknown run, does not change on a new try.
-      const refused =
-        error instanceof CommandError &&
-        error.status !== undefined &&
-        error.status < 500
-      if (refused || !settings.follow || failures >= maxStreamTries) {
-        throw error
-      }
-    }
-    if (!settings.follow) return null
-    if (settings.signal?.aborted === true) return "timeout"
-    await new Promise((resolve) => setTimeout(resolve, settings.retryMs))
-  }
-}
-
-function cutText(text: string, maxLines: number, maxChars: number): string {
-  const lines = text.split("\n")
-  let cut = lines.slice(0, maxLines).join("\n")
-  if (cut.length > maxChars) cut = cut.slice(0, maxChars)
-  return cut.length < text.length ? `${cut}\n... (cut, --json has it all)` : cut
-}
-
-// The SDK names a defined tool mcp__server__tool. The UI shows server.tool.
-function toolLabel(name: string): string {
-  const match = /^mcp__(.+?)__(.+)$/.exec(name)
-  return match ? `${match[1]}.${match[2]}` : name
-}
-
-function indent(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => `  ${line}`)
-    .join("\n")
-}
-
-/** The lines of one stored event, for a person. Null for an event with none. */
-export function transcriptLines(event: Frame): string | null {
-  switch (event.type) {
-    case "step.end":
-      return event.kind === "text" && typeof event.text === "string"
-        ? `${event.text.trim()}\n`
-        : null
-    case "tool.input":
-      return `> ${toolLabel(String(event.toolName))} ${cutText(JSON.stringify(event.input), 1, 300)}`
-    case "tool.result": {
-      const output = cutText(String(event.output).trimEnd(), 20, 2000)
-      return `${indent(event.isError === true ? `Error: ${output}` : output)}\n`
-    }
-    case "approval.request":
-      return `Asks for your approval of ${toolLabel(String(event.toolName))}.\n`
-    case "steer":
-    case "note":
-      return `You: ${String(event.text)}\n`
-    case "result":
-      return event.status === "error" &&
-        Array.isArray(event.errors) &&
-        event.errors.length > 0
-        ? `Error: ${event.errors.join("\n")}\n`
-        : null
-    default:
-      return null
-  }
-}
-
 /* ------------------------------------------------------------------
    The commands
 ------------------------------------------------------------------ */
-
-function runPath(id: string): string {
-  return `/api/runs/${encodeURIComponent(id)}`
-}
-
-function runLine(run: ApiRun): string {
-  return `${run.id}  ${run.agentId} #${run.number}  ${run.state}  ${run.createdAt}  ${run.title}`
-}
-
-function runHead(run: ApiRun): string {
-  const lines = [
-    `${run.agentId} #${run.number}  ${run.state}`,
-    `Title: ${run.title}`,
-    `Id: ${run.id}`,
-    `Trigger: ${run.trigger.kind}`,
-    `Model: ${run.model ?? "the model of the agent"}`,
-    `Cost: $${run.costUsd.toFixed(4)} (an estimate)`,
-    `Created: ${run.createdAt}`,
-  ]
-  if (run.resultSentence !== null) lines.push(`Result: ${run.resultSentence}`)
-  if (run.resultUrl !== null) lines.push(`Link: ${run.resultUrl}`)
-  if (run.failureMessage !== null) {
-    const step = run.failedStep === null ? "" : ` (step ${run.failedStep})`
-    lines.push(`Failure${step}: ${run.failureMessage}`)
-  }
-  return lines.join("\n")
-}
 
 function effortOf(flags: Flags) {
   if (flags.effort === undefined) return undefined
@@ -500,7 +248,7 @@ export async function runRunsCommand(
       case "start": {
         if (first === undefined || more.length > 0) return usage()
         return await started(
-          await client.post<RunResponse>("/api/runs", {
+          await client.send<RunResponse>("POST", "/api/runs", {
             agentId: first,
             ...(second === undefined ? {} : { input: second }),
             ...(flags.repository === undefined
@@ -553,7 +301,10 @@ export async function runRunsCommand(
       }
       case "cancel": {
         if (first === undefined || second !== undefined) return usage()
-        const body = await client.post<RunResponse>(`${runPath(first)}/cancel`)
+        const body = await client.send<RunResponse>(
+          "POST",
+          `${runPath(first)}/cancel`,
+        )
         print(body, runLine(body.run))
         return 0
       }
@@ -561,7 +312,8 @@ export async function runRunsCommand(
         if (first === undefined || second === undefined || more.length > 0) {
           return usage()
         }
-        const body = await client.post<SteerRunResponse>(
+        const body = await client.send<SteerRunResponse>(
+          "POST",
           `${runPath(first)}/steer`,
           { text: second },
         )
@@ -580,7 +332,7 @@ export async function runRunsCommand(
           throw new CommandError("--from must be step or start.")
         }
         return await started(
-          await client.post<RunResponse>(`${runPath(first)}/retry`, {
+          await client.send<RunResponse>("POST", `${runPath(first)}/retry`, {
             from,
             ...modelFields(flags),
           }),
@@ -592,10 +344,14 @@ export async function runRunsCommand(
           return usage()
         }
         return await started(
-          await client.post<RunResponse>(`${runPath(first)}/follow-up`, {
-            text: second,
-            ...modelFields(flags),
-          }),
+          await client.send<RunResponse>(
+            "POST",
+            `${runPath(first)}/follow-up`,
+            {
+              text: second,
+              ...modelFields(flags),
+            },
+          ),
           seconds,
         )
       }
@@ -603,7 +359,9 @@ export async function runRunsCommand(
         return usage()
     }
   } catch (error) {
-    if (!(error instanceof CommandError)) throw error
+    if (!(error instanceof CommandError || error instanceof ServiceError)) {
+      throw error
+    }
     deps.err(error.message)
     return 1
   }
