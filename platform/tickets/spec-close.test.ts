@@ -128,7 +128,7 @@ test("a list that ended with every sub-issue completed gets one comment of its m
           "- #21 Pull request 21 (closes #11)",
           "- #22 Pull request 22 (closes #12)",
           "",
-          "<!-- agents:spec-close -->",
+          `<!-- agents:spec-close:${id} -->`,
         ].join("\n"),
       },
     },
@@ -338,6 +338,7 @@ test("a second list of a spec that the service closed through the first list doe
           close: "completed",
         })
         specs[100] = { state: "CLOSED", subIssues: [done(101, 111)] }
+        return { byOther: false }
       },
     },
     log: () => {},
@@ -454,8 +455,9 @@ test("a close that went through but whose store failed counts as closed by the s
         github: {
           ...client,
           close: async (repository, number) => {
-            await client.close(repository, number)
+            const answer = await client.close(repository, number)
             specs[140] = { state: "CLOSED", subIssues: [done(141, 151)] }
+            return answer
           },
         },
         log: (message) => said.push(message),
@@ -595,4 +597,104 @@ test("lists whose close fails at each tick do not starve a list that just closed
   const batch = (await listUnsettledSpecs(db, 100)).map((list) => list.id)
   expect(batch.indexOf(fresh)).toBeGreaterThanOrEqual(0)
   expect(batch.indexOf(fresh)).toBeLessThan(batch.indexOf(refused))
+})
+
+test("a close that GitHub refuses at each tick logs once and writes the row no more", async () => {
+  const id = await closedList(210)
+  const specs: Record<number, FakeSpec> = {
+    210: { subIssues: [done(211, 221)] },
+  }
+  const github = settle(specs)
+  const client = createGitHubSpecClient(fakeSpecGraphQL(specs), {
+    // The comment passes, and GitHub refuses each close.
+    writeIssue: (repository, number, change) => {
+      github.answer.status = "close" in change ? 403 : 200
+      return github.client.writeIssue(repository, number, change)
+    },
+  })
+  const deps = {
+    db,
+    github: client,
+    log: (line: string) => github.said.push(line),
+  }
+  const version = async () =>
+    (
+      await db.query<{ xmin: string }>(
+        "SELECT xmin::text FROM ticket_lists WHERE id = $1",
+        [id],
+      )
+    )[0]?.xmin
+
+  await settleSpecs(deps)
+  const first = await version()
+  await settleSpecs(deps)
+  await settleSpecs(deps)
+
+  expect(kinds(github.calls)).toEqual(["comment", "close", "close", "close"])
+  expect(await version()).toBe(first)
+  expect(github.said.filter((line) => line.includes("#210"))).toHaveLength(1)
+  expect((await getTicketList(db, id))?.specCloseFailure).toBe("denied")
+})
+
+test("a later list of a spec posts its own comment, though the comment of an earlier list is on the spec", async () => {
+  const id = await closedList(230)
+  const github = settle({
+    230: {
+      subIssues: [done(231, 241)],
+      comments: ["Earlier.\n\n<!-- agents:spec-close:an-earlier-list -->"],
+    },
+  })
+  await github.run()
+
+  expect(kinds(github.calls)).toEqual(["comment", "close"])
+  expect((await getTicketList(db, id))?.specClose).toBe("closed")
+})
+
+test("a spec that a person closed between the read and the close says it closed outside the service", async () => {
+  const id = await closedList(250)
+  const specs: Record<number, FakeSpec> = {
+    250: { subIssues: [done(251, 261)] },
+  }
+  const github = settle(specs)
+  const client = createGitHubSpecClient(fakeSpecGraphQL(specs), github.client)
+  await settleSpecs({
+    db,
+    github: {
+      ...client,
+      // The owner closes the spec while the comment is posted.
+      comment: async (repository, number, body) => {
+        await client.comment(repository, number, body)
+        specs[250] = {
+          ...specs[250],
+          subIssues: [done(251, 261)],
+          state: "CLOSED",
+          closedBy: "User",
+        }
+      },
+    },
+    log: () => {},
+  })
+
+  const stored = await getTicketList(db, id)
+  expect(stored?.specClose).toBe("closed")
+  expect(stored?.specCloseNote).toBe(closedOnGitHubNote(250))
+  expect(stored?.specClosedAt).toBeNull()
+})
+
+test("a spec that the service closed for a list before a reopen does not count for a later list", async () => {
+  const earlier = await closedList(270)
+  const later = await closedList(270)
+  await db.query(
+    "UPDATE ticket_lists SET closed_at = now() - interval '2 days', spec_close_state = 'closed', spec_closed_at = now() - interval '2 days' WHERE id = $1",
+    [earlier],
+  )
+  // The spec was opened again, and a person closed it after the later list.
+  const github = settle({
+    270: { state: "CLOSED", closedBy: "User", subIssues: [done(271, 281)] },
+  })
+  await github.run()
+
+  expect((await getTicketList(db, later))?.specCloseNote).toBe(
+    closedOnGitHubNote(270),
+  )
 })

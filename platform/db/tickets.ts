@@ -1242,11 +1242,16 @@ export async function setSpecClose(
   })
 }
 
-/** True when the service closed the spec issue through some list of it. */
+/**
+ * True when the service closed the spec issue through some list of it after
+ * \`after\` (the close of the asking list). An older close was undone by a
+ * reopen, so it says nothing about the close now.
+ */
 export async function serviceClosedSpec(
   db: Db,
   repository: string,
   specIssue: number,
+  after: Date | null,
 ): Promise<boolean> {
   const rows = await run(
     db.orm
@@ -1256,7 +1261,9 @@ export async function serviceClosedSpec(
         and(
           sql`lower(${ticketLists.repository}) = ${repository.toLowerCase()}`,
           eq(ticketLists.specIssue, specIssue),
-          isNotNull(ticketLists.specClosedAt),
+          after === null
+            ? isNotNull(ticketLists.specClosedAt)
+            : gt(ticketLists.specClosedAt, after),
         ),
       )
       .limit(1),
