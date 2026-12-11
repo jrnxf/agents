@@ -20,6 +20,7 @@ import {
   issueUrl,
   showTickets,
   ticketsModel,
+  type SpecLine,
   type StatusLink,
 } from "@/api/tickets-view"
 import { liveDur } from "@/api/view"
@@ -550,6 +551,7 @@ function SpecFrame({
   columns,
   wrapped,
   state,
+  note,
   decorate,
   children,
 }: {
@@ -558,6 +560,8 @@ function SpecFrame({
   wrapped: boolean
   /** The state of the list, after the link to its spec. */
   state: React.ReactNode
+  /** The close of the spec issue, under the graph of a closed list. */
+  note?: React.ReactNode
   decorate?: Decorate
   /** The strip of the open node of this list. */
   children: React.ReactNode
@@ -591,6 +595,7 @@ function SpecFrame({
           decorate={decorate}
         />
       )}
+      {note}
       {node && (
         // The strip starts 16px under the graph, on the edges of its nodes.
         <div data-strip-slot="" className={cn("mt-4", wrapped && "px-4")}>
@@ -598,6 +603,34 @@ function SpecFrame({
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * The state of the spec issue under a closed list: why it stays open, or
+ * when it closed, with a link to the spec.
+ */
+function SpecNote({ spec }: { spec: SpecLine }) {
+  const { model } = useCard()
+  const { repository, specIssue } = model.list
+  return (
+    <p
+      data-spec-close=""
+      className={cn(
+        "mt-3 pl-2 text-xs leading-5",
+        spec.tone === "plain" && "text-muted-foreground",
+      )}
+    >
+      {spec.text}{" "}
+      <a
+        href={issueUrl(repository, specIssue)}
+        target="_blank"
+        rel="noreferrer"
+        className={cn(stripLink, "underline")}
+      >
+        {spec.linkLabel}
+      </a>
+    </p>
   )
 }
 
@@ -618,8 +651,15 @@ function Spec(props: SpecProps) {
   return (
     <SpecFrame
       {...props}
+      note={model.spec && <SpecNote spec={model.spec} />}
       state={
         <>
+          {model.spec && (
+            <span className="inline-flex items-center gap-1.5">
+              {model.spec.tone === "attn" && <Dot kind="warn" />}
+              {model.spec.badge}
+            </span>
+          )}
           <span
             role="img"
             aria-label={progress}
@@ -726,8 +766,11 @@ const legendWord: Record<NodeMark, string> = {
 }
 
 /**
- * The Tickets section of the home screen. It shows only when a list waits
- * for an answer, a list runs, or a blocker card asks.
+ * The Tickets section of the home screen. It shows when a list waits for an
+ * answer, a list runs, a blocker card asks, or a list ended lately or has a
+ * spec close that is not settled. An ended list shows its progress and its
+ * spec close, and no open ticket: the head counts the ended lists when no
+ * other list shows.
  */
 export function TicketsSection({ className }: { className?: string }) {
   const { data } = useSuspenseTickets()
@@ -827,6 +870,11 @@ export function TicketsSection({ className }: { className?: string }) {
   })
   if (models.length === 0) return null
   const open = nodes.length
+  const ended = models.filter((model) => model.list.state === "closed").length
+  const count =
+    ended === models.length
+      ? `${ended} ${ended === 1 ? "list" : "lists"} ended`
+      : `${open} open`
   const depth = Math.max(0, ...graphs.map((graph) => graph.columns.length))
   const { columns, wrapped } = columnCount(width, depth)
   const marks = new Set(nodes.map((node) => node.mark))
@@ -834,7 +882,7 @@ export function TicketsSection({ className }: { className?: string }) {
     <OpenContext value={{ open: shown, moved, toggle, close }}>
       <section ref={section} data-section="tickets" className={className}>
         <SectionLabel className={sectionLabel}>
-          Tickets <span className="font-normal num">{open} open</span>
+          Tickets <span className="font-normal num">{count}</span>
         </SectionLabel>
         {/* 40px between two lists, with one hairline in the middle. */}
         <div

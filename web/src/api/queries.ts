@@ -782,19 +782,25 @@ export function useRetryRun(runId: string) {
   })
 }
 
-// The Tickets card reads three routes at once: the lists that wait for an
-// answer, the lists that run, and the blocker cards that ask.
+// The Tickets card reads four routes at once: the lists that wait for an
+// answer, the lists that run, the lists that closed lately, and the blocker
+// cards that ask.
 export const ticketsQuery = queryOptions({
   queryKey: keys.tickets,
   queryFn: async ({ signal }): Promise<TicketsData> => {
-    const [pending, approved, cards] = await Promise.all([
+    const [pending, approved, closed, cards] = await Promise.all([
       api.get<TicketListsResponse>("/api/ticket-lists?state=pending", signal),
       api.get<TicketListsResponse>("/api/ticket-lists?state=approved", signal),
+      api.get<TicketListsResponse>(
+        "/api/ticket-lists?state=closed&recent=true",
+        signal,
+      ),
       api.get<TicketCardsResponse>("/api/ticket-cards?state=pending", signal),
     ])
     return {
       pending: pending.lists,
       approved: approved.lists,
+      closed: closed.lists,
       cards: cards.cards,
     }
   },

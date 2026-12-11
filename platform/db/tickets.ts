@@ -10,9 +10,11 @@ import {
   getTableColumns,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lte,
   ne,
+  not,
   notExists,
   or,
   sql,
@@ -51,6 +53,12 @@ const LOOP_LOCK_KEY = 7_204_190_114
 
 /** See migration 0057. `kept` and `closed` end the work. */
 export type SpecCloseState = "commented" | "closed" | "kept" | "blocked"
+
+/**
+ * Why the last write on the spec failed: `denied` (a 403, the App lacks the
+ * permission) or `failed` (any other failure, tried again at the next tick).
+ */
+export type SpecCloseFailure = "denied" | "failed"
 
 export type TicketListState = "pending" | "approved" | "denied" | "closed"
 
@@ -142,6 +150,16 @@ export type TicketList = {
   specClose: SpecCloseState | null
   /** Why the spec stays open, or what the owner must change. */
   specCloseNote: string | null
+  /** When the comment of the service was on the spec. Null: not yet. */
+  specCommentPostedAt: Date | null
+  /** When the service last sent the close request, before it went out. */
+  specCloseSentAt: Date | null
+  /** When the service closed the spec issue. Null when it did not. */
+  specClosedAt: Date | null
+  /** Why the last write on the spec failed. Null when none failed. */
+  specCloseFailure: SpecCloseFailure | null
+  /** When a read of the spec started to fail. Null once a read goes through. */
+  specReadFailedAt: Date | null
   items: TicketItem[]
 }
 
@@ -245,6 +263,11 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
     proposedBy: row.proposedBy as TicketListProposer,
     specClose: row.specCloseState as SpecCloseState | null,
     specCloseNote: row.specCloseNote,
+    specCommentPostedAt: row.specCommentPostedAt,
+    specCloseSentAt: row.specCloseSentAt,
+    specClosedAt: row.specClosedAt,
+    specCloseFailure: row.specCloseFailure as SpecCloseFailure | null,
+    specReadFailedAt: row.specReadFailedAt,
     items: items.map((item) => ({
       issueNumber: item.issueNumber,
       position: item.position,
@@ -1138,7 +1161,10 @@ export const specKeptRetryMs = 60 * 60 * 1000
 /**
  * The closed lists whose spec issue is not settled: not yet tried, half done
  * (`commented`), refused (`blocked`), or kept open within the last hour. The
- * oldest first.
+ * fresh lists come first: no failed write, no failed read, and not kept.
+ * So lists that fail at each tick, or wait out their hour as kept, never take
+ * the whole limit from a list that just closed. The oldest first in each
+ * group.
  */
 export async function listUnsettledSpecs(
   db: Db,
@@ -1161,7 +1187,11 @@ export async function listUnsettledSpecs(
           ),
         ),
       )
-      .orderBy(ticketLists.closedAt, ticketLists.id)
+      .orderBy(
+        sql`CASE WHEN ${ticketLists.specCloseFailure} IS NULL AND ${ticketLists.specReadFailedAt} IS NULL AND ${ticketLists.specCloseState} IS DISTINCT FROM 'kept' THEN 0 ELSE 1 END`,
+        ticketLists.closedAt,
+        ticketLists.id,
+      )
       .limit(limit),
   )
   const items = await itemsOf(
@@ -1171,19 +1201,140 @@ export async function listUnsettledSpecs(
   return rows.map((row) => toList(row, items.get(row.id) ?? []))
 }
 
-/** Stores the state of the spec close of a closed list. */
+/**
+ * Stores the state of the spec close of a closed list, and tells the console.
+ * `closedByService` stamps the time of the close. No other store touches
+ * that time, so a later note never erases it. A null state is a list whose
+ * close the next tick tries again.
+ */
 export async function setSpecClose(
   db: Db,
   listId: string,
-  state: SpecCloseState,
-  note: string | null,
+  change: {
+    state: SpecCloseState | null
+    note: string | null
+    failure?: SpecCloseFailure | null
+    /** The facts of the GitHub writes. A fact is set, never cleared. */
+    commentPostedAt?: Date
+    closeSentAt?: Date
+    closedAt?: Date
+    /** A read that failed (a time), or one that went through (null). */
+    readFailedAt?: Date | null
+  },
 ): Promise<void> {
-  await run(
+  await inTransaction(db, async (client) => {
+    await run(
+      ormOf(client)
+        .update(ticketLists)
+        .set({
+          specCloseState: change.state,
+          specCloseNote: change.note,
+          specCloseFailure: change.failure ?? null,
+          ...(change.commentPostedAt !== undefined && {
+            specCommentPostedAt: change.commentPostedAt,
+          }),
+          ...(change.closeSentAt !== undefined && {
+            specCloseSentAt: change.closeSentAt,
+          }),
+          ...(change.closedAt !== undefined && {
+            specClosedAt: change.closedAt,
+          }),
+          ...(change.readFailedAt !== undefined && {
+            specReadFailedAt: change.readFailedAt,
+          }),
+        })
+        .where(
+          and(eq(ticketLists.id, listId), eq(ticketLists.state, "closed")),
+        ),
+    )
+    await notifyTicketChangeIn(client, "list")
+  })
+}
+
+/**
+ * True when the service closed the spec issue through some list of it after
+ * \`after\` (the close of the asking list). An older close was undone by a
+ * reopen, so it says nothing about the close now.
+ */
+export async function serviceClosedSpec(
+  db: Db,
+  repository: string,
+  specIssue: number,
+  after: Date | null,
+): Promise<boolean> {
+  const rows = await run(
     db.orm
-      .update(ticketLists)
-      .set({ specCloseState: state, specCloseNote: note })
-      .where(and(eq(ticketLists.id, listId), eq(ticketLists.state, "closed"))),
+      .select({ id: ticketLists.id })
+      .from(ticketLists)
+      .where(
+        and(
+          sql`lower(${ticketLists.repository}) = ${repository.toLowerCase()}`,
+          eq(ticketLists.specIssue, specIssue),
+          after === null
+            ? isNotNull(ticketLists.specClosedAt)
+            : gt(ticketLists.specClosedAt, after),
+        ),
+      )
+      .limit(1),
   )
+  return rows.length > 0
+}
+
+/** How long the Tickets card shows a closed list whose spec settled. */
+export const closedListShownMs = 24 * 60 * 60 * 1000
+
+/**
+ * The closed lists that the Tickets card shows: the ones whose spec close is
+ * not settled (not tried, half done or failed), and the ones that closed
+ * within the last day. The unsettled ones come first, so the limit never
+ * drops one for a newer settled list. The newest first in each group.
+ * `unsettled: false` leaves the unsettled ones out: with no spec client,
+ * nothing settles them, and the card must not say the spec closes next.
+ */
+export async function listRecentClosedLists(
+  db: Db,
+  { unsettled: withUnsettled = true, limit = 20 } = {},
+): Promise<TicketList[]> {
+  const unsettled = or(
+    isNull(ticketLists.specCloseState),
+    inArray(ticketLists.specCloseState, ["commented", "blocked"]),
+  )
+  const rows = await run(
+    db.orm
+      .select()
+      .from(ticketLists)
+      .where(
+        and(
+          eq(ticketLists.state, "closed"),
+          withUnsettled
+            ? or(
+                unsettled,
+                gt(
+                  ticketLists.closedAt,
+                  new Date(Date.now() - closedListShownMs),
+                ),
+              )
+            : and(
+                not(unsettled ?? sql`false`),
+                gt(
+                  ticketLists.closedAt,
+                  new Date(Date.now() - closedListShownMs),
+                ),
+              ),
+        ),
+      )
+      .orderBy(
+        sql`CASE WHEN ${unsettled} THEN 0 ELSE 1 END`,
+        desc(ticketLists.closedAt),
+        ticketLists.id,
+      )
+      .limit(limit),
+  )
+  const items = await itemsOf(
+    db.orm,
+    rows.map((row) => row.id),
+  )
+  return rows.map((row) => toList(row, items.get(row.id) ?? []))
 }
 
 /**

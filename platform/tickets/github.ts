@@ -688,12 +688,31 @@ export type SpecSubIssue = {
   pullRequest: { number: number; url: string; title: string } | null
 }
 
+/**
+ * The fixed line at the end of the comment of the service on a spec, with
+ * the id of its list. A read finds it, so a comment whose write failed but
+ * reached GitHub is not posted twice. A later list of the spec posts its own.
+ */
+export function specCommentMarker(listId: string): string {
+  return `<!-- agents:spec-close:${listId} -->`
+}
+
+const markerPattern = /<!-- agents:spec-close:([\w-]+) -->/g
+
+/** The last comments of a spec that the read looks at for the marker. */
+export const specCommentPage = 50
+
 export type SpecRead = {
   state: "OPEN" | "CLOSED"
+  /** The lists whose comment (with `specCommentMarker`) is on the spec. */
+  commentedLists: string[]
   subIssues: SpecSubIssue[]
   /** The spec has more sub-issues than the read looked at. */
   truncated: boolean
 }
+
+/** The answer to a close. \`byOther\`: the spec was closed by a person first. */
+export type SpecClosed = { byOther: boolean }
 
 /** The refusal of GitHub to a write: the App lacks the permission. */
 export class SpecWriteDenied extends Error {
@@ -706,19 +725,37 @@ export class SpecWriteDenied extends Error {
   }
 }
 
+/**
+ * Another answer of GitHub to a write than a success or a 403. The message
+ * holds the details for the log. The status is the stable part.
+ */
+export class SpecWriteFailed extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = "SpecWriteFailed"
+    this.status = status
+  }
+}
+
 export type SpecGitHub = {
   /** Null when the issue does not exist. Throws when GitHub fails. */
   readSpec(repository: string, number: number): Promise<SpecRead | null>
   /** Adds one comment. Throws `SpecWriteDenied` on a 403. */
   comment(repository: string, number: number, body: string): Promise<void>
-  /** Closes the issue with the reason completed. Same throws. */
-  close(repository: string, number: number): Promise<void>
+  /**
+   * Closes the issue with the reason completed. Same throws. GitHub answers
+   * 200 to a close of a closed issue, so the answer says who closed it.
+   */
+  close(repository: string, number: number): Promise<SpecClosed>
 }
 
 const specQuery = `query Spec($owner: String!, $name: String!, $n: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $n) {
       state
+      comments(last: ${specCommentPage}) { nodes { body } }
       subIssues(first: ${specSubIssuePage}) {
         totalCount
         nodes {
@@ -741,6 +778,7 @@ const specQuery = `query Spec($owner: String!, $name: String!, $n: Int!) {
 
 type RawSpec = {
   state: "OPEN" | "CLOSED"
+  comments?: { nodes?: ({ body?: string } | null)[] } | null
   subIssues: {
     totalCount: number
     nodes: ({
@@ -774,15 +812,17 @@ export function createGitHubSpecClient(
     repository: string,
     number: number,
     change: Parameters<GitHubClient["writeIssue"]>[2],
-  ): Promise<void> {
+  ): Promise<Response> {
     const response = await client.writeIssue(repository, number, change)
-    await response.body?.cancel()
+    if (!response.ok) await response.body?.cancel()
     if (response.status === 403) throw new SpecWriteDenied(403)
     if (!response.ok) {
-      throw new Error(
+      throw new SpecWriteFailed(
+        response.status,
         `GitHub answered ${response.status} to the write on ${repository}#${number}.`,
       )
     }
+    return response
   }
 
   return {
@@ -810,6 +850,11 @@ export function createGitHubSpecClient(
       const nodes = issue.subIssues?.nodes ?? []
       return {
         state: issue.state,
+        commentedLists: (issue.comments?.nodes ?? []).flatMap((node) =>
+          [...(node?.body ?? "").matchAll(markerPattern)].flatMap((match) =>
+            match[1] === undefined ? [] : [match[1]],
+          ),
+        ),
         truncated: (issue.subIssues?.totalCount ?? 0) > nodes.length,
         subIssues: nodes.flatMap((node): SpecSubIssue[] => {
           if (node === null) return []
@@ -836,9 +881,19 @@ export function createGitHubSpecClient(
         }),
       }
     },
-    comment: (repository, number, body) =>
-      write(repository, number, { comment: body }),
-    close: (repository, number) =>
-      write(repository, number, { close: "completed" }),
+    async comment(repository, number, body) {
+      const response = await write(repository, number, { comment: body })
+      await response.body?.cancel()
+    },
+    async close(repository, number) {
+      const response = await write(repository, number, { close: "completed" })
+      // The issue as GitHub stores it. A close by the App has a bot as
+      // \`closed_by\`. A person who closed the spec first stays its closer.
+      const issue = (await response.json().catch(() => null)) as {
+        closed_by?: { type?: string } | null
+      } | null
+      const type = issue?.closed_by?.type
+      return { byOther: type !== undefined && type !== "Bot" }
+    },
   }
 }

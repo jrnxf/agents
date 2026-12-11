@@ -1378,14 +1378,29 @@ export type ApiTicketList = {
   createdAt: string
   closedAt: string | null
   // The close of the spec issue after the list ended. Null until tried.
+  // `state` is `blocked` only when GitHub refused the write (a 403). It is
+  // null after a write that failed for another reason, and the next tick
+  // tries again. `note` says why the spec stays open or what the owner must
+  // change.
+  // `closedAt` is when the service closed it, null when it did not.
+  // `failure` says why the last write failed: `denied` (a 403, the owner must
+  // act) or `failed` (the next tick tries again). Null when none failed.
+  // `readFailed`: the last read of the spec failed, and the next tick tries
+  // again. It leaves the note and the failure as they were.
   specClose: {
-    state: "commented" | "closed" | "kept" | "blocked"
+    state: "commented" | "closed" | "kept" | "blocked" | null
     note: string | null
+    closedAt: string | null
+    failure: "denied" | "failed" | null
+    readFailed: boolean
   } | null
   tickets: ApiTicket[]
 }
 
 // GET /api/ticket-lists?state=pending: the newest lists first.
+// GET /api/ticket-lists?state=closed&recent=true: the closed lists that the
+// Tickets card shows, the ones whose spec close is not settled and the ones
+// that closed within the last day.
 export type TicketListsResponse = { lists: ApiTicketList[] }
 
 // POST /api/ticket-lists. A refused list gets 400, with one sentence per

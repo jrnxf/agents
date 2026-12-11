@@ -12,6 +12,7 @@ import {
   answerTicketList,
   listTicketCards,
   listTicketClaims,
+  listRecentClosedLists,
   listTicketLists,
   listTicketRuns,
   releasedBlockers,
@@ -348,9 +349,17 @@ export function toApiTicketList(
     createdAt: list.createdAt.toISOString(),
     closedAt: list.closedAt?.toISOString() ?? null,
     specClose:
-      list.specClose === null
+      list.specClose === null &&
+      list.specCloseNote === null &&
+      list.specReadFailedAt === null
         ? null
-        : { state: list.specClose, note: list.specCloseNote },
+        : {
+            state: list.specClose,
+            note: list.specCloseNote,
+            closedAt: list.specClosedAt?.toISOString() ?? null,
+            failure: list.specCloseFailure,
+            readFailed: list.specReadFailedAt !== null,
+          },
     tickets: list.items.map((item) => ({
       number: item.issueNumber,
       title: item.title,
@@ -401,6 +410,11 @@ export function ticketRoutes(deps: {
   executor: Pick<Executor, "submitWith">
   /** The GitHub read. With none, the GitHub App is not set up. */
   ticketReader?: TicketReader
+  /**
+   * True when the dispatcher closes specs. With false, the closed lists
+   * leave out the ones whose spec close is not settled.
+   */
+  closesSpecs?: boolean
   /** The router of the picks at propose (model pick spec 6). */
   pickModel?: PickModel
   channel?: NotificationChannel
@@ -434,9 +448,22 @@ export function ticketRoutes(deps: {
             `The state must be one of ${listStates.join(", ")}.`,
           )
         }
-        const lists = await listTicketLists(deps.db, {
-          state: (state ?? undefined) as TicketList["state"] | undefined,
-        })
+        const recent = url.searchParams.get("recent")
+        if (recent !== null && (recent !== "true" || state !== "closed")) {
+          throw new HttpError(
+            400,
+            "bad_request",
+            "recent takes only true, with state=closed.",
+          )
+        }
+        const lists =
+          recent === null
+            ? await listTicketLists(deps.db, {
+                state: (state ?? undefined) as TicketList["state"] | undefined,
+              })
+            : await listRecentClosedLists(deps.db, {
+                unsettled: deps.closesSpecs === true,
+              })
         const body: TicketListsResponse = {
           lists: await withClaims(deps.db, deps.registry, lists),
         }
