@@ -93,10 +93,7 @@ function DialogWideContent({
 }: DialogPrimitive.Popup.Props) {
   return (
     <DialogPortal>
-      <DialogPrimitive.Backdrop
-        data-slot="dialog-overlay"
-        className="fixed inset-0 isolate z-50 bg-black/25 duration-200 supports-backdrop-filter:backdrop-blur-[3px] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
-      />
+      <DialogOverlay className="bg-black/25 duration-200 supports-backdrop-filter:backdrop-blur-[3px]" />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
