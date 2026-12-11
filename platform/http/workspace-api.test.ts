@@ -330,6 +330,7 @@ test("a failed run says if a retry from its step can copy its workspace", async 
     copy: "ok",
     repository: null,
     network: null,
+    memory: null,
   })
   // A run with no workspace has none.
   const plain = await passedRun([])

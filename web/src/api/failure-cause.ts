@@ -275,6 +275,10 @@ function limitName(record: ApiLimitRecord, agentId: string): string {
       return "the memory of this sandbox"
     case "sandbox_memory":
       return "the sandbox memory of the host"
+    case "host_memory":
+      return "the memory of the host"
+    case "pool_memory":
+      return "the memory pool of the sandboxes"
     case "free_disk":
       return "the free disk of the host"
   }
@@ -291,6 +295,8 @@ const LIMIT_LABELS: Record<ApiLimitRecord["limit"], string> = {
   sandbox_disk: "Sandbox disk",
   run_memory: "Run memory",
   sandbox_memory: "Sandbox memory",
+  host_memory: "Host memory",
+  pool_memory: "Sandbox pool",
   free_disk: "Free disk",
 }
 
@@ -315,10 +321,15 @@ function scopeWords(record: ApiLimitRecord): string {
   }
 }
 
-function settingWords(setting: ApiLimitRecord["settings"][number]): string {
+// "Raise `key` in the agent file.", or "Or raise ..." after another way.
+function settingWords(
+  setting: ApiLimitRecord["settings"][number],
+  or = false,
+): string {
   const where =
     setting.where === "agent" ? "the agent file" : "the env of the host"
-  return `${cap(setting.change)} \`${setting.key}\` in ${where}.`
+  const change = or ? `Or ${setting.change}` : cap(setting.change)
+  return `${change} \`${setting.key}\` in ${where}.`
 }
 
 /** "94%", "$2.03 of $2.00", "8192 MB need, 6144 MB in all". */
@@ -522,17 +533,34 @@ export function causeView(input: CauseInput): CauseView {
       title = `${cap(name)} is at its limit${wide && agentFine.length > 0 ? ", not this agent" : ""}`
       const use = record ? usage(record) : null
       const reset = record?.resetsAt ? nearTime(record.resetsAt, now) : null
+      const hostKill = record?.limit === "host_memory"
+      const poolKill = record?.limit === "pool_memory"
+      const sandboxUse =
+        hostKill || poolKill
+          ? cause.limits.find((l) => l.limit === "run_memory")
+          : undefined
+      // The peak covers the whole life of the container, so the text names
+      // only the limit.
+      const sandboxMax = sandboxUse?.max ?? null
+      const sandboxLimit =
+        sandboxUse && sandboxMax !== null
+          ? amount(sandboxMax, sandboxUse.unit)
+          : null
       const parts = [
-        // The raw error of this limit says only "exited with code 137".
+        // The raw error of these limits says only "exited with code 137".
         record?.limit === "run_memory"
           ? `The kernel killed claude ${at}, because the sandbox was at its memory limit.`
           : "",
-        use === null
-          ? `${cap(name)} is at its limit.`
-          : `${cap(name)}: ${use}.`,
-        reset === null
-          ? "It does not reset by itself."
-          : `It resets ${reset}${inTime(record?.resetsAt ?? "", now) ? `, ${inTime(record?.resetsAt ?? "", now)}` : ""}.`,
+        hostKill || poolKill
+          ? `The kernel killed claude ${at}, because ${poolKill ? `the sandboxes together reached their memory pool${record.max === null ? "" : ` of ${amount(record.max, record.unit)}`}` : "the host ran out of memory"}. The sandbox did not reach its own limit${sandboxLimit === null ? "" : ` of ${sandboxLimit}`} at that kill, so a larger limit of the run does not help.`
+          : use === null
+            ? `${cap(name)} is at its limit.`
+            : `${cap(name)}: ${use}.`,
+        hostKill || poolKill
+          ? ""
+          : reset === null
+            ? "It does not reset by itself."
+            : `It resets ${reset}${inTime(record?.resetsAt ?? "", now) ? `, ${inTime(record?.resetsAt ?? "", now)}` : ""}.`,
         record ? (SCOPE_NOTE[record.scope] ?? "") : "",
         ...agentFine.map((l) => {
           const fine = usage(l)
@@ -551,14 +579,21 @@ export function causeView(input: CauseInput): CauseView {
       const canPass =
         queued && record?.overridable === true && record.override === null
       if (canPass) fix.push("Start past the limit, for this run only.")
-      for (const s of record?.settings ?? []) fix.push(settingWords(s))
+      if (hostKill) {
+        fix.push("Free memory on the host, or give the host more memory.")
+      }
+      if (poolKill) fix.push("Wait until fewer runs are live.")
+      for (const s of record?.settings ?? []) {
+        fix.push(settingWords(s, hostKill || poolKill))
+      }
+      if (poolKill) fix.push("The host must have that memory free.")
+      if (!queued && (record?.settings.length ?? 0) > 0) {
+        fix.push(`Then retry from ${from}.`)
+      }
       if (record?.limit === "run_memory") {
         fix.push(
           "Or tell the agent to run its heavy commands one at a time, so the run needs less memory.",
         )
-      }
-      if (!queued && (record?.settings.length ?? 0) > 0) {
-        fix.push(`Then retry from ${from}.`)
       }
       retryLabel =
         reset === null ? "Retry after the fix" : "Retry after the reset"
@@ -566,9 +601,13 @@ export function causeView(input: CauseInput): CauseView {
         ? reset === null
           ? "The run waits until the limit frees up."
           : `No action is needed. The run starts at the reset, ${reset}.`
-        : reset === null
-          ? "With the same settings, a retry fails the same way."
-          : `Before the reset, ${reset}, a retry fails the same way.`
+        : hostKill
+          ? "While the host is short of memory, a retry fails the same way."
+          : poolKill
+            ? "While the other runs hold the pool, a retry can fail the same way."
+            : reset === null
+              ? "With the same settings, a retry fails the same way."
+              : `Before the reset, ${reset}, a retry fails the same way.`
       break
     }
     case "unreachable": {
@@ -626,7 +665,13 @@ export function causeView(input: CauseInput): CauseView {
   const others = held?.holds ?? []
   if (others.length > 0) facts.push(["Also held", others.join(", ")])
 
+  // The service reads no use of the memory of the host or of the pool at a
+  // kill, so neither has a meter. The meter of the run memory shows the peak.
   const meters = [...cause.limits]
+    .filter(
+      (record) =>
+        record.limit !== "host_memory" && record.limit !== "pool_memory",
+    )
     .toSorted((a, b) => Number(b.held) - Number(a.held))
     .map((record) => meterOf(record, now))
 

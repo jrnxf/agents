@@ -468,7 +468,19 @@ export function createFakeSandbox(
 
     async memory(runId) {
       volume(runId)
-      return memories.get(runId) ?? { oomKills: 0, peakBytes: null }
+      return (
+        memories.get(runId) ?? {
+          oomKills: 0,
+          ooms: 0,
+          pool: null,
+          peakBytes: null,
+          limitBytes: null,
+        }
+      )
+    },
+
+    async poolProblem() {
+      return null
     },
 
     async freeDiskBytes() {

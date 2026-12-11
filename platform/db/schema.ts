@@ -153,6 +153,9 @@ export const workspaces = pgTable("workspaces", {
   network: text("network"),
   peakDiskBytes: bigint("peak_disk_bytes", { mode: "number" }),
   endDiskBytes: bigint("end_disk_bytes", { mode: "number" }),
+  peakMemoryBytes: bigint("peak_memory_bytes", { mode: "number" }),
+  memoryLimitBytes: bigint("memory_limit_bytes", { mode: "number" }),
+  memoryKills: integer("memory_kills"),
 })
 
 export const repositoryNetworks = pgTable("repository_networks", {

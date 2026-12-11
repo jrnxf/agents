@@ -1,16 +1,17 @@
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 import { useQueryClient } from "@tanstack/react-query"
-import { CatchBoundary, Link } from "@tanstack/react-router"
+import { CatchBoundary } from "@tanstack/react-router"
 import {
   ArrowUpRightIcon,
   ChevronDownIcon,
   CircleAlertIcon,
   GitBranchIcon,
 } from "lucide-react"
-// The Tickets card of the home screen (ticket loop spec 5.1, 5.3, 5.4): each
-// list as one tree of rows in the pulse task-row style, the answers of a
-// pending list, the review of a ticket that needs the owner, and the blocker
-// question at the top of its list.
+// The parts of the Tickets section of the home screen where the owner acts
+// (ticket loop spec 5.1, 5.3, 5.4): the rows of a pending list in the pulse
+// task-row style with its answers, Retry and Release of a ticket that needs
+// the owner, and the blocker question of a list. The graph and the strip
+// that shows these parts are in home/tickets.tsx.
 import * as React from "react"
 
 import {
@@ -26,7 +27,6 @@ import {
   useAgents,
   useAnswerTicketCard,
   useAnswerTicketList,
-  useSuspenseTickets,
   useTicketClaimAnswer,
 } from "@/api/queries"
 import { modelLabel } from "@/api/run-pick"
@@ -40,17 +40,13 @@ import {
   listNames,
   openLinks,
   sameRepository,
-  showTickets,
-  ticketsModel,
   type Kind,
   type ListModel,
   type Question,
-  type Status,
-  type StatusLink,
   type TreeNode,
 } from "@/api/tickets-view"
 import { InlinePick } from "@/components/model-pick"
-import { Mono, ScreenError, SectionLabel } from "@/components/page"
+import { ScreenError, SectionLabel } from "@/components/page"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -78,7 +74,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Textarea } from "@/components/ui/textarea"
-import { useMinute } from "@/hooks/use-minute"
 import { cn } from "@/lib/utils"
 
 import type {
@@ -92,7 +87,7 @@ type Width = "phone" | "desktop"
 const wideQuery = "(min-width: 48rem)"
 
 /** Phone below 768 px, as the sidebar sheet. */
-function useWidth(): Width {
+export function useWidth(): Width {
   const wide = React.useSyncExternalStore(
     (onChange) => {
       const media = window.matchMedia(wideQuery)
@@ -116,14 +111,14 @@ type CardState = {
 
 const CardContext = React.createContext<CardState | null>(null)
 
-function useCard(): CardState {
+export function useCard(): CardState {
   const card = React.useContext(CardContext)
   if (!card) throw new Error("A ticket row needs its card.")
   return card
 }
 
 /** The tickets of one list, so that a link in a popover can move to a row. */
-function RelationProvider({
+export function RelationProvider({
   model,
   phone,
   children,
@@ -142,7 +137,7 @@ function RelationProvider({
   }, [target])
   const jump = React.useCallback(
     (n: number) => {
-      const row = document.getElementById(`${scope}-t${n}`)
+      const row = document.getElementById(ticketTargetId(scope, n))
       row?.scrollIntoView({ block: "nearest" })
       setTarget(n)
       return row?.querySelector<HTMLElement>("[data-deps-trigger]") ?? row
@@ -156,40 +151,19 @@ function RelationProvider({
   )
 }
 
+/** The id of a ticket in its list. A link in a popover moves to the element that has it. */
+export const ticketTargetId = (scope: string, n: number) => `${scope}-t${n}`
+
 /** The id of a ticket row, so a popover link can move to it, and the mark of that move: the selected row of pulse. */
 function useRowTarget(n: number) {
   const card = useCard()
   return {
-    props: { id: `${card.scope}-t${n}` },
+    props: { id: ticketTargetId(card.scope, n) },
     className: cn(
       card.target === n &&
         "bg-accent after:absolute after:inset-y-0 after:left-0 after:w-0.5 after:bg-foreground hover:bg-accent",
     ),
   }
-}
-
-/** A badge for the state of a whole list. Neutral, with a small mark when the owner must act. */
-function ListBadge({
-  tone,
-  children,
-}: {
-  tone: "attn" | "plain"
-  children: React.ReactNode
-}) {
-  return (
-    <span
-      className={cn(
-        "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium whitespace-nowrap",
-        tone === "attn" && "border-border text-foreground",
-        tone === "plain" && "border-border text-muted-foreground",
-      )}
-    >
-      {tone === "attn" && (
-        <CircleAlertIcon className="size-3.5 text-foreground" />
-      )}
-      {children}
-    </span>
-  )
 }
 
 const extClass =
@@ -221,38 +195,6 @@ function Ext({
           className="size-3 shrink-0 text-muted-foreground"
         />
       )}
-    </a>
-  )
-}
-
-/** A quiet link on the right of a row, as pulse shows a pull request: to GitHub or to a run. */
-function QuietLink({ link }: { link: StatusLink }) {
-  const className = cn(
-    extClass,
-    "text-xs text-muted-foreground no-underline hover:text-foreground hover:underline",
-  )
-  const arrow = (
-    <ArrowUpRightIcon
-      aria-hidden
-      className="size-3 shrink-0 text-muted-foreground"
-    />
-  )
-  if ("runId" in link) {
-    return (
-      <Link
-        to="/runs/$runId"
-        params={{ runId: link.runId }}
-        className={className}
-      >
-        {link.label}
-        {arrow}
-      </Link>
-    )
-  }
-  return (
-    <a href={link.href} target="_blank" rel="noreferrer" className={className}>
-      {link.label}
-      {arrow}
     </a>
   )
 }
@@ -465,11 +407,6 @@ function TreeRow({
       {end}
     </div>
   )
-}
-
-/** The tickets of a list that are not done. A ticket outside the list stays open. */
-function openOf(model: ListModel, ns: number[]) {
-  return ns.filter((n) => model.statuses?.[n]?.kind !== "done")
 }
 
 /** "Also waits on #42": the other blockers of a ticket that sits under one of them. */
@@ -725,7 +662,7 @@ function RefLink({ n }: { n: number }) {
   const card = useCard()
   return (
     <a
-      href={`#${card.scope}-t${n}`}
+      href={`#${ticketTargetId(card.scope, n)}`}
       onClick={(e) => {
         e.preventDefault()
         card.jump(n)?.focus({ preventScroll: true })
@@ -756,36 +693,6 @@ function IssueRef({ n, className }: { n: number; className?: string }) {
       className={cn("font-mono text-xs text-muted-foreground num", className)}
     >
       #{n}
-    </span>
-  )
-}
-
-/** The repository and the spec issue, one line. */
-function ListSource({ className }: { className?: string }) {
-  const { model } = useCard()
-  const { repository, specIssue, proposedBy, state } = model.list
-  return (
-    <span
-      className={cn(
-        "flex min-w-0 items-baseline gap-2 text-[0.8125rem]",
-        className,
-      )}
-    >
-      <Mono className="shrink-0">{repository}</Mono>
-      <span className="min-w-0 truncate text-muted-foreground">
-        <Ext
-          href={issueUrl(repository, specIssue)}
-          arrow={false}
-          className="text-muted-foreground decoration-muted-foreground/30"
-        >
-          Spec #{specIssue}
-        </Ext>
-        {/* The dispatcher proposed it when the spec got its sub-issues
-            (ticket loop spec 5.1.1). */}
-        {state === "pending" && proposedBy === "service" && (
-          <> · proposed by the service</>
-        )}
-      </span>
     </span>
   )
 }
@@ -858,7 +765,7 @@ function TicketSummary({
  * opens its pinned summary. No ticket has started, so a ticket that can start
  * first gets the small grey dot, and one that waits gets a ring.
  */
-function PendingRow({
+export function PendingRow({
   node,
   pick,
   picks,
@@ -956,7 +863,7 @@ function PendingRow({
  * Which tickets the owner keeps in a pending list. Leaving one out also leaves
  * out each ticket that waits on it, directly or through others.
  */
-function usePick(model: ListModel) {
+export function usePick(model: ListModel) {
   const [out, setOut] = React.useState<ReadonlySet<number>>(() => new Set())
   const leftOut = leftOutOf(model, out)
   const toggle = (n: number) =>
@@ -969,14 +876,14 @@ function usePick(model: ListModel) {
   const kept = model.numbers.filter((n) => !leftOut.has(n))
   return { out, leftOut, toggle, kept, total: model.numbers.length }
 }
-type Pick = ReturnType<typeof usePick>
+export type Pick = ReturnType<typeof usePick>
 
 /**
  * The model and effort of each ticket of a pending list: the pinned pick
  * until the owner changes it (model pick spec 6). The selects list the
  * models of the agent of the list, from the weakest to the strongest.
  */
-function useModelPicks(model: ListModel) {
+export function useModelPicks(model: ListModel) {
   const agent = useListAgent(model)
   const pinned = new Map<number, ModelEffort>()
   for (const t of model.list.tickets) {
@@ -993,7 +900,7 @@ function useModelPicks(model: ListModel) {
     setChosen((prev) => new Map(prev).set(n, pick))
   return { pinned, chosen, set, models, efforts }
 }
-type ModelPicks = ReturnType<typeof useModelPicks>
+export type ModelPicks = ReturnType<typeof useModelPicks>
 
 /** The agent that runs the tickets of the list, once the agents load. */
 function useListAgent(model: ListModel) {
@@ -1011,7 +918,7 @@ const allEfforts: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"]
  * first, with one line on what Deny does. Phone: big buttons, as the phone
  * approval dock.
  */
-function ApproveBar({
+export function ApproveBar({
   pick,
   picks,
   className,
@@ -1132,7 +1039,13 @@ function ApproveBar({
 }
 
 /** The old branches of a ticket. Long names scroll sideways with a fade. */
-function OldBranches({ t, className }: { t: ApiTicket; className?: string }) {
+export function OldBranches({
+  t,
+  className,
+}: {
+  t: ApiTicket
+  className?: string
+}) {
   const { phone } = useCard()
   const claim = t.claim
   if (!claim || claim.attempts.length === 0) return null
@@ -1186,7 +1099,13 @@ function attemptLine(a: ApiTicketAttempt, note: string): string {
  * the main part retries on the step-up, and its menu lists each allowed model
  * and effort from the weakest to the strongest (model pick spec 7).
  */
-function HumanActions({ t, className }: { t: ApiTicket; className?: string }) {
+export function HumanActions({
+  t,
+  className,
+}: {
+  t: ApiTicket
+  className?: string
+}) {
   const { model, phone } = useCard()
   const agent = useListAgent(model)
   const retry = useTicketClaimAnswer("retry")
@@ -1353,7 +1272,13 @@ function BlockerHelp({ q, className }: { q: Question; className?: string }) {
 }
 
 /** The two answers of the blocker card. Each says what it does and to how many tickets. */
-function BlockerActions({ q, className }: { q: Question; className?: string }) {
+export function BlockerActions({
+  q,
+  className,
+}: {
+  q: Question
+  className?: string
+}) {
   const { phone } = useCard()
   const answer = useAnswerTicketCard(q.card.id)
   const send = (kind: "release" | "cancel") =>
@@ -1395,9 +1320,38 @@ function BlockerActions({ q, className }: { q: Question; className?: string }) {
 }
 
 /**
- * The blocker question: a short headline, one muted line, the two answers,
- * and the detail behind a toggle.
+ * The words of a blocker question: a short headline, one muted line, the two
+ * answers, and the detail behind a toggle.
  */
+export function QuestionBody({ q }: { q: Question }) {
+  const [open, setOpen] = React.useState(false)
+  return (
+    <>
+      <p className="text-[0.8125rem] leading-5 font-medium">{q.headline}</p>
+      <p className="text-xs leading-5 text-muted-foreground">{q.waitLine}</p>
+      <BlockerActions q={q} className="mt-2.5" />
+      <Collapsible open={open} onOpenChange={setOpen} className="mt-2">
+        <CollapsibleTrigger className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
+          Details
+          <ChevronDownIcon
+            className={cn(
+              "size-3.5 transition-transform",
+              open && "rotate-180",
+            )}
+          />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
+            {q.how}
+          </p>
+          <BlockerHelp q={q} className="mt-1" />
+        </CollapsibleContent>
+      </Collapsible>
+    </>
+  )
+}
+
+/** A blocker question that no node of the graph shows, as a row of its own. */
 function BlockerQuestion({
   q,
   className,
@@ -1405,7 +1359,6 @@ function BlockerQuestion({
   q: Question
   className?: string
 }) {
-  const [open, setOpen] = React.useState(false)
   return (
     <div
       id={`ticket-card-${q.card.id}`}
@@ -1414,213 +1367,35 @@ function BlockerQuestion({
     >
       <CircleAlertIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
       <div className="min-w-0 flex-1">
-        <p className="text-[0.8125rem] leading-5 font-medium">{q.headline}</p>
-        <p className="text-xs leading-5 text-muted-foreground">{q.waitLine}</p>
-        <BlockerActions q={q} className="mt-2.5" />
-        <Collapsible open={open} onOpenChange={setOpen} className="mt-2">
-          <CollapsibleTrigger className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
-            Details
-            <ChevronDownIcon
-              className={cn(
-                "size-3.5 transition-transform",
-                open && "rotate-180",
-              )}
-            />
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
-              {q.how}
-            </p>
-            <BlockerHelp q={q} className="mt-1" />
-          </CollapsibleContent>
-        </Collapsible>
+        <QuestionBody q={q} />
       </div>
     </div>
   )
 }
 
 /**
- * One ticket of a list that runs, as one row of a pulse task list: its mark,
- * its title, and one grey line with its state, the fact behind it and any
- * other blocker. The links popover and the run or pull request link sit on
- * the right.
+ * The blocker questions of a list that no node of its graph can show, over
+ * the graph. Nothing when each question has a node.
  */
-function Row({
-  node,
-  s,
-  end,
+export function ListQuestions({
+  ids,
+  className,
 }: {
-  node: TreeNode
-  s: Status
-  end?: React.ReactNode
+  ids: string[]
+  className?: string
 }) {
   const { model } = useCard()
-  return (
-    <TreeRow
-      node={node}
-      dot={dotOf[s.kind]}
-      second={joinLine([
-        s.kind === "human" || s.kind === "asking" ? (
-          <span className="font-medium text-attn">{s.word}</span>
-        ) : (
-          s.word
-        ),
-        s.detail,
-        // "Starts after #44 and #45 merge" already names each open blocker.
-        // A done ticket, or a done blocker, is not waited on.
-        s.kind !== "waiting" &&
-          s.kind !== "done" &&
-          openOf(model, node.also).length > 0 && (
-            <AlsoText node={{ ...node, also: openOf(model, node.also) }} />
-          ),
-      ])}
-      meta={
-        <>
-          <DepsMeta t={model.ticket(node.n)} />
-          {s.link && <QuietLink link={s.link} />}
-        </>
-      }
-      end={end}
-    />
-  )
-}
-
-/** A ticket that needs the owner: its row, and Review, which opens the reason, the old branches, Retry and Release in place. */
-function HumanRow({ node, s }: { node: TreeNode; s: Status }) {
-  const { model } = useCard()
-  const t = model.ticket(node.n)
-  const [open, setOpen] = React.useState(false)
-  return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <Row
-        node={node}
-        s={s}
-        end={
-          <CollapsibleTrigger
-            render={
-              <Button
-                size="xs"
-                variant={open ? "outline" : "default"}
-                className={cn("-my-1", open && "bg-background")}
-              />
-            }
-          >
-            {open ? "Hide" : "Review"}
-            <ChevronDownIcon
-              className={cn("transition-transform", open && "rotate-180")}
-            />
-          </CollapsibleTrigger>
-        }
-      />
-      <CollapsibleContent className="relative pt-0.5 pr-4 pb-3.5">
-        <GuideRun node={node} left={16} />
-        <div style={{ paddingLeft: titleLeft(node) }}>
-          {t.claim?.reason && (
-            <p className="text-[0.8125rem] leading-5">{t.claim.reason}</p>
-          )}
-          {(t.claim?.attempts.length ?? 0) > 0 && (
-            <>
-              <p className="mt-2.5 text-xs font-medium text-muted-foreground">
-                Attempts
-              </p>
-              <OldBranches t={t} className="mt-1" />
-            </>
-          )}
-          <HumanActions t={t} className="mt-3.5" />
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  )
-}
-
-function Shell({ children }: { children: React.ReactNode }) {
-  const { model, phone } = useCard()
+  const loose = model.questions.filter((q) => ids.includes(q.card.id))
+  if (loose.length === 0) return null
   return (
     <div
-      id={`ticket-list-${model.list.id}`}
-      data-card="tickets"
-      data-list={model.list.id}
-      className="overflow-hidden rounded-xl border"
+      data-card="questions"
+      className={cn("divide-y overflow-hidden rounded-xl border", className)}
     >
-      <div
-        className={cn(
-          "border-b bg-subtle px-4 py-2.5",
-          phone ? "grid gap-1.5" : "flex items-center gap-3",
-        )}
-      >
-        <ListSource className="min-w-0 flex-1" />
-        <span className={cn(!phone && "ml-auto")}>
-          <ListBadge tone={model.badge.tone}>{model.badge.text}</ListBadge>
-        </span>
-      </div>
-      {children}
-    </div>
-  )
-}
-
-function PendingList() {
-  const { model } = useCard()
-  const pick = usePick(model)
-  const picks = useModelPicks(model)
-  return (
-    <Shell>
-      <div className="divide-y">
-        {model.rows.map((node) => (
-          <PendingRow key={node.n} node={node} pick={pick} picks={picks} />
-        ))}
-      </div>
-      <div className="border-t bg-subtle px-4 pt-3 pb-3">
-        <ApproveBar pick={pick} picks={picks} />
-      </div>
-    </Shell>
-  )
-}
-
-function RunningList() {
-  const { model } = useCard()
-  const statuses = model.statuses ?? {}
-  return (
-    <Shell>
-      {model.questions.map((q) => (
-        <BlockerQuestion key={q.card.id} q={q} className="border-b px-4 py-3" />
+      {loose.map((q) => (
+        <BlockerQuestion key={q.card.id} q={q} className="px-4 py-3" />
       ))}
-      <div className="divide-y">
-        {model.rows.map((node) => {
-          const s = statuses[node.n]
-          if (!s) return null
-          return s.kind === "human" ? (
-            <HumanRow key={node.n} node={node} s={s} />
-          ) : (
-            <Row key={node.n} node={node} s={s} />
-          )
-        })}
-      </div>
-    </Shell>
-  )
-}
-
-/**
- * The Tickets section of the home screen. It shows only when a list waits
- * for an answer, a list runs, or a blocker card asks.
- */
-export function TicketsSection({ className }: { className?: string }) {
-  const { data } = useSuspenseTickets()
-  const now = useMinute()
-  const phone = useWidth() === "phone"
-  if (!showTickets(data)) return null
-  const models = ticketsModel(data, now)
-  const count = models.reduce((sum, m) => sum + m.counted, 0)
-  return (
-    <section data-section="tickets" className={className}>
-      <SectionLabel count={count}>Tickets</SectionLabel>
-      <div className="mt-2 grid gap-3">
-        {models.map((model) => (
-          <RelationProvider key={model.list.id} model={model} phone={phone}>
-            {model.list.state === "pending" ? <PendingList /> : <RunningList />}
-          </RelationProvider>
-        ))}
-      </div>
-    </section>
+    </div>
   )
 }
 

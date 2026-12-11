@@ -329,12 +329,12 @@ The boundary is one rootless Podman container for each run.
 | Property | Setting | Evidence |
 |---|---|---|
 | Engine | Podman, rootless, with crun. From the Debian 13 packages | F16. Docker would give the service account access to its socket, which is access to the host (F10) |
-| File system | The image is read-only. One volume for the run is at `/work`. `/tmp` is a tmpfs. Nothing else of the host is mounted | F9 |
+| File system | The image is read-only. One volume for the run is at `/work`. A second volume of the run, its scratch volume, is at `/tmp`. Nothing else of the host is mounted | F9. `/tmp` was a tmpfs until 2026-12-10. A file on a tmpfs is memory of the cgroup, and the limit has no swap, so a Postgres download in `/tmp` took a run to its 2 GiB memory kill. On a disk volume the same file is page cache, which the kernel can write out and free |
 | User | Not root in the container. No capability. `no-new-privileges` | F9 |
 | Network | `--network none` | F19. The default rootless network copies the routes of the host, so it reaches the private network |
 | Way out | Two Unix sockets in one folder that is mounted into the container: the egress proxy (6.8) and the model proxy (6.11) | F9 |
 | Limits | Memory with no swap, processors, processes (6.9) | F18 |
-| Name | `agents-run-<run id>`, and the volume `agents-run-<run id>` | The sweeper finds orphans by this prefix (6.6) |
+| Name | `agents-run-<run id>`, the volume `agents-run-<run id>` and the scratch volume `agents-scratch-<run id>` | The sweeper finds orphans by these prefixes (6.6). The scratch prefix differs, so a scratch volume is never taken for the volume of a run |
 
 What enforces it: Linux namespaces and cgroups, set by Podman. No rule depends on the model or on a permission prompt.
 
@@ -348,16 +348,16 @@ One small interface in `platform/sandbox/`. Only this module starts Podman.
 
 | Call | Purpose |
 |---|---|
-| `create(run, spec)` | Make the volume and the container of a run, from the image and the limits of the definition |
-| `start(run)`, `stop(run)` | Start the container again after a wait or a reboot. Stop it and keep the volume |
+| `create(run, spec)` | Make the volume, the scratch volume and the container of a run, from the image and the limits of the definition |
+| `start(run)`, `stop(run)` | Start the container again after a wait or a reboot. Stop it and keep the volume and the scratch volume |
 | `exec(run, callId, command, limits)` | Start one command detached, with a record under `/work/logs/<callId>` |
 | `status(run, callId)` | The state of that command: running, ended with an exit code, or lost. Its output so far |
 | `kill(run, callId)` | Stop one command. With no `callId`: stop every command of the run |
 | `attach(run, command, env)` | Start one process with its standard input and output open to the service. The runner starts `claude` with it (F8, F28). `kill(run)` ends it too |
 | `readFile`, `writeFile` | Move bytes in and out, through standard input and output of an exec. Never a host path |
 | `copyVolume(from, to)` | For a retry from the failed step (6.5) |
-| `remove(run)` | Delete the container and the volume |
-| `list()` | Every container and volume with the prefix and the `agents.instance` label of this service, for the sweeper |
+| `remove(run)` | Delete the container, the scratch volume and the volume |
+| `list()` | Every container, volume and scratch volume with its prefix and the `agents.instance` label of this service, for the sweeper |
 
 Two implementations: `podman`, and `fake`, which keeps files in memory and plays scripted command results. The fake is what makes every test below the container level free (section 10).
 
@@ -503,17 +503,23 @@ Retry (V1 5.8):
 | Moment | What happens |
 |---|---|
 | The run starts | The service fetches the repository into its mirror (6.7), makes the volume and the container, and clones the base commit into `/work/repo` from a bundle. A failure here fails the run with kind `start` |
-| The run waits (approval, budget) | The container stops. The volume stays. A wait has no time limit and uses no memory. Background processes of the agent do not survive a wait |
+| The run waits (approval, budget) | The container stops. The volume and the scratch volume stay, so the files in `/tmp` survive the wait. A wait has no time limit and uses no memory. Background processes of the agent do not survive a wait |
 | The run goes on | The container starts again |
-| The run succeeds | The container goes at once. The volume stays for the keep time, for a follow-up (interactive session spec 5.2). The branch on GitHub holds the work. Before that spec, the volume went at once |
-| The run fails or is cancelled | The container goes at once. The volume stays for the keep time, for a retry from the failed step and for a look by the owner |
+| The run succeeds | The container and the scratch volume go at once. The volume stays for the keep time, for a follow-up (interactive session spec 5.2). The branch on GitHub holds the work. Before that spec, the volume went at once |
+| The run fails or is cancelled | The container and the scratch volume go at once. The volume stays for the keep time, for a retry from the failed step and for a look by the owner |
 | The keep time passes | The sweeper removes the volume |
 
 The socket of the model proxy opens and closes with the container of the run (6.11), so a waiting run cannot call the model. The session of `claude` is in the volume, so it lives and goes with the volume (6.5).
+
+The scratch volume lives as long as the container. Each removal of the container removes it, also when the volume is kept, so a file in `/tmp` never outlives the run. A retry or a follow-up gets an empty `/tmp`. A new container also starts with an empty `/tmp`: it removes a scratch volume that a crash left. The new volume takes the owner and the mode of `/tmp` in the image (root, 1777) at its first mount, so each user of the container can write there, and the home folder of the passwd entry (`/tmp`) works.
+
 The sweeper runs at the start of the service and once each hour. It removes:
 
 - The volume of a run that ended and is past the keep time.
-- Every container and volume with the prefix `agents-run-` and the `agents.instance` label of this service that has no run row, or whose run ended. These are orphans of a crash. An object with another label or with no label belongs to another service, and the sweeper leaves it.
+- Every container and volume with the prefix `agents-run-` and the `agents.instance` label of this service that has no run row, or whose run ended. These are orphans of a crash.
+- Every scratch volume with the prefix `agents-scratch-` and that label, whose run has no row or no container that the run still needs. It goes with the container of its run.
+
+An object with another label or with no label belongs to another service, and the sweeper leaves it.
 
 The keep time is a config value, `SANDBOX_KEEP_DAYS`, default 7. No data supports 7. It applies to succeeded runs too. When a run waits for disk, the sweeper removes kept volumes before their keep time: those of succeeded runs first, the oldest first (interactive session spec 5.2). A follow-up removes the volume of the run that it continues after the follow-up passes its checkpoint: its `run.start` event and its first step are stored. Until then, a source lease keeps that volume and its mirror refs from every removal path (interactive session spec 5.2).
 
@@ -612,7 +618,7 @@ Every value is a field of `workspace.limits` in the agent definition, with a pla
 | Memory of the sandbox | 2 GiB, no swap | cgroup (`--memory`, `--memory-swap`) | The largest step measured on the host, `bun install`, peaked at 1.3 GiB with the file cache (3.1). The browser tests are not measured. With design B the `claude` process counts in this limit: a short V1 run used 312 to 335 MiB (K14), and the tool bench ran at 4 GB. Scratch test (3.1): 10 runs of 6 bench tasks with `claude` inside a 2 GiB container had no memory kill. The margin is small for a JavaScript test suite with parallel workers: a babel task with jest used 1.68 GiB of process memory with 4 processors. No run used the 2 processors of this table, and no run took more than 2 minutes. The live checks of the build (2026-12-05) ran jest on three babel packages at 2 processors: `memory.peak` 375 to 400 MiB, no OOM kill. A long session and a build step at 2 processors are still not measured. If the default grows, the memory total below changes with it |
 | Processors | 2 | cgroup (`--cpus`). C8 found the `cpu` controller delegated to the account (F18) | The typecheck used 31 s of processor in 10 s, so about 3 processors at once (3.1). With 2 it runs slower, and it still ends |
 | Processes | 512 | cgroup (`--pids-limit`) | The vendor example uses 600 (F9). The threads of `claude` count now. The scratch test ran with a limit of 2048, and its largest count was 128, in a jest run with 4 processors (3.1). So 512 holds four times the largest count seen. The live checks of the build (2026-12-05, 3.1) ran at 512 with `claude` inside: `bun test` with an edit, a commit and `pr.open` peaked at 21 processes, and jest on three babel packages at 38 |
-| Disk of the workspace | 4 GiB | The service measures the volume each minute, and fails the run above the limit. A volume cannot hold its own limit: the host file system is ext4 with no project quota (C8, F21) | Install, typecheck, lint and build grew a clone of this repository to 1.24 GiB (3.1). F15 gives 5 GiB for an agent |
+| Disk of the workspace | 4 GiB | The service measures the volume and the scratch volume together each minute, and fails the run above the limit. So a run cannot pass the limit through `/tmp`. A volume cannot hold its own limit: the host file system is ext4 with no project quota (C8, F21) | Install, typecheck, lint and build grew a clone of this repository to 1.24 GiB (3.1). F15 gives 5 GiB for an agent |
 | Time of one command | 120 s, and `commandSec` (600 s) at most | The built-in Bash tool, through `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` in the env of `claude`. The `claude` process enforces it inside the sandbox, so it helps the model and is not a guarantee. The time limit of the run is the guarantee | F14 |
 | Time of the run | 60 minutes of `running` time | The executor. The run fails with a clear reason. Wait time does not count | No data. M3 names runs of 30 to 60 minutes |
 | Output of one call | 30 000 characters to the model | The built-in Bash tool (`BASH_MAX_OUTPUT_LENGTH`) | F14 |

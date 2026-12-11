@@ -276,8 +276,14 @@ function play(
 
   // A wait yields to the timers even at 0 ms, so a reader that acts on an
   // event (a steer, an interrupt) acts before the next message plays.
+  // A child that exited between two pauses already called the wake of the
+  // last one, so the next pause must not wait its full delay.
   const pause = (ms: number) =>
     new Promise<void>((resolve) => {
+      if (childGone) {
+        resolve()
+        return
+      }
       const timer = setTimeout(resolve, ms)
       wake = () => {
         clearTimeout(timer)
