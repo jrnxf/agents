@@ -472,7 +472,7 @@ export function createFakeSandbox(
         memories.get(runId) ?? {
           oomKills: 0,
           ooms: 0,
-          poolOoms: null,
+          pool: null,
           peakBytes: null,
           limitBytes: null,
         }

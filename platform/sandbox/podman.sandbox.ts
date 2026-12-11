@@ -1631,7 +1631,7 @@ test(
     const pooled = createPodmanSandbox({
       instance: poolInstance,
       skillsDir,
-      memoryTotalMb: 200,
+      memoryTotalMb: 160,
     })
     const problem = await pooled.poolProblem()
     if (problem !== null) {
@@ -1639,10 +1639,10 @@ test(
       return
     }
     const small = { ...spec, limits: { ...spec.limits, memoryMb: 150 } }
-    // Each command holds 120 MiB: under the limit of its sandbox, and the
-    // two together over the pool.
+    // Each command holds 90 MiB: with the runtime of bun, well under the
+    // limit of its sandbox, and the two together over the pool.
     const hold =
-      "bun -e 'globalThis.a=[];for(let i=0;i<120;i++)globalThis.a.push(Buffer.alloc(1<<20,1));console.log(\"held\");setInterval(()=>globalThis.a.length,1000)'"
+      "bun -e 'globalThis.a=[];for(let i=0;i<90;i++)globalThis.a.push(Buffer.alloc(1<<20,1));console.log(\"held\");setInterval(()=>globalThis.a.length,1000)'"
     const runs = [testRunId(), testRunId()]
     try {
       for (const runId of runs) await pooled.create(runId, small)
@@ -1660,7 +1660,7 @@ test(
       )
       // The pool reached its own limit. No sandbox reached its own.
       for (const one of after) {
-        expect(one.poolOoms).toBeGreaterThan(before.poolOoms ?? Infinity)
+        expect(one.pool?.ooms).toBeGreaterThan(before.pool?.ooms ?? Infinity)
         expect(one.ooms).toBe(0)
       }
     } finally {
