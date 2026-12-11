@@ -23,12 +23,15 @@ Commands:
   migrate                Apply the database migrations
   store list|get|set     Read or write the store of an agent
   runs <command>         Start, read and control the runs of the service that runs now
-  tickets propose|list   Propose a ticket list, or show the ticket lists
+  tickets propose|list   Propose a ticket list, or show the ticket lists of the service that runs now
   model-picks [--days N] Show the router's picks per model, of the last 30 days by default
   reset [--all] [--yes]  Delete the run history, or every table with --all
   sandbox ensure         Build the sandbox image and pull the proxy image when they are stale
   sandbox build [flags]  Build the sandbox image agents-sandbox:2. Flags go to podman build
-  dev                    Play recorded runs with the fake service. No key is needed`
+  dev                    Play recorded runs with the fake service. No key is needed
+
+runs and tickets call the service over HTTP, so they work on any machine.
+The other commands work only in the service's own install, with its npm packages.`
 
 /** The agents folder of a working folder. */
 function agentsDirOf(cwd: string): string {
@@ -101,26 +104,17 @@ async function store(args: readonly string[]): Promise<number> {
 // The run commands call the service over HTTP, so they need no database and
 // no agents folder. They also import no npm package: a machine that is not the
 // service host runs them from a copy of the source with no node_modules.
-// AGENTS_URL names the service on such a machine. With none, the command calls
-// the service of LISTEN_HOST and LISTEN_PORT. A wildcard listen address is not
-// an address to call.
+// AGENTS_URL names the service on such a machine (platform/service-address.ts).
 async function runs(args: readonly string[]): Promise<number> {
   const { runRunsCommand } = await import("./runs/cli")
+  const { serviceUrl } = await import("./service-address")
   const env = process.env
-  let url = env.AGENTS_URL ?? ""
-  if (url === "") {
-    const listenHost = env.LISTEN_HOST || "127.0.0.1"
-    const port = Number(env.LISTEN_PORT || 3000)
-    if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-      console.error(`LISTEN_PORT is not a port: ${env.LISTEN_PORT}`)
-      return 1
-    }
-    const wildcard = ["0.0.0.0", "::", "[::]"].includes(listenHost)
-    const name = wildcard ? "127.0.0.1" : listenHost
-    const host =
-      name.includes(":") && !name.startsWith("[") ? `[${name}]` : name
-    url = `http://${host}:${port}`
+  const address = serviceUrl(env)
+  if ("error" in address) {
+    console.error(address.error)
+    return 1
   }
+  const { url } = address
   // A machine that the service does not trust sends the runs token. It comes
   // from a file, so the value is never on a command line or in a shell
   // history.
@@ -148,55 +142,20 @@ async function runs(args: readonly string[]): Promise<number> {
   })
 }
 
-function logError(line: string): void {
-  console.error(line)
-}
-
+// The ticket commands call the service over HTTP, as the run commands do, and
+// import no npm package either.
 async function tickets(args: readonly string[]): Promise<number> {
-  const { loadConfig } = await import("./config")
-  const { loadRegistry } = await import("./registry")
-  const { createDb } = await import("./db/pool")
-  const { createGitHubGraphQL } = await import("./github/app")
-  const { createGitHubTicketReader } = await import("./tickets/github")
-  const { createWebPushChannel } = await import("./notify/web-push")
   const { runTicketsCommand } = await import("./tickets/cli")
-  const { createModelPicker } = await import("./model-pick/router")
-  const { createSdkRouterCall } = await import("./model-pick/sdk-call")
-  const config = loadConfig(process.env)
-  const registry = await loadRegistry(agentsDirOf(process.cwd()))
-  const db = createDb(config.databaseUrl)
-  try {
-    const result = await runTicketsCommand(args, {
-      db,
-      registry,
-      pickModel: createModelPicker({
-        db,
-        log: logError,
-        call: createSdkRouterCall({
-          dataDir: resolve(config.dataDir),
-          credentials: { planToken: config.planToken, apiKey: config.apiKey },
-          sourceEnv: process.env,
-        }),
-      }),
-      reader:
-        config.githubApp &&
-        createGitHubTicketReader(createGitHubGraphQL(config.githubApp)),
-      channel:
-        config.push &&
-        createWebPushChannel({
-          db,
-          vapid: config.push,
-          origin: config.publicOrigin,
-          log: logError,
-        }),
-      log: logError,
-    })
-    const write = result.code === 0 ? console.log : console.error
-    write(result.output)
-    return result.code
-  } finally {
-    await db.close()
+  const { serviceUrl } = await import("./service-address")
+  const address = serviceUrl(process.env)
+  if ("error" in address) {
+    console.error(address.error)
+    return 1
   }
+  const result = await runTicketsCommand(args, { url: address.url })
+  const write = result.code === 0 ? console.log : console.error
+  write(result.output)
+  return result.code
 }
 
 async function modelPicks(args: readonly string[]): Promise<number> {
@@ -319,34 +278,69 @@ async function dev(): Promise<void> {
   console.log(`Service at ${started.url}`)
 }
 
+// runs and tickets are the client commands. They call the service over HTTP
+// and import no npm package, so they work from an install with no
+// node_modules (platform/runs/no-packages.test.ts). Every other command is a
+// host command: it opens the database, loads the agents or runs podman, so it
+// needs the npm packages of the service's own install.
+
+// Every host command imports zod (through config.ts, define or dev), so an
+// install where it does not resolve has no packages.
+function hasPackages(): boolean {
+  try {
+    Bun.resolveSync("zod", import.meta.dir)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The host command that `args` names, or undefined for none. */
+function hostCommand(
+  args: readonly string[],
+): (() => Promise<number | null>) | undefined {
+  const [name, ...tail] = args
+  const none = tail.length === 0
+  if (name === "start" && none) return () => start().then(() => null)
+  if (name === "check" && none) return check
+  if (name === "migrate" && none) return migrateCommand
+  if (name === "store") return () => store(tail)
+  if (name === "model-picks") return () => modelPicks(tail)
+  if (name === "reset") return () => reset(tail)
+  if (name === "sandbox" && tail[0] === "ensure" && tail.length === 1) {
+    return sandboxEnsure
+  }
+  if (name === "sandbox" && tail[0] === "build") {
+    return () => sandboxBuild(tail.slice(1))
+  }
+  if (name === "dev" && none) return () => dev().then(() => null)
+  return undefined
+}
+
 /**
  * Runs one command. Returns the exit code, or null for a command that keeps
  * serving until a signal stops it.
  */
 async function runCommand(args: readonly string[]): Promise<number | null> {
   const [command, ...rest] = args
-  const none = rest.length === 0
   if (command === "--help" || command === "-h" || command === "help") {
     console.log(usage)
     return 0
   }
-  if (command === "start" && none) return start().then(() => null)
-  if (command === "check" && none) return check()
-  if (command === "migrate" && none) return migrateCommand()
-  if (command === "store") return store(rest)
   if (command === "runs") return runs(rest)
-  if (command === "model-picks") return modelPicks(rest)
   if (command === "tickets") return tickets(rest)
-  if (command === "reset") return reset(rest)
-  if (command === "sandbox" && rest[0] === "ensure" && rest.length === 1) {
-    return sandboxEnsure()
+  const host = hostCommand(args)
+  if (host === undefined) {
+    console.error(usage)
+    return 1
   }
-  if (command === "sandbox" && rest[0] === "build") {
-    return sandboxBuild(rest.slice(1))
+  if (!hasPackages()) {
+    console.error(
+      `agents ${command} needs the npm packages of the service's own install, and this install has none. Run it on the service host. Here, only "agents runs" and "agents tickets" work.`,
+    )
+    return 1
   }
-  if (command === "dev" && none) return dev().then(() => null)
-  console.error(usage)
-  return 1
+  return host()
 }
 
 if (import.meta.main) {
