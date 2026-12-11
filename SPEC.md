@@ -410,7 +410,7 @@ Screens:
 
 | Screen | Content |
 |---|---|
-| Home | "Tickets": each approved list as a graph of its open tickets from left to right by dependency, and each list that waits with Approve and Deny. "Activity": the 5 newest runs, with a link to all runs. "Fleet": one tile for each agent, with its state, recent runs and average cost. "Today": runs, cost, failed runs and the next slot |
+| Home | "Tickets": each approved list as a graph of its open tickets from left to right by dependency, and each list that waits as a graph with dashed nodes. A node that needs the owner has a yellow border and opens a strip under its graph, with Approve and Deny, the answers of a blocker question, or Retry and Release. "Activity": the 5 newest runs, with a link to all runs. "Fleet": one tile for each agent, with its state, recent runs and average cost. "Today": runs, cost, failed runs and the next slot |
 | Runs | The run feed of all agents, with an agent column and the same filters as the agent page |
 | Schedule | "Up next": each schedule with its countdown, the cron in words, pause, skip and run now. The missed slots |
 | Machine | Hero cards for CPU, memory and live runs. Small cards for disk, Postgres, the queue, uptime and the version. Each card has a 24 h sparkline |

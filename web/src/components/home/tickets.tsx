@@ -1,19 +1,27 @@
 // The Tickets section of the home screen: each approved list as a graph of
 // its open tickets, from left to right by dependency. The nodes share the
-// width of the pane, so the graph never scrolls sideways. A list that waits
-// for an answer keeps its card with Approve and Deny.
+// width of the pane, so the graph never scrolls sideways. A node that needs
+// the owner is a button: it opens a strip under its graph, with the answers.
 import { Link } from "@tanstack/react-router"
+import { XIcon } from "lucide-react"
 import * as React from "react"
 
 import { useSuspenseTickets } from "@/api/queries"
+import { modelLabel } from "@/api/run-pick"
 import {
+  COLUMN_GAP,
   columnCount,
   ticketGraph,
   type GraphNode,
   type NodeMark,
   type TicketGraph,
 } from "@/api/ticket-graph"
-import { issueUrl, showTickets, ticketsModel } from "@/api/tickets-view"
+import {
+  issueUrl,
+  showTickets,
+  ticketsModel,
+  type StatusLink,
+} from "@/api/tickets-view"
 import { liveDur } from "@/api/view"
 import {
   Dot,
@@ -23,12 +31,17 @@ import {
 } from "@/components/home/parts"
 import { SectionLabel } from "@/components/page"
 import {
+  ApproveBar,
+  HumanActions,
   ListQuestions,
-  ListReviews,
-  PendingList,
+  OldBranches,
+  PendingRow,
+  QuestionBody,
   RelationProvider,
   ticketTargetId,
   useCard,
+  useModelPicks,
+  usePick,
   useWidth,
 } from "@/components/tickets-card"
 import { useMinute } from "@/hooks/use-minute"
@@ -135,15 +148,75 @@ function edgePath(a: Box, b: Box, gapY: number): string {
   return line + head
 }
 
+/**
+ * The line from the open node `a` to the top border of its strip at `stripY`.
+ * With no node under it, the line drops straight. With one, it turns in the
+ * gap under the node and runs down the middle of the gap beside its column.
+ */
+function linkPath(a: Box, boxes: Box[], stripY: number): string {
+  const x = row(a.x + a.w / 2)
+  const y0 = a.y + a.h
+  const under = boxes.some((b) => b.y > a.y && b.x < x && x < b.x + b.w)
+  const right = boxes.some((b) => b.x > a.x + a.w)
+  const gap = COLUMN_GAP / 2
+  if (!under || (!right && a.x < gap)) {
+    return `M${px(x)} ${px(y0)}V${px(stripY)}`
+  }
+  const gx = row(right ? a.x + a.w + gap : a.x - gap)
+  const side = gx > x ? 1 : -1
+  const turn = row(y0 + 8)
+  const r = 6
+  return (
+    `M${px(x)} ${px(y0)}V${px(turn - r)}Q${px(x)} ${px(turn)} ${px(x + side * r)} ${px(turn)}` +
+    `H${px(gx - side * r)}Q${px(gx)} ${px(turn)} ${px(gx)} ${px(turn + r)}V${px(stripY)}`
+  )
+}
+
+/** What is open: the thing that waits, its list, and the node that opened it. */
+type OpenItem = { list: string; item: string; n: number }
+
+type OpenState = {
+  open: OpenItem | null
+  /** True when a click opened the strip, so it comes in with a short move. */
+  moved: boolean
+  toggle: (next: OpenItem, byPointer: boolean) => void
+  close: () => void
+}
+const OpenContext = React.createContext<OpenState | null>(null)
+
+function useOpen(): OpenState {
+  const state = React.use(OpenContext)
+  if (!state) throw new Error("no open state")
+  return state
+}
+
+/** What a list adds to a node: the pick of a ticket that waits for approval. */
+type Decorate = (n: number) => { note: string; out: boolean }
+
 /** The duration of a run that works now. Only this text redraws each second. */
 function RunTimer({ since }: { since: number }) {
   return <>{liveDur(since, Math.max(since, useNow()))}</>
 }
 
-function Node({ node, block }: { node: GraphNode; block: number }) {
-  const { scope } = useCard()
+function Node({
+  node,
+  block,
+  decorate,
+}: {
+  node: GraphNode
+  block: number
+  decorate?: Decorate
+}) {
+  const { scope, model } = useCard()
+  const { open, toggle } = useOpen()
   const mark = markDot[node.mark]
   const running = node.mark === "running"
+  const needs = node.mark === "attn"
+  const extra = decorate?.(node.n)
+  const selected =
+    node.item !== null &&
+    open?.list === model.list.id &&
+    open.item === node.item
   const name = `#${node.n} ${node.title}`
   const props = {
     id: ticketTargetId(scope, node.n),
@@ -158,15 +231,26 @@ function Node({ node, block }: { node: GraphNode; block: number }) {
       .join("\n"),
     className: cn(
       cardLink,
-      "relative block min-w-0 px-3.5 pt-3 pb-3.25",
+      "relative block w-full min-w-0 px-3.5 pt-3 pb-3.25 text-left",
       // The node of the run is a node like the others, one border step up.
       running && "border-border-strong pointer-fine:hover:border-border-hover",
+      // A node that needs the owner has the border of its dot. A list that
+      // waits for approval is not a plan yet, so its border is dashed.
+      needs && "border-attn-dot pointer-fine:hover:border-attn-dot",
+      needs && node.item === "approval" && "border-dashed",
+      // The open node and its strip share one border.
+      selected &&
+        "border-solid border-foreground pointer-fine:hover:border-foreground",
     ),
   }
   const body = (
     <>
       <span className="flex h-4 items-center gap-2 text-xs leading-4 text-muted-foreground">
-        <Dot kind={mark.kind} label={mark.label} />
+        <Dot
+          kind={mark.kind}
+          label={mark.label}
+          className={cn(needs && !selected && "ping-dot")}
+        />
         <span className="flex-none font-mono num">#{node.n}</span>
         {running && node.run && node.run.since !== null ? (
           // The timer comes first and the row fills from the right, so in a
@@ -181,13 +265,15 @@ function Node({ node, block }: { node: GraphNode; block: number }) {
             </span>
           </span>
         ) : (
-          <span className="ml-auto min-w-0 truncate num">{node.note}</span>
+          <span className="ml-auto min-w-0 truncate num">
+            {extra?.note ?? node.note}
+          </span>
         )}
       </span>
       <span
         className={cn(
           "mt-2 line-clamp-2 text-ui leading-4.5",
-          node.mark === "blocked" && "text-muted-foreground",
+          (node.mark === "blocked" || extra?.out) && "text-muted-foreground",
           running && "font-medium",
         )}
       >
@@ -195,6 +281,21 @@ function Node({ node, block }: { node: GraphNode; block: number }) {
       </span>
     </>
   )
+  if (node.item !== null) {
+    const item = node.item
+    return (
+      <button
+        type="button"
+        aria-expanded={selected}
+        onClick={(e) =>
+          toggle({ list: model.list.id, item, n: node.n }, e.detail > 0)
+        }
+        {...props}
+      >
+        {body}
+      </button>
+    )
+  }
   return "runId" in node.link ? (
     <Link to="/runs/$runId" params={{ runId: node.link.runId }} {...props}>
       {body}
@@ -209,19 +310,25 @@ function Node({ node, block }: { node: GraphNode; block: number }) {
 /**
  * The nodes of one list in a grid, and its edges in an SVG over the grid.
  * The edges come from the measured boxes of the nodes, after each layout:
- * a title can take one line or two, so a node has no fixed height.
+ * a title can take one line or two, so a node has no fixed height. The line
+ * from the open node `linked` to its strip comes from the same boxes.
  */
 function Graph({
   graph,
   columns,
   wrapped,
+  linked,
+  decorate,
 }: {
   graph: TicketGraph
   columns: number
   wrapped: boolean
+  linked: number | null
+  decorate?: Decorate
 }) {
   const grid = React.useRef<HTMLDivElement>(null)
   const [edges, setEdges] = React.useState("")
+  const [link, setLink] = React.useState("")
   // A new width or a loaded font draws this again, and the edges with it.
   useFontsReady()
   React.useLayoutEffect(() => {
@@ -253,8 +360,20 @@ function Graph({
         return edgePath(a, b, (under + (top.get(a.block + 1) ?? under)) / 2)
       })
       .join("")
-    // The same edges set nothing, so this does not draw in a loop.
+    const from = linked === null ? undefined : boxes.get(linked)
+    const strip = el.nextElementSibling
+    // The same paths set nothing, so this does not draw in a loop.
     setEdges(next)
+    setLink(
+      from && strip instanceof HTMLElement && "stripSlot" in strip.dataset
+        ? linkPath(
+            from,
+            [...boxes.values()],
+            // The offsets leave out the move of a strip that comes in.
+            strip.offsetTop - el.offsetTop,
+          )
+        : "",
+    )
   })
   return (
     <div
@@ -281,6 +400,13 @@ function Graph({
           className="stroke-border-strong"
           strokeWidth={1}
         />
+        <path
+          data-link=""
+          d={link}
+          fill="none"
+          className="stroke-foreground"
+          strokeWidth={1}
+        />
       </svg>
       {graph.columns.map((column, depth) => {
         const block = Math.floor(depth / columns)
@@ -296,7 +422,12 @@ function Graph({
             }
           >
             {column.map((node) => (
-              <Node key={node.n} node={node} block={block} />
+              <Node
+                key={node.n}
+                node={node}
+                block={block}
+                decorate={decorate}
+              />
             ))}
           </div>
         )
@@ -305,22 +436,135 @@ function Graph({
   )
 }
 
-/** One approved list: its head, its questions, its graph, and the tickets to review. */
-function Spec({
+const stripLink =
+  "rounded-sm num underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+
+/**
+ * The strip of the open node, in the page under its graph: what waits, and
+ * the answers. It takes the focus when it opens. Its border is the border of
+ * the open node, and a line of the graph joins the two.
+ */
+function Strip({
+  id,
+  label,
+  head,
+  link,
+  children,
+}: {
+  id?: string
+  label: string
+  head: React.ReactNode
+  link?: StatusLink
+  children: React.ReactNode
+}) {
+  const { moved, close } = useOpen()
+  const focus = React.useCallback((el: HTMLElement | null) => {
+    el?.focus({ preventScroll: true })
+  }, [])
+  return (
+    <section
+      ref={focus}
+      id={id}
+      data-strip=""
+      tabIndex={-1}
+      aria-label={label}
+      className={cn(
+        "rounded-lg border border-foreground bg-card px-3.5 pt-3 pb-3.5 outline-none",
+        moved && "strip-in",
+      )}
+    >
+      <div className="mb-2 flex h-4 items-center gap-2 text-xs leading-4 text-muted-foreground">
+        <Dot kind="warn" />
+        {head}
+        <span className="ml-auto flex items-center gap-3">
+          {link &&
+            ("runId" in link ? (
+              <Link
+                to="/runs/$runId"
+                params={{ runId: link.runId }}
+                className={stripLink}
+              >
+                {link.label}
+              </Link>
+            ) : (
+              <a
+                href={link.href}
+                target="_blank"
+                rel="noreferrer"
+                className={stripLink}
+              >
+                {link.label}
+              </a>
+            ))}
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={close}
+            className="-m-1 inline-flex size-6 items-center justify-center rounded-md outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <XIcon aria-hidden className="size-3.5" />
+          </button>
+        </span>
+      </div>
+      {children}
+    </section>
+  )
+}
+
+/** A ticket that needs the owner: the reason, the attempts, Retry and Release. */
+function Review({ node }: { node: GraphNode }) {
+  const { model } = useCard()
+  const t = model.ticket(node.n)
+  return (
+    <Strip
+      label={`Ticket #${node.n} needs you`}
+      head={
+        <>
+          <span className="font-mono num">#{node.n}</span>
+          <span>Needs you</span>
+        </>
+      }
+      link={node.link}
+    >
+      <p className="text-ui leading-4.5 font-medium">{node.title}</p>
+      {t.claim?.reason && (
+        <p className="mt-1 text-ui leading-5">{t.claim.reason}</p>
+      )}
+      <OldBranches t={t} className="mt-2.5 border-t pt-2.5" />
+      <HumanActions t={t} className="mt-3" />
+    </Strip>
+  )
+}
+
+/** The node of this list that the owner opened, or null. */
+function useOpenNode(graph: TicketGraph): GraphNode | null {
+  const { model } = useCard()
+  const { open } = useOpen()
+  if (open?.list !== model.list.id) return null
+  return graph.columns.flat().find((node) => node.n === open.n) ?? null
+}
+
+/** The frame of one list: its head, its graph, and the strip of its open node. */
+function SpecFrame({
   graph,
   columns,
   wrapped,
+  state,
+  decorate,
+  children,
 }: {
   graph: TicketGraph
   columns: number
   wrapped: boolean
+  /** The state of the list, after the link to its spec. */
+  state: React.ReactNode
+  decorate?: Decorate
+  /** The strip of the open node of this list. */
+  children: React.ReactNode
 }) {
   const { model } = useCard()
   const { list } = model
-  const done = list.tickets.filter(
-    (t) => t.cancelledAt === null && t.claim?.state === "done",
-  ).length
-  const progress = `${done} of ${model.counted} done`
+  const node = useOpenNode(graph)
   return (
     <div id={`ticket-list-${list.id}`} data-list={list.id}>
       <div className="mb-3 flex items-center gap-2.5 pl-2 text-xs leading-4 whitespace-nowrap text-muted-foreground">
@@ -335,30 +579,139 @@ function Spec({
         >
           Spec #{list.specIssue}
         </a>
-        <span
-          role="img"
-          aria-label={progress}
-          className="h-1 w-12 flex-none overflow-hidden rounded-full bg-muted-foreground/20"
-        >
-          <span
-            className="block h-full w-(--done) rounded-full bg-foreground/70"
-            style={
-              {
-                "--done": `${model.counted === 0 ? 0 : (done / model.counted) * 100}%`,
-              } as React.CSSProperties
-            }
-          />
-        </span>
-        <span aria-hidden className="num">
-          {progress}
-        </span>
+        {state}
       </div>
-      <ListQuestions className="mb-4" />
+      <ListQuestions ids={graph.loose} className="mb-4" />
       {graph.columns.length > 0 && (
-        <Graph graph={graph} columns={columns} wrapped={wrapped} />
+        <Graph
+          graph={graph}
+          columns={columns}
+          wrapped={wrapped}
+          linked={node ? node.n : null}
+          decorate={decorate}
+        />
       )}
-      <ListReviews className="mt-4" />
+      {node && (
+        // The strip starts 16px under the graph, on the edges of its nodes.
+        <div data-strip-slot="" className={cn("mt-4", wrapped && "px-4")}>
+          {children}
+        </div>
+      )}
     </div>
+  )
+}
+
+type SpecProps = { graph: TicketGraph; columns: number; wrapped: boolean }
+
+/** One approved list: its progress, its graph, and the strip of a node that needs the owner. */
+function Spec(props: SpecProps) {
+  const { model } = useCard()
+  const { list } = model
+  const done = list.tickets.filter(
+    (t) => t.cancelledAt === null && t.claim?.state === "done",
+  ).length
+  const progress = `${done} of ${model.counted} done`
+  const node = useOpenNode(props.graph)
+  const q = model.questions.find(
+    (question) => node?.item === `question:${question.card.id}`,
+  )
+  return (
+    <SpecFrame
+      {...props}
+      state={
+        <>
+          <span
+            role="img"
+            aria-label={progress}
+            className="h-1 w-12 flex-none overflow-hidden rounded-full bg-muted-foreground/20"
+          >
+            <span
+              className="block h-full w-(--done) rounded-full bg-foreground/70"
+              style={
+                {
+                  "--done": `${model.counted === 0 ? 0 : (done / model.counted) * 100}%`,
+                } as React.CSSProperties
+              }
+            />
+          </span>
+          <span aria-hidden className="num">
+            {progress}
+          </span>
+        </>
+      }
+    >
+      {node &&
+        (q ? (
+          <Strip
+            id={`ticket-card-${q.card.id}`}
+            label={q.headline}
+            head={
+              <>
+                <span className="font-mono num">#{q.blocker}</span>
+                <span>Needs you</span>
+              </>
+            }
+          >
+            <QuestionBody q={q} />
+          </Strip>
+        ) : (
+          <Review node={node} />
+        ))}
+    </SpecFrame>
+  )
+}
+
+/**
+ * A list that waits for the owner's answer. Its tickets show as a graph, and
+ * each node opens the same strip, because one answer is for the whole list:
+ * each ticket with its pick and its summary, then Approve and Deny.
+ */
+function PendingSpec(props: SpecProps) {
+  const { model } = useCard()
+  const pick = usePick(model)
+  const picks = useModelPicks(model)
+  const open = useOpenNode(props.graph) !== null
+  return (
+    <SpecFrame
+      {...props}
+      state={
+        <span className="inline-flex items-center gap-1.5">
+          <Dot kind="warn" />
+          Not approved yet
+        </span>
+      }
+      decorate={(n) => {
+        const chosen = picks.chosen.get(n)
+        const out = pick.leftOut.has(n)
+        return {
+          out,
+          note: out
+            ? "left out"
+            : chosen
+              ? `${modelLabel(chosen.model)} · ${chosen.effort}`
+              : "",
+        }
+      }}
+    >
+      {open && (
+        <Strip
+          label={`Spec #${model.list.specIssue} waits for your approval`}
+          head={
+            <>
+              <span className="num">Spec #{model.list.specIssue}</span>
+              <span>Needs you</span>
+            </>
+          }
+        >
+          <div className="-mx-3.5 divide-y border-y">
+            {model.rows.map((node) => (
+              <PendingRow key={node.n} node={node} pick={pick} picks={picks} />
+            ))}
+          </div>
+          <ApproveBar pick={pick} picks={picks} className="mt-3" />
+        </Strip>
+      )}
+    </SpecFrame>
   )
 }
 
@@ -391,66 +744,131 @@ export function TicketsSection({ className }: { className?: string }) {
         : (false satisfies TicketsBox),
     )
   })
-  if (!showTickets(data)) return null
-  const models = ticketsModel(data, now)
+  const models = showTickets(data) ? ticketsModel(data, now) : []
   const graphOf = new Map(
-    models.flatMap((model) =>
-      model.list.state === "pending"
-        ? []
-        : [[model.list.id, ticketGraph(model)] as const],
-    ),
+    models.map((model) => [model.list.id, ticketGraph(model)] as const),
   )
   const graphs = [...graphOf.values()]
   const nodes = graphs.flatMap((graph) => graph.columns.flat())
-  const open =
-    nodes.length +
-    models.reduce(
-      (sum, model) =>
-        sum + (model.list.state === "pending" ? model.counted : 0),
-      0,
+  // Each thing that waits on the owner, in the order of the page. The first
+  // node of a thing stands for it.
+  const waiting: OpenItem[] = []
+  for (const [list, graph] of graphOf) {
+    for (const node of graph.columns.flat()) {
+      const item = node.item
+      if (
+        item !== null &&
+        !waiting.some((w) => w.list === list && w.item === item)
+      )
+        waiting.push({ list, item, n: node.n })
+    }
+  }
+  const same = (a: OpenItem) => (b: OpenItem) =>
+    a.list === b.list && a.item === b.item
+  // A link to a blocker card opens the strip of its node.
+  const hashed = () =>
+    waiting.find(
+      (w) =>
+        `#ticket-card-${w.item.replace("question:", "")}` === location.hash,
+    ) ?? null
+  const [picked, setPicked] = React.useState<OpenItem | null>(hashed)
+  const [moved, setMoved] = React.useState(false)
+  // A thing that the owner answered waits no more, so its strip goes.
+  const shown = picked && waiting.some(same(picked)) ? picked : null
+  const nodeOf = (item: OpenItem) =>
+    section.current?.querySelector<HTMLElement>(
+      `[data-list="${CSS.escape(item.list)}"] [data-ticket="${item.n}"]`,
     )
+  const close = () => {
+    if (shown) nodeOf(shown)?.focus()
+    setPicked(null)
+  }
+  const toggle = (next: OpenItem, byPointer: boolean) => {
+    setMoved(byPointer && shown === null)
+    setPicked(shown && same(shown)(next) ? null : next)
+  }
+  React.useEffect(() => {
+    const el = section.current
+    if (!el) return undefined
+    const onHash = () => {
+      const next = hashed()
+      if (next) {
+        setMoved(false)
+        setPicked(next)
+      }
+    }
+    // Escape closes the strip. On a node or on the strip itself, the arrow
+    // keys go to the next thing that waits. A field or a menu keeps its keys.
+    const onKey = (e: KeyboardEvent) => {
+      if (!shown || !(e.target instanceof HTMLElement)) return
+      if (e.key === "Escape") {
+        close()
+        return
+      }
+      const step =
+        e.key === "ArrowDown" || e.key === "ArrowRight"
+          ? 1
+          : e.key === "ArrowUp" || e.key === "ArrowLeft"
+            ? -1
+            : 0
+      const onNode = "ticket" in e.target.dataset || "strip" in e.target.dataset
+      if (step === 0 || !onNode || waiting.length < 2) return
+      e.preventDefault()
+      const at = waiting.findIndex(same(shown))
+      setMoved(false)
+      setPicked(waiting[(at + step + waiting.length) % waiting.length] ?? null)
+    }
+    window.addEventListener("hashchange", onHash)
+    el.addEventListener("keydown", onKey)
+    return () => {
+      window.removeEventListener("hashchange", onHash)
+      el.removeEventListener("keydown", onKey)
+    }
+  })
+  if (models.length === 0) return null
+  const open = nodes.length
   const depth = Math.max(0, ...graphs.map((graph) => graph.columns.length))
   const { columns, wrapped } = columnCount(width, depth)
   const marks = new Set(nodes.map((node) => node.mark))
   return (
-    <section ref={section} data-section="tickets" className={className}>
-      <SectionLabel className={sectionLabel}>
-        Tickets <span className="font-normal num">{open} open</span>
-      </SectionLabel>
-      {/* 40px between two lists, with one hairline in the middle. */}
-      <div
-        ref={box}
-        className="mt-3 [&>*+*]:mt-5 [&>*+*]:border-t [&>*+*]:pt-5"
-      >
-        {models.map((model) => {
-          const graph = graphOf.get(model.list.id)
-          return (
-            <RelationProvider key={model.list.id} model={model} phone={phone}>
-              {graph ? (
-                <Spec graph={graph} columns={columns} wrapped={wrapped} />
-              ) : (
-                <PendingList />
-              )}
-            </RelationProvider>
-          )
-        })}
-      </div>
-      {nodes.length > 0 && (
-        <p className="mt-6 flex flex-wrap gap-x-4 gap-y-1 pl-2 text-xs leading-4 text-muted-foreground">
-          {[...legendBase, ...legendMore.filter((m) => marks.has(m))].map(
-            (mark) => (
-              <span key={mark} className="inline-flex items-center gap-1.5">
-                {/* The legend holds still: the dot of a run pulses only on its node. */}
-                <Dot
-                  kind={mark === "running" ? "live" : markDot[mark].kind}
-                  className={cn(mark === "running" && "animate-none")}
-                />
-                {legendWord[mark]}
-              </span>
-            ),
-          )}
-        </p>
-      )}
-    </section>
+    <OpenContext value={{ open: shown, moved, toggle, close }}>
+      <section ref={section} data-section="tickets" className={className}>
+        <SectionLabel className={sectionLabel}>
+          Tickets <span className="font-normal num">{open} open</span>
+        </SectionLabel>
+        {/* 40px between two lists, with one hairline in the middle. */}
+        <div
+          ref={box}
+          className="mt-3 [&>*+*]:mt-5 [&>*+*]:border-t [&>*+*]:pt-5"
+        >
+          {models.map((model) => {
+            const graph = graphOf.get(model.list.id)
+            if (!graph) return null
+            const SpecOf = model.list.state === "pending" ? PendingSpec : Spec
+            return (
+              <RelationProvider key={model.list.id} model={model} phone={phone}>
+                <SpecOf graph={graph} columns={columns} wrapped={wrapped} />
+              </RelationProvider>
+            )
+          })}
+        </div>
+        {nodes.length > 0 && (
+          <p className="mt-6 flex flex-wrap gap-x-4 gap-y-1 pl-2 text-xs leading-4 text-muted-foreground">
+            {[...legendBase, ...legendMore.filter((m) => marks.has(m))].map(
+              (mark) => (
+                <span key={mark} className="inline-flex items-center gap-1.5">
+                  {/* The legend holds still: the dot of a run pulses only on its node. */}
+                  <Dot
+                    kind={mark === "running" ? "live" : markDot[mark].kind}
+                    className={cn(mark === "running" && "animate-none")}
+                  />
+                  {legendWord[mark]}
+                </span>
+              ),
+            )}
+          </p>
+        )}
+      </section>
+    </OpenContext>
   )
 }

@@ -27,6 +27,12 @@ export type GraphNode = {
   run: { number: number; agentId: string; since: number | null } | null
   /** Where the node goes: the run, the pull request, or the issue on GitHub. */
   link: StatusLink
+  /**
+   * What the owner opens from the node, or null when the node is a link:
+   * "review" for a ticket that needs the owner, "question:<card>" for a
+   * blocker question, "approval" for a list that waits for an answer.
+   */
+  item: string | null
 }
 
 export type TicketGraph = {
@@ -34,6 +40,8 @@ export type TicketGraph = {
   columns: GraphNode[][]
   /** Blocker first. A blocker that another path already implies has no edge. */
   edges: [from: number, to: number][]
+  /** The ids of the blocker cards that no node of the graph can show. */
+  loose: string[]
 }
 
 /** A ticket with one of these states is over, so the graph leaves it out. */
@@ -117,19 +125,51 @@ function nodeOf(model: ListModel, n: number): GraphNode | null {
       label: `#${n}`,
       href: issueUrl(model.list.repository, n),
     },
+    item: status.kind === "human" ? `review:${n}` : null,
+  }
+}
+
+/** A ticket of a list that waits for an answer. No ticket has a state yet. */
+function pendingNode(model: ListModel, n: number): GraphNode {
+  const t = model.ticket(n)
+  return {
+    n,
+    title: t.title,
+    kind: "waiting",
+    mark: "attn",
+    note: "",
+    detail: "Waits for your approval",
+    run: null,
+    link: { label: `#${n}`, href: issueUrl(model.list.repository, n) },
+    item: "approval",
   }
 }
 
 /**
- * The open tickets of an approved list as a graph. A ticket sits one column
- * after its last open blocker, so a ticket whose blockers are all done starts
- * in the first column. A pending list has no states, so it has no graph.
+ * The open tickets of a list as a graph. A ticket sits one column after its
+ * last open blocker, so a ticket whose blockers are all done starts in the
+ * first column. A list that waits for an answer shows each of its tickets.
+ * A blocker question opens from the node of its blocker, or from the first
+ * ticket that waits on it when the blocker is not in the graph.
  */
 export function ticketGraph(model: ListModel): TicketGraph {
   const nodes = new Map<number, GraphNode>()
+  const pending = model.statuses === null
   for (const n of model.numbers) {
-    const node = nodeOf(model, n)
+    const node = pending ? pendingNode(model, n) : nodeOf(model, n)
     if (node) nodes.set(n, node)
+  }
+  const loose: string[] = []
+  for (const q of model.questions) {
+    // A blocker of another repository is not a ticket of this list.
+    const own = sameRepository(q.card.blocker.repository, model.list.repository)
+    const host = [...(own ? [q.blocker] : []), ...q.card.dependents]
+      .map((n) => nodes.get(n))
+      .find((node) => node !== undefined && node.item === null)
+    if (host) {
+      host.item = `question:${q.card.id}`
+      host.mark = "attn"
+    } else loose.push(q.card.id)
   }
   const shown = [...nodes.keys()]
   const parents = new Map(
@@ -200,7 +240,7 @@ export function ticketGraph(model: ListModel): TicketGraph {
       if (!implied) edges.push([p, n])
     }
   }
-  return { columns, edges }
+  return { columns, edges, loose }
 }
 
 /** The narrowest node that still reads: a chain that needs less wraps. */

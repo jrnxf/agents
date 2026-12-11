@@ -5,6 +5,7 @@ import { listModel } from "./tickets-view"
 
 import type {
   ApiTicket,
+  ApiTicketCard,
   ApiTicketClaim,
   ApiTicketList,
 } from "@platform/http/api-types"
@@ -69,7 +70,28 @@ function ticket(
   }
 }
 
-function graphOf(tickets: ApiTicket[]) {
+function card(blocker: number, dependents: number[]): ApiTicketCard {
+  return {
+    id: "card-1",
+    listId: "list-1",
+    repository: "example/app",
+    blocker: { repository: "example/app", number: blocker },
+    closeReason: "not_planned",
+    state: "pending",
+    version: 1,
+    answer: null,
+    note: null,
+    answeredAt: null,
+    createdAt: "2026-11-27T14:00:00Z",
+    dependents,
+  }
+}
+
+function graphOf(
+  tickets: ApiTicket[],
+  over: Partial<ApiTicketList> = {},
+  cards: ApiTicketCard[] = [],
+) {
   const list: ApiTicketList = {
     id: "list-1",
     repository: "example/app",
@@ -84,14 +106,44 @@ function graphOf(tickets: ApiTicket[]) {
     closedAt: null,
     specClose: null,
     tickets,
+    ...over,
   }
-  return ticketGraph(listModel(list, [], null, now))
+  return ticketGraph(listModel(list, cards, null, now))
 }
 
 const shape = (graph: ReturnType<typeof graphOf>) =>
   graph.columns.map((column) => column.map((node) => node.n))
 
 describe("ticketGraph", () => {
+  test("each ticket of a list that waits for an answer opens the approval", () => {
+    const graph = graphOf([ticket(1), ticket(2, [1])], {
+      state: "pending",
+      answeredAt: null,
+    })
+    expect(shape(graph)).toEqual([[1], [2]])
+    expect(graph.columns.flat().map((node) => node.item)).toEqual([
+      "approval",
+      "approval",
+    ])
+  })
+
+  test("a blocker question opens from a ticket that waits when its blocker left the graph", () => {
+    const tickets = [
+      ticket(1, [], { claim: claim(1, "done") }),
+      ticket(2, [1], { claim: claim(2, "needs_human") }),
+      ticket(3, [7]),
+    ]
+    const graph = graphOf(tickets, {}, [card(7, [3])])
+    const items = new Map(
+      graph.columns.flat().map((node) => [node.n, node.item]),
+    )
+    expect(items.get(2)).toBe("review:2")
+    expect(items.get(3)).toBe("question:card-1")
+    expect(graph.loose).toEqual([])
+    // The only ticket that waits has its review, so the question has no node.
+    expect(graphOf(tickets, {}, [card(7, [2])]).loose).toEqual(["card-1"])
+  })
+
   test("a ticket whose blocker is done starts in the first column", () => {
     const graph = graphOf([
       ticket(1, [], { claim: claim(1, "done") }),
