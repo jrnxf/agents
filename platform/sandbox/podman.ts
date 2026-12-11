@@ -81,6 +81,7 @@ import {
   type CommandStatus,
   type Sandbox,
   type SandboxEntry,
+  type SandboxPoolCounts,
   type SandboxSpec,
   type SkillSetFile,
 } from "./types"
@@ -413,18 +414,27 @@ async function cgroupBytes(path: string): Promise<number | null> {
   return found === undefined ? null : Number(found)
 }
 
-/**
- * The times that the pool reached its own limit (`oom` of
- * memory.events.local: a kill at the limit of a container below it does
- * not count), or null when `dir` is not a pool.
- */
-async function poolOoms(dir: string, slice: string): Promise<number | null> {
+/** The OOM counts of the pool in `dir`, or null when `dir` is not a pool. */
+async function poolCounts(
+  dir: string,
+  slice: string,
+): Promise<SandboxPoolCounts | null> {
   if (basename(dir) !== slice) return null
-  const events = await readFile(join(dir, "memory.events.local"), "utf8").catch(
-    () => "",
-  )
-  const found = /^oom (\d+)$/m.exec(events)?.[1]
-  return found === undefined ? null : Number(found)
+  const read = (file: string) =>
+    readFile(join(dir, file), "utf8").catch(() => "")
+  const count = (text: string, key: string) => {
+    const found = new RegExp(`^${key} (\\d+)$`, "m").exec(text)?.[1]
+    return found === undefined ? null : Number(found)
+  }
+  const [local, tree] = await Promise.all([
+    read("memory.events.local"),
+    read("memory.events"),
+  ])
+  const ooms = count(local, "oom")
+  const treeOoms = count(tree, "oom")
+  const treeKills = count(tree, "oom_kill")
+  if (ooms === null || treeOoms === null || treeKills === null) return null
+  return { ooms, treeOoms, treeKills }
 }
 
 // The JSON list that a `podman ... ls --format json` prints, empty for no output.
@@ -697,6 +707,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     },
 
     async start(runId) {
+      // A reboot drops the limit of the pool, and a start of a container
+      // makes the slice again with none.
+      await pool()
       await ok(runId, ["start", sandboxName(runId)])
     },
 
@@ -1091,7 +1104,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       return {
         oomKills: Number(kills),
         ooms: Number(ooms),
-        poolOoms: await poolOoms(dirname(dir), poolSlice(instance)),
+        pool: await poolCounts(dirname(dir), poolSlice(instance)),
         peakBytes: await cgroupBytes(join(dir, "memory.peak")),
         limitBytes: await cgroupBytes(join(dir, "memory.max")),
       }

@@ -1402,7 +1402,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const base = (await memoryBaselines.get(runId)) ?? {
       oomKills: 0,
       ooms: 0,
-      poolOoms: null,
+      pool: null,
     }
     if (memory.oomKills <= base.oomKills) return undefined
     // A read at a tool result that is not the baseline yet still counts
@@ -1411,10 +1411,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     const latest = memoryCandidates.get(runId)?.memory
     const since =
       latest !== undefined && latest.oomKills < memory.oomKills ? latest : base
+    // The pool counts the events of all its runs. It names the kill only
+    // when it reached its own limit, and each kill in it since came from a
+    // limit (one kill at most each). A kill by the host has no limit event,
+    // so then the kill stays "host".
+    const now = memory.pool
+    const then = since.pool
     const pool =
-      memory.poolOoms !== null &&
-      since.poolOoms !== null &&
-      memory.poolOoms > since.poolOoms
+      now !== null &&
+      then !== null &&
+      now.ooms > then.ooms &&
+      now.treeKills - then.treeKills <= now.treeOoms - then.treeOoms
     return {
       scope: memory.ooms > since.ooms ? "run" : pool ? "pool" : "host",
       peakMb:

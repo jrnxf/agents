@@ -653,11 +653,11 @@ describe("a run whose claude runs in its sandbox", () => {
   const memory = (
     oomKills: number,
     ooms: number,
-    poolOoms: number | null = null,
+    pool: SandboxMemory["pool"] = null,
   ): SandboxMemory => ({
     oomKills,
     ooms,
-    poolOoms,
+    pool,
     peakBytes: 900 * 1024 * 1024,
     limitBytes: 1024 * 1024 * 1024,
   })
@@ -730,7 +730,11 @@ describe("a run whose claude runs in its sandbox", () => {
   test("a pool memory kill names the pool, not the host", async () => {
     const { executor, killed } = memoryKills()
 
-    const run = await killed(memory(1, 0, 3), memory(0, 0, 2))
+    // The pool reached its limit once, and that one time killed claude.
+    const run = await killed(
+      memory(1, 0, { ooms: 3, treeOoms: 5, treeKills: 5 }),
+      memory(0, 0, { ooms: 2, treeOoms: 4, treeKills: 4 }),
+    )
     expect(run?.failureMessage).toContain("memory pool of 8192 MB")
     expect(run?.failureCause).toMatchObject({
       layer: "sandbox",
@@ -739,6 +743,13 @@ describe("a run whose claude runs in its sandbox", () => {
         { limit: "run_memory", held: false, used: 900, max: memoryMb },
       ],
     })
+    // The pool killed a command of another run, and then the host killed
+    // claude: one kill more than the limits explain.
+    const host = await killed(
+      memory(1, 0, { ooms: 3, treeOoms: 5, treeKills: 6 }),
+      memory(0, 0, { ooms: 2, treeOoms: 4, treeKills: 4 }),
+    )
+    expect(host?.failureMessage).toContain("host ran out of memory")
     await executor.close()
   })
 
