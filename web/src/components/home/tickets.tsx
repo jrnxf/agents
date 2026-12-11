@@ -61,6 +61,7 @@ export type TicketsBox = { width: number; height: number } | false
 const markDot: Record<NodeMark, { kind: DotKind; label: string }> = {
   ready: { kind: "solid", label: "Ready" },
   blocked: { kind: "ring", label: "Blocked" },
+  queued: { kind: "queued", label: "Queued" },
   running: { kind: "live", label: "Running" },
   pr: { kind: "grey", label: "Pull request open" },
   attn: { kind: "warn", label: "Needs you" },
@@ -756,10 +757,11 @@ function PendingSpec(props: SpecProps) {
 }
 
 const legendBase: NodeMark[] = ["ready", "blocked", "running"]
-const legendMore: NodeMark[] = ["pr", "attn"]
+const legendMore: NodeMark[] = ["queued", "pr", "attn"]
 const legendWord: Record<NodeMark, string> = {
   ready: "Ready",
   blocked: "Blocked",
+  queued: "Queued",
   running: "Running",
   pr: "PR open",
   attn: "Needs you",
