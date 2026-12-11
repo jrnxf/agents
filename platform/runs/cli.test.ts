@@ -131,6 +131,31 @@ describe("the runs command", () => {
     expect((await run("cancel", created.id)).code).toBe(0)
   })
 
+  // The bug: the owner approves, a session follows the run again at once,
+  // and watch says that the run still waits, as the run resumes a moment
+  // after the answer.
+  test("watch right after an approval follows the run on", async () => {
+    const started = await run("start", "ask-agent", "--wait", "--json")
+    const lines = started.out.split("\n").map((line) => JSON.parse(line))
+    const { run: created } = lines[0] as RunResponse
+    const approval = lines.find(
+      (line: { type?: string }) => line.type === "approval",
+    ) as { id: string }
+    const origin = `http://127.0.0.1:${server.port}`
+    const answered = await fetch(`${origin}/api/approvals/${approval.id}`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ decision: "approve" }),
+    })
+    expect(answered.status).toBe(200)
+
+    const watched = await run("watch", created.id, "--json")
+
+    expect(JSON.parse(watched.out.split("\n").at(-1) ?? "")).toMatchObject({
+      type: "end",
+    })
+  })
+
   // The bug: a command with a bad flag fails, but its run started.
   test("a bad --timeout starts no run", async () => {
     const count = async () =>
