@@ -219,8 +219,9 @@ describe("ticketGraph", () => {
 })
 
 describe("columnCount", () => {
-  test("a short graph keeps three columns, so a node is not a wide band", () => {
-    expect(columnCount(932, 1)).toEqual({ columns: 3, wrapped: false })
+  test("a short graph takes one column per depth, so its nodes fill the width", () => {
+    expect(columnCount(932, 1)).toEqual({ columns: 1, wrapped: false })
+    expect(columnCount(932, 2)).toEqual({ columns: 2, wrapped: false })
   })
 
   test("a chain that would need nodes under the minimum wraps", () => {

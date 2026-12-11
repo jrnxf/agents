@@ -259,23 +259,20 @@ export const NODE_MIN = 170
 export const COLUMN_GAP = 48
 /** The space on each side of a wrapped graph, where a return edge turns. The grid sets it as px-4. */
 export const WRAP_PAD = 16
-/** A short graph keeps this many columns, so a node is never a wide band. */
-const MIN_COLUMNS = 3
-
 /** The columns of the least node width that fit in `width`. */
 const fit = (width: number) =>
   Math.max(1, Math.floor((width + COLUMN_GAP) / (NODE_MIN + COLUMN_GAP)))
 
 /**
- * How many columns fit in `width`. All graphs of the section share the count,
- * so their nodes have one width. `depth` is the deepest graph. A graph with
- * more columns than fit wraps to a second row.
+ * How many columns a graph of `depth` columns takes in `width`. A graph takes
+ * one column for each depth, so its nodes fill the width. A graph with more
+ * columns than fit wraps to a second row.
  */
 export function columnCount(
   width: number,
   depth: number,
 ): { columns: number; wrapped: boolean } {
-  const want = Math.max(depth, MIN_COLUMNS)
+  const want = Math.max(depth, 1)
   const columns = Math.min(want, fit(width))
   if (columns >= depth) return { columns, wrapped: false }
   return { columns: Math.min(want, fit(width - 2 * WRAP_PAD)), wrapped: true }
