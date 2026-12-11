@@ -536,6 +536,11 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`,
       expect(big.exitCode).not.toBe(0)
       expect(big.timedOut).toBe(false)
       expect(big.output).not.toContain("kept=")
+      // Bug: the service cannot tell a kill at the memory limit from another
+      // kill, so the run says only "exited with code 137".
+      const memory = await sandbox.memory(runId)
+      expect(memory.oomKills).toBeGreaterThan(0)
+      expect(memory.peakBytes).toBeGreaterThan(200 * 1024 * 1024)
 
       const small = await runToEnd(
         sandbox,
@@ -546,6 +551,33 @@ echo "matches=$n"; ls -d '${hostDir}' 2>&1; echo "user=$(id -u)"`,
       if (small.state === "ended")
         expect(small.output).toContain("kept=41943040")
       await expect(stat(stray)).rejects.toThrow()
+    },
+    TIMEOUT_MS,
+  )
+
+  // Bug: at the memory limit the kernel kills `claude`, the largest process,
+  // and not the command that took the memory, so the whole run fails.
+  test(
+    "at the memory limit the kernel kills a command of the Bash prefix, not a larger process beside it",
+    async () => {
+      // The process beside it stands for `claude`: it holds 150 MiB of the
+      // 256 MiB, so it is larger than the command at the limit.
+      const status = await runToEnd(
+        sandbox,
+        runId,
+        `node -e 'const held = Buffer.alloc(150 * 1024 * 1024, 1); console.log("held", held.length); setTimeout(() => {}, 60000)' > /tmp/beside.log &
+beside=$!
+until grep -q held /tmp/beside.log; do sleep 0.1; done
+/usr/local/bin/live-output 'x=$(head -c 300m /dev/zero | tr "\\0" a); echo "kept=\${#x}"'
+echo "command=$?"
+kill -0 $beside && echo "beside=alive"
+kill $beside`,
+      )
+      expect(status.state).toBe("ended")
+      if (status.state !== "ended") return
+      expect(status.output).toContain("command=137")
+      expect(status.output).toContain("beside=alive")
+      expect(status.output).not.toContain("kept=")
     },
     TIMEOUT_MS,
   )

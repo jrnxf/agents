@@ -607,6 +607,49 @@ describe("a run whose claude runs in its sandbox", () => {
     await executor.close()
   })
 
+  // Bug: a run whose claude the kernel kills at the memory limit says only
+  // "exited with code 137", so the owner cannot tell that memory is the fix.
+  test("a run whose claude the kernel kills at the memory limit fails on that limit", async () => {
+    const { fake, sandbox, attaches } = spySandbox()
+    const executor = createExecutor({
+      db,
+      registry,
+      liveRunLimit: 4,
+      log: () => undefined,
+      sandbox,
+      mirrors: fakeMirrors().mirrors,
+      modelProxy: createFakeModelProxy(),
+      // A stream that never ends, so claude is live at its kill.
+      runner: createFakeRunner({
+        recordings: () => ({ start: "defer-allow.start" }),
+        fixtureDir,
+        delayMs: 60_000,
+        runTools: true,
+      }),
+    })
+    const killed = async (oomKills: number) => {
+      const { id } = await executor.submit({ agentId: coder.id, trigger })
+      await waitFor(async () => attaches(id).length === 1, "claude to start")
+      fake.setMemory(id, { oomKills, peakBytes: 900 * 1024 * 1024 })
+      fake.attaches(id)[0]?.process.exit(137)
+      await executor.idle()
+      return getRun(db, id)
+    }
+    const memoryMb = coder.workspace?.limits.memoryMb
+
+    const atLimit = await killed(1)
+    expect(atLimit?.failureMessage).toContain(`memory limit of ${memoryMb} MB`)
+    expect(atLimit?.failureCause).toMatchObject({
+      layer: "sandbox",
+      limits: [{ limit: "run_memory", held: true, used: 900, max: memoryMb }],
+    })
+    // A kill of claude with no kill by the kernel is not the limit.
+    const other = await killed(0)
+    expect(other?.state).toBe("failed")
+    expect(other?.failureCause?.limits).toEqual([])
+    await executor.close()
+  })
+
   // Bug: after a crash of the service, the old claude goes on beside the
   // new one, or the model does not learn that a command may have stopped.
   test("a recovery kills the old claude, then resumes its session with the sandbox prompt", async () => {
