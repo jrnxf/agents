@@ -469,8 +469,23 @@ export type SandboxNetworkEvent = {
   to: NetworkLevel
 }
 
+/**
+ * The agent showed a file of its sandbox to the owner with chat.show. The
+ * service stored the bytes as an attachment, and writes this from the host,
+ * as `sandbox`. It keeps the reference, never the bytes. The transcript
+ * shows the file at the call `toolUseId`.
+ */
+export type ChatShowEvent = {
+  type: "chat.show"
+  toolUseId: string
+  file: AttachmentRef
+  /** The caption of the call, or null for none. */
+  caption: string | null
+}
+
 /** A line that the service writes into the stream of a live run. */
 export type ServiceLineEvent =
+  | ChatShowEvent
   | ModelRefusalEvent
   | ModelSpendEvent
   | RateLimitSampleEvent
@@ -502,6 +517,7 @@ export type StoredEventBody =
   | ModelSpendEvent
   | SandboxEvent
   | SandboxNetworkEvent
+  | ChatShowEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }

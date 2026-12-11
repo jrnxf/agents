@@ -202,6 +202,11 @@ export function sandboxPromptLines(
     agent.tools.some((tool) => tool.name === "pr.open")
       ? "`git push` does not work. Commit your work, then call pr.open: it sends the commits of the run."
       : "`git push` does not work, and no tool of this run sends commits.",
+    ...(agent.tools.some((tool) => tool.name === "chat.show")
+      ? [
+          "When the owner asks to see something, such as a screenshot, a chart or a log, save it as a file under /work and show it with chat.show.",
+        ]
+      : []),
     hosts,
     `All the processes of the sandbox share ${workspace.limits.memoryMb} MB of memory, and the files in /tmp count in it. At that limit the kernel kills a command, and the command exits with code 137. Then run the heavy commands one at a time, not in parallel, and keep large files in /work.`,
     ...githubReadLines(agent),

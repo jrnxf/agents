@@ -11,15 +11,19 @@ import {
   keptSteerRefs,
   listAttachments,
   lockChatIn,
+  markShownIn,
   releaseAttachments,
+  shownBytesIn,
   toRef,
   unreadNoteRefs,
   type AttachmentRecord,
 } from "../db/attachments"
 import { inTransaction } from "../db/runs"
+import { ToolError, type ShownFile } from "../define"
 import { SandboxError, type Sandbox } from "../sandbox"
 import { attachmentLimits, formatBytes } from "./limits"
 import { ATTACHMENTS_DIR, cleanName, suffixed } from "./name"
+import { UploadError, type AttachmentStore } from "./store"
 
 import type { UUID } from "node:crypto"
 import type { PoolClient } from "pg"
@@ -31,7 +35,6 @@ import type {
   MessageAttachments,
   SteerMessage,
 } from "../runtime/runner"
-import type { AttachmentStore } from "./store"
 
 export type AttachmentFailure =
   /** A duplicate id, or ids that are not a list of uuids. */
@@ -123,6 +126,14 @@ export type Attachments = {
   forgetSteerFiles(steerId: string): void
   /** The image blocks of the uploads `ids` that the store still has, in order. */
   images(ids: readonly string[]): Promise<ImageBlock[]>
+  /**
+   * Stores a file that the call `toolUseId` of the run showed to the owner
+   * with chat.show. The store checks the limit of one image or one file,
+   * and this the limit of the files that a chat shows, after the lock of
+   * the chat. A refused file throws a ToolError with the reason and the
+   * limit, and leaves no file and no row.
+   */
+  show(run: MessageRun, file: ShownFile): Promise<AttachmentRecord>
 }
 
 export type AttachmentsDeps = {
@@ -337,7 +348,67 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
     forgetSteerFiles(steerId) {
       steerFiles.delete(steerId)
     },
+
+    show(run, file) {
+      const name = shownName(file.name)
+      const length = file.bytes.byteLength
+      const size = formatBytes(length)
+      if (length === 0) {
+        throw new ToolError(`${name} is empty, so it has nothing to show.`)
+      }
+      return inTransaction(db, async (client) => {
+        // The lock keeps two calls of one chat from passing one check.
+        await lockChatIn(client, run.id)
+        const shown = await shownBytesIn(client, run.id)
+        const limit = attachmentLimits.chatFileBytes
+        if (shown + length > limit) {
+          throw new ToolError(
+            `${name} (${size}) was not shown: the files that a chat shows can be at most ${formatBytes(limit)} in all, and this chat showed ${formatBytes(shown)}.`,
+          )
+        }
+        let record: AttachmentRecord
+        try {
+          record = await store.upload({
+            name,
+            length,
+            body: new ReadableStream({
+              start(controller) {
+                controller.enqueue(file.bytes)
+                controller.close()
+              },
+            }),
+            pixelLimit: false,
+          })
+        } catch (error) {
+          if (error instanceof UploadError) {
+            throw new ToolError(
+              `${name} (${size}) was not shown: ${error.message}`,
+            )
+          }
+          throw error
+        }
+        try {
+          return await markShownIn(client, record.id, {
+            runId: run.id,
+            toolUseId: file.toolUseId,
+          })
+        } catch (error) {
+          // The row stays unsent with no file, and the sweep of unsent
+          // uploads removes it.
+          await store.remove([record.id])
+          throw error
+        }
+      })
+    },
   }
+}
+
+// The last part of the path, as the upload route takes a name: at most 255
+// characters, with no control character.
+function shownName(raw: string): string {
+  const last = raw.split("/").findLast((part) => part !== "") ?? ""
+  const clean = Array.from(last.replace(/\p{Cc}/gu, "_")).slice(0, 255)
+  return clean.length === 0 ? "file" : clean.join("")
 }
 
 function imageBlock(

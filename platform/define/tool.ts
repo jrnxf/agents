@@ -2,6 +2,7 @@ import { assertToolName, type ToolName } from "@jrnxf/agents/chat/protocol"
 
 import type {
   ApprovalPullRequest,
+  AttachmentRef,
   FileChange,
   Json,
 } from "@jrnxf/agents/chat/protocol"
@@ -46,6 +47,34 @@ export type ToolSandbox = {
    * Absent in a test with a sandbox alone.
    */
   network?: NetworkLevel
+  /**
+   * The chat of the run, for chat.show. Absent in a test with a sandbox
+   * alone, and in a service with no attachment store.
+   */
+  chat?: ToolChat
+}
+
+/** A file of the sandbox that a tool shows to the owner. */
+export type ShownFile = {
+  /** The name that the transcript shows: the last part of the path. */
+  name: string
+  bytes: Uint8Array
+  /** The call that shows it. The transcript shows the file there. */
+  toolUseId: string
+  caption: string | null
+}
+
+/**
+ * The chat of a run, as a tool sees it. The service fixes the run, so a tool
+ * shows a file only in the chat of its own run.
+ */
+export type ToolChat = {
+  /**
+   * Stores the file as an attachment of the chat, and records an event of
+   * the run with its reference. Throws a ToolError, with the reason and the
+   * limit, for a file that the limits refuse: then nothing is stored.
+   */
+  show(file: ShownFile): Promise<AttachmentRef>
 }
 
 /** A file that a branch changed, from the diff of the service in the mirror. */

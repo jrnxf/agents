@@ -187,6 +187,17 @@ export type RunNetworkChange = {
   afterStep: number | null
 }
 
+/**
+ * A file that the agent showed to the owner with chat.show. It shows after
+ * the step of its call, or after the newest step when no step has the call.
+ */
+export type RunShown = {
+  toolUseId: string
+  file: AttachmentRef
+  caption: string | null
+  afterStep: number | null
+}
+
 /** A message for a waiting run. It goes with the coming answer of the owner. */
 export type RunNote = {
   id: string
@@ -215,6 +226,8 @@ export type RunView = {
   refusals: RunRefusal[]
   /** The starts of the sandbox at another network level, in order. */
   networkChanges: RunNetworkChange[]
+  /** The files that the agent showed to the owner, in order. */
+  shown: RunShown[]
   /** The notes for the coming answer, in order. A result takes them. */
   notes: RunNote[]
   /** The step the owner cancelled the run at. Null for none, or no step yet. */
@@ -277,6 +290,7 @@ export function initialRunView(): RunView {
     steers: [],
     refusals: [],
     networkChanges: [],
+    shown: [],
     notes: [],
     cancelledAtStep: null,
     container: null,
@@ -348,6 +362,7 @@ const runEventTypes = new Set<string>([
   "run.cancel",
   "sandbox",
   "sandbox.network",
+  "chat.show",
 ] satisfies StoredEvent["type"][])
 
 /**
@@ -783,6 +798,20 @@ function applyStored(
         afterStep: lastMainStep(view),
       }
       return { ...view, networkChanges: [...view.networkChanges, change] }
+    }
+    case "chat.show": {
+      // A call of a subagent shows under its Agent call, so its file goes
+      // after the newest step of the main loop.
+      const call = view.steps.find(
+        (s) => s.toolUseId === event.toolUseId && s.parentToolUseId === null,
+      )
+      const shown: RunShown = {
+        toolUseId: event.toolUseId,
+        file: event.file,
+        caption: event.caption,
+        afterStep: call?.step ?? lastMainStep(view),
+      }
+      return { ...view, shown: [...view.shown, shown] }
     }
     case "rate_limit.sample":
     case "mirror_error":
