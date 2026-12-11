@@ -61,12 +61,14 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 
 import { readDisk } from "../disk"
+import { sandboxDefaults } from "./defaults"
 import { IMAGE_LABELS_FORMAT, parseImageLabels } from "./image-fit"
 import { inFolder, inVolume, SKILLS, skillSetName, WORK } from "./paths"
 import { runPodman, type PodmanResult } from "./podman-run"
+import { CGROUP_ROOT, poolSlice, setPool } from "./pool"
 import {
   badPath,
   tooLarge,
@@ -88,6 +90,7 @@ import {
   type CommandStatus,
   type Sandbox,
   type SandboxEntry,
+  type SandboxPoolCounts,
   type SandboxSpec,
   type SkillSetFile,
 } from "./types"
@@ -313,6 +316,12 @@ export type PodmanSandboxOptions = {
   skillsDir: string
   /** The Podman binary. Default: `podman` on PATH. */
   binary?: string
+  /**
+   * The memory pool of all sandboxes of the instance, in MB
+   * (SANDBOX_MEMORY_TOTAL_MB). Their parent control group holds it plus
+   * POOL_HEADROOM_MB as its hard limit (pool.ts). Default: `sandboxDefaults.memoryTotalMb`.
+   */
+  memoryTotalMb?: number
   /** The time limits of the reads. Default: `READ_LIMITS`. */
   readLimits?: Partial<typeof READ_LIMITS>
 }
@@ -412,9 +421,6 @@ function parseStatus(stdout: Uint8Array): CommandStatus {
   throw new Error(`The status script printed ${JSON.stringify(head)}.`)
 }
 
-/** Where the host mounts the control groups (cgroup v2). */
-const CGROUP_ROOT = "/sys/fs/cgroup"
-
 /**
  * The byte count in a file of a control group. A kernel with no such file
  * gives null, and so does `max` in memory.max, which is no limit.
@@ -423,6 +429,31 @@ async function cgroupBytes(path: string): Promise<number | null> {
   const text = await readFile(path, "utf8").catch(() => "")
   const found = /^(\d+)$/.exec(text.trim())?.[1]
   return found === undefined ? null : Number(found)
+}
+
+/** The count of a key in a memory.events file, or null with none. */
+function eventCount(text: string, key: string): number | null {
+  const found = new RegExp(`^${key} (\\d+)$`, "m").exec(text)?.[1]
+  return found === undefined ? null : Number(found)
+}
+
+/** The OOM counts of the pool in `dir`, or null when `dir` is not a pool. */
+async function poolCounts(
+  dir: string,
+  slice: string,
+): Promise<SandboxPoolCounts | null> {
+  if (basename(dir) !== slice) return null
+  const read = (file: string) =>
+    readFile(join(dir, file), "utf8").catch(() => "")
+  const [local, tree] = await Promise.all([
+    read("memory.events.local"),
+    read("memory.events"),
+  ])
+  const ooms = eventCount(local, "oom")
+  const treeOoms = eventCount(tree, "oom")
+  const treeKills = eventCount(tree, "oom_kill")
+  if (ooms === null || treeOoms === null || treeKills === null) return null
+  return { ooms, treeOoms, treeKills }
 }
 
 // The JSON list that a `podman ... ls --format json` prints, empty for no output.
@@ -435,6 +466,16 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
   const instance = checkInstance(options.instance)
   const instanceLabel = `${INSTANCE_LABEL}=${instance}`
   const readLimits = { ...READ_LIMITS, ...options.readLimits }
+  const memoryTotalMb = options.memoryTotalMb ?? sandboxDefaults.memoryTotalMb
+
+  /**
+   * Sets the limit of the pool again, from the config, and checks it. Each
+   * create and each start call it, so no container starts outside a pool
+   * that holds.
+   */
+  function pool() {
+    return setPool(instance, memoryTotalMb)
+  }
 
   /** The host folder that the container of a run mounts at `SKILLS`. */
   function skillFolder(runId: string): string {
@@ -652,6 +693,8 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       }
       // Before the volume, so a run with no image leaves nothing behind.
       await requireImage(runId, spec.image)
+      // A run whose pool does not hold leaves nothing behind either.
+      const { slice } = await pool()
       // A volume with no container is the copy of a retry: the container
       // goes on it.
       if (!(await exists("volume", name))) {
@@ -691,6 +734,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         `--name=${name}`,
         "--label",
         instanceLabel,
+        // The parent of the container, with the pool as its memory limit:
+        // the sandboxes together never take more than the pool.
+        `--cgroup-parent=${slice}`,
         // A reaper as process 1: a detached command outlives its exec and
         // must not stay a zombie that counts against the process limit.
         "--init",
@@ -724,6 +770,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     },
 
     async start(runId) {
+      // A reboot drops the limit of the pool, and a start of a container
+      // makes the slice again with none.
+      await pool()
       await ok(runId, ["start", sandboxName(runId)])
     },
 
@@ -740,7 +789,13 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           | { Name?: string; Source?: string; Destination?: string }[]
           | null
         Config?: { Cmd?: string[] | null }
+        HostConfig?: { CgroupParent?: string }
       }[]
+      // A container from before the pool sits outside it, and a start does
+      // not move it.
+      if (container?.HostConfig?.CgroupParent !== poolSlice(instance)) {
+        return false
+      }
       // A container from before the scratch volume has a tmpfs at /tmp.
       const scratch = container?.Mounts?.find((one) => one.Destination === TMP)
       if (scratch?.Name !== scratchName(runId)) return false
@@ -1077,7 +1132,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     // which is all that a read inside the container sees. At the limit the
     // kernel can count the `oom` on the scope alone (seen with crun 1.21 on
     // Linux 7.0), so only the scope tells a kill at the limit from a kill of
-    // a parent group or the host. `memory.peak` needs Linux 5.19.
+    // a parent group or the host. `memory.peak` needs Linux 5.19. The
+    // parent of the scope is the pool (pool.ts), whose own `oom` tells a
+    // kill at the pool from a kill of the host.
     async memory(runId) {
       const found = await ok(
         runId,
@@ -1126,9 +1183,18 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       return {
         oomKills: Number(kills),
         ooms: Number(ooms),
+        pool: await poolCounts(dirname(dir), poolSlice(instance)),
         peakBytes: await cgroupBytes(join(dir, "memory.peak")),
         limitBytes: await cgroupBytes(join(dir, "memory.max")),
       }
+    },
+
+    async poolProblem() {
+      return pool().then(
+        () => null,
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+      )
     },
 
     async freeDiskBytes() {

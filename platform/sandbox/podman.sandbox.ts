@@ -64,6 +64,7 @@ import {
 import { COMMAND_OOM_SCORE, ownOomScore } from "./kill-order"
 import { egressNetwork } from "./network"
 import { createPodmanSandbox } from "./podman"
+import { POOL_HEADROOM_MB, poolSlice, runSystemctl } from "./pool"
 import { sweep } from "./sweeper"
 import {
   EGRESS_SOCKET,
@@ -112,7 +113,15 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await rm(skillsDir, { recursive: true, force: true })
+  await dropPool(instance)
 })
+
+// The pool of a test instance outlives its containers. Its setting stays
+// in /run until a reboot, so the tests remove both.
+async function dropPool(of: string) {
+  await runSystemctl(["stop", poolSlice(of)])
+  await runSystemctl(["revert", poolSlice(of)])
+}
 
 sandboxContract({ name: "podman", sandbox, spec, timeoutMs: TIMEOUT_MS })
 
@@ -1080,8 +1089,9 @@ test.skipIf(!postgresPrograms)(
       skillsDir: join(dir, "skills"),
     })
     const ownEgress = createEgress({ dir, instance })
+    const otherInstance = testInstance()
     const other = createPodmanSandbox({
-      instance: testInstance(),
+      instance: otherInstance,
       skillsDir: join(otherDir, "skills"),
     })
     const otherEgress = createEgress({
@@ -1136,6 +1146,8 @@ test.skipIf(!postgresPrograms)(
       await ownEgress.remove(runId)
       await other.remove(otherId)
       await otherEgress.remove(otherId)
+      await dropPool(instance)
+      await dropPool(otherInstance)
       await rm(dir, { recursive: true, force: true })
       await rm(otherDir, { recursive: true, force: true })
       await db.close()
@@ -1703,3 +1715,54 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
     TIMEOUT_MS,
   )
 })
+
+// Bug: the sandboxes together can take more memory than the pool that
+// admission counts, and then the kernel kills a process of the host. With
+// the pool as the limit of their parent, the kill stays in the pool.
+test(
+  "two sandboxes over the pool lose a process to the pool limit, not the host",
+  async () => {
+    const poolInstance = testInstance()
+    const pooled = createPodmanSandbox({
+      instance: poolInstance,
+      skillsDir,
+      // A pool of 160 MiB with its headroom.
+      memoryTotalMb: 160 - POOL_HEADROOM_MB,
+    })
+    const problem = await pooled.poolProblem()
+    if (problem !== null) {
+      console.warn(`Skipped: this machine cannot make the pool. ${problem}`)
+      return
+    }
+    const small = { ...spec, limits: { ...spec.limits, memoryMb: 150 } }
+    // Each command holds 90 MiB: with the runtime of bun, well under the
+    // limit of its sandbox, and the two together over the pool.
+    const hold =
+      "bun -e 'globalThis.a=[];for(let i=0;i<90;i++)globalThis.a.push(Buffer.alloc(1<<20,1));console.log(\"held\");setInterval(()=>globalThis.a.length,1000)'"
+    const runs = [testRunId(), testRunId()]
+    try {
+      for (const runId of runs) await pooled.create(runId, small)
+      const before = await pooled.memory(runs[0] ?? "")
+      for (const runId of runs) {
+        await pooled.exec(runId, "call_hold", hold, { timeoutSeconds: 60 })
+      }
+      const after = await until(
+        "a memory kill in the pool",
+        async () => {
+          const read = await Promise.all(runs.map((id) => pooled.memory(id)))
+          return read.some((one) => one.oomKills > 0) ? read : null
+        },
+        30_000,
+      )
+      // The pool reached its own limit. No sandbox reached its own.
+      for (const one of after) {
+        expect(one.pool?.ooms).toBeGreaterThan(before.pool?.ooms ?? Infinity)
+        expect(one.ooms).toBe(0)
+      }
+    } finally {
+      for (const runId of runs) await pooled.remove(runId)
+      await dropPool(poolInstance)
+    }
+  },
+  TIMEOUT_MS,
+)
