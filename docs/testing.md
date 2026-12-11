@@ -2,6 +2,16 @@
 
 A test is code that the next person must read, run and keep green. Each one must pay for that. This file is the bar.
 
+## Contents
+
+- [The question](#the-question)
+- [A test earns its place when all five hold](#a-test-earns-its-place-when-all-five-hold)
+- [Browser tests have a higher bar](#browser-tests-have-a-higher-bar)
+- [What to test instead of the screen](#what-to-test-instead-of-the-screen)
+- [Copy](#copy)
+- [A bug fix](#a-bug-fix)
+- [A review checks](#a-review-checks)
+
 ## The question
 
 Before you add a test, write down the bug it catches. Use one sentence, in the words of a user or the owner: "a run that is killed during a write sends the mail two times". If you cannot write that sentence, do not add the test.
