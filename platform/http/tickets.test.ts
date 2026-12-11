@@ -86,8 +86,6 @@ const reader: TicketReader = {
           stateReason: null,
           title: `Ticket ${number}`,
           body: "Do the thing.",
-          labels: [],
-          labeledBy: new Map(),
           blockedBy: [],
           hiddenBlockers: 0,
           subIssues: 0,

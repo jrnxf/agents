@@ -1358,6 +1358,12 @@ export type ApiTicket = {
     reason: string | null
     fallback: boolean
   } | null
+  // When the owner paused the ticket in the console (ticket loop spec 5.2).
+  // The dispatcher does not claim it. Null: not paused.
+  pausedAt: string | null
+  // What the last tick of the dispatcher found, for a ticket with no claim.
+  // `reason` is null when it was ready. Null when no tick read it yet.
+  dispatch: { reason: string | null; checkedAt: string } | null
 }
 
 export type ApiTicketList = {
@@ -1431,6 +1437,10 @@ export type AnswerTicketListRequest = {
   picks?: Record<string, { model: string; effort: Effort }>
 }
 export type AnswerTicketListResponse = { list: ApiTicketList }
+
+// POST /api/ticket-lists/:id/tickets/:issue/pause (ticket loop spec 5.2).
+export type PauseTicketRequest = { paused: boolean }
+export type PauseTicketResponse = { list: ApiTicketList }
 
 // POST /api/ticket-claims/retry and /api/ticket-claims/release: the owner's
 // answer on a ticket at `needs_human` (spec 5.3). 404 for a ticket with no

@@ -1,14 +1,15 @@
 // The bug: the dispatcher starts a ticket that must not run yet, or must not
-// run at all: a blocker closed by hand, a ready label that another account
-// added, the label of another agent, or a title that changed after the owner
-// approved it (ticket loop spec 5.2 step 2, 5.4, criteria 70 and 73). The
-// answers are GraphQL fixtures, read by the real reader.
+// run at all (a blocker closed by hand, a title that changed after the owner
+// approved it), or holds back an approved ticket that carries no label
+// (ticket loop spec 5.2 step 2, 5.4, criteria 70 and 73). And the service
+// proposes a list for a spec whose ready label another account added (spec
+// 5.1.1). The answers are GraphQL fixtures, read by the real reader.
 
 import { expect, test } from "bun:test"
 
 import { fakeGraphQL, mergedCloser, type FakeIssue } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
-import { ticketStatus, type TicketStatus } from "./ready"
+import { readyLabelReason, ticketStatus, type TicketStatus } from "./ready"
 import { ticketRevision } from "./revision"
 
 import type { TicketItem } from "../db/tickets"
@@ -22,39 +23,10 @@ type Case = {
   status: TicketStatus["kind"]
 }
 
-// The agent of these tickets reads the label `ready-for-ticket`.
 const cases: Case[] = [
-  {
-    name: "the label of the agent from the owner",
-    live: { labels: ["ready-for-ticket"] },
-    status: "ready",
-  },
-  {
-    name: "the label of the agent in another case",
-    live: { labels: ["Ready-For-Ticket"] },
-    status: "ready",
-  },
-  // During the switch, a ticket that the owner labeled before still runs.
-  {
-    name: "the shared ready-for-agent label from the owner",
-    live: {},
-    status: "ready",
-  },
-  {
-    name: "the label of another agent",
-    live: { labels: ["ready-for-builder"] },
-    status: "waiting",
-  },
-  {
-    name: "the label of the agent from another account",
-    live: { labels: ["ready-for-ticket"], labeledBy: ["mallory"] },
-    status: "waiting",
-  },
-  {
-    name: "label from the owner in another case",
-    live: { labeledBy: ["OWNER"] },
-    status: "ready",
-  },
+  // The bug of 2026-12-11: the owner approved a list whose tickets carried
+  // no label, and nothing ran. The approval makes a ticket ready.
+  { name: "a ticket with no label", live: { labels: [] }, status: "ready" },
   {
     name: "a blocker that a merge into the default branch closed",
     live: {
@@ -123,17 +95,6 @@ const cases: Case[] = [
     released: [40],
     status: "waiting",
   },
-  {
-    name: "the label from another account",
-    live: { labeledBy: ["mallory"] },
-    status: "waiting",
-  },
-  {
-    name: "the label added again by another account after the owner",
-    live: { labeledBy: ["owner", "mallory"] },
-    status: "waiting",
-  },
-  { name: "no ready label", live: { labels: [] }, status: "waiting" },
   { name: "a closed issue", live: { state: "CLOSED" }, status: "waiting" },
   { name: "sub-issues", live: { subIssues: 1 }, status: "waiting" },
   {
@@ -179,6 +140,9 @@ function pinnedItem(blockers: number[]): TicketItem {
     model: null,
     effort: null,
     modelPickId: null,
+    pausedAt: null,
+    waitReason: null,
+    checkedAt: null,
   }
 }
 
@@ -193,10 +157,58 @@ for (const testCase of cases) {
       (testCase.live?.blockedBy ?? []).map((blocker) => blocker.number)
     const status = ticketStatus(pinnedItem(pinned), issue, {
       repository: "acme/shop",
-      ownerLogin: "owner",
-      label: "ready-for-ticket",
       released: new Set((testCase.released ?? []).map((n) => `I_${n}`)),
     })
     expect(status.kind).toBe(testCase.status)
+  })
+}
+
+// The agent of these specs reads the label `ready-for-ticket`.
+const specCases: { name: string; live: FakeIssue; counts: boolean }[] = [
+  {
+    name: "the label of the agent from the owner",
+    live: { labels: ["ready-for-ticket"] },
+    counts: true,
+  },
+  {
+    name: "the label of the agent in another case",
+    live: { labels: ["Ready-For-Ticket"] },
+    counts: true,
+  },
+  // During the switch, a spec that the owner labeled before still counts.
+  { name: "the shared ready-for-agent label", live: {}, counts: true },
+  {
+    name: "the label of another agent",
+    live: { labels: ["ready-for-builder"] },
+    counts: false,
+  },
+  {
+    name: "the label from another account",
+    live: { labels: ["ready-for-ticket"], labeledBy: ["mallory"] },
+    counts: false,
+  },
+  {
+    name: "the label added again by another account after the owner",
+    live: { labeledBy: ["owner", "mallory"] },
+    counts: false,
+  },
+  {
+    name: "the label from the owner in another case",
+    live: { labeledBy: ["OWNER"] },
+    counts: true,
+  },
+  { name: "no ready label", live: { labels: [] }, counts: false },
+]
+
+for (const testCase of specCases) {
+  test(`spec label: ${testCase.name} ${testCase.counts ? "counts" : "does not count"}`, async () => {
+    const reader = createGitHubTicketReader(fakeGraphQL({ 1: testCase.live }))
+    const spec = (await reader.readShapes("acme/shop", [], [1])).issues.get(1)
+    if (!spec) throw new Error("The fake gave no spec.")
+    const reason = readyLabelReason(spec, {
+      ownerLogin: "owner",
+      label: "ready-for-ticket",
+    })
+    expect(reason === null).toBe(testCase.counts)
   })
 }

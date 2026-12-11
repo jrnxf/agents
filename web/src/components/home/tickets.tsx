@@ -36,6 +36,7 @@ import {
   HumanActions,
   ListQuestions,
   OldBranches,
+  PauseActions,
   PendingRow,
   QuestionBody,
   RelationProvider,
@@ -451,12 +452,15 @@ function Strip({
   label,
   head,
   link,
+  dot = "warn",
   children,
 }: {
   id?: string
   label: string
   head: React.ReactNode
   link?: StatusLink
+  /** The mark in the head. The default says that it needs the owner. */
+  dot?: DotKind
   children: React.ReactNode
 }) {
   const { moved, close } = useOpen()
@@ -476,7 +480,7 @@ function Strip({
       )}
     >
       <div className="mb-2 flex h-4 items-center gap-2 text-xs leading-4 text-muted-foreground">
-        <Dot kind="warn" />
+        <Dot kind={dot} />
         {head}
         <span className="ml-auto flex items-center gap-3">
           {link &&
@@ -534,6 +538,35 @@ function Review({ node }: { node: GraphNode }) {
       )}
       <OldBranches t={t} className="mt-2.5 border-t pt-2.5" />
       <HumanActions t={t} className="mt-3" />
+    </Strip>
+  )
+}
+
+/**
+ * A ticket with no claim: what the dispatcher found at its last tick, and
+ * Pause or Resume (ticket loop spec 5.2).
+ */
+function TicketStrip({ node }: { node: GraphNode }) {
+  const { model } = useCard()
+  const t = model.ticket(node.n)
+  const status = model.statuses?.[node.n]
+  return (
+    <Strip
+      label={`Ticket #${node.n}`}
+      dot={markDot[node.mark].kind}
+      head={
+        <>
+          <span className="font-mono num">#{node.n}</span>
+          <span>{status?.word}</span>
+        </>
+      }
+      link={node.link}
+    >
+      <p className="text-ui leading-4.5 font-medium">{node.title}</p>
+      {status?.detail && (
+        <p className="mt-1 text-ui leading-5">{status.detail}.</p>
+      )}
+      <PauseActions t={t} className="mt-3" />
     </Strip>
   )
 }
@@ -695,6 +728,8 @@ function Spec(props: SpecProps) {
           >
             <QuestionBody q={q} />
           </Strip>
+        ) : node.item?.startsWith("ticket:") ? (
+          <TicketStrip node={node} />
         ) : (
           <Review node={node} />
         ))}

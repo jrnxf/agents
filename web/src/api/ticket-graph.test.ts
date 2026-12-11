@@ -66,6 +66,8 @@ function ticket(
     stopReason: null,
     claim: null,
     pick: null,
+    pausedAt: null,
+    dispatch: { reason: null, checkedAt: "2026-11-27T14:00:00Z" },
     ...over,
   }
 }
@@ -115,6 +117,31 @@ const shape = (graph: ReturnType<typeof graphOf>) =>
   graph.columns.map((column) => column.map((node) => node.n))
 
 describe("ticketGraph", () => {
+  // Bug of 2026-12-11: the card said ready for tickets that the dispatcher
+  // held back, so the owner saw no reason why nothing ran. The node shows
+  // the reason of the dispatcher, and only its ready is ready.
+  test("a ticket is ready only when the dispatcher found it ready", () => {
+    const graph = graphOf([
+      ticket(1, [], {
+        dispatch: {
+          reason: "The issue is closed.",
+          checkedAt: "2026-11-27T14:20:00Z",
+        },
+      }),
+      ticket(2, [], { dispatch: null }),
+      ticket(3, [], { pausedAt: "2026-11-27T14:10:00Z" }),
+      ticket(4),
+    ])
+    const nodes = new Map(graph.columns.flat().map((node) => [node.n, node]))
+    expect(nodes.get(1)?.mark).toBe("blocked")
+    expect(nodes.get(1)?.detail).toBe("Waiting: The issue is closed")
+    expect(nodes.get(2)?.mark).toBe("blocked")
+    expect(nodes.get(3)?.note).toBe("paused")
+    expect(nodes.get(4)?.mark).toBe("ready")
+    // Each ticket with no claim opens its strip, with Pause or Resume.
+    expect(nodes.get(3)?.item).toBe("ticket:3")
+  })
+
   test("each ticket of a list that waits for an answer opens the approval", () => {
     const graph = graphOf([ticket(1), ticket(2, [1])], {
       state: "pending",

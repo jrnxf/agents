@@ -425,7 +425,7 @@ A GitHub App has one webhook URL. When a second agent needs the events of the sa
 | `RELAY_POLL_SECONDS` | Optional. The wait after a pull that gave fewer than 10 messages, from 1 to 3600 seconds. The default is 10 |
 | `GITHUB_APP_ID` | The App ID of the GitHub App |
 | `GITHUB_APP_PRIVATE_KEY` | The whole private key file of the App, in base64. The key must be an RSA key |
-| `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The ticket dispatcher claims a ticket only when this login added its ready label. An issue label trigger starts a run only for a label from this login, and an agent with one is broken without it. It needs the GitHub App keys |
+| `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The service proposes a ticket list only for a spec whose ready label this login added. An issue label trigger starts a run only for a label from this login, and an agent with one is broken without it. It needs the GitHub App keys |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
 | `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app. See [Ticket API token](#ticket-api-token) |
 | `TRUSTED_PEERS` | Optional. The addresses that may call every route with no token, split by commas. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
@@ -492,7 +492,7 @@ Do these steps once for each repository that a `tickets` trigger names (ticket l
 6. Pick the network level of the repository in the start form: `limited` reaches the package registries and GitHub downloads. A ticket that needs another host ends at "needs you".
 7. Name the check commands of the repository in its `CLAUDE.md` or `AGENTS.md`.
 
-The service does not move the ready label or `ready-for-human`. The Tickets card shows the state of each ticket, and you move a label by hand.
+Put the ready label on the spec, not on each ticket. Your approval of the list makes its tickets ready. To hold one ticket back, use Pause on its row of the Tickets card. The service does not move the ready label or `ready-for-human`. The Tickets card shows the state of each ticket, and you move a label by hand.
 
 ### Relay setup
 

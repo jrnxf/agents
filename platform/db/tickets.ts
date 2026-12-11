@@ -132,6 +132,18 @@ export type TicketItem = NewTicketItem & {
   model: string | null
   effort: Effort | null
   modelPickId: string | null
+  /**
+   * When the owner paused the ticket in the console (spec 5.2). The
+   * dispatcher does not claim it. Null: not paused.
+   */
+  pausedAt: Date | null
+  /**
+   * Why the last tick did not find the ticket ready, for the console. Null
+   * when it was ready, or when no tick read it yet (`checkedAt` is null).
+   */
+  waitReason: string | null
+  /** When a tick first read the ticket, or last changed `waitReason`. */
+  checkedAt: Date | null
 }
 
 export type TicketList = {
@@ -183,7 +195,7 @@ export type TicketClaim = {
  * Why a claim did not happen. `claimed`: the ticket has a claim. `busy`: the
  * loop has a live run (spec 5.5). `not_approved`: the list is not approved.
  * `cancelled`: the owner dropped the ticket from the list. `stopped`: the
- * ticket changed since the approval.
+ * ticket changed since the approval. `paused`: the owner paused the ticket.
  */
 export type ClaimRefusal =
   | "claimed"
@@ -191,6 +203,7 @@ export type ClaimRefusal =
   | "not_approved"
   | "cancelled"
   | "stopped"
+  | "paused"
 
 export type NewTicketClaim = {
   listId: string
@@ -230,6 +243,9 @@ const itemFields = {
   model: ticketListItems.model,
   effort: ticketListItems.effort,
   modelPickId: ticketListItems.modelPickId,
+  pausedAt: ticketListItems.pausedAt,
+  waitReason: ticketListItems.waitReason,
+  checkedAt: ticketListItems.checkedAt,
   claimState: sql<TicketClaimState | null>`(
     SELECT c.state FROM ticket_claims c
     JOIN ticket_lists l ON l.id = ticket_list_items.list_id
@@ -282,6 +298,9 @@ function toList(row: ListRow, items: ItemRow[]): TicketList {
       model: item.model,
       effort: item.effort as Effort | null,
       modelPickId: item.modelPickId,
+      pausedAt: item.pausedAt,
+      waitReason: item.waitReason,
+      checkedAt: item.checkedAt,
     })),
   }
 }
@@ -909,6 +928,7 @@ async function lockListedTicket(tx: Orm, listId: string, issueNumber: number) {
         state: ticketLists.state,
         cancelledAt: ticketListItems.cancelledAt,
         stoppedAt: ticketListItems.stoppedAt,
+        pausedAt: ticketListItems.pausedAt,
       })
       .from(ticketLists)
       .innerJoin(ticketListItems, eq(ticketListItems.listId, ticketLists.id))
@@ -952,6 +972,11 @@ export async function claimTicket(
     }
     if (ticket.stoppedAt !== null) {
       return { claimed: false, reason: "stopped" }
+    }
+    // Under the lock, a pause either committed before this check or sees
+    // the claim and is refused (`pauseTicket`).
+    if (ticket.pausedAt !== null) {
+      return { claimed: false, reason: "paused" }
     }
     const { rows: held } = await run(
       tx.execute<{ claimed: boolean; busy: boolean }>(
@@ -1049,6 +1074,116 @@ export async function releasedBlockers(
     released.set(row.listId, set)
   }
   return released
+}
+
+/**
+ * Stores what a tick found for each ticket that it read (spec 5.2): the
+ * waiting reason, or null for a ready ticket. It writes only a ticket whose
+ * reason changed, or that no tick read before, and then tells the console.
+ */
+export async function recordTicketWaits(
+  db: Db,
+  listId: string,
+  waits: readonly {
+    item: Pick<TicketItem, "issueNumber" | "waitReason" | "checkedAt">
+    reason: string | null
+  }[],
+): Promise<void> {
+  const changed = waits.filter(
+    ({ item, reason }) => item.checkedAt === null || item.waitReason !== reason,
+  )
+  if (changed.length === 0) return
+  await inTransaction<void>(db, async (client) => {
+    const tx = ormOf(client)
+    for (const { item, reason } of changed) {
+      await run(
+        tx
+          .update(ticketListItems)
+          .set({ waitReason: reason, checkedAt: sql`now()` })
+          .where(
+            and(
+              eq(ticketListItems.listId, listId),
+              eq(ticketListItems.issueNumber, item.issueNumber),
+            ),
+          ),
+      )
+    }
+    await notifyTicketChangeIn(client, "list")
+  })
+}
+
+/** Why the owner cannot pause or resume a ticket now. */
+export type PauseRefusal =
+  | "not_found"
+  | "not_approved"
+  | "cancelled"
+  | "stopped"
+  | "claimed"
+
+export type PauseResult =
+  | { applied: true; list: TicketList }
+  | { applied: false; reason: PauseRefusal }
+
+/**
+ * Pauses or resumes one ticket of an approved list (spec 5.2). The pause
+ * holds only before the claim: under the lock of the loop, a ticket with a
+ * claim is refused, so a pause and a claim never cross. A pause of a paused
+ * ticket, or a resume of one that is not paused, changes nothing.
+ */
+export async function pauseTicket(
+  db: Db,
+  key: { listId: string; issueNumber: number; paused: boolean },
+): Promise<PauseResult> {
+  return inTransaction<PauseResult>(db, async (client) => {
+    const tx = ormOf(client)
+    await takeLoopLock(client)
+    const ticket = await lockListedTicket(tx, key.listId, key.issueNumber)
+    if (!ticket) return { applied: false, reason: "not_found" }
+    if (ticket.state !== "approved") {
+      return { applied: false, reason: "not_approved" }
+    }
+    if (ticket.cancelledAt !== null) {
+      return { applied: false, reason: "cancelled" }
+    }
+    if (ticket.stoppedAt !== null) {
+      return { applied: false, reason: "stopped" }
+    }
+    const [claim] = await run(
+      tx
+        .select({ state: ticketClaims.state })
+        .from(ticketClaims)
+        .where(claimIs(ticket.repository, key.issueNumber)),
+    )
+    if (claim) return { applied: false, reason: "claimed" }
+    if ((ticket.pausedAt !== null) !== key.paused) {
+      await run(
+        tx
+          .update(ticketListItems)
+          // The reason of the last tick is stale now, so the card says
+          // "Checking" until the next tick reads the ticket again.
+          .set({
+            pausedAt: key.paused ? sql`now()` : null,
+            waitReason: null,
+            checkedAt: null,
+          })
+          .where(
+            and(
+              eq(ticketListItems.listId, key.listId),
+              eq(ticketListItems.issueNumber, key.issueNumber),
+            ),
+          ),
+      )
+      await notifyTicketChangeIn(client, "list")
+    }
+    const [row] = await run(
+      tx.select().from(ticketLists).where(eq(ticketLists.id, key.listId)),
+    )
+    if (!row) throw new Error("The list is gone.")
+    return {
+      applied: true,
+      list: toList(row, await readItems(tx, [key.listId])),
+    }
+  })
 }
 
 /**
