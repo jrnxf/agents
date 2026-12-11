@@ -606,6 +606,49 @@
       animation: none;
     }
   }
+  /* The dot of a node that needs the owner: a ring grows from it and fades,
+     then rests. Only transform and opacity move. */
+  .ping-dot {
+    position: relative;
+  }
+  .ping-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 99px;
+    border: 1px solid var(--attn-dot);
+    animation: needs-ping 2.8s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+  }
+  @keyframes needs-ping {
+    from {
+      transform: scale(1);
+      opacity: 1;
+    }
+    57%,
+    to {
+      transform: scale(3.4);
+      opacity: 0;
+    }
+  }
+  /* The strip of a node, when a click opens it. */
+  .strip-in {
+    animation: strip-in 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  @keyframes strip-in {
+    from {
+      transform: translateY(-4px);
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ping-dot::after {
+      inset: -3px;
+      animation: none;
+    }
+    .strip-in {
+      animation: none;
+    }
+  }
   .caret {
     display: inline-block;
     width: 2px;
