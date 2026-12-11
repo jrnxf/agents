@@ -164,6 +164,18 @@ describe("ticketGraph", () => {
     })
   })
 
+  test("a claimed ticket whose run waits in the run queue is queued, not running", () => {
+    const queued = claim(1, "running")
+    const attempt = queued.attempts[0]
+    if (!attempt) throw new Error("the claim has no attempt")
+    attempt.run = { ...attempt.run, state: "queued", startedAt: null }
+    const graph = graphOf([ticket(1, [], { claim: queued })])
+    expect(graph.columns[0]?.[0]).toMatchObject({
+      mark: "queued",
+      note: "queued",
+    })
+  })
+
   test("a ticket sits after its last blocker, and an implied edge is left out", () => {
     // 3 waits on 1 and 2, and 2 waits on 1: the edge from 1 to 3 says nothing new.
     const graph = graphOf([ticket(1), ticket(2, [1]), ticket(3, [1, 2])])
