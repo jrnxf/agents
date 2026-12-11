@@ -13,6 +13,9 @@
 //   a `kept` volume, after it           containers, volume and proxy go
 //   any other ended run                 containers, volume and proxy go
 //
+// The scratch volume of a run (/tmp) goes with its container, so "the rest"
+// takes it too, also for a run whose volume stays.
+//
 // Before that, it settles the source lease of each held workspace
 // (interactive session 5.2): a follow-up that passed its checkpoint takes the
 // volume of the run that it continues. At low disk it removes kept volumes

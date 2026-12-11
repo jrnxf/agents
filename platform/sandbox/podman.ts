@@ -3,9 +3,9 @@
 // .oxlintrc.json). egress.ts starts the proxy of the run.
 //
 // The container has no network, no capability, no new privileges, a
-// read-only image, one volume at /work and a tmpfs at /tmp. It runs as uid
-// 1000, not root. Memory has no swap, and processors and processes have a
-// cgroup limit. Nothing of the host passes into it: no env, no proxy
+// read-only image, one volume at /work and a scratch volume at /tmp. It runs
+// as uid 1000, not root. Memory has no swap, and processors and processes
+// have a cgroup limit. Nothing of the host passes into it: no env, no proxy
 // setting of the host, and no host path but the read-only folders below.
 //
 // A sandbox with egress (M4 6.8) also mounts the socket folder of its proxy,
@@ -38,6 +38,13 @@
 // start no process. So a kill, and a status that the exec cannot give, run
 // the wrapper in a second container that joins the processes of the run and
 // has a limit of its own.
+//
+// /tmp of a run is the scratch volume `agents-scratch-<runId>` on the disk,
+// not a tmpfs: a file on a tmpfs is memory of the cgroup, and the limit has
+// no swap, so a large download or a test database in /tmp killed the run.
+// The volume lives as long as the container: a stop keeps it, and each
+// removal of the container removes it, also for a run whose volume is kept.
+// The disk limit counts it with the volume of the run.
 
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -74,6 +81,8 @@ import {
   MODEL_PORT,
   MODEL_SOCKET,
   SANDBOX_PREFIX,
+  SCRATCH_PREFIX,
+  scratchName,
   TOOLS_LABEL,
   toolsOfLabel,
   type AttachedProcess,
@@ -109,11 +118,19 @@ const ISOLATION = [
   `--passwd-entry=${PASSWD_ENTRY}`,
   "--read-only",
   "--read-only-tmpfs=false",
-  "--tmpfs=/tmp:rw,mode=1777",
   // Podman passes the proxy variables of its own env by default.
   "--http-proxy=false",
   "--pull=never",
 ]
+
+/**
+ * /tmp of a throwaway container: it lives for one script, so a tmpfs. The
+ * container of a run mounts its scratch volume there instead.
+ */
+const THROWAWAY_TMP = "--tmpfs=/tmp:rw,mode=1777"
+
+/** Where the scratch volume of a run is in its container. */
+const TMP = "/tmp"
 
 /** Where the socket folder of the egress proxy is in the container. */
 const EGRESS_DIR = "/run/egress"
@@ -611,6 +628,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       "run",
       "--rm",
       ...ISOLATION,
+      THROWAWAY_TMP,
       // A process of the run could act through this one, so it has limits.
       ...(join
         ? [`--pid=ns:/proc/${join}/ns/pid`, "--pids-limit=64", "--memory=256m"]
@@ -625,8 +643,19 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     ])
   }
 
+  /** Removes the scratch volume of a run, when it has one. */
+  async function removeScratch(runId: string) {
+    const name = scratchName(runId)
+    if (!(await exists("volume", name))) return
+    const result = await podman(["volume", "rm", "--force", name])
+    if (result.exitCode !== 0 && !/no such volume/i.test(result.stderr)) {
+      fail(runId, "volume rm", result)
+    }
+  }
+
   // Kills each process of the container at once: a run that ended needs no
-  // clean stop.
+  // clean stop. The scratch volume goes with it, after it: a volume in use
+  // cannot go.
   async function removeContainer(runId: string) {
     const result = await podman([
       "rm",
@@ -636,6 +665,24 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       sandboxName(runId),
     ])
     if (result.exitCode !== 0) fail(runId, "rm", result)
+    await removeScratch(runId)
+  }
+
+  /** The mountpoint of a volume on the host, or null when it is not there. */
+  async function mountpoint(
+    runId: string,
+    name: string,
+    timeLimitMs: number | undefined,
+  ): Promise<string | null> {
+    const found = await podman(
+      ["volume", "inspect", "--format={{.Mountpoint}}", name],
+      { timeLimitMs },
+    )
+    if (found.exitCode !== 0) {
+      if (/no such volume/i.test(found.stderr)) return null
+      fail(runId, "volume inspect", found)
+    }
+    return new TextDecoder().decode(found.stdout).trim()
   }
 
   return {
@@ -668,6 +715,18 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         await mkdir(skillFolder(runId), { recursive: true })
         await chmod(skillFolder(runId), 0o755)
       }
+      // With no container, a scratch volume is a leftover of a crash or of
+      // a container that did not fit: /tmp starts empty. The image gives
+      // the new volume the owner and the mode of its /tmp (root, 1777) at
+      // the first mount.
+      await removeScratch(runId)
+      await ok(runId, [
+        "volume",
+        "create",
+        "--label",
+        instanceLabel,
+        scratchName(runId),
+      ])
       const { memoryMb, cpus, pids } = spec.limits
       await ok(runId, [
         "run",
@@ -687,6 +746,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         `--cpus=${cpus}`,
         `--pids-limit=${pids}`,
         `--volume=${name}:${WORK}`,
+        `--volume=${scratchName(runId)}:${TMP}`,
         `--workdir=${WORK}`,
         ...(spec.egress
           ? [
@@ -725,7 +785,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       const [container] = JSON.parse(
         new TextDecoder().decode(found.stdout),
       ) as {
-        Mounts?: { Source?: string; Destination?: string }[] | null
+        Mounts?:
+          | { Name?: string; Source?: string; Destination?: string }[]
+          | null
         Config?: { Cmd?: string[] | null }
         HostConfig?: { CgroupParent?: string }
       }[]
@@ -734,6 +796,9 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       if (container?.HostConfig?.CgroupParent !== poolSlice(instance)) {
         return false
       }
+      // A container from before the scratch volume has a tmpfs at /tmp.
+      const scratch = container?.Mounts?.find((one) => one.Destination === TMP)
+      if (scratch?.Name !== scratchName(runId)) return false
       const mount = container?.Mounts?.find(
         (one) => one.Destination === MODEL_DIR,
       )
@@ -1025,29 +1090,40 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
 
     // The agent owns the files, and it can close a folder to the account of
     // the service. In the user namespace of Podman, the account reads all of
-    // them, so the agent cannot hide a part of its volume.
-    // The time limit holds for the two commands together.
+    // them, so the agent cannot hide a part of its volume. With `scratch`, the
+    // scratch volume counts too, so /tmp is no way past the disk limit.
+    // The time limit holds for all the commands together.
     async volumeBytes(runId, options = {}) {
-      const { timeLimitMs } = options
+      const { timeLimitMs, scratch = false } = options
       const deadline =
         timeLimitMs === undefined ? undefined : Date.now() + timeLimitMs
-      const found = await ok(
-        runId,
-        ["volume", "inspect", "--format={{.Mountpoint}}", sandboxName(runId)],
-        { timeLimitMs },
-      )
-      const mountpoint = new TextDecoder().decode(found.stdout).trim()
-      const used = await podman(["unshare", "du", "-sk", "--", mountpoint], {
+      const [work, tmp] = await Promise.all([
+        mountpoint(runId, sandboxName(runId), timeLimitMs),
+        scratch
+          ? mountpoint(runId, scratchName(runId), timeLimitMs)
+          : Promise.resolve(null),
+      ])
+      if (work === null) {
+        throw new SandboxError("no_sandbox", `No sandbox for run ${runId}.`)
+      }
+      const paths = tmp === null ? [work] : [work, tmp]
+      const used = await podman(["unshare", "du", "-sk", "--", ...paths], {
         timeLimitMs:
           deadline === undefined
             ? undefined
             : Math.max(1, deadline - Date.now()),
       })
       // A file that goes during the walk makes du exit 1, and its total still
-      // counts all the rest.
-      const kib = /^(\d+)\s/.exec(new TextDecoder().decode(used.stdout))?.[1]
-      if (kib === undefined) fail(runId, "unshare du", used)
-      return Number(kib) * 1024
+      // counts all the rest. du prints one line for each path that it found:
+      // the scratch volume can go with the container during the read.
+      const sizes = new Map(
+        [
+          ...new TextDecoder().decode(used.stdout).matchAll(/^(\d+)\t(.*)$/gm),
+        ].map(([, kib, path]) => [path, Number(kib)]),
+      )
+      const workKib = sizes.get(work)
+      if (workKib === undefined) fail(runId, "unshare du", used)
+      return (workKib + (tmp === null ? 0 : (sizes.get(tmp) ?? 0))) * 1024
     },
 
     // The control group of the container, read on the host, so no process
@@ -1221,11 +1297,16 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         CreatedAt: string
         Labels: Record<string, string> | null
       }[]) {
-        if (!item.Name.startsWith(SANDBOX_PREFIX)) continue
         if (!hasInstance(item.Labels, instance)) continue
+        const [kind, prefix] = item.Name.startsWith(SANDBOX_PREFIX)
+          ? (["volume", SANDBOX_PREFIX] as const)
+          : item.Name.startsWith(SCRATCH_PREFIX)
+            ? (["scratch", SCRATCH_PREFIX] as const)
+            : [undefined, ""]
+        if (kind === undefined) continue
         entries.push({
-          kind: "volume",
-          runId: item.Name.slice(SANDBOX_PREFIX.length),
+          kind,
+          runId: item.Name.slice(prefix.length),
           createdAt: new Date(item.CreatedAt),
         })
       }
