@@ -650,9 +650,14 @@ describe("a run whose claude runs in its sandbox", () => {
     }
     return { executor, killed }
   }
-  const memory = (oomKills: number, ooms: number): SandboxMemory => ({
+  const memory = (
+    oomKills: number,
+    ooms: number,
+    poolOoms: number | null = null,
+  ): SandboxMemory => ({
     oomKills,
     ooms,
+    poolOoms,
     peakBytes: 900 * 1024 * 1024,
     limitBytes: 1024 * 1024 * 1024,
   })
@@ -713,6 +718,24 @@ describe("a run whose claude runs in its sandbox", () => {
             { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "lower" },
           ],
         },
+        { limit: "run_memory", held: false, used: 900, max: memoryMb },
+      ],
+    })
+    await executor.close()
+  })
+
+  // Bug: a kill at the memory pool of all sandboxes, with the sandbox under
+  // its own limit, says that the host ran out of memory, so the owner looks
+  // for a host problem that is not there.
+  test("a pool memory kill names the pool, not the host", async () => {
+    const { executor, killed } = memoryKills()
+
+    const run = await killed(memory(1, 0, 3), memory(0, 0, 2))
+    expect(run?.failureMessage).toContain("memory pool of 8192 MB")
+    expect(run?.failureCause).toMatchObject({
+      layer: "sandbox",
+      limits: [
+        { limit: "pool_memory", held: true, max: 8192 },
         { limit: "run_memory", held: false, used: 900, max: memoryMb },
       ],
     })

@@ -2,7 +2,10 @@
 // 6.9). The config and the executor read them here.
 
 export const sandboxDefaults = {
-  /** The memory of all sandboxes that run: 4 at the default limit. */
+  /**
+   * The memory of all sandboxes that run: 4 at the default limit. Admission
+   * counts it, and it is the hard limit of their parent group (pool.ts).
+   */
   memoryTotalMb: 8192,
   /**
    * The days that the volume of an ended run stays, whatever its result: a

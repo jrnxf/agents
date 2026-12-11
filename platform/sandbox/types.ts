@@ -299,6 +299,13 @@ export type Sandbox = {
    */
   memory(runId: string): Promise<SandboxMemory>
   /**
+   * Sets the memory limit of the pool of all sandboxes, and checks that the
+   * kernel holds it. Null when it holds, else why not, as one line for the
+   * log. The service calls it at its start. Each create sets it too, and
+   * fails when it does not hold.
+   */
+  poolProblem(): Promise<string | null>
+  /**
    * The free bytes of the disk that holds the volumes. A new run waits for
    * this read, so it has a time limit: with no answer, it throws
    * `no_answer`.
@@ -334,6 +341,13 @@ export type SandboxMemory = {
    * count here.
    */
   ooms: number
+  /**
+   * The times the pool of all sandboxes of the service (their parent control
+   * group, platform/sandbox/pool.ts) reached its own limit, since the pool
+   * was made: the count of the pool, not of this container. Null when the
+   * container is not in a pool.
+   */
+  poolOoms: number | null
   /** The most memory that the container held. Null when the kernel has no such count. */
   peakBytes: number | null
   /** The memory limit of the container. Null when it has none. */

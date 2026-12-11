@@ -209,10 +209,19 @@ The env file can set three limits and the instance of the sandboxes. Each has a 
 
 | Setting | Default | What it does |
 |---|---|---|
-| `SANDBOX_MEMORY_TOTAL_MB` | 8192 | The memory of all sandboxes that run. A run that does not fit stays queued. A run whose agent needs more than this fails at its start. |
+| `SANDBOX_MEMORY_TOTAL_MB` | 8192 | The memory of all sandboxes that run. A run that does not fit stays queued. A run whose agent needs more than this fails at its start. It is also the hard memory limit of the pool, the parent control group of all sandboxes (see below). |
 | `SANDBOX_KEEP_DAYS` | 7 | The days that the volume of an ended run stays, so a retry or a follow-up can copy it. It holds for a succeeded, a failed and a cancelled run. The value is a whole number from 1 to 3650. The sweeper removes the volume after that time. A follow-up of such a run then fails with "the workspace is gone". A run that waits for disk, and each hourly sweep, can remove kept volumes before this time (see `SANDBOX_MIN_FREE_DISK_GB`). |
 | `SANDBOX_MIN_FREE_DISK_GB` | 4 | The free disk of the container storage that a new run with a workspace needs. The run also waits while Podman does not answer the read in 5 s. When the free disk is lower, the service removes kept volumes until this much is free, at once when a run waits and again at each hourly sweep: those of succeeded runs first, then those of failed and cancelled runs, the oldest keep time first in each. It never removes the volume of a live run, or one that a follow-up is copying. 0 turns the check off, and then a kept volume goes only at its keep time. The upload store reads the same value for the disk of the data folder (see [Attachments](#attachments)). |
 | `SANDBOX_INSTANCE` | `db-` and a hash of the host, port and name of the database | The value of the label `agents.instance` on each container, volume and egress proxy of this service. |
+
+All sandboxes of the service sit in one pool: a slice of the user manager of the account, `agents-<instance>.slice`, with `MemoryMax` equal to `SANDBOX_MEMORY_TOTAL_MB` and no swap. A `-` in the instance shows as `\x2d`, as `systemd-escape` writes it. Admission keeps the sum of the sandbox limits under the pool, and the pool makes the kernel hold it too. When the sandboxes together reach the pool, the kernel kills a process in the pool, never a process of the host. The run then fails with a message that names the pool. The service sets the limit with `systemctl --user set-property --runtime` at its start and before each new container, and checks `memory.max` of the slice. If the limit does not hold, the service logs why at its start, and each new run with a sandbox fails at its start with the same text. A container from before the pool moves into it at the next start of its run. A lower `SANDBOX_MEMORY_TOTAL_MB` applies at the next start of the service, also to live sandboxes: if they hold more than the new pool, the kernel kills a process in one of them. To see the pool and its kills, as the account:
+
+```
+systemctl --user status 'agents-*.slice'
+cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/agents.slice/agents-*.slice/memory.events.local
+```
+
+In `memory.events.local`, `oom` counts the times the pool reached its limit. A kill at the limit of one sandbox does not count there.
 
 The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. They must run the same version of `@jrnxf/agents`: both use the one tag `agents-sandbox:2`, and each version refuses an image built from other build files. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended.
 
