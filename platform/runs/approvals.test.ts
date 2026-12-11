@@ -6,6 +6,7 @@
 // answer that the model gets.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { randomBytes } from "node:crypto"
 import { z } from "zod"
 
 import { createApprovals } from "../controls/approvals"
@@ -341,6 +342,51 @@ describe("an approval view", () => {
     expect(call?.error).toContain(noCommit)
     expect(await listApprovals(db, run.id)).toEqual([])
     expect(handled).toEqual([])
+  })
+})
+
+describe("an approval of a call with a long input", () => {
+  // Bug: the unique index of an approval held the whole match key, and
+  // Postgres refuses an index row over about 2,700 bytes. A `pr.open` call
+  // with a long body failed its run with "index row size exceeds btree
+  // maximum".
+  test("opens its card, and a second card of the same call in one wait fails", async () => {
+    const run = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Long input run",
+      pool: "plan",
+    })
+    await moveRun(db, run.id, "running")
+    // Random text, so the index row does not compress under the maximum.
+    const input = { body: randomBytes(6000).toString("hex") }
+    const approval = (toolUseId: string) => ({
+      toolName: "demo.send_mail",
+      toolUseId,
+      input,
+      matchKey: matchKey(input),
+      reason: null,
+      question: "Send the mail?",
+      effect: "Sends a mail.",
+      fields: [],
+      body: null,
+      calls: 1,
+    })
+    await openApprovals(db, run.id, [approval("toolu_long")])
+
+    const [opened] = await listApprovals(db, run.id)
+    expect(opened?.input).toEqual(input)
+
+    const other = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Long input run, two cards",
+      pool: "plan",
+    })
+    await moveRun(db, other.id, "running")
+    expect(
+      openApprovals(db, other.id, [approval("toolu_a"), approval("toolu_b")]),
+    ).rejects.toThrow(/approvals_run_wait_tool_match_key/)
   })
 })
 
