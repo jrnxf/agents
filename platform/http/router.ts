@@ -24,6 +24,12 @@ export type Route = {
   // Takes the ticket API token in place of the Origin check (ticket loop spec
   // 8). A route with no such mark refuses the token.
   acceptsTicketToken?: boolean
+  // Takes the runs token in place of the Origin check, for `agents runs` on
+  // a machine that is not a trusted peer (TRUSTED_PEERS). Such a peer reaches
+  // these routes alone. Never mark an owner control: an approval answer, a
+  // budget override, a ticket answer, a claim retry or release, or the
+  // network level of a repository.
+  acceptsRunsToken?: boolean
   // Takes a body of any content type, for the upload of a file (interactive
   // session spec 4.3). Only the JSON rule of the guard skips it: the Host and
   // Origin checks stay, and the route reads the body with its own cap.
