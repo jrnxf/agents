@@ -16,6 +16,7 @@ export {
   type GuardedFetchOptions,
   type Resolver,
 } from "./address-guard"
+export { chatShow } from "./chat"
 export { cloudflare } from "./cloudflare"
 export {
   createFetchTool,

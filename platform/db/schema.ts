@@ -588,4 +588,5 @@ export const attachments = pgTable("attachments", {
     .defaultNow()
     .notNull(),
   removedAt: timestamp("removed_at", { withTimezone: true, mode: "date" }),
+  shownBy: text("shown_by"),
 })

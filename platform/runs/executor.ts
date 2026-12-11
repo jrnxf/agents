@@ -76,7 +76,7 @@ import {
   listResumableRuns,
   openApprovals,
 } from "../db/approvals"
-import { releaseAttachments } from "../db/attachments"
+import { releaseAttachments, toRef } from "../db/attachments"
 import { insertBudgetOverride } from "../db/budget-overrides"
 import { openedPullRequest } from "../db/ledger"
 import { setRunInput } from "../db/run-input"
@@ -123,6 +123,7 @@ import {
   type ApprovalView,
   type ApprovedCall,
   type Effort,
+  type ToolChat,
   type ToolSandbox,
 } from "../define"
 import {
@@ -618,9 +619,10 @@ export type ExecutorDeps = {
   /**
    * The uploads of the owner (interactive session spec 5.5), for the first
    * message of each stream, and for the files of a steer that drops. With
-   * none, a stream carries no attachment.
+   * none, a stream carries no attachment. Its `show` stores the files of
+   * chat.show: with none, that tool fails.
    */
-  attachments?: Pick<Attachments, "forStream" | "removeSteerFiles">
+  attachments?: Pick<Attachments, "forStream" | "removeSteerFiles" | "show">
   /**
    * The skill lists of the runs, for the slash rule (interactive session spec
    * 5.4). The routes share them. Default: lists from `mirrors`.
@@ -890,18 +892,38 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     keepDays: limits.keepDays,
     modelProxy: deps.modelProxy,
     onEvent: (run, event) => notifyEvent(run, event),
-    streamLine: (runId, line) => {
-      const handle = handles.get(runId)
-      if (handle !== undefined) {
-        handle.serviceLine?.(line)
-        return
-      }
-      // `claude` attaches while the runner makes the handle.
-      void startGate
-        .get(runId)
-        ?.then(() => handles.get(runId)?.serviceLine?.(line))
-    },
+    streamLine,
   })
+  // Writes a line of the service into the stream of a live run.
+  function streamLine(runId: string, line: ServiceLineEvent): void {
+    const handle = handles.get(runId)
+    if (handle !== undefined) {
+      handle.serviceLine?.(line)
+      return
+    }
+    // `claude` attaches while the runner makes the handle.
+    void startGate
+      .get(runId)
+      ?.then(() => handles.get(runId)?.serviceLine?.(line))
+  }
+  // The chat of a run for chat.show: the file goes into the attachment
+  // store, and its event into the stream, from the host.
+  function chatOf(run: { id: string; agentId: string }): ToolChat | undefined {
+    const { attachments } = deps
+    if (attachments === undefined) return undefined
+    return {
+      async show(file) {
+        const ref = toRef(await attachments.show(run, file))
+        streamLine(run.id, {
+          type: "chat.show",
+          toolUseId: file.toolUseId,
+          file: ref,
+          caption: file.caption,
+        })
+        return ref
+      },
+    }
+  }
   // Counts the times that room or a group key became free. A claim that held its
   // run while this changed checks the run again.
   let freed = 0
@@ -2299,6 +2321,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           await leases.settle(run.id)
         }
         sandbox = opened?.sandbox
+        if (sandbox !== undefined) sandbox.chat = chatOf(run)
         container = opened?.container
         fresh = opened?.fresh ?? false
         // The session files are in the volume, and its row keeps the id of

@@ -84,6 +84,8 @@ export type TranscriptItem =
   | { type: "failure"; id: string; message: string }
   /** The pull request of the chat, after the run that opened it. */
   | { type: "pr"; id: string; pr: ChatPullRequest }
+  /** A file that the agent showed with chat.show, after the step of its call. */
+  | { type: "shown"; id: string; file: SentFile; caption: string | null }
   /** An earlier run of the chat that loads now: a skeleton holds its place. */
   | { type: "loading"; id: string }
 
@@ -447,6 +449,22 @@ export function buildTranscript(
     }),
   )
 
+  // A file that the agent showed sits after the step of its call.
+  const shown = view.shown.map((s, index): PlacedItem<TranscriptItem> => ({
+    afterStep: s.afterStep,
+    item: {
+      type: "shown",
+      id: `shown-${index}`,
+      file: {
+        id: s.file.id,
+        name: s.file.name,
+        kind: s.file.kind,
+        bytes: s.file.bytes,
+      },
+      caption: s.caption,
+    },
+  }))
+
   // A run of agents is one segment with one run of the model, and no
   // session event of its own: its messages are steers.
   const placed = sessionItems<TranscriptItem>({
@@ -456,7 +474,7 @@ export function buildTranscript(
     turns: input.turns ?? runTurns(input),
     failedStep,
     item: () => null,
-    extra: [...steers, ...refusals, ...networks],
+    extra: [...steers, ...refusals, ...networks, ...shown],
   })
   items.push(...placed)
   const sawFailed = placed.some(
