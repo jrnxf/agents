@@ -650,7 +650,10 @@ export function causeView(input: CauseInput): CauseView {
   const others = held?.holds ?? []
   if (others.length > 0) facts.push(["Also held", others.join(", ")])
 
+  // The service knows no use or size of the memory of the host, so it has
+  // no meter. The meter of the run memory below it shows the peak.
   const meters = [...cause.limits]
+    .filter((record) => record.limit !== "host_memory")
     .toSorted((a, b) => Number(b.held) - Number(a.held))
     .map((record) => meterOf(record, now))
 

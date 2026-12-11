@@ -131,6 +131,7 @@ import {
   type ModelProxyEnd,
 } from "../model-proxy"
 import { createLedger } from "../runtime/ledger"
+import { createEventChannel } from "../runtime/runner"
 import {
   sandboxRecoveryPrompt,
   sandboxSessionLostMessage,
@@ -974,10 +975,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   const memoryBaselines = new Map<string, Promise<SandboxMemory | undefined>>()
   // A newer read of the counts of each live run, taken at a tool result.
   // It is the baseline only from a later event of claude on.
-  const memoryCandidates = new Map<
-    string,
-    { memory: SandboxMemory | undefined; done: boolean }
-  >()
+  const memoryCandidates = new Map<string, MemoryRead>()
   // Creation and queueing happen one at a time, so the queue has the order
   // of the creation times.
   let tail: Promise<unknown> = Promise.resolve()
@@ -1292,9 +1290,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     stream: StreamState,
   ): Promise<string | null> {
     try {
-      for await (const event of handle.events) {
+      const arrivals = numberArrivals(handle.events)
+      for await (const item of arrivals.events) {
+        if ("error" in item) throw item.error
+        const { event, arrival } = item
         if (event.type === "step.start" || event.type === "tool.result") {
-          promoteBaseline(run.id)
+          promoteBaseline(run.id, arrival)
         }
         let at: Date | undefined
         if (isStored(event)) {
@@ -1312,7 +1313,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           stream.budget?.observe(event)
         }
         notifyEvent(run, event, at)
-        if (event.type === "tool.result") rebaseline(run.id)
+        if (event.type === "tool.result") rebaseline(run.id, arrivals.count)
       }
       return null
     } catch (error) {
@@ -1321,15 +1322,20 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   // The memory of the sandbox of a run, or undefined when it has none or
-  // gives no answer.
-  async function readMemory(runId: string): Promise<SandboxMemory | undefined> {
+  // gives no answer. A quiet read logs no failure: a run reads at each tool
+  // result, and a host where the read fails would log each time.
+  async function readMemory(
+    runId: string,
+    quiet = false,
+  ): Promise<SandboxMemory | undefined> {
     if (deps.sandbox === undefined || !sandboxed.has(runId)) return undefined
     try {
       return await deps.sandbox.memory(runId)
     } catch (error) {
-      log(
-        `The memory of the sandbox of the run ${runId} could not be read: ${describeError(error)}`,
-      )
+      if (!quiet)
+        log(
+          `The memory of the sandbox of the run ${runId} could not be read: ${describeError(error)}`,
+        )
       return undefined
     }
   }
@@ -1337,26 +1343,26 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // A tool result shows that claude lived through each kill so far, such
   // as the kill of a command at the memory limit. So it starts a read of
   // the counts. The read is not the baseline yet: claude can die while it
-  // runs.
-  function rebaseline(runId: string): void {
+  // runs. It keeps the count of the events that had come when it ended.
+  function rebaseline(runId: string, arrived: () => number): void {
     if (!memoryBaselines.has(runId) || memoryCandidates.has(runId)) return
-    const candidate: { memory: SandboxMemory | undefined; done: boolean } = {
-      memory: undefined,
-      done: false,
-    }
+    const candidate: MemoryRead = { memory: undefined, endArrival: null }
     memoryCandidates.set(runId, candidate)
-    void readMemory(runId).then((memory) => {
+    void readMemory(runId, true).then((memory) => {
       candidate.memory = memory
-      candidate.done = true
+      candidate.endArrival = arrived()
     })
   }
 
-  // A step start or a tool result after a read ended shows that claude
-  // lived after the read. Only claude makes these two events. So that read
-  // is the new baseline.
-  function promoteBaseline(runId: string): void {
+  // A step start or a tool result that came after a read ended shows that
+  // claude lived after the read. Only claude makes these two events. So
+  // that read is the new baseline. An event that came before the end does
+  // not count, even when consume handles it after the end.
+  function promoteBaseline(runId: string, arrival: number): void {
     const candidate = memoryCandidates.get(runId)
-    if (candidate === undefined || !candidate.done) return
+    if (candidate?.endArrival == null || arrival <= candidate.endArrival) {
+      return
+    }
     memoryCandidates.delete(runId)
     if (candidate.memory !== undefined) {
       memoryBaselines.set(runId, Promise.resolve(candidate.memory))
@@ -1381,8 +1387,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // started counts.
     const base = (await memoryBaselines.get(runId)) ?? { oomKills: 0, ooms: 0 }
     if (memory.oomKills <= base.oomKills) return undefined
+    // A read at a tool result that is not the baseline yet still counts
+    // for the scope, when it ended before the kill: a command can reach the
+    // limit after the baseline, and then the host can kill claude.
+    const latest = memoryCandidates.get(runId)?.memory
+    const since =
+      latest !== undefined && latest.oomKills < memory.oomKills ? latest : base
     return {
-      scope: memory.ooms > base.ooms ? "run" : "host",
+      scope: memory.ooms > since.ooms ? "run" : "host",
       peakMb:
         memory.peakBytes === null
           ? null
@@ -3017,4 +3029,38 @@ function repositoryOfStart(
 /** The first message of a follow-up: the text of the owner, as stored. */
 function followUpText(input: Json | null): string {
   return typeof input === "string" ? input : ""
+}
+
+// A read of the memory of a sandbox, and the count of the events of the
+// stream that had come when it ended (null while it runs).
+type MemoryRead = {
+  memory: SandboxMemory | undefined
+  endArrival: number | null
+}
+
+// The runner buffers its events, and consume stores each one before it
+// takes the next, so consume can lag behind claude. This takes each event
+// as it comes and numbers it, so the number is the order of arrival, not
+// the order of handling.
+function numberArrivals<T>(source: AsyncIterable<T>): {
+  count: () => number
+  events: AsyncIterable<{ event: T; arrival: number } | { error: unknown }>
+} {
+  const out = createEventChannel<
+    { event: T; arrival: number } | { error: unknown }
+  >()
+  let count = 0
+  void (async () => {
+    try {
+      for await (const event of source) {
+        count += 1
+        out.push({ event, arrival: count })
+      }
+    } catch (error) {
+      out.push({ error })
+    } finally {
+      out.close()
+    }
+  })()
+  return { count: () => count, events: out.iterable }
 }
