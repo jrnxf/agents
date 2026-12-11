@@ -409,6 +409,18 @@ describe("SdkRunner and the CLI", () => {
     expect(argv.some((arg) => arg.startsWith("--resume"))).toBe(false)
   }, 10_000)
 
+  test("run B does not see the note", async () => {
+    const { runner, input, claude } = contractRun("answer")
+    const note = '<reminder-note set-by="the owner">\nPR #12\n</reminder-note>'
+    await drain(
+      runner.start({ ...input, run: { ...input.run, reminderNote: note } }),
+    )
+    // The note follows the prompt of the agent in the first message.
+    expect(userTexts(claude.log())).toEqual([
+      `Read the note groceries.\n\n${note}`,
+    ])
+  }, 10_000)
+
   test("a defer runs no handler and closes the input, and the resume names the session, sends an empty prompt and runs the call that the owner allowed", async () => {
     calls.length = 0
     const { runner, input, claude, resumed } = contractRun("defer")

@@ -32,3 +32,13 @@ This is the part that acts at the set time. It must survive a restart and must n
 ## Dependencies
 
 The reminder store.
+
+## Changes to the plan
+
+1. At most once comes from one transaction, not from a lookup. The run of a wake and the `fired` mark commit together, under a lock of the reminder row (the `SubmitLock` of `executor.submit`). A crash before the commit stores neither. A retry after it finds the row fired. A cancel or a move waits for the lock, so a cancel during the fire starts no run. The lookup of spec 4.5 is not needed, and it would scan the runs table with no index.
+2. A push is sent under the same lock. A crash after the send and before the commit sends the push again on the retry: a second push is better than none.
+3. The task skips a row whose `fire_at` is more than 1 minute after now. A move while the old job runs adds a new job, and the new job fires the row.
+4. A submit that the executor rejects (for example a missing env variable or no repository) ends the wake as `failed`, with a push. Two reasons can pass, so the job throws and the queue tries again: the service shuts down (`closed`), or GitHub did not answer (`unavailable`).
+5. The queue tries a job 10 times, not 5: about 9h40m, inside the catch-up window. The last try ends the row as `failed` with the last error and a push, so a reminder never stays pending for good.
+6. A push with no URL opens `/schedule`, the screen that gets the reminders section in task 05.
+7. The note block puts the link to run A's page in a `run-page` attribute, and leaves it out when the service has no public origin. It writes `set-by="the owner"` when a person set the reminder, and `set-by="an earlier run that no longer exists"` when run A is gone. A `</reminder-note` in the note, in any case, is written as `<\/reminder-note`, so a note cannot end the block early.

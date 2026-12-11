@@ -11,15 +11,19 @@ import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
 import { reminders, runs } from "./schema"
 
+import type { PoolClient } from "pg"
+
 import type { Json } from "../define"
 import type { CheckedReminder, ReminderKind } from "../reminders/check"
 
 /** The task of the queue that fires a reminder. */
 export const REMINDER_TASK = "reminder"
 
-// The queue retries a failed fire with a growing delay. The fire task does
-// nothing for a row that is not pending, so a retry is safe.
-const REMINDER_MAX_ATTEMPTS = 5
+// The queue retries a failed fire with a growing delay of e^n seconds. Ten
+// tries cover about 9h40m, inside the catch-up window of a wake (12h). The
+// fire task does nothing for a row that is not pending, so a retry is safe,
+// and the last try ends the row, so it never stays pending for good.
+const REMINDER_MAX_ATTEMPTS = 10
 
 /** The job key of the queue job of a reminder. */
 export function reminderJobKey(id: string): string {
@@ -315,4 +319,79 @@ export async function listReminders(
       .orderBy(desc(endedAt), reminders.id),
   )
   return [...pending, ...ended].map(toRecord)
+}
+
+/**
+ * Locks a pending reminder until the end of the open transaction, and returns
+ * it, or null when it is not pending. A cancel or a move waits for the lock,
+ * so the fire and the change cannot both win.
+ */
+export async function lockPendingReminderIn(
+  client: PoolClient,
+  id: string,
+): Promise<ReminderRecord | null> {
+  const rows = await run(
+    ormOf(client)
+      .select()
+      .from(reminders)
+      .where(and(eq(reminders.id, id), eq(reminders.status, "pending")))
+      .for("update"),
+  )
+  return rows[0] ? toRecord(rows[0]) : null
+}
+
+/**
+ * Sets a reminder `fired`, with the run that it started (none for a push), in
+ * the open transaction. The caller holds the lock of the row, so it is still
+ * pending.
+ */
+export async function markReminderFiredIn(
+  client: PoolClient,
+  id: string,
+  fired: { at: Date; runId: string | null },
+): Promise<void> {
+  await run(
+    ormOf(client)
+      .update(reminders)
+      .set({ status: "fired", firedAt: fired.at, firedRunId: fired.runId })
+      .where(and(eq(reminders.id, id), eq(reminders.status, "pending"))),
+  )
+}
+
+/**
+ * Ends a pending reminder as `missed` or `failed`, with the reason for the
+ * owner. Returns false when the row was no longer pending.
+ */
+export async function markReminderEnded(
+  db: Db,
+  id: string,
+  status: "missed" | "failed",
+  failure: string,
+): Promise<boolean> {
+  const rows = await run(
+    db.orm
+      .update(reminders)
+      .set({ status, failure })
+      .where(and(eq(reminders.id, id), eq(reminders.status, "pending")))
+      .returning({ id: reminders.id }),
+  )
+  return rows.length > 0
+}
+
+/** Run A of a reminder: its id and number. */
+export type ReminderSource = { id: string; number: number }
+
+/** The run that set a reminder, or null when a person set it. */
+export async function reminderSource(
+  db: Db,
+  reminder: Pick<ReminderRecord, "createdByRunId">,
+): Promise<ReminderSource | null> {
+  if (reminder.createdByRunId === null) return null
+  const rows = await run(
+    db.orm
+      .select({ id: runs.id, number: runs.number })
+      .from(runs)
+      .where(eq(runs.id, reminder.createdByRunId)),
+  )
+  return rows[0] ?? null
 }

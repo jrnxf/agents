@@ -618,7 +618,11 @@ function launch(
     prompt.push(
       userMessage(
         messageContent(
-          resume ? (resume.prompt ?? "") : agent.prompt(input.context),
+          resume
+            ? (resume.prompt ?? "")
+            : [agent.prompt(input.context), input.run.reminderNote ?? ""]
+                .filter((part) => part !== "")
+                .join("\n\n"),
           input.attachments,
         ),
       ),

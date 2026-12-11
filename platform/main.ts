@@ -229,6 +229,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     })
     executor = createExecutor({
       db,
+      publicOrigin: config.publicOrigin,
       registry,
       pickModel,
       liveRunLimit: config.liveRunLimit,
@@ -319,6 +320,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       registry,
       executor,
       tickets,
+      channel,
       log,
       beforeSlots: async () => {
         recovery.report = await live.recover()
