@@ -203,6 +203,8 @@ export function MessageAttachment({
   onRemove,
   onImageError,
   note,
+  detail,
+  href,
   className,
 }: {
   data: FilePart
@@ -211,25 +213,38 @@ export function MessageAttachment({
   onImageError?: () => void
   /** One line in the hover card, under the name. */
   note?: React.ReactNode
+  /** The second line of a file chip. Unset: the extension of the name. */
+  detail?: React.ReactNode
+  /** Where a click goes: the full image, or the download of a file. */
+  href?: string
   className?: string
 }) {
   const image = data.mediaType.startsWith("image/") && data.url !== null
+  const frame = cn(
+    "group/att relative overflow-hidden rounded-xl border bg-card outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+    image ? "size-24" : "flex h-14 max-w-60 items-center gap-2.5 pr-3 pl-2",
+    className,
+  )
   return (
     <HoverCard>
       <HoverCardTrigger
         delay={150}
         render={
-          <div
-            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the keyboard opens the tooltip from here
-            tabIndex={0}
-            className={cn(
-              "group/att relative overflow-hidden rounded-xl border bg-card outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-              image
-                ? "size-24"
-                : "flex h-14 max-w-60 items-center gap-2.5 pr-3 pl-2",
-              className,
-            )}
-          />
+          href === undefined ? (
+            <div
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the keyboard opens the tooltip from here
+              tabIndex={0}
+              className={frame}
+            />
+          ) : (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`${image ? "Open" : "Download"} ${data.filename}`}
+              className={frame}
+            />
+          )
         }
       >
         {image ? (
@@ -248,9 +263,15 @@ export function MessageAttachment({
               <span className="truncate text-sm font-medium">
                 {data.filename}
               </span>
-              <span className="truncate text-xs text-muted-foreground uppercase">
-                {data.filename.split(".").pop()}
-              </span>
+              {detail === undefined ? (
+                <span className="truncate text-xs text-muted-foreground uppercase">
+                  {data.filename.split(".").pop()}
+                </span>
+              ) : (
+                <span className="truncate text-xs text-muted-foreground">
+                  {detail}
+                </span>
+              )}
             </span>
           </>
         )}

@@ -22,6 +22,7 @@ import { useAnchorRef } from "@/components/chat/anchors"
 import { MarkerRow } from "@/components/chat/markers"
 import { showsError } from "@/components/chat/steps"
 import {
+  SentAttachment,
   Transcript,
   type FileParts,
   type Outgoing,
@@ -81,6 +82,38 @@ const FILES: FileParts = {
     `${sizeLabel(file.bytes)} · ${
       file.kind === "image" ? "as an image" : "to /work/attachments"
     }`,
+}
+
+/** The files that the agent showed: served by the service, for the owner only. */
+const SHOWN: FileParts = {
+  url: FILES.url,
+  note: (file) => `${sizeLabel(file.bytes)} · shown by the agent`,
+}
+
+/**
+ * A file that the agent showed with chat.show, at its call: an image as a
+ * thumbnail that opens the full image, another file as a chip that downloads
+ * it. The caption of the call goes under it.
+ */
+function ShownRow({
+  item,
+}: RendererProps<Extract<TranscriptItem, { type: "shown" }>>) {
+  const { file, caption } = item
+  return (
+    <figure className="flex flex-col items-start gap-1.5">
+      <SentAttachment
+        file={file}
+        parts={SHOWN}
+        href={`/api/attachments/${encodeURIComponent(file.id)}`}
+        detail={sizeLabel(file.bytes)}
+      />
+      {caption !== null && (
+        <figcaption className="text-sm text-muted-foreground">
+          {caption}
+        </figcaption>
+      )}
+    </figure>
+  )
 }
 
 /** Why the run failed, for the failure row. Null for a run that did not fail. */
@@ -153,6 +186,7 @@ function FailureRow({
 const RENDERERS: Renderers<TranscriptItem> = {
   marker: RunMarker,
   pr: PrRow,
+  shown: ShownRow,
   failure: FailureRow,
   loading: LoadingRow,
 }
