@@ -82,7 +82,7 @@ import {
   type SandboxSpec,
 } from "./types"
 
-// The name that `agents sandbox build` gives the image.
+// The name that `agents sandbox ensure` gives the image.
 const image = defaultImage
 
 const spec: SandboxSpec = {
@@ -108,7 +108,11 @@ beforeAll(async () => {
   // checkout, and fails or passes by chance. With an image from before the
   // OOM score of live-output, the kill order test failed at random.
   const cli = bundledCli()
-  if ("error" in cli) throw new Error(cli.error)
+  if ("error" in cli) {
+    throw new Error(
+      `The sandbox tests cannot read the claude version of the Agent SDK: ${cli.error}. Run: bun install`,
+    )
+  }
   const inspect = Bun.spawnSync([
     "podman",
     "image",
@@ -117,6 +121,13 @@ beforeAll(async () => {
     "--format",
     IMAGE_LABELS_FORMAT,
   ])
+  const stderr = inspect.stderr.toString().trim()
+  if (
+    inspect.exitCode !== 0 &&
+    !/image not known|no such image/i.test(stderr)
+  ) {
+    throw new Error(`podman image inspect ${image} failed: ${stderr}`)
+  }
   const why =
     inspect.exitCode !== 0
       ? "is not on this machine"
@@ -126,7 +137,7 @@ beforeAll(async () => {
         )
   if (why !== undefined) {
     throw new Error(
-      `The image ${image} ${why}. Build it with: bun platform/cli.ts sandbox ensure`,
+      `The image ${image} ${why}. Build it with: bun platform/cli.ts sandbox ensure. That command moves the tag of the service, so on an account with a live service, first check out the commit that the service installs (docs/host.md).`,
     )
   }
   const envoy = Bun.spawnSync(["podman", "image", "exists", ENVOY_IMAGE])
