@@ -516,6 +516,9 @@ export const ticketListItems = pgTable(
     model: text("model"),
     effort: text("effort"),
     modelPickId: uuid("model_pick_id"),
+    pausedAt: timestamp("paused_at", { withTimezone: true, mode: "date" }),
+    waitReason: text("wait_reason"),
+    checkedAt: timestamp("checked_at", { withTimezone: true, mode: "date" }),
   },
   (table) => [primaryKey({ columns: [table.listId, table.issueNumber] })],
 )

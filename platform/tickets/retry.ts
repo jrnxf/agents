@@ -177,7 +177,8 @@ export async function retryTicket(
   }
   const effort = pick.effort ?? failed?.effort ?? undefined
 
-  // Step 1: the checks of the dispatcher. The label is not checked.
+  // Step 1: the checks of the dispatcher. A pause holds only before the
+  // claim, so a retry does not check it.
   let issue
   try {
     issue = (await deps.reader.readIssues(repository, [key.issueNumber])).get(
@@ -189,10 +190,7 @@ export async function retryTicket(
   const released = await releasedBlockers(deps.db, [list.id])
   const status = ticketStatus(item, issue ?? null, {
     repository,
-    ownerLogin: "",
-    label: null,
     released: released.get(list.id) ?? new Set<string>(),
-    skipLabel: true,
   })
   if (status.kind !== "ready") return refused(status.reason, claim)
 

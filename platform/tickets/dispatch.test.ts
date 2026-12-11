@@ -12,6 +12,7 @@ import {
   answerTicketList,
   getTicketList,
   insertTicketList,
+  pauseTicket,
 } from "../db/tickets"
 import { tickets } from "../define/triggers"
 import {
@@ -19,7 +20,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "../testing/postgres"
-import { dispatchTickets, type DispatchDeps } from "./dispatch"
+import { dispatchTickets, pausedReason, type DispatchDeps } from "./dispatch"
 import { fakeGraphQL, type FakeIssue } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
 
@@ -233,4 +234,58 @@ test("two approved specs of one repository both run, the older approval first", 
   expect(second.closed).toEqual([older.id])
   expect(second.claimed?.issueNumber).toBe(21)
   expect(second.claimed?.listId).toBe(newer.id)
+})
+
+// Bug of 2026-12-11: the owner approved a list whose tickets carried no
+// label, the card said ready, and nothing ran. The approval makes a ticket
+// ready, and the owner holds one back with Pause in the console (spec 5.2).
+test("an approved ticket with no label runs, and a paused one waits until the owner resumes it", async () => {
+  const done = `UPDATE ticket_claims SET state = 'done',
+    pr_url = 'https://github.com/acme/shop/pull/9'`
+  await db.query(done)
+  const list = await insertTicketList(db, {
+    repository: "acme/shop",
+    specIssue: 30,
+    items: [31, 32].map((issueNumber) => ({
+      issueNumber,
+      nodeId: `I_${issueNumber}`,
+      title: `Ticket ${issueNumber}`,
+      body: "Do the thing.",
+      blockedBy: [],
+    })),
+  })
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+  })
+  if (!approved.answered) throw new Error(`not approved: ${approved.reason}`)
+  const paused = await pauseTicket(db, {
+    listId: list.id,
+    issueNumber: 31,
+    paused: true,
+  })
+  expect(paused.applied).toBe(true)
+
+  const github: Record<number, FakeIssue> = {
+    31: { labels: [] },
+    32: { labels: [] },
+  }
+  const first = await tick(github)
+  expect(first.claimed?.issueNumber).toBe(32)
+  const waiting = (await getTicketList(db, list.id))?.items.find(
+    (item) => item.issueNumber === 31,
+  )
+  expect(waiting?.waitReason).toBe(pausedReason)
+
+  await db.query(`${done} WHERE run_id = $1`, [first.claimed?.runId])
+  expect((await tick(github)).claimed).toBeNull()
+
+  await pauseTicket(db, { listId: list.id, issueNumber: 31, paused: false })
+  const third = await tick(github)
+  expect(third.claimed?.issueNumber).toBe(31)
+  // The pause holds only before the claim.
+  expect(
+    await pauseTicket(db, { listId: list.id, issueNumber: 31, paused: true }),
+  ).toEqual({ applied: false, reason: "claimed" })
 })

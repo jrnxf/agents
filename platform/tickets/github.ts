@@ -21,15 +21,15 @@ const pullRequestsPerQuery = 50
 // (5.2 step 1), which keeps the node count of a read of 50 issues low.
 const blockerPage = 50
 const labelPage = 100
-// The newest label events of an issue that a read looks through for the last
-// add of the ready label (spec 5.2 step 1). An older add counts as none, so
-// the ticket waits until the owner adds the label again.
+// The newest label events of a spec that a read looks through for the last
+// add of the ready label (spec 5.1.1). An older add counts as none, so the
+// spec waits until the owner adds the label again.
 export const labelEventPage = 20
 
 /**
- * The shared ready label from before each agent had its own (spec 5.2). The
- * dispatcher still reads it during the switch, so a ticket that the owner
- * labeled before keeps working. Remove it when no open ticket carries it.
+ * The shared ready label from before each agent had its own (spec 5.2.1).
+ * The service still reads it on a spec during the switch, so a spec that the
+ * owner labeled before keeps working. Remove it when no open spec carries it.
  */
 export const legacyReadyLabel = "ready-for-agent"
 
@@ -70,13 +70,6 @@ export type IssueRead = {
   stateReason: string | null
   title: string
   body: string
-  labels: string[]
-  /**
-   * For each label of the newest label events, in lower case: the login of
-   * the account that last added it. A deleted account is null. A label with
-   * no add in those events has no entry.
-   */
-  labeledBy: ReadonlyMap<string, string | null>
   /** Every blocker, after all pages. */
   blockedBy: BlockerRead[]
   /**
@@ -112,7 +105,11 @@ export type ShapeRead = {
   number: number
   state: "OPEN" | "CLOSED"
   labels: string[]
-  /** As in `IssueRead`. */
+  /**
+   * For each label of the newest label events, in lower case: the login of
+   * the account that last added it. A deleted account is null. A label with
+   * no add in those events has no entry.
+   */
   labeledBy: ReadonlyMap<string, string | null>
   /** The number of the parent issue, or null for an issue with no parent. */
   parent: number | null
@@ -206,10 +203,6 @@ const blockerFields = `
 
 const issueFields = `
   id number state stateReason title body
-  labels(first: ${labelPage}) { nodes { name } }
-  labelEvents: timelineItems(last: ${labelEventPage}, itemTypes: [LABELED_EVENT]) {
-    nodes { ... on LabeledEvent { label { name } actor { login } } }
-  }
   subIssues(first: 1) { totalCount }
   blockedBy(first: ${blockerPage}) { ${blockerFields} }`
 
@@ -251,11 +244,18 @@ function shapesQuery(labels: number, numbers: number): string {
 }`
 }
 
+type RawLabelEvents = {
+  nodes?: ({
+    label?: { name?: string } | null
+    actor?: { login?: string } | null
+  } | null)[]
+} | null
+
 type RawShape = {
   number: number
   state: "OPEN" | "CLOSED"
   labels: { nodes: ({ name: string } | null)[] } | null
-  labelEvents?: NonNullable<RawIssue>["labelEvents"]
+  labelEvents?: RawLabelEvents
   parent?: { number: number } | null
   subIssues?: {
     totalCount: number
@@ -366,13 +366,6 @@ type RawIssue = {
   stateReason: string | null
   title: string
   body: string
-  labels: { nodes: ({ name: string } | null)[] } | null
-  labelEvents?: {
-    nodes?: ({
-      label?: { name?: string } | null
-      actor?: { login?: string } | null
-    } | null)[]
-  } | null
   subIssues: { totalCount: number } | null
   blockedBy: RawConnection | null
 } | null
@@ -393,7 +386,7 @@ function toCloser(blocker: NonNullable<RawBlocker>): Closer | null {
 
 // The newest event is the last node, so a later add wins.
 function labeledBy(issue: {
-  labelEvents?: NonNullable<RawIssue>["labelEvents"]
+  labelEvents?: RawLabelEvents
 }): ReadonlyMap<string, string | null> {
   const adds = new Map<string, string | null>()
   for (const event of issue.labelEvents?.nodes ?? []) {
@@ -527,10 +520,6 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
       stateReason: issue.stateReason,
       title: issue.title,
       body: issue.body,
-      labels: (issue.labels?.nodes ?? []).flatMap((label) =>
-        label ? [label.name] : [],
-      ),
-      labeledBy: labeledBy(issue),
       blockedBy: blockers,
       hiddenBlockers: Math.max(0, total - blockers.length),
       subIssues: issue.subIssues?.totalCount ?? 0,

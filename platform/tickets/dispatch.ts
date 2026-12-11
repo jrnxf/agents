@@ -21,6 +21,7 @@ import {
   listTicketLists,
   loopHasLiveRun,
   movePullRequestClaim,
+  recordTicketWaits,
   releasedBlockers,
   stopTicket,
   syncBlockerCards,
@@ -60,6 +61,9 @@ import type { NotificationChannel } from "../notify/channel"
 
 export const DISPATCH_TASK = "tickets:dispatch"
 
+/** The waiting reason of a ticket that the owner paused (spec 5.2). */
+export const pausedReason = "You paused it. Resume it to let it start."
+
 /**
  * The crontab line of the dispatcher: every minute, one attempt, and no
  * backfill, as the next tick does the work of a missed one. The fixed job key
@@ -91,7 +95,10 @@ export type DispatchDeps = {
   registry: Pick<Registry, "agents">
   reader: TicketReader
   executor: Pick<Executor, "submitWith">
-  /** The login whose add of the ready label counts (`GITHUB_OWNER_LOGIN`). */
+  /**
+   * The login whose add of the ready label of a spec counts
+   * (`GITHUB_OWNER_LOGIN`), for the watch (spec 5.1.1).
+   */
   ownerLogin: string
   /** With none, push is off and the console shows the claims and cards. */
   channel?: NotificationChannel
@@ -312,15 +319,13 @@ export async function dispatchTickets(
       }
     }
 
-    // The agent names the ready label of its tickets (spec 5.2).
+    // The ticket agent of the repository runs its tickets (spec 5.2).
     const found = ticketAgentOf(deps.registry, repository)
     // True when the agent cannot take a run now. The next tick tries again.
     let rejected = false
     for (const { list, open } of live) {
       const context = {
         repository,
-        ownerLogin: deps.ownerLogin,
-        label: found?.label ?? null,
         released: released.get(list.id) ?? new Set<string>(),
       }
       const statuses = new Map<number, TicketStatus>()
@@ -332,6 +337,11 @@ export async function dispatchTickets(
           read.issues.get(item.issueNumber) ?? null,
           context,
         )
+        // The owner paused the ticket in the console. The pause holds only
+        // before the claim, and the ticket has none here (spec 5.2).
+        if (status.kind !== "changed" && item.pausedAt !== null) {
+          status = { kind: "waiting", reason: pausedReason }
+        }
         // A run that the issue label trigger started before the issue joined
         // the list still works on it. The ticket waits for it to end, so one
         // label never runs two at once (spec 5.2.1).
@@ -345,6 +355,13 @@ export async function dispatchTickets(
               "An issue label run of this issue is still live. The ticket waits until it ends.",
           }
         }
+        // With no ticket agent, nothing claims the ticket, so it is not ready.
+        if (status.kind === "ready" && found === undefined) {
+          status = {
+            kind: "waiting",
+            reason: `No agent has a tickets trigger that names ${repository}.`,
+          }
+        }
         statuses.set(item.issueNumber, status)
         if (status.kind === "ready") ready.push(item)
         if (status.kind !== "changed") continue
@@ -355,6 +372,23 @@ export async function dispatchTickets(
         }
         if (await stopTicket(db, stop)) report.stopped.push(stop)
       }
+
+      // The console shows the reason of each ticket, so a card never says
+      // ready while the dispatcher waits (spec 5.2).
+      await recordTicketWaits(
+        db,
+        list.id,
+        open.flatMap((item) => {
+          const status = statuses.get(item.issueNumber)
+          if (status === undefined || status.kind === "changed") return []
+          return [
+            {
+              item,
+              reason: status.kind === "waiting" ? status.reason : null,
+            },
+          ]
+        }),
+      )
 
       const cards = await syncBlockerCards(
         db,
@@ -371,13 +405,13 @@ export async function dispatchTickets(
         )
       }
 
-      if (busy || rejected || report.claimed !== null || ready.length === 0) {
-        continue
-      }
-      if (found === undefined) {
-        log(
-          `No agent has a tickets trigger that names ${repository}, so its list claims no ticket.`,
-        )
+      if (
+        busy ||
+        rejected ||
+        report.claimed !== null ||
+        ready.length === 0 ||
+        found === undefined
+      ) {
         continue
       }
       const claimFrom = list

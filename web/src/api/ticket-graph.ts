@@ -36,7 +36,8 @@ export type GraphNode = {
   /**
    * What the owner opens from the node, or null when the node is a link:
    * "review" for a ticket that needs the owner, "question:<card>" for a
-   * blocker question, "approval" for a list that waits for an answer.
+   * blocker question, "approval" for a list that waits for an answer, and
+   * "ticket:<n>" for a ticket with no claim, with its reason and Pause.
    */
   item: string | null
 }
@@ -49,6 +50,9 @@ export type TicketGraph = {
   /** The ids of the blocker cards that no node of the graph can show. */
   loose: string[]
 }
+
+/** A ticket with no claim: its node opens its reason and Pause. */
+const unclaimed: ReadonlySet<Kind> = new Set(["ready", "waiting", "paused"])
 
 /** A ticket with one of these states is over, so the graph leaves it out. */
 const OVER: ReadonlySet<Kind> = new Set(["done", "released", "cancelled"])
@@ -63,6 +67,7 @@ const markOf: Record<Kind, NodeMark> = {
   asking: "attn",
   human: "attn",
   waiting: "blocked",
+  paused: "blocked",
   held: "blocked",
   changed: "blocked",
   closed: "blocked",
@@ -91,7 +96,7 @@ function afterNote(model: ListModel, n: number): string {
       ? `#${b.number}`
       : `${b.repository}#${b.number}`,
   )
-  return names.length > 0 ? `after ${names.join(", ")}` : "blocked"
+  return names.length > 0 ? `after ${names.join(", ")}` : ""
 }
 
 function nodeOf(model: ListModel, n: number): GraphNode | null {
@@ -113,7 +118,12 @@ function nodeOf(model: ListModel, n: number): GraphNode | null {
       run?.state === "queued" ? "queued" : since === null ? "starting" : "",
     asking: "needs you",
     human: "needs you",
-    waiting: status.kind === "waiting" ? afterNote(model, n) : "",
+    // With no blocker, the word of the dispatcher: "waiting", "checking".
+    waiting:
+      status.kind === "waiting"
+        ? afterNote(model, n) || status.word.toLowerCase()
+        : "",
+    paused: "paused",
     held: "held",
     changed: "stopped",
     closed: "closed",
@@ -135,7 +145,12 @@ function nodeOf(model: ListModel, n: number): GraphNode | null {
       label: `#${n}`,
       href: issueUrl(model.list.repository, n),
     },
-    item: status.kind === "human" ? `review:${n}` : null,
+    item:
+      status.kind === "human"
+        ? `review:${n}`
+        : unclaimed.has(status.kind)
+          ? `ticket:${n}`
+          : null,
   }
 }
 
@@ -175,7 +190,11 @@ export function ticketGraph(model: ListModel): TicketGraph {
     const own = sameRepository(q.card.blocker.repository, model.list.repository)
     const host = [...(own ? [q.blocker] : []), ...q.card.dependents]
       .map((n) => nodes.get(n))
-      .find((node) => node !== undefined && node.item === null)
+      .find(
+        (node) =>
+          node !== undefined &&
+          (node.item === null || node.item.startsWith("ticket:")),
+      )
     if (host) {
       host.item = `question:${q.card.id}`
       host.mark = "attn"
