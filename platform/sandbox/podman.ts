@@ -318,8 +318,8 @@ export type PodmanSandboxOptions = {
   binary?: string
   /**
    * The memory pool of all sandboxes of the instance, in MB
-   * (SANDBOX_MEMORY_TOTAL_MB): the hard limit of their parent control group
-   * (pool.ts). Default: `sandboxDefaults.memoryTotalMb`.
+   * (SANDBOX_MEMORY_TOTAL_MB). Their parent control group holds it plus
+   * POOL_HEADROOM_MB as its hard limit (pool.ts). Default: `sandboxDefaults.memoryTotalMb`.
    */
   memoryTotalMb?: number
   /** The time limits of the reads. Default: `READ_LIMITS`. */

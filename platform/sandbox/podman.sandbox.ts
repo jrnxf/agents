@@ -64,7 +64,7 @@ import {
 import { COMMAND_OOM_SCORE, ownOomScore } from "./kill-order"
 import { egressNetwork } from "./network"
 import { createPodmanSandbox } from "./podman"
-import { poolSlice, runSystemctl } from "./pool"
+import { POOL_HEADROOM_MB, poolSlice, runSystemctl } from "./pool"
 import { sweep } from "./sweeper"
 import {
   EGRESS_SOCKET,
@@ -1726,7 +1726,8 @@ test(
     const pooled = createPodmanSandbox({
       instance: poolInstance,
       skillsDir,
-      memoryTotalMb: 160,
+      // A pool of 160 MiB with its headroom.
+      memoryTotalMb: 160 - POOL_HEADROOM_MB,
     })
     const problem = await pooled.poolProblem()
     if (problem !== null) {

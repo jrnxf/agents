@@ -4,7 +4,8 @@
 export const sandboxDefaults = {
   /**
    * The memory of all sandboxes that run: 4 at the default limit. Admission
-   * counts it, and it is the hard limit of their parent group (pool.ts).
+   * counts it. Their parent group holds it plus a small headroom as its
+   * hard limit (pool.ts).
    */
   memoryTotalMb: 8192,
   /**
