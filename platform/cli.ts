@@ -139,19 +139,25 @@ MCP server over stdio.
 // carries the protocol, so this prints nothing to it.
 async function mcp(args: readonly string[]): Promise<number | null> {
   const { parseArgs } = await import("node:util")
-  let flags: { url?: string; "owner-controls"?: boolean }
+  let flags: { url?: string; "owner-controls"?: boolean; help?: boolean }
   try {
     flags = parseArgs({
       args: [...args],
       options: {
         url: { type: "string" },
         "owner-controls": { type: "boolean" },
+        help: { type: "boolean" },
       },
       strict: true,
     }).values
   } catch {
     console.error(mcpUsage)
     return 1
+  }
+  if (flags.help === true) {
+    // Stdout is free here: the server did not start.
+    console.log(mcpUsage)
+    return 0
   }
   const { StdioServerTransport } =
     await import("@modelcontextprotocol/sdk/server/stdio.js")

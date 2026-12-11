@@ -6,7 +6,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { startServer, type HttpServer } from "../http/server"
 import { createExecutor, type Executor } from "../runs/executor"
-import { createClient } from "../runs/service-client"
+import { createClient, type ServiceClient } from "../runs/service-client"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { createMcpServer } from "./server"
 import { loadConfig } from "@/platform/config"
@@ -102,6 +102,37 @@ function runIdOf(text: string): string {
 }
 
 describe("the MCP server", () => {
+  // The bug: a list longer than one result was cut in the middle, and the
+  // session had no way to read the rest.
+  test("a long list comes in parts that join to the whole list", async () => {
+    const repositories = Array.from({ length: 900 }, (_, index) => ({
+      fullName: `example/repository-${index}`,
+      network: "limited",
+    }))
+    const stub: ServiceClient = {
+      get: <T>() => Promise.resolve({ repositories } as T),
+      send: () => Promise.reject(new Error("not used")),
+      stream: () => Promise.reject(new Error("not used")),
+    }
+    const mcp = createMcpServer({ client: stub })
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await mcp.connect(serverSide)
+    const client = new Client({ name: "test", version: "1.0.0" })
+    await client.connect(clientSide)
+
+    let joined = ""
+    let offset: number | undefined = 0
+    while (offset !== undefined) {
+      const { text } = await call(client, "repository_list", { offset })
+      const cut = text.lastIndexOf("\n... (")
+      joined += cut === -1 ? text : text.slice(0, cut)
+      const next = /Call again with offset (\d+)/.exec(text.slice(cut))
+      offset = cut === -1 || next === null ? undefined : Number(next[1])
+    }
+
+    expect(JSON.parse(joined)).toEqual(repositories)
+  })
+
   // The bug: a session starts a run through MCP and gets no answer, or an
   // answer from before the run ended.
   test("a start with wait passes the guards and returns the answer of the agent", async () => {

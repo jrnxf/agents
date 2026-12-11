@@ -77,6 +77,9 @@ export type McpServerDeps = {
 /** The longest text of one tool result. A longer one is cut, with a note. */
 const maxResultChars = 30_000
 
+/** The runs that approval_list reads at one time. */
+const approvalReads = 4
+
 /** The default and the longest wait of run_wait, in seconds. */
 const waitSeconds = { default: 45, max: 300 } as const
 
@@ -108,7 +111,9 @@ function runText(run: ApiRun): string {
     )
   }
   if (run.state === "waiting") {
-    lines.push("The run waits for the owner. approval_list shows what it asks.")
+    lines.push(
+      "The run is in the waiting state: it waits for the owner, or for its resume after an answer. approval_list shows an approval with no answer.",
+    )
   }
   return lines.join("\n")
 }
@@ -130,6 +135,25 @@ function transcriptText(events: readonly Frame[]): string {
   if (text.length <= maxResultChars) return text
   const cut = text.length - maxResultChars
   return `... (cut: the first ${cut} characters of the transcript. run_show with a step gives one step in full)\n${text.slice(cut)}`
+}
+
+/**
+ * Compact JSON of a list that takes no filter, from the character `offset`.
+ * A part that is cut names the offset of the next part, so a session can
+ * read all of a long list.
+ */
+function pagedJson(value: unknown, offset = 0): string {
+  const text = JSON.stringify(value)
+  if (offset === 0 && text.length <= maxResultChars) return text
+  if (offset >= text.length) {
+    return `The result has ${text.length} characters, so no part starts at ${offset}.`
+  }
+  const end = Math.min(text.length, offset + maxResultChars)
+  const next =
+    end < text.length
+      ? `Call again with offset ${end} for the next part.`
+      : "This is the last part."
+  return `${text.slice(offset, end)}\n... (characters ${offset} to ${end} of ${text.length}. ${next})`
 }
 
 /** What a wait returns, for each outcome. */
@@ -160,7 +184,8 @@ type Tool = {
   effect: Effect
   /** True for a tool that answers for the owner (see the top of the file). */
   owner: boolean
-  run: (args: Record<string, unknown>) => Promise<string>
+  /** `signal` aborts when the client cancels the call. */
+  run: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<string>
 }
 
 function tool<Shape extends z.ZodRawShape>(spec: {
@@ -169,13 +194,16 @@ function tool<Shape extends z.ZodRawShape>(spec: {
   input: Shape
   effect: Effect
   owner?: boolean
-  run: (args: z.output<z.ZodObject<Shape>>) => Promise<string>
+  run: (
+    args: z.output<z.ZodObject<Shape>>,
+    signal?: AbortSignal,
+  ) => Promise<string>
 }): Tool {
   return {
     ...spec,
     owner: spec.owner ?? false,
     // The server checks the arguments against `input` before the call.
-    run: spec.run as (args: Record<string, unknown>) => Promise<string>,
+    run: spec.run as Tool["run"],
   }
 }
 
@@ -226,8 +254,17 @@ const timeoutSeconds = z
   )
 const repositoryName = z
   .string()
-  .regex(/^[\w.-]+\/[\w.-]+$/)
+  // No "." or ".." part: a fetch would resolve it to another path.
+  .regex(/^(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}$)[\w.-]+$/)
   .describe('The repository, as "owner/name".')
+const offset = z
+  .number()
+  .int()
+  .min(0)
+  .optional()
+  .describe(
+    "The character at which the result starts, for the next part of a long result. A result that is cut names it.",
+  )
 const ticketKey = {
   repository: repositoryName,
   issue: z.number().int().min(1).describe("The number of the ticket issue."),
@@ -296,9 +333,17 @@ function tools(deps: McpServerDeps): Tool[] {
   const retryMs = deps.retryMs ?? 1000
 
   /** Follows a run to its end, to a wait for the owner, or to the timeout. */
-  async function waitFor(id: string, seconds: number): Promise<string> {
+  async function waitFor(
+    id: string,
+    seconds: number,
+    cancelled?: AbortSignal,
+  ): Promise<string> {
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), seconds * 1000)
+    // A call that the client cancelled must not keep the stream open.
+    const stop = () => abort.abort()
+    if (cancelled?.aborted === true) stop()
+    cancelled?.addEventListener("abort", stop, { once: true })
     const events: Frame[] = []
     let outcome: ReadOutcome
     try {
@@ -312,6 +357,7 @@ function tools(deps: McpServerDeps): Tool[] {
       )
     } finally {
       clearTimeout(timer)
+      cancelled?.removeEventListener("abort", stop)
     }
     const detail = await client.get<RunDetailResponse>(runPath(id))
     return [
@@ -329,11 +375,16 @@ function tools(deps: McpServerDeps): Tool[] {
   async function started(
     { run }: RunResponse,
     args: { wait?: boolean; timeoutSeconds?: number },
+    cancelled?: AbortSignal,
   ): Promise<string> {
     if (args.wait !== true) {
       return `Started: ${runLine(run)}\nrun_wait follows it to its answer.`
     }
-    return waitFor(run.id, args.timeoutSeconds ?? waitSeconds.default)
+    return waitFor(
+      run.id,
+      args.timeoutSeconds ?? waitSeconds.default,
+      cancelled,
+    )
   }
 
   return [
@@ -342,10 +393,13 @@ function tools(deps: McpServerDeps): Tool[] {
       name: "agent_list",
       description:
         "List the agents of the service: id, description, triggers, models and tools.",
-      input: {},
+      input: { offset },
       effect: "read",
-      run: async () =>
-        jsonText(await client.get<AgentListResponse>("/api/agents")),
+      run: async (args) =>
+        pagedJson(
+          await client.get<AgentListResponse>("/api/agents"),
+          args.offset,
+        ),
     }),
     tool({
       name: "agent_show",
@@ -421,7 +475,7 @@ function tools(deps: McpServerDeps): Tool[] {
         timeoutSeconds,
       },
       effect: "write",
-      run: async (args) =>
+      run: async (args, signal) =>
         started(
           await client.send<RunResponse>("POST", "/api/runs", {
             agentId: args.agentId,
@@ -432,6 +486,7 @@ function tools(deps: McpServerDeps): Tool[] {
             ...modelFields(args),
           }),
           args,
+          signal,
         ),
     }),
     tool({
@@ -563,8 +618,8 @@ function tools(deps: McpServerDeps): Tool[] {
       description: `Wait for a run to end, and return its answer. It always returns: when the run waits for the owner (outcome "waiting"), or after the timeout (outcome "timeout"), with the run going on.`,
       input: { runId, timeoutSeconds },
       effect: "read",
-      run: async (args) =>
-        waitFor(args.runId, args.timeoutSeconds ?? waitSeconds.default),
+      run: async (args, signal) =>
+        waitFor(args.runId, args.timeoutSeconds ?? waitSeconds.default, signal),
     }),
     tool({
       name: "run_cancel",
@@ -654,7 +709,7 @@ function tools(deps: McpServerDeps): Tool[] {
         timeoutSeconds,
       },
       effect: "write",
-      run: async (args) =>
+      run: async (args, signal) =>
         started(
           await client.send<RunResponse>(
             "POST",
@@ -665,6 +720,7 @@ function tools(deps: McpServerDeps): Tool[] {
             },
           ),
           args,
+          signal,
         ),
     }),
     tool({
@@ -682,7 +738,7 @@ function tools(deps: McpServerDeps): Tool[] {
         timeoutSeconds,
       },
       effect: "write",
-      run: async (args) =>
+      run: async (args, signal) =>
         started(
           await client.send<RunResponse>(
             "POST",
@@ -693,6 +749,7 @@ function tools(deps: McpServerDeps): Tool[] {
             },
           ),
           args,
+          signal,
         ),
     }),
     tool({
@@ -718,6 +775,7 @@ function tools(deps: McpServerDeps): Tool[] {
         "List the approvals that wait for the owner, of all runs. With runId: every approval of that run, answered or not.",
       input: {
         runId: runId.optional().describe("One run, for all of its approvals."),
+        offset,
       },
       effect: "read",
       run: async (args) => {
@@ -725,16 +783,24 @@ function tools(deps: McpServerDeps): Tool[] {
           const approvals = await approvalsOf(client, args.runId, retryMs)
           return approvals.length === 0
             ? "The run has no approvals."
-            : jsonText(approvals)
+            : pagedJson(approvals, args.offset)
         }
+        // Each run is one replay of its events, so a few run at a time.
+        const ids = await waitingRuns(client)
         const pending: Record<string, unknown>[] = []
-        for (const id of await waitingRuns(client)) {
-          const approvals = await approvalsOf(client, id, retryMs)
-          pending.push(...approvals.filter((item) => item.state === "pending"))
+        for (let at = 0; at < ids.length; at += approvalReads) {
+          const group = await Promise.all(
+            ids
+              .slice(at, at + approvalReads)
+              .map((id) => approvalsOf(client, id, retryMs)),
+          )
+          pending.push(
+            ...group.flat().filter((item) => item.state === "pending"),
+          )
         }
         return pending.length === 0
           ? "No approval waits for the owner."
-          : jsonText(pending, "Give a runId for the approvals of one run.")
+          : pagedJson(pending, args.offset)
       },
     }),
     tool({
@@ -1036,10 +1102,13 @@ function tools(deps: McpServerDeps): Tool[] {
       name: "schedule_list",
       description:
         "List the schedules with their next slots, the agents with no schedule, and the slots missed in the last 7 days.",
-      input: {},
+      input: { offset },
       effect: "read",
-      run: async () =>
-        jsonText(await client.get<ScheduleResponse>("/api/schedule")),
+      run: async (args) =>
+        pagedJson(
+          await client.get<ScheduleResponse>("/api/schedule"),
+          args.offset,
+        ),
     }),
     ...(
       [
@@ -1181,9 +1250,10 @@ function tools(deps: McpServerDeps): Tool[] {
       name: "usage_show",
       description:
         "Show the spend: the plan windows, the share of the agents, and the budget of each agent.",
-      input: {},
+      input: { offset },
       effect: "read",
-      run: async () => jsonText(await client.get<UsageResponse>("/api/usage")),
+      run: async (args) =>
+        pagedJson(await client.get<UsageResponse>("/api/usage"), args.offset),
     }),
     tool({
       name: "machine_show",
@@ -1202,12 +1272,12 @@ function tools(deps: McpServerDeps): Tool[] {
       name: "repository_list",
       description:
         "List the repositories that the GitHub App reaches, with the network level of each.",
-      input: {},
+      input: { offset },
       effect: "read",
-      run: async () => {
+      run: async (args) => {
         const { repositories } =
           await client.get<RepositoriesResponse>("/api/repositories")
-        return jsonText(repositories)
+        return pagedJson(repositories, args.offset)
       },
     }),
     tool({
@@ -1268,8 +1338,8 @@ export function createMcpServer(deps: McpServerDeps): McpServer {
           openWorldHint: false,
         },
       },
-      async (args: Record<string, unknown>) => ({
-        content: [{ type: "text", text: await item.run(args) }],
+      async (args: Record<string, unknown>, extra) => ({
+        content: [{ type: "text", text: await item.run(args, extra.signal) }],
       }),
     )
   }
