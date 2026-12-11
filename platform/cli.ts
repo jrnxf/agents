@@ -121,8 +121,28 @@ async function runs(args: readonly string[]): Promise<number> {
       name.includes(":") && !name.startsWith("[") ? `[${name}]` : name
     url = `http://${host}:${port}`
   }
+  // A machine that the service does not trust sends the runs token. It comes
+  // from a file, so the value is never on a command line or in a shell
+  // history.
+  let token: string | undefined
+  const tokenFile = env.AGENTS_RUNS_TOKEN_FILE ?? ""
+  if (tokenFile !== "") {
+    try {
+      token = (await Bun.file(tokenFile).text()).trim()
+    } catch {
+      console.error(
+        `AGENTS_RUNS_TOKEN_FILE names a file that cannot be read: ${tokenFile}`,
+      )
+      return 1
+    }
+    if (token === "") {
+      console.error(`AGENTS_RUNS_TOKEN_FILE names an empty file: ${tokenFile}`)
+      return 1
+    }
+  }
   return runRunsCommand(args, {
     url,
+    token,
     out: console.log,
     err: console.error,
   })

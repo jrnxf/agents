@@ -370,7 +370,12 @@ export function startServer(options: ServerOptions): HttpServer {
     const match = router.match(request.method, url.pathname)
     const route = match.kind === "found" ? match.route : null
 
-    const rejected = checkRequest(request, policy, route)
+    const rejected = checkRequest(
+      request,
+      policy,
+      route,
+      server.requestIP(request)?.address ?? null,
+    )
     if (rejected) return errorResponse(rejected)
 
     if (match.kind === "found") {

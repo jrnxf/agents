@@ -11,6 +11,8 @@ description: Hand work to an agent on the owner's agents service and read the re
 
 The command calls the origin in `AGENTS_URL`. `--url <origin>` overrides it. If the command prints `No service answers at ...`, report that to the owner and stop. Do not look for another way to reach the service.
 
+On some machines the command also sends a token from the file that `AGENTS_RUNS_TOKEN_FILE` names. Never read, print or copy that file. If the command prints `This route needs the runs token.`, `This token is not valid.` or `This address may call only the run routes, with the runs token.`, report that to the owner and stop.
+
 ## Commands
 
 ```sh

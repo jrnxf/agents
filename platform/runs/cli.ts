@@ -52,6 +52,7 @@ Each command takes:
 
 show prints the transcript so far. watch follows the run to its end, and so does --wait.
 A command with --wait also takes --timeout <seconds>.
+With AGENTS_RUNS_TOKEN_FILE set, each request carries the runs token in that file.
 
 watch and --wait exit with:
   0  The run succeeded
@@ -62,6 +63,8 @@ watch and --wait exit with:
 export type RunsCommandDeps = {
   /** The origin of the service, such as http://127.0.0.1:3000. */
   url: string
+  /** The runs token, for a machine that the service does not trust. */
+  token?: string
   /** Prints one line of the answer. */
   out: (line: string) => void
   /** Prints one line of an error. */
@@ -162,7 +165,10 @@ export async function runRunsCommand(
   }
 
   const json = flags.json === true
-  const client = createClient((flags.url ?? deps.url).replace(/\/+$/, ""))
+  const client = createClient(
+    (flags.url ?? deps.url).replace(/\/+$/, ""),
+    deps.token,
+  )
   const retryMs = deps.retryMs ?? 1000
   const print = (value: unknown, text: string) =>
     deps.out(json ? JSON.stringify(value) : text)

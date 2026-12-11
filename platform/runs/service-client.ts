@@ -36,14 +36,20 @@ function isApiError(value: unknown): value is ApiError {
   )
 }
 
-/** A client of the service at `origin`, such as http://127.0.0.1:3000. */
-export function createClient(origin: string): ServiceClient {
+/**
+ * A client of the service at `origin`, such as http://127.0.0.1:3000. With
+ * `token`, each request carries it as a bearer token: the runs token, for a
+ * machine that the service does not trust (platform/http/guards.ts).
+ */
+export function createClient(origin: string, token?: string): ServiceClient {
   // The service checks the Origin of each request that changes state
   // (platform/http/guards.ts). The origin of the service itself passes.
   async function request(path: string, init: RequestInit): Promise<Response> {
+    const headers = new Headers(init.headers)
+    if (token !== undefined) headers.set("authorization", `Bearer ${token}`)
     let response: Response
     try {
-      response = await fetch(`${origin}${path}`, init)
+      response = await fetch(`${origin}${path}`, { ...init, headers })
     } catch {
       throw new ServiceError(
         `No service answers at ${origin}. Start it with "agents start", or name it with --url or AGENTS_URL.`,

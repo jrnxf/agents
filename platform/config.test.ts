@@ -191,6 +191,10 @@ describe("loadConfig", () => {
     // Bug: a token that a caller can guess, or that no header can hold.
     ["TICKETS_API_TOKEN", "0123456789abcdef"],
     ["TICKETS_API_TOKEN", "a long token with spaces in the value"],
+    ["RUNS_API_TOKEN", "0123456789abcdef"],
+    // Bug: a host name or a range on the list trusts no peer, or the wrong one.
+    ["TRUSTED_PEERS", "proxy.example.com"],
+    ["TRUSTED_PEERS", "10.0.1.0/24"],
   ])("rejects %s=%s by name", (name, value) => {
     const error = failure({ ...base, [name]: value })
     expect(error.variables).toEqual([name])
