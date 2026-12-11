@@ -1,6 +1,7 @@
 # The image of the sandbox of a run (M4 7): Debian 13 with git, ripgrep, Bun,
-# Node, a compiler tool chain, socat for the relays to the egress and model
-# proxies, and the `claude` binary of the pinned Agent SDK (M4 6.12).
+# Node, a compiler tool chain, a headless Chromium with `agent-browser`, socat
+# for the relays to the egress and model proxies, and the `claude` binary of
+# the pinned Agent SDK (M4 6.12).
 # Build it with `agents sandbox ensure` or `agents sandbox build`. It is for
 # Linux on x86_64, as the host is (docs/host.md).
 #
@@ -8,9 +9,10 @@
 # `claude`, with its version and the checksum of the SDK manifest as ARGs.
 # `agents sandbox build` passes all three. Nothing is downloaded for it.
 #
-# Each tool has a pinned version. To change one, change its ARG, and for Bun
-# and Node also the checksum from the release page of that version. The label
-# at the end is made from the same ARGs, so it cannot name another version.
+# Each tool has a pinned version. To change one, change its ARG, and for Bun,
+# Node and agent-browser also the checksum of the file of that version. The
+# label at the end is made from the same ARGs, so it cannot name another
+# version.
 
 # The date of the Debian package index (https://snapshot.debian.org). It keeps
 # every pinned version below available after Debian replaces it. Move it
@@ -37,13 +39,17 @@ RUN set -eu; \
     apt-get -o APT::Sandbox::User=root update; \
     DEBIAN_FRONTEND=noninteractive apt-get -o APT::Sandbox::User=root upgrade -y
 
-# Downloads Bun and Node from their release pages and checks each file. Nothing
-# of this stage but /out reaches the image.
+# Downloads Bun, Node and agent-browser from their release pages and checks
+# each file. Nothing of this stage but /out reaches the image.
 FROM base AS download
 ARG BUN_VERSION=1.4.3
 ARG BUN_SHA256=3e730528d89775f03f87f05c06787c4df4099d0a37f3f252e7b829cb23816e18
 ARG NODE_VERSION=26.13.1
 ARG NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+# The binary for Linux x64 with glibc. The npm package
+# @agent-browser/cli-linux-x64-gnu of the same version holds the same file.
+ARG AGENT_BROWSER_VERSION=0.45.0
+ARG AGENT_BROWSER_SHA256=5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087
 RUN apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
       ca-certificates curl unzip xz-utils
 RUN set -eu; \
@@ -52,20 +58,30 @@ RUN set -eu; \
       "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip"; \
     curl -fsSL --retry 3 -o node.tar.xz \
       "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    curl -fsSL --retry 3 -o agent-browser \
+      "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
     echo "${BUN_SHA256}  bun.zip" | sha256sum -c -; \
     echo "${NODE_SHA256}  node.tar.xz" | sha256sum -c -; \
+    echo "${AGENT_BROWSER_SHA256}  agent-browser" | sha256sum -c -; \
     mkdir /out; \
     node="node-v${NODE_VERSION}-linux-x64"; \
     tar -xJf node.tar.xz -C /out --strip-components=1 --no-same-owner \
       "$node/bin" "$node/include" "$node/lib" "$node/share"; \
     unzip -q bun.zip; \
     install -m 0755 bun-linux-x64/bun /out/bin/bun; \
-    ln -s bun /out/bin/bunx
+    ln -s bun /out/bin/bunx; \
+    install -m 0755 agent-browser /out/bin/agent-browser
 
 FROM base
 # The Debian package versions. Check them on https://packages.debian.org.
 ARG BUILD_ESSENTIAL_VERSION=12.12
 ARG CA_CERTIFICATES_VERSION=20250419+deb13u1
+# The browser of agent-browser: the headless shell of Chromium, with no window
+# system. Debian ships its updates in debian-security (DSA-6667-1 for this
+# one), so a move of DEBIAN_SNAPSHOT changes it most often.
+ARG CHROMIUM_VERSION=156.0.8078.114-1~deb13u1
+# A font, so the text of a page shows in a screenshot as text, not as boxes.
+ARG FONTS_DEJAVU_CORE_VERSION=2.37-8
 ARG GIT_VERSION=1:2.47.3-0+deb13u1
 ARG RIPGREP_VERSION=14.1.1-1+b4
 # The relay to the egress proxy (M4 6.8), not a tool of the agent, so it is
@@ -74,9 +90,12 @@ ARG SOCAT_VERSION=1.8.0.3-1+deb13u1
 # The same values as in the download stage, for the label.
 ARG BUN_VERSION=1.4.3
 ARG NODE_VERSION=26.13.1
+ARG AGENT_BROWSER_VERSION=0.45.0
 RUN apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
       "build-essential=${BUILD_ESSENTIAL_VERSION}" \
       "ca-certificates=${CA_CERTIFICATES_VERSION}" \
+      "chromium-headless-shell=${CHROMIUM_VERSION}" \
+      "fonts-dejavu-core=${FONTS_DEJAVU_CORE_VERSION}" \
       "git=${GIT_VERSION}" \
       "ripgrep=${RIPGREP_VERSION}" \
       "socat=${SOCAT_VERSION}" \
@@ -85,14 +104,41 @@ COPY --from=download /out/ /usr/local/
 # A version that does not match its ARG fails the build here.
 RUN set -eu; \
     test "$(bun --version)" = "${BUN_VERSION}"; \
-    test "$(node --version)" = "v${NODE_VERSION}"
+    test "$(node --version)" = "v${NODE_VERSION}"; \
+    test "$(agent-browser --version)" = "agent-browser ${AGENT_BROWSER_VERSION}"
+# agent-browser drives the Debian browser, never one of its own: a run cannot
+# download one, so the build does not run `agent-browser install`. A container
+# of a run gives the browser no user namespace for its sandbox, and a small
+# /dev/shm, so the flags below hold for each launch, with no flag of the run.
+# The check of the Chrome version fetches a blog that the network of a run
+# does not reach, and this version moves with DEBIAN_SNAPSHOT. The daemon
+# keeps its socket and its state in $HOME/.agent-browser, on the volume of a
+# run, and ends after one hour with no command.
+ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium-headless-shell \
+    AGENT_BROWSER_ARGS=--no-sandbox,--disable-dev-shm-usage \
+    AGENT_BROWSER_NO_VERSION_CHECK=1
+# A browser that does not start, does not read a page or writes no screenshot
+# fails the build here. The page and the state of the daemon do not stay in
+# the image.
+RUN set -eu; \
+    test -x "${AGENT_BROWSER_EXECUTABLE_PATH}"; \
+    check="$(mktemp -d)"; \
+    printf '%s\n' '<!doctype html><title>check</title><p>The browser works.</p>' \
+      > "${check}/page.html"; \
+    agent-browser --allow-file-access open "file://${check}/page.html"; \
+    agent-browser get text body | grep -qF 'The browser works.'; \
+    agent-browser screenshot "${check}/page.png"; \
+    agent-browser close; \
+    test -s "${check}/page.png"; \
+    test "$(head -c 8 "${check}/page.png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a; \
+    rm -rf "${check}" "${HOME}/.agent-browser"
 # The package caches go to the volume. The home folder is in /tmp, which is
 # memory.
 ENV BUN_INSTALL_CACHE_DIR=/work/.cache/bun \
     npm_config_cache=/work/.cache/npm
 # No WORKDIR: a /work folder in the image would give the volume its owner.
 # The service reads this label for the list of installed tools.
-LABEL agents.tools="{\"git\":\"${GIT_VERSION}\",\"ripgrep\":\"${RIPGREP_VERSION}\",\"bun\":\"${BUN_VERSION}\",\"node\":\"${NODE_VERSION}\",\"build-essential\":\"${BUILD_ESSENTIAL_VERSION}\"}"
+LABEL agents.tools="{\"git\":\"${GIT_VERSION}\",\"ripgrep\":\"${RIPGREP_VERSION}\",\"bun\":\"${BUN_VERSION}\",\"node\":\"${NODE_VERSION}\",\"build-essential\":\"${BUILD_ESSENTIAL_VERSION}\",\"chromium-headless-shell\":\"${CHROMIUM_VERSION}\",\"agent-browser\":\"${AGENT_BROWSER_VERSION}\"}"
 
 # The `claude` binary, last, so a bump of the SDK rebuilds one layer. The
 # service compares the label with the version of its SDK at the start of a
