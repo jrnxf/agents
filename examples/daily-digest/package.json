@@ -10,7 +10,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@jrnxf/agents": "0.1.0-pre.17",
+    "@jrnxf/agents": "0.1.0-pre.18",
     "@react-email/components": "1.0.12",
     "feedsmith": "3.1.0",
     "nodemailer": "10.6.1",
