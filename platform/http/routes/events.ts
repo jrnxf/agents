@@ -309,6 +309,8 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
     {
       method: "GET",
       path: "/api/runs/:id/events",
+      // `agents runs` from a machine that is not trusted (guards.ts).
+      acceptsRunsToken: true,
       handler: async (context) => {
         const id = context.params.id ?? ""
         const found = uuidPattern.test(id) ? await getRun(deps.db, id) : null

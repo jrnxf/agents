@@ -37,6 +37,7 @@ The console has no user login. Anyone who can reach it can read every run, its t
 - Keep `LISTEN_HOST` at its default, `127.0.0.1`. Then only a process on the host reaches the service.
 - Put an authenticating reverse proxy in front of it, or a network ACL that lets in only the devices of the owner. The proxy also ends TLS for `PUBLIC_ORIGIN`.
 - Never expose the port of the service, or the proxy without its check, to the internet.
+- When a machine that you do not trust with the console must reach the port, set `TRUSTED_PEERS`. Then only those peers get the console. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers).
 
 ## Claude credentials
 
@@ -427,6 +428,8 @@ A GitHub App has one webhook URL. When a second agent needs the events of the sa
 | `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The ticket dispatcher claims a ticket only when this login added its ready label. An issue label trigger starts a run only for a label from this login, and an agent with one is broken without it. It needs the GitHub App keys |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
 | `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app. See [Ticket API token](#ticket-api-token) |
+| `TRUSTED_PEERS` | Optional. The addresses that may call every route with no token, split by commas. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
+| `RUNS_API_TOKEN` | Optional. The bearer token of `agents runs` on a machine that is not a trusted peer. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
 
 Four sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
 
@@ -457,6 +460,25 @@ Every other route refuses the token. With no token set, these four routes answer
 The token is not a network limit. The service has no login, so a host that can reach it can also call it without the token. To limit the external host to these four routes, put a proxy between that host and the service.
 
 An approval or a release makes the dispatcher start runs, so keep the token secret. Each answer sends a push. Make the token with `openssl rand -hex 32`. It must have at least 32 characters. A change of the token is a change in the service and in the external app.
+
+### The runs token and trusted peers
+
+The Host and Origin checks stop a browser page. They do not stop a machine that reaches the port of the service: it can send the listen address of the service as its Host and its Origin, and so call every route, the owner controls included. To let such a machine run `agents runs`, but not answer an approval, set two keys:
+
+- `TRUSTED_PEERS`: the IP addresses that may call every route with no token, split by commas. Name the reverse proxy here. Loopback and `LISTEN_HOST` are always trusted. With no value, every address is trusted, as before.
+- `RUNS_API_TOKEN`: the bearer token of `agents runs`. Make it with `openssl rand -hex 32`. It must have at least 32 characters.
+
+The service reads the peer address from the connection, never from a header. A peer that is not on the list gets only these routes, and only with `Authorization: Bearer <RUNS_API_TOKEN>`:
+
+- `GET /api/runs`, `GET /api/runs/:id` and `GET /api/runs/:id/events`
+- `POST /api/runs`
+- `POST /api/runs/:id/cancel`, `/steer`, `/retry` and `/follow-up`
+
+Every other route refuses that peer, and every other route refuses the token from any peer. The owner controls stay with the console: an approval answer, a budget override, a ticket answer, a claim retry or release, and the network level of a repository. A trusted peer behind the proxy, such as the external status app, keeps its own token.
+
+On the other machine, put the token in a file that only its account can read, and name the file in `AGENTS_RUNS_TOKEN_FILE`. Name the service in `AGENTS_URL`, at its listen address and port. The command sends the token with each request. The value is never on a command line.
+
+The token can start runs, which cost money, so keep it secret. The budget of each agent still holds. A change of the token is a change in the service and on the other machine.
 
 ### A repository for the ticket loop
 
