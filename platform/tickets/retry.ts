@@ -118,11 +118,21 @@ export async function retryTicket(
     }
   }
 
-  // The ticket runs from the approved list of its repository now, with the
-  // text that the owner approved there.
-  const list = (await listTicketLists(deps.db, { state: "approved" })).find(
-    (each) => each.repository === repository,
-  )
+  // The ticket runs from an approved list that holds it now, with the text
+  // that the owner approved there. A repository has one approved list for
+  // each spec: the list of the claim comes first, then the newest approval.
+  const holding = (await listTicketLists(deps.db, { state: "approved" }))
+    .filter(
+      (each) =>
+        each.repository === repository &&
+        each.items.some((i) => i.issueNumber === key.issueNumber),
+    )
+    .toSorted(
+      (a, b) =>
+        Number(b.id === claim.listId) - Number(a.id === claim.listId) ||
+        (b.answeredAt?.getTime() ?? 0) - (a.answeredAt?.getTime() ?? 0),
+    )
+  const list = holding[0]
   const item = list?.items.find((each) => each.issueNumber === key.issueNumber)
   if (list === undefined || item === undefined) {
     return refused(

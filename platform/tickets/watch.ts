@@ -25,7 +25,6 @@ import {
   listSpecWatches,
   pendingServiceSpecs,
   refuseSpec,
-  repositoriesWithOpenLists,
   seeSpec,
   specsWithLists,
 } from "../db/ticket-watches"
@@ -123,7 +122,6 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
   }
   if (watched.size === 0) return report
 
-  const openLists = await repositoriesWithOpenLists(deps.db)
   for (const [key, repository] of watched) {
     if (repository.label === null) continue
     let read: ShapesRead
@@ -140,7 +138,7 @@ export async function watchTickets(deps: WatchDeps): Promise<WatchReport> {
       .map((watch) => watch.specIssue)
     await checkSpecs(
       deps,
-      { key, label: repository.label, open: openLists },
+      { key, label: repository.label },
       read,
       { watched: new Set(watchedHere), read: repository.numbers },
       quietTicks,
@@ -181,11 +179,7 @@ export async function proposeSpec(
   }
   await checkSpecs(
     deps,
-    {
-      key: spec.repository.toLowerCase(),
-      label: found.label,
-      open: await repositoriesWithOpenLists(deps.db),
-    },
+    { key: spec.repository.toLowerCase(), label: found.label },
     read,
     {
       watched: new Set([spec.specIssue]),
@@ -237,7 +231,7 @@ function openSubIssues(
 
 async function checkSpecs(
   deps: WatchDeps,
-  repository: { key: string; label: string; open: Set<string> },
+  repository: { key: string; label: string },
   read: ShapesRead,
   /**
    * `watched`: the specs with a watch row. `read`: each number that the
@@ -288,14 +282,6 @@ async function checkSpecs(
       )
       continue
     }
-    // A new list closes a pending list of its repository, and its approval
-    // closes the approved one. The spec waits until that list ends.
-    if (repository.open.has(key)) {
-      deps.log(
-        `Spec #${specIssue} of ${key} waits: the repository has a pending or approved list.`,
-      )
-      continue
-    }
     let result: Awaited<ReturnType<typeof proposeTicketList>>
     try {
       result = await proposeTicketList(
@@ -327,7 +313,6 @@ async function checkSpecs(
       continue
     }
     await dropSpecWatch(db, key, specIssue)
-    repository.open.add(key)
     report.proposed.push(result.list)
   }
 }
