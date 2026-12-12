@@ -2,7 +2,7 @@
 // session elsewhere) installs the agents command as a copy of the source with
 // no node_modules, and names the service with AGENTS_URL. The bugs this
 // guards: an npm import in the path of a client command (`agents runs`,
-// `agents tickets`) makes that install fail with "Cannot find package", or
+// `agents reminders`, `agents tickets`) makes that install fail with "Cannot find package", or
 // the command ignores AGENTS_URL and calls loopback. A host command there
 // must say that it needs the service's own install, not crash on a package.
 
@@ -57,6 +57,7 @@ test("the client commands work from a copy with no node_modules, at AGENTS_URL",
   try {
     for (const args of [
       ["runs", "list"],
+      ["reminders", "list"],
       ["tickets", "list"],
     ]) {
       expect(await run(args, url)).toEqual({
@@ -65,7 +66,7 @@ test("the client commands work from a copy with no node_modules, at AGENTS_URL",
         stderr: expect.stringContaining("The test service answered."),
       })
     }
-    expect(paths).toEqual(["/api/runs", "/api/ticket-lists"])
+    expect(paths).toEqual(["/api/runs", "/api/reminders", "/api/ticket-lists"])
 
     expect(await run(["migrate"], url)).toEqual({
       args: ["migrate"],

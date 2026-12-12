@@ -1261,6 +1261,34 @@ export type ScheduleControlResponse = { schedule: ApiSchedule }
 // detail `{ runNow: true, schedule: <id> }`.
 export type ScheduleRunResponse = { run: ApiRun }
 
+// A reminder (reminders spec 4.8). Times are ISO strings. The note and the
+// input are null after a cancel.
+export type ApiReminder = {
+  id: string
+  kind: "push" | "wake"
+  fireAt: string
+  text: string
+  url: string | null
+  agentId: string | null
+  input: ApiJson | null
+  note: string | null
+  // Run A, or null when the owner, the CLI or the API set it.
+  createdByRunId: string | null
+  status: "pending" | "fired" | "cancelled" | "missed" | "failed"
+  failure: string | null
+  // Run B of a wake that fired.
+  firedRunId: string | null
+  createdAt: string
+  firedAt: string | null
+}
+
+// GET /api/reminders: every pending reminder, soonest first, then the ones
+// that ended in the last 7 days, newest first.
+export type RemindersResponse = { now: string; reminders: ApiReminder[] }
+
+// POST /api/reminders, PATCH and DELETE /api/reminders/:id.
+export type ReminderResponse = { reminder: ApiReminder }
+
 // GET /api/push/key: the VAPID public key for `pushManager.subscribe`, or
 // null when the service has no VAPID keys (push is off).
 export type PushKeyResponse = { publicKey: string | null }

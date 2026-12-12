@@ -134,7 +134,7 @@ describe("the caller rule and the runs token", () => {
       .replaceAll(":chain", id)
       .replaceAll(":agent", "coder")
 
-  test("a peer that is not trusted reaches the run routes alone, and only with the token", () => {
+  test("a peer that is not trusted reaches the run and reminder routes alone, and only with the token", () => {
     const taken = routes
       .filter(
         (route) =>
@@ -144,9 +144,13 @@ describe("the caller rule and the runs token", () => {
       )
       .map((route) => `${route.method} ${route.path}`)
     expect(taken.toSorted()).toEqual([
+      "DELETE /api/reminders/:id",
+      "GET /api/reminders",
       "GET /api/runs",
       "GET /api/runs/:id",
       "GET /api/runs/:id/events",
+      "PATCH /api/reminders/:id",
+      "POST /api/reminders",
       "POST /api/runs",
       "POST /api/runs/:id/cancel",
       "POST /api/runs/:id/follow-up",
