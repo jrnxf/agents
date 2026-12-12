@@ -40,6 +40,7 @@ export const keys = {
   machine: ["machine"] as const,
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,
+  reminders: ["reminders"] as const,
   // The lists, claims and blocker cards of the ticket loop, in one query.
   tickets: ["tickets"] as const,
   // The router's pick for one task of the start form (model pick spec 10).

@@ -408,6 +408,22 @@ export async function findReminderByKey(
   return rows[0] ? toRecord(rows[0]) : null
 }
 
+/** The numbers of the runs that set these reminders, by run id. */
+export async function sourceNumbers(
+  db: Db,
+  list: readonly Pick<ReminderRecord, "createdByRunId">[],
+): Promise<Map<string, number>> {
+  const ids = [...new Set(list.flatMap((each) => each.createdByRunId ?? []))]
+  if (ids.length === 0) return new Map()
+  const rows = await run(
+    db.orm
+      .select({ id: runs.id, number: runs.number })
+      .from(runs)
+      .where(inArray(runs.id, ids)),
+  )
+  return new Map(rows.map((row) => [row.id, row.number]))
+}
+
 /** Run A of a reminder: its id and number. */
 export type ReminderSource = { id: string; number: number }
 

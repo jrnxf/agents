@@ -48,6 +48,8 @@ import type {
   RunResponse,
   SkillsResponse,
   ScheduleResponse,
+  RemindersResponse,
+  ReminderResponse,
   StartRunRequest,
   StoreDeleteRequest,
   StoreDeleteResponse,
@@ -107,6 +109,11 @@ export const usageQuery = queryOptions({
 export const scheduleQuery = queryOptions({
   queryKey: keys.schedule,
   queryFn: ({ signal }) => api.get<ScheduleResponse>("/api/schedule", signal),
+})
+
+export const remindersQuery = queryOptions({
+  queryKey: keys.reminders,
+  queryFn: ({ signal }) => api.get<RemindersResponse>("/api/reminders", signal),
 })
 
 export const agentQuery = (id: string) =>
@@ -426,6 +433,29 @@ export function useScheduleUnskip(scheduleId: string, onTakenBack: () => void) {
     onSuccess: onTakenBack,
     onSettled: () => {
       void refresh(client, keys.schedule)
+    },
+  })
+}
+
+/**
+ * The pending reminders and the ones that ended in the last 7 days. A wake
+ * fires with the clock, and the CLI or an agent can set one, so the list
+ * loads again each minute.
+ */
+export function useSuspenseReminders() {
+  return useSuspenseQuery({ ...remindersQuery, refetchInterval: 60_000 })
+}
+
+/** Cancels a pending reminder. The list loads again, also after a refusal. */
+export function useCancelReminder(reminderId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      api.delete<ReminderResponse>(
+        `/api/reminders/${encodeURIComponent(reminderId)}`,
+      ),
+    onSettled: () => {
+      void refresh(client, keys.reminders)
     },
   })
 }
