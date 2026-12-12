@@ -27,3 +27,13 @@ The owner and Claude sessions set reminders from outside a run.
 ## Dependencies
 
 The reminder store. The remind tool if the `at` parser is shared; otherwise none.
+
+## Changes to the plan
+
+1. The push link of `add` is `--link`, not `--url`. Each client command (`agents runs`, `agents tickets`) already takes `--url` for the address of the service, and one flag cannot mean two things.
+2. The API takes no `key`. A key finds the first set of a replayed tool call, and a set from outside a run is not replayed.
+3. The CLI sends a duration as written, and the service turns it into a time. With a UTC time made from the clock of the CLI, `--at 1m` reached the service a few milliseconds under its 1-minute limit and was refused. A date and a time still go in UTC.
+7. A time with no offset that the local clock skips (the hour lost to summer time) is refused, with a hint to write an offset. A time that the clock shows twice takes the first of the two.
+4. A move checks the new time with the same limits as a set: 1 minute to 366 days from now.
+5. A path id that is not a UUID answers 404, as an unknown id does, and not a database error.
+6. A push on a service with push off answers 400, as the remind tool refuses it.
