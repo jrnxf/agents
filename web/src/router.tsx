@@ -18,6 +18,7 @@ import {
   queryClient,
   recentQuery,
   runQuery,
+  remindersQuery,
   scheduleQuery,
   ticketsQuery,
   sourceQuery,
@@ -301,7 +302,11 @@ const runsRoute = createRoute({
 const scheduleRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/schedule",
-  loader: () => queryClient.ensureQueryData(scheduleQuery),
+  loader: () =>
+    Promise.all([
+      queryClient.ensureQueryData(scheduleQuery),
+      queryClient.ensureQueryData(remindersQuery),
+    ]),
   pendingComponent: ScheduleSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">

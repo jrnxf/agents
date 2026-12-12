@@ -25,6 +25,7 @@ import type {
   ApiJson,
   ApiRetryDetail,
   ApiRun,
+  ApiRunReminder,
   ApiRunState,
   ApiTokens,
 } from "@platform/http/api-types"
@@ -55,8 +56,11 @@ function tokenSum(tokens: ApiTokens | null): number {
 ------------------------------------------------------------------ */
 
 export type TranscriptItem =
-  /** `link` names the run that the marker points to: the failed run of a retry. */
-  | { type: "marker"; id: string; text: string; link?: RunLink }
+  /**
+   * `link` names the run that the marker points to: the failed run of a
+   * retry, or the run that set a reminder. `note` is the note of a reminder.
+   */
+  | { type: "marker"; id: string; text: string; link?: RunLink; note?: string }
   /**
    * The task of the run, or a message that the owner steered in. `note`
    * says why the model did not get the message.
@@ -326,6 +330,25 @@ export type TranscriptInput = {
   view: RunView
   /** Milliseconds, for the day names of the markers and a live turn. */
   now: number
+  /** The reminder that started the run (reminders spec 4.9). */
+  reminder?: ApiRunReminder | null
+}
+
+/** The first line of a wake run: who set its reminder, and its note. */
+function reminderMarker(reminder: ApiRunReminder): TranscriptItem {
+  const { from } = reminder
+  return {
+    type: "marker",
+    id: "reminder",
+    text:
+      from === "owner"
+        ? "Started by a reminder that you set"
+        : from === "gone"
+          ? "Started by a reminder from a run that no longer exists"
+          : `Started by a reminder from run #${from.number}`,
+    ...(typeof from === "string" ? {} : { link: from }),
+    ...(reminder.note === null ? {} : { note: reminder.note }),
+  }
 }
 
 /** The turns of the run, with the steps that stay a line of their own. */
@@ -382,6 +405,7 @@ export function buildTranscript(
   const failedStep = state === "failed" ? run.failedStep : null
   const retry = retryDetailOf(run)
   const items: TranscriptItem[] = []
+  if (input.reminder) items.push(reminderMarker(input.reminder))
   if (retry !== null) {
     items.push({
       type: "marker",

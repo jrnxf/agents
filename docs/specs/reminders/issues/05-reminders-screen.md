@@ -27,3 +27,9 @@ The view model test only. No browser test: none scores 60 (`docs/testing.md`).
 ## Dependencies
 
 The API and the CLI. The fire task, for the states to show.
+
+## Changes to the plan
+
+1. `ApiReminder` gets a `from` field: run A with its number, `"owner"`, or `"gone"`. The run page and the list use one shape, so a reminder of a deleted run never reads "Set by you".
+2. The run detail (`GET /api/runs/:id`) gets a `reminder` field with the note and run A. Only the run page needs it, so `ApiRun` stays as it is.
+3. The section of missed and failed reminders shows only when it has a row. Most weeks have none.

@@ -216,7 +216,6 @@ async function fireWake(
       },
     )
   } catch (error) {
-    if (error instanceof ReminderChanged) return "skipped"
     if (
       error instanceof RunRejectedError &&
       !passingRejections.has(error.reason)
@@ -248,6 +247,9 @@ export async function handleReminder(
       ? await firePush(deps, reminder, late, now)
       : await fireWake(deps, reminder, late, now)
   } catch (error) {
+    // A cancel or a move during the fire of a push or a wake: the new state
+    // of the row wins, and the last try must not mark it failed.
+    if (error instanceof ReminderChanged) return "skipped"
     if (!deps.lastAttempt) throw error
     // The queue gives up after this try. The row says why, and the owner
     // gets a push if the channel works.

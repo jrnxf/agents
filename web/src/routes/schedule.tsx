@@ -5,6 +5,7 @@ import {
   PauseIcon,
   PlayIcon,
   SkipForwardIcon,
+  XIcon,
 } from "lucide-react"
 // The Schedule screen (spec 7): what runs when. "Up next" lists each
 // schedule with the wait, the cron in words and its controls. Under it are
@@ -14,11 +15,18 @@ import * as React from "react"
 import { nowLabel } from "@/api/home-view"
 import {
   useAgents,
+  useCancelReminder,
   useScheduleControl,
   useScheduleRunNow,
   useScheduleUnskip,
+  useSuspenseReminders,
   useSuspenseSchedule,
 } from "@/api/queries"
+import {
+  reminderRows,
+  type EndedReminderRow,
+  type PendingReminderRow,
+} from "@/api/reminder-view"
 import {
   missedRows,
   scheduleRows,
@@ -345,6 +353,107 @@ function MissedLine({ row }: { row: MissedRow }) {
   )
 }
 
+/** Who set a reminder: a link to run A, or words when no run is there. */
+function SetBy({ from }: { from: PendingReminderRow["from"] }) {
+  if (from === "owner") return <>Set by you</>
+  if (from === "gone") return <>Set by a run that no longer exists</>
+  return (
+    <Link
+      to="/runs/$runId"
+      params={{ runId: from.runId }}
+      className="rounded-sm underline decoration-foreground/30 underline-offset-2 outline-none hover:text-foreground hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      Set by run #{from.number}
+    </Link>
+  )
+}
+
+function ReminderLine({ row }: { row: PendingReminderRow }) {
+  const cancel = useCancelReminder(row.id)
+  return (
+    <div
+      data-reminder={row.id}
+      data-slot="schedule-row"
+      className={scheduleGrid}
+    >
+      <span className="min-w-0">
+        <span className="block truncate font-medium num">{row.countdown}</span>
+        <span className={cn(small, "num")}>{row.when}</span>
+      </span>
+      <span className="min-w-0">
+        <span className="block truncate @xl/schedule:inline">
+          {row.agentId !== null && <Mono className="mr-2">{row.agentId}</Mono>}
+        </span>
+        <span className="break-words">{row.text}</span>
+        <span className={cn(small, "num")}>
+          {row.kindWords}
+          <span aria-hidden className="mx-1.5">
+            ·
+          </span>
+          <SetBy from={row.from} />
+        </span>
+        {cancel.error && (
+          <span role="alert" className={cn(small, "text-destructive")}>
+            {cancel.error.message}
+          </span>
+        )}
+      </span>
+      <span className={scheduleButtons}>
+        <Control
+          label="Cancel"
+          hint="Cancel this reminder"
+          icon={<XIcon />}
+          disabled={cancel.isPending}
+          onClick={() => cancel.mutate()}
+        />
+      </span>
+    </div>
+  )
+}
+
+function EndedReminderLine({ row }: { row: EndedReminderRow }) {
+  return (
+    <div
+      data-reminder={row.id}
+      data-status={row.status}
+      data-slot="schedule-row"
+      className={scheduleGrid}
+    >
+      <span className="min-w-0">
+        <span
+          className={cn(
+            "block truncate font-medium",
+            row.status === "failed" ? "text-destructive" : "text-attn",
+          )}
+        >
+          {row.label}
+        </span>
+        <span className={cn(small, "num")}>{row.when}</span>
+      </span>
+      <span className="min-w-0">
+        <span className="block truncate @xl/schedule:inline">
+          {row.agentId !== null && <Mono className="mr-2">{row.agentId}</Mono>}
+        </span>
+        <span className="break-words">{row.text}</span>
+        <span className={cn(small, "whitespace-normal num")}>{row.reason}</span>
+      </span>
+      {typeof row.from !== "string" && (
+        <span className={scheduleButtons}>
+          <Button
+            variant="outline"
+            size="sm"
+            render={
+              <Link to="/runs/$runId" params={{ runId: row.from.runId }} />
+            }
+          >
+            <span className="num">Run #{row.from.number}</span>
+          </Button>
+        </span>
+      )}
+    </div>
+  )
+}
+
 /** The one row of a list with nothing in it. It is as tall as a row. */
 function NoRow({ children }: { children: React.ReactNode }) {
   return (
@@ -359,7 +468,9 @@ function NoRow({ children }: { children: React.ReactNode }) {
 
 export function ScheduleScreen() {
   const { data } = useSuspenseSchedule()
+  const { data: remindersData } = useSuspenseReminders()
   const nowMs = useMinute()
+  const reminders = reminderRows(remindersData.reminders, nowMs)
   const rows = scheduleRows(data.schedules, nowMs)
   const missed = missedRows(data.missed, nowMs)
   const listed = rows.length + data.unscheduled.length
@@ -387,6 +498,32 @@ export function ScheduleScreen() {
             <MissedLine key={row.key} row={row} />
           ))}
         </div>
+
+        <SectionLabel className="mt-7" count={reminders.pending.length}>
+          Reminders
+        </SectionLabel>
+        <div data-section="reminders" className={scheduleList}>
+          {reminders.pending.length === 0 && (
+            <NoRow>No reminder is pending.</NoRow>
+          )}
+          {reminders.pending.map((row) => (
+            <ReminderLine key={row.id} row={row} />
+          ))}
+        </div>
+
+        {/* Most weeks no reminder is missed: then the list is not there. */}
+        {reminders.ended.length > 0 && (
+          <>
+            <SectionLabel className="mt-7" count={reminders.ended.length}>
+              Missed and failed reminders, last 7 days
+            </SectionLabel>
+            <div data-section="reminders-ended" className={scheduleList}>
+              {reminders.ended.map((row) => (
+                <EndedReminderLine key={row.id} row={row} />
+              ))}
+            </div>
+          </>
+        )}
       </div>
     </div>
   )

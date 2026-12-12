@@ -79,6 +79,7 @@ import type {
   ApiChainRun,
   ApiFailedRequest,
   ApiRun,
+  ApiRunReminder,
   ApiRunState,
 } from "@platform/http/api-types"
 
@@ -88,6 +89,8 @@ export type RunViewProps = {
   run: ApiRun
   /** The failed model request of the typed cause, with its raw error. */
   failedRequest?: ApiFailedRequest | null
+  /** The reminder that started the run, with its note. */
+  reminder?: ApiRunReminder | null
   /** The state of the run, built from its event stream. */
   view: RunStream
   /** The model of the agent, for a run with no `run.start` event yet. */
@@ -289,6 +292,7 @@ const NO_CARDS: ReadonlyMap<number, ApprovalCardState> = new Map()
 function RunViewInner({
   run,
   failedRequest = null,
+  reminder = null,
   view,
   agentModel,
   connection,
@@ -301,7 +305,7 @@ function RunViewInner({
   const state = runStateOf(run, view)
   const model = view.model ?? agentModel
   const turns = runTurns({ run, view, now })
-  const own = buildTranscript({ run, view, now, turns })
+  const own = buildTranscript({ run, view, now, turns, reminder })
   const chain = chat?.chain ?? []
   const chatItems =
     chat === undefined

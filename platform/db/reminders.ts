@@ -20,7 +20,7 @@ import type { CheckedReminder, ReminderKind } from "../reminders/check"
 export const REMINDER_TASK = "reminder"
 
 // The queue retries a failed fire with a growing delay of e^n seconds. Ten
-// tries cover about 9h40m, inside the catch-up window of a wake (12h). The
+// tries cover about 3h35m, inside the catch-up window of a wake (12h). The
 // fire task does nothing for a row that is not pending, so a retry is safe,
 // and the last try ends the row, so it never stays pending for good.
 const REMINDER_MAX_ATTEMPTS = 10
@@ -406,6 +406,22 @@ export async function findReminderByKey(
       .limit(1),
   )
   return rows[0] ? toRecord(rows[0]) : null
+}
+
+/** The numbers of the runs that set these reminders, by run id. */
+export async function sourceNumbers(
+  db: Db,
+  list: readonly Pick<ReminderRecord, "createdByRunId">[],
+): Promise<Map<string, number>> {
+  const ids = [...new Set(list.flatMap((each) => each.createdByRunId ?? []))]
+  if (ids.length === 0) return new Map()
+  const rows = await run(
+    db.orm
+      .select({ id: runs.id, number: runs.number })
+      .from(runs)
+      .where(inArray(runs.id, ids)),
+  )
+  return new Map(rows.map((row) => [row.id, row.number]))
 }
 
 /** Run A of a reminder: its id and number. */
