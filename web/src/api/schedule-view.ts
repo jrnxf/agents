@@ -32,7 +32,8 @@ export type ScheduleRow = {
   cron: string
 }
 
-const labelOf = (iso: string, nowMs: number) => {
+/** The label of a time on the Schedule screen: "14:15", "Sat 07:00". */
+export const labelOf = (iso: string, nowMs: number) => {
   const at = new Date(iso)
   return startedLabel(localDay(at), localTime(at), localDay(new Date(nowMs)))
 }

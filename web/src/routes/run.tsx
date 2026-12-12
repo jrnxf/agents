@@ -330,6 +330,7 @@ function RunPageBody({
       <RunScreen
         run={row}
         failedRequest={run.data.failedRequest}
+        reminder={run.data.reminder}
         view={view}
         agentModel={agent?.kind === "agent" ? agent.model : null}
         connection={connection}

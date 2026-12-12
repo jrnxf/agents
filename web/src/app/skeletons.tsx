@@ -367,6 +367,13 @@ export function ScheduleSkeleton() {
             <Line bar="h-3.5 w-36" />
           </div>
         </div>
+        <SectionLabel className="mt-7">Reminders</SectionLabel>
+        {/* Most days no reminder is pending: one line, as tall as a row. */}
+        <div data-section="reminders" className={scheduleList}>
+          <div data-slot="schedule-row" className="px-3.5 py-5">
+            <Line bar="h-3.5 w-36" />
+          </div>
+        </div>
       </div>
     </div>
   )

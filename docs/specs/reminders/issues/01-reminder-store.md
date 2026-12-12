@@ -27,6 +27,7 @@ The three later tasks all need the row, the job and the check. The transaction m
 1. "a reminder is lost when the service stops between the row and its job"
 2. "a cancelled reminder still fires"
 3. "a moved reminder fires at its old time"
+4. "a run that a reminder started is read as a chat of a person"
 
 ## Dependencies
 

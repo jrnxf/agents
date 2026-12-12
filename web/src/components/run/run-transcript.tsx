@@ -123,8 +123,8 @@ const RunFailureContext = React.createContext<FailureContext | null>(null)
 function RunMarker({
   item,
 }: RendererProps<Extract<TranscriptItem, { type: "marker" }>>) {
-  const { text, link } = item
-  return (
+  const { text, link, note } = item
+  const marker = (
     <MarkerRow>
       {link === undefined ? (
         text
@@ -138,6 +138,16 @@ function RunMarker({
         </Link>
       )}
     </MarkerRow>
+  )
+  if (note === undefined) return marker
+  // The note of a reminder, as the run got it after its prompt.
+  return (
+    <div data-slot="reminder-note">
+      {marker}
+      <p className="mt-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm break-words whitespace-pre-wrap">
+        {note}
+      </p>
+    </div>
   )
 }
 

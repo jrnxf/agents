@@ -10,6 +10,7 @@ import {
   listReminders,
   moveReminder,
   setReminder,
+  sourceNumbers,
   type ReminderChangeError,
   type ReminderRecord,
 } from "../../db/reminders"
@@ -28,6 +29,7 @@ import type { NotificationChannel } from "../../notify/channel"
 import type { Registry } from "../../registry"
 import type {
   ApiReminder,
+  ApiReminderSource,
   ReminderResponse,
   RemindersResponse,
 } from "../api-types"
@@ -50,7 +52,38 @@ const setBody = z
 
 const moveBody = z.object({ at: z.string().min(1) }).strict()
 
-export function toApiReminder(reminder: ReminderRecord): ApiReminder {
+/** The reminders as the API sends them, each with run A and its number. */
+async function toApi(
+  db: Db,
+  list: readonly ReminderRecord[],
+): Promise<ApiReminder[]> {
+  const numbers = await sourceNumbers(db, list)
+  return list.map((reminder) =>
+    toApiReminder(reminder, sourceOf(reminder, numbers)),
+  )
+}
+
+/** Who set a reminder, as the run page says it (platform/reminders/note.ts). */
+function sourceOf(
+  reminder: ReminderRecord,
+  numbers: ReadonlyMap<string, number>,
+): ApiReminderSource {
+  const number =
+    reminder.createdByRunId === null
+      ? undefined
+      : numbers.get(reminder.createdByRunId)
+  if (reminder.createdByRunId !== null && number !== undefined) {
+    return { runId: reminder.createdByRunId, number }
+  }
+  // A deleted run A leaves its id, or none, but a depth over 0 says a run
+  // set it.
+  return reminder.chainDepth > 0 ? "gone" : "owner"
+}
+
+function toApiReminder(
+  reminder: ReminderRecord,
+  from: ApiReminderSource,
+): ApiReminder {
   return {
     id: reminder.id,
     kind: reminder.kind,
@@ -61,6 +94,7 @@ export function toApiReminder(reminder: ReminderRecord): ApiReminder {
     input: reminder.input,
     note: reminder.note,
     createdByRunId: reminder.createdByRunId,
+    from,
     status: reminder.status,
     failure: reminder.failure,
     firedRunId: reminder.firedRunId,
@@ -99,11 +133,24 @@ function idOf(params: Record<string, string>): string {
   return id
 }
 
+/** The answer of a set, a move or a cancel: one reminder. */
+async function one(
+  db: Db,
+  reminder: ReminderRecord,
+  status = 200,
+): Promise<Response> {
+  const [api] = await toApi(db, [reminder])
+  if (api === undefined) throw new Error("No reminder to answer with.")
+  const body: ReminderResponse = { reminder: api }
+  return json(body, { status })
+}
+
 /** The answer of a move or a cancel. */
 function changed(
+  db: Db,
   result: ReminderRecord | ReminderChangeError,
   id: string,
-): Response {
+): Promise<Response> {
   if (result === "not_found") throw notFound(id)
   if (result === "not_pending") {
     throw new HttpError(
@@ -112,8 +159,7 @@ function changed(
       `The reminder ${id} is not pending, so it cannot change.`,
     )
   }
-  const body: ReminderResponse = { reminder: toApiReminder(result) }
-  return json(body)
+  return one(db, result)
 }
 
 export function reminderRoutes(deps: {
@@ -133,9 +179,10 @@ export function reminderRoutes(deps: {
         const at = now()
         const body: RemindersResponse = {
           now: at.toISOString(),
-          reminders: (
-            await listReminders(deps.db, new Date(at.getTime() - 7 * DAY))
-          ).map(toApiReminder),
+          reminders: await toApi(
+            deps.db,
+            await listReminders(deps.db, new Date(at.getTime() - 7 * DAY)),
+          ),
         }
         return json(body)
       },
@@ -155,6 +202,7 @@ export function reminderRoutes(deps: {
         }
         // One clock read for the parse and the check, so "1m" passes.
         const at = now()
+        let set: ReminderRecord
         try {
           const checked = checkReminder(
             {
@@ -172,17 +220,18 @@ export function reminderRoutes(deps: {
             },
             { now: at, getAgent: (id) => deps.registry.getAgent(id) },
           )
-          const { reminder } = await setReminder(deps.db, {
+          ;({ reminder: set } = await setReminder(deps.db, {
             ...checked,
             createdByRunId: null,
             chainDepth: 0,
             dedupeKey: null,
-          })
-          const body: ReminderResponse = { reminder: toApiReminder(reminder) }
-          return json(body, { status: 201 })
+          }))
         } catch (error) {
           throw refused(error)
         }
+        // Outside the try: a failed lookup after the set is a 500, not a 400
+        // that tells the caller that nothing was set.
+        return one(deps.db, set, 201)
       },
     },
     {
@@ -199,7 +248,7 @@ export function reminderRoutes(deps: {
         } catch (error) {
           throw refused(error)
         }
-        return changed(await moveReminder(deps.db, id, fireAt), id)
+        return changed(deps.db, await moveReminder(deps.db, id, fireAt), id)
       },
     },
     {
@@ -208,7 +257,7 @@ export function reminderRoutes(deps: {
       acceptsRunsToken: true,
       handler: async ({ params }) => {
         const id = idOf(params)
-        return changed(await cancelReminder(deps.db, id), id)
+        return changed(deps.db, await cancelReminder(deps.db, id), id)
       },
     },
   ]

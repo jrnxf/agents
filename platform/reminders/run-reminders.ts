@@ -80,8 +80,6 @@ export function createRunReminders(
     runId: string
     /** False when push is not set up, so a push is refused (spec 4.4). */
     pushOn: boolean
-    /** The clock. A test sets it. */
-    now?: () => Date
   },
 ): ToolReminders {
   const { agent, runId } = options
@@ -113,7 +111,7 @@ export function createRunReminders(
         )
       }
       // One clock read for the parse and the check, so "1m" passes.
-      const now = (options.now ?? (() => new Date()))()
+      const now = new Date()
       let fireAt: Date
       try {
         fireAt = parseAt(request.at, now)
