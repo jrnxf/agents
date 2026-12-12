@@ -202,6 +202,7 @@ import type {
   SteerRemoval,
 } from "../runtime/runner"
 import type { Egress, Sandbox, SandboxMemory } from "../sandbox"
+import type { CredentialHealth } from "./credential-health"
 import type { FailureKind } from "./lifecycle"
 
 /** Why submit() refused a run. The routes map the reason to a status. */
@@ -600,6 +601,11 @@ export type ExecutorDeps = {
   registry: Registry
   /** `config.liveRunLimit`. */
   liveRunLimit: number
+  /**
+   * The paused pools of the credential health spec. With none, no pool
+   * pauses on a refused credential.
+   */
+  credentialHealth?: CredentialHealth
   /** The budget of spec 5.10. With none, no budget holds or stops a run. */
   budget?: {
     planCeiling: number
