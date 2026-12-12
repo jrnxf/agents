@@ -314,9 +314,10 @@ export function createRunRepository(
     }
     // The owner is the author and the bot user of the App is the committer,
     // both from the service. The workspace names no one, so the owner's name
-    // goes only on a commit the owner approved. GitHub does not sign a commit
-    // with a custom author. The committer goes out too, or GitHub writes the
-    // author in its place. With no owner identity, GitHub writes the bot user
+    // goes only on an approved commit: the owner's card, or the service's
+    // approval of a ticket run on a cleared repository (coding agent spec 6.7
+    // step 4). GitHub does not sign a commit with a custom author. The
+    // committer goes out too, or GitHub writes the author in its place. With no owner identity, GitHub writes the bot user
     // for both and signs the commit. GitHub also writes the date, so a retry
     // makes another commit.
     const identity =
