@@ -20,7 +20,7 @@ import type { CheckedReminder, ReminderKind } from "../reminders/check"
 export const REMINDER_TASK = "reminder"
 
 // The queue retries a failed fire with a growing delay of e^n seconds. Ten
-// tries cover about 9h40m, inside the catch-up window of a wake (12h). The
+// tries cover about 3h35m, inside the catch-up window of a wake (12h). The
 // fire task does nothing for a row that is not pending, so a retry is safe,
 // and the last try ends the row, so it never stays pending for good.
 const REMINDER_MAX_ATTEMPTS = 10
