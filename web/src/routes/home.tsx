@@ -60,7 +60,7 @@ function NoAgents({ folder }: { folder: string | null }) {
         data-section="no-agents"
         className="mt-2 rounded-xl border px-3.5 py-5 text-ui leading-5 text-muted-foreground"
       >
-        No agents are loaded. Add an agent file to{" "}
+        No agents are loaded. Add an agent folder to{" "}
         <Mono>{folder ?? "agents/"}</Mono> and start the service again, as{" "}
         <a
           href={agentsGuideUrl}

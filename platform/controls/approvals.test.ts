@@ -49,7 +49,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import askAgent, { toolRuns } from "@/tests/fixtures/agents/ask-agent"
+import askAgent, { toolRuns } from "@/tests/fixtures/agents/ask-agent/agent"
 
 import type { FileChange, StoredEvent } from "@jrnxf/agents/chat/protocol"
 

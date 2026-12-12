@@ -12,8 +12,8 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import askAgent from "@/tests/fixtures/agents/ask-agent"
-import echo from "@/tests/fixtures/agents/echo"
+import askAgent from "@/tests/fixtures/agents/ask-agent/agent"
+import echo from "@/tests/fixtures/agents/echo/agent"
 
 import type { RunResponse } from "../http/api-types"
 import type { Registry } from "../registry"

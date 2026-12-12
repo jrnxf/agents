@@ -267,9 +267,26 @@ export type SetRepositoryNetworkResponse = {
   repository: string
   network: ApiNetworkLevel
 }
+// GET /api/agents/:id/source. The files of the agent folder, with no text.
 export type AgentSourceResponse = {
+  // The agent folder, such as agents/ci-triage.
+  folder: string
+  // The path of its agent.ts, the file the Console opens first.
+  entry: string
+  files: ApiSourceFile[]
+}
+export type ApiSourceFile = {
   path: string
-  language: "typescript"
+  size: number
+  // The highlighter language, or null for plain text.
+  language: string | null
+  // False for a binary file or a file too large to show.
+  viewable: boolean
+}
+// GET /api/agents/:id/source/file?path=<path of the list>
+export type AgentSourceFileResponse = {
+  path: string
+  language: string | null
   text: string
 }
 

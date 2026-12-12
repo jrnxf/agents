@@ -8,12 +8,7 @@ import {
 import { createFetchTool, fetchPage, kv } from "@jrnxf/agents/tools"
 import { z } from "zod"
 
-import {
-  digestLabel,
-  digestPrompt,
-  quietLabel,
-  quietSentence,
-} from "./digest-prompt"
+import { digestLabel, digestPrompt, quietLabel, quietSentence } from "./prompt"
 import { mailSend } from "./tools/mail"
 import { createRssFetchTool, rssFetch } from "./tools/rss"
 

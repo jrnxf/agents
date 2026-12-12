@@ -14,7 +14,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import echo from "@/tests/fixtures/agents/echo"
+import echo from "@/tests/fixtures/agents/echo/agent"
 
 import type { ReminderResponse } from "../http/api-types"
 import type { Registry } from "../registry"

@@ -6,6 +6,8 @@ export const keys = {
   agent: (id: string) => ["agents", "detail", id] as const,
   workspaceTools: (id: string) => ["agents", "workspace-tools", id] as const,
   source: (id: string) => ["agents", "source", id] as const,
+  sourceFile: (id: string, path: string) =>
+    ["agents", "source", id, "file", path] as const,
   store: (id: string) => ["agents", "store", id] as const,
   // All run lists of one agent share this prefix, so one call refreshes them.
   agentRuns: (id: string) => ["agents", "runs", id] as const,

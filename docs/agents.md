@@ -1,6 +1,6 @@
 # Agents
 
-This page explains how to write an agent for `@jrnxf/agents`. An agent is one TypeScript file in the `agents/` folder of your project. Its default export is the result of `defineAgent`. The `agents` command loads each file at start. A new agent needs no change to the app or the console.
+This page explains how to write an agent for `@jrnxf/agents`. An agent is one folder in the `agents/` folder of your project, such as `agents/weekly-notes/`. The folder name is the agent id. The default export of its `agent.ts` is the result of `defineAgent`. The `agents` command loads each `agent.ts` at start. A new agent needs no change to the app or the console.
 
 [examples/starter](../examples/starter) is the smallest project. [examples/daily-digest](../examples/daily-digest) is a full one, with its own tools, a mail template, a result and tests.
 
@@ -10,16 +10,23 @@ Your project needs these parts:
 
 - `package.json` with `@jrnxf/agents` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Install it from npm with `bun add --exact @jrnxf/agents@next`.
 - `tsconfig.json` with a module resolution that reads the `exports` map of the package: `bundler`, `node16` or `nodenext`. The package exports TypeScript source. The starter uses `"moduleResolution": "bundler"`, so copy the `tsconfig.json` of the starter.
-- `agents/`: one file for each agent.
+- `agents/`: one folder for each agent.
 - `skills/` (optional): the skills that agents with a workspace can load, one folder for each, as `skills/<name>/SKILL.md` and its support files. See the `skills` field of [Workspace](#workspace).
 
-The command reads only the files at the top of `agents/`. It does not go into subfolders, so put helpers there, for example `agents/tools/`. At the top level, these files are not agents:
+Each folder at the top of `agents/` is one agent, and it must hold an `agent.ts`. The command imports only that file. Put the other parts of the agent next to it, for example:
 
-- `*.test.ts`: a test.
-- `*-prompt.ts`: a prompt or other shared text of an agent.
-- `*.d.ts`: types.
+```
+agents/weekly-notes/
+  agent.ts        the default export: defineAgent or definePlaceholder
+  prompt.ts       the prompt text
+  agent.test.ts   the tests
+  tools/          the tools of this agent only
+  fixtures/       the test data
+```
 
-Each other `.ts` file at the top level must export an agent or a placeholder as its default. `./node_modules/.bin/agents check` loads them all and prints their ids. It fails on the first file that is not valid, and it names the file and the field.
+The id of the agent must be the folder name. A `.ts` file at the top of `agents/` fails the load. Put code that two agents share outside `agents/`, for example in `lib/`. The Source tab of the console shows each file of the folder, except dot files and `node_modules`.
+
+`./node_modules/.bin/agents check` loads all agents and prints their ids. It fails on the first one that is not valid, and it names the file and the field.
 
 ## defineAgent
 
@@ -325,7 +332,7 @@ A tool can reach only the store of its own agent. The model reaches the store th
 - `renderMailHtml(element)` renders the HTML part.
 - `publicOrigin()` and `runLink(origin, runId)` make the link to a run.
 
-The app does not send the mail, so your project picks its SMTP library. [examples/daily-digest](../examples/daily-digest/agents/tools/mail.ts) uses `nodemailer` and fixes the recipient in the config, so the model cannot pick another address.
+The app does not send the mail, so your project picks its SMTP library. [examples/daily-digest](../examples/daily-digest/agents/daily-digest/tools/mail.ts) uses `nodemailer` and fixes the recipient in the config, so the model cannot pick another address.
 
 ## definePlaceholder
 
@@ -379,6 +386,6 @@ await platform.close()
 - `close()` stops a run that is still live, as at a deploy, and drops the database. Call it in a `finally` block or in `afterEach`.
 - At the time limit of the agent, the run fails as in production. Each later `call` of the script throws.
 
-`agents/hello.test.ts` of the starter tests one tool. `agents/daily-digest.test.ts` of the daily digest runs the whole agent from a schedule slot, with a local feed server and a local SMTP server.
+`agents/hello/agent.test.ts` of the starter tests one tool. `agents/daily-digest/agent.test.ts` of the daily digest runs the whole agent from a schedule slot, with a local feed server and a local SMTP server.
 
 Run the tests with `bun test`. Run `./node_modules/.bin/agents check` in CI too, so a broken agent file fails before a deploy. The workflow of the starter does both.

@@ -345,7 +345,7 @@ The host must also provide: the private network path for the browser and the pho
 An agent is one file in the `agents/` folder of the installer's project. This is the target shape. The plan phase can change names, not the idea.
 
 ```ts
-// agents/daily-digest.ts
+// agents/daily-digest/agent.ts
 import { defineAgent, manual, schedule } from "@jrnxf/agents/define"
 import { fetchPage, kv } from "@jrnxf/agents/tools"
 

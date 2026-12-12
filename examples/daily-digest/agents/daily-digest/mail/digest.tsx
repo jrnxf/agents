@@ -12,7 +12,7 @@ import {
 } from "@jrnxf/agents/mail"
 import { Column, Link, Row, Section, Text } from "@react-email/components"
 
-import { digestSentence } from "../digest-prompt"
+import { digestSentence } from "../prompt"
 import {
   condenseDigest,
   type CondensedDigest,

@@ -56,20 +56,21 @@ describe("loadRegistry", () => {
     expect(registry.getAgent("fixture-early")).toBeUndefined()
   })
 
-  test("keeps the file of each entry under the folder name", async () => {
+  test("keeps the files of each agent folder under the folder name", async () => {
     const registry = await loadRegistry(fixtures)
     const source = registry.source("fixture-agent")
-    expect(source?.path).toBe("agents/fixture-agent.ts")
-    expect(source?.text).toBe(
-      await Bun.file(join(fixtures, "fixture-agent.ts")).text(),
-    )
-    expect(registry.source("fixture-early")?.path).toBe(
-      "agents/fixture-placeholder-early.ts",
+    expect(source?.folder).toBe("agents/fixture-agent")
+    expect(source?.entry).toBe("agents/fixture-agent/agent.ts")
+    expect(source?.files.map((file) => file.path)).toEqual([
+      "agents/fixture-agent/agent.ts",
+    ])
+    expect(source?.files[0]?.text).toBe(
+      await Bun.file(join(fixtures, "fixture-agent", "agent.ts")).text(),
     )
     expect(registry.source("missing")).toBeUndefined()
   })
 
-  test("skips test files, declaration files, prompt files and subfolders", async () => {
+  test("imports only agent.ts, and lists the other files of the folder", async () => {
     // The throwing files prove that the loader never imports them. A
     // `.test.ts` file cannot live in the fixtures, because bun test runs it.
     const folder = await mkdtemp(join(tmpdir(), "registry-"))
@@ -78,40 +79,76 @@ describe("loadRegistry", () => {
       // A plain object, because the alias does not resolve from a temp folder.
       const entry =
         'export default { kind: "placeholder", id: "plain", description: "x", order: 1 }\n'
-      await writeFile(join(folder, "ok.ts"), entry)
-      await writeFile(join(folder, "ok.test.ts"), boom)
-      await writeFile(join(folder, "ok-prompt.ts"), boom)
-      await writeFile(join(folder, "notes.md"), boom)
-      await mkdir(join(folder, "tools"))
-      await writeFile(join(folder, "tools", "helper.ts"), boom)
+      const agent = join(folder, "plain")
+      await mkdir(join(agent, "tools"), { recursive: true })
+      await mkdir(join(agent, "node_modules"))
+      await writeFile(join(agent, "agent.ts"), entry)
+      await writeFile(join(agent, "agent.test.ts"), boom)
+      await writeFile(join(agent, "prompt.ts"), boom)
+      await writeFile(join(agent, "tools", "helper.ts"), boom)
+      await writeFile(join(agent, "logo.png"), new Uint8Array([137, 0, 1]))
+      await writeFile(join(agent, ".DS_Store"), "x")
+      await writeFile(join(agent, "node_modules", "dep.js"), boom)
+      await writeFile(join(folder, "README.md"), "Not an agent.")
+
       const registry = await loadRegistry(folder)
       expect(registry.list().map((item) => item.id)).toEqual(["plain"])
+      const files = registry.source("plain")?.files ?? []
+      expect(
+        files.map((file) => [
+          file.path.split("/").slice(1).join("/"),
+          file.text === null,
+        ]),
+      ).toEqual([
+        ["plain/agent.test.ts", false],
+        ["plain/agent.ts", false],
+        ["plain/logo.png", true],
+        ["plain/prompt.ts", false],
+        ["plain/tools/helper.ts", false],
+      ])
     } finally {
       await rm(folder, { recursive: true })
     }
-
-    const withDeclaration = await loadRegistry(
-      join(import.meta.dir, "../tests/fixtures/registry-dts"),
-    )
-    expect(withDeclaration.list().map((entry) => entry.id)).toEqual(["keep"])
-  })
-
-  test("fails on a duplicate id and names both files", async () => {
-    const message = await failure(bad("duplicate"))
-    expect(message).toContain("same-id")
-    expect(message).toContain("a.ts")
-    expect(message).toContain("b.ts")
   })
 
   test.each([
-    ["a file with no default export", "no-default", /empty\.ts/, /default/],
+    ["a .ts file at the top", "stray.ts", "Move it to stray/agent.ts"],
+    [
+      "a folder with no agent.ts",
+      "empty/notes.md",
+      "Agent folder empty has no agent.ts",
+    ],
+  ])("fails on %s and says what to do", async (_name, file, expected) => {
+    const folder = await mkdtemp(join(tmpdir(), "registry-"))
+    try {
+      await mkdir(join(folder, file, ".."), { recursive: true })
+      await writeFile(join(folder, file), "export {}\n")
+      expect(await failure(folder)).toContain(expected)
+    } finally {
+      await rm(folder, { recursive: true })
+    }
+  })
+
+  test("fails when the id is not the folder name, and names both", async () => {
+    const message = await failure(bad("wrong-id"))
+    expect(message).toContain('"other-id"')
+    expect(message).toContain('"wrong-id"')
+  })
+
+  test.each([
+    [
+      "a file with no default export",
+      "no-default",
+      /empty\/agent\.ts/,
+      /default/,
+    ],
     [
       "a default export that is not an agent entry",
       "not-entry",
-      /half\.ts|string\.ts/,
+      /half\/agent\.ts/,
       /AgentEntry/,
     ],
-    ["a definition that throws", "throws", /broken\.ts/, /Not Valid/],
+    ["a definition that throws", "throws", /broken\/agent\.ts/, /Not Valid/],
   ])("fails on %s and names the file", async (_name, folder, file, cause) => {
     const message = await failure(bad(folder))
     expect(message).toMatch(file)
@@ -126,8 +163,9 @@ describe("loadRegistry", () => {
       const agents = join(project, "agents")
       await mkdir(agents)
       // A plain object, because the alias does not resolve from a temp folder.
+      await mkdir(join(agents, "coder"))
       await writeFile(
-        join(agents, "coder.ts"),
+        join(agents, "coder", "agent.ts"),
         'export default { kind: "agent", id: "coder", description: "x", triggers: [], tools: [], policy: {}, prompt: () => "", workspace: { skills: ["tdd"] } }\n',
       )
       const message = await failure(agents)
@@ -149,7 +187,7 @@ describe("loadRegistry", () => {
   })
 
   test("never shows an absolute path in an error", async () => {
-    for (const name of ["duplicate", "no-default", "not-entry", "throws"]) {
+    for (const name of ["wrong-id", "no-default", "not-entry", "throws"]) {
       expect(await failure(bad(name))).not.toContain(bad(name))
     }
   })

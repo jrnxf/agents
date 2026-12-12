@@ -20,8 +20,8 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import echo from "@/tests/fixtures/agents/echo"
-import slowTool from "@/tests/fixtures/agents/slow-tool"
+import echo from "@/tests/fixtures/agents/echo/agent"
+import slowTool from "@/tests/fixtures/agents/slow-tool/agent"
 
 import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
 
