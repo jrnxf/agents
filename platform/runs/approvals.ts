@@ -363,6 +363,9 @@ export function callApprovals(
 export const rejectionResumeText =
   "The usage limit of the plan stopped the run before it finished. The limit has reset. Go on with the task."
 
+export const credentialResumeText =
+  "The model API refused the credential of the service, so the run stopped before it finished. The credential works again. Go on with the task."
+
 function budgetLine(approval: ApprovalRecord): string | null {
   const note =
     approval.note === null || approval.note === ""
@@ -373,6 +376,8 @@ function budgetLine(approval: ApprovalRecord): string | null {
     // goes on.
     case "rejected":
       return `${rejectionResumeText}${note}`
+    case "credential":
+      return `${credentialResumeText}${note}`
     // The deferred call comes again, so the model needs no text unless the
     // owner wrote a note.
     case "agent":
