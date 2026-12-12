@@ -51,8 +51,8 @@ async function planRun(): Promise<string> {
 test("two runs that get a 401 at the same time open two pauses", async () => {
   const [first, second] = [await planRun(), await planRun()]
   // Two services, as after a restart that overlaps: each has its own memory.
-  const one = createCredentialHealth({ db })
-  const two = createCredentialHealth({ db })
+  const one = createCredentialHealth({ db, credentials: {} })
+  const two = createCredentialHealth({ db, credentials: {} })
   const opened = await Promise.all([
     one.pause("plan", { runId: first, cause: refused }),
     two.pause("plan", { runId: second, cause: refused }),
@@ -69,7 +69,7 @@ test("two runs that get a 401 at the same time open two pauses", async () => {
   expect(one.paused("api")).toBeNull()
 
   // A restart keeps the pause: only the resume check ends it.
-  const restarted = createCredentialHealth({ db })
+  const restarted = createCredentialHealth({ db, credentials: {} })
   expect(restarted.paused("plan")).toBeNull()
   await restarted.recover()
   expect(restarted.paused("plan")?.runId).toBe(rows[0]?.run_id ?? "")

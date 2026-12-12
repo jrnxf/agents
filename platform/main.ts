@@ -240,7 +240,11 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     })
     // The paused pools of the credential health spec. The recovery reads
     // the open pauses before a run can start.
-    credentialHealth = createCredentialHealth({ db })
+    credentialHealth = createCredentialHealth({
+      db,
+      credentials: { planToken: config.planToken, apiKey: config.apiKey },
+      log,
+    })
     executor = createExecutor({
       db,
       credentialHealth,
@@ -350,6 +354,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     if (report.recovered.length > 0) {
       log(`Recovering ${report.recovered.length} run(s) that were running.`)
     }
+    // A restart is how the owner puts in a new token, so each paused pool
+    // gets a check now. It runs after the recovery, so the resume finds the
+    // recovered runs, and it does not hold up the start of the service.
+    void health.checkAll()
     // After the lock and the recovery: a second process must not remove the
     // sandboxes of the first one.
     sweeper = startSweeper({
@@ -419,6 +427,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         watchers,
         attachments,
         skills,
+        credentialHealth,
         ...(github === undefined ? {} : { github }),
       },
       staticDir: options.staticDir,

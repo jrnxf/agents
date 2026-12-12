@@ -3,10 +3,10 @@
 // (resumed_at null) means the pool is paused. Its unique partial index holds
 // one open pause per pool, so two 401s at one time open one pause.
 
-import { and, eq, isNull } from "drizzle-orm"
+import { and, eq, exists, isNull, or } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
-import { credentialPauses } from "./schema"
+import { approvals, credentialPauses, runs } from "./schema"
 
 import type { Pool } from "../define"
 
@@ -121,4 +121,75 @@ export async function closeCredentialPause(
       .returning({ id: credentialPauses.id }),
   )
   return rows.length > 0
+}
+
+/** The match key of the approval of a run that waits for its pool. */
+export const CREDENTIAL_MATCH_KEY = "budget:credential"
+
+/**
+ * The open credential approvals of the waiting runs of a pool, oldest first.
+ * The resume of the pool approves them.
+ */
+export async function listCredentialApprovalIds(
+  db: Db,
+  pool: Pool,
+): Promise<string[]> {
+  const rows = await run(
+    db.orm
+      .select({ id: approvals.id })
+      .from(approvals)
+      .innerJoin(runs, eq(runs.id, approvals.runId))
+      .where(
+        and(
+          eq(approvals.state, "pending"),
+          eq(approvals.matchKey, CREDENTIAL_MATCH_KEY),
+          eq(runs.state, "waiting"),
+          eq(runs.pool, pool),
+        ),
+      )
+      .orderBy(approvals.createdAt),
+  )
+  return rows.map((row) => row.id)
+}
+
+/**
+ * The runs that wait for a paused pool: its queued runs, and its waiting
+ * runs with an open credential approval. `agents` is sorted.
+ */
+export async function countCredentialWaiting(
+  db: Db,
+  pool: Pool,
+): Promise<{ runs: number; agents: string[] }> {
+  const rows = await run(
+    db.orm
+      .select({ agentId: runs.agentId })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.pool, pool),
+          or(
+            eq(runs.state, "queued"),
+            and(
+              eq(runs.state, "waiting"),
+              exists(
+                db.orm
+                  .select({ id: approvals.id })
+                  .from(approvals)
+                  .where(
+                    and(
+                      eq(approvals.runId, runs.id),
+                      eq(approvals.state, "pending"),
+                      eq(approvals.matchKey, CREDENTIAL_MATCH_KEY),
+                    ),
+                  ),
+              ),
+            ),
+          ),
+        ),
+      ),
+  )
+  return {
+    runs: rows.length,
+    agents: [...new Set(rows.map((row) => row.agentId))].toSorted(),
+  }
 }

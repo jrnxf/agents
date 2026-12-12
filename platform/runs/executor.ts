@@ -71,6 +71,7 @@ import {
 import { budgetHoldSentence } from "../budget/hold"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
 import {
+  answerApproval,
   claimResume,
   endRun,
   listResumableRuns,
@@ -78,6 +79,10 @@ import {
 } from "../db/approvals"
 import { releaseAttachments, toRef } from "../db/attachments"
 import { insertBudgetOverride } from "../db/budget-overrides"
+import {
+  countCredentialWaiting,
+  listCredentialApprovalIds,
+} from "../db/credential-pauses"
 import { openedPullRequest } from "../db/ledger"
 import { setRunInput } from "../db/run-input"
 import {
@@ -164,6 +169,8 @@ import {
   credentialApproval,
   credentialHoldCause,
   credentialHoldSentence,
+  credentialName,
+  type CredentialChange,
   type CredentialHealth,
   type CredentialPause,
 } from "./credential-health"
@@ -324,6 +331,20 @@ export type ExecutorNotice =
       runId: string
       agentId: string
       runNumber: number
+    }
+  /**
+   * A paused pool works again (credential health spec 4.5). `waiting` counts
+   * the runs that waited for it at the resume: its queued runs and its runs
+   * that waited with a credential approval.
+   */
+  | {
+      type: "credential"
+      action: "resumed"
+      pool: Pool
+      pause: CredentialPause
+      by: "check" | "owner"
+      at: Date
+      waiting: { runs: number; agents: string[] }
     }
 
 export type SubmitInput = {
@@ -1205,6 +1226,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   function stopTimers(): void {
+    stopCredentialWatch?.()
     if (recheckTimer !== null) clearTimeout(recheckTimer)
     recheckTimer = null
     recheckAt = null
@@ -1581,6 +1603,50 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     }
     for (const listener of allListeners) guarded(() => listener(notice))
   }
+
+  // The resume of a pool (credential health spec 4.5): the runs that
+  // waited with a credential approval resume on their session, and the
+  // queued runs of the pool go back to the queue in their order.
+  async function resumeForCredential(
+    change: Extract<CredentialChange, { type: "resumed" }>,
+  ): Promise<void> {
+    const pool = change.pause.pool
+    let waiting: { runs: number; agents: string[] } = { runs: 0, agents: [] }
+    try {
+      waiting = await countCredentialWaiting(db, pool)
+      for (const id of await listCredentialApprovalIds(db, pool)) {
+        // The service approves for the owner: the credential works.
+        const result = await answerApproval(db, id, {
+          state: "approved",
+          note: null,
+        })
+        if (result.kind !== "answered") continue
+        notifyEvent(result.run, result.event)
+        if (result.pendingLeft === 0) resumeRun(result.run.id)
+      }
+    } catch (error) {
+      // A run that stays waiting keeps its approval. The owner can answer
+      // it by hand.
+      log(
+        `The resume of the ${credentialName(pool)} could not resume each run: ${describeError(error)}`,
+      )
+    }
+    wake()
+    const notice: ExecutorNotice = {
+      type: "credential",
+      action: "resumed",
+      pool,
+      pause: change.pause,
+      by: change.by,
+      at: change.at,
+      waiting,
+    }
+    for (const listener of allListeners) guarded(() => listener(notice))
+  }
+  const stopCredentialWatch = deps.credentialHealth?.subscribe((change) => {
+    if (change.type !== "resumed" || closed) return
+    void resumeForCredential(change)
+  })
 
   // Closes the model proxy of a sandbox run: it cuts the replies that are
   // still open and waits for their records, so the run row holds the cost
