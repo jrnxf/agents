@@ -28,6 +28,8 @@ This is the part that acts at the set time. It must survive a restart and must n
 3. "a wake with an input that no longer fits starts a broken run"
 4. "the note of a reminder reaches the phone"
 5. "run B does not see the note"
+6. "a cancel during the fire still starts the run"
+7. "a fire that fails on each try leaves the reminder pending for good"
 
 ## Dependencies
 
