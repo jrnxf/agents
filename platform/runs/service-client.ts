@@ -18,7 +18,7 @@ export type ServiceClient = {
   get<T>(path: string): Promise<T>
   /** A request that changes state, with a JSON body. */
   send<T>(
-    method: "POST" | "PUT" | "DELETE",
+    method: "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     body?: unknown,
   ): Promise<T>
@@ -84,7 +84,7 @@ export function createClient(origin: string, token?: string): ServiceClient {
       return json<T>(await request(path, {}))
     },
     async send<T>(
-      method: "POST" | "PUT" | "DELETE",
+      method: "POST" | "PUT" | "PATCH" | "DELETE",
       path: string,
       body?: unknown,
     ) {
