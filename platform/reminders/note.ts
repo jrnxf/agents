@@ -3,7 +3,12 @@
 // agent, in a marked block that says it is data from an earlier run. It
 // never goes into the system prompt and never into a push (owner decision 6).
 
-import { getReminder, reminderSource } from "../db/reminders"
+import {
+  getReminder,
+  reminderSource,
+  type ReminderRecord,
+  type ReminderSource,
+} from "../db/reminders"
 import { reminderIdOf } from "./check"
 
 import type { Db } from "../db/pool"
@@ -57,6 +62,31 @@ export function renderReminderNote(block: {
   ].join("\n")
 }
 
+/** The reminder that started run B, and run A, or null for another run. */
+export async function reminderOfRun(
+  db: Db,
+  run: Pick<RunRecord, "trigger">,
+): Promise<{
+  reminder: ReminderRecord
+  from: ReminderSource | "owner" | "gone"
+} | null> {
+  const reminderId = reminderIdOf(run.trigger)
+  if (reminderId === undefined) return null
+  const reminder = await getReminder(db, reminderId)
+  if (reminder === null) return null
+  return { reminder, from: await sourceOf(db, reminder) }
+}
+
+/** Run A of a reminder, "owner" when a person set it, or "gone". */
+async function sourceOf(
+  db: Db,
+  reminder: ReminderRecord,
+): Promise<ReminderSource | "owner" | "gone"> {
+  const source = await reminderSource(db, reminder)
+  // A deleted run A leaves no id, but a depth over 0 says a run set it.
+  return source ?? (reminder.chainDepth > 0 ? "gone" : "owner")
+}
+
 /**
  * The note block of run B, or null when the run is not a wake, or its
  * reminder has no note. `origin` is the public origin of the service, for the
@@ -70,24 +100,22 @@ export async function reminderNoteOf(
   const reminderId = reminderIdOf(run.trigger)
   if (reminderId === undefined) return null
   const reminder = await getReminder(db, reminderId)
-  if (reminder === null || reminder.note === null) return null
-  const source = await reminderSource(db, reminder)
+  const note = reminder?.note ?? null
+  if (reminder === null || note === null) return null
+  const from = await sourceOf(db, reminder)
   return renderReminderNote({
-    note: reminder.note,
+    note,
     reason: reminder.text,
     writtenAt: reminder.createdAt,
     from:
-      source !== null
-        ? {
-            number: source.number,
+      typeof from === "string"
+        ? from
+        : {
+            number: from.number,
             url:
               origin === undefined
                 ? null
-                : `${origin}/runs/${encodeURIComponent(source.id)}`,
-          }
-        : // A deleted run A leaves no id, but a depth over 0 says a run set it.
-          reminder.chainDepth > 0
-          ? "gone"
-          : "owner",
+                : `${origin}/runs/${encodeURIComponent(from.id)}`,
+          },
   })
 }

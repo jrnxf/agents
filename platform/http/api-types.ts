@@ -663,7 +663,24 @@ export type RunDetailResponse = {
   tip: string | null
   // The record of run.failureCause.requestId, or null.
   failedRequest: ApiFailedRequest | null
+  // The reminder that started this run, or null for another trigger.
+  reminder: ApiRunReminder | null
 }
+
+// The reminder of a wake run (reminders spec 4.9): who set it, and its note.
+export type ApiRunReminder = {
+  id: string
+  text: string
+  note: string | null
+  from: ApiReminderSource
+}
+
+// Who set a reminder: run A, "owner" when a person set it, or "gone" when
+// run A no longer exists.
+export type ApiReminderSource =
+  | { runId: string; number: number }
+  | "owner"
+  | "gone"
 
 // An approval of an `ask` call (spec 5.7). The transcript gets the same
 // data from the `approval` and `approval.update` events.
@@ -1274,6 +1291,8 @@ export type ApiReminder = {
   note: string | null
   // Run A, or null when the owner, the CLI or the API set it.
   createdByRunId: string | null
+  // Who set it, with the number of run A for a link.
+  from: ApiReminderSource
   status: "pending" | "fired" | "cancelled" | "missed" | "failed"
   failure: string | null
   // Run B of a wake that fired.

@@ -31,6 +31,7 @@ import {
   RunModelError,
   type Agent,
 } from "../../define"
+import { reminderOfRun } from "../../reminders/note"
 import {
   RunRejectedError,
   type Executor,
@@ -54,6 +55,7 @@ import type {
   ApiFailureCause,
   ApiMissedSlots,
   ApiRun,
+  ApiRunReminder,
   ApiStep,
   RunDetailResponse,
   RunListResponse,
@@ -128,6 +130,23 @@ export function toApiCause(
 ): ApiFailureCause | null {
   if (cause === null || cause === undefined) return null
   return { ...cause, class: failureClass(cause) }
+}
+
+/** The reminder that started a wake run, for its page (reminders spec 4.9). */
+async function runReminder(
+  db: Db,
+  run: Pick<RunRecord, "trigger">,
+): Promise<ApiRunReminder | null> {
+  const found = await reminderOfRun(db, run)
+  if (found === null) return null
+  const { reminder, from } = found
+  return {
+    id: reminder.id,
+    text: reminder.text,
+    note: reminder.note,
+    from:
+      typeof from === "string" ? from : { runId: from.id, number: from.number },
+  }
 }
 
 function toApiFailedRequest(
@@ -600,6 +619,7 @@ export function runRoutes(deps: {
         if (found === null) {
           throw new HttpError(404, "not_found", `No run with id "${id}".`)
         }
+        const reminder = runReminder(deps.db, found.run)
         const [run] = await deps.runExtras([found.run])
         const body: RunDetailResponse = {
           run: run ?? toApiRun(found.run),
@@ -612,6 +632,7 @@ export function runRoutes(deps: {
             createdAt: entry.createdAt.toISOString(),
           })),
           tip: await chainTip(deps.db, found.run.chain),
+          reminder: await reminder,
           failedRequest:
             found.run.failureCause?.requestId == null
               ? null
