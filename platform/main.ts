@@ -181,6 +181,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       config.githubApp === undefined
         ? undefined
         : createGitHubClient(config.githubApp)
+    // The owner authors each commit of `pr.open`, and the bot user of the
+    // App commits it. The config needs the App for the owner identity.
+    const commitIdentity =
+      github === undefined || config.commitAuthor === undefined
+        ? undefined
+        : { author: config.commitAuthor, committer: github.botUser }
     // One instance: the executor and the sweeper share its turn of each mirror.
     const mirrors = createMirrors({
       dir: join(resolve(config.dataDir), "mirrors"),
@@ -242,6 +248,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       attachments,
       skills,
       ...(github === undefined ? {} : { github }),
+      ...(commitIdentity === undefined ? {} : { commitIdentity }),
       sandboxLimits: config.sandbox,
       // The sweeper starts after the recovery, so the call finds it late.
       // Before it starts, its first pass does the same removal.

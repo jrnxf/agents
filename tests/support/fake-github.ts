@@ -77,6 +77,10 @@ function match(pattern: string, path: string): Record<string, string> | null {
   return params
 }
 
+/** The slug of the fake App, and the id of its bot user. */
+export const fakeAppSlug = "example-agents"
+export const fakeBotUserId = 1000
+
 export function startFakeGitHub(
   options: {
     /** The repositories (`owner/name`) where the App is installed. */
@@ -172,6 +176,24 @@ export function startFakeGitHub(
             permissions: reached.permissions,
           }) ?? notFound()
         )
+      }
+
+      // The App, and its bot user, which any token can read.
+      if (url.pathname === "/app" && request.method === "GET") {
+        return Response.json({ slug: fakeAppSlug })
+      }
+      if (
+        url.pathname ===
+          `/users/${encodeURIComponent(`${fakeAppSlug}[bot]`)}` &&
+        request.method === "GET"
+      ) {
+        if (!reached) {
+          return Response.json({ message: "Bad credentials" }, { status: 401 })
+        }
+        return Response.json({
+          login: `${fakeAppSlug}[bot]`,
+          id: fakeBotUserId,
+        })
       }
 
       if (
