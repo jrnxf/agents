@@ -463,7 +463,7 @@ An approval or a release makes the dispatcher start runs, so keep the token secr
 
 ### The runs token and trusted peers
 
-The Host and Origin checks stop a browser page. They do not stop a machine that reaches the port of the service: it can send the listen address of the service as its Host and its Origin, and so call every route, the owner controls included. To let such a machine run `agents runs`, but not answer an approval, set two keys:
+The Host and Origin checks stop a browser page. They do not stop a machine that reaches the port of the service: it can send the listen address of the service as its Host and its Origin, and so call every route, the owner controls included. To let such a machine run `agents runs` and `agents reminders`, but not answer an approval, set two keys:
 
 - `TRUSTED_PEERS`: the IP addresses that may call every route with no token, split by commas. Name the reverse proxy here. Loopback and `LISTEN_HOST` are always trusted. With no value, every address is trusted, as before.
 - `RUNS_API_TOKEN`: the bearer token of `agents runs`. Make it with `openssl rand -hex 32`. It must have at least 32 characters.
@@ -473,6 +473,7 @@ The service reads the peer address from the connection, never from a header. A p
 - `GET /api/runs`, `GET /api/runs/:id` and `GET /api/runs/:id/events`
 - `POST /api/runs`
 - `POST /api/runs/:id/cancel`, `/steer`, `/retry` and `/follow-up`
+- `GET` and `POST /api/reminders`, `PATCH` and `DELETE /api/reminders/:id`
 
 Every other route refuses that peer, and every other route refuses the token from any peer. The owner controls stay with the console: an approval answer, a budget override, a ticket answer, a claim retry or release, and the network level of a repository. A trusted peer behind the proxy, such as the external status app, keeps its own token.
 

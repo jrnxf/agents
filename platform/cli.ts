@@ -23,6 +23,7 @@ Commands:
   migrate                Apply the database migrations
   store list|get|set     Read or write the store of an agent
   runs <command>         Start, read and control the runs of the service that runs now
+  reminders <command>    Set, list, move and cancel the reminders of the service that runs now
   tickets propose|list   Propose a ticket list, or show the ticket lists of the service that runs now
   model-picks [--days N] Show the router's picks per model, of the last 30 days by default
   reset [--all] [--yes]  Delete the run history, or every table with --all
@@ -30,7 +31,7 @@ Commands:
   sandbox build [flags]  Build the sandbox image agents-sandbox:2. Flags go to podman build
   dev                    Play recorded runs with the fake service. No key is needed
 
-runs and tickets call the service over HTTP, so they work on any machine.
+runs, reminders and tickets call the service over HTTP, so they work on any machine.
 The other commands work only in the service's own install, with its npm packages.`
 
 /** The agents folder of a working folder. */
@@ -101,42 +102,59 @@ async function store(args: readonly string[]): Promise<number> {
   }
 }
 
-// The run commands call the service over HTTP, so they need no database and
-// no agents folder. They also import no npm package: a machine that is not the
-// service host runs them from a copy of the source with no node_modules.
-// AGENTS_URL names the service on such a machine (platform/service-address.ts).
-async function runs(args: readonly string[]): Promise<number> {
-  const { runRunsCommand } = await import("./runs/cli")
+// The run and reminder commands call the service over HTTP, so they need no
+// database and no agents folder. They also import no npm package: a machine
+// that is not the service host runs them from a copy of the source with no
+// node_modules. AGENTS_URL names the service on such a machine
+// (platform/service-address.ts).
+async function serviceOf(): Promise<
+  { url: string; token: string | undefined } | undefined
+> {
   const { serviceUrl } = await import("./service-address")
   const env = process.env
   const address = serviceUrl(env)
   if ("error" in address) {
     console.error(address.error)
-    return 1
+    return undefined
   }
-  const { url } = address
   // A machine that the service does not trust sends the runs token. It comes
   // from a file, so the value is never on a command line or in a shell
   // history.
-  let token: string | undefined
   const tokenFile = env.AGENTS_RUNS_TOKEN_FILE ?? ""
-  if (tokenFile !== "") {
-    try {
-      token = (await Bun.file(tokenFile).text()).trim()
-    } catch {
-      console.error(
-        `AGENTS_RUNS_TOKEN_FILE names a file that cannot be read: ${tokenFile}`,
-      )
-      return 1
-    }
-    if (token === "") {
-      console.error(`AGENTS_RUNS_TOKEN_FILE names an empty file: ${tokenFile}`)
-      return 1
-    }
+  if (tokenFile === "") return { url: address.url, token: undefined }
+  let token: string
+  try {
+    token = (await Bun.file(tokenFile).text()).trim()
+  } catch {
+    console.error(
+      `AGENTS_RUNS_TOKEN_FILE names a file that cannot be read: ${tokenFile}`,
+    )
+    return undefined
   }
+  if (token === "") {
+    console.error(`AGENTS_RUNS_TOKEN_FILE names an empty file: ${tokenFile}`)
+    return undefined
+  }
+  return { url: address.url, token }
+}
+
+async function runs(args: readonly string[]): Promise<number> {
+  const { runRunsCommand } = await import("./runs/cli")
+  const service = await serviceOf()
+  if (service === undefined) return 1
   return runRunsCommand(args, {
-    url,
-    token,
+    ...service,
+    out: console.log,
+    err: console.error,
+  })
+}
+
+async function reminders(args: readonly string[]): Promise<number> {
+  const { runRemindersCommand } = await import("./reminders/cli")
+  const service = await serviceOf()
+  if (service === undefined) return 1
+  return runRemindersCommand(args, {
+    ...service,
     out: console.log,
     err: console.error,
   })
@@ -278,7 +296,7 @@ async function dev(): Promise<void> {
   console.log(`Service at ${started.url}`)
 }
 
-// runs and tickets are the client commands. They call the service over HTTP
+// runs, reminders and tickets are the client commands. They call the service over HTTP
 // and import no npm package, so they work from an install with no
 // node_modules (platform/runs/no-packages.test.ts). Every other command is a
 // host command: it opens the database, loads the agents or runs podman, so it
@@ -328,6 +346,7 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
     return 0
   }
   if (command === "runs") return runs(rest)
+  if (command === "reminders") return reminders(rest)
   if (command === "tickets") return tickets(rest)
   const host = hostCommand(args)
   if (host === undefined) {
@@ -336,7 +355,7 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
   }
   if (!hasPackages()) {
     console.error(
-      `agents ${command} needs the npm packages of the service's own install, and this install has none. Run it on the service host. Here, only "agents runs" and "agents tickets" work.`,
+      `agents ${command} needs the npm packages of the service's own install, and this install has none. Run it on the service host. Here, only "agents runs", "agents reminders" and "agents tickets" work.`,
     )
     return 1
   }

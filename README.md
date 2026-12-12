@@ -187,6 +187,7 @@ Run each command in the folder of your project. It loads the agents of `./agents
 | `./node_modules/.bin/agents migrate` | Applies the database migrations |
 | `./node_modules/.bin/agents store list\|get\|set` | Reads or writes the store of an agent |
 | `./node_modules/.bin/agents runs start\|list\|show\|watch\|cancel\|steer\|retry\|follow-up` | Starts, reads and controls the runs of the service that runs now. See [Runs from the command line](#runs-from-the-command-line) |
+| `./node_modules/.bin/agents reminders add\|list\|move\|cancel` | Sets, lists, moves and cancels reminders on the service that runs now. See [Reminders from the command line](#reminders-from-the-command-line) |
 | `./node_modules/.bin/agents reset [--all] [--yes]` | Deletes the run history, or every table with `--all` |
 | `./node_modules/.bin/agents sandbox ensure` | Builds the Podman image for agents with a workspace and pulls the egress proxy image, only when they are stale. Run it after each install |
 | `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace, always |
@@ -213,6 +214,23 @@ The `runs` commands call the HTTP API of the service, so the service must run. T
 - On another machine, give `--url` or `AGENTS_URL` the address of the console, such as `https://agents.example.com`. The service takes a state-changing request only from its own origin, and the command sends that origin, so the address must be the `PUBLIC_ORIGIN` of the service.
 - The `runs` commands import no npm package. Another machine can run them from a copy of `package.json`, `tsconfig.json`, `platform/` and `chat/` with `bun --no-install platform/cli.ts runs ...`, with no `bun install`. A test keeps it so.
 - [`skills/agents-runs`](skills/agents-runs/SKILL.md) is a skill that tells a coding agent how to hand work to an agent with these commands.
+
+### Reminders from the command line
+
+The `reminders` commands call the service as the `runs` commands do, with the same `--url`, `--json`, `AGENTS_URL` and runs token. A push sends a line to your phone at a time. A wake starts a run of an agent at a time, so that agent needs a `reminder()` trigger ([Triggers](docs/agents.md#triggers)).
+
+```sh
+./node_modules/.bin/agents reminders add --at 2h --text "Check the deploy" --link https://example.com/deploys
+./node_modules/.bin/agents reminders add --at 2026-12-20T09:00 --text "Check PR #12" --agent pr-agent --input '{"pr":12}' --note "The deploy check of PR #12."
+./node_modules/.bin/agents reminders list
+./node_modules/.bin/agents reminders move <reminder id> --at 1d
+./node_modules/.bin/agents reminders cancel <reminder id>
+```
+
+- `--at` takes a duration from now (`20m`, `2d`, `1d6h`) or a date and a time. A time with no offset is in the time zone of the machine that runs the command, and the command sends the time in UTC. A duration counts from the clock of the service.
+- `--link` is the page that opens when you tap a push. It is not `--url`, which names the service.
+- `list` prints the pending reminders, then the ones that ended in the last 7 days.
+- A move or a cancel of a reminder that already fired or was cancelled exits with 1.
 
 ## Two payment pools
 
