@@ -1,5 +1,4 @@
 import {
-  ArrowLeftIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ChevronUpIcon,
@@ -8,6 +7,7 @@ import {
   PanelLeftIcon,
   RotateCcwIcon,
   SearchIcon,
+  XIcon,
 } from "lucide-react"
 import * as React from "react"
 
@@ -32,6 +32,7 @@ import { WrapToggle } from "@/components/chat/wrap-toggle"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
+import { Dialog, DialogClose, DialogWideContent } from "@/components/ui/dialog"
 import { Kbd } from "@/components/ui/kbd"
 import {
   SegmentedControl,
@@ -292,9 +293,12 @@ function FileTree({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                // Esc empties the filter first, and goes back only when it is empty.
+                // Esc empties the filter first, and closes the review only
+                // when it is empty. The dialog does not check preventDefault,
+                // so the key stops here.
                 if (event.key === "Escape" && query !== "") {
                   event.preventDefault()
+                  event.stopPropagation()
                   setQuery("")
                 }
               }}
@@ -410,22 +414,45 @@ function FilesSkeleton({ tree }: { tree: boolean }) {
   )
 }
 
-/**
- * The review of the changed files of an approval. It takes the whole run
- * page, and the chat stays behind it, so "Chat" goes back to the same spot.
- */
-export function ChangesReview({
-  approvalId,
-  summary,
-  answer,
-  onClose,
-}: {
+type ReviewProps = {
   approvalId: string
   summary: ChangeSummary
   /** Null when the call has its answer. */
   answer: ReviewAnswer | null
+}
+
+/**
+ * The review of the changed files of an approval, in a dialog over the app.
+ * The chat stays behind it. Esc, the X and a click on the backdrop close it,
+ * and the viewed marks and the scroll spot stay for the next open.
+ */
+export function ChangesReviewDialog({
+  open,
+  onClose,
+  ...review
+}: ReviewProps & {
+  open: boolean
   onClose: () => void
 }) {
+  // The dialog takes the focus itself, so no button shows a focus ring when
+  // it opens. J and K then work at once, and Tab goes to the first button.
+  const popup = React.useRef<HTMLDivElement>(null)
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+    >
+      {/* A phone has no room to spare, so the review takes the whole screen. */}
+      <DialogWideContent ref={popup} initialFocus={popup} aria-label="Changes">
+        <ChangesReview {...review} />
+      </DialogWideContent>
+    </Dialog>
+  )
+}
+
+function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
   const phone = useIsPhone()
   const query = useApprovalChanges(approvalId)
   const review = useReview()
@@ -438,7 +465,6 @@ export function ChangesReview({
   )
   const scroller = React.useRef<HTMLDivElement>(null)
   const [active, setActive] = React.useState<string | null>(null)
-  const [tree, setTree] = React.useState(true)
   const current = active ?? files[0]?.path ?? null
   const total = query.data === undefined ? summary.files : files.length
   const seen = files.filter((file) => marks.viewed.has(file.path)).length
@@ -463,6 +489,7 @@ export function ChangesReview({
     frame.current = requestAnimationFrame(() => {
       const box = scroller.current
       if (box === null) return
+      review.setScroll(approvalId, box.scrollTop)
       const top = box.getBoundingClientRect().top + 8
       let found = files[0]?.path ?? null
       for (const section of box.querySelectorAll<HTMLElement>(
@@ -482,6 +509,17 @@ export function ChangesReview({
   }
   React.useEffect(() => () => cancelAnimationFrame(frame.current), [])
 
+  // The dialog opens again at the spot where the owner left the files. The
+  // files render once they load, so the spot comes back at that time.
+  const loaded = query.data !== undefined
+  const restoreScroll = React.useEffectEvent(() => {
+    const box = scroller.current
+    if (box !== null) box.scrollTop = review.scroll(approvalId)
+  })
+  React.useLayoutEffect(() => {
+    if (loaded) restoreScroll()
+  }, [loaded])
+
   const step = (by: number) => {
     const index = files.findIndex((file) => file.path === current)
     const next = files[index + by]
@@ -499,9 +537,9 @@ export function ChangesReview({
   }
 
   const onKey = React.useEffectEvent((event: KeyboardEvent) => {
+    // The dialog closes on Escape by itself.
     if (!reviewKey(event)) return
-    if (event.key === "Escape") onClose()
-    else if (event.key === "j") step(1)
+    if (event.key === "j") step(1)
     else if (event.key === "k") step(-1)
     else if (event.key === "v" && current !== null) {
       onViewed(current, !marks.viewed.has(current))
@@ -513,33 +551,22 @@ export function ChangesReview({
     return () => window.removeEventListener("keydown", onKey)
   }, [])
 
-  const showTree = !phone && tree
+  const showTree = !phone && review.tree
   return (
     <section
-      aria-label="Changes"
       data-slot="changes-review"
       className="flex h-full min-h-0 flex-col bg-background"
     >
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-2.5">
-        {/* The review takes the whole page, so the way back sits first. */}
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onClose}
-          className="-ml-0.5 shrink-0"
-        >
-          <ArrowLeftIcon />
-          Chat
-          {!phone && <Kbd className="ml-0.5">Esc</Kbd>}
-        </Button>
-        <span aria-hidden className="h-5 w-px shrink-0 bg-border" />
         {!phone && (
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label={tree ? "Hide the file list" : "Show the file list"}
-            aria-pressed={tree}
-            onClick={() => setTree((on) => !on)}
+            aria-label={
+              review.tree ? "Hide the file list" : "Show the file list"
+            }
+            aria-pressed={review.tree}
+            onClick={() => review.setTree(!review.tree)}
           >
             <PanelLeftIcon />
           </Button>
@@ -598,6 +625,20 @@ export function ChangesReview({
             <AnswerButtons answer={answer} />
           </>
         )}
+        <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-border" />
+        <DialogClose
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close"
+              title="Close (Esc)"
+              className="-mr-0.5"
+            />
+          }
+        >
+          <XIcon className="text-muted-foreground group-hover/button:text-foreground" />
+        </DialogClose>
       </div>
       {query.data === undefined ? (
         query.isError ? (
