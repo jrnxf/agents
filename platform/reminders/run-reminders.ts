@@ -1,6 +1,6 @@
 // The reminders of one run, as the remind tool gets them (reminders spec 4.3
 // and 4.6). The service binds them to run A and its agent: a wake can start
-// only that agent, and the chain depth comes from the reminder that started
+// only that agent, on the repository of run A, and the chain depth comes from the reminder that started
 // run A. A refusal is a ToolError, so the model reads what to change.
 
 import {
@@ -10,6 +10,7 @@ import {
   type ReminderRecord,
 } from "../db/reminders"
 import { getRun, type RunRecord } from "../db/runs"
+import { getWorkspace } from "../db/workspaces"
 import {
   ToolError,
   type Agent,
@@ -63,6 +64,22 @@ async function chainDepthOf(
   return 0
 }
 
+/**
+ * The repository of run A (M4 6.15): its run row, else its workspace row, as
+ * a follow-up or a run from before migration 0051 has it only there. Null
+ * for an agent with no workspace.
+ */
+async function repositoryOf(
+  db: Db,
+  lineage: readonly RunRecord[],
+): Promise<string | null> {
+  const [runA] = lineage
+  if (runA === undefined) return null
+  return (
+    runA.repository ?? (await getWorkspace(db, runA.id))?.repository ?? null
+  )
+}
+
 function toTool(reminder: ReminderRecord): ToolReminder {
   return {
     id: reminder.id,
@@ -110,6 +127,8 @@ export function createRunReminders(
           `This run was started by a chain of ${depth - 1} wakes, the cap. It cannot set another wake. Finish the work in this run, or set a push to ask the owner.`,
         )
       }
+      const repository =
+        request.kind === "wake" ? await repositoryOf(db, lineage) : null
       // One clock read for the parse and the check, so "1m" passes.
       const now = new Date()
       let fireAt: Date
@@ -130,6 +149,9 @@ export function createRunReminders(
             ...(request.input === undefined ? {} : { input: request.input }),
             ...(request.note === undefined ? {} : { note: request.note }),
             ...(request.kind === "wake" ? { agentId: agent.id } : {}),
+            // A wake works on the repository of run A, so the model cannot
+            // send the new run to another one.
+            ...(repository === null ? {} : { repository }),
           },
           { now, getAgent: (id) => (id === agent.id ? agent : undefined) },
         )

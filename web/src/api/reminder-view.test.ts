@@ -23,6 +23,7 @@ function reminder(over: Partial<ApiReminder>): ApiReminder {
     agentId: "pr-agent",
     input: { pr: 12 },
     note: null,
+    repository: null,
     createdByRunId: "run-a",
     from: { runId: "run-a", number: 482 },
     status: "pending",

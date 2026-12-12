@@ -1289,6 +1289,9 @@ export type ApiReminder = {
   agentId: string | null
   input: ApiJson | null
   note: string | null
+  // The repository of the run of a wake, for an agent with no fixed
+  // repository. Null for a push and for any other agent.
+  repository: string | null
   // Run A, or null when the owner, the CLI or the API set it.
   createdByRunId: string | null
   // Who set it, with the number of run A for a link.

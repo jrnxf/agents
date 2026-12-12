@@ -4,7 +4,7 @@
 // (platform/runs/no-packages.test.ts).
 //
 //   agents reminders add --at <time> --text <text> [--link <url>]
-//   agents reminders add --at <time> --text <text> --agent <id> [--input <json>] [--note <text>]
+//   agents reminders add --at <time> --text <text> --agent <id> [--repository <owner/name>] [--input <json>] [--note <text>]
 //   agents reminders list
 //   agents reminders move <id> --at <time>
 //   agents reminders cancel <id>
@@ -24,14 +24,15 @@ import type {
 
 export const remindersUsage = `Usage:
   agents reminders add --at <time> --text <text> [--link <url>]
-  agents reminders add --at <time> --text <text> --agent <id> [--input <json>] [--note <text>]
+  agents reminders add --at <time> --text <text> --agent <id> [--repository <owner/name>] [--input <json>] [--note <text>]
   agents reminders list
   agents reminders move <id> --at <time>
   agents reminders cancel <id>
 
 With --agent, add sets a wake: it starts a run of that agent at the time, with
-the input and the note. Without it, add sets a push to your phone, and --link
-is the page that opens on a tap.
+the input and the note. An agent with a workspace and no fixed repository
+needs --repository, the repository of that run. Without --agent, add sets a
+push to your phone, and --link is the page that opens on a tap.
 
 --at takes a duration from now, such as 20m, 2d or 1d6h, or a date and a time,
 such as 2026-12-20T09:00. A time with no offset is in the time zone of this
@@ -68,6 +69,7 @@ const options = {
   agent: { type: "string" },
   input: { type: "string" },
   note: { type: "string" },
+  repository: { type: "string" },
 } as const
 
 type Flags = ReturnType<typeof parseArgs<{ options: typeof options }>>["values"]
@@ -79,7 +81,7 @@ const commands: Record<
   { flags: readonly (keyof Flags)[]; positionals: number }
 > = {
   add: {
-    flags: ["at", "text", "link", "agent", "input", "note"],
+    flags: ["at", "text", "link", "agent", "repository", "input", "note"],
     positionals: 0,
   },
   list: { flags: [], positionals: 0 },
@@ -116,9 +118,13 @@ function addBody(flags: Flags, now: Date) {
   if (flags.text === undefined) throw new CommandError("--text is required.")
   const at = fireAtOf(flags, now)
   if (flags.agent === undefined) {
-    if (flags.input !== undefined || flags.note !== undefined) {
+    if (
+      flags.input !== undefined ||
+      flags.note !== undefined ||
+      flags.repository !== undefined
+    ) {
       throw new CommandError(
-        "--input and --note are for a wake. Name the agent with --agent.",
+        "--input, --note and --repository are for a wake. Name the agent with --agent.",
       )
     }
     return {
@@ -144,6 +150,7 @@ function addBody(flags: Flags, now: Date) {
     at,
     text: flags.text,
     agentId: flags.agent,
+    ...(flags.repository === undefined ? {} : { repository: flags.repository }),
     ...(input === undefined ? {} : { input }),
     ...(flags.note === undefined ? {} : { note: flags.note }),
   }

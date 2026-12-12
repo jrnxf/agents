@@ -36,7 +36,7 @@ import type {
 
 const DAY = 24 * 60 * 60_000
 
-// The input of the remind tool, plus the agent of a wake. A key is for the
+// The input of the remind tool, plus the agent of a wake and its repository. A key is for the
 // replay of a tool call, so the API takes none.
 const setBody = z
   .object({
@@ -47,6 +47,7 @@ const setBody = z
     agentId: z.string().optional(),
     input: z.json().optional(),
     note: z.string().optional(),
+    repository: z.string().optional(),
   })
   .strict()
 
@@ -93,6 +94,7 @@ function toApiReminder(
     agentId: reminder.agentId,
     input: reminder.input,
     note: reminder.note,
+    repository: reminder.repository,
     createdByRunId: reminder.createdByRunId,
     from,
     status: reminder.status,
@@ -217,6 +219,9 @@ export function reminderRoutes(deps: {
                 ? {}
                 : { input: asked.input as Json }),
               ...(asked.note === undefined ? {} : { note: asked.note }),
+              ...(asked.repository === undefined
+                ? {}
+                : { repository: asked.repository }),
             },
             { now: at, getAgent: (id) => deps.registry.getAgent(id) },
           )
