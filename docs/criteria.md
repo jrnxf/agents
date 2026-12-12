@@ -1,5 +1,11 @@
 # Criteria map
 
+Contents:
+
+- [Event watcher](#event-watcher)
+- [Coding agent](#coding-agent)
+- [Gaps](#gaps)
+
 Each criterion of spec section 15, and each criterion of the [event watcher spec](specs/m2-event-watcher.md), has a test or a named manual check. The [coding agent spec](specs/m4-coding-agent.md) has its own criteria, 29 to 59 in its section 11. [Coding agent](#coding-agent) maps them. Kinds: unit (`bun test`), e2e (`bun run test:e2e`), sandbox (`bun run test:sandbox`, on a machine with rootless Podman), live (`bun run test:live`, the owner runs it, see `docs/release.md`), host (a check on the host), manual.
 
 | # | Criterion | Test or check | Kind |
