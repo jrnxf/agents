@@ -7,7 +7,12 @@ import { remember } from "../remember"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 import { createPullStates, type PullState } from "../runs/pull-states"
 import { createSkillLists, type SkillLists } from "../runs/skills"
-import { checkRequest, guardPolicy, provenByTicketToken } from "./guards"
+import {
+  checkRequest,
+  guardPolicy,
+  provenByRunsToken,
+  provenByTicketToken,
+} from "./guards"
 import {
   errorResponse,
   HttpError,
@@ -387,6 +392,7 @@ export function startServer(options: ServerOptions): HttpServer {
         params: match.params,
         server,
         byTicketToken: provenByTicketToken(request, match.route),
+        byRunsToken: provenByRunsToken(request, match.route),
       }
       const response = await match.route.handler(context)
       // A route may set its own value, for example for an SSE stream.

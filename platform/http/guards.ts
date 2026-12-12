@@ -128,6 +128,19 @@ export function provenByTicketToken(
   )
 }
 
+// True for a request that checkRequest let pass by its runs token. Call it
+// only after checkRequest returned null.
+export function provenByRunsToken(
+  request: Request,
+  route: Pick<Route, "acceptsTicketToken" | "acceptsRunsToken"> | null,
+): boolean {
+  return (
+    route?.acceptsRunsToken === true &&
+    route.acceptsTicketToken !== true &&
+    bearerOf(request.headers.get("authorization")) !== null
+  )
+}
+
 const unauthorized = (message: string) =>
   new HttpError(401, "unauthorized", message, { "WWW-Authenticate": "Bearer" })
 
