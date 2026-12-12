@@ -1279,7 +1279,9 @@ export type ScheduleControlResponse = { schedule: ApiSchedule }
 export type ScheduleRunResponse = { run: ApiRun }
 
 // A reminder (reminders spec 4.8). Times are ISO strings. The note and the
-// input are null after a cancel.
+// input are null after a cancel. Only the owner gets them: a caller with the
+// runs token gets neither field, as the note is for run B and the owner alone
+// (spec section 3).
 export type ApiReminder = {
   id: string
   kind: "push" | "wake"
@@ -1287,8 +1289,8 @@ export type ApiReminder = {
   text: string
   url: string | null
   agentId: string | null
-  input: ApiJson | null
-  note: string | null
+  input?: ApiJson | null
+  note?: string | null
   // Run A, or null when the owner, the CLI or the API set it.
   createdByRunId: string | null
   // Who set it, with the number of run A for a link.

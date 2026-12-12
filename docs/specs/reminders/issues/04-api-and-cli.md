@@ -23,6 +23,7 @@ The owner and Claude sessions set reminders from outside a run.
 ## Tests
 
 1. "the CLI sets a reminder at the wrong hour"
+2. "a runs-token peer reads the note of a reminder"
 
 ## Dependencies
 
@@ -37,3 +38,4 @@ The reminder store. The remind tool if the `at` parser is shared; otherwise none
 4. A move checks the new time with the same limits as a set: 1 minute to 366 days from now.
 5. A path id that is not a UUID answers 404, as an unknown id does, and not a database error.
 6. A push on a service with push off answers 400, as the remind tool refuses it.
+8. The note and the input of a reminder go only to the owner. A caller with the runs token is a peer, so each reminders route answers it without the two fields. The note is for run B and the owner's screen (spec section 3).
