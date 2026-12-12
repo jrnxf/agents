@@ -94,6 +94,12 @@ export type ApiTrigger =
       // Where pr.open of a ticket run needs no card (ticket loop spec 5.5).
       openPullRequestsWithoutCard: string[]
     }
+  | {
+      // The agent takes wakes of reminders (reminders spec 4.2). The input
+      // schema stays on the server.
+      kind: "reminder"
+      checksInput: boolean
+    }
 
 // How the UI shows the result and the live output of a tool: part of the
 // chat protocol (chat/protocol/stream.ts).
@@ -385,6 +391,7 @@ export type ApiTriggerKind =
   | "retry"
   | "ticket"
   | "followup"
+  | "reminder"
 
 // Where in the call chain a failure was made.
 export type ApiFailureLayer =
@@ -1230,7 +1237,7 @@ export type ApiMissedSlot =
 
 export type ApiUnscheduled = {
   agentId: string
-  triggers: Array<"manual" | "webhook" | "tickets">
+  triggers: Array<"manual" | "webhook" | "tickets" | "reminder">
 }
 
 export type ScheduleResponse = {

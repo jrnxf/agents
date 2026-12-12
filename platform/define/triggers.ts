@@ -184,11 +184,29 @@ export type TicketsTrigger = Readonly<{
   openPullRequestsWithoutCard: readonly string[]
 }>
 
+export type ReminderOptions = {
+  /**
+   * Checks the input of a wake: when the reminder is set, and again when it
+   * fires. With none, a wake takes no input.
+   */
+  input?: z.ZodType
+}
+
+/**
+ * The agent takes wakes of reminders (reminders spec 4.2): at the set time a
+ * fresh run starts, with the input and the note of the reminder.
+ */
+export type ReminderTrigger = Readonly<{
+  kind: "reminder"
+  input?: z.ZodType
+}>
+
 export type Trigger =
   | ScheduleTrigger
   | WebhookTrigger
   | ManualTrigger
   | TicketsTrigger
+  | ReminderTrigger
 
 const durationUnits: Record<string, number> = {
   m: 60_000,
@@ -325,6 +343,22 @@ export function manual(options: { input?: ManualInput } = {}): ManualTrigger {
     throw invalid("manual", "input.label", "it must not be empty")
   }
   return Object.freeze({ kind: "manual", input: options.input })
+}
+
+export function reminder(options: ReminderOptions = {}): ReminderTrigger {
+  if (options.input !== undefined && !(options.input instanceof z.ZodType)) {
+    throw invalid("reminder", "input", "it must be a zod schema")
+  }
+  return Object.freeze({ kind: "reminder", input: options.input })
+}
+
+/** The reminder trigger of an agent, or undefined when it has none. */
+export function reminderTriggerOf(
+  triggers: readonly Trigger[],
+): ReminderTrigger | undefined {
+  return triggers.find(
+    (trigger): trigger is ReminderTrigger => trigger.kind === "reminder",
+  )
 }
 
 export function tickets(options: TicketsOptions): TicketsTrigger {

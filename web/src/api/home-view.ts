@@ -149,6 +149,9 @@ export function eventTrigger(trigger: EventTrigger): {
   if (trigger.kind === "tickets") {
     return { label: "Tickets", next: "When an approved ticket is ready" }
   }
+  if (trigger.kind === "reminder") {
+    return { label: "Reminder", next: "When a reminder is due" }
+  }
   return trigger.issueLabel === null
     ? { label: "Webhook", next: "On the next delivery" }
     : { label: "Issue label", next: "When you label an issue" }
