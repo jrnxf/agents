@@ -68,6 +68,22 @@ export type CheckedReminder =
       note: string | null
     }
 
+/**
+ * The reminder that started a run: the `reminderId` of a `reminder` trigger,
+ * or undefined for any other run.
+ */
+export function reminderIdOf(trigger: {
+  kind: string
+  detail: Json | null
+}): string | undefined {
+  const { kind, detail } = trigger
+  if (kind !== "reminder" || typeof detail !== "object" || detail === null) {
+    return undefined
+  }
+  const id = Array.isArray(detail) ? undefined : detail.reminderId
+  return typeof id === "string" ? id : undefined
+}
+
 /** Characters as Postgres counts them: code points, not UTF-16 units. */
 function charCount(text: string): number {
   return [...text].length

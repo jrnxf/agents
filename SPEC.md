@@ -399,7 +399,7 @@ Rules:
 - A definition can be a placeholder with only an id, a description and its place in the build order. The UI shows it as "not set up yet".
 - The UI reads trigger, policy, model, pool, budget and tools from the definition. The UI does not edit them.
 - The UI shows a tool as `server.tool`. The platform maps that name to the SDK form `mcp__server__tool`.
-- The platform supplies the built-in tools: the key-value store of the agent (`kv.get`, `kv.set`) and `fetch`.
+- The platform supplies the built-in tools: the key-value store of the agent (`kv.get`, `kv.set`), `fetch`, and `reminders.set`, which sets a push or a wake of the same agent for later (5.9).
 - `limits.maxTurns` is the most turns of the model in one run. `limits.maxMinutes` is the most minutes of a run, from 1 to 60, with a default of 60. `limits.maxUsd` is the model spend cap of one run, in USD at API prices. Only an agent with a `workspace` takes it, and its default is 5.
 - `workspace` gives each run a sandbox with a clone of one repository, as `owner/name`. It also takes an image, an egress list, the limits of the sandbox and more models for subagents. The [M4 spec](docs/specs/m4-coding-agent.md) gives the design, and `docs/agents.md` gives the fields.
 - `fetch` and `rss.fetch` refuse a URL whose host is a private, loopback or link-local address, and they check each redirect hop (at most 5). An agent allows a host with `createFetchTool({ allowHosts: [...] })` or `createRssFetchTool({ allowHosts: [...] })`. The default tools allow none.

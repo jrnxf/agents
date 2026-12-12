@@ -30,6 +30,42 @@ export type ToolStore = {
   set: (key: string, value: Json) => Promise<void>
 }
 
+/** A reminder that a run sets with the remind tool (reminders spec 4.7). */
+export type ToolReminderRequest = {
+  kind: "push" | "wake"
+  /** ISO 8601 with an offset, or a duration from now such as `2d`. */
+  at: string
+  text: string
+  /** Push only. */
+  url?: string
+  /** Wake only. */
+  input?: Json
+  /** Wake only. */
+  note?: string
+  /**
+   * A second set with the same key in this run, or in a retry or a
+   * follow-up of it, returns the first reminder.
+   */
+  dedupeKey: string
+}
+
+export type ToolReminder = {
+  id: string
+  kind: "push" | "wake"
+  fireAt: Date
+  /** Not pending when a replay finds a reminder that ended. */
+  status: "pending" | "fired" | "cancelled" | "missed" | "failed"
+}
+
+// The reminders of the run (reminders spec 4.3). The platform fixes the run
+// and its agent, so a wake can start only the agent of the run.
+export type ToolReminders = {
+  /** Sets a reminder. Throws ToolError with what to change. */
+  set: (request: ToolReminderRequest) => Promise<ToolReminder>
+  /** The reminder of this run (or its retries) with the key, or null. */
+  find: (dedupeKey: string) => Promise<ToolReminder | null>
+}
+
 // The sandbox of the run (M4 6.4). The platform fixes the run, so a tool can
 // reach no other run's sandbox. The platform makes, stops and removes it.
 export type ToolSandbox = {
@@ -321,6 +357,8 @@ export type ToolContext = {
    */
   approvedCall?: ApprovedCall
   store: ToolStore
+  /** Absent where the service gives a run no reminders (a runner test). */
+  reminders?: ToolReminders
   /** Absent for an agent with no `workspace`. */
   sandbox?: ToolSandbox
   /**

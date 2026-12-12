@@ -132,6 +132,7 @@ import {
   type ModelProxyEnd,
 } from "../model-proxy"
 import { reminderNoteOf } from "../reminders/note"
+import { createRunReminders } from "../reminders/run-reminders"
 import { createLedger } from "../runtime/ledger"
 import { createEventChannel } from "../runtime/runner"
 import {
@@ -584,6 +585,11 @@ export type ExecutorDeps = {
   db: Db
   /** `config.publicOrigin`, for the link to run A in a note block. */
   publicOrigin?: string
+  /**
+   * True when push is set up (VAPID keys), so the remind tool takes a push
+   * reminder (reminders spec 4.4).
+   */
+  pushOn?: boolean
   /**
    * The router of the model pick (model pick spec 5). With none, a run with
    * no model uses the default of its agent.
@@ -2434,9 +2440,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       // What the code of a tool gets for a reconcile, a rerun or an approval
       // view of this run.
+      const reminders = createRunReminders(db, {
+        agent: entry,
+        runId,
+        pushOn: deps.pushOn ?? false,
+      })
       const scope = {
         runNumber: run.number,
         ticketRun: run.trigger.kind === "ticket",
+        reminders,
         ...(sandbox === undefined ? {} : { sandbox }),
         // A passed time limit also stops a settle or a view.
         signal: AbortSignal.any([suspended.signal, limitStop.signal]),
@@ -2621,6 +2633,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           approvals: callApprovals(db, entry, run.id, approvedCalls),
           ledger,
           store: createAgentStore(db, entry.id),
+          reminders,
           interactive,
           firstSeq,
           ...(sandbox === undefined ? {} : { sandbox }),

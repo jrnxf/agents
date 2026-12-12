@@ -230,6 +230,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     executor = createExecutor({
       db,
       publicOrigin: config.publicOrigin,
+      pushOn: config.push !== undefined,
       registry,
       pickModel,
       liveRunLimit: config.liveRunLimit,
