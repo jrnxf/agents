@@ -92,6 +92,11 @@ export type StreamRun = {
   effort?: Effort | null
   /** The run whose suggestion started this one, for the prompt (M4 6.16). */
   handoffFrom?: HandoffSource | null
+  /**
+   * The note block of a wake (reminders spec 4.5). The first message holds
+   * it after the prompt of the agent. A resume sends none.
+   */
+  reminderNote?: string | null
 }
 
 export type StartRunInput = {
