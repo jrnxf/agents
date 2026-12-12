@@ -13,6 +13,7 @@ import {
   type AnyTool,
   type ToolName,
   type ToolSandbox,
+  type ToolReminders,
   type ToolStore,
 } from "../define"
 import {
@@ -47,6 +48,8 @@ export type WrapToolsInput = {
   ledger: ToolLedger
   /** The store of the agent, for kv.get and kv.set (spec 6). */
   store?: ToolStore
+  /** The reminders of the run, for remind (reminders spec 4.3). */
+  reminders?: ToolReminders
   /** The sandbox of the run, for the tools of a workspace (M4 6.4). */
   sandbox?: ToolSandbox
   /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
@@ -141,6 +144,7 @@ export function wrapTools(
     run: input.run,
     agent: { id: input.agent.id },
     store: input.store,
+    reminders: input.reminders,
     sandbox: input.sandbox,
     approvals: input.approvals,
   })

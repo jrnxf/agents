@@ -4,6 +4,7 @@
 // never goes into the system prompt and never into a push (owner decision 6).
 
 import { getReminder, reminderSource } from "../db/reminders"
+import { reminderIdOf } from "./check"
 
 import type { Db } from "../db/pool"
 import type { RunRecord } from "../db/runs"
@@ -66,12 +67,8 @@ export async function reminderNoteOf(
   run: Pick<RunRecord, "trigger">,
   origin: string | undefined,
 ): Promise<string | null> {
-  const { kind, detail } = run.trigger
-  if (kind !== "reminder" || typeof detail !== "object" || detail === null) {
-    return null
-  }
-  const reminderId = Array.isArray(detail) ? undefined : detail.reminderId
-  if (typeof reminderId !== "string") return null
+  const reminderId = reminderIdOf(run.trigger)
+  if (reminderId === undefined) return null
   const reminder = await getReminder(db, reminderId)
   if (reminder === null || reminder.note === null) return null
   const source = await reminderSource(db, reminder)

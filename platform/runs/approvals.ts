@@ -23,6 +23,7 @@ import {
   type ApprovedCall,
   type ToolContext,
   type ToolName,
+  type ToolReminders,
   type ToolSandbox,
 } from "../define"
 import { opensPullRequestWithoutCard } from "../define/triggers"
@@ -79,6 +80,8 @@ export type CallScope = {
   runNumber?: number
   /** The sandbox of the run, for an agent with a workspace. */
   sandbox?: ToolSandbox
+  /** The reminders of the run, for remind (reminders spec 4.3). */
+  reminders?: ToolReminders
   /** Aborts when the service stops for a deploy. */
   signal?: AbortSignal
   /**
@@ -104,6 +107,7 @@ export function callContext(
       ...(call.attempt === undefined ? {} : { attempt: call.attempt }),
     },
     store: createAgentStore(db, agent.id),
+    ...(scope.reminders === undefined ? {} : { reminders: scope.reminders }),
     ...(scope.sandbox === undefined ? {} : { sandbox: scope.sandbox }),
     ...(scope.signal === undefined ? {} : { signal: scope.signal }),
   }
