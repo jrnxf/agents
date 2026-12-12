@@ -610,3 +610,24 @@ export const attachments = pgTable("attachments", {
   removedAt: timestamp("removed_at", { withTimezone: true, mode: "date" }),
   shownBy: text("shown_by"),
 })
+
+export const reminders = pgTable("reminders", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  kind: text("kind").notNull(),
+  fireAt: timestamp("fire_at", { withTimezone: true, mode: "date" }).notNull(),
+  text: text("text").notNull(),
+  url: text("url"),
+  agentId: text("agent_id"),
+  input: json("input"),
+  note: text("note"),
+  createdByRunId: uuid("created_by_run_id"),
+  chainDepth: integer("chain_depth").default(0).notNull(),
+  dedupeKey: text("dedupe_key"),
+  status: text("status").default("pending").notNull(),
+  failure: text("failure"),
+  firedRunId: uuid("fired_run_id"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  firedAt: timestamp("fired_at", { withTimezone: true, mode: "date" }),
+})

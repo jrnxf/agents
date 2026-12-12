@@ -299,6 +299,7 @@ export const triggerKinds: readonly TriggerKind[] = [
   "retry",
   "ticket",
   "followup",
+  "reminder",
 ]
 
 // The cursor is `<ms>_<run id>`: the time and the id of the last run of the

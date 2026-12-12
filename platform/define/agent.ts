@@ -658,12 +658,20 @@ export function defineAgent(definition: AgentDefinition): Agent {
       )
     }
   }
-  // A schedule or a plain webhook names no repository, so on an agent with
-  // no fixed repository it could never start a run (M4 6.15).
+  // A wake checks its input against the one reminder trigger (reminders
+  // spec 4.2), so a second one would never count.
+  if (
+    definition.triggers.filter((item) => item.kind === "reminder").length > 1
+  ) {
+    fail(id, "triggers", "an agent takes one reminder trigger")
+  }
+  // A schedule, a plain webhook or a reminder names no repository, so on an
+  // agent with no fixed repository it could never start a run (M4 6.15).
   if (workspace && workspace.repository === undefined) {
     const blind = definition.triggers.find(
       (trigger) =>
         trigger.kind === "schedule" ||
+        trigger.kind === "reminder" ||
         (trigger.kind === "webhook" && trigger.issueLabel === undefined),
     )
     if (blind) {
