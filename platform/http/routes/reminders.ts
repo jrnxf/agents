@@ -1,7 +1,9 @@
 // The reminders API (reminders spec 4.8): the owner, the CLI and a Claude
 // session set, list, move and cancel reminders from outside a run. Each route
 // takes the runs token, so `agents reminders` works from a machine that the
-// service does not trust. A refused set answers 400 with the reason.
+// service does not trust. A refused set answers 400 with the reason. The note
+// and the input go only to the owner: a caller with the runs token is a peer,
+// and the note is for run B and the owner's screen.
 
 import { z } from "zod"
 
@@ -53,15 +55,22 @@ const setBody = z
 
 const moveBody = z.object({ at: z.string().min(1) }).strict()
 
-/** The reminders as the API sends them, each with run A and its number. */
+/**
+ * The reminders as the API sends them, each with run A and its number. A
+ * caller with the runs token gets no note and no input.
+ */
 async function toApi(
   db: Db,
   list: readonly ReminderRecord[],
+  byRunsToken: boolean,
 ): Promise<ApiReminder[]> {
   const numbers = await sourceNumbers(db, list)
-  return list.map((reminder) =>
-    toApiReminder(reminder, sourceOf(reminder, numbers)),
-  )
+  return list.map((reminder) => {
+    const api = toApiReminder(reminder, sourceOf(reminder, numbers))
+    if (!byRunsToken) return api
+    const { note: _note, input: _input, ...shared } = api
+    return shared
+  })
 }
 
 /** Who set a reminder, as the run page says it (platform/reminders/note.ts). */
@@ -139,9 +148,10 @@ function idOf(params: Record<string, string>): string {
 async function one(
   db: Db,
   reminder: ReminderRecord,
+  byRunsToken: boolean,
   status = 200,
 ): Promise<Response> {
-  const [api] = await toApi(db, [reminder])
+  const [api] = await toApi(db, [reminder], byRunsToken)
   if (api === undefined) throw new Error("No reminder to answer with.")
   const body: ReminderResponse = { reminder: api }
   return json(body, { status })
@@ -152,6 +162,7 @@ function changed(
   db: Db,
   result: ReminderRecord | ReminderChangeError,
   id: string,
+  byRunsToken: boolean,
 ): Promise<Response> {
   if (result === "not_found") throw notFound(id)
   if (result === "not_pending") {
@@ -161,7 +172,7 @@ function changed(
       `The reminder ${id} is not pending, so it cannot change.`,
     )
   }
-  return one(db, result)
+  return one(db, result, byRunsToken)
 }
 
 export function reminderRoutes(deps: {
@@ -177,13 +188,14 @@ export function reminderRoutes(deps: {
       method: "GET",
       path: "/api/reminders",
       acceptsRunsToken: true,
-      handler: async () => {
+      handler: async ({ byRunsToken }) => {
         const at = now()
         const body: RemindersResponse = {
           now: at.toISOString(),
           reminders: await toApi(
             deps.db,
             await listReminders(deps.db, new Date(at.getTime() - 7 * DAY)),
+            byRunsToken,
           ),
         }
         return json(body)
@@ -193,7 +205,7 @@ export function reminderRoutes(deps: {
       method: "POST",
       path: "/api/reminders",
       acceptsRunsToken: true,
-      handler: async ({ request }) => {
+      handler: async ({ request, byRunsToken }) => {
         const asked = parseBody(setBody, await readBody(request))
         if (asked.kind === "push" && deps.channel === undefined) {
           throw new HttpError(
@@ -236,14 +248,14 @@ export function reminderRoutes(deps: {
         }
         // Outside the try: a failed lookup after the set is a 500, not a 400
         // that tells the caller that nothing was set.
-        return one(deps.db, set, 201)
+        return one(deps.db, set, byRunsToken, 201)
       },
     },
     {
       method: "PATCH",
       path: "/api/reminders/:id",
       acceptsRunsToken: true,
-      handler: async ({ request, params }) => {
+      handler: async ({ request, params, byRunsToken }) => {
         const id = idOf(params)
         const { at: text } = parseBody(moveBody, await readBody(request))
         const at = now()
@@ -253,16 +265,26 @@ export function reminderRoutes(deps: {
         } catch (error) {
           throw refused(error)
         }
-        return changed(deps.db, await moveReminder(deps.db, id, fireAt), id)
+        return changed(
+          deps.db,
+          await moveReminder(deps.db, id, fireAt),
+          id,
+          byRunsToken,
+        )
       },
     },
     {
       method: "DELETE",
       path: "/api/reminders/:id",
       acceptsRunsToken: true,
-      handler: async ({ params }) => {
+      handler: async ({ params, byRunsToken }) => {
         const id = idOf(params)
-        return changed(deps.db, await cancelReminder(deps.db, id), id)
+        return changed(
+          deps.db,
+          await cancelReminder(deps.db, id),
+          id,
+          byRunsToken,
+        )
       },
     },
   ]

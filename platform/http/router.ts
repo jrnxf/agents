@@ -12,6 +12,9 @@ export type RouteContext = {
   // True when the request proved itself with the ticket API token in place of
   // the Origin check (ticket loop spec 8).
   byTicketToken: boolean
+  // True when the request proved itself with the runs token. Such a caller is
+  // a peer, not the owner, so a route keeps owner-only fields from it.
+  byRunsToken: boolean
 }
 
 export type Route = {
