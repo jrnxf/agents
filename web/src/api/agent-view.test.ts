@@ -63,6 +63,14 @@ const echo: ApiAgent = {
   workspace: null,
   pool: "api",
   budget: { usdPerMonth: 5, atBudget: "queue" },
+  diagram: {
+    kind: "agent",
+    id: "echo",
+    nodes: {
+      inputs: { id: "inputs", tag: "INPUTS", rows: [], kind: "plain" },
+      agent: { id: "agent", tag: "AGENT · API", rows: [], kind: "accent" },
+    },
+  },
 }
 
 const daily: ApiAgent = {
