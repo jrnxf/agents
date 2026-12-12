@@ -173,12 +173,16 @@ export async function setReminder(
     // Two sets under one cap at one time must not both pass it, and two
     // replays of one call must not both insert. The lock ends with the
     // transaction.
-    const lockKey =
-      cap === null ? reminder.createdByRunId : `${cap.kind}:${cap.agentId}`
-    if (lockKey !== null) {
+    // Two keys, in a fixed order: the cap, then the dedupe of run A. Two
+    // calls of one run with one key and two kinds take different caps.
+    const lockKeys = [
+      cap === null ? null : `${cap.kind}:${cap.agentId}`,
+      dedupe === null ? null : `run:${dedupe.runId}`,
+    ].filter((key) => key !== null)
+    for (const key of lockKeys) {
       await run(
         tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtext(${`reminders:${lockKey}`}))`,
+          sql`SELECT pg_advisory_xact_lock(hashtext(${`reminders:${key}`}))`,
         ),
       )
     }
@@ -376,6 +380,32 @@ export async function markReminderEnded(
       .returning({ id: reminders.id }),
   )
   return rows.length > 0
+}
+
+/**
+ * The newest reminder that one of `runIds` set with this dedupe key, or
+ * null. The runs are run A and the runs that it retries or follows up.
+ */
+export async function findReminderByKey(
+  db: Db,
+  runIds: readonly string[],
+  dedupeKey: string,
+): Promise<ReminderRecord | null> {
+  if (runIds.length === 0) return null
+  const rows = await run(
+    db.orm
+      .select()
+      .from(reminders)
+      .where(
+        and(
+          inArray(reminders.createdByRunId, [...runIds]),
+          eq(reminders.dedupeKey, dedupeKey),
+        ),
+      )
+      .orderBy(desc(reminders.createdAt))
+      .limit(1),
+  )
+  return rows[0] ? toRecord(rows[0]) : null
 }
 
 /** Run A of a reminder: its id and number. */
