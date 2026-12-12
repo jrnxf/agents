@@ -1,7 +1,9 @@
 // The Tickets section of the home screen: each approved list as a graph of
 // its open tickets, from left to right by dependency. The nodes share the
 // width of the pane, so the graph never scrolls sideways. A node that needs
-// the owner is a button: it opens a strip under its graph, with the answers.
+// the owner is a button: it grows into a dialog with the answers, and the
+// dialog shrinks back into the node when it closes.
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { Link } from "@tanstack/react-router"
 import { XIcon } from "lucide-react"
 import * as React from "react"
@@ -9,7 +11,6 @@ import * as React from "react"
 import { useSuspenseTickets } from "@/api/queries"
 import { modelLabel } from "@/api/run-pick"
 import {
-  COLUMN_GAP,
   columnCount,
   ticketGraph,
   type GraphNode,
@@ -151,39 +152,17 @@ function edgePath(a: Box, b: Box, gapY: number): string {
   return line + head
 }
 
-/**
- * The line from the open node `a` to the top border of its strip at `stripY`.
- * With no node under it, the line drops straight. With one, it turns in the
- * gap under the node and runs down the middle of the gap beside its column.
- */
-function linkPath(a: Box, boxes: Box[], stripY: number): string {
-  const x = row(a.x + a.w / 2)
-  const y0 = a.y + a.h
-  const under = boxes.some((b) => b.y > a.y && b.x < x && x < b.x + b.w)
-  const right = boxes.some((b) => b.x > a.x + a.w)
-  const gap = COLUMN_GAP / 2
-  if (!under || (!right && a.x < gap)) {
-    return `M${px(x)} ${px(y0)}V${px(stripY)}`
-  }
-  const gx = row(right ? a.x + a.w + gap : a.x - gap)
-  const side = gx > x ? 1 : -1
-  const turn = row(y0 + 8)
-  const r = 6
-  return (
-    `M${px(x)} ${px(y0)}V${px(turn - r)}Q${px(x)} ${px(turn)} ${px(x + side * r)} ${px(turn)}` +
-    `H${px(gx - side * r)}Q${px(gx)} ${px(turn)} ${px(gx)} ${px(turn + r)}V${px(stripY)}`
-  )
-}
-
 /** What is open: the thing that waits, its list, and the node that opened it. */
 type OpenItem = { list: string; item: string; n: number }
 
 type OpenState = {
   open: OpenItem | null
-  /** True when a click opened the strip, so it comes in with a short move. */
+  /** True when a click opened the dialog, so it grows out of its node. */
   moved: boolean
   toggle: (next: OpenItem, byPointer: boolean) => void
   close: () => void
+  /** The arrow keys on the dialog: the next (1) or last (-1) thing that waits. */
+  step: (by: 1 | -1) => void
 }
 const OpenContext = React.createContext<OpenState | null>(null)
 
@@ -201,6 +180,77 @@ function RunTimer({ since }: { since: number }) {
   return <>{liveDur(since, Math.max(since, useNow()))}</>
 }
 
+/**
+ * The face of a node: its dot, number and note, and its title. The dialog of
+ * the node starts with the same face at the same place, so the swap between
+ * the two shows nothing. In the dialog, the note makes room for the close
+ * button and the title is not cut.
+ */
+function NodeFace({
+  node,
+  decorate,
+  quiet,
+  inDialog = false,
+}: {
+  node: GraphNode
+  decorate?: Decorate
+  /** The node is open, so its dot does not call for the owner. */
+  quiet: boolean
+  inDialog?: boolean
+}) {
+  const mark = markDot[node.mark]
+  const running = node.mark === "running"
+  const extra = decorate?.(node.n)
+  const Title = inDialog ? DialogPrimitive.Title : "span"
+  return (
+    <>
+      <span
+        className={cn(
+          "flex h-4 items-center gap-2 text-xs leading-4 text-muted-foreground",
+          inDialog && "pr-5.5",
+        )}
+      >
+        <Dot
+          kind={mark.kind}
+          label={mark.label}
+          className={cn(node.mark === "attn" && !quiet && "ping-dot")}
+        />
+        <span className="flex-none font-mono num">#{node.n}</span>
+        {running && node.run && node.run.since !== null ? (
+          // The timer comes first and the row fills from the right, so in a
+          // narrow node the agent name wraps out of sight as a whole. The
+          // ticket number and the timer never shorten.
+          <span
+            data-face-note=""
+            className="flex h-4 min-w-0 flex-1 flex-row-reverse flex-wrap content-start justify-start gap-x-2 overflow-hidden"
+          >
+            <span className="min-w-[7ch] flex-none text-right num">
+              <RunTimer since={node.run.since} />
+            </span>
+            <span className="font-mono whitespace-nowrap">
+              {node.run.agentId}
+            </span>
+          </span>
+        ) : (
+          <span data-face-note="" className="ml-auto min-w-0 truncate num">
+            {extra?.note ?? node.note}
+          </span>
+        )}
+      </span>
+      <Title
+        className={cn(
+          "mt-2 block text-ui leading-4.5",
+          !inDialog && "line-clamp-2",
+          (node.mark === "blocked" || extra?.out) && "text-muted-foreground",
+          running && "font-medium",
+        )}
+      >
+        {node.title}
+      </Title>
+    </>
+  )
+}
+
 function Node({
   node,
   block,
@@ -212,10 +262,8 @@ function Node({
 }) {
   const { scope, model } = useCard()
   const { open, toggle } = useOpen()
-  const mark = markDot[node.mark]
   const running = node.mark === "running"
   const needs = node.mark === "attn"
-  const extra = decorate?.(node.n)
   const selected =
     node.item !== null &&
     open?.list === model.list.id &&
@@ -241,54 +289,18 @@ function Node({
       // waits for approval is not a plan yet, so its border is dashed.
       needs && "border-attn-dot pointer-fine:hover:border-attn-dot",
       needs && node.item === "approval" && "border-dashed",
-      // The open node and its strip share one border.
-      selected &&
-        "border-solid border-foreground pointer-fine:hover:border-foreground",
+      // A node that opens a dialog does not shrink on press: the dialog
+      // grows from the box of the node, at its full size.
+      node.item !== null && "active:scale-100",
     ),
   }
-  const body = (
-    <>
-      <span className="flex h-4 items-center gap-2 text-xs leading-4 text-muted-foreground">
-        <Dot
-          kind={mark.kind}
-          label={mark.label}
-          className={cn(needs && !selected && "ping-dot")}
-        />
-        <span className="flex-none font-mono num">#{node.n}</span>
-        {running && node.run && node.run.since !== null ? (
-          // The timer comes first and the row fills from the right, so in a
-          // narrow node the agent name wraps out of sight as a whole. The
-          // ticket number and the timer never shorten.
-          <span className="flex h-4 min-w-0 flex-1 flex-row-reverse flex-wrap content-start justify-start gap-x-2 overflow-hidden">
-            <span className="min-w-[7ch] flex-none text-right num">
-              <RunTimer since={node.run.since} />
-            </span>
-            <span className="font-mono whitespace-nowrap">
-              {node.run.agentId}
-            </span>
-          </span>
-        ) : (
-          <span className="ml-auto min-w-0 truncate num">
-            {extra?.note ?? node.note}
-          </span>
-        )}
-      </span>
-      <span
-        className={cn(
-          "mt-2 line-clamp-2 text-ui leading-4.5",
-          (node.mark === "blocked" || extra?.out) && "text-muted-foreground",
-          running && "font-medium",
-        )}
-      >
-        {node.title}
-      </span>
-    </>
-  )
+  const body = <NodeFace node={node} decorate={decorate} quiet={selected} />
   if (node.item !== null) {
     const item = node.item
     return (
       <button
         type="button"
+        aria-haspopup="dialog"
         aria-expanded={selected}
         onClick={(e) =>
           toggle({ list: model.list.id, item, n: node.n }, e.detail > 0)
@@ -313,25 +325,21 @@ function Node({
 /**
  * The nodes of one list in a grid, and its edges in an SVG over the grid.
  * The edges come from the measured boxes of the nodes, after each layout:
- * a title can take one line or two, so a node has no fixed height. The line
- * from the open node `linked` to its strip comes from the same boxes.
+ * a title can take one line or two, so a node has no fixed height.
  */
 function Graph({
   graph,
   columns,
   wrapped,
-  linked,
   decorate,
 }: {
   graph: TicketGraph
   columns: number
   wrapped: boolean
-  linked: number | null
   decorate?: Decorate
 }) {
   const grid = React.useRef<HTMLDivElement>(null)
   const [edges, setEdges] = React.useState("")
-  const [link, setLink] = React.useState("")
   // A new width or a loaded font draws this again, and the edges with it.
   useFontsReady()
   React.useLayoutEffect(() => {
@@ -363,20 +371,8 @@ function Graph({
         return edgePath(a, b, (under + (top.get(a.block + 1) ?? under)) / 2)
       })
       .join("")
-    const from = linked === null ? undefined : boxes.get(linked)
-    const strip = el.nextElementSibling
     // The same paths set nothing, so this does not draw in a loop.
     setEdges(next)
-    setLink(
-      from && strip instanceof HTMLElement && "stripSlot" in strip.dataset
-        ? linkPath(
-            from,
-            [...boxes.values()],
-            // The offsets leave out the move of a strip that comes in.
-            strip.offsetTop - el.offsetTop,
-          )
-        : "",
-    )
   })
   return (
     <div
@@ -401,13 +397,6 @@ function Graph({
           strokeLinecap="round"
           strokeLinejoin="round"
           className="stroke-border-strong"
-          strokeWidth={1}
-        />
-        <path
-          data-link=""
-          d={link}
-          fill="none"
-          className="stroke-foreground"
           strokeWidth={1}
         />
       </svg>
@@ -443,77 +432,319 @@ const stripLink =
   "rounded-sm num underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
 
 /**
- * The strip of the open node, in the page under its graph: what waits, and
- * the answers. It takes the focus when it opens. Its border is the border of
- * the open node, and a line of the graph joins the two.
+ * The body of a dialog, under the face of its node: a line with the state
+ * and a link, then what waits and the answers. Its rows come in one after
+ * another when the dialog grows.
  */
 function Strip({
   id,
-  label,
-  head,
+  word,
   link,
-  dot = "warn",
   children,
 }: {
   id?: string
-  label: string
-  head: React.ReactNode
+  /** The state of the thing, as "Needs you". */
+  word: React.ReactNode
   link?: StatusLink
-  /** The mark in the head. The default says that it needs the owner. */
-  dot?: DotKind
   children: React.ReactNode
 }) {
-  const { moved, close } = useOpen()
-  const focus = React.useCallback((el: HTMLElement | null) => {
-    el?.focus({ preventScroll: true })
-  }, [])
   return (
-    <section
-      ref={focus}
-      id={id}
-      data-strip=""
-      tabIndex={-1}
-      aria-label={label}
-      className={cn(
-        "rounded-lg border border-foreground bg-card px-3.5 pt-3 pb-3.5 outline-none",
-        moved && "strip-in",
-      )}
+    <div id={id} data-strip-body="">
+      <p className="mt-2 flex items-center gap-3 text-xs leading-4 text-muted-foreground">
+        <span>{word}</span>
+        {link &&
+          ("runId" in link ? (
+            <Link
+              to="/runs/$runId"
+              params={{ runId: link.runId }}
+              className={stripLink}
+            >
+              {link.label}
+            </Link>
+          ) : (
+            <a
+              href={link.href}
+              target="_blank"
+              rel="noreferrer"
+              className={stripLink}
+            >
+              {link.label}
+            </a>
+          ))}
+      </p>
+      {children}
+    </div>
+  )
+}
+
+/** A strong ease-out: the box moves at once and settles slowly. */
+const EASE = "cubic-bezier(0.23, 1, 0.32, 1)"
+const GROW_MS = 260
+/** The close is faster than the open: the owner is done with it. */
+const SHRINK_MS = 200
+const FADE_MS = 150
+/** How far the note of the face moves left, to make room for the close button. */
+const NOTE_SHIFT = 22
+
+const reducedMotion = () =>
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches
+
+/** The box of a rect in the keyframes of the dialog. The translate of its centering is off. */
+const frame = (r: DOMRect) => ({
+  left: `${r.left}px`,
+  top: `${r.top}px`,
+  width: `${r.width}px`,
+  height: `${r.height}px`,
+  translate: "0 0",
+})
+
+/** The note of the face, the close button and the body rows of a dialog. */
+function partsOf(popup: HTMLElement) {
+  return {
+    note: popup.querySelector<HTMLElement>("[data-face-note]"),
+    close: popup.querySelector<HTMLElement>("[data-dialog-close]"),
+    rows: [...popup.querySelectorAll<HTMLElement>("[data-strip-body] > *")],
+  }
+}
+
+/** The dialog grows from the box of its node to its own box, then its rows come in. */
+function grow(popup: HTMLElement, node: HTMLElement) {
+  const from = node.getBoundingClientRect()
+  const to = popup.getBoundingClientRect()
+  const look = getComputedStyle(popup)
+  const timing = { duration: GROW_MS, easing: EASE }
+  popup.animate(
+    [
+      {
+        ...frame(from),
+        borderColor: getComputedStyle(node).borderColor,
+        boxShadow: "0 0 0 0 transparent",
+      },
+      {
+        ...frame(to),
+        borderColor: look.borderColor,
+        boxShadow: look.boxShadow,
+      },
+    ],
+    timing,
+  )
+  const { note, close, rows } = partsOf(popup)
+  note?.animate(
+    [{ translate: `${NOTE_SHIFT}px 0` }, { translate: "0 0" }],
+    timing,
+  )
+  close?.animate(
+    [
+      { opacity: 0, transform: "scale(0.9)" },
+      { opacity: 1, transform: "none" },
+    ],
+    timing,
+  )
+  for (const [i, row] of rows.entries()) {
+    row.animate(
+      [
+        { opacity: 0, transform: "translateY(6px)", filter: "blur(2px)" },
+        { opacity: 1, transform: "none", filter: "none" },
+      ],
+      {
+        duration: 220,
+        delay: GROW_MS * 0.4 + i * 40,
+        easing: EASE,
+        fill: "backwards",
+      },
+    )
+  }
+}
+
+/**
+ * The dialog shrinks back into the box of its node. It starts from the frame
+ * it shows now, so a close while it still grows turns back at once.
+ */
+function shrink(popup: HTMLElement, node: HTMLElement): Animation {
+  const now = popup.getBoundingClientRect()
+  const look = getComputedStyle(popup)
+  const { note, close, rows } = partsOf(popup)
+  const noteAt = note ? getComputedStyle(note).translate : "0 0"
+  const closeAt = close ? getComputedStyle(close).opacity : "1"
+  const rowsAt = rows.map((row) => getComputedStyle(row).opacity)
+  for (const a of popup.getAnimations({ subtree: true })) a.cancel()
+  const timing = {
+    duration: SHRINK_MS,
+    easing: EASE,
+    fill: "forwards",
+  } as const
+  note?.animate(
+    [
+      { translate: noteAt === "none" ? "0 0" : noteAt },
+      { translate: `${NOTE_SHIFT}px 0` },
+    ],
+    timing,
+  )
+  close?.animate([{ opacity: closeAt }, { opacity: 0 }], {
+    ...timing,
+    duration: SHRINK_MS * 0.6,
+  })
+  for (const [i, row] of rows.entries()) {
+    row.animate([{ opacity: rowsAt[i] ?? "1" }, { opacity: 0 }], {
+      ...timing,
+      duration: SHRINK_MS * 0.4,
+    })
+  }
+  return popup.animate(
+    [
+      {
+        ...frame(now),
+        borderColor: look.borderColor,
+        boxShadow: look.boxShadow,
+      },
+      {
+        ...frame(node.getBoundingClientRect()),
+        borderColor: getComputedStyle(node).borderColor,
+        boxShadow: "0 0 0 0 transparent",
+      },
+    ],
+    timing,
+  )
+}
+
+/**
+ * The dialog of the open node of a list. A click on a node grows the node
+ * into the dialog, and a close shrinks the dialog back into the node. While
+ * the dialog shows, its node hides, so the two read as one box. A dialog that
+ * a link or a key opened shows at once. With reduced motion, it fades.
+ */
+function NodeDialog({
+  open,
+  node,
+  decorate,
+  label,
+  onGone,
+  children,
+}: {
+  open: boolean
+  node: GraphNode
+  decorate?: Decorate
+  label: string
+  /** The close ended and the dialog is gone. */
+  onGone: () => void
+  children: React.ReactNode
+}) {
+  const { scope } = useCard()
+  const { moved, close, step } = useOpen()
+  const actions = React.useRef<DialogPrimitive.Root.Actions>(null)
+  const popup = React.useRef<HTMLDivElement>(null)
+  const nodeEl = React.useCallback(
+    () => document.getElementById(ticketTargetId(scope, node.n)),
+    [scope, node.n],
+  )
+  // The node hides while its dialog shows, and shows again in the frame that
+  // the dialog goes. The arrow keys move the dialog to another node.
+  React.useLayoutEffect(() => {
+    const el = nodeEl()
+    if (el) el.style.visibility = "hidden"
+    return () => {
+      if (el) el.style.visibility = ""
+    }
+  }, [nodeEl])
+  const done = React.useRef(false)
+  const end = () => {
+    if (done.current) return
+    done.current = true
+    const el = nodeEl()
+    if (el) el.style.visibility = ""
+    actions.current?.unmount()
+  }
+  // The popup mounts in a portal, so it grows from the ref of its element.
+  // An arrow key that moves the dialog to another node does not grow it.
+  // React can attach the same element twice (Strict Mode does). A second
+  // grow would measure the first one at its start and hold the node box.
+  const grown = React.useRef<HTMLElement | null>(null)
+  const onPopup = React.useCallback(
+    (el: HTMLDivElement | null) => {
+      popup.current = el
+      const from = nodeEl()
+      if (!el || !from || grown.current === el) return
+      grown.current = el
+      if (reducedMotion()) {
+        el.animate([{ opacity: 0 }, { opacity: 1 }], {
+          duration: FADE_MS,
+          easing: "ease",
+        })
+      } else if (moved) {
+        grow(el, from)
+      }
+    },
+    [moved, nodeEl],
+  )
+  const shut = React.useEffectEvent(() => {
+    const el = popup.current
+    if (!el) return
+    done.current = false
+    const to = nodeEl()
+    if (!to || reducedMotion()) {
+      el.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: FADE_MS,
+        easing: "ease",
+        fill: "forwards",
+      }).finished.then(end, end)
+      return
+    }
+    shrink(el, to).finished.then(end, end)
+  })
+  React.useLayoutEffect(() => {
+    if (!open) shut()
+  }, [open])
+  return (
+    <DialogPrimitive.Root
+      open={open}
+      actionsRef={actions}
+      onOpenChangeComplete={(next) => {
+        if (!next) onGone()
+      }}
+      onOpenChange={(next, details) => {
+        if (next) return
+        details.preventUnmountOnClose()
+        close()
+      }}
     >
-      <div className="mb-2 flex h-4 items-center gap-2 text-xs leading-4 text-muted-foreground">
-        <Dot kind={dot} />
-        {head}
-        <span className="ml-auto flex items-center gap-3">
-          {link &&
-            ("runId" in link ? (
-              <Link
-                to="/runs/$runId"
-                params={{ runId: link.runId }}
-                className={stripLink}
-              >
-                {link.label}
-              </Link>
-            ) : (
-              <a
-                href={link.href}
-                target="_blank"
-                rel="noreferrer"
-                className={stripLink}
-              >
-                {link.label}
-              </a>
-            ))}
-          <button
-            type="button"
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/20 transition-opacity duration-200 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0 dark:bg-black/50" />
+        <DialogPrimitive.Popup
+          ref={onPopup}
+          aria-label={label}
+          initialFocus={popup}
+          finalFocus={() => nodeEl() ?? true}
+          data-strip=""
+          onKeyDown={(e) => {
+            // The arrow keys on the dialog itself go to the next thing that
+            // waits. A field or a menu in it keeps its keys.
+            if (e.target !== e.currentTarget) return
+            const by =
+              e.key === "ArrowDown" || e.key === "ArrowRight"
+                ? 1
+                : e.key === "ArrowUp" || e.key === "ArrowLeft"
+                  ? -1
+                  : 0
+            if (by === 0) return
+            e.preventDefault()
+            step(by)
+          }}
+          className="fixed top-1/2 left-1/2 z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border border-foreground bg-card shadow-xl outline-none"
+        >
+          <div className="max-h-[calc(100dvh-3rem)] overflow-y-auto px-3.5 pt-3 pb-3.5">
+            <NodeFace node={node} decorate={decorate} quiet inDialog />
+            {children}
+          </div>
+          <DialogPrimitive.Close
             aria-label="Close"
-            onClick={close}
-            className="-m-1 inline-flex size-6 items-center justify-center rounded-md outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            data-dialog-close=""
+            className="absolute top-2 right-2 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition duration-150 ease-out outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:scale-95 pointer-fine:hover:bg-muted pointer-fine:hover:text-foreground"
           >
             <XIcon aria-hidden className="size-3.5" />
-          </button>
-        </span>
-      </div>
-      {children}
-    </section>
+          </DialogPrimitive.Close>
+        </DialogPrimitive.Popup>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   )
 }
 
@@ -522,19 +753,9 @@ function Review({ node }: { node: GraphNode }) {
   const { model } = useCard()
   const t = model.ticket(node.n)
   return (
-    <Strip
-      label={`Ticket #${node.n} needs you`}
-      head={
-        <>
-          <span className="font-mono num">#{node.n}</span>
-          <span>Needs you</span>
-        </>
-      }
-      link={node.link}
-    >
-      <p className="text-ui leading-4.5 font-medium">{node.title}</p>
+    <Strip word="Needs you" link={node.link}>
       {t.claim?.reason && (
-        <p className="mt-1 text-ui leading-5">{t.claim.reason}</p>
+        <p className="mt-2 text-ui leading-5">{t.claim.reason}</p>
       )}
       <OldBranches t={t} className="mt-2.5 border-t pt-2.5" />
       <HumanActions t={t} className="mt-3" />
@@ -551,35 +772,34 @@ function TicketStrip({ node }: { node: GraphNode }) {
   const t = model.ticket(node.n)
   const status = model.statuses?.[node.n]
   return (
-    <Strip
-      label={`Ticket #${node.n}`}
-      dot={markDot[node.mark].kind}
-      head={
-        <>
-          <span className="font-mono num">#{node.n}</span>
-          <span>{status?.word}</span>
-        </>
-      }
-      link={node.link}
-    >
-      <p className="text-ui leading-4.5 font-medium">{node.title}</p>
+    <Strip word={status?.word} link={node.link}>
       {status?.detail && (
-        <p className="mt-1 text-ui leading-5">{status.detail}.</p>
+        <p className="mt-2 text-ui leading-5">{status.detail}.</p>
       )}
       <PauseActions t={t} className="mt-3" />
     </Strip>
   )
 }
 
-/** The node of this list that the owner opened, or null. */
-function useOpenNode(graph: TicketGraph): GraphNode | null {
+/**
+ * The node of this list that is open or still closing, or null, and the call
+ * that lets a closed dialog go.
+ */
+function useOpenNode(graph: TicketGraph): [GraphNode | null, () => void] {
   const { model } = useCard()
   const { open } = useOpen()
-  if (open?.list !== model.list.id) return null
-  return graph.columns.flat().find((node) => node.n === open.n) ?? null
+  const ours = open?.list === model.list.id ? open : null
+  // A closing dialog keeps its node until it is gone.
+  const [held, setHeld] = React.useState<OpenItem | null>(ours)
+  if (ours && (held?.n !== ours.n || held.item !== ours.item)) setHeld(ours)
+  const shown = ours ?? held
+  const node = shown
+    ? (graph.columns.flat().find((n) => n.n === shown.n) ?? null)
+    : null
+  return [node, () => setHeld(null)]
 }
 
-/** The frame of one list: its head, its graph, and the strip of its open node. */
+/** The frame of one list: its head, its graph, and the dialog of its open node. */
 function SpecFrame({
   graph,
   columns,
@@ -587,6 +807,7 @@ function SpecFrame({
   state,
   note,
   decorate,
+  label,
   children,
 }: {
   graph: TicketGraph
@@ -597,12 +818,15 @@ function SpecFrame({
   /** The close of the spec issue, under the graph of a closed list. */
   note?: React.ReactNode
   decorate?: Decorate
-  /** The strip of the open node of this list. */
-  children: React.ReactNode
+  /** The name of the dialog of the open node. */
+  label: (node: GraphNode) => string
+  /** The body of the dialog of the open node. */
+  children: (node: GraphNode) => React.ReactNode
 }) {
   const { model } = useCard()
   const { list } = model
-  const node = useOpenNode(graph)
+  const { open } = useOpen()
+  const [node, settle] = useOpenNode(graph)
   return (
     <div id={`ticket-list-${list.id}`} data-list={list.id}>
       <div className="mb-3 flex items-center gap-2.5 pl-2 text-xs leading-4 whitespace-nowrap text-muted-foreground">
@@ -625,16 +849,21 @@ function SpecFrame({
           graph={graph}
           columns={columns}
           wrapped={wrapped}
-          linked={node ? node.n : null}
           decorate={decorate}
         />
       )}
       {note}
       {node && (
-        // The strip starts 16px under the graph, on the edges of its nodes.
-        <div data-strip-slot="" className={cn("mt-4", wrapped && "px-4")}>
-          {children}
-        </div>
+        <NodeDialog
+          key={list.id}
+          open={open?.list === list.id}
+          node={node}
+          decorate={decorate}
+          label={label(node)}
+          onGone={settle}
+        >
+          {children(node)}
+        </NodeDialog>
       )}
     </div>
   )
@@ -670,7 +899,7 @@ function SpecNote({ spec }: { spec: SpecLine }) {
 
 type SpecProps = { graph: TicketGraph; columns: number; wrapped: boolean }
 
-/** One approved list: its progress, its graph, and the strip of a node that needs the owner. */
+/** One approved list: its progress, its graph, and the dialog of a node that needs the owner. */
 function Spec(props: SpecProps) {
   const { model } = useCard()
   const { list } = model
@@ -678,14 +907,20 @@ function Spec(props: SpecProps) {
     (t) => t.cancelledAt === null && t.claim?.state === "done",
   ).length
   const progress = `${done} of ${model.counted} done`
-  const node = useOpenNode(props.graph)
-  const q = model.questions.find(
-    (question) => node?.item === `question:${question.card.id}`,
-  )
+  const questionOf = (node: GraphNode) =>
+    model.questions.find(
+      (question) => node.item === `question:${question.card.id}`,
+    )
   return (
     <SpecFrame
       {...props}
       note={model.spec && <SpecNote spec={model.spec} />}
+      label={(node) =>
+        questionOf(node)?.headline ??
+        (node.item?.startsWith("ticket:")
+          ? `Ticket #${node.n}`
+          : `Ticket #${node.n} needs you`)
+      }
       state={
         <>
           {model.spec && (
@@ -714,39 +949,33 @@ function Spec(props: SpecProps) {
         </>
       }
     >
-      {node &&
-        (q ? (
-          <Strip
-            id={`ticket-card-${q.card.id}`}
-            label={q.headline}
-            head={
-              <>
-                <span className="font-mono num">#{q.blocker}</span>
-                <span>Needs you</span>
-              </>
-            }
-          >
-            <QuestionBody q={q} />
-          </Strip>
-        ) : node.item?.startsWith("ticket:") ? (
+      {(node) => {
+        const q = questionOf(node)
+        if (q)
+          return (
+            <Strip id={`ticket-card-${q.card.id}`} word="Needs you">
+              <QuestionBody q={q} />
+            </Strip>
+          )
+        return node.item?.startsWith("ticket:") ? (
           <TicketStrip node={node} />
         ) : (
           <Review node={node} />
-        ))}
+        )
+      }}
     </SpecFrame>
   )
 }
 
 /**
  * A list that waits for the owner's answer. Its tickets show as a graph, and
- * each node opens the same strip, because one answer is for the whole list:
+ * each node opens the same dialog, because one answer is for the whole list:
  * each ticket with its pick and its summary, then Approve and Deny.
  */
 function PendingSpec(props: SpecProps) {
   const { model } = useCard()
   const pick = usePick(model)
   const picks = useModelPicks(model)
-  const open = useOpenNode(props.graph) !== null
   return (
     <SpecFrame
       {...props}
@@ -768,18 +997,18 @@ function PendingSpec(props: SpecProps) {
               : "",
         }
       }}
+      label={() => `Spec #${model.list.specIssue} waits for your approval`}
     >
-      {open && (
+      {() => (
         <Strip
-          label={`Spec #${model.list.specIssue} waits for your approval`}
-          head={
+          word={
             <>
-              <span className="num">Spec #{model.list.specIssue}</span>
-              <span>Needs you</span>
+              <span className="num">Spec #{model.list.specIssue}</span> needs
+              you
             </>
           }
         >
-          <div className="-mx-3.5 divide-y border-y">
+          <div className="-mx-3.5 mt-3 divide-y border-y">
             {model.rows.map((node) => (
               <PendingRow key={node.n} node={node} pick={pick} picks={picks} />
             ))}
@@ -845,7 +1074,7 @@ export function TicketsSection({ className }: { className?: string }) {
   }
   const same = (a: OpenItem) => (b: OpenItem) =>
     a.list === b.list && a.item === b.item
-  // A link to a blocker card opens the strip of its node.
+  // A link to a blocker card opens the dialog of its node.
   const hashed = () =>
     waiting.find(
       (w) =>
@@ -853,23 +1082,21 @@ export function TicketsSection({ className }: { className?: string }) {
     ) ?? null
   const [picked, setPicked] = React.useState<OpenItem | null>(hashed)
   const [moved, setMoved] = React.useState(false)
-  // A thing that the owner answered waits no more, so its strip goes.
+  // A thing that the owner answered waits no more, so its dialog goes.
   const shown = picked && waiting.some(same(picked)) ? picked : null
-  const nodeOf = (item: OpenItem) =>
-    section.current?.querySelector<HTMLElement>(
-      `[data-list="${CSS.escape(item.list)}"] [data-ticket="${item.n}"]`,
-    )
-  const close = () => {
-    if (shown) nodeOf(shown)?.focus()
-    setPicked(null)
-  }
+  const close = () => setPicked(null)
   const toggle = (next: OpenItem, byPointer: boolean) => {
     setMoved(byPointer && shown === null)
     setPicked(shown && same(shown)(next) ? null : next)
   }
+  // The arrow keys on an open dialog go to the next thing that waits.
+  const step = (by: 1 | -1) => {
+    if (!shown || waiting.length < 2) return
+    const at = waiting.findIndex(same(shown))
+    setMoved(false)
+    setPicked(waiting[(at + by + waiting.length) % waiting.length] ?? null)
+  }
   React.useEffect(() => {
-    const el = section.current
-    if (!el) return undefined
     const onHash = () => {
       const next = hashed()
       if (next) {
@@ -877,33 +1104,8 @@ export function TicketsSection({ className }: { className?: string }) {
         setPicked(next)
       }
     }
-    // Escape closes the strip. On a node or on the strip itself, the arrow
-    // keys go to the next thing that waits. A field or a menu keeps its keys.
-    const onKey = (e: KeyboardEvent) => {
-      if (!shown || !(e.target instanceof HTMLElement)) return
-      if (e.key === "Escape") {
-        close()
-        return
-      }
-      const step =
-        e.key === "ArrowDown" || e.key === "ArrowRight"
-          ? 1
-          : e.key === "ArrowUp" || e.key === "ArrowLeft"
-            ? -1
-            : 0
-      const onNode = "ticket" in e.target.dataset || "strip" in e.target.dataset
-      if (step === 0 || !onNode || waiting.length < 2) return
-      e.preventDefault()
-      const at = waiting.findIndex(same(shown))
-      setMoved(false)
-      setPicked(waiting[(at + step + waiting.length) % waiting.length] ?? null)
-    }
     window.addEventListener("hashchange", onHash)
-    el.addEventListener("keydown", onKey)
-    return () => {
-      window.removeEventListener("hashchange", onHash)
-      el.removeEventListener("keydown", onKey)
-    }
+    return () => window.removeEventListener("hashchange", onHash)
   })
   if (models.length === 0) return null
   const open = nodes.length
@@ -914,7 +1116,7 @@ export function TicketsSection({ className }: { className?: string }) {
       : `${open} open`
   const marks = new Set(nodes.map((node) => node.mark))
   return (
-    <OpenContext value={{ open: shown, moved, toggle, close }}>
+    <OpenContext value={{ open: shown, moved, toggle, close, step }}>
       <section ref={section} data-section="tickets" className={className}>
         <SectionLabel className={sectionLabel}>
           Tickets <span className="font-normal num">{count}</span>
