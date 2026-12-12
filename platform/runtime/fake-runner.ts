@@ -341,6 +341,7 @@ function play(
     run: input.run,
     agent: { id: agent.id },
     store: input.store,
+    reminders: input.reminders,
     sandbox: input.sandbox,
     approvals: input.approvals,
   })

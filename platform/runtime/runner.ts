@@ -18,6 +18,7 @@ import type {
   PromptContext,
   ToolName,
   ToolSandbox,
+  ToolReminders,
   ToolStore,
 } from "../define"
 import type { CallApprovals, ToolLedger } from "./ledger"
@@ -114,6 +115,8 @@ export type StartRunInput = {
   ledger?: ToolLedger
   /** The store of the agent (spec 6). The default is a store in memory. */
   store?: ToolStore
+  /** The reminders of the run, for remind (reminders spec 4.3). */
+  reminders?: ToolReminders
   /**
    * The sandbox of the run, bound to it (M4 6.4). The executor passes it for
    * an agent with a workspace, and the tools get it as `context.sandbox`.
