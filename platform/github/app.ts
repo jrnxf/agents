@@ -152,7 +152,18 @@ export type GitHubClient = {
     publicOnly: boolean
     signal?: AbortSignal
   }) => Promise<GitHubRepositoryFacts[]>
+  /**
+   * The bot user of the App as a git identity: its login, and the noreply
+   * email that GitHub links to that user. It reads the slug of the App with
+   * the app token, then the user with a read token for `repo`. The client
+   * keeps the answer, and forgets a failure. Calls at one time share one
+   * read, with its own time limit. Throws when GitHub gives another answer.
+   */
+  botUser: (repo: string) => Promise<GitIdentity>
 }
+
+/** A name and an email, as the author or the committer of a commit. */
+export type GitIdentity = { name: string; email: string }
 
 /** A repository that the App reaches. */
 export type GitHubRepository = {
@@ -580,7 +591,52 @@ export function createGitHubClient(
       .toSorted((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""))
   }
 
+  // The bot user of the App does not change while the service runs. Calls
+  // at one time share one read, so it takes no signal of a caller: a stop
+  // of one run must not fail the read of another.
+  let botUser: Promise<GitIdentity> | undefined
+
+  async function readBotUser(repo: string): Promise<GitIdentity> {
+    const both = AbortSignal.timeout(timeLimitMs)
+    const found = await fetch(`${apiUrl}/app`, {
+      headers: headers(appToken(app, now())),
+      redirect: "manual",
+      signal: both,
+    })
+    const slug = await field(found, "slug")
+    if (!found.ok || typeof slug !== "string") {
+      throw new GitHubError(
+        found.status,
+        `GitHub answered ${found.status} to the read of the App.`,
+      )
+    }
+    const login = `${slug}[bot]`
+    const user = await withToken(repo, { read: "contents" }, both, (token) =>
+      fetch(`${apiUrl}/users/${encodeURIComponent(login)}`, {
+        headers: headers(token),
+        redirect: "manual",
+        signal: both,
+      }),
+    )
+    const id = await field(user, "id")
+    if (!user.ok || typeof id !== "number") {
+      throw new GitHubError(
+        user.status,
+        `GitHub answered ${user.status} to the read of ${login}.`,
+      )
+    }
+    return { name: login, email: `${id}+${login}@users.noreply.github.com` }
+  }
+
   return {
+    botUser(repo) {
+      botUser ??= readBotUser(repo).catch((error: unknown) => {
+        botUser = undefined
+        throw error
+      })
+      return botUser
+    },
+
     async request(repo, path, init = {}) {
       // Contents: read lets the token create a commit comment, so this check is
       // the guard of that write. It comes before every request.

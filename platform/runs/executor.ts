@@ -189,6 +189,7 @@ import type { GitHubClient } from "../github/app"
 import type { PickModel } from "../model-pick/router"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
+import type { CommitIdentity } from "../repo/pull-request"
 import type {
   ResumeRunInput,
   RunFailure,
@@ -643,6 +644,8 @@ export type ExecutorDeps = {
    * branch and pull request with it. With none, no run checks it.
    */
   github?: Pick<GitHubClient, "installed" | "create" | "request" | "moveBranch">
+  /** The author and the committer of each commit of `pr.open`, or none. */
+  commitIdentity?: CommitIdentity
   /** `config.sandbox` (M4 6.9). A value that is not here has its default. */
   sandboxLimits?: {
     memoryTotalMb?: number
@@ -896,6 +899,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     egress: deps.egress,
     mirrors: deps.mirrors,
     github: deps.github,
+    commitIdentity: deps.commitIdentity,
     now: clock,
     log,
     keepDays: limits.keepDays,

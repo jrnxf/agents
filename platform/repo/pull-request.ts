@@ -19,7 +19,11 @@ import {
   type Received,
   type ToolRepository,
 } from "../define"
-import { githubErrorBody, type GitHubClient } from "../github/app"
+import {
+  githubErrorBody,
+  type GitHubClient,
+  type GitIdentity,
+} from "../github/app"
 import { GitHubError } from "../github/error"
 import { REPO } from "../tools/sandbox"
 
@@ -51,6 +55,15 @@ export type GitHubRecords = {
   pullRequest(number: number): Promise<void>
 }
 
+/**
+ * The owner as the author of a commit, and the bot user of the App as its
+ * committer, read for the repository of the commit.
+ */
+export type CommitIdentity = {
+  author: GitIdentity
+  committer: (repo: string) => Promise<GitIdentity>
+}
+
 export type RunRepositoryOptions = {
   github: Pick<GitHubClient, "create" | "request" | "moveBranch">
   mirrors: Pick<Mirrors, "receive" | "imported" | "changes" | "blob" | "pin">
@@ -66,6 +79,11 @@ export type RunRepositoryOptions = {
   issue?: number | null
   /** True when the run took its branch from an earlier run of its chat. */
   inherited: boolean
+  /**
+   * The author and the committer of each commit. With none, the commit
+   * names neither, and GitHub writes the bot user of the App for both.
+   */
+  commitIdentity?: CommitIdentity
   /**
    * After the pull request of the chat merged or closed (interactive session
    * 5.8): takes the head of the default branch into the mirror and into the
@@ -294,16 +312,27 @@ export function createRunRepository(
         `The tree on GitHub (${tree}) is not the tree of the work (${work.headTree}).`,
       )
     }
-    // No author and no committer: GitHub writes the bot user of the App for
-    // both, and signs the commit. The workspace names no one, so an agent
-    // cannot put the name of the owner on the commit. GitHub also writes the
-    // date, so a retry makes another commit.
+    // The owner is the author and the bot user of the App is the committer,
+    // both from the service. The workspace names no one, so the owner's name
+    // goes only on a commit the owner approved. GitHub does not sign a commit
+    // with a custom author. The committer goes out too, or GitHub writes the
+    // author in its place. With no owner identity, GitHub writes the bot user
+    // for both and signs the commit. GitHub also writes the date, so a retry
+    // makes another commit.
+    const identity =
+      options.commitIdentity === undefined
+        ? {}
+        : {
+            author: options.commitIdentity.author,
+            committer: await options.commitIdentity.committer(name),
+          }
     signal?.throwIfAborted()
     return created(
       await github.create(name, "git/commits", {
         message,
         tree,
         parents: [parent],
+        ...identity,
       }),
       "the commit",
       stringField("sha"),
