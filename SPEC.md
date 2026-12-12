@@ -229,6 +229,16 @@ Manual:
 
 - The owner starts a run in the UI: pick an agent and give its input. The definition says if the input is required, and gives its label.
 
+Reminder:
+
+- A reminder is a push or a wake that fires at one set time. The [reminders spec](docs/specs/reminders/spec.md) gives the rules.
+- A push sends its text to the phone, and no model runs. It never expires: a late push says how late it is.
+- A wake starts a fresh run of an agent with a `reminder()` trigger. The run passes the normal admission and has `trigger_kind = 'reminder'` and `trigger_detail.reminderId`.
+- A wake has a catch-up window of 12h. Past it, no run starts, the reminder ends as `missed`, and the owner gets a push.
+- The fire task checks the input against the trigger again, as a deploy can change the agent. A wake that fails the check ends as `failed`, starts no run, and the owner gets a push.
+- A wake starts at most one run: the run and the `fired` mark commit in one transaction, under a lock of the reminder row. A cancel during the fire waits for the lock, so the two cannot both win.
+- The note of a wake goes into the first message of the run, after the prompt, in a marked block. It never goes into a push.
+
 ### 5.10 Usage budget
 
 Sources:
@@ -269,6 +279,7 @@ A test reads the `tools` array of the `system:init` message and compares it with
 - The relay puller sends its own notifications, for example when the queue API refuses the pull (5.9).
 - A tap on an approval notification opens the approval screen of that run.
 - The text of an approval notification holds the agent, the question and the title of the call.
+- A reminder sends its own notifications (5.9): the push of a push reminder (its text, and the page of its URL), and a push when a wake ends as `missed` or `failed`. These hold the text of the reminder and never its note.
 - A notification holds no tool output. The one exception is the result sentence of a run with `notify: true`, 200 characters at most. That sentence can quote tool output.
 
 The callers send through one small channel interface: send a notification with a title, a body and a URL. A second channel (Pushover, or APNs later) joins behind that interface with no change to the callers.
