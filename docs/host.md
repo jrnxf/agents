@@ -4,6 +4,22 @@ This page lists what a Linux server must provide to run agents all the time. The
 
 The host runs your project, not this repository. Your project is a folder with a `package.json` that depends on `@jrnxf/agents`, a `bun.lock`, and your agent files in `agents/`. Start it from [examples/starter](../examples/starter). The `agents` command of the package runs in the folder of your project and loads `./agents`. This page names no machine.
 
+Contents:
+
+- [What the host must provide](#what-the-host-must-provide)
+- [Access to the console](#access-to-the-console)
+- [Claude credentials](#claude-credentials)
+- [Install](#install)
+- [The sandbox](#the-sandbox)
+- [Attachments](#attachments)
+- [How the service stops](#how-the-service-stops)
+- [Update](#update)
+- [Reset the database](#reset-the-database)
+- [Backups](#backups)
+- [Logs](#logs)
+- [GitHub events](#github-events)
+- [Not in this repository](#not-in-this-repository)
+
 ## What the host must provide
 
 | Item | Requirement |
