@@ -30,6 +30,7 @@ This is the part that acts at the set time. It must survive a restart and must n
 5. "run B does not see the note"
 6. "a cancel during the fire still starts the run"
 7. "a fire that fails on each try leaves the reminder pending for good"
+8. "a wake for an agent with no fixed repository starts a run with no repository"
 
 ## Dependencies
 
@@ -44,3 +45,4 @@ The reminder store.
 5. The queue tries a job 10 times, not 5: about 9h40m, inside the catch-up window. The last try ends the row as `failed` with the last error and a push, so a reminder never stays pending for good.
 6. A push with no URL opens `/schedule`, the screen that gets the reminders section in task 05.
 7. The note block puts the link to run A's page in a `run-page` attribute, and leaves it out when the service has no public origin. It writes `set-by="the owner"` when a person set the reminder, and `set-by="an earlier run that no longer exists"` when run A is gone. A `</reminder-note` in the note, in any case, is written as `<\/reminder-note`, so a note cannot end the block early.
+8. A wake stores the repository of run B (migration 0065), so an agent with a workspace and no fixed repository can get one. The remind tool takes it from run A, and the model cannot set it. The API and the CLI (`--repository`) require it for such an agent, and refuse one that differs from a fixed repository. The fire task checks it again, as it checks the input: a mismatch ends the wake as `failed`. So the agent definition no longer refuses `reminder()` on such an agent (item 3 of the changes in the reminder store issue).

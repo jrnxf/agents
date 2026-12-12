@@ -229,6 +229,7 @@ The `reminders` commands call the service as the `runs` commands do, with the sa
 
 - `--at` takes a duration from now (`20m`, `2d`, `1d6h`) or a date and a time. A time with no offset is in the time zone of the machine that runs the command, and the command sends the time in UTC. A duration counts from the clock of the service.
 - `--link` is the page that opens when you tap a push. It is not `--url`, which names the service.
+- `--repository <owner/name>` names the repository of the run of a wake. An agent with a workspace and no fixed repository needs it. An agent with a fixed repository takes none, or that same one.
 - `list` prints the pending reminders, then the ones that ended in the last 7 days.
 - A move or a cancel of a reminder that already fired or was cancelled exits with 1.
 

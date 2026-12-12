@@ -14,7 +14,11 @@ import {
   type ReminderRecord,
 } from "../db/reminders"
 import { inTransaction } from "../db/runs"
-import { checkWakeInput, reminderLimits } from "../reminders/check"
+import {
+  checkWakeInput,
+  checkWakeRepository,
+  reminderLimits,
+} from "../reminders/check"
 import { RunRejectedError, type Executor } from "../runs/executor"
 
 import type { Db } from "../db/pool"
@@ -183,13 +187,16 @@ async function fireWake(
     )
   }
   // A deploy can change the agent between the set and the fire (owner
-  // decision 8).
+  // decision 8): its input, or whether it has a fixed repository.
+  const agent = deps.registry.getAgent(agentId)
   let input
+  let repository
   try {
-    input = checkWakeInput(
+    input = checkWakeInput(agentId, agent, reminder.input ?? undefined)
+    repository = checkWakeRepository(
       agentId,
-      deps.registry.getAgent(agentId),
-      reminder.input ?? undefined,
+      agent,
+      reminder.repository ?? undefined,
     )
   } catch (error) {
     return endWake(deps, reminder, "failed", describe(error))
@@ -206,6 +213,7 @@ async function fireWake(
           detail: { reminderId: reminder.id, late },
         },
         ...(input === null ? {} : { input }),
+        ...(repository === null ? {} : { repository }),
       },
       {
         before: async (client) => {

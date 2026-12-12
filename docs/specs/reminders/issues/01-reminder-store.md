@@ -39,6 +39,6 @@ Found while building it, 2026-12-11.
 
 1. The migration is `0064_reminders.sql`. `main` gained `0063_ticket_pause_and_wait.sql` after the spec was written.
 2. The `add_job` and `remove_job` calls need no `agents/no-raw-sql` disable comment. They go through `tx.execute(sql\`...\`)`, as `scheduleSpecPropose` in `platform/db/ticket-watches.ts` already does, and the rule reports only a `.query()` call. A disable comment that matches no finding fails lint.
-3. On an agent with a `workspace`, `reminder()` needs a fixed `workspace.repository`, as `schedule()` does. A wake names no repository, so on an agent with none the submit of run B would fail with `no_repository`. The agent definition refuses it at load.
+3. On an agent with a `workspace`, `reminder()` needs a fixed `workspace.repository`, as `schedule()` does. A wake names no repository, so on an agent with none the submit of run B would fail with `no_repository`. The agent definition refuses it at load. Replaced on 2026-12-12: a wake now stores its repository (item 8 of the changes in the fire task issue).
 4. The cap of 20 pending reminders is two counts: the pending wakes of the target agent, and the pending pushes that the runs of an agent set. A set checks the count that it adds to. A push that a person sets has no cap.
 5. The store keeps the wake input as given, not the output of its zod schema. The fire task checks it again, and a schema with a transform need not take its own output.

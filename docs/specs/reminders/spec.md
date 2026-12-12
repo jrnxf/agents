@@ -73,6 +73,7 @@ One table, `reminders`. A CHECK constraint keeps the push columns and the wake c
 | `agent_id` | text, optional | Wake only, and required there. |
 | `input` | json, optional | Wake only. The input of run B. |
 | `note` | text, optional | Wake only. At most 4,096 bytes of UTF-8. |
+| `repository` | text, optional | Wake only. The repository of run B, as `owner/name`, for an agent with a workspace and no fixed repository. Empty for any other agent. |
 | `created_by_run_id` | uuid, optional, foreign key to `runs.id` | Run A. Empty when the owner, the CLI or the API set it. |
 | `chain_depth` | integer, at least 0 | 0 when a person set it. Otherwise the depth of run A plus 1 (section 4.6). |
 | `dedupe_key` | text, optional | Unique together with `created_by_run_id` (section 4.6). |
@@ -199,7 +200,7 @@ Routes, each with `acceptsRunsToken: true`:
 
 | Method and path | What it does |
 |---|---|
-| `POST /api/reminders` | Set one. Body: the tool input plus `agentId` for a wake. Returns 201 with the row. |
+| `POST /api/reminders` | Set one. Body: the tool input plus `agentId` and `repository` for a wake. Returns 201 with the row. |
 | `GET /api/reminders` | The pending reminders, and the ended ones of the last 7 days. |
 | `PATCH /api/reminders/:id` | Move a pending one: `{ at }`. |
 | `DELETE /api/reminders/:id` | Cancel a pending one. |
@@ -208,7 +209,7 @@ A refused set answers 400 with the reason. An unknown id answers 404. A move or 
 
 CLI: `agents reminders add|list|move|cancel`.
 
-- `add --at <time> --text <text> [--url <url>] [--agent <id> --input <json> --note <text>]`. With `--agent` it is a wake, else a push.
+- `add --at <time> --text <text> [--url <url>] [--agent <id> --repository <owner/name> --input <json> --note <text>]`. With `--agent` it is a wake, else a push.
 - `--at` takes the same forms as the tool. A time with no offset uses the time zone of the machine that runs the CLI. The CLI sends UTC.
 - The CLI imports no npm packages (fact 12).
 

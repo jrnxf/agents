@@ -46,6 +46,11 @@ export type ReminderRecord = {
   agentId: string | null
   input: Json | null
   note: string | null
+  /**
+   * The repository of the run that a wake starts, for an agent with no fixed
+   * repository (M4 6.15). Null for a push and for any other agent.
+   */
+  repository: string | null
   createdByRunId: string | null
   chainDepth: number
   dedupeKey: string | null
@@ -211,6 +216,7 @@ export async function setReminder(
           agentId: reminder.kind === "wake" ? reminder.agentId : null,
           input: reminder.kind === "wake" ? reminder.input : null,
           note: reminder.kind === "wake" ? reminder.note : null,
+          repository: reminder.kind === "wake" ? reminder.repository : null,
           createdByRunId: reminder.createdByRunId,
           chainDepth: reminder.chainDepth,
           dedupeKey: reminder.dedupeKey,
