@@ -4,7 +4,7 @@ A small project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/
 
 ## What is here
 
-- `agents/hello.ts`: an agent with one tool. It greets a person and counts the greetings in its store.
+- `agents/hello/agent.ts`: an agent with one tool. It greets a person and counts the greetings in its store.
 - `agents/hello.test.ts`: a test of that tool, with the helpers of `@jrnxf/agents/testing`.
 - `.github/workflows/check.yml`: CI that runs the type check, the tests and `agents check`.
 
@@ -20,4 +20,4 @@ To try the console with no key, run `./node_modules/.bin/agents dev`. It plays r
 
 ## Add an agent
 
-Put one file for each agent in `agents/`. Its default export is the result of `defineAgent`. A file that ends in `.test.ts` or `-prompt.ts` is not an agent. [Agents](https://github.com/jrnxf/agents/blob/main/docs/agents.md) explains each field.
+Put one folder for each agent in `agents/`, such as `agents/hello/`. The folder name is the agent id. The default export of its `agent.ts` is the result of `defineAgent`. Its other files, such as the prompt and the tests, sit next to it. [Agents](https://github.com/jrnxf/agents/blob/main/docs/agents.md) explains each field.

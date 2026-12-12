@@ -50,7 +50,7 @@ import {
 import failingTool, {
   failOn,
   readNote,
-} from "@/tests/fixtures/agents/failing-tool"
+} from "@/tests/fixtures/agents/failing-tool/agent"
 import { writeHungPodman } from "@/tests/support/hung-podman"
 import { fakeMirrors } from "@/tests/support/mirrors"
 

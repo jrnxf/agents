@@ -32,7 +32,7 @@ const runtimeFiles = [
   "sandbox/Containerfile",
   "platform/db/migrations/0001_init.sql",
   "scripts/fake-service.ts",
-  "tests/fixtures/agents/echo.ts",
+  "tests/fixtures/agents/echo/agent.ts",
   "tests/fixtures/sdk/echo-read.jsonl",
   "dist/types/platform/define/index.d.ts",
 ]

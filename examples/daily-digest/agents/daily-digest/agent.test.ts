@@ -28,7 +28,7 @@ import {
   test,
 } from "bun:test"
 
-import dailyDigest, { createDailyDigest } from "./daily-digest"
+import dailyDigest, { createDailyDigest } from "./agent"
 import {
   digestLabel,
   digestKeys,
@@ -36,7 +36,7 @@ import {
   digestSentence,
   quietLabel,
   quietSentence,
-} from "./digest-prompt"
+} from "./prompt"
 import { createMailSendTool } from "./tools/mail"
 
 import type { Json, ToolContext } from "@jrnxf/agents/define"

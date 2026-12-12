@@ -1,4 +1,4 @@
-import { isAbsolute, relative, sep } from "node:path"
+import { extname, isAbsolute, relative, sep } from "node:path"
 import { z } from "zod"
 
 import {
@@ -30,6 +30,7 @@ import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
 import type {
   AgentListResponse,
+  AgentSourceFileResponse,
   AgentSourceResponse,
   AgentResponse,
   ApiAgentEntry,
@@ -243,6 +244,28 @@ export function folderLabel(
   return inside ? `${path}${sep}` : null
 }
 
+// The highlighter language of a source file, by its extension.
+const languages: Record<string, string> = {
+  ".ts": "typescript",
+  ".mts": "typescript",
+  ".tsx": "tsx",
+  ".js": "javascript",
+  ".mjs": "javascript",
+  ".jsx": "jsx",
+  ".json": "json",
+  ".md": "markdown",
+  ".yml": "yaml",
+  ".yaml": "yaml",
+  ".sql": "sql",
+  ".sh": "bash",
+  ".css": "css",
+  ".html": "html",
+}
+
+function languageOf(path: string): string | null {
+  return languages[extname(path).toLowerCase()] ?? null
+}
+
 export function agentRoutes(deps: {
   registry: Registry
   db: Db
@@ -251,10 +274,17 @@ export function agentRoutes(deps: {
   const toApi = (entry: AgentEntry) =>
     toApiEntry(
       entry,
-      deps.registry.source(entry.id)?.path ?? "",
+      deps.registry.source(entry.id)?.entry ?? "",
       deps.registry.missingEnv?.(entry.id),
       deps.workspaceFacts,
     )
+  const sourceOf = (id: string | undefined) => {
+    const source = deps.registry.source(find(id).id)
+    if (!source) {
+      throw new HttpError(404, "not_found", "The agent has no source.")
+    }
+    return source
+  }
   const find = (id: string | undefined) => {
     const entry = deps.registry.get(id ?? "")
     if (!entry) {
@@ -303,20 +333,44 @@ export function agentRoutes(deps: {
       },
     },
     {
-      // Serves only the file the registry loaded for this id. The path never
-      // comes from the request.
+      // The files the registry loaded for this id, with no text.
       method: "GET",
       path: "/api/agents/:id/source",
       handler: ({ params }) => {
-        const entry = find(params.id)
-        const source = deps.registry.source(entry.id)
-        if (!source) {
-          throw new HttpError(404, "not_found", "The agent has no source.")
-        }
+        const source = sourceOf(params.id)
         const body: AgentSourceResponse = {
-          path: source.path,
-          language: "typescript",
-          text: source.text,
+          folder: source.folder,
+          entry: source.entry,
+          files: source.files.map((file) => ({
+            path: file.path,
+            size: file.size,
+            language: languageOf(file.path),
+            viewable: file.text !== null,
+          })),
+        }
+        return json(body)
+      },
+    },
+    {
+      // Serves only a file the registry loaded for this id. The path of the
+      // request is a key into that list, never a path on the disk.
+      method: "GET",
+      path: "/api/agents/:id/source/file",
+      handler: ({ params, url }) => {
+        const source = sourceOf(params.id)
+        const path = url.searchParams.get("path") ?? ""
+        const file = source.files.find((item) => item.path === path)
+        if (!file || file.text === null) {
+          throw new HttpError(
+            404,
+            "not_found",
+            `The agent has no file to show at "${path}".`,
+          )
+        }
+        const body: AgentSourceFileResponse = {
+          path: file.path,
+          language: languageOf(file.path),
+          text: file.text,
         }
         return json(body)
       },

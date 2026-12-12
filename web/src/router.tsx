@@ -99,17 +99,22 @@ const agentRoute = createRoute({
   path: "/agents/$agentId",
   // The open tab is in the URL, so a reload and a link keep it. The Runs tab
   // is the default and has no value. A key opens the Store tab with that key
-  // ready to fill, for the fix of a failed run.
+  // ready to fill, for the fix of a failed run. A file opens that file of
+  // the Source tab, so a link can point at one file of the agent folder.
   validateSearch: (
     search: Record<string, unknown>,
-  ): { tab?: AgentTab; key?: string } => {
+  ): { tab?: AgentTab; key?: string; file?: string } => {
     const tab = parseAgentTab(search.tab)
-    const key =
-      tab === "store" && typeof search.key === "string" && search.key !== ""
-        ? search.key
-        : undefined
     if (tab === "runs") return {}
-    return key === undefined ? { tab } : { tab, key }
+    if (tab === "store" && typeof search.key === "string" && search.key !== "")
+      return { tab, key: search.key }
+    if (
+      tab === "source" &&
+      typeof search.file === "string" &&
+      search.file !== ""
+    )
+      return { tab, file: search.file }
+    return { tab }
   },
   loader: async ({ params: { agentId }, location }) => {
     // The page waits for the agent and for the data of the open tab only.
@@ -162,7 +167,7 @@ const agentRoute = createRoute({
   },
   component: function AgentRoute() {
     const { agentId } = agentRoute.useParams()
-    const { tab, key } = agentRoute.useSearch()
+    const { tab, key, file } = agentRoute.useSearch()
     const navigate = agentRoute.useNavigate()
     return (
       <AgentScreen
@@ -179,6 +184,13 @@ const agentRoute = createRoute({
         // The key opens its editor once. A reload then shows the plain list.
         onStoreKeyUsed={() =>
           void navigate({ search: { tab: "store" }, replace: true })
+        }
+        sourceFile={file}
+        onSourceFile={(next) =>
+          void navigate({
+            search: { tab: "source", file: next },
+            replace: true,
+          })
         }
       />
     )

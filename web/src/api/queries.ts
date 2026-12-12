@@ -21,6 +21,7 @@ import { readEndedRun } from "./session-source"
 import type {
   ModelPickResponse,
   AgentListResponse,
+  AgentSourceFileResponse,
   AgentSourceResponse,
   AnswerApprovalRequest,
   AnswerApprovalResponse,
@@ -183,7 +184,18 @@ export const sourceQuery = (id: string) =>
         `/api/agents/${encodeURIComponent(id)}/source`,
         signal,
       ),
-    // The service reads the file once at start, so the text stays the same.
+    // The service reads the folder once at start, so the list stays the same.
+    staleTime: Infinity,
+  })
+
+export const sourceFileQuery = (id: string, path: string) =>
+  queryOptions({
+    queryKey: keys.sourceFile(id, path),
+    queryFn: ({ signal }) =>
+      api.get<AgentSourceFileResponse>(
+        `/api/agents/${encodeURIComponent(id)}/source/file?path=${encodeURIComponent(path)}`,
+        signal,
+      ),
     staleTime: Infinity,
   })
 
@@ -337,9 +349,14 @@ export function useSuspenseWorkspaceTools(id: string) {
   return useSuspenseQuery(workspaceToolsQuery(id))
 }
 
-/** The definition file of one agent. A Suspense boundary shows its skeleton. */
+/** The files of the folder of one agent. A Suspense boundary shows its skeleton. */
 export function useSuspenseAgentSource(id: string) {
   return useSuspenseQuery(sourceQuery(id))
+}
+
+/** One file of the folder of an agent, with its text. */
+export function useSuspenseAgentSourceFile(id: string, path: string) {
+  return useSuspenseQuery(sourceFileQuery(id, path))
 }
 
 /** The keys of the store of one agent. */
