@@ -620,6 +620,7 @@ export const reminders = pgTable("reminders", {
   agentId: text("agent_id"),
   input: json("input"),
   note: text("note"),
+  repository: text("repository"),
   createdByRunId: uuid("created_by_run_id"),
   chainDepth: integer("chain_depth").default(0).notNull(),
   dedupeKey: text("dedupe_key"),

@@ -3,7 +3,12 @@
 // the same things with the same words. Each message tells the caller what to
 // change: a model reads it as a tool error, a person as an HTTP 400.
 
-import { reminderTriggerOf, type Agent, type Json } from "../define"
+import {
+  reminderTriggerOf,
+  repositoryPattern,
+  type Agent,
+  type Json,
+} from "../define"
 
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
@@ -54,6 +59,11 @@ export type ReminderRequest = {
   input?: Json
   /** Wake only. */
   note?: string
+  /**
+   * Wake only: the repository of the run, as "owner/name". Required when the
+   * agent has a workspace and no fixed repository (M4 6.15).
+   */
+  repository?: string
 }
 
 /** A reminder that passed the check, in the form the store writes. */
@@ -66,6 +76,7 @@ export type CheckedReminder =
       agentId: string
       input: Json | null
       note: string | null
+      repository: string | null
     }
 
 /**
@@ -211,8 +222,54 @@ export function checkWakeInput(
 }
 
 /**
+ * Checks that a wake of `agent` names the right repository, and returns the
+ * one to store (M4 6.15). An agent with no fixed repository needs one. An
+ * agent with a fixed repository takes none, or that same one, and stores
+ * none, so a deploy that moves it moves the wake too. An agent with no
+ * workspace takes none. The fire task calls it again at the fire time, as
+ * a deploy can change the agent between the two times. Each message is one
+ * sentence: the fire task stores it as the reason of a failed wake.
+ */
+export function checkWakeRepository(
+  agentId: string,
+  agent: Agent | undefined,
+  /** Undefined when the wake names no repository. */
+  repository: string | undefined,
+): string | null {
+  if (agent === undefined) {
+    throw new ReminderError(`The agent "${agentId}" does not exist.`)
+  }
+  const { workspace } = agent
+  if (workspace === undefined) {
+    if (repository === undefined) return null
+    throw new ReminderError(
+      `The agent "${agentId}" has no workspace, so a wake of it takes no repository.`,
+    )
+  }
+  if (workspace.repository !== undefined) {
+    if (repository === undefined || repository === workspace.repository) {
+      return null
+    }
+    throw new ReminderError(
+      `The agent "${agentId}" works only on ${workspace.repository}, so a wake of it cannot name ${repository}.`,
+    )
+  }
+  if (repository === undefined) {
+    throw new ReminderError(
+      `The agent "${agentId}" has no fixed repository, so a wake of it must name one, as "owner/name".`,
+    )
+  }
+  if (!repositoryPattern.test(repository)) {
+    throw new ReminderError(
+      `The repository "${repository}" is not in the form "owner/name".`,
+    )
+  }
+  return repository
+}
+
+/**
  * Checks a reminder against the rules of spec 4.1 and 4.4: the time, the
- * text, the URL, the note, the agent and its input. Throws ReminderError.
+ * text, the URL, the note, the agent, its input and its repository. Throws ReminderError.
  * The caps of spec 4.6 need the database, so the store checks them.
  */
 export function checkReminder(
@@ -225,10 +282,11 @@ export function checkReminder(
     if (
       request.agentId !== undefined ||
       request.input !== undefined ||
-      request.note !== undefined
+      request.note !== undefined ||
+      request.repository !== undefined
     ) {
       throw new ReminderError(
-        "A push takes no agent, input or note. Leave them out, or set a wake.",
+        "A push takes no agent, input, note or repository. Leave them out, or set a wake.",
       )
     }
     return {
@@ -248,10 +306,12 @@ export function checkReminder(
     throw new ReminderError("A wake needs the agent to start.")
   }
   const note = checkNote(request.note)
-  const input = checkWakeInput(
+  const agent = context.getAgent(request.agentId)
+  const input = checkWakeInput(request.agentId, agent, request.input)
+  const repository = checkWakeRepository(
     request.agentId,
-    context.getAgent(request.agentId),
-    request.input,
+    agent,
+    request.repository,
   )
   return {
     kind: "wake",
@@ -260,5 +320,6 @@ export function checkReminder(
     agentId: request.agentId,
     input,
     note,
+    repository,
   }
 }

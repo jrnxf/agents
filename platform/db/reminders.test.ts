@@ -42,6 +42,7 @@ function wake(fireAt: Date): NewReminder {
     agentId: "pr-agent",
     input: { pr: 12 },
     note: "PR #12 on example/shop. Check that it is merged.",
+    repository: null,
     createdByRunId: null,
     chainDepth: 0,
     dedupeKey: null,

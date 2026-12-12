@@ -87,6 +87,7 @@ test("a runs-token peer reads the note of a reminder", async () => {
     agentId: "pr-agent",
     input: { pr: 12 },
     note: "The deploy check failed at step 3.",
+    repository: null,
     createdByRunId: null,
     chainDepth: 0,
     dedupeKey: null,
