@@ -22,7 +22,7 @@
     "web/dist/",
     "sandbox/",
     "scripts/fake-service.ts",
-    "tests/fixtures/agents/*.ts",
+    "tests/fixtures/agents/*/agent.ts",
     "tests/fixtures/sdk/*.jsonl"
   ],
   "type": "module",

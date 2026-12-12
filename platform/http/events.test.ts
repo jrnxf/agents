@@ -28,7 +28,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import echo from "@/tests/fixtures/agents/echo"
+import echo from "@/tests/fixtures/agents/echo/agent"
 import { wrappedDb } from "@/tests/support/faulty-db"
 
 import type {

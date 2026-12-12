@@ -92,9 +92,11 @@ describe("criterion 1: a new agent changes no file in platform/ or web/", () => 
   test("the fixture agents load from their own folder", async () => {
     const fixtures = await loadRegistry(join(root, "tests/fixtures/agents"))
     expect(fixtures.list().length).toBeGreaterThanOrEqual(9)
-    // Each entry keeps the text of its own file, so the UI can show it.
+    // Each entry keeps the text of its own agent.ts, so the UI can show it.
     for (const entry of fixtures.list()) {
-      expect(fixtures.source(entry.id)?.text).toContain(entry.id)
+      const source = fixtures.source(entry.id)
+      const file = source?.files.find((item) => item.path === source.entry)
+      expect(file?.text).toContain(entry.id)
     }
   })
 

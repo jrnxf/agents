@@ -13,6 +13,7 @@ import { loadConfig } from "@/platform/config"
 import { loadRegistry, type Registry } from "@/platform/registry"
 
 import type {
+  AgentSourceFileResponse,
   AgentSourceResponse,
   ApiAgent,
   ApiError,
@@ -142,7 +143,7 @@ describe("agent routes", () => {
     expect(await response.json()).toMatchObject({
       kind: "agent",
       id: "fixture-agent",
-      file: "agents/fixture-agent.ts",
+      file: "agents/fixture-agent/agent.ts",
       pool: "api",
       budget: { usdPerMonth: 1, atBudget: "queue" },
       triggers: [{ kind: "manual" }],
@@ -158,17 +159,48 @@ describe("agent routes", () => {
     })
   })
 
-  test("GET /api/agents/:id/source returns the loaded file", async () => {
+  test("GET /api/agents/:id/source lists the folder, and /source/file serves only a listed file", async () => {
     const response = await fetch(`${base}/api/agents/fixture-agent/source`)
     expect(response.status).toBe(200)
     const body = (await response.json()) as AgentSourceResponse
-    expect(body.path).toBe("agents/fixture-agent.ts")
-    expect(body.language).toBe("typescript")
-    expect(body.text).toBe(
+    expect(body).toMatchObject({
+      folder: "agents/fixture-agent",
+      entry: "agents/fixture-agent/agent.ts",
+      files: [
+        {
+          path: "agents/fixture-agent/agent.ts",
+          language: "typescript",
+          viewable: true,
+        },
+      ],
+    })
+
+    const file = await fetch(
+      `${base}/api/agents/fixture-agent/source/file?path=${encodeURIComponent(body.entry)}`,
+    )
+    expect(file.status).toBe(200)
+    expect(((await file.json()) as AgentSourceFileResponse).text).toBe(
       await Bun.file(
-        join(import.meta.dir, "../../tests/fixtures/agents/fixture-agent.ts"),
+        join(
+          import.meta.dir,
+          "../../tests/fixtures/agents/fixture-agent/agent.ts",
+        ),
       ).text(),
     )
+
+    // A path that the list does not hold never reaches the disk, also when
+    // it names a file of another agent or of the service.
+    for (const path of [
+      "agents/echo/agent.ts",
+      "agents/fixture-agent/../echo/agent.ts",
+      "package.json",
+      "",
+    ]) {
+      const other = await fetch(
+        `${base}/api/agents/fixture-agent/source/file?path=${encodeURIComponent(path)}`,
+      )
+      expect(other.status).toBe(404)
+    }
   })
 
   test("a path in the id cannot reach another file", async () => {

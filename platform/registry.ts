@@ -1,5 +1,5 @@
-import { readFile, readdir } from "node:fs/promises"
-import { basename, join, resolve } from "node:path"
+import { lstat, readFile, readdir } from "node:fs/promises"
+import { basename, join, relative, resolve, sep } from "node:path"
 
 import { githubAppVariables, type Env } from "./config"
 import {
@@ -23,8 +23,8 @@ export type Registry = {
   agents(): readonly Agent[]
   get(id: string): AgentEntry | undefined
   getAgent(id: string): Agent | undefined
-  // The definition file of an entry as it was loaded: its path under the
-  // name of the agents folder, and its text.
+  // The folder of an entry as it was loaded: each of its files, with the
+  // path under the name of the agents folder and the text.
   source(id: string): AgentSource | undefined
   // The absolute path of the folder the agents loaded from. A registry that a
   // test builds by hand has none.
@@ -53,7 +53,31 @@ function unsetVariables(agent: Agent, env: Env): readonly string[] {
   return [...new Set(names)].filter((name) => !env[name])
 }
 
-export type AgentSource = { path: string; text: string }
+// The entry file of each agent folder. The folder name is the agent id.
+export const agentEntryFile = "agent.ts"
+
+// A file over this size shows no text in the Console.
+export const sourceTextCap = 256 * 1024
+
+export type AgentSourceFile = {
+  // The path under the name of the agents folder, with "/" between parts,
+  // such as agents/ci-triage/prompt.ts.
+  path: string
+  size: number
+  // The text as the load read it. Null for a binary file or a file over
+  // sourceTextCap.
+  text: string | null
+}
+
+export type AgentSource = {
+  // The path of the agent folder, such as agents/ci-triage.
+  folder: string
+  // The path of its agent.ts.
+  entry: string
+  // Each file of the folder, sorted by path. Dot files and node_modules are
+  // left out.
+  files: readonly AgentSourceFile[]
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
@@ -202,6 +226,58 @@ export function ticketAgentOf(
   return undefined
 }
 
+class AgentFolderError extends Error {}
+
+// A dot file or folder, such as .DS_Store, is no part of an agent.
+function hidden(name: string): boolean {
+  return name.startsWith(".")
+}
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isFile()
+  } catch {
+    return false
+  }
+}
+
+// Each file of an agent folder, as the Console shows it. A link is left out,
+// so no file outside the folder can show.
+async function readAgentFolder(
+  root: string,
+  name: string,
+): Promise<AgentSource> {
+  const folder = join(root, name)
+  const label = basename(root)
+  const dirents = await readdir(folder, {
+    withFileTypes: true,
+    recursive: true,
+  })
+  const files: AgentSourceFile[] = []
+  for (const dirent of dirents) {
+    if (!dirent.isFile()) continue
+    const full = join(dirent.parentPath, dirent.name)
+    const parts = relative(folder, full).split(sep)
+    if (parts.some((part) => hidden(part) || part === "node_modules")) continue
+    const bytes = await readFile(full)
+    const text =
+      bytes.length > sourceTextCap || bytes.includes(0)
+        ? null
+        : bytes.toString("utf8")
+    files.push({
+      path: [label, name, ...parts].join("/"),
+      size: bytes.length,
+      text,
+    })
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  return {
+    folder: `${label}/${name}`,
+    entry: `${label}/${name}/${agentEntryFile}`,
+    files,
+  }
+}
+
 // With no `env`, as for `agents check`, no agent is broken.
 export async function loadRegistry(
   folder: string,
@@ -211,22 +287,21 @@ export async function loadRegistry(
   let names: string[]
   try {
     const dirents = await readdir(root, { withFileTypes: true })
-    names = dirents
-      .filter(
-        (entry) =>
-          entry.isFile() &&
-          entry.name.endsWith(".ts") &&
-          !entry.name.endsWith(".d.ts") &&
-          !entry.name.endsWith(".test.ts") &&
-          // A part of an agent: its prompt text, such as digest-prompt.ts, or
-          // the event that it reads, such as watcher-event.ts. It is not
-          // an agent, so it has no default export.
-          !entry.name.endsWith("-prompt.ts") &&
-          !entry.name.endsWith("-event.ts"),
+    const stray = dirents.find(
+      (entry) =>
+        entry.isFile() && entry.name.endsWith(".ts") && !hidden(entry.name),
+    )
+    if (stray) {
+      throw new AgentFolderError(
+        `Agent file ${stray.name}: an agent is a folder with an ${agentEntryFile}. Move it to ${stray.name.replace(/\.ts$/, "")}/${agentEntryFile}.`,
       )
+    }
+    names = dirents
+      .filter((entry) => entry.isDirectory() && !hidden(entry.name))
       .map((entry) => entry.name)
       .toSorted()
   } catch (error) {
+    if (error instanceof AgentFolderError) throw error
     // A typo in the path must not look like a folder with no agents.
     if (isRecord(error) && error.code === "ENOENT") {
       throw new Error(`Agent folder "${root}" does not exist.`, {
@@ -239,14 +314,16 @@ export async function loadRegistry(
     )
   }
 
-  const entries = new Map<
-    string,
-    { entry: AgentEntry; file: string; source: AgentSource }
-  >()
-  for (const file of names) {
+  const entries = new Map<string, { entry: AgentEntry; source: AgentSource }>()
+  for (const name of names) {
+    const file = `${name}/${agentEntryFile}`
+    const path = join(root, name, agentEntryFile)
+    if (!(await isFile(path))) {
+      throw new Error(`Agent folder ${name} has no ${agentEntryFile}`)
+    }
     let module: unknown
     try {
-      module = await import(join(root, file))
+      module = await import(path)
     } catch (error) {
       throw new Error(
         `Agent file ${file} failed to load: ${describeError(error)}`,
@@ -262,18 +339,14 @@ export async function loadRegistry(
         `Agent file ${file}: the default export is not an AgentEntry. Use defineAgent or definePlaceholder.`,
       )
     }
-    const known = entries.get(value.id)
-    if (known) {
+    // One name for one agent: the folder, the id, the URL and the store.
+    if (value.id !== name) {
       throw new Error(
-        `Agent id "${value.id}" is used by both ${known.file} and ${file}`,
+        `Agent file ${file} has the id "${value.id}". The id must be the folder name, "${name}".`,
       )
     }
-    const path = join(root, file)
-    const source: AgentSource = {
-      path: join(basename(root), file),
-      text: await readFile(path, "utf8"),
-    }
-    entries.set(value.id, { entry: value, file, source })
+    const source = await readAgentFolder(root, name)
+    entries.set(value.id, { entry: value, source })
   }
 
   const all = [...entries.values()].map((item) => item.entry)
