@@ -5,7 +5,7 @@
 // dialog shrinks back into the node when it closes.
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { Link } from "@tanstack/react-router"
-import { XIcon } from "lucide-react"
+import { ArrowUpRightIcon, XIcon } from "lucide-react"
 import * as React from "react"
 
 import { useSuspenseTickets } from "@/api/queries"
@@ -47,6 +47,7 @@ import {
   usePick,
   useWidth,
 } from "@/components/tickets-card"
+import { buttonVariants } from "@/components/ui/button"
 import { useMinute } from "@/hooks/use-minute"
 import { useNow } from "@/hooks/use-now"
 import { remember } from "@/lib/remember"
@@ -154,6 +155,12 @@ function edgePath(a: Box, b: Box, gapY: number): string {
 
 /** What is open: the thing that waits, its list, and the node that opened it. */
 type OpenItem = { list: string; item: string; n: number }
+
+/**
+ * The key of the dialog of a node: the thing that waits on the owner, or the
+ * node itself when nothing waits.
+ */
+const openKey = (node: GraphNode) => node.item ?? `node:${node.n}`
 
 type OpenState = {
   open: OpenItem | null
@@ -264,61 +271,42 @@ function Node({
   const { open, toggle } = useOpen()
   const running = node.mark === "running"
   const needs = node.mark === "attn"
-  const selected =
-    node.item !== null &&
-    open?.list === model.list.id &&
-    open.item === node.item
-  const name = `#${node.n} ${node.title}`
-  const props = {
-    id: ticketTargetId(scope, node.n),
-    "data-ticket": node.n,
-    "data-block": block,
-    "data-mark": node.mark,
-    title: [
-      node.run ? `Open run #${node.run.number}: ${name}` : name,
-      node.detail,
-    ]
-      .filter(Boolean)
-      .join("\n"),
-    className: cn(
-      cardLink,
-      "relative block w-full min-w-0 px-3.5 pt-3 pb-3.25 text-left",
-      // The node of the run is a node like the others, one border step up.
-      running && "border-border-strong pointer-fine:hover:border-border-hover",
-      // A node that needs the owner has the border of its dot. A list that
-      // waits for approval is not a plan yet, so its border is dashed.
-      needs && "border-attn-dot pointer-fine:hover:border-attn-dot",
-      needs && node.item === "approval" && "border-dashed",
-      // A node that opens a dialog does not shrink on press: the dialog
-      // grows from the box of the node, at its full size.
-      node.item !== null && "active:scale-100",
-    ),
-  }
-  const body = <NodeFace node={node} decorate={decorate} quiet={selected} />
-  if (node.item !== null) {
-    const item = node.item
-    return (
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        aria-expanded={selected}
-        onClick={(e) =>
-          toggle({ list: model.list.id, item, n: node.n }, e.detail > 0)
-        }
-        {...props}
-      >
-        {body}
-      </button>
-    )
-  }
-  return "runId" in node.link ? (
-    <Link to="/runs/$runId" params={{ runId: node.link.runId }} {...props}>
-      {body}
-    </Link>
-  ) : (
-    <a href={node.link.href} target="_blank" rel="noreferrer" {...props}>
-      {body}
-    </a>
+  const item = openKey(node)
+  const selected = open?.list === model.list.id && open.item === item
+  // Each node opens its dialog, so a click always does the same thing. The
+  // run, the pull request or the issue is one button inside it.
+  return (
+    <button
+      type="button"
+      id={ticketTargetId(scope, node.n)}
+      data-ticket={node.n}
+      data-block={block}
+      data-mark={node.mark}
+      title={[`#${node.n} ${node.title}`, node.detail]
+        .filter(Boolean)
+        .join("\n")}
+      aria-haspopup="dialog"
+      aria-expanded={selected}
+      onClick={(e) =>
+        toggle({ list: model.list.id, item, n: node.n }, e.detail > 0)
+      }
+      className={cn(
+        cardLink,
+        "relative block w-full min-w-0 px-3.5 pt-3 pb-3.25 text-left",
+        // The node of the run is a node like the others, one border step up.
+        running &&
+          "border-border-strong pointer-fine:hover:border-border-hover",
+        // A node that needs the owner has the border of its dot. A list that
+        // waits for approval is not a plan yet, so its border is dashed.
+        needs && "border-attn-dot pointer-fine:hover:border-attn-dot",
+        needs && node.item === "approval" && "border-dashed",
+        // The node does not shrink on press: the dialog grows from the box
+        // of the node, at its full size.
+        "active:scale-100",
+      )}
+    >
+      <NodeFace node={node} decorate={decorate} quiet={selected} />
+    </button>
   )
 }
 
@@ -781,6 +769,52 @@ function TicketStrip({ node }: { node: GraphNode }) {
   )
 }
 
+/** The words of the button that leaves the dialog for the run, the PR or the issue. */
+function openWords(link: StatusLink): string {
+  const n = /#\d+/.exec(link.label)?.[0] ?? ""
+  if ("runId" in link) return `Open run ${n}`
+  return link.label.startsWith("PR") ? `Open PR ${n}` : `Open issue ${n}`
+}
+
+/**
+ * A ticket where nothing waits on the owner: what it does now, and a button
+ * to its run, its pull request or its issue.
+ */
+function LinkStrip({ node }: { node: GraphNode }) {
+  const { model } = useCard()
+  const status = model.statuses?.[node.n]
+  const { link } = node
+  const button = cn(buttonVariants({ variant: "outline" }), "mt-3")
+  return (
+    <Strip word={status?.word}>
+      {status?.detail && (
+        <p className="mt-2 text-ui leading-5">{status.detail}.</p>
+      )}
+      <div>
+        {"runId" in link ? (
+          <Link
+            to="/runs/$runId"
+            params={{ runId: link.runId }}
+            className={button}
+          >
+            {openWords(link)}
+          </Link>
+        ) : (
+          <a
+            href={link.href}
+            target="_blank"
+            rel="noreferrer"
+            className={button}
+          >
+            {openWords(link)}
+            <ArrowUpRightIcon aria-hidden data-icon="inline-end" />
+          </a>
+        )}
+      </div>
+    </Strip>
+  )
+}
+
 /**
  * The node of this list that is open or still closing, or null, and the call
  * that lets a closed dialog go.
@@ -917,7 +951,7 @@ function Spec(props: SpecProps) {
       note={model.spec && <SpecNote spec={model.spec} />}
       label={(node) =>
         questionOf(node)?.headline ??
-        (node.item?.startsWith("ticket:")
+        (node.item === null || node.item.startsWith("ticket:")
           ? `Ticket #${node.n}`
           : `Ticket #${node.n} needs you`)
       }
@@ -957,7 +991,8 @@ function Spec(props: SpecProps) {
               <QuestionBody q={q} />
             </Strip>
           )
-        return node.item?.startsWith("ticket:") ? (
+        if (node.item === null) return <LinkStrip node={node} />
+        return node.item.startsWith("ticket:") ? (
           <TicketStrip node={node} />
         ) : (
           <Review node={node} />
@@ -1082,17 +1117,32 @@ export function TicketsSection({ className }: { className?: string }) {
     ) ?? null
   const [picked, setPicked] = React.useState<OpenItem | null>(hashed)
   const [moved, setMoved] = React.useState(false)
-  // A thing that the owner answered waits no more, so its dialog goes.
-  const shown = picked && waiting.some(same(picked)) ? picked : null
+  // A thing that the owner answered waits no more, so its dialog goes. So
+  // does the dialog of a node whose state changed, or that left the graph.
+  const shown =
+    picked &&
+    graphOf
+      .get(picked.list)
+      ?.columns.flat()
+      .some((node) => node.n === picked.n && openKey(node) === picked.item)
+      ? picked
+      : null
   const close = () => setPicked(null)
   const toggle = (next: OpenItem, byPointer: boolean) => {
     setMoved(byPointer && shown === null)
     setPicked(shown && same(shown)(next) ? null : next)
   }
-  // The arrow keys on an open dialog go to the next thing that waits.
+  // The arrow keys on an open dialog go to the next thing that waits. From a
+  // node where nothing waits, they go to the first or the last one.
   const step = (by: 1 | -1) => {
-    if (!shown || waiting.length < 2) return
+    if (!shown || waiting.length === 0) return
     const at = waiting.findIndex(same(shown))
+    if (at === -1) {
+      setMoved(false)
+      setPicked(by === 1 ? (waiting[0] ?? null) : (waiting.at(-1) ?? null))
+      return
+    }
+    if (waiting.length < 2) return
     setMoved(false)
     setPicked(waiting[(at + by + waiting.length) % waiting.length] ?? null)
   }
