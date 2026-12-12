@@ -11,6 +11,7 @@ import type {
 } from "@jrnxf/agents/chat/protocol"
 
 import type { Effort } from "../define/run-model"
+import type { DiagramModel } from "../diagram/types"
 
 // The effort of a run (interactive session spec 5.6). None: `claude` picks
 // its default, "medium" in 2.1.332.
@@ -144,7 +145,12 @@ type ApiAgentBase = {
   // Set when a tool of the agent requires an env variable that is not set.
   // The agent is then broken, and no run of it starts.
   missingEnv?: string[]
+  // What the Diagram tab draws: the boxes and their rows, from the
+  // definition. platform/diagram lays them out.
+  diagram: DiagramModel
 }
+
+export type { DiagramModel }
 
 // What the sandbox of a run reaches (M4 6.15). `none`: nothing. `limited`:
 // the package registries and GitHub downloads. `full`: any public host.

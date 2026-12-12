@@ -23,6 +23,7 @@ import {
   useSuspenseUsage,
 } from "@/api/queries"
 import { useLive } from "@/app/live-runs"
+import { AgentDiagram, DiagramSkeleton } from "@/components/agent-diagram"
 import {
   BudgetPanel,
   PolicyPanel,
@@ -63,11 +64,18 @@ import type {
 } from "@platform/http/api-types"
 
 /** The tabs of the agent page, in their order. The first one is the default. */
-export const agentTabs = ["runs", "settings", "store", "source"] as const
+export const agentTabs = [
+  "runs",
+  "diagram",
+  "settings",
+  "store",
+  "source",
+] as const
 export type AgentTab = (typeof agentTabs)[number]
 
 const tabLabel: Record<AgentTab, string> = {
   runs: "Runs",
+  diagram: "Diagram",
   settings: "Settings",
   store: "Store",
   source: "Source",
@@ -122,6 +130,7 @@ const otherPanel = "overflow-y-auto px-6 pt-4 pb-8"
 // The Source tab fills the height. Its tree and its code scroll inside it.
 const panelOf: Record<AgentTab, string> = {
   runs: "mt-3 flex flex-col",
+  diagram: otherPanel,
   settings: otherPanel,
   store: otherPanel,
   source: "flex flex-col px-6 pt-4 pb-6",
@@ -179,6 +188,8 @@ function TabSkeleton({ tab }: { tab: AgentTab }) {
           <RunsFeedSkeleton className="flex-1" />
         </>
       )
+    case "diagram":
+      return <DiagramSkeleton />
     case "settings":
       return <SettingsSkeleton />
     case "store":
@@ -425,7 +436,7 @@ function AgentFrame({
   )
 }
 
-/** The agent page: a header, then four tabs. Runs is the feed. */
+/** The agent page: a header, then five tabs. Runs is the feed. */
 export function AgentScreen({
   agentId,
   tab,
@@ -460,6 +471,10 @@ export function AgentScreen({
       <AgentTabs tab={tab} onTab={onTab}>
         {tab === "settings" ? (
           <SettingsTab entry={entry} />
+        ) : tab === "diagram" ? (
+          // The agent is known, so the diagram draws at once. Only the chip
+          // of the last run waits, with its own skeleton.
+          <AgentDiagram entry={entry} />
         ) : (
           // A new boundary for each tab, so its skeleton shows at once.
           <React.Suspense key={tab} fallback={<TabSkeleton tab={tab} />}>

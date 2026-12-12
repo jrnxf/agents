@@ -68,6 +68,11 @@
       "agents-source": "./chat/server/index.ts",
       "types": "./dist/types/chat/server/index.d.ts",
       "default": "./chat/server/index.ts"
+    },
+    "./diagram": {
+      "agents-source": "./platform/diagram/index.ts",
+      "types": "./dist/types/platform/diagram/index.d.ts",
+      "default": "./platform/diagram/index.ts"
     }
   },
   "scripts": {
