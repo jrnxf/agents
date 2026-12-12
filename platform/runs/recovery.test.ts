@@ -48,13 +48,13 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import askAgent from "@/tests/fixtures/agents/ask-agent"
+import askAgent from "@/tests/fixtures/agents/ask-agent/agent"
 import writeAgent, {
   hooks,
   resetWriteTool,
   savedNotes,
   toolRuns,
-} from "@/tests/fixtures/agents/write-tool"
+} from "@/tests/fixtures/agents/write-tool/agent"
 import { hookedDb } from "@/tests/support/faulty-db"
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"

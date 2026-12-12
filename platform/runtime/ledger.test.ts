@@ -47,7 +47,7 @@ import writeAgent, {
   savedNotes,
   toolRuns,
   type ToolRun,
-} from "@/tests/fixtures/agents/write-tool"
+} from "@/tests/fixtures/agents/write-tool/agent"
 
 import type { Registry } from "../registry"
 import type { MapperState } from "./map-events"

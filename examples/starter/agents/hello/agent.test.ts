@@ -5,7 +5,7 @@ import {
 } from "@jrnxf/agents/testing"
 import { expect, test } from "bun:test"
 
-import hello, { greet } from "./hello"
+import hello, { greet } from "./agent"
 
 // The tool runs as the platform runs it: through the ledger, with the store
 // of one agent. The store of the test lives in memory.

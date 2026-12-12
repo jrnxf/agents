@@ -42,7 +42,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool"
+import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool/agent"
 import { fakeMirrors } from "@/tests/support/mirrors"
 
 import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"

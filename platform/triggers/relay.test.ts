@@ -24,8 +24,8 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import selectAgent from "@/tests/fixtures/agents/select-agent"
-import webhookAgent from "@/tests/fixtures/agents/webhook-agent"
+import selectAgent from "@/tests/fixtures/agents/select-agent/agent"
+import webhookAgent from "@/tests/fixtures/agents/webhook-agent/agent"
 import {
   createTestClock,
   startFakeQueue,

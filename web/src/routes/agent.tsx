@@ -119,6 +119,13 @@ function AgentHeader({
 const tabPanel = "min-h-0"
 const runsToolbar = "flex-none border-y px-6 py-2"
 const otherPanel = "overflow-y-auto px-6 pt-4 pb-8"
+// The Source tab fills the height. Its tree and its code scroll inside it.
+const panelOf: Record<AgentTab, string> = {
+  runs: "mt-3 flex flex-col",
+  settings: otherPanel,
+  store: otherPanel,
+  source: "flex flex-col px-6 pt-4 pb-6",
+}
 
 function AgentTabs({
   tab,
@@ -155,10 +162,7 @@ function AgentTabs({
         key={tab}
         value={tab}
         data-tab={tab}
-        className={cn(
-          tabPanel,
-          tab === "runs" ? "mt-3 flex flex-col" : otherPanel,
-        )}
+        className={cn(tabPanel, panelOf[tab])}
       >
         {children}
       </TabsContent>
@@ -428,6 +432,8 @@ export function AgentScreen({
   onTab,
   storeKey,
   onStoreKeyUsed,
+  sourceFile,
+  onSourceFile,
 }: {
   agentId: string
   tab: AgentTab
@@ -436,6 +442,9 @@ export function AgentScreen({
   storeKey?: string
   /** Called once the Store tab opened the key, so a reload does not. */
   onStoreKeyUsed?: () => void
+  /** The open file of the Source tab. With none, agent.ts is open. */
+  sourceFile?: string
+  onSourceFile?: (path: string) => void
 }) {
   const { data: entry } = useSuspenseAgent(agentId)
   if (entry.kind === "placeholder") {
@@ -462,7 +471,13 @@ export function AgentScreen({
                 onStoreKeyUsed={onStoreKeyUsed}
               />
             )}
-            {tab === "source" && <AgentSource agentId={agentId} />}
+            {tab === "source" && (
+              <AgentSource
+                agentId={agentId}
+                file={sourceFile}
+                onFile={onSourceFile}
+              />
+            )}
           </React.Suspense>
         )}
       </AgentTabs>
