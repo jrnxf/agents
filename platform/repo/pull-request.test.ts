@@ -12,10 +12,19 @@ import {
   type PullRequestTarget,
   type Received,
 } from "../define"
-import { createGitHubClient, type GitHubClient } from "../github/app"
+import {
+  createGitHubClient,
+  type GitHubClient,
+  type GitIdentity,
+} from "../github/app"
 import { createRunRepository, type GitHubRecords } from "./pull-request"
 import { makeBareRepository } from "@/tests/live/sandbox-harness"
-import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
+import {
+  fakeAppSlug,
+  fakeBotUserId,
+  startFakeGitHub,
+  type FakeGitHub,
+} from "@/tests/support/fake-github"
 import { addGitRoutes } from "@/tests/support/git-github"
 
 import type { GitHubWrite } from "../db/github-writes"
@@ -94,7 +103,7 @@ const appKey = () =>
 // these parents.
 function setup(
   existing: { tree: string; parents: string[] },
-  options: { inherited?: boolean } = {},
+  options: { inherited?: boolean; owner?: GitIdentity } = {},
 ) {
   github = startFakeGitHub({ installed: [repository] })
   github.route(
@@ -173,6 +182,14 @@ function setup(
       baseCommit: base,
       ticket: options.inherited ? null : { issue: 12, attempt: 1 },
       inherited: options.inherited ?? false,
+      ...(options.owner === undefined
+        ? {}
+        : {
+            commitIdentity: {
+              author: options.owner,
+              committer: client.botUser,
+            },
+          }),
     }),
   }
 }
@@ -370,6 +387,36 @@ describe("the commit of pr.open", () => {
       message: "Add the answer",
       tree: work.headTree,
       parents: [base],
+    })
+  })
+
+  // Bug: the commit names the owner as author and no committer, so GitHub
+  // writes the owner as committer too, and the App is gone from the commit.
+  test("with an owner identity, names the owner as author and the bot user of the App as committer", async () => {
+    const owner = { name: "Example Owner", email: "owner@example.com" }
+    const { github, repo } = setup(
+      { tree: work.headTree, parents: [base] },
+      { owner },
+    )
+    await repo.openPullRequest(
+      work,
+      { title: "Add the answer", body: "" },
+      call,
+    )
+    const made = github.requests.find(
+      (request) =>
+        request.method === "POST" && request.path.endsWith("/git/commits"),
+    )
+    const bot = `${fakeAppSlug}[bot]`
+    expect(JSON.parse(made?.body ?? "{}")).toEqual({
+      message: "Add the answer",
+      tree: work.headTree,
+      parents: [base],
+      author: owner,
+      committer: {
+        name: bot,
+        email: `${fakeBotUserId}+${bot}@users.noreply.github.com`,
+      },
     })
   })
 })

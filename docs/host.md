@@ -426,6 +426,8 @@ A GitHub App has one webhook URL. When a second agent needs the events of the sa
 | `GITHUB_APP_ID` | The App ID of the GitHub App |
 | `GITHUB_APP_PRIVATE_KEY` | The whole private key file of the App, in base64. The key must be an RSA key |
 | `GITHUB_OWNER_LOGIN` | The owner's GitHub login. The service proposes a ticket list only for a spec whose ready label this login added. An issue label trigger starts a run only for a label from this login, and an agent with one is broken without it. It needs the GitHub App keys |
+| `GITHUB_OWNER_NAME` | The owner's name, as the author of each commit of `pr.open`. GitHub then shows the owner, not the App, as the author, and the commit is unsigned. Set it with `GITHUB_OWNER_EMAIL`. It needs the GitHub App keys |
+| `GITHUB_OWNER_EMAIL` | The owner's commit email, with `GITHUB_OWNER_NAME`. Use an email that is verified on the owner's GitHub account, or GitHub links the commit to no one |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
 | `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app. See [Ticket API token](#ticket-api-token) |
 | `TRUSTED_PEERS` | Optional. The addresses that may call every route with no token, split by commas. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
@@ -436,6 +438,7 @@ Four sets of keys are groups. Set all keys of a group or none. A group that is o
 - `CLOUDFLARE_RELAY_QUEUE_ID` and `CLOUDFLARE_RELAY_QUEUE_EDIT_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the service pulls no queue.
 - `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. With none, the GitHub tools give the model an error, and an agent with a workspace cannot run.
 - `GITHUB_OWNER_LOGIN`, plus the GitHub App keys. With none, the ticket dispatcher does not run, and no ticket is claimed.
+- `GITHUB_OWNER_NAME` and `GITHUB_OWNER_EMAIL`, plus the GitHub App keys. With none, GitHub writes the bot user of the App as the author of each commit of `pr.open`.
 - `CLOUDFLARE_BUILDS_READ_TOKEN`, plus `CLOUDFLARE_ACCOUNT_ID`. With none, the build log tool gives the model an error.
 
 To make the value of `GITHUB_APP_PRIVATE_KEY`, run this command. It prints the secret, so copy the output only to the deploy vault or to the env file.
