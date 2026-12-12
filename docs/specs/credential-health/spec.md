@@ -21,13 +21,13 @@ The incident that drives this build, from the run history (172 runs, Nov 30 to D
 
 ## 2. Facts
 
-Read on 2026-12-12, on `main` at `b73d94bf`.
+Read on 2026-12-12, on `main` at `c1bf4cba`.
 
 1. The service has two pools, `plan` and `api`. Each pool has one credential: `CLAUDE_CODE_OAUTH_TOKEN` for `plan`, `ANTHROPIC_API_KEY` for `api` (`platform/runtime/env.ts`, `credentialVariables`). An agent names its pool in its file (`platform/define/agent.ts`).
 2. The service reads both credentials one time, in `loadConfig` (`platform/config.ts`, `planToken` and `apiKey`). A new value takes effect only after a restart. A deploy writes the env file from the deploy vault and restarts the service (`AGENTS.md`, "Add an environment variable").
 3. The Dec 4 and 5 runs failed with kind `result`, so they got the `schema` layer. Two commits on Dec 5 changed this:
-   - `93a50935` added the failure kind `model_api`. `claude` 2.1.332 ends a run on a model API error with a result of subtype `success`, `is_error` true and terminal reason `api_error`. The runner now maps it to `model_api` (`platform/runtime/runner.ts`, the 401 comment at the `model_api` kind).
-   - `59721b05` added the typed cause (`platform/runs/failure-cause.ts`). A cause with status 401 or 403 has the class `credential` (`failureClass`).
+   - `dd9d762e` added the failure kind `model_api`. `claude` 2.1.332 ends a run on a model API error with a result of subtype `success`, `is_error` true and terminal reason `api_error`. The runner now maps it to `model_api` (`platform/runtime/runner.ts`, the 401 comment at the `model_api` kind).
+   - `bd34ec2a` added the typed cause (`platform/runs/failure-cause.ts`). A cause with status 401 or 403 has the class `credential` (`failureClass`).
    So a revoked token today fails each run with layer `model_api`, status 401 and class `credential`. The gap is that the class acts on one run, not on the pool.
 4. The status of a model API error comes from two trusted places, never from text (run failure spec 2.2 and 3):
    - A run with a workspace runs `claude` in a sandbox. Its requests pass the model proxy, which adds the credential of the host (`platform/model-proxy/proxy.ts`). The proxy stores each request in `model_requests`, with `status`, `error_type`, `pool` and `upstream_request_id`. `readFailedModelRequest` (`platform/db/model-requests.ts`) gives the failed record of a run. The result of the sandbox is not trusted: the runner sets its status to null (`RunFailure`, kind `model_api`).
