@@ -31,10 +31,10 @@ export type GraphNode = {
   detail: string
   /** The run that works on the ticket now. Its start is null until it starts. */
   run: { number: number; agentId: string; since: number | null } | null
-  /** Where the node goes: the run, the pull request, or the issue on GitHub. */
+  /** The run, the pull request, or the issue on GitHub, from the dialog of the node. */
   link: StatusLink
   /**
-   * What the owner opens from the node, or null when the node is a link:
+   * What waits on the owner at the node, or null when nothing waits:
    * "review" for a ticket that needs the owner, "question:<card>" for a
    * blocker question, "approval" for a list that waits for an answer, and
    * "ticket:<n>" for a ticket with no claim, with its reason and Pause.
