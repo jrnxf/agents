@@ -185,6 +185,7 @@ export type SessionFrame<E extends { type: string } = SessionEvent> =
       kind: "command"
       step: number
       toolUseId: string
+      at: number
       text: string
       segment?: string
     }

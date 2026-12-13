@@ -77,7 +77,9 @@ export function commandOf(input: ApiJsonObject | null): string {
   return typeof command === "string" ? command : toolArgument(input)
 }
 
-const CD_PREFIX = /^\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:;|&&)\s*/
+// A bare folder does not start with a quote, so the open quote of a folder
+// that is still being written is not one.
+const CD_PREFIX = /^\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|"'][^\s;&|]*)\s*(?:;|&&)\s*/
 
 /**
  * The command without the `cd <folder>;` or `cd <folder> &&` in front of
@@ -109,7 +111,8 @@ export function commandLine(command: string): string {
 
 // The start of a `cd <folder> &&` that is not complete yet: once it is,
 // stripCd takes it away.
-const OPEN_CD = /^\s*(?:c|cd(?:\s[^;&|\n]*&?)?)$/
+const OPEN_CD =
+  /^\s*(?:c|cd(?:[ \t]+(?:"[^"]*"?|'[^']*'?|[^\s;&|"']+)?[ \t]*&?)?)$/
 
 /**
  * The command line of a Bash call while the model writes it: the line that
@@ -121,12 +124,14 @@ export function partialCommandLine(command: string): string {
 }
 
 /**
- * True while the model writes the input of a call and the call has no text
- * to show yet. The live view keeps "Thinking" then, not an empty row.
+ * True while the model writes the command of a Bash call and the call has
+ * no text to show yet. The live view keeps "Thinking" then, not an empty
+ * row. Any other call shows its name while the model writes its input.
  */
 export function writesUnseen(step: StreamStep): boolean {
   return (
     step.kind === "tool" &&
+    step.toolName === "Bash" &&
     callPhase(step) === "writing" &&
     partialCommandLine(step.partialCommand ?? "") === ""
   )

@@ -745,8 +745,9 @@ function liveActivity(
       continue
     }
     const { call } = entry
-    // A call shows once it has text: until then the model still thinks.
-    if (writesUnseen(call.step)) continue
+    // A call shows once it has text: until then the model still thinks,
+    // even when an older call of the section runs.
+    if (writesUnseen(call.step)) return between
     if (call.step.status === "running" && !context.cards.has(call.step.step)) {
       return { kind: "call", call }
     }

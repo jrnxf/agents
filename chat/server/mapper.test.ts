@@ -5,7 +5,7 @@ import { join } from "node:path"
 import {
   createEventMapper,
   initialMapperState,
-  partialStringField,
+  fieldReader,
   type MapperState,
 } from "./mapper"
 
@@ -647,6 +647,12 @@ describe("the command of a Bash call while the model writes it", () => {
       expect(deltas.map((d) => d.text).join("")).toBe(
         String(input?.input.command),
       )
+      // Each delta says where it starts, so a client that missed one can tell.
+      let at = 0
+      for (const delta of deltas) {
+        expect(delta.at).toBe(at)
+        at += delta.text.length
+      }
     }
     const steps = new Set(bash.map((e) => e.step))
     expect(
@@ -654,14 +660,19 @@ describe("the command of a Bash call while the model writes it", () => {
     ).toEqual([])
   })
 
-  test("a partial input gives a prefix of the command, also inside an escape", () => {
-    const command = 'printf "a\\tb" \u0001é\n echo \\ done'
-    const json = JSON.stringify({ description: "x, y", timeout: 5, command })
-    for (let end = 0; end <= json.length; end++) {
-      const value = partialStringField(json.slice(0, end), "command")
-      expect(value === null || command.startsWith(value)).toBe(true)
+  test("one character at a time, the command comes whole, with no half of an escape or a pair", () => {
+    const command = 'printf "a\\tb" \u0001é\n echo \\ done 😀'
+    const plain = JSON.stringify({ description: "x, y", timeout: 5, command })
+    for (const json of [plain, plain.replace("😀", "\\ud83d\\ude00")]) {
+      const read = fieldReader("command")
+      const texts = [...json].flatMap((char) => read(char) || [])
+      expect(texts.join("")).toBe(command)
+      // With the u flag a pair is one character, so only a half matches.
+      expect(texts.filter((text) => /\p{Cs}/u.test(text))).toEqual([])
     }
-    expect(partialStringField(json, "command")).toBe(command)
+    // A field inside an object before it is not the field.
+    const nested = fieldReader("command")
+    expect(nested('{"a": {"command": "x"}, "command": "y"}')).toBe("")
   })
 })
 

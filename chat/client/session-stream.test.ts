@@ -88,8 +88,8 @@ describe("reduceSessionView", () => {
   // Bug: a Bash call showed an empty bar while the model wrote its command
   // (live run stability, rule 1). The call shows from its first characters.
   test("a Bash call shows nothing until its command streams in", () => {
-    const sse = (text: string): SessionAction => {
-      const data = { type: "command.delta", step: 1, toolUseId: "t1", text }
+    const sse = (at: number, text: string): SessionAction => {
+      const data = { type: "command.delta", step: 1, toolUseId: "t1", at, text }
       const parsed = parseSseFrame(data.type, null, JSON.stringify(data))
       if (parsed === null) throw new Error("the frame did not parse")
       return frame(parsed)
@@ -108,7 +108,10 @@ describe("reduceSessionView", () => {
     ])
     const open = step(start)
     expect(open !== undefined && writesUnseen(open)).toBe(true)
-    const streaming = play([sse("bun "), sse("te")], start)
+    // A client that connects after the start shows none of the command.
+    const late = play([sse(4, "te")], start)
+    expect(step(late)?.partialCommand).toBeNull()
+    const streaming = play([sse(0, "bun "), sse(4, "te")], start)
     expect(step(streaming)?.partialCommand).toBe("bun te")
     const shown = step(streaming)
     expect(shown !== undefined && writesUnseen(shown)).toBe(false)

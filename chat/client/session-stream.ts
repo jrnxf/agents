@@ -428,6 +428,7 @@ function reduceFrame(
                 type: "command.delta",
                 step: frame.step,
                 toolUseId: frame.toolUseId,
+                at: frame.at,
                 text: frame.text,
               }
             : {
@@ -573,6 +574,7 @@ export function parseSseFrame(
         kind: "command",
         step: delta.step,
         toolUseId: delta.toolUseId,
+        at: delta.at,
         text: delta.text,
       }
     }

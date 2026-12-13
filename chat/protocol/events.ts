@@ -563,6 +563,8 @@ export type CommandDeltaEvent = {
   type: "command.delta"
   step: number
   toolUseId: string
+  // How many characters of the command went out before this text.
+  at: number
   text: string
   stored: false
 }

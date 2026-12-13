@@ -98,13 +98,16 @@ export type ApiToolOutput = {
 
 // The command of a Bash call while the model writes it (spec live run
 // stability, rule 1). The client appends each text to the command of the
-// step. The tool.input frame holds the whole command, so a client may drop
-// these frames once it has the input. No snapshot holds them: a client that
+// step when `at` equals the length of what it has, and drops it otherwise.
+// The tool.input frame holds the whole command, so a client may drop these
+// frames once it has the input. No snapshot holds them: a client that
 // connects while the model writes waits for the input.
 export type ApiCommandDelta = {
   type: "command.delta"
   step: number
   toolUseId: string
+  // How many characters of the command came before this text.
+  at: number
   text: string
 }
 

@@ -899,9 +899,12 @@ function applyCommandDelta(view: RunView, frame: ApiCommandDelta): RunView {
   if (step === undefined || step.kind !== "tool") return view
   // The input holds the whole command, so a late delta adds nothing.
   if (step.status !== "running" || step.input !== null) return view
-  return patchStep(view, index, {
-    partialCommand: (step.partialCommand ?? "") + frame.text,
-  })
+  // A client that joined, or connected again, while the model wrote the
+  // command misses its start. It shows none of it then, not a wrong part,
+  // and waits for the input.
+  const command = step.partialCommand ?? ""
+  if (frame.at !== command.length) return view
+  return patchStep(view, index, { partialCommand: command + frame.text })
 }
 
 // A delta has no seq. The type check narrows by literal, which a union of two

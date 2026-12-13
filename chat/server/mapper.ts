@@ -133,11 +133,15 @@ type Step = {
   /** The Agent call of a step of a subagent. */
   parentToolUseId?: string
   /**
-   * The partial JSON of the input of a Bash call, and how many characters
-   * of its command went out as `command.delta`. Unset on other steps.
+   * The reader of the command of a Bash call while the model writes it, and
+   * how many characters of it went out as `command.delta`. Unset on other
+   * steps, and after the input of the call is complete.
    */
-  input?: { json: string; sent: number }
+  command?: CommandStream
 }
+
+/** The command of a Bash call as it streams: its reader, and what went out. */
+type CommandStream = { read: (chunk: string) => string; sent: number }
 
 type StreamEvent = SDKPartialAssistantMessage["event"]
 type MessageStart = Extract<StreamEvent, { type: "message_start" }>
@@ -316,7 +320,9 @@ export function createEventMapper(options: {
           block = openStep(content.type)
         } else if (content.type === "tool_use") {
           block = openStep("tool", content.name, content.id)
-          if (content.name === "Bash") block.input = { json: "", sent: 0 }
+          if (content.name === "Bash") {
+            block.command = { read: fieldReader("command"), sent: 0 }
+          }
         }
         return
       }
@@ -344,15 +350,16 @@ export function createEventMapper(options: {
           })
         } else if (
           delta.type === "input_json_delta" &&
-          block.input !== undefined
+          block.command !== undefined
         ) {
-          onCommandDelta(block, block.input, delta.partial_json)
+          onCommandDelta(block, block.command, delta.partial_json)
         }
         return
       }
       case "content_block_stop":
         // A tool step ends at its result, which comes after the call.
         if (block && block.kind !== "tool") endStep(block, "done")
+        if (block) block.command = undefined
         block = null
         return
       case "message_delta":
@@ -364,25 +371,25 @@ export function createEventMapper(options: {
     }
   }
 
-  // The live command of a Bash call (spec live run stability, rule 1). The
-  // decoded command only grows as the JSON grows, so each delta is the part
-  // after what went out.
+  // The live command of a Bash call (spec live run stability, rule 1). Each
+  // delta is the next characters of the decoded command, with the count
+  // that went out before it, so a client that missed some can tell.
   function onCommandDelta(
     step: Step,
-    input: { json: string; sent: number },
+    command: CommandStream,
     json: string,
   ): void {
-    input.json += json
-    const command = partialStringField(input.json, "command")
-    if (command === null || command.length <= input.sent) return
+    const text = command.read(json)
+    if (text === "") return
     out.push({
       type: "command.delta",
       step: step.step,
       toolUseId: step.toolUseId ?? "",
-      text: command.slice(input.sent),
+      at: command.sent,
+      text,
       stored: false,
     })
-    input.sent = command.length
+    command.sent += text.length
   }
 
   // The SDK sends one assistant message for each block, before the
@@ -941,71 +948,111 @@ const JSON_ESCAPES: Record<string, string> = {
   t: "\t",
 }
 
-/**
- * The string value of a top-level field of a JSON object that is still
- * being written, as far as it goes. Null while the field has not started,
- * or when a value before it is not a string, a number, true, false or null.
- * An escape that is not complete yet is left out until its rest comes.
- */
-export function partialStringField(json: string, key: string): string | null {
+// Where the string value of a top-level field of a JSON object that is
+// still being written starts: the index after its opening quote. "wait"
+// while the text does not reach it yet. "never" when a value before it is
+// not a string, a number, true, false or null, or the value is no string.
+function valueStart(json: string, key: string): number | "wait" | "never" {
   let at = 0
   const space = () => {
     while (at < json.length && /\s/.test(json.charAt(at))) at++
   }
-  // A string from `at`, which is on its opening quote. `whole`: null when it
-  // does not end in the text.
-  const string = (whole: boolean): string | null => {
-    let value = ""
+  // Steps over the string that starts at `at`. Null when it does not end in
+  // the text yet. A field name has no escape in practice, so a name with one
+  // does not match the key, which is safe.
+  const skipString = (): string | null => {
+    const end = /^"((?:[^"\\]|\\.)*)"/.exec(json.slice(at))
+    if (end === null) return null
+    at += end[0].length
+    return end[1] ?? ""
+  }
+  const expect = (char: string): "ok" | "wait" | "never" => {
+    space()
+    if (at >= json.length) return "wait"
+    if (json.charAt(at) !== char) return "never"
     at++
+    return "ok"
+  }
+  let next = expect("{")
+  if (next !== "ok") return next
+  for (;;) {
+    space()
+    if (at >= json.length) return "wait"
+    if (json.charAt(at) !== '"') return "never"
+    const name = skipString()
+    if (name === null) return "wait"
+    next = expect(":")
+    if (next !== "ok") return next
+    space()
+    if (at >= json.length) return "wait"
+    const first = json.charAt(at)
+    if (name === key) return first === '"' ? at + 1 : "never"
+    if (first === '"') {
+      if (skipString() === null) return "wait"
+    } else {
+      const scalar = /^[-+.\w]+/.exec(json.slice(at))
+      if (scalar === null) return "never"
+      at += scalar[0].length
+    }
+    next = expect(",")
+    if (next !== "ok") return next
+  }
+}
+
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff
+
+/**
+ * Reads the string value of a top-level field of a JSON object while the
+ * object is being written. Each call takes the next chunk of the JSON and
+ * gives the new characters of the value, or "" when none came. It decodes
+ * each character once, so a long value costs linear time. An escape, or a
+ * high surrogate, that is not complete yet waits for its rest, so the text
+ * that went out never changes.
+ */
+export function fieldReader(key: string): (chunk: string) => string {
+  let json = ""
+  // The next index of the value to decode. Null before the value starts.
+  let at: number | null = null
+  let done = false
+  return (chunk) => {
+    json += chunk
+    if (done) return ""
+    if (at === null) {
+      const start = valueStart(json, key)
+      if (start === "never") done = true
+      if (typeof start !== "number") return ""
+      at = start
+    }
+    let text = ""
     while (at < json.length) {
       const char = json.charAt(at)
       if (char === '"') {
-        at++
-        return value
+        done = true
+        break
       }
       if (char !== "\\") {
-        value += char
+        if (isHighSurrogate(char.charCodeAt(0)) && at + 1 >= json.length) break
+        text += char
         at++
         continue
       }
       const code = json.charAt(at + 1)
       if (code === "u") {
-        const hex = json.slice(at + 2, at + 6)
-        if (!/^[0-9a-fA-F]{4}$/.test(hex)) break
-        value += String.fromCharCode(Number.parseInt(hex, 16))
+        const hex = /^\\u([0-9a-fA-F]{4})/.exec(json.slice(at, at + 6))
+        if (hex === null) break
+        const unit = Number.parseInt(hex[1] ?? "", 16)
+        // The low half of a pair comes as the next escape.
+        if (isHighSurrogate(unit) && at + 12 > json.length) break
+        text += String.fromCharCode(unit)
         at += 6
         continue
       }
       const escaped = JSON_ESCAPES[code]
       if (escaped === undefined) break
-      value += escaped
+      text += escaped
       at += 2
     }
-    return whole ? null : value
-  }
-  space()
-  if (json.charAt(at) !== "{") return null
-  at++
-  for (;;) {
-    space()
-    if (json.charAt(at) !== '"') return null
-    const name = string(true)
-    if (name === null) return null
-    space()
-    if (json.charAt(at) !== ":") return null
-    at++
-    space()
-    if (name === key) return json.charAt(at) === '"' ? string(false) : null
-    if (json.charAt(at) === '"') {
-      if (string(true) === null) return null
-    } else {
-      const scalar = /^[-+.\w]+/.exec(json.slice(at))
-      if (scalar === null) return null
-      at += scalar[0].length
-    }
-    space()
-    if (json.charAt(at) !== ",") return null
-    at++
+    return text
   }
 }
 

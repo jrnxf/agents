@@ -194,6 +194,7 @@ function writeSession(
         type: event.type,
         step: event.step,
         toolUseId: event.toolUseId,
+        at: event.at,
         text: event.text,
       }
       stream.send({ event: event.type, data })

@@ -128,6 +128,7 @@ describe("terminalView", () => {
   test("a command that streams shows a growing prefix of its final line", () => {
     for (const command of [
       "cd /work/repo && cd src; bun test",
+      'cd "a;b & c" && ls',
       "cat > seed.sh <<'EOF'\nset -eu\nEOF",
     ]) {
       const final = commandLine(command)
