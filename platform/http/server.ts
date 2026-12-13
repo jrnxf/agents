@@ -23,6 +23,7 @@ import {
 import { agentRoutes } from "./routes/agents"
 import { attachmentRoutes } from "./routes/attachments"
 import { controlRoutes } from "./routes/controls"
+import { credentialRoutes } from "./routes/credentials"
 import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
 import { machineRoutes } from "./routes/machine"
@@ -46,6 +47,7 @@ import type { PickModel } from "../model-pick/router"
 import type { NotificationChannel } from "../notify/channel"
 import type { RunWatchers } from "../notify/watchers"
 import type { Registry } from "../registry"
+import type { CredentialHealth } from "../runs/credential-health"
 import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
 import type { PullRequestRead } from "../tickets/claim-moves"
@@ -93,6 +95,9 @@ export type ServerDeps = {
   // The router of the model pick (model pick spec 5). With none, the start
   // form route answers 503, and a proposed list pins no picks.
   pickModel?: PickModel
+  // The paused pools (credential health spec 4.7). With none, the
+  // credential routes are off.
+  credentialHealth?: Pick<CredentialHealth, "paused" | "check">
 }
 
 export type ServerOptions = {
@@ -233,6 +238,12 @@ export function defaultRoutes(
       },
       relay: deps.relay,
     }),
+    ...(deps.credentialHealth === undefined
+      ? []
+      : credentialRoutes({
+          db: deps.db,
+          credentialHealth: deps.credentialHealth,
+        })),
     ...usageRoutes({
       ...deps,
       settings: {

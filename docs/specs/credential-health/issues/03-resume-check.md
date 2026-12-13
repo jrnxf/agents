@@ -32,3 +32,12 @@ A restart alone must not resume the pool: a restart with the same dead token wou
 ## Dependencies
 
 01 the pause store. 02 pause and hold for test 4.
+
+## Changes to the plan
+
+- The live check, on 2026-12-12: `count_tokens` with a made-up token answered 401 `authentication_error`, with the OAuth headers and with `x-api-key`. So the check uses `count_tokens`. `tests/live/credential-check.live.ts` holds the check. Its 2xx half needs `CLAUDE_CODE_OAUTH_TOKEN` and was not run in this build: the shell of the build had no token. Not checked: the answer for a revoked token, as opposed to a made-up one.
+- `recover` reads the open pauses only. The start of the service calls `checkAll` after the recovery of the runs, and does not wait for it. So a check that waits 10s does not hold up the start, and the resume finds the recovered runs.
+- A pool with no credential stores `"missing"` as the check result. It changes nothing else, as the owner decided.
+- The approvals have no "answered by" column. The resume approves them through `answerApproval` with no note, as the budget timer does.
+- The resume notice carries `at` and the counts of the waiting runs, which the resume push of issue 04 needs. The counts are read before the resume, so the runs that it starts are in them.
+- A check while one runs for the same pool gets the answer of that one, so "Check now" and the timer make one call.
