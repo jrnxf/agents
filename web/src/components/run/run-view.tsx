@@ -491,8 +491,11 @@ function RunViewInner({
     state !== "queued" &&
     (start !== null || link !== null || offer !== null)
   // The line that says the agent works, between two steps of a live run.
-  const thinking = state === "running" && view.openStep === null && !view.ended
-  const thinkingSince = thinking ? idleSince(view) : null
+  const working = state === "running" && !view.ended
+  const thinking = working && view.openStep === null
+  // The thought of the run starts when its work stops. A thinking step keeps
+  // that time, so the count does not start again when the step opens.
+  const thinkingSince = working ? idleSince(view) : null
 
   // The review of the changed files of a call opens in a dialog over the
   // chat. The last review stays in place while the dialog fades out.

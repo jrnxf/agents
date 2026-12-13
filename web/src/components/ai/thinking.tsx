@@ -5,10 +5,18 @@ import { useElapsedMs } from "@/hooks/use-elapsed-ms"
 import { cn } from "@/lib/utils"
 
 /**
+ * The seconds of thinking before the label shows its count. A shorter thought
+ * shows "Thinking" alone (decision 2 of the live run stability spec).
+ */
+const THINKING_COUNT_FROM_SECS = 3
+
+/**
  * "Thinking 4s": the live label while the agent thinks. The light of the
  * shimmer is the full text color, so it shows on muted text in both themes.
  * `since` is a time of the service, so a reload or a new label keeps the
- * count. The count shows from 1s on, and not at all when `since` is null.
+ * count. The count shows from `THINKING_COUNT_FROM_SECS` on, and not at all
+ * when `since` is null. `since` must stay the same until the row goes away:
+ * a later `since` takes the count away or starts it again.
  */
 export function ThinkingLabel({
   since,
@@ -24,7 +32,7 @@ export function ThinkingLabel({
       <Shimmer duration={1.5} strong>
         Thinking
       </Shimmer>
-      {secs >= 1 && (
+      {secs >= THINKING_COUNT_FROM_SECS && (
         <span className="text-muted-foreground/70 num">
           {formatDuration(secs)}
         </span>
@@ -34,12 +42,16 @@ export function ThinkingLabel({
 }
 
 /**
- * When the run last stopped work on a step: the end of its newest step, the
- * end of a wait, or its start. The model thinks from then on.
+ * When the model began to think: the end of the newest step that is not a
+ * thought, the end of a wait, or the start of the run. The model thinks from
+ * then on. A thinking step is not an end. When it closes or when the next one
+ * opens, the time stays, so the count of the row neither drops nor starts
+ * again before the row goes away.
  */
 export function idleSince(view: {
   startedAt: number | null
   steps: readonly {
+    kind: string
     startedAt: number | null
     resultAt: number | null
     usageAt: number | null
@@ -49,14 +61,16 @@ export function idleSince(view: {
 }): number | null {
   const times = [
     view.startedAt,
-    ...view.steps.map(
-      (s) =>
-        s.resultAt ??
-        s.usageAt ??
-        (s.startedAt !== null && s.durationMs !== null
-          ? s.startedAt + s.durationMs
-          : s.startedAt),
-    ),
+    ...view.steps
+      .filter((s) => s.kind !== "thinking")
+      .map(
+        (s) =>
+          s.resultAt ??
+          s.usageAt ??
+          (s.startedAt !== null && s.durationMs !== null
+            ? s.startedAt + s.durationMs
+            : s.startedAt),
+      ),
     ...view.waits.map((w) => w.to),
   ].filter((t): t is number => t !== null)
   return times.length === 0 ? null : Math.max(...times)
