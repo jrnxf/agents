@@ -1,4 +1,5 @@
 import { formatCount, modelName } from "@jrnxf/agents/chat/client"
+import { useThrottledValue } from "@tanstack/react-pacer"
 import { Link } from "@tanstack/react-router"
 import {
   BotIcon,
@@ -17,11 +18,10 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip"
-import { useThrottledValue } from "@/hooks/use-throttled-value"
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 
 import type { ApiRun } from "@platform/http/api-types"
@@ -44,38 +44,73 @@ const HEADER_NUMBER_MS = 500
 /**
  * The cost in the header. While the run is live it is the spend of the
  * replies that ended, which only goes up. The most the run may have spent
- * while a model request is open shows apart, in the tooltip (live run
+ * while a model request is open shows apart, in a popover (live run
  * stability spec 4.5). The final cost shows at once.
+ *
+ * The popover, not a tooltip: Base UI turns tooltips off on touch, and the
+ * figure is not a hint to skip. The trigger opens on hover, on a tap, on
+ * Tab and on Enter or Space.
  */
 function HeaderCost({ head }: { head: HeadLine }) {
   const figures = React.useMemo(
     () => ({ cost: head.cost, ceiling: head.costCeiling }),
     [head.cost, head.costCeiling],
   )
-  // One throttle for both, so the tooltip never names a request that ended.
-  const { cost, ceiling } = useThrottledValue(
-    figures,
-    head.live ? HEADER_NUMBER_MS : 0,
-  )
+  // One throttle for both, so the popover never names a request that ended.
+  const [throttled] = useThrottledValue(figures, { wait: HEADER_NUMBER_MS })
+  const { cost, ceiling } = head.live ? throttled : figures
+  const [open, setOpen] = React.useState(false)
   if (cost === null) return null
   return (
-    <Fact className="max-md:hidden">
+    <Fact>
       <CircleDollarSignIcon aria-hidden className={iconClass} />
-      <Tooltip disabled={!head.live}>
-        <TooltipTrigger data-slot="run-cost" render={<span className="num" />}>
+      {head.live ? (
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            data-slot="run-cost"
+            openOnHover
+            nativeButton={false}
+            // The facts line is itself a button: the trigger must not also
+            // toggle the details panel.
+            onClick={(event) => event.stopPropagation()}
+            // A tooltip opens when a key brings focus to it, a popover does
+            // not. Tab opens this one, and the focus stays on the figure.
+            onFocus={(event) => {
+              if (event.currentTarget.matches(":focus-visible")) setOpen(true)
+            }}
+            onBlur={() => setOpen(false)}
+            onKeyDown={(event) => {
+              // Close first, so the popup does not catch the focus that Tab
+              // moves on.
+              if (event.key === "Tab") setOpen(false)
+            }}
+            render={
+              // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes the cost as the text of the control
+              <span
+                role="button"
+                tabIndex={0}
+                className="rounded-sm num underline decoration-muted-foreground/50 decoration-dotted underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              />
+            }
+          >
+            {cost}
+          </PopoverTrigger>
+          <PopoverContent side="bottom" initialFocus={false}>
+            {ceiling === null ? (
+              "Spent so far"
+            ) : (
+              <span>
+                Up to <span className="num">{ceiling}</span> while a model
+                request is open
+              </span>
+            )}
+          </PopoverContent>
+        </Popover>
+      ) : (
+        <span data-slot="run-cost" className="num">
           {cost}
-        </TooltipTrigger>
-        <TooltipContent side="bottom">
-          {ceiling === null ? (
-            "Spent so far"
-          ) : (
-            <span>
-              Up to <span className="num">{ceiling}</span> while a model request
-              is open
-            </span>
-          )}
-        </TooltipContent>
-      </Tooltip>
+        </span>
+      )}
     </Fact>
   )
 }
