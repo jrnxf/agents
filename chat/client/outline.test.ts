@@ -147,6 +147,25 @@ describe("foldLine", () => {
     )
   })
 
+  // A `bun -e` call that downloaded a release with fetch showed as "1 edit".
+  test("a script that downloads a file outside the work is a run, not an edit", () => {
+    const fold = (command: string) => {
+      const { sections } = outline([
+        say(1, "Fetching the release."),
+        bash(2, "cd /work/repo && bun test"),
+        bash(3, `cd /work/repo && ${command}`),
+      ])
+      return text(foldLine(sections[0]?.calls ?? [], "counts"))
+    }
+    const download = (to: string) =>
+      `bun -e 'await Bun.write("${to}", await fetch("https://example.com/a").then((r) => r.arrayBuffer()))'`
+    expect(fold(download("/work/dl/tool.tgz"))).toBe("Ran 2 commands")
+    expect(fold(download("/work/repo/vendor/tool.tgz"))).toBe(
+      "1 edit · ran 1 command",
+    )
+    expect(fold(download("vendor/tool.tgz"))).toBe("1 edit · ran 1 command")
+  })
+
   test("a failed call that the run went on from counts as recovered", () => {
     const { sections } = outline([
       say(1, "Trying the test."),
