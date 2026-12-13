@@ -198,9 +198,12 @@ function Summary({ step }: { step: StreamStep }) {
 }
 
 /** What the line says after the call: its count, note or result, then its time. */
-function callMeta(group: CallGroup, state: ToolState): React.ReactNode {
+function callMeta(
+  group: CallGroup,
+  state: ToolState,
+  ms: number | null,
+): React.ReactNode {
   const what = metaOf(group, state)
-  const ms = group.durationMs
   // A call under 1s gets no time, so the quick calls stay quiet.
   const time = ms !== null && ms >= 1000 ? formatStepDuration(ms) : null
   if (time === null) return what
@@ -231,6 +234,19 @@ function metaOf(group: CallGroup, state: ToolState): React.ReactNode {
     return <TerminalEndNote end={end} />
   }
   return null
+}
+
+/** The parts that are set, with " · " between them. */
+function joined(parts: React.ReactNode[]): React.ReactNode {
+  const set = parts.filter(
+    (part) => part !== null && part !== undefined && part !== false,
+  )
+  return set.map((part, index) => (
+    <React.Fragment key={index}>
+      {index > 0 && " · "}
+      {part}
+    </React.Fragment>
+  ))
 }
 
 /** What a single call opens to. */
@@ -305,6 +321,12 @@ export function ChatTool({
   failureMessage,
   icon = false,
   inSheet = false,
+  title,
+  summary,
+  note,
+  recovered = false,
+  durationMs,
+  after,
 }: {
   group: CallGroup
   /** Why the run failed, when it failed at this call. */
@@ -313,6 +335,18 @@ export function ChatTool({
   icon?: boolean
   /** The sheet of a phone holds the calls of the group (`sheetCalls`). */
   inSheet?: boolean
+  /** In place of the tool name, as "Edit" for a command that edits a file. */
+  title?: React.ReactNode
+  /** In place of the argument of the call. */
+  summary?: React.ReactNode
+  /** Before the meta of the call, as "via sed". */
+  note?: React.ReactNode
+  /** The call failed and the run went on: grey, with no red pill. */
+  recovered?: boolean
+  /** In place of the time of the group, as a time from the step start. */
+  durationMs?: number
+  /** After the meta of the call, as a time bar or a live clock. */
+  after?: React.ReactNode
 }) {
   const [only] = group.steps
   const many = group.steps.length > 1
@@ -324,11 +358,14 @@ export function ChatTool({
   if (only === undefined) return null
   const sheet = inSheet && !many && phone
   const verb = many ? undefined : VERB[state]
-  const pill = many
-    ? state === "output-error"
-      ? `${group.errors} failed`
-      : undefined
-    : pillOf(only)
+  const pill = recovered
+    ? undefined
+    : many
+      ? state === "output-error"
+        ? `${group.errors} failed`
+        : undefined
+      : pillOf(only)
+  const meta = callMeta(group, state, durationMs ?? group.durationMs)
   return (
     <Tool
       data-call={group.toolName}
@@ -348,11 +385,28 @@ export function ChatTool({
         title={
           <>
             {verb && `${verb} `}
-            <span className="font-mono text-[0.8125rem]">{group.toolName}</span>
+            <span className="font-mono text-[0.8125rem]">
+              {title ?? group.toolName}
+            </span>
           </>
         }
-        summary={many ? callSummary(group).text : <Summary step={only} />}
-        meta={callMeta(group, state)}
+        summary={
+          summary ?? (many ? callSummary(group).text : <Summary step={only} />)
+        }
+        meta={
+          note === undefined && !recovered && after === undefined ? (
+            meta
+          ) : (
+            <span className="inline-flex items-center gap-1.5">
+              {joined([
+                note,
+                meta,
+                recovered && <span className="italic">recovered</span>,
+              ])}
+              {after}
+            </span>
+          )
+        }
         pill={pill}
       />
       <ToolContent>

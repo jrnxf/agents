@@ -234,9 +234,43 @@ describe("replyOf", () => {
     // The StructuredOutput call stays in the timeline with the other calls.
     expect(shown.work.map((t) => t.turn.index)).toEqual([1, 2])
   })
+  // Builder run #25 wrote its summary, then handed the result over in the
+  // same turn. The reply showed only the one result sentence, and the
+  // summary sat in the folded work.
+  test("the summary before the result call is the reply", () => {
+    const summary =
+      "I opened pull request #255.\n\nIt adds the `chat.show` tool."
+    const turns = buildTurns({
+      view: {
+        steps: [
+          step(1, { turn: 1, text: "I will open the pull request." }),
+          tool(2, "pr.open", { turn: 1 }),
+          step(3, { turn: 3, text: summary }),
+          tool(4, "StructuredOutput", {
+            turn: 3,
+            input: { sentence: "Opened pull request #255.", label: "" },
+          }),
+        ],
+        startedAt: 0,
+        endedAt: 1000,
+        waits: [],
+      },
+      live: false,
+      now: 1000,
+      finished: "Opened pull request #255.",
+    })
+    const items = turns.map((turn) => ({ turn, failedStep: null }))
+    const shown = replyOf(items, false)
+    expect(shown.reply).toMatchObject({ kind: "turn" })
+    expect(shown.reply?.kind === "turn" && shown.reply.item.turn.text).toBe(
+      summary,
+    )
+    expect(shown.work.map((t) => t.turn.index)).toEqual([1])
+  })
   // The result schema of the agent can refuse an output that the SDK took.
-  // The run row then keeps the first line of the text.
-  test("the reply shows the sentence of the run row when the service refused the output", () => {
+  // The run row then keeps the first line of the text, and the reply shows
+  // the whole text.
+  test("the reply shows the text of the run when the service refused the output", () => {
     const turns = buildTurns({
       view: {
         steps: [
@@ -255,9 +289,7 @@ describe("replyOf", () => {
       finished: "Done.",
     })
     const items = turns.map((turn) => ({ turn, failedStep: null }))
-    expect(replyOf(items, false).reply).toEqual({
-      kind: "result",
-      text: "Done.",
-    })
+    const shown = replyOf(items, false).reply
+    expect(shown?.kind === "turn" && shown.item.turn.text).toBe("Done.")
   })
 })

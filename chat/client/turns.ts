@@ -129,6 +129,13 @@ export type Turn = {
   calls: CallGroup[]
   /** One line for the turn: its first text line, else its tools. */
   title: string
+  /** When the turn began, on the service clock. */
+  startedAt: number | null
+  /**
+   * The waits of its run for the owner, so a clock inside the turn can
+   * leave them out.
+   */
+  waits: readonly Wait[]
   /** Wall time of the turn, waits left out. Null when the events had no time. */
   durationMs: number | null
   /** The part of `durationMs` before the model call ended. */
@@ -528,6 +535,8 @@ export function buildTurns(input: TurnsInput): Turn[] {
       thinking,
       calls,
       title,
+      startedAt: start,
+      waits,
       durationMs,
       modelMs,
       toolMs:
@@ -629,13 +638,16 @@ export function toolResultLine(output: string | null): string {
 /** One turn of a reply, with the step where the run failed in it. */
 export type ReplyTurn = { turn: Turn; failedStep: number | null }
 
+/** The call that hands the result of the run to the service. */
+export const RESULT_TOOL = "StructuredOutput"
+
 /**
  * What shows as the reply, outside the timeline, once the run has no next
  * turn on its way:
- * - `turn`: the last turn, when it holds text and no calls;
- * - `result`: the result sentence of the run, when its last turn made calls
- *   (as a run that ends with a StructuredOutput call). The turn then stays
- *   in the timeline with its calls.
+ * - `turn`: the last turn, when it holds text and no calls but the result
+ *   call (the summary that a run writes before it hands its result over);
+ * - `result`: the result sentence of the run, when its last turn made other
+ *   calls. The turn then stays in the timeline with its calls.
  */
 export type Reply =
   | { kind: "turn"; item: ReplyTurn }
@@ -650,7 +662,8 @@ export function replyOf(
   if (last === undefined || thinking) return none
   const { turn, failedStep } = last
   if (failedStep !== null || turn.steps.every((s) => s.reused)) return none
-  if (turn.calls.length === 0 && turn.text !== "") {
+  const ends = turn.calls.every((group) => group.toolName === RESULT_TOOL)
+  if (ends && turn.text !== "") {
     return { work: turns.slice(0, -1), reply: { kind: "turn", item: last } }
   }
   if (turn.result !== null) {

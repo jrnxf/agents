@@ -221,6 +221,7 @@
         "@agents/chat-elements",
         "button",
         "code-block",
+        "collapsible",
         "item",
         "marker",
         "message-scroller",
