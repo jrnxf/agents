@@ -981,8 +981,8 @@ describe("reduceRunView step clock", () => {
     expect(resumed.steps[0]?.callStartedAt).toBe(90_000)
   })
 
-  // Bug: a call timer counted while the model wrote the input, then went
-  // back to 0.0s when the command started.
+  // Bug: a call timer goes back to 0.0s when the command starts. It counted
+  // while the model wrote the input.
   test("a call has no timer while the model writes its input, and its timer starts with the command", () => {
     const writing = play([
       at(stored(runStart), 1_000),
@@ -1009,9 +1009,9 @@ describe("reduceRunView step clock", () => {
     expect(running.steps[0]?.callStartedAt).toBe(3_500)
   })
 
-  // Bug: a finished call showed "exit 0 · 2.1s" beside its live timer at
-  // "0.8s". Its result came one frame before its step.end, so the row still
-  // ran, and its time counted from the step start.
+  // Bug: a finished call shows its exit code beside a running timer
+  // ("exit 0 · 2.1s" and "0.8s"). Its result came one frame before its
+  // step.end, so the row still ran, and its time counted from the step start.
   test("a tool result finishes the call at once, with the time of its live timer", () => {
     const view = play([
       at(stored(runStart), 1_000),

@@ -87,26 +87,35 @@ const text = (value: unknown): string =>
 
 /**
  * The time of an ended call from the start of its step to its result, waits
- * left out. A call with no times keeps the time of its group.
- *
- * Two spans, one place each:
- * - `step` counts the time that the model wrote the input, so a long heredoc
- *   reads as a long call. The fold line and the long-call bar use it.
- * - `run` counts the execution only: from `callStartedAt`, where the live
- *   timer of the row starts, to the result. The duration in the row uses it,
- *   so the final value is the last live value and does not jump (spec 4.4).
- *   It is 0 until the result, because the live timer shows that time.
+ * left out, so the time that the model wrote the input counts: a long
+ * heredoc reads as a long call. The fold line and the long-call bar use it.
+ * A call with no times keeps the time of its group.
  */
 function callTime(
-  span: "step" | "run",
   step: StreamStep,
   group: CallGroup,
   waits: readonly Wait[],
   now: number,
 ): number {
-  if (span === "run" && callPhase(step) !== "finished") return 0
-  const from =
-    span === "step" ? stepStart(step) : (step.callStartedAt ?? step.inputAt)
+  const from = stepStart(step)
+  if (from === null || step.resultAt === null) return group.durationMs ?? 0
+  return activeMs(from, step.resultAt, waits, now)
+}
+
+/**
+ * The execution of a call only: from `callStartedAt`, where the live timer
+ * of its row starts, to its result, waits left out. The duration in the row
+ * uses it, so the final value is the last live value (spec 4.4). It is 0
+ * until the result, because the live timer shows that time.
+ */
+function runTime(
+  step: StreamStep,
+  group: CallGroup,
+  waits: readonly Wait[],
+  now: number,
+): number {
+  if (callPhase(step) !== "finished") return 0
+  const from = step.callStartedAt ?? step.inputAt
   if (from === null || step.resultAt === null) return group.durationMs ?? 0
   return activeMs(from, step.resultAt, waits, now)
 }
@@ -683,8 +692,8 @@ export function buildOutline(input: OutlineInput): Outline {
         step.approval === null
           ? 0
           : waitedIn(stepStart(step), step.resultAt, waits, now),
-      ms: callTime("step", step, group, waits, now),
-      runMs: callTime("run", step, group, waits, now),
+      ms: callTime(step, group, waits, now),
+      runMs: runTime(step, group, waits, now),
     }
   }
 

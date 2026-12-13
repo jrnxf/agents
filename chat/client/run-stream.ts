@@ -437,7 +437,8 @@ export type CallPhase = "writing" | "running" | "finished"
 
 export function callPhase(step: StreamStep): CallPhase {
   if (step.status !== "running" || step.resultAt !== null) return "finished"
-  return step.inputAt === null ? "writing" : "running"
+  // The input, not its time: a frame with no time still moves the phase.
+  return step.input === null ? "writing" : "running"
 }
 
 // The stored events carry the SDK name of a tool (`mcp__server__tool`). The UI
