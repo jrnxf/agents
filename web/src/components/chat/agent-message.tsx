@@ -327,7 +327,11 @@ export function AgentMessage({
           <ChainOfThoughtContent className="pt-3">
             <Timeline
               outline={outline}
-              live={liveActivity(outline, context, thinking, thinkingSince)}
+              live={liveActivity(
+                outline,
+                context,
+                thinking ? { kind: "thinking", since: thinkingSince } : null,
+              )}
               context={context}
             />
           </ChainOfThoughtContent>
@@ -392,8 +396,9 @@ function Timeline({
       />
     ))
   if (newest === undefined) {
-    // No step shows yet: the slot takes the place of the first section, so
-    // it stays put when that section comes.
+    // No step shows yet: the slot sits where the first section puts it, so
+    // its place does not change when that section comes. React mounts it
+    // again then, so only the spinner restarts.
     return live === null ? null : (
       <SectionFrame clock="">
         <SectionLine first />
@@ -721,13 +726,12 @@ type LiveActivity =
  * The live activity of the run, from the newest section. A thought or a
  * call that runs there comes first, the newest one. A call with a card is
  * not live work: it waits for the owner, pinned with its card. With none,
- * the model thinks between two steps when `thinking` is set.
+ * the run shows `between`: the model thinks between two steps, or nothing.
  */
 function liveActivity(
   outline: Outline,
   context: Pick<Context, "cards">,
-  thinking: boolean,
-  thinkingSince: number | null,
+  between: LiveActivity | null,
 ): LiveActivity | null {
   const entries = outline.sections.at(-1)?.entries ?? []
   for (const entry of entries.toReversed()) {
@@ -742,7 +746,7 @@ function liveActivity(
       return { kind: "call", call }
     }
   }
-  return thinking ? { kind: "thinking", since: thinkingSince } : null
+  return between
 }
 
 /**
@@ -767,7 +771,13 @@ function LiveSlot({
       {activity.kind === "thinking" ? (
         <ThinkingRow since={activity.since} />
       ) : (
-        <PinnedCall call={activity.call} context={context} />
+        // The key gives each call its own row state, so an open row does not
+        // carry over to the next call.
+        <PinnedCall
+          key={activity.call.group.id}
+          call={activity.call}
+          context={context}
+        />
       )}
     </div>
   )
