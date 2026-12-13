@@ -27,5 +27,3 @@ A run keeps the URL of its pull request, but not whether it merged (spec fact 18
 ## Dependencies
 
 None.
-
-With option B of decision 1, this task does not change: the sweep is the repair for a lost event.

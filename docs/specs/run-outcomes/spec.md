@@ -95,21 +95,16 @@ The owner's thread proposed three parts. Two need a change.
 
 ## 4. Decisions for the owner
 
-Open. Each has a recommendation.
+Decided by the owner on 2026-12-13, on a rally page with two real mocks.
 
-1. **The source of the pull request state.**
-   - A, recommended: a sweep job every 15m reads each pull request of a run that is not final. No App change. Latency up to 15m. It also fills the history.
-   - B: subscribe the App to Pull request, and keep the sweep as the repair for a lost event. Latency in seconds. Each delivery of fact 26 goes through the relay, the queue and the receive steps, and each agent of the `github` source writes one `ignored` log line for it.
-   - Why A: the agent page and a weekly report need minutes, not seconds. The thread feed already reads live when the owner looks (fact 18). B needs the sweep anyway, so A is B without the event part. No data picks 15m.
-2. **The record of the time in each state.**
-   - A, recommended: derive it at read time from the stored rows (5.2). No migration. It covers the 172 runs of the history exactly, as fact 10 shows.
-   - B: a new table with one row for each state that a run enters, written in `moveRunIn`. It gives a timeline per run, but it adds a second record of facts that the approvals already hold, and the history needs a backfill from those same rows.
-3. **The window of the agent page.** Recommended: 7d, 30d and all, with 7d as the default, so the page and a weekly report show the same number.
-4. **The place on the agent page.** A strip of numbers at the top of the Runs tab, or a new Outcomes tab. The owner picks from two real mocks on a rally page (issue 03). The recommendation waits for the mocks.
+1. **The source of the pull request state: a sweep job every 15m, with no App change.** It reads each pull request of a run that is not final. Latency is up to 15m. It also fills the history. Rejected: subscribe the App to Pull request and keep the sweep as the repair. Each delivery of fact 26 would go through the relay, the queue and the receive steps, and each agent of the `github` source would write one `ignored` log line for it. The page and a weekly report need minutes, not seconds, and that option needs the sweep anyway. No data picks 15m.
+2. **The record of the time in each state: derive it at read time from the stored rows (5.2).** No migration. It covers the 172 runs of the history exactly, as fact 10 shows. Rejected: a new table with one row for each state that a run enters. It would hold a second record of facts that the approvals already hold, and the history would need a backfill from those same rows.
+3. **The window of the agent page: 7d, 30d and all, with 7d as the default.** The page and a weekly report then show the same number.
+4. **The place on the agent page: a strip of numbers at the top of the Runs tab.** Runs is the default tab, so the numbers show with no click. Nothing showed the 20 ci-triage handoffs of fact 8. Rejected: a new Outcomes tab.
 
 ## 5. Design
 
-The design below follows the recommended options. An issue file names what changes for the other option.
+The design below follows the decisions of section 4.
 
 ### 5.1 Pull request outcomes
 
@@ -178,20 +173,19 @@ A pull request that merges after its window ends still counts in the window of i
 ### 5.6 The agent page
 
 - The page shows the numbers of 5.4 for the window of decision 3.
-- Times use the short form with no space: `53h`, `18m`.
+- Times show as days, hours and minutes, with no space between a number and its unit: `2d 5h`, `10h 47m`, `18m`. Leave out the leading parts that are 0.
 - Dollars per merged pull request shows `—` with 0 merged.
 - Handoffs show as "offered / taken", such as `20 / 0`.
 - The numbers load with a skeleton in the shape of the final layout. No "Loading..." text, and no layout shift.
-- Before the build, the owner picks a mock (decision 4, issue 03).
+- The numbers sit in a strip at the top of the Runs tab, above the runs toolbar, with the window control at its end (decision 4).
 
 ### 5.7 The GitHub App: events and permissions
 
-| Option | Event | Permission | Does the App have it? |
-|---|---|---|---|
-| A (recommended) | None | Pull requests: read, for the sweep read | Yes. It has read and write (fact 23) |
-| B | Pull request | Pull requests: read | The permission, yes. The subscription, no (facts 19, 23) |
+| Event | Permission | Does the App have it? |
+|---|---|---|
+| None (decision 1) | Pull requests: read, for the sweep read | Yes. It has read and write (fact 23) |
 
-For option B, the owner adds "Pull request" under "Subscribe to events" in the App settings, and `docs/host.md` step 5 names it. The receive steps get a platform step for `pull_request`, as for `sub_issues` (fact 27). It stores the state only for a pull request that a workspace row names, and it writes nothing for any other.
+The App settings do not change.
 
 Fact 28 holds: this spec could not read the live App settings. The owner can confirm them on the App settings page.
 
@@ -212,29 +206,20 @@ The outcome numbers read the columns of the pull request outcomes. It starts whe
 |---|---|
 | The agent page outcomes | [03-agent-page-outcomes](issues/03-agent-page-outcomes.md) |
 
-It starts with the mocks. The build waits for the owner's pick.
+The owner picked the strip on the Runs tab (decision 4), so the build starts with no mock round.
 
-### 6.3 Only with option B of decision 1
-
-| Task | File |
-|---|---|
-| The pull request event | [04-pull-request-event](issues/04-pull-request-event.md) |
-
-### 6.4 Wave 3: the release
+### 6.3 Wave 3: the release
 
 | Task | File |
 |---|---|
-| The version bump | [05-version-bump](issues/05-version-bump.md) |
+| The version bump | [04-version-bump](issues/04-version-bump.md) |
 
 The tag waits for the owner's word.
 
-### 6.5 The owner's steps
+### 6.4 The owner's steps
 
-1. Pick the options of section 4.
-2. Pick a mock of the agent page.
-3. Review and merge each pull request.
-4. Tag the release and deploy.
-5. With option B only: subscribe the App to Pull request.
+1. Review and merge each pull request.
+2. Tag the release and deploy.
 
 ## 7. Tests
 
@@ -251,7 +236,7 @@ Each test guards a named bug (`docs/testing.md`). The issue file of each task na
 
 1. The code tasks are on `main`, and the release is deployed.
 2. The builder page shows, for all time: 31 runs or more, $56.18 or more, 14 merged pull requests or more, and about $4 per merged pull request.
-3. The builder page shows about 53h waited on the owner for the runs up to 2026-12-12.
+3. The builder page shows about 2d 5h waited on the owner for the runs up to 2026-12-12.
 4. The ci-triage page shows 20 handoffs offered.
 5. `GET /api/outcomes` with the runs token gives the same numbers as the pages.
 
@@ -261,4 +246,5 @@ Each test guards a named bug (`docs/testing.md`). The issue file of each task na
 - A timeline of states on the run page.
 - A change to the approval flow, such as an auto rule for `pr.open`. The numbers of fact 11 can argue for one, in a spec of its own.
 - A count of merges by merge time (5.4).
+- The App Pull request event (decision 1).
 - A CLI command for the numbers. `curl` with the runs token reads the API.

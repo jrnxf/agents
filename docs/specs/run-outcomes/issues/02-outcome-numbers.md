@@ -19,7 +19,7 @@ The numbers exist in the stored rows, but no route gives them (spec section 3). 
 ## Acceptance check
 
 - The three bug tests below pass.
-- Against a copy of the live data, builder for all time gives 31 runs or more, $56.18 or more, 14 merged, and about 53h waited on the owner (spec facts 2, 4, 11).
+- Against a copy of the live data, builder for all time gives 31 runs or more, $56.18 or more, 14 merged, and about 2d 5h waited on the owner (spec facts 2, 4, 11).
 - `bun preflight` passes.
 
 ## Tests
@@ -31,5 +31,3 @@ The numbers exist in the stored rows, but no route gives them (spec section 3). 
 ## Dependencies
 
 The pull request outcomes (the `merged_at` column). Without it on `main`, rebase on its branch.
-
-With option B of decision 2, this task also adds the state table and writes it in `moveRunIn`, and the time rules read that table.

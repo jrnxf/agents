@@ -4,12 +4,11 @@ Wave 2. Spec: [run outcomes](../spec.md), section 5.6.
 
 ## What
 
-1. Build two real mocks with the live numbers of builder and ci-triage: a strip at the top of the Runs tab, and an Outcomes tab. Show them on a rally page, one pick per idea. Label each demo-only control in the neutral greys of the page.
-2. Wait for the owner's pick.
-3. Build the picked one in `web/src/routes/agent.tsx`, with TanStack Query on `GET /api/agents/:id/outcomes`.
-4. The window control: 7d, 30d, all, with the default of decision 3.
-5. A skeleton in the shape of the final layout while the numbers load. No "Loading..." text, and no layout shift.
-6. Times in the short form with no space (`53h`), `—` for dollars per merged pull request with 0 merged, handoffs as `offered / taken`.
+1. A strip of numbers at the top of the Runs tab in `web/src/routes/agent.tsx`, above the runs toolbar (decision 4): runs, cost with dollars per merged pull request, pull requests merged, closed and open, time waited on the owner with time worked and queued, and handoffs. TanStack Query on `GET /api/agents/:id/outcomes`.
+2. The window control at the end of the strip: 7d, 30d, all, with 7d as the default (decision 3).
+3. The strip wraps at phone width, with no horizontal scroll.
+4. A skeleton in the shape of the final layout while the numbers load. No "Loading..." text, and no layout shift.
+5. Times as days, hours and minutes, with no space before a unit (`2d 5h`, `10h 47m`, `18m`), `—` for dollars per merged pull request with 0 merged, handoffs as `offered / taken`.
 
 ## Why
 
@@ -27,4 +26,4 @@ None. A browser test of the numbers scores under 60: the numbers are tested at t
 
 ## Dependencies
 
-The outcome numbers and the API. The owner's pick of a mock.
+The outcome numbers and the API.
