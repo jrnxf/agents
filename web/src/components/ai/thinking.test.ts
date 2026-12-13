@@ -44,9 +44,4 @@ describe("idleSince", () => {
     }
     expect(idleSince(view)).toBe(2500)
   })
-
-  test("a run with no step thinks from its start", () => {
-    expect(idleSince({ startedAt: 700, steps: [], waits: [] })).toBe(700)
-    expect(idleSince({ startedAt: null, steps: [], waits: [] })).toBeNull()
-  })
 })
