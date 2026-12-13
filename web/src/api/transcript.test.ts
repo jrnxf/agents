@@ -1,5 +1,6 @@
 import {
   initialRunView,
+  reduceRunView,
   type RunView,
   type StreamStep,
   type SubagentEntry,
@@ -568,7 +569,7 @@ describe("header numbers", () => {
           totalCostUsd: 0.004,
         }),
       ),
-    ).toEqual({ tokens: 125, costUsd: 0.004 })
+    ).toEqual({ tokens: 125, costUsd: 0.004, heldUsd: 0 })
     // The result counts the side calls of the SDK, which have no step.
     const totals = liveTotals(
       apiRun({
@@ -580,7 +581,45 @@ describe("header numbers", () => {
         totalCostUsd: 0.004,
       }),
     )
-    expect(totals).toEqual({ tokens: 1_000, costUsd: 0.02 })
+    expect(totals).toEqual({ tokens: 1_000, costUsd: 0.02, heldUsd: 0 })
+  })
+
+  // Bug: the header cost of a live sandbox run counts the worst cost of each
+  // open model request, so it drops between two requests ($3.51, $0.75,
+  // $3.55) while a tool runs.
+  test("the header cost drops between two model requests", () => {
+    // The model proxy of a run with two model requests and a tool call
+    // between them: request 1 opens, ends, the tool runs, request 2 opens,
+    // ends.
+    const lines: [spentUsd: number, heldUsd: number][] = [
+      [0, 2.77],
+      [0.75, 0],
+      [0.75, 2.77],
+      [0.78, 0],
+    ]
+    let live = view()
+    const shown = lines.map(([spentUsd, heldUsd], index) => {
+      const seq = index + 1
+      live = reduceRunView(live, {
+        event: "model.spend",
+        id: seq,
+        data: {
+          seq,
+          type: "model.spend",
+          usd: spentUsd + heldUsd,
+          spentUsd,
+          heldUsd,
+        },
+      })
+      const line = head(apiRun(), live)
+      return [line.cost, line.costCeiling]
+    })
+    expect(shown).toEqual([
+      ["$0.00", "$2.77"],
+      ["$0.75", null],
+      ["$0.75", "$3.52"],
+      ["$0.78", null],
+    ])
   })
 
   // Bug: a sandbox run that is cancelled with a request open shows the worst

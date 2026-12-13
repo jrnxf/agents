@@ -278,6 +278,12 @@ export type HeadLine = {
   worked: string | null
   /** "$0.18", or null for a live run before its first result. */
   cost: string | null
+  /**
+   * The most the live run may have spent while a model request is open:
+   * the cost plus the worst cost of the open requests ("$3.55"). Null when
+   * no request is open.
+   */
+  costCeiling: string | null
   /** The pool of the run: "plan limits", "API credits". */
   pool: string
   /** The name of the model ("Haiku"), or null when none is known. */
@@ -300,11 +306,11 @@ export function headLine(input: {
   const { run, view, model, now } = input
   const state = runStateOf(run, view)
   const ms = workedMs(run, view, now)
-  const { costUsd } = liveTotals(run, view)
+  const { costUsd, heldUsd } = liveTotals(run, view)
   // The cost comes with the result of a query, so a live run has none
-  // before its first result.
+  // before its first result, unless a model request is open.
   const cost =
-    costUsd > 0 || !(state === "running" || state === "queued")
+    costUsd > 0 || heldUsd > 0 || !(state === "running" || state === "queued")
       ? formatAmount(costUsd)
       : null
   const slot = scheduleSlot(run)
@@ -322,6 +328,7 @@ export function headLine(input: {
     live: state === "running" || state === "waiting" || state === "queued",
     worked: ms === null ? null : minutesLabel(ms),
     cost,
+    costCeiling: heldUsd > 0 ? formatAmount(costUsd + heldUsd) : null,
     pool: POOL_WORDS[run.pool],
     // The effort shows with the model, as the router picks both (model pick
     // spec 10).
@@ -526,17 +533,20 @@ export function buildTranscript(
 export function liveTotals(
   run: ApiRun,
   view: RunView,
-): { tokens: number; costUsd: number } {
+): { tokens: number; costUsd: number; heldUsd: number } {
   const stepTokens = view.steps.reduce((sum, s) => sum + tokenSum(s.tokens), 0)
+  const live = run.endedAt === null
   return {
     tokens: Math.max(tokenSum(run.tokens), stepTokens),
     // While the run is live, the higher figure is right: a sandbox run gets
-    // its live cost from the model proxy, with the worst cost of its open
-    // requests (M4 6.11). After the end, the run row holds the final cost.
-    costUsd:
-      run.endedAt === null
-        ? Math.max(run.costUsd, view.totalCostUsd)
-        : run.costUsd,
+    // its live cost from the model proxy (M4 6.11), before the records reach
+    // the run row. Both figures only go up. After the end, the run row holds
+    // the final cost.
+    costUsd: live ? Math.max(run.costUsd, view.totalCostUsd) : run.costUsd,
+    // The worst cost of the open model requests. It is not spent, and it
+    // drops to 0 between two requests, so the header keeps it apart (live
+    // run stability spec 4.5).
+    heldUsd: live ? view.heldUsd : 0,
   }
 }
 

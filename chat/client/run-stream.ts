@@ -218,8 +218,18 @@ export type RunView = {
   /** The step that gets the deltas now: started and not ended. */
   openStep: number | null
   result: RunResult | null
-  /** The running total of the session. An estimate. */
+  /**
+   * The running total of the session. An estimate. For a sandbox run it is
+   * the spend of the replies that ended, and it never goes down while the
+   * stream plays.
+   */
   totalCostUsd: number
+  /**
+   * The worst cost of the model requests that are open now, which the
+   * proxy holds against the spend cap. 0 between two requests, and for a run
+   * outside the sandbox.
+   */
+  heldUsd: number
   /** The messages that the owner steered in, in order. */
   steers: RunSteer[]
   /** The model requests that the proxy refused, in order. */
@@ -287,6 +297,7 @@ export function initialRunView(): RunView {
     openStep: null,
     result: null,
     totalCostUsd: 0,
+    heldUsd: 0,
     steers: [],
     refusals: [],
     networkChanges: [],
@@ -791,9 +802,18 @@ function applyStored(
       return { ...view, refusals: [...view.refusals, refusal] }
     }
     case "model.spend":
-      // The cost of a run in the sandbox, from the records of its model
-      // proxy and the replies that are still open.
-      return { ...view, totalCostUsd: event.usd }
+      // The cost of a run in the sandbox, from its model proxy. The figure
+      // is the spend of the replies that ended, so it only goes up. The
+      // worst cost of the open requests stays apart: it drops to 0 between
+      // two requests. A line with no split (an older log, or the line at
+      // the end of the run) gives one figure, which stands as it is.
+      return event.spentUsd === undefined
+        ? { ...view, totalCostUsd: event.usd, heldUsd: 0 }
+        : {
+            ...view,
+            totalCostUsd: Math.max(view.totalCostUsd, event.spentUsd),
+            heldUsd: event.heldUsd ?? 0,
+          }
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "sandbox":

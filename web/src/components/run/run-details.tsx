@@ -15,6 +15,12 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
+import { useThrottledValue } from "@/hooks/use-throttled-value"
 import { cn } from "@/lib/utils"
 
 import type { ApiRun } from "@platform/http/api-types"
@@ -28,6 +34,43 @@ function Fact({ className, ...props }: React.ComponentProps<"span">) {
       className={cn("inline-flex min-w-0 items-center gap-1.5", className)}
       {...props}
     />
+  )
+}
+
+// A live number in the header changes at most twice a second (live run
+// stability spec 4.1). Rich: "Only refresh twice a second to prevent jitter".
+const HEADER_NUMBER_MS = 500
+
+/**
+ * The cost in the header. While the run is live it is the spend of the
+ * replies that ended, which only goes up. The most the run may have spent
+ * while a model request is open shows apart, in the tooltip (live run
+ * stability spec 4.5). The final cost shows at once.
+ */
+function HeaderCost({ head }: { head: HeadLine }) {
+  const interval = head.live ? HEADER_NUMBER_MS : 0
+  const cost = useThrottledValue(head.cost, interval)
+  const ceiling = useThrottledValue(head.costCeiling, interval)
+  if (cost === null) return null
+  return (
+    <Fact className="max-md:hidden">
+      <CircleDollarSignIcon aria-hidden className={iconClass} />
+      <Tooltip disabled={!head.live}>
+        <TooltipTrigger data-slot="run-cost" render={<span className="num" />}>
+          {cost}
+        </TooltipTrigger>
+        <TooltipContent side="bottom">
+          {ceiling === null ? (
+            "Spent so far"
+          ) : (
+            <span>
+              Up to <span className="num">{ceiling}</span> while a model request
+              is open
+            </span>
+          )}
+        </TooltipContent>
+      </Tooltip>
+    </Fact>
   )
 }
 
@@ -77,12 +120,7 @@ export function RunFactsTrigger({
             </span>
           </Fact>
         )}
-        {head.cost !== null && (
-          <Fact className="max-md:hidden">
-            <CircleDollarSignIcon aria-hidden className={iconClass} />
-            <span className="num">{head.cost}</span>
-          </Fact>
-        )}
+        <HeaderCost head={head} />
         <Fact className="max-md:hidden">
           <BotIcon aria-hidden className={iconClass} />
           <span className="truncate">
