@@ -1,5 +1,6 @@
 import {
   buildOutline,
+  callPhase,
   clockLabel,
   foldLine,
   formatDuration,
@@ -325,16 +326,15 @@ export function AgentMessage({
             )}
           </ChainOfThoughtHeader>
           <ChainOfThoughtContent className="pt-3">
-            <Timeline outline={outline} context={context} />
-            {thinking && (
-              <span className="flex items-center gap-2 pl-17 text-sm leading-6 text-muted-foreground">
-                <LoaderCircleIcon
-                  aria-hidden
-                  className="size-3.5 animate-spin"
-                />
-                <ThinkingLabel since={thinkingSince} />
-              </span>
-            )}
+            <Timeline
+              outline={outline}
+              live={liveActivity(
+                outline,
+                context,
+                thinking ? { kind: "thinking", since: thinkingSince } : null,
+              )}
+              context={context}
+            />
           </ChainOfThoughtContent>
         </ChainOfThought>
       )}
@@ -375,12 +375,16 @@ function scrollIds(sections: readonly OutlineSection[]): Map<string, Turn> {
 
 function Timeline({
   outline,
+  live,
   context,
 }: {
   outline: Outline
+  /** What the run does now. It shows last, in the newest section. */
+  live: LiveActivity | null
   context: Context
 }) {
   const ids = scrollIds(outline.sections)
+  const newest = outline.sections.at(-1)
   const sections = (list: readonly OutlineSection[]) =>
     list.map((section) => (
       <Section
@@ -388,9 +392,21 @@ function Timeline({
         section={section}
         first={section === outline.sections[0]}
         scrollTurn={ids.get(section.id)}
+        live={section === newest ? live : null}
         context={context}
       />
     ))
+  if (newest === undefined) {
+    // No step shows yet: the slot sits where the first section puts it, so
+    // its place does not change when that section comes. React mounts it
+    // again then, so only the spinner restarts.
+    return live === null ? null : (
+      <SectionFrame clock="">
+        <SectionLine first />
+        <LiveSlot activity={live} context={context} />
+      </SectionFrame>
+    )
+  }
   if (outline.chapters === null) {
     return <div className="flex flex-col">{sections(outline.sections)}</div>
   }
@@ -570,31 +586,74 @@ function isFailed(call: OutlineCall, context: Context): boolean {
   )
 }
 
-/** The calls that stay outside the fold: long, live, waiting or failed. */
-function pinnedCalls(section: OutlineSection, context: Context): OutlineCall[] {
+/**
+ * The calls that stay outside the fold: long, live, waiting or failed. The
+ * call that the live slot shows is not one of them.
+ */
+function pinnedCalls(
+  section: OutlineSection,
+  context: Context,
+  live: LiveActivity | null,
+): OutlineCall[] {
   return section.entries.flatMap((entry) => {
     if (entry.kind !== "call") return []
     const { call } = entry
-    const live = call.step.status === "running"
+    if (live?.kind === "call" && live.call === call) return []
+    const running = call.step.status === "running"
     const long = section.long.includes(call)
     const card = context.cards.has(call.step.step)
-    return live || long || card || isFailed(call, context) ? [call] : []
+    return running || long || card || isFailed(call, context) ? [call] : []
   })
+}
+
+/** The gutter with the time of a section, and the column of its lines. */
+function SectionFrame({
+  clock,
+  children,
+  ...props
+}: Omit<React.ComponentProps<"div">, "className"> & { clock: string }) {
+  return (
+    <div
+      {...props}
+      data-slot="section"
+      className="grid grid-cols-[2.75rem_minmax(0,1fr)]"
+    >
+      <span
+        aria-hidden
+        className="border-r pr-3 text-right font-mono text-xs leading-6 text-muted-foreground num"
+      >
+        {clock}
+      </span>
+      <div className="flex min-w-0 flex-col pb-3.5 pl-4">{children}</div>
+    </div>
+  )
+}
+
+/** The line of a section before the model writes one. */
+function SectionLine({ first }: { first: boolean }) {
+  return (
+    <p className="text-sm leading-6 text-muted-foreground">
+      {first ? "Started" : "Continued"}
+    </p>
+  )
 }
 
 /**
  * One line of the model, with its time from the start of the run in the
- * gutter, and its calls folded under it.
+ * gutter, and its calls folded under it. The newest section ends with the
+ * live slot.
  */
 function Section({
   section,
   first,
   scrollTurn,
+  live,
   context,
 }: {
   section: OutlineSection
   first: boolean
   scrollTurn: Turn | undefined
+  live: LiveActivity | null
   context: Context
 }) {
   const { text } = section
@@ -605,14 +664,10 @@ function Section({
     ),
   ].toSorted((a, b) => a - b)
   const turn = text?.turn ?? scrollTurn
-  const thinking = section.entries.flatMap((e) =>
-    e.kind === "thinking" && e.step.status === "running" ? [e.step] : [],
-  )[0]
-  const thinks = thinking !== undefined
   const thoughts = section.entries.some(
     (e) => e.kind === "thinking" && e.step.status !== "running",
   )
-  const pinned = pinnedCalls(section, context)
+  const pinned = pinnedCalls(section, context, live)
   const failedTurn = section.entries.find(
     (e) => e.kind === "call" && isFailed(e.call, context),
   )
@@ -621,56 +676,129 @@ function Section({
       messageId={scrollTurn?.id}
       className="[content-visibility:visible]"
     >
-      <div
-        data-slot="section"
+      <SectionFrame
+        clock={clockLabel(section.atMs)}
         data-turn={turn?.index}
         data-first-step={steps[0]}
         data-last-step={steps.at(-1)}
-        className="grid grid-cols-[2.75rem_minmax(0,1fr)]"
       >
-        <span
-          aria-hidden
-          className="border-r pr-3 text-right font-mono text-xs leading-6 text-muted-foreground num"
-        >
-          {clockLabel(section.atMs)}
-        </span>
-        <div className="flex min-w-0 flex-col pb-3.5 pl-4">
-          {text !== null ? (
-            <MessageResponse
-              data-slot="turn-text"
-              className="text-sm leading-6 wrap-break-word text-foreground/90"
-              text={text.step.text}
-              streaming={text.step.status === "running"}
-            />
-          ) : (
-            !thinks && (
-              <p className="text-sm leading-6 text-muted-foreground">
-                {first ? "Started" : "Continued"}
-              </p>
-            )
-          )}
-          {thinks && (
-            <span className="flex items-center gap-2 text-sm leading-6 text-muted-foreground">
-              <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin" />
-              <ThinkingLabel since={thinking?.openedAt ?? null} />
-            </span>
-          )}
-          {(section.calls.length > 0 || thoughts) && (
-            <Fold section={section} context={context} />
-          )}
-          {pinned.length > 0 && (
-            <div className="flex flex-col gap-0.5 pt-0.5">
-              {pinned.map((call) => (
-                <PinnedCall key={call.group.id} call={call} context={context} />
-              ))}
-            </div>
-          )}
-          {failedTurn?.kind === "call" && (
-            <RetryPart call={failedTurn.call} context={context} />
-          )}
-        </div>
-      </div>
+        {text !== null ? (
+          <MessageResponse
+            data-slot="turn-text"
+            className="text-sm leading-6 wrap-break-word text-foreground/90"
+            text={text.step.text}
+            streaming={text.step.status === "running"}
+          />
+        ) : (
+          <SectionLine first={first} />
+        )}
+        {(section.calls.length > 0 || thoughts) && (
+          <Fold section={section} context={context} />
+        )}
+        {pinned.length > 0 && (
+          <div className="flex flex-col gap-0.5 pt-0.5">
+            {pinned.map((call) => (
+              <PinnedCall key={call.group.id} call={call} context={context} />
+            ))}
+          </div>
+        )}
+        {failedTurn?.kind === "call" && (
+          <RetryPart call={failedTurn.call} context={context} />
+        )}
+        {live !== null && <LiveSlot activity={live} context={context} />}
+      </SectionFrame>
     </MessageScrollerItem>
+  )
+}
+
+/* ------------------------------------------------------------------
+   The live slot
+------------------------------------------------------------------ */
+
+/**
+ * What the run does now: the model thinks, or a call runs. `since` is when
+ * the thinking started, on the service clock.
+ */
+type LiveActivity =
+  | { kind: "thinking"; since: number | null }
+  | { kind: "call"; call: OutlineCall }
+
+/**
+ * The live activity of the run, from the newest section. A thought or a
+ * call that runs there comes first, the newest one. A call with a card is
+ * not live work: it waits for the owner, pinned with its card. With none,
+ * the run shows `between`: the model thinks between two steps, or nothing.
+ */
+function liveActivity(
+  outline: Outline,
+  context: Pick<Context, "cards">,
+  between: LiveActivity | null,
+): LiveActivity | null {
+  const entries = outline.sections.at(-1)?.entries ?? []
+  for (const entry of entries.toReversed()) {
+    if (entry.kind === "thinking") {
+      if (entry.step.status === "running") {
+        return { kind: "thinking", since: entry.step.openedAt }
+      }
+      continue
+    }
+    const { call } = entry
+    if (call.step.status === "running" && !context.cards.has(call.step.step)) {
+      return { kind: "call", call }
+    }
+  }
+  return between
+}
+
+/**
+ * The one place of the live activity: the last line of the timeline. It
+ * keeps one height, one indent and one icon column for thinking and for a
+ * call, so only the icon and the text change when one turns into the
+ * other.
+ */
+function LiveSlot({
+  activity,
+  context,
+}: {
+  activity: LiveActivity
+  context: Context
+}) {
+  return (
+    <div
+      data-slot="live-slot"
+      data-kind={activity.kind}
+      className="flex min-h-6 flex-col pt-0.5"
+    >
+      {activity.kind === "thinking" ? (
+        <ThinkingRow since={activity.since} />
+      ) : (
+        // The key gives each call its own row state, so an open row does not
+        // carry over to the next call.
+        <PinnedCall
+          key={activity.call.group.id}
+          call={activity.call}
+          context={context}
+        />
+      )}
+    </div>
+  )
+}
+
+/**
+ * "Thinking 4s", in the shape of the line of a call (`ToolHeader`): the
+ * same height, the same inset and an icon column of the same width.
+ */
+function ThinkingRow({ since }: { since: number | null }) {
+  return (
+    <div className="-ml-1.5 flex min-h-6 items-center gap-2 px-1.5 text-sm text-muted-foreground">
+      <span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-3.5">
+        <LoaderCircleIcon
+          aria-hidden
+          className="animate-spin motion-reduce:animate-none"
+        />
+      </span>
+      <ThinkingLabel since={since} />
+    </div>
   )
 }
 
@@ -837,7 +965,10 @@ function CallRow({
         icon
         inSheet={opensInSheet(call.group)}
         recovered={call.recovered}
-        durationMs={call.ms}
+        // The execution only, as the live timer counted it, so the time
+        // does not jump when the call ends. 0 while it runs: the live
+        // timer of PinnedCall shows that time.
+        durationMs={call.runMs}
         {...look}
         note={
           look.note !== undefined && waited !== undefined
@@ -883,15 +1014,21 @@ function PinnedCall({
       </div>
     )
   }
-  if (step.status === "running") {
+  // One state per row (spec rule 4). While the model writes the input, the
+  // call has not started, so the row shows no timer. The timer starts at
+  // `callStartedAt`, when the command starts to run, and never restarts.
+  const phase = callPhase(step)
+  if (phase !== "finished") {
     return (
       <CallRow
         call={call}
         context={context}
         after={
-          <span className="text-live num">
-            <LiveDuration startedAt={step.callStartedAt ?? step.startedAt} />
-          </span>
+          phase === "running" && step.callStartedAt !== null ? (
+            <span className="text-live num">
+              <LiveDuration startedAt={step.callStartedAt} />
+            </span>
+          ) : undefined
         }
       />
     )
