@@ -126,6 +126,8 @@ const agentRoute = createRoute({
         queryClient.ensureInfiniteQueryData(
           threadFeedQuery(feedQueryOf(readFeedDisplay(), agentId), agentId),
         ),
+      // The diagram draws from the agent. Only its last-run chip waits.
+      diagram: () => undefined,
       settings: () => undefined,
       store: () => queryClient.ensureQueryData(storeQuery(agentId)),
       source: () => queryClient.ensureQueryData(sourceQuery(agentId)),

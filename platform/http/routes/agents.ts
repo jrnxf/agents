@@ -17,6 +17,7 @@ import {
 } from "../../define"
 import { defaultMaxUsd } from "../../define/agent"
 import { hasTicketsTrigger } from "../../define/triggers"
+import { diagramModel } from "../../diagram/model"
 import { modelsByStrength } from "../../model-pick/step-up"
 import { workspaceBranchPattern } from "../../runs/workspace"
 import { sandboxDefaults } from "../../sandbox/defaults"
@@ -37,6 +38,7 @@ import type {
   ApiTrigger,
   ApiWorkspace,
   ApiStoreEntry,
+  DiagramModel,
   StoreDeleteResponse,
   StoreResponse,
   StoreSetResponse,
@@ -173,6 +175,17 @@ function toApiWorkspace(
   }
 }
 
+// The model reads the JSON schema of the result, so each agent builds it once.
+const diagrams = new WeakMap<Agent, DiagramModel>()
+
+function diagramOf(agent: Agent): DiagramModel {
+  const known = diagrams.get(agent)
+  if (known) return known
+  const model = diagramModel(agent)
+  diagrams.set(agent, model)
+  return model
+}
+
 function toApiAgent(
   agent: Agent,
   file: string,
@@ -204,6 +217,7 @@ function toApiAgent(
       maxMinutes: agent.limits.maxMinutes,
     },
     workspace: toApiWorkspace(agent, facts),
+    diagram: diagramOf(agent),
     ...(missingEnv.length > 0 && { missingEnv: [...missingEnv] }),
   }
   return agent.pool === "plan"

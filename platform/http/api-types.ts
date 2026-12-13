@@ -11,6 +11,7 @@ import type {
 } from "@jrnxf/agents/chat/protocol"
 
 import type { Effort } from "../define/run-model"
+import type { DiagramModel } from "../diagram/types"
 
 // The effort of a run (interactive session spec 5.6). None: `claude` picks
 // its default, "medium" in 2.1.332.
@@ -144,7 +145,12 @@ type ApiAgentBase = {
   // Set when a tool of the agent requires an env variable that is not set.
   // The agent is then broken, and no run of it starts.
   missingEnv?: string[]
+  // What the Diagram tab draws: the boxes and their rows, from the
+  // definition. platform/diagram lays them out.
+  diagram: DiagramModel
 }
+
+export type { DiagramModel }
 
 // What the sandbox of a run reaches (M4 6.15). `none`: nothing. `limited`:
 // the package registries and GitHub downloads. `full`: any public host.
@@ -973,6 +979,33 @@ export type StoreSetResponse = { entry: ApiStoreEntry }
 // DELETE /api/agents/:id/store (spec 5.14). The same check as a set.
 export type StoreDeleteRequest = { key: string; expectedUpdatedAt: string }
 export type StoreDeleteResponse = { key: string }
+
+// A pool whose credential the model API refused (credential health spec
+// 4.7). Only an open pause is an ApiCredentialPause.
+export type ApiCredentialPause = {
+  pool: "plan" | "api"
+  /** The env key that holds the credential. */
+  variable: "CLAUDE_CODE_OAUTH_TOKEN" | "ANTHROPIC_API_KEY"
+  pausedAt: string
+  status: number
+  runId: string | null
+  /** The runs that wait for the pool: queued or paused. */
+  waiting: { runs: number; agents: string[] }
+  checkedAt: string | null
+  /** The HTTP status of the last check, "error" or "missing". */
+  checkResult: string | null
+}
+
+// GET /api/credentials: the open pauses only.
+export type CredentialsResponse = { pools: ApiCredentialPause[] }
+
+// POST /api/credentials/:pool/check: the state of the pool after the check.
+// `pause` is null when the pool runs. `result` is null when no check ran,
+// as the pool was not paused.
+export type CredentialCheckResponse = {
+  pause: ApiCredentialPause | null
+  result: string | null
+}
 
 export type UsageResponse = {
   plan: {

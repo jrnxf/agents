@@ -1,6 +1,6 @@
 {
   "name": "@jrnxf/agents",
-  "version": "0.1.0-pre.22",
+  "version": "0.1.0-pre.24",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -68,6 +68,11 @@
       "agents-source": "./chat/server/index.ts",
       "types": "./dist/types/chat/server/index.d.ts",
       "default": "./chat/server/index.ts"
+    },
+    "./diagram": {
+      "agents-source": "./platform/diagram/index.ts",
+      "types": "./dist/types/platform/diagram/index.d.ts",
+      "default": "./platform/diagram/index.ts"
     }
   },
   "scripts": {

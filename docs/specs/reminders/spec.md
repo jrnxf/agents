@@ -24,7 +24,7 @@ Three uses drive the design:
 
 ## 2. Facts
 
-Read on 2026-12-11, on `main` at `f106f154`.
+Read on 2026-12-11, on `main` at `c6c87bc1`.
 
 1. A live run is one `claude` child process (SPEC 5.1). `LIVE_RUN_LIMIT` defaults to 4, at most 9 (`platform/config.ts`). A run that waits would hold one of these slots.
 2. The queue is graphile-worker 0.18.0 (`package.json`). `platform/triggers/queue.ts` starts it with one worker and a task list: `schedule`, the ticket propose task and the ticket dispatch task. No code calls `addJob` or `quickAddJob`.

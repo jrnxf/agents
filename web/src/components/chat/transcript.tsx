@@ -10,7 +10,7 @@ import {
 import { LoaderCircleIcon } from "lucide-react"
 import * as React from "react"
 
-import { AgentMessage, type TurnFailure } from "./agent-message"
+import { AgentMessage, replyEnded, type TurnFailure } from "./agent-message"
 import { CallSheetProvider } from "./call-sheet"
 import { MarkerRow } from "./markers"
 import { SkillChip } from "./skill-chip"
@@ -61,6 +61,15 @@ export type Renderers<I extends ChatItem> = {
   >
 }
 
+/**
+ * What the host shows above an ended reply, as the pull request of the run.
+ * The items that it takes right after the reply show there, and not as rows.
+ */
+export type Receipt<I extends ChatItem> = {
+  takes(item: I): boolean
+  render(args: { turns: readonly ReplyTurn[]; items: I[] }): React.ReactNode
+}
+
 /** How the host shows the files of a message. */
 export type FileParts = {
   /** Where the browser loads the file. Null: an image shows as a file chip. */
@@ -79,7 +88,14 @@ const NO_SKILLS: ReadonlySet<string> = new Set()
  */
 type Row<I extends ChatItem> =
   | { type: "item"; id: string; item: I }
-  | { type: "reply"; id: string; turns: ReplyTurn[]; past: boolean }
+  | {
+      type: "reply"
+      id: string
+      turns: ReplyTurn[]
+      past: boolean
+      /** The items of the host that its receipt shows. */
+      taken: I[]
+    }
 
 function isTurn(item: ChatItem): item is TurnItem {
   return item.type === "turn"
@@ -100,9 +116,43 @@ function rowsOf<I extends ChatItem>(items: readonly I[]): Row<I>[] {
     if (last?.type === "reply" && last.past === past) last.turns.push(turn)
     // The id of the first turn stays while the run goes on.
     else
-      rows.push({ type: "reply", id: `reply-${item.id}`, turns: [turn], past })
+      rows.push({
+        type: "reply",
+        id: `reply-${item.id}`,
+        turns: [turn],
+        past,
+        taken: [],
+      })
   }
   return rows
+}
+
+/**
+ * Moves the items that a receipt takes into the ended reply before them.
+ * A reply that runs or waits keeps them as rows, as the work shows first.
+ */
+function withReceipts<I extends ChatItem>(
+  rows: Row<I>[],
+  receipt: Receipt<I> | undefined,
+  ended: (row: Extract<Row<I>, { type: "reply" }>) => boolean,
+): Row<I>[] {
+  if (receipt === undefined) return rows
+  const out: Row<I>[] = []
+  let reply: Extract<Row<I>, { type: "reply" }> | null = null
+  for (const row of rows) {
+    if (row.type === "reply") {
+      reply = ended(row) ? { ...row, taken: [] } : null
+      out.push(reply ?? row)
+      continue
+    }
+    if (reply !== null && receipt.takes(row.item)) {
+      reply.taken.push(row.item)
+      continue
+    }
+    reply = null
+    out.push(row)
+  }
+  return out
 }
 
 /**
@@ -234,6 +284,7 @@ export function Transcript<I extends ChatItem>({
   thinkingSince,
   active,
   registerAnchor,
+  receipt,
   tail,
   outgoing,
   label = "Transcript",
@@ -258,6 +309,8 @@ export function Transcript<I extends ChatItem>({
   active: boolean
   /** Receives the buttons of each item that has some, for a pinned bar. */
   registerAnchor?: RegisterAnchor
+  /** What shows above an ended reply, from the items after it. */
+  receipt?: Receipt<I>
   /**
    * What shows after the turns, as the hold of a queued run. A failure of a
    * run is an item of the host, with its renderer, so it keeps its place
@@ -270,17 +323,27 @@ export function Transcript<I extends ChatItem>({
   label?: string
   className?: string
 }) {
-  const rows = rowsOf(items)
+  const grouped = rowsOf(items)
   // The next turn joins the last reply of this run, even when the pull
   // request card of the run sits after it. A message of the owner after
   // that reply starts a new one.
-  const at = rows.findLastIndex(
+  const at = grouped.findLastIndex(
     (row) =>
       (row.type === "reply" && !row.past) ||
       (row.type === "item" && row.item.type === "user"),
   )
-  const last = rows[at]?.type === "reply" ? rows[at] : undefined
+  const lastRow = grouped[at]
+  const last = lastRow?.type === "reply" ? lastRow : undefined
   const thinkingAlone = thinking && last === undefined
+  const rows = withReceipts(grouped, receipt, (row) =>
+    row.past
+      ? replyEnded(row.turns, false, false)
+      : replyEnded(row.turns, thinking && row.id === last?.id, active),
+  )
+  const receiptOf = (row: Extract<Row<I>, { type: "reply" }>) =>
+    receipt !== undefined && row.taken.length > 0
+      ? receipt.render({ turns: row.turns, items: row.taken })
+      : undefined
   return (
     <Conversation className={cn("@container/tr", className)}>
       <ConversationContent label={label}>
@@ -305,6 +368,7 @@ export function Transcript<I extends ChatItem>({
                   thinking={false}
                   active={false}
                   registerAnchor={NO_ANCHOR}
+                  receipt={receiptOf(row)}
                 />
               </CallSheetProvider>
             ) : (
@@ -312,10 +376,11 @@ export function Transcript<I extends ChatItem>({
                 turns={row.turns}
                 cards={cards}
                 failure={failure}
-                thinking={thinking && row === last}
+                thinking={thinking && row.id === last?.id}
                 thinkingSince={thinkingSince}
                 active={active}
                 registerAnchor={registerAnchor}
+                receipt={receiptOf(row)}
               />
             )}
           </ConversationItem>

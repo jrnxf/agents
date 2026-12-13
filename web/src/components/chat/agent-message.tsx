@@ -1,25 +1,40 @@
 import {
+  buildOutline,
+  clockLabel,
+  foldLine,
+  formatDuration,
   formatStepDuration,
   replyOf,
+  shortPath,
   type ApprovalCardState,
-  type CallGroup,
+  type FoldPart,
+  type Outline,
+  type OutlineCall,
+  type OutlineChapter,
+  type OutlineSection,
+  type OutlineTask,
   type ReplyTurn,
   type Turn,
 } from "@jrnxf/agents/chat/client"
-import { CircleXIcon, HistoryIcon, LoaderCircleIcon } from "lucide-react"
+import {
+  ChevronRightIcon,
+  CircleCheckIcon,
+  CircleDashedIcon,
+  CircleIcon,
+  LoaderCircleIcon,
+} from "lucide-react"
 import * as React from "react"
 
 import { useAnchorRef, type AnchorRef, type RegisterAnchor } from "./anchors"
 import { ApprovalCard, AnswerError } from "./approval-card"
 import { opensInSheet } from "./call-sheet"
-import { ChatTool, groupIcon } from "./chat-tool"
+import { ChatTool } from "./chat-tool"
 import { CopyAction } from "./copy-action"
+import { LiveDuration } from "./steps"
 import {
   ChainOfThought,
   ChainOfThoughtContent,
   ChainOfThoughtHeader,
-  ChainOfThoughtStep,
-  ChainOfThoughtSteps,
 } from "@/components/ai/chain-of-thought"
 import {
   Message,
@@ -34,7 +49,9 @@ import {
 } from "@/components/ai/reasoning"
 import { Shimmer } from "@/components/ai/shimmer"
 import { ThinkingLabel } from "@/components/ai/thinking"
+import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
+import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
 import { cn } from "@/lib/utils"
 
 import type { StreamStep } from "@jrnxf/agents/chat/client"
@@ -55,6 +72,42 @@ export type TurnFailure = {
    */
   after(step: StreamStep, anchorRef: AnchorRef): React.ReactNode
 }
+
+/** What the timeline needs from the reply around it. */
+type Context = {
+  cards: ReadonlyMap<number, ApprovalCardState>
+  failure: TurnFailure | null
+  registerAnchor?: RegisterAnchor
+  /** The longest call of the work, for the time bars. */
+  longestMs: number
+  folder: string | null
+}
+
+/* ------------------------------------------------------------------
+   Clock
+------------------------------------------------------------------ */
+
+/**
+ * The time now on the service clock. It ticks each second while the reply
+ * is live, and stays still once it ended.
+ */
+function useServiceNow(live: boolean): number {
+  const offset = React.use(ClockOffsetContext)
+  const [now, setNow] = React.useState(() => Date.now())
+  React.useEffect(() => {
+    if (!live) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [live])
+  return now + offset
+}
+
+/** "4m 21s", "37s": the time of a chapter or a wait. */
+const span = (ms: number) => formatDuration(ms / 1000)
+
+/* ------------------------------------------------------------------
+   The reply
+------------------------------------------------------------------ */
 
 /**
  * The turn of the model as an item of the scroller, so the pinned bar can
@@ -92,187 +145,53 @@ function writes(turn: Turn): boolean {
   return turn.steps.some((s) => s.kind === "text" && s.status === "running")
 }
 
-/** What the model wrote, as it writes it. */
-function TurnText({ turn, className }: { turn: Turn; className?: string }) {
-  const streaming = writes(turn)
-  return (
-    <MessageResponse
-      data-slot="turn-text"
-      className={className}
-      text={turn.text}
-      streaming={streaming}
-    />
-  )
+/**
+ * The first paragraph of a long summary, and the rest. A text of one
+ * paragraph has no rest.
+ */
+function firstParagraph(text: string): { head: string; more: boolean } {
+  const trimmed = text.trim()
+  const cut = trimmed.search(/\n\s*\n/)
+  return cut === -1
+    ? { head: trimmed, more: false }
+    : { head: trimmed.slice(0, cut), more: true }
 }
 
-/** A call of the turn, as a step of the timeline. */
-function CallStep({
-  turn,
-  group,
-  cards,
-  failedStep,
-  failure,
-  registerAnchor,
+/**
+ * The text of the reply. A summary at the end of a long run shows its first
+ * paragraph, and opens to the whole of it.
+ */
+function ReplyText({
+  text,
+  streaming = false,
+  clamp,
 }: {
-  turn: Turn
-  group: CallGroup
-  cards: ReadonlyMap<number, ApprovalCardState>
-  failedStep: number | null
-  failure: TurnFailure | null
-  registerAnchor?: RegisterAnchor
+  text: string
+  streaming?: boolean
+  clamp: boolean
 }) {
-  const [step] = group.steps
-  const single = group.steps.length === 1 ? step : undefined
-  const anchorRef = useAnchorRef(
-    registerAnchor,
-    `${turn.id}#${single?.step ?? "calls"}`,
-  )
-  if (step === undefined) return null
-  const atCall =
-    single !== undefined && single.step === failedStep && failure !== null
-      ? failure.call(single)
-      : null
-  const card = single !== undefined && cards.has(single.step)
-  const errored = group.errors > 0
-  if (single !== undefined && card) {
-    // The card takes the full width of the reply, so a phone keeps room
-    // for its fields and buttons.
-    return (
-      <div data-slot="step" data-step={single.step} className="pb-2.5">
-        <ApprovalCard step={single} anchorRef={anchorRef} />
-        {single.approval?.id != null && (
-          <AnswerError approvalId={single.approval.id} />
-        )}
-      </div>
-    )
-  }
+  const [full, setFull] = React.useState(false)
+  const { head, more } = firstParagraph(text)
+  const short = clamp && more && !full
   return (
-    <ChainOfThoughtStep
-      status={group.running > 0 ? "active" : "complete"}
-      icon={
-        errored ? (
-          <CircleXIcon className="text-destructive" />
-        ) : (
-          groupIcon(group)
-        )
-      }
-    >
-      {single === undefined ? (
-        <ChatTool
-          group={group}
-          failureMessage={null}
-          inSheet={opensInSheet(group)}
+    <>
+      <MessageContent>
+        <MessageResponse
+          data-slot="turn-text"
+          text={short ? head : text}
+          streaming={streaming}
         />
-      ) : (
-        <div data-slot="step" data-step={single.step}>
-          <ChatTool
-            group={group}
-            failureMessage={atCall?.error ?? null}
-            inSheet={opensInSheet(group)}
-          />
-          {atCall?.below}
-          {single.approval?.id != null && (
-            <AnswerError approvalId={single.approval.id} />
-          )}
-        </div>
-      )}
-    </ChainOfThoughtStep>
-  )
-}
-
-/** When the turn began, on the service clock. */
-function turnStart(turn: ReplyTurn["turn"]): number | null {
-  const [first] = turn.steps
-  return first === undefined ? null : (first.openedAt ?? first.startedAt)
-}
-
-/** When the thinking of the turn that runs now began. */
-function thinkStart(turn: ReplyTurn["turn"]): number | null {
-  const step = turn.steps.find(
-    (s) => s.kind === "thinking" && s.status === "running",
-  )
-  return step === undefined ? null : (step.openedAt ?? step.startedAt)
-}
-
-/** One turn in the timeline: its thinking, its text, then its calls. */
-function TimelineTurn({
-  item,
-  cards,
-  failure,
-  registerAnchor,
-}: {
-  item: ReplyTurn
-  cards: ReadonlyMap<number, ApprovalCardState>
-  failure: TurnFailure | null
-  registerAnchor?: RegisterAnchor
-}) {
-  const { turn, failedStep } = item
-  const reused = turn.steps.length > 0 && turn.steps.every((s) => s.reused)
-  const thinks = turn.steps.some(
-    (s) => s.kind === "thinking" && s.status === "running",
-  )
-  const empty = turn.text === "" && turn.calls.length === 0
-  const failedAt =
-    failedStep === null
-      ? undefined
-      : turn.steps.find((s) => s.step === failedStep)
-  const retryRef = useAnchorRef(registerAnchor, `${turn.id}#retry`)
-  return (
-    <TurnItem turn={turn} className="group/steps">
-      {reused && (
-        <ChainOfThoughtStep icon={<HistoryIcon />}>
-          <h4 className="text-sm leading-6 font-normal text-muted-foreground">
-            {turn.title}
-          </h4>
-        </ChainOfThoughtStep>
-      )}
-      {(turn.thinking !== "" || thinks) && (
-        <ChainOfThoughtStep
-          status={thinks ? "active" : "complete"}
-          icon={
-            thinks ? <LoaderCircleIcon className="animate-spin" /> : undefined
-          }
+      </MessageContent>
+      {clamp && more && (
+        <button
+          type="button"
+          onClick={() => setFull((value) => !value)}
+          className="-mx-1.5 -mt-1 w-fit rounded-md px-1.5 text-ui leading-6 text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
         >
-          <Reasoning isStreaming={thinks} startedAt={thinkStart(turn)}>
-            <ReasoningTrigger />
-            <ReasoningContent>{turn.thinking}</ReasoningContent>
-          </Reasoning>
-        </ChainOfThoughtStep>
+          {full ? "Show less" : "Show the full summary"}
+        </button>
       )}
-      {turn.text !== "" || writes(turn) ? (
-        <ChainOfThoughtStep status="active">
-          <TurnText
-            turn={turn}
-            className="text-sm leading-6 wrap-break-word text-foreground/90"
-          />
-        </ChainOfThoughtStep>
-      ) : (
-        empty &&
-        turn.live &&
-        !thinks && (
-          <ChainOfThoughtStep
-            status="active"
-            icon={<LoaderCircleIcon className="animate-spin" />}
-          >
-            <ThinkingLabel since={turnStart(turn)} />
-          </ChainOfThoughtStep>
-        )
-      )}
-      {turn.calls.map((group) => (
-        <CallStep
-          key={group.id}
-          turn={turn}
-          group={group}
-          cards={cards}
-          failedStep={failedStep}
-          failure={failedStep === null ? null : failure}
-          registerAnchor={registerAnchor}
-        />
-      ))}
-      {failure !== null &&
-        failedAt !== undefined &&
-        failure.after(failedAt, retryRef)}
-    </TurnItem>
+    </>
   )
 }
 
@@ -282,21 +201,38 @@ function workedFor(turns: readonly ReplyTurn[]): string {
   return ms > 0 ? `Worked for ${formatStepDuration(ms)}` : "Worked"
 }
 
-function callCount(turns: readonly ReplyTurn[]): string | null {
-  const count = turns.reduce(
-    (sum, t) => sum + t.turn.calls.reduce((n, g) => n + g.steps.length, 0),
-    0,
-  )
-  if (count === 0) return null
-  return count === 1 ? "1 call" : `${count} calls`
+function count(n: number, one: string, many: string): string {
+  return n === 1 ? `1 ${one}` : `${n} ${many}`
+}
+
+/** "142 calls · 4 chapters": what the line of the work counts. */
+function workMeta(outline: Outline): string | null {
+  const parts = [
+    outline.calls > 0 ? count(outline.calls, "call", "calls") : null,
+    outline.chapters !== null && outline.chapters.length > 1
+      ? count(outline.chapters.length, "chapter", "chapters")
+      : null,
+  ].filter((part) => part !== null)
+  return parts.length === 0 ? null : parts.join(" · ")
+}
+
+/** The reply has ended: no turn runs, and the run waits for nothing. */
+export function replyEnded(
+  turns: readonly ReplyTurn[],
+  thinking: boolean,
+  active: boolean,
+): boolean {
+  const live = thinking || turns.some((t) => t.turn.live)
+  return !live && !active && replyOf(turns, thinking).reply !== null
 }
 
 /**
- * The reply of the agent to one message: the work as a line that opens to a
- * timeline, then the text of the reply. The timeline is open for the whole
- * of a live run, and when it holds a card or the failure, so the owner sees
- * the step that needs them. It closes once, when the run ends, to one line.
- * It never closes between two turns of a live run.
+ * The reply of the agent to one message. While it runs, the work shows open
+ * as a timeline: chapters when the agent keeps a task list, else the lines
+ * of the model with their calls folded under each one. Once the run ends,
+ * the receipt of the host and the reply come first, and the work closes to
+ * one line under them. The work stays open when it holds a card or the
+ * failure, so the owner sees the step that needs them.
  */
 export function AgentMessage({
   turns,
@@ -306,6 +242,7 @@ export function AgentMessage({
   thinkingSince = null,
   active,
   registerAnchor,
+  receipt,
 }: {
   turns: readonly ReplyTurn[]
   /** The calls of a waiting run that show an approval card, by step. */
@@ -319,21 +256,66 @@ export function AgentMessage({
   active: boolean
   /** Receives the buttons of each card and of the retry, for the pinned bar. */
   registerAnchor?: RegisterAnchor
+  /** What the run made, such as its pull request, above an ended reply. */
+  receipt?: React.ReactNode
 }) {
   const { work, reply } = replyOf(turns, thinking)
   const failed = turns.some((t) => t.failedStep !== null)
   const live = thinking || turns.some((t) => t.turn.live)
+  const now = useServiceNow(live || active)
+  const outline = buildOutline({ turns: work, now, live: live || active })
   const holdsCard = work.some((t) =>
     t.turn.steps.some((s) => cards.get(s.step) === "open"),
   )
   const [toggled, setToggled] = React.useState<boolean>()
   const open = toggled ?? (active || live || holdsCard || failed)
-  const calls = callCount(work)
+  const ended = reply !== null && !live && !active
+  const context: Context = {
+    cards,
+    failure,
+    registerAnchor,
+    longestMs: outline.longestMs,
+    folder: outline.folder,
+  }
+  const replyPart = reply !== null && (
+    <>
+      {reply.kind === "turn" ? (
+        <TurnItem turn={reply.item.turn}>
+          {reply.item.turn.thinking !== "" && (
+            <Reasoning isStreaming={false} className="mb-2">
+              <ReasoningTrigger />
+              <ReasoningContent>{reply.item.turn.thinking}</ReasoningContent>
+            </Reasoning>
+          )}
+          <ReplyText
+            text={reply.item.turn.text}
+            streaming={writes(reply.item.turn)}
+            clamp={ended && (receipt != null || outline.chapters !== null)}
+          />
+        </TurnItem>
+      ) : (
+        <ReplyText
+          text={reply.text}
+          clamp={ended && (receipt != null || outline.chapters !== null)}
+        />
+      )}
+      {ended && (
+        <MessageActions>
+          <CopyAction
+            text={reply.kind === "turn" ? reply.item.turn.text : reply.text}
+            label="Copy the reply"
+          />
+        </MessageActions>
+      )}
+    </>
+  )
   return (
     <Message from="assistant" data-slot="agent-message">
+      {ended && receipt}
+      {ended && replyPart}
       {(work.length > 0 || thinking) && (
         <ChainOfThought open={open} onOpenChange={setToggled}>
-          <ChainOfThoughtHeader meta={calls}>
+          <ChainOfThoughtHeader meta={workMeta(outline)}>
             {holdsCard ? (
               "Waiting for your answer"
             ) : active || live ? (
@@ -342,55 +324,588 @@ export function AgentMessage({
               workedFor(turns)
             )}
           </ChainOfThoughtHeader>
-          <ChainOfThoughtContent>
-            {work.map((item) => (
-              <TimelineTurn
-                key={item.turn.id}
-                item={item}
-                cards={cards}
-                failure={failure}
-                registerAnchor={registerAnchor}
-              />
-            ))}
+          <ChainOfThoughtContent className="pt-3">
+            <Timeline outline={outline} context={context} />
             {thinking && (
-              <ChainOfThoughtSteps>
-                <ChainOfThoughtStep
-                  status="active"
-                  icon={<LoaderCircleIcon className="animate-spin" />}
-                >
-                  <ThinkingLabel since={thinkingSince} />
-                </ChainOfThoughtStep>
-              </ChainOfThoughtSteps>
+              <span className="flex items-center gap-2 pl-17 text-sm leading-6 text-muted-foreground">
+                <LoaderCircleIcon
+                  aria-hidden
+                  className="size-3.5 animate-spin"
+                />
+                <ThinkingLabel since={thinkingSince} />
+              </span>
             )}
           </ChainOfThoughtContent>
         </ChainOfThought>
       )}
-      {reply?.kind === "turn" && (
-        <TurnItem turn={reply.item.turn}>
-          {reply.item.turn.thinking !== "" && (
-            <Reasoning isStreaming={false} className="mb-2">
-              <ReasoningTrigger />
-              <ReasoningContent>{reply.item.turn.thinking}</ReasoningContent>
-            </Reasoning>
-          )}
-          <MessageContent>
-            <TurnText turn={reply.item.turn} />
-          </MessageContent>
-        </TurnItem>
-      )}
-      {reply?.kind === "result" && (
-        <MessageContent>
-          <MessageResponse data-slot="turn-text" text={reply.text} />
-        </MessageContent>
-      )}
-      {reply !== null && !live && !active && (
-        <MessageActions>
-          <CopyAction
-            text={reply.kind === "turn" ? reply.item.turn.text : reply.text}
-            label="Copy the reply"
-          />
-        </MessageActions>
-      )}
+      {!ended && replyPart}
     </Message>
+  )
+}
+
+/* ------------------------------------------------------------------
+   The timeline
+------------------------------------------------------------------ */
+
+/**
+ * The turn that each section stands for in the scroller: the last turn whose
+ * steps end in it. The pinned bar jumps to the turn of a card or a failure,
+ * and those are in the last turn.
+ */
+function scrollIds(sections: readonly OutlineSection[]): Map<string, Turn> {
+  const lastOf = new Map<string, { turn: Turn; section: string }>()
+  for (const section of sections) {
+    const turns = [
+      section.text?.turn,
+      ...section.entries.map((e) => (e.kind === "call" ? e.call.turn : e.turn)),
+    ]
+    for (const turn of turns) {
+      if (turn !== undefined) lastOf.set(turn.id, { turn, section: section.id })
+    }
+  }
+  const bySection = new Map<string, Turn>()
+  for (const { turn, section } of lastOf.values()) {
+    const held = bySection.get(section)
+    if (held === undefined || held.index < turn.index) {
+      bySection.set(section, turn)
+    }
+  }
+  return bySection
+}
+
+function Timeline({
+  outline,
+  context,
+}: {
+  outline: Outline
+  context: Context
+}) {
+  const ids = scrollIds(outline.sections)
+  const sections = (list: readonly OutlineSection[]) =>
+    list.map((section) => (
+      <Section
+        key={section.id}
+        section={section}
+        first={section === outline.sections[0]}
+        scrollTurn={ids.get(section.id)}
+        context={context}
+      />
+    ))
+  if (outline.chapters === null) {
+    return <div className="flex flex-col">{sections(outline.sections)}</div>
+  }
+  return (
+    <div data-slot="chapters" className="flex flex-col">
+      {outline.chapters.map((chapter, index) => (
+        <Chapter
+          key={chapter.id}
+          chapter={chapter}
+          number={index + 1}
+          totalMs={outline.totalMs}
+          context={context}
+        >
+          {sections(chapter.sections)}
+        </Chapter>
+      ))}
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------
+   Chapters
+------------------------------------------------------------------ */
+
+function TaskIcon({ task }: { task: OutlineTask }) {
+  if (task.status === "completed") {
+    return <CircleCheckIcon aria-hidden className="size-3.5 text-pass" />
+  }
+  if (task.status === "in_progress") {
+    return (
+      <CircleDashedIcon
+        aria-hidden
+        className="size-3.5 animate-spin text-muted-foreground motion-reduce:animate-none"
+      />
+    )
+  }
+  return <CircleIcon aria-hidden className="size-3.5 text-muted-foreground" />
+}
+
+/** The call needs the owner, or the run failed at it. */
+function holdsOwner(section: OutlineSection, context: Context): boolean {
+  return section.entries.some(
+    (e) =>
+      e.kind === "call" &&
+      (context.cards.get(e.call.step.step) === "open" ||
+        isFailed(e.call, context)),
+  )
+}
+
+/**
+ * One chapter of the work: the tasks that it finished, its time and its
+ * calls, then its sections. The chapter that runs now is open, and closes
+ * when the next one starts.
+ */
+function Chapter({
+  chapter,
+  number,
+  totalMs,
+  context,
+  children,
+}: {
+  chapter: OutlineChapter
+  number: number
+  totalMs: number
+  context: Context
+  children: React.ReactNode
+}) {
+  const holds = chapter.sections.some((s) => holdsOwner(s, context))
+  const [toggled, setToggled] = React.useState<boolean>()
+  const open = toggled ?? (chapter.active || holds)
+  const share = totalMs > 0 ? Math.min(1, chapter.durationMs / totalMs) : 0
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setToggled}
+      render={
+        <div
+          data-slot="chapter"
+          className="border-b py-3 first:pt-0 last:border-b-0 last:pb-0"
+        />
+      }
+    >
+      <div className="flex gap-3">
+        <span
+          aria-hidden
+          className="mt-px flex size-[1.375rem] shrink-0 items-center justify-center rounded-full border text-xs text-muted-foreground num"
+        >
+          {number}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <CollapsibleTrigger
+            render={
+              // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
+              <button
+                type="button"
+                data-slot="chapter-header"
+                className="group/chapter -mx-1.5 flex w-fit max-w-full items-center gap-1 rounded-md px-1.5 text-left text-sm leading-6 font-semibold outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+              />
+            }
+          >
+            <span className="min-w-0 truncate">{chapter.title}</span>
+            <ChevronRightIcon
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-data-[panel-open]/chapter:rotate-90"
+            />
+          </CollapsibleTrigger>
+          <p className="text-xs leading-5 text-muted-foreground num">
+            {chapterMeta(chapter)}
+          </p>
+          <div
+            aria-hidden
+            className="mt-1.5 h-1 w-full max-w-[22.5rem] overflow-hidden rounded-full bg-track"
+          >
+            <div
+              className="h-full w-(--share) rounded-full bg-muted-foreground/45"
+              style={
+                {
+                  "--share": `${Math.max(1.5, share * 100)}%`,
+                } as React.CSSProperties
+              }
+            />
+          </div>
+          {chapter.tasks.length > 0 && (
+            <ul className="mt-2 flex flex-col gap-0.5">
+              {chapter.tasks.map((task) => (
+                <li
+                  key={task.id}
+                  className="flex items-center gap-1.5 text-ui leading-5"
+                >
+                  <TaskIcon task={task} />
+                  <span className="min-w-0">{task.subject}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+      <ChainOfThoughtContent className="pt-4 pb-0 pl-6">
+        {children}
+      </ChainOfThoughtContent>
+    </Collapsible>
+  )
+}
+
+/** "3m 48s · 35 calls · 13 files changed · 1 recovered". */
+function chapterMeta(chapter: OutlineChapter): React.ReactNode {
+  const parts: React.ReactNode[] = [
+    span(chapter.durationMs),
+    count(chapter.calls, "call", "calls"),
+  ]
+  if (chapter.files > 0) {
+    parts.push(count(chapter.files, "file changed", "files changed"))
+  }
+  if (chapter.recovered > 0) {
+    parts.push(<span className="italic">{chapter.recovered} recovered</span>)
+  }
+  if (chapter.waitedMs >= 1000) {
+    parts.push(`waited ${span(chapter.waitedMs)} for your approval`)
+  }
+  return parts.map((part, index) => (
+    <React.Fragment key={index}>
+      {index > 0 && " · "}
+      {part}
+    </React.Fragment>
+  ))
+}
+
+/* ------------------------------------------------------------------
+   Sections
+------------------------------------------------------------------ */
+
+function isFailed(call: OutlineCall, context: Context): boolean {
+  return (
+    context.failure !== null &&
+    !call.recovered &&
+    (call.step.isError || call.step.status === "error")
+  )
+}
+
+/** The calls that stay outside the fold: long, live, waiting or failed. */
+function pinnedCalls(section: OutlineSection, context: Context): OutlineCall[] {
+  return section.entries.flatMap((entry) => {
+    if (entry.kind !== "call") return []
+    const { call } = entry
+    const live = call.step.status === "running"
+    const long = section.long.includes(call)
+    const card = context.cards.has(call.step.step)
+    return live || long || card || isFailed(call, context) ? [call] : []
+  })
+}
+
+/**
+ * One line of the model, with its time from the start of the run in the
+ * gutter, and its calls folded under it.
+ */
+function Section({
+  section,
+  first,
+  scrollTurn,
+  context,
+}: {
+  section: OutlineSection
+  first: boolean
+  scrollTurn: Turn | undefined
+  context: Context
+}) {
+  const { text } = section
+  const steps = [
+    ...(text === null ? [] : [text.step.step]),
+    ...section.entries.map((e) =>
+      e.kind === "call" ? e.call.step.step : e.step.step,
+    ),
+  ].toSorted((a, b) => a - b)
+  const turn = text?.turn ?? scrollTurn
+  const thinking = section.entries.flatMap((e) =>
+    e.kind === "thinking" && e.step.status === "running" ? [e.step] : [],
+  )[0]
+  const thinks = thinking !== undefined
+  const thoughts = section.entries.some(
+    (e) => e.kind === "thinking" && e.step.status !== "running",
+  )
+  const pinned = pinnedCalls(section, context)
+  const failedTurn = section.entries.find(
+    (e) => e.kind === "call" && isFailed(e.call, context),
+  )
+  return (
+    <MessageScrollerItem
+      messageId={scrollTurn?.id}
+      className="[content-visibility:visible]"
+    >
+      <div
+        data-slot="section"
+        data-turn={turn?.index}
+        data-first-step={steps[0]}
+        data-last-step={steps.at(-1)}
+        className="grid grid-cols-[2.75rem_minmax(0,1fr)]"
+      >
+        <span
+          aria-hidden
+          className="border-r pr-3 text-right font-mono text-xs leading-6 text-muted-foreground num"
+        >
+          {clockLabel(section.atMs)}
+        </span>
+        <div className="flex min-w-0 flex-col pb-3.5 pl-4">
+          {text !== null ? (
+            <MessageResponse
+              data-slot="turn-text"
+              className="text-sm leading-6 wrap-break-word text-foreground/90"
+              text={text.step.text}
+              streaming={text.step.status === "running"}
+            />
+          ) : (
+            !thinks && (
+              <p className="text-sm leading-6 text-muted-foreground">
+                {first ? "Started" : "Continued"}
+              </p>
+            )
+          )}
+          {thinks && (
+            <span className="flex items-center gap-2 text-sm leading-6 text-muted-foreground">
+              <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin" />
+              <ThinkingLabel since={thinking?.openedAt ?? null} />
+            </span>
+          )}
+          {(section.calls.length > 0 || thoughts) && (
+            <Fold section={section} context={context} />
+          )}
+          {pinned.length > 0 && (
+            <div className="flex flex-col gap-0.5 pt-0.5">
+              {pinned.map((call) => (
+                <PinnedCall key={call.group.id} call={call} context={context} />
+              ))}
+            </div>
+          )}
+          {failedTurn?.kind === "call" && (
+            <RetryPart call={failedTurn.call} context={context} />
+          )}
+        </div>
+      </div>
+    </MessageScrollerItem>
+  )
+}
+
+/** What shows after the failed call: the retry of the host. */
+function RetryPart({ call, context }: { call: OutlineCall; context: Context }) {
+  const retryRef = useAnchorRef(context.registerAnchor, `${call.turn.id}#retry`)
+  if (context.failure === null) return null
+  return (
+    <div className="pt-2">{context.failure.after(call.step, retryRef)}</div>
+  )
+}
+
+/* ------------------------------------------------------------------
+   The folded line
+------------------------------------------------------------------ */
+
+function FoldText({ parts }: { parts: FoldPart[] }) {
+  return parts.map((part, index) => (
+    <React.Fragment key={index}>
+      {index > 0 && " · "}
+      <span className={cn(part.quiet && "italic")}>
+        {part.lead}
+        {part.names.length > 0 && (
+          <>
+            {" "}
+            <span className="font-mono text-xs font-medium text-foreground/80">
+              {part.names.join(", ")}
+            </span>
+            {part.more > 0 && ` +${part.more}`}
+          </>
+        )}
+      </span>
+    </React.Fragment>
+  ))
+}
+
+/**
+ * The calls under a line of the model, as one line that opens to each of
+ * them. The group that runs now names its files. Once the next line starts,
+ * it counts them.
+ */
+function Fold({
+  section,
+  context,
+}: {
+  section: OutlineSection
+  context: Context
+}) {
+  const mode = section.active ? "names" : "counts"
+  const parts = foldLine(section.calls, mode)
+  const calls = section.calls.length
+  const meta = [
+    calls > 0 ? count(calls, "call", "calls") : null,
+    section.callMs >= 1000 ? span(section.callMs) : null,
+  ]
+    .filter((part) => part !== null)
+    .join(" · ")
+  return (
+    <Collapsible render={<div data-slot="fold" />}>
+      <CollapsibleTrigger
+        render={
+          // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
+          <button
+            type="button"
+            data-slot="fold-header"
+            className="group/fold -ml-1.5 flex w-fit max-w-[calc(100%+0.375rem)] items-center gap-2 rounded-md px-1.5 text-left text-xs leading-6 text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          />
+        }
+      >
+        <span className="min-w-0 truncate">
+          {parts.length > 0 ? <FoldText parts={parts} /> : "Thought"}
+        </span>
+        {meta !== "" && <span className="shrink-0 num opacity-75">{meta}</span>}
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3.5 shrink-0 opacity-70 transition-transform duration-200 group-data-[panel-open]/fold:rotate-90"
+        />
+      </CollapsibleTrigger>
+      <ChainOfThoughtContent className="mt-0.5 mb-1 ml-[0.4375rem] gap-0.5 border-l pt-0 pb-0 pl-3.5">
+        {section.entries.map((entry) =>
+          entry.kind === "call" ? (
+            entry.call.step.status === "running" ? null : (
+              <CallRow
+                key={entry.call.group.id}
+                call={entry.call}
+                context={context}
+              />
+            )
+          ) : entry.step.status === "running" ? null : (
+            <Reasoning key={entry.step.step} isStreaming={false}>
+              <ReasoningTrigger />
+              <ReasoningContent>{entry.step.text}</ReasoningContent>
+            </Reasoning>
+          ),
+        )}
+      </ChainOfThoughtContent>
+    </Collapsible>
+  )
+}
+
+/* ------------------------------------------------------------------
+   Calls
+------------------------------------------------------------------ */
+
+const FILE_TOOLS = new Set(["Read", "Edit", "Write", "MultiEdit"])
+
+/** "Edit chat.ts · via sed": a command that edited a file reads as an edit. */
+function callLook(call: OutlineCall, folder: string | null) {
+  const [path] = call.paths
+  if (path === undefined) return {}
+  // A file tool names the file from the folder of the work, not from /.
+  if (call.via === null) {
+    return FILE_TOOLS.has(call.step.toolName ?? "")
+      ? { summary: shortPath(path, folder) }
+      : {}
+  }
+  return {
+    title: "Edit",
+    summary: shortPath(path, folder),
+    note: `via ${call.via}`,
+  }
+}
+
+/** The bar of a long call: its time against the longest call of the work. */
+function TimeBar({ ms, longestMs }: { ms: number; longestMs: number }) {
+  const share = longestMs > 0 ? Math.min(1, ms / longestMs) : 0
+  return (
+    <span
+      aria-hidden
+      className="inline-block h-1.5 w-[5.625rem] shrink-0 overflow-hidden rounded-full bg-track"
+    >
+      <span
+        className="block h-full w-(--share) rounded-full bg-tool"
+        style={
+          { "--share": `${Math.max(6, share * 100)}%` } as React.CSSProperties
+        }
+      />
+    </span>
+  )
+}
+
+/** One call in the list of a fold. */
+function CallRow({
+  call,
+  context,
+  after,
+}: {
+  call: OutlineCall
+  context: Context
+  after?: React.ReactNode
+}) {
+  const failed = isFailed(call, context)
+  const atCall = failed ? context.failure?.call(call.step) : null
+  const waited =
+    call.waitedMs >= 1000
+      ? `waited ${span(call.waitedMs)} for your approval`
+      : undefined
+  const look = callLook(call, context.folder)
+  return (
+    <div data-slot="step" data-step={call.step.step}>
+      <ChatTool
+        group={call.group}
+        failureMessage={atCall?.error ?? null}
+        icon
+        inSheet={opensInSheet(call.group)}
+        recovered={call.recovered}
+        durationMs={call.ms}
+        {...look}
+        note={
+          look.note !== undefined && waited !== undefined
+            ? `${look.note} · ${waited}`
+            : (look.note ?? waited)
+        }
+        after={after}
+      />
+      {atCall?.below}
+      {call.step.approval?.id != null && (
+        <AnswerError approvalId={call.step.approval.id} />
+      )}
+    </div>
+  )
+}
+
+/**
+ * A call that stays in sight under the fold: a long one with its time bar,
+ * the one that runs now with its clock, a card, or the call where the run
+ * failed.
+ */
+function PinnedCall({
+  call,
+  context,
+}: {
+  call: OutlineCall
+  context: Context
+}) {
+  const anchorRef = useAnchorRef(
+    context.registerAnchor,
+    `${call.turn.id}#${call.step.step}`,
+  )
+  const { step } = call
+  if (context.cards.has(step.step)) {
+    // The card takes the full width of the reply, so a phone keeps room for
+    // its fields and buttons.
+    return (
+      <div data-slot="step" data-step={step.step} className="py-1.5">
+        <ApprovalCard step={step} anchorRef={anchorRef} />
+        {step.approval?.id != null && (
+          <AnswerError approvalId={step.approval.id} />
+        )}
+      </div>
+    )
+  }
+  if (step.status === "running") {
+    return (
+      <CallRow
+        call={call}
+        context={context}
+        after={
+          <span className="text-live num">
+            <LiveDuration startedAt={step.callStartedAt ?? step.startedAt} />
+          </span>
+        }
+      />
+    )
+  }
+  const ms = call.ms
+  return (
+    <CallRow
+      call={call}
+      context={context}
+      after={
+        ms >= 1000 ? (
+          <TimeBar ms={ms} longestMs={context.longestMs} />
+        ) : undefined
+      }
+    />
   )
 }

@@ -177,6 +177,10 @@ const schema = z.object({
       "must be a GitHub login",
     )
     .optional(),
+  // The owner's name and email, for the author of each commit of `pr.open`
+  // (M4 6.7). With neither, GitHub writes the bot user of the App.
+  GITHUB_OWNER_NAME: text.optional(),
+  GITHUB_OWNER_EMAIL: z.email().optional(),
   CLOUDFLARE_BUILDS_READ_TOKEN: text.optional(),
   // The bearer token of the external status app (ticket loop spec 8). It
   // reads and answers ticket lists and cards, and no other route takes it.
@@ -238,6 +242,11 @@ const variableGroups: {
   { set: githubAppVariables, needs: [] },
   // The dispatcher reads GitHub with the App.
   { set: ["GITHUB_OWNER_LOGIN"], needs: githubAppVariables },
+  // `pr.open` makes the commit with the App.
+  {
+    set: ["GITHUB_OWNER_NAME", "GITHUB_OWNER_EMAIL"],
+    needs: githubAppVariables,
+  },
   { set: ["CLOUDFLARE_BUILDS_READ_TOKEN"], needs: ["CLOUDFLARE_ACCOUNT_ID"] },
 ]
 
@@ -363,6 +372,12 @@ export function loadConfig(source: Env) {
         }
       : undefined
 
+  const commitAuthor =
+    values.GITHUB_OWNER_NAME !== undefined &&
+    values.GITHUB_OWNER_EMAIL !== undefined
+      ? { name: values.GITHUB_OWNER_NAME, email: values.GITHUB_OWNER_EMAIL }
+      : undefined
+
   const cloudflareBuilds =
     values.CLOUDFLARE_BUILDS_READ_TOKEN !== undefined &&
     values.CLOUDFLARE_ACCOUNT_ID !== undefined
@@ -396,6 +411,7 @@ export function loadConfig(source: Env) {
     relay,
     githubApp,
     githubOwnerLogin: values.GITHUB_OWNER_LOGIN,
+    commitAuthor,
     cloudflareBuilds,
     ticketsApiToken: values.TICKETS_API_TOKEN,
     runsApiToken: values.RUNS_API_TOKEN,

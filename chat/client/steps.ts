@@ -76,9 +76,33 @@ export function commandOf(input: ApiJsonObject | null): string {
   return typeof command === "string" ? command : toolArgument(input)
 }
 
-/** The command for a tool line: its first line, and a mark for more lines. */
+const CD_PREFIX = /^\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:;|&&)\s*/
+
+/**
+ * The command without the `cd <folder>;` or `cd <folder> &&` in front of
+ * it, as each command of the agent starts in its repository.
+ */
+export function stripCd(command: string): string {
+  let rest = command
+  for (;;) {
+    const next = rest.replace(CD_PREFIX, "")
+    if (next === rest) return rest
+    rest = next
+  }
+}
+
+/** The folder of the first `cd` of a command, or null. */
+export function cdFolder(command: string): string | null {
+  const match = CD_PREFIX.exec(command)
+  return match?.[1]?.replace(/^["']|["']$/g, "") ?? null
+}
+
+/**
+ * The command for a tool line: its first line, and a mark for more lines,
+ * with no `cd` in front.
+ */
 export function commandLine(command: string): string {
-  const [first = "", ...more] = command.split("\n")
+  const [first = "", ...more] = stripCd(command).split("\n")
   return more.length > 0 ? `${first} …` : first
 }
 
@@ -118,7 +142,7 @@ const withoutLineEnd = (text: string) => text.replace(/\n$/, "")
 
 /** The terminal block of a tool step: live while it runs, then its result. */
 export function terminalView(step: StreamStep): TerminalView {
-  const command = commandOf(step.input)
+  const command = stripCd(commandOf(step.input))
   if (step.output === null) {
     const live = step.liveOutput ?? ""
     const capped = step.liveCut

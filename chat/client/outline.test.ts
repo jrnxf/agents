@@ -1,0 +1,222 @@
+import { describe, expect, test } from "bun:test"
+
+import { buildOutline, classifyCall, foldLine } from "./outline"
+import { stripCd } from "./steps"
+import { buildTurns } from "./turns"
+
+import type { StreamStep } from "./run-stream"
+
+function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
+  return {
+    step: n,
+    kind: "text",
+    status: "done",
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    text: "",
+    input: null,
+    output: null,
+    format: null,
+    liveOutput: null,
+    liveCut: false,
+    limitSec: null,
+    isError: false,
+    startedAt: null,
+    turn: n,
+    openedAt: n * 1000,
+    inputAt: null,
+    callStartedAt: null,
+    resultAt: n * 1000 + 500,
+    usageAt: null,
+    durationMs: 500,
+    tokens: null,
+    costUsd: null,
+    approval: null,
+    reused: false,
+    ...over,
+  }
+}
+
+const say = (n: number, text: string) => step(n, { text })
+const call = (
+  n: number,
+  toolName: string,
+  input: StreamStep["input"],
+  over: Partial<StreamStep> = {},
+) => step(n, { kind: "tool", toolName, input, output: "ok", ...over })
+const bash = (n: number, command: string, over: Partial<StreamStep> = {}) =>
+  call(n, "Bash", { command }, over)
+const create = (n: number, id: number, subject: string) =>
+  call(
+    n,
+    "TaskCreate",
+    { subject },
+    { output: `Task #${id} created successfully: ${subject}` },
+  )
+const update = (n: number, taskId: string, status: string) =>
+  call(
+    n,
+    "TaskUpdate",
+    { taskId, status },
+    { output: `Updated task #${taskId} status` },
+  )
+
+function outline(steps: StreamStep[], live = false) {
+  const now = (steps.at(-1)?.step ?? 0) * 1000 + 1000
+  const turns = buildTurns({
+    view: { steps, startedAt: 0, endedAt: live ? null : now, waits: [] },
+    live,
+    now,
+    finished: null,
+  })
+  return buildOutline({
+    turns: turns.map((turn) => ({ turn, failedStep: null })),
+    waits: [],
+    now,
+    live,
+  })
+}
+
+const text = (parts: ReturnType<typeof foldLine>) =>
+  parts
+    .map((p) =>
+      [p.lead, p.names.join(", ") + (p.more > 0 ? ` +${p.more}` : "")]
+        .join(" ")
+        .trim(),
+    )
+    .join(" · ")
+
+describe("classifyCall", () => {
+  // Builder run #25 changed most files with a command, so a fold that took
+  // each command for a run hid the edits.
+  test("a command that writes a file is an edit, and one that only reads is not", () => {
+    const kind = (command: string) => {
+      const { kind, via } = classifyCall(bash(1, command))
+      return via === null ? kind : `${kind} via ${via}`
+    }
+    expect(kind("cd /work/repo && sed -i 's/a/b/' chat/client/turns.ts")).toBe(
+      "edit via sed",
+    )
+    expect(kind("cat > web/src/a.tsx <<'EOF'\nx\nEOF")).toBe("edit via heredoc")
+    expect(kind(`python3 -c "open('a.ts','w').write('x')"`)).toBe(
+      "edit via script",
+    )
+    expect(kind(`bun -e 'await Bun.write("a.ts", "x")'`)).toBe(
+      "edit via script",
+    )
+    expect(kind(`python3 -c "print(open('a.ts').read())"`)).toBe("run")
+    expect(kind("cd /work/repo; sed -n 1,40p platform/db/runs.ts")).toBe("read")
+    expect(kind("grep -rn chatShow platform | head")).toBe("search")
+    expect(kind("ls web/src/components")).toBe("list")
+    expect(kind("git diff --stat")).toBe("read")
+    expect(kind("git commit -m 'x'")).toBe("run")
+    expect(kind("rm web/src/old.tsx")).toBe("delete")
+    expect(kind("bun test chat/client > /work/test.log 2>&1")).toBe("run")
+  })
+
+  test("the cd in front of a command does not show", () => {
+    expect(stripCd("cd /work/repo && bun test")).toBe("bun test")
+    expect(stripCd("cd /work/repo; cd web && bun x tsc")).toBe("bun x tsc")
+    expect(stripCd("bun test")).toBe("bun test")
+  })
+})
+
+describe("foldLine", () => {
+  test("the running group names its files, and a done group counts them", () => {
+    const { sections } = outline(
+      [
+        say(1, "Reading the executor."),
+        call(2, "Read", { file_path: "/work/repo/platform/executor.ts" }),
+        call(3, "Read", { file_path: "/work/repo/platform/ledger.ts" }),
+        call(4, "Read", { file_path: "/work/repo/platform/a.ts" }),
+        call(5, "Grep", { pattern: "x" }),
+        bash(6, "cd /work/repo && sed -i 's/a/b/' chat/client/chat.ts"),
+        call(7, "Read", { file_path: "/work/repo/platform/executor.ts" }),
+      ],
+      true,
+    )
+    const [section] = sections
+    expect(section?.active).toBe(true)
+    const calls = section?.calls ?? []
+    expect(text(foldLine(calls, "names"))).toBe(
+      "Read executor.ts, ledger.ts +1 · 1 search · edited chat.ts",
+    )
+    expect(text(foldLine(calls, "counts"))).toBe(
+      "Read 3 files · 1 search · 1 edit",
+    )
+  })
+
+  test("a failed call that the run went on from counts as recovered", () => {
+    const { sections } = outline([
+      say(1, "Trying the test."),
+      bash(2, "bun test", { isError: true }),
+      bash(3, "bun test"),
+    ])
+    const [section] = sections
+    expect(section?.calls.map((c) => c.recovered)).toEqual([true, false])
+    expect(foldLine(section?.calls ?? [], "counts").at(-1)).toMatchObject({
+      lead: "1 recovered failure",
+      quiet: true,
+    })
+  })
+})
+
+describe("buildOutline", () => {
+  // The cuts of builder run #25: the plan, two tasks done together, two more
+  // done together, then the pull request.
+  test("the task list cuts the work into chapters", () => {
+    const { chapters, sections } = outline([
+      say(1, "Reading the rules."),
+      call(2, "Read", { file_path: "/work/repo/CLAUDE.md" }),
+      create(3, 1, "Database"),
+      create(4, 2, "Service"),
+      create(5, 3, "Tool"),
+      say(6, "Starting with the database."),
+      update(7, "1", "in_progress"),
+      call(8, "Edit", { file_path: "/work/repo/platform/db/a.ts" }),
+      call(9, "Edit", { file_path: "/work/repo/platform/db/b.ts" }),
+      update(10, "1", "completed"),
+      update(11, "2", "completed"),
+      update(12, "3", "in_progress"),
+      say(13, "Now the tool."),
+      bash(14, "cd /work/repo && sed -i 's/a/b/' platform/tool.ts"),
+      update(15, "3", "completed"),
+      say(16, "Opening the pull request."),
+      call(17, "pr.open", {}),
+    ])
+    expect(
+      chapters?.map((c) => ({
+        title: c.title,
+        tasks: c.tasks.map((t) => t.subject),
+        files: c.files,
+      })),
+    ).toEqual([
+      { title: "Explore and plan", tasks: [], files: 0 },
+      { title: "Database", tasks: ["Database", "Service"], files: 2 },
+      { title: "Tool", tasks: ["Tool"], files: 1 },
+      { title: "Wrap up", tasks: [], files: 0 },
+    ])
+    // No section runs over the end of a chapter.
+    const owned = chapters?.flatMap((c) => c.sections.map((s) => s.id))
+    expect(owned).toEqual(sections.map((s) => s.id))
+  })
+
+  test("a run with no task list has no chapters", () => {
+    const { chapters, sections } = outline([
+      say(1, "Looking."),
+      call(2, "Read", { file_path: "a.ts" }),
+      say(3, "Done."),
+    ])
+    expect(chapters).toBeNull()
+    expect(sections).toHaveLength(2)
+  })
+
+  test("the result call is no work", () => {
+    const { calls } = outline([
+      say(1, "Done."),
+      call(2, "StructuredOutput", { sentence: "Done." }),
+    ])
+    expect(calls).toBe(0)
+  })
+})

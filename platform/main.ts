@@ -42,6 +42,10 @@ import { createWebPushChannel } from "./notify/web-push"
 import { loadRegistry } from "./registry"
 import { createMirrors } from "./repo/mirror"
 import {
+  createCredentialHealth,
+  type CredentialHealth,
+} from "./runs/credential-health"
+import {
   createExecutor,
   type Executor,
   type RecoverReport,
@@ -131,6 +135,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   }
   const db = createDb(config.databaseUrl)
   let executor: Executor | undefined
+  let credentialHealth: CredentialHealth | undefined
   let triggers: Triggers | undefined
   let server: HttpServer | undefined
   let sampler: MachineSampler | undefined
@@ -181,6 +186,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       config.githubApp === undefined
         ? undefined
         : createGitHubClient(config.githubApp)
+    // The owner authors each commit of `pr.open`, and the bot user of the
+    // App commits it. The config needs the App for the owner identity.
+    const commitIdentity =
+      github === undefined || config.commitAuthor === undefined
+        ? undefined
+        : { author: config.commitAuthor, committer: github.botUser }
     // One instance: the executor and the sweeper share its turn of each mirror.
     const mirrors = createMirrors({
       dir: join(resolve(config.dataDir), "mirrors"),
@@ -227,8 +238,16 @@ export async function startService(options: ServiceOptions): Promise<Service> {
           : { executable: options.executable }),
       }),
     })
+    // The paused pools of the credential health spec. The recovery reads
+    // the open pauses before a run can start.
+    credentialHealth = createCredentialHealth({
+      db,
+      credentials: { planToken: config.planToken, apiKey: config.apiKey },
+      log,
+    })
     executor = createExecutor({
       db,
+      credentialHealth,
       publicOrigin: config.publicOrigin,
       pushOn: config.push !== undefined,
       registry,
@@ -242,6 +261,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       attachments,
       skills,
       ...(github === undefined ? {} : { github }),
+      ...(commitIdentity === undefined ? {} : { commitIdentity }),
       sandboxLimits: config.sandbox,
       // The sweeper starts after the recovery, so the call finds it late.
       // Before it starts, its first pass does the same removal.
@@ -285,6 +305,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // the runs that the first one runs. The recovery comes before the first
     // slot: a due slot must not take the live slot of a recovered run.
     const live = executor
+    const health = credentialHealth
     // One reader for the routes and the dispatcher, so they share tokens.
     const ticketGraphQL =
       config.githubApp && createGitHubGraphQL(config.githubApp)
@@ -324,6 +345,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       channel,
       log,
       beforeSlots: async () => {
+        await health.recover()
         recovery.report = await live.recover()
       },
     })
@@ -332,6 +354,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     if (report.recovered.length > 0) {
       log(`Recovering ${report.recovered.length} run(s) that were running.`)
     }
+    // A restart is how the owner puts in a new token, so each paused pool
+    // gets a check now. It runs after the recovery, so the resume finds the
+    // recovered runs, and it does not hold up the start of the service.
+    void health.checkAll()
     // After the lock and the recovery: a second process must not remove the
     // sandboxes of the first one.
     sweeper = startSweeper({
@@ -401,6 +427,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         watchers,
         attachments,
         skills,
+        credentialHealth,
         ...(github === undefined ? {} : { github }),
       },
       staticDir: options.staticDir,
@@ -424,12 +451,14 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       attachmentSweeper,
       ticketChanges,
       modelProxy,
+      credentialHealth,
       recovered: report.recovered,
     })
   } catch (error) {
     await ticketChanges?.stop().catch(() => undefined)
     await relay?.stop().catch(() => undefined)
     notifier?.stop()
+    credentialHealth?.close()
     await sweeper?.stop().catch(() => undefined)
     await attachmentSweeper?.stop().catch(() => undefined)
     await sampler?.stop().catch(() => undefined)
@@ -474,6 +503,7 @@ export function serviceOf(parts: {
   attachmentSweeper?: Pick<AttachmentSweeper, "stop">
   ticketChanges?: Pick<TicketChangeListener, "stop">
   modelProxy?: Pick<ModelProxy, "flush">
+  credentialHealth?: Pick<CredentialHealth, "close">
   recovered: string[]
 }): Service {
   const {
@@ -515,6 +545,7 @@ export function serviceOf(parts: {
         await attempt(() => triggers.stop())
         await attempt(async () => sampler?.stop())
         await attempt(async () => notifier?.stop())
+        parts.credentialHealth?.close()
         // A new run gets 503 from here. The live runs write to the pool, so
         // the pool closes after them.
         const held = await attempt(() => executor.suspend())

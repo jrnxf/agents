@@ -80,7 +80,11 @@ import { ToolError } from "../define"
 import { defaultImage } from "../define/agent"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import { hasClone, type Mirrors } from "../repo/mirror"
-import { createRunRepository, type GitHubRecords } from "../repo/pull-request"
+import {
+  createRunRepository,
+  type CommitIdentity,
+  type GitHubRecords,
+} from "../repo/pull-request"
 import {
   bundledCli,
   type CliVersion,
@@ -326,6 +330,8 @@ export type WorkspaceDeps = {
   mirrors?: Mirrors
   /** The GitHub App client. With none, `pr.open` has no repository. */
   github?: Pick<GitHubClient, "create" | "request" | "moveBranch">
+  /** The author and the committer of each commit of `pr.open`, or none. */
+  commitIdentity?: CommitIdentity
   now: () => Date
   log: (message: string) => void
   /** `config.sandbox.keepDays`: the days that a kept volume stays. */
@@ -817,6 +823,9 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ticket: run.ticket ?? null,
           issue: run.issue ?? null,
           inherited: !ownBranch(agent.id, run, row.branch),
+          ...(deps.commitIdentity === undefined
+            ? {}
+            : { commitIdentity: deps.commitIdentity }),
           // The steps of 5.8 in their order: the mirror, the clone, then the
           // row, so a stop before the row leaves it as it was, and the next
           // call does them again.

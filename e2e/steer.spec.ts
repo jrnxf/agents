@@ -80,17 +80,22 @@ test("a steer of a live run shows after the step that the model read it at", asy
   expect(after).toBe((before ?? 0) + 1)
 
   // The message sits between the turn that ends with step `before` and the
-  // turn that starts with step `after`.
+  // turn that starts with step `after`. An ended reply shows its summary
+  // above its work, so the first step after the message is the lowest one
+  // after it, not the first in the page.
   const neighbours = await transcript.evaluate((root, text) => {
     const items = [
       ...root.querySelectorAll("[data-slot=message-scroller-item]"),
     ]
     const at = items.findIndex((item) => item.textContent?.includes(text))
-    const turn = (index: number) => items[index]?.querySelector("[data-turn]")
-    return {
-      before: turn(at - 1)?.getAttribute("data-last-step") ?? null,
-      after: turn(at + 1)?.getAttribute("data-first-step") ?? null,
-    }
+    // oxlint-disable-next-line unicorn/consistent-function-scoping -- evaluate runs this function in the page, so it cannot reach the module
+    const steps = (list: Element[], name: string) =>
+      list
+        .flatMap((item) => [...item.querySelectorAll(`[${name}]`)])
+        .map((turn) => Number(turn.getAttribute(name)))
+    const before = Math.max(...steps(items.slice(0, at), "data-last-step"))
+    const after = Math.min(...steps(items.slice(at + 1), "data-first-step"))
+    return { before: String(before), after: String(after) }
   }, "Skip the blogs.")
   expect(neighbours).toEqual({
     before: String(before),
