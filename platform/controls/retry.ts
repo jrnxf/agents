@@ -31,14 +31,10 @@ import { chainTip, holdWorkspaceIn, lockWorkspaceIn } from "../db/chains"
 import {
   getRun,
   getRunWithSteps,
-  readEventsAfter,
   type RunFork,
   type RunRecord,
-  type StepRecord,
-  type StepWrite,
 } from "../db/runs"
 import { pickRunModel, RunModelError, type Effort } from "../define"
-import { savedMapperState } from "../runs/approvals"
 import {
   RunRejectedError,
   type Executor,
@@ -56,6 +52,7 @@ import {
   precheckFollowUp,
   submitFollowUp,
 } from "./follow-up"
+import { stepFork } from "./step-fork"
 import {
   CopyCheckError,
   createCopyCheck,
@@ -63,7 +60,7 @@ import {
   type CopyRefusal,
 } from "./workspace-copy"
 
-import type { Json, StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/agents/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { Registry } from "../registry"
@@ -119,63 +116,6 @@ export type Retrier = {
  * session spec 5.6). Each one defaults to that of the failed run.
  */
 export type RetryChoice = { model?: string; effort?: Effort }
-
-/**
- * The events of the reused steps, with seq 1 to n. Only what draws a step
- * is copied: its start (marked as reused), its tool input and result, and
- * its end. Usage and cost stay with the failed run, so the new run counts
- * only its own spend. Approvals, steers and notes stay too: their ids
- * belong to the failed run, and its answers do not carry over.
- */
-export function reusedEvents(
-  events: readonly StoredEvent[],
-  failedStep: number,
-): StoredEvent[] {
-  const copied: StoredEvent[] = []
-  for (const event of events) {
-    switch (event.type) {
-      case "step.start":
-        if (event.step < failedStep) {
-          copied.push({ ...event, reused: true, seq: copied.length + 1 })
-        }
-        break
-      case "tool.input":
-      case "step.end":
-        if (event.step < failedStep) {
-          copied.push({ ...event, seq: copied.length + 1 })
-        }
-        break
-      case "tool.result":
-        if (event.step !== null && event.step < failedStep) {
-          copied.push({ ...event, seq: copied.length + 1 })
-        }
-        break
-      default:
-        break
-    }
-  }
-  return copied
-}
-
-/** The rows of the reused steps, with no tokens and no cost (see above). */
-export function reusedStepRows(
-  steps: readonly StepRecord[],
-  failedStep: number,
-): StepWrite[] {
-  return steps
-    .filter((step) => step.step < failedStep)
-    .map((step) => ({
-      step: step.step,
-      kind: step.kind,
-      status: step.status,
-      ...(step.toolName === null ? {} : { toolName: step.toolName }),
-      ...(step.toolUseId === null ? {} : { toolUseId: step.toolUseId }),
-      ...(step.parentToolUseId === null
-        ? {}
-        : { parentToolUseId: step.parentToolUseId }),
-      ...(step.durationMs === null ? {} : { durationMs: step.durationMs }),
-    }))
-}
 
 // A model that the agent does not allow: a 400 for a model of the body, a
 // 409 for the model of the failed run.
@@ -428,12 +368,11 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       }
 
       const failedStep = failed.failedStep
-      const mapperState = savedMapperState(failed.mapperState)
-      if (
-        failedStep === null ||
-        failed.sessionId === null ||
-        mapperState === null
-      ) {
+      const forked =
+        failedStep === null
+          ? null
+          : await stepFork(db, failed, steps, failedStep)
+      if (forked === null) {
         throw new RetryError(
           "conflict",
           "The run failed before a step it can go on from. Retry it from the start.",
@@ -441,11 +380,6 @@ export function createRetrier(deps: RetrierDeps): Retrier {
       }
       await checkTip(db, failed)
       await checkCopy(failed)
-      const events = reusedEvents(
-        await readEventsAfter(db, failed.id, 0),
-        failedStep,
-      )
-      const rows = reusedStepRows(steps, failedStep)
       let held: string | null = null
       return submit(
         failed,
@@ -453,8 +387,8 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         {
           from,
           retryOfNumber: failed.number,
-          step: failedStep,
-          reusedSteps: rows.map((row) => row.step),
+          step: forked.step,
+          reusedSteps: forked.reusedSteps,
         },
         {
           async before(client) {
@@ -477,19 +411,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
           continues: failed.continues ?? undefined,
           chain: failed.chain,
         },
-        {
-          sessionId: failed.sessionId,
-          // The costBaseline stays: a fork goes on from the totals of the
-          // last result that the failed session saved.
-          mapperState: {
-            ...mapperState,
-            nextSeq: events.length + 1,
-            nextStep: failedStep,
-            waitingTools: [],
-          },
-          events,
-          steps: rows,
-        },
+        forked.fork,
       )
     },
   }

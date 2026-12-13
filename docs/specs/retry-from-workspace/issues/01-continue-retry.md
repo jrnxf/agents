@@ -13,6 +13,14 @@ Wave 1. Spec: [retry a ticket from its workspace](../spec.md).
 7. The first message is the sentence of the failure class (spec 4.3), not the retry prompt.
 8. Update the retry text of [the ticket loop spec](../../ticket-loop.md) 5.3 and `docs/agents.md`.
 
+## Plan changes in the build
+
+1. The workspace check accepts each row of the repository that is not removed and not in a copy, not only a `kept` row. A run that just ended can still have a live row, because the end notifies before the row is kept. A row in a copy (`copy_pending`) is refused with `workspace_gone`: its copy failed, so it holds no work.
+2. The shared function (`platform/controls/step-fork.ts`) builds the fork: the reused steps and events, the saved stream state and the step. The hold of the source workspace stays in the claim transaction (`retryTicketClaim`), which locks and holds the row with the existing `lockWorkspaceIn` and `holdWorkspaceIn`.
+3. The trigger detail of the new run has `from: "continue"`, `continuesAttempt`, `step`, `reusedSteps` and `cause`. The cause (`memory`, `run_spend`, `platform`, `other`) picks the first message, so the failure text never reaches the model. A memory kill from before the memory record counts by its exit code 137.
+4. The transcript marker says "Continues run #N from step S".
+5. When the copy fails, the message of the failed run ends with "Retry it fresh.".
+
 ## Why
 
 The three failed builder attempts cost 20.08 USD, and each fresh retry did their work again (spec 2.1). The fork and the copy already work for runs that are not ticket runs.

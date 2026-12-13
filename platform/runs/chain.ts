@@ -1,14 +1,20 @@
 // The rules of a chat that read one run (interactive session 5.1, 5.2).
 
 import { savedMapperState } from "./approvals"
+import { isContinue } from "./continue"
 
 import type { RunFork, RunRecord } from "../db/runs"
 import type { MapperState } from "../runtime/map-events"
 
 type RunKind = Pick<RunRecord, "trigger" | "retryOf" | "continues">
 
-/** True for a retry from the failed step (spec 5.8). */
+/**
+ * True for a retry from the failed step (spec 5.8), and for a continued
+ * ticket attempt (retry from a workspace spec 4.2): a run that forks the
+ * failed session from a step, on a copy of the failed workspace.
+ */
 export function isStepRetry(run: Pick<RunRecord, "trigger">): boolean {
+  if (isContinue(run)) return true
   const detail = run.trigger.detail
   return (
     run.trigger.kind === "retry" &&

@@ -23,6 +23,7 @@ import {
 
 import { claimMoveOnRunEnd, type ClaimMove } from "../tickets/claim-moves"
 import { ticketRevision } from "../tickets/revision"
+import { holdWorkspaceIn, lockWorkspaceIn } from "./chains"
 import { run, type Db, type Orm } from "./pool"
 import {
   createRunIn,
@@ -30,6 +31,7 @@ import {
   inTransaction,
   ormOf,
   type NewRun,
+  type RunFork,
   type RunRecord,
 } from "./runs"
 import {
@@ -42,9 +44,11 @@ import {
 } from "./schema"
 import { notifyTicketChangeIn } from "./ticket-changes"
 
+import type { Json } from "@jrnxf/agents/chat/protocol"
 import type { PoolClient } from "pg"
 
 import type { Effort } from "../define"
+import type { ContinueDetail } from "../runs/continue"
 
 // The advisory lock of the loop. A claim and a retry take it for their
 // transaction, so two ticks cannot each claim a ticket (spec 5.2). The number
@@ -1595,7 +1599,26 @@ export async function movePullRequestClaim(
  * `not_listed`: no approved list holds the ticket, or it is cancelled or
  * stopped there. `busy`: the loop has a live run (spec 5.5).
  */
-export type ClaimAnswerRefusal = "not_found" | "moved" | "not_listed" | "busy"
+export type ClaimAnswerRefusal =
+  | "not_found"
+  | "moved"
+  | "not_listed"
+  | "busy"
+  // A continue whose source workspace went before the transaction.
+  | "workspace_gone"
+
+/**
+ * A continue of the failed attempt (retry from a workspace spec 4.2): the new
+ * run forks the failed session on a copy of its workspace, and holds that
+ * workspace until its copy is done.
+ */
+export type ClaimContinue = {
+  /** The failed run of the claim. */
+  retryOf: string
+  chain: string
+  fork: RunFork
+  detail: ContinueDetail
+}
 
 export type RetryClaimResult =
   | { retried: true; claim: TicketClaim; run: RunRecord }
@@ -1639,6 +1662,7 @@ export async function retryTicketClaim(
     attempt: number
     listId: string
     run: Omit<NewRun, "trigger" | "retryOf" | "fork" | "ticket">
+    continued?: ClaimContinue
   },
 ): Promise<RetryClaimResult> {
   const result = await inTransaction<RetryClaimResult>(db, async (client) => {
@@ -1664,15 +1688,48 @@ export async function retryTicketClaim(
     if (await hasRunningClaim(tx)) {
       return { retried: false, reason: "busy", claim: toClaim(locked.row) }
     }
+    const { continued } = retry
+    if (continued !== undefined) {
+      // The claim names the failed run under its lock. Its workspace must
+      // still be there, of the repository of the claim, so the copy works.
+      const source = await lockWorkspaceIn(client, continued.retryOf)
+      if (
+        locked.row.runId !== continued.retryOf ||
+        source === null ||
+        source.state === "removed" ||
+        source.copyPending ||
+        source.repository?.toLowerCase() !== retry.repository
+      ) {
+        return {
+          retried: false,
+          reason: "workspace_gone",
+          claim: toClaim(locked.row),
+        }
+      }
+    }
     // The next attempt, read under the lock, so the run gets a new branch.
     const created = await createRunIn(client, {
       ...retry.run,
       trigger: {
         kind: "ticket",
-        detail: { repository: retry.repository, issue: retry.issueNumber },
+        detail:
+          continued === undefined
+            ? { repository: retry.repository, issue: retry.issueNumber }
+            : (continued.detail satisfies Json),
       },
       ticket: { issue: retry.issueNumber, attempt: locked.row.attempt + 1 },
+      ...(continued === undefined
+        ? {}
+        : {
+            retryOf: continued.retryOf,
+            chain: continued.chain,
+            fork: continued.fork,
+          }),
     })
+    // The copy of the workspace keeps it until the copy is done.
+    if (continued !== undefined) {
+      await holdWorkspaceIn(client, continued.retryOf, created.id)
+    }
     const [row] = await run(
       tx
         .update(ticketClaims)
