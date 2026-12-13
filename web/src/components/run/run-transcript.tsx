@@ -1,6 +1,7 @@
+import { taskList, type ReplyTurn } from "@jrnxf/agents/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { RotateCcwIcon } from "lucide-react"
+import { ChevronRightIcon, RotateCcwIcon } from "lucide-react"
 import * as React from "react"
 
 import { PrCard } from "./chat-parts"
@@ -14,9 +15,12 @@ import { RetryCard, type FailureContext } from "./retry-card"
 import { sizeLabel } from "@/api/attachments"
 import { ApiRequestError } from "@/api/client"
 import { failureView } from "@/api/failure"
-import { skillsQuery } from "@/api/queries"
+import { skillsQuery, useApprovalChanges } from "@/api/queries"
 import { RunTranscriptSkeleton } from "@/app/skeletons"
-import { ChainOfThoughtStep } from "@/components/ai/chain-of-thought"
+import {
+  ChainOfThoughtContent,
+  ChainOfThoughtStep,
+} from "@/components/ai/chain-of-thought"
 import { type TurnFailure } from "@/components/chat/agent-message"
 import { useAnchorRef } from "@/components/chat/anchors"
 import { MarkerRow } from "@/components/chat/markers"
@@ -26,11 +30,16 @@ import {
   Transcript,
   type FileParts,
   type Outgoing,
+  type Receipt,
   type Renderers,
   type RendererProps,
 } from "@/components/chat/transcript"
+import { Counts, FileIcon, PathText } from "@/components/review/parts"
+import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Skeleton } from "@/components/ui/skeleton"
 
 import type { ApprovalCardState } from "@jrnxf/agents/chat/client"
+import type { ChangeSummary } from "@platform/http/api-types"
 
 import type { TranscriptItem } from "@/api/transcript"
 import type { RegisterAnchor } from "@/components/chat/anchors"
@@ -193,6 +202,161 @@ function FailureRow({
   )
 }
 
+/* ------------------------------------------------------------------
+   The receipt of an ended run
+------------------------------------------------------------------ */
+
+type PrItem = Extract<TranscriptItem, { type: "pr" }>
+
+/** The approval of the last pull request call, with the change it showed. */
+function prChange(
+  turns: readonly ReplyTurn[],
+): { approvalId: string; changes: ChangeSummary } | null {
+  const steps = turns.flatMap((t) => t.turn.steps)
+  for (const step of steps.toReversed()) {
+    if (step.toolName !== "pr.open" || step.status !== "done") continue
+    const approval = step.approval
+    if (approval?.id == null || approval.changes == null) continue
+    return { approvalId: approval.id, changes: approval.changes }
+  }
+  return null
+}
+
+/** The files of the pull request, as the review of its approval listed them. */
+function ChangedFiles({ approvalId }: { approvalId: string }) {
+  const { data, isPending, isError } = useApprovalChanges(approvalId)
+  if (isError) {
+    return (
+      <p className="text-ui text-muted-foreground">
+        The file list could not load.
+      </p>
+    )
+  }
+  if (isPending) {
+    return (
+      <div aria-busy className="flex flex-col gap-1.5 py-1">
+        <span className="sr-only">The file list loads.</span>
+        {[0, 1, 2].map((n) => (
+          <Skeleton key={n} className="h-4 w-64 max-w-full" />
+        ))}
+      </div>
+    )
+  }
+  return (
+    <ul className="flex flex-col">
+      {data.files.map((file) => (
+        <li
+          key={file.path}
+          className="flex items-center gap-2 text-xs leading-6"
+        >
+          <FileIcon status={file.status} className="size-3.5 shrink-0" />
+          <PathText path={file.path} />
+          {file.added !== null && file.removed !== null && (
+            <Counts
+              added={file.added}
+              removed={file.removed}
+              className="ml-auto shrink-0 pl-3"
+            />
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/**
+ * What an ended run made, above its summary: chips for the pull request, its
+ * files and the task list, then the card of the pull request.
+ */
+function RunReceipt({
+  turns,
+  items,
+}: {
+  turns: readonly ReplyTurn[]
+  items: PrItem[]
+}) {
+  const pr = items.at(-1)?.pr
+  const change = prChange(turns)
+  const tasks = taskList(turns.flatMap((t) => t.turn.steps))
+  const done = tasks.filter((t) => t.status === "completed").length
+  if (pr === undefined) return null
+  return (
+    <div data-slot="run-receipt" className="flex flex-col gap-3">
+      <Collapsible render={<div className="flex flex-col gap-2" />}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <a
+            href={pr.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-card px-2.5 text-ui leading-none font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <span aria-hidden className="size-2 rounded-full bg-merged" />
+            PR <span className="num">#{pr.number}</span>
+          </a>
+          {change !== null && (
+            <CollapsibleTrigger
+              render={
+                // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
+                <button
+                  type="button"
+                  className="group/files inline-flex h-7 items-center gap-1.5 rounded-full border bg-card px-2.5 text-ui leading-none outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+                />
+              }
+            >
+              <span className="num">
+                {change.changes.files === 1
+                  ? "1 file"
+                  : `${change.changes.files} files`}
+              </span>
+              <Counts
+                added={change.changes.added}
+                removed={change.changes.removed}
+                className="text-xs"
+              />
+              <ChevronRightIcon
+                aria-hidden
+                className="size-3.5 text-muted-foreground transition-transform duration-200 group-data-[panel-open]/files:rotate-90"
+              />
+            </CollapsibleTrigger>
+          )}
+          {tasks.length > 0 && (
+            <span className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-card px-2.5 text-ui leading-none">
+              {done === tasks.length ? (
+                <span aria-hidden className="size-2 rounded-full bg-pass" />
+              ) : (
+                <span
+                  aria-hidden
+                  className="size-2 rounded-full bg-muted-foreground/50"
+                />
+              )}
+              <span className="num">
+                {done}/{tasks.length}
+              </span>{" "}
+              tasks
+            </span>
+          )}
+        </div>
+        {change !== null && (
+          <ChainOfThoughtContent className="w-full max-w-lg rounded-xl border bg-card px-3 py-2">
+            <ChangedFiles approvalId={change.approvalId} />
+          </ChainOfThoughtContent>
+        )}
+      </Collapsible>
+      <PrCard pr={pr} />
+    </div>
+  )
+}
+
+const RECEIPT: Receipt<TranscriptItem> = {
+  takes: (item) => item.type === "pr",
+  render: ({ turns, items }) => (
+    <RunReceipt
+      turns={turns}
+      items={items.filter((item): item is PrItem => item.type === "pr")}
+    />
+  ),
+}
+
 const RENDERERS: Renderers<TranscriptItem> = {
   marker: RunMarker,
   pr: PrRow,
@@ -288,6 +452,7 @@ export function RunTranscript({
         skills={skills}
         files={FILES}
         failure={turnFailure}
+        receipt={RECEIPT}
         outgoing={outgoing === undefined ? undefined : [outgoing]}
         label="Run transcript"
         {...rest}

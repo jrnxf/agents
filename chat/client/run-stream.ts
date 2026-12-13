@@ -705,7 +705,14 @@ function applyStored(
         ...(at === null
           ? {}
           : event.status === "deferred"
-            ? { waits: [...view.waits, { from: at, to: null }] }
+            ? {
+                // A second deferral before the resume (one approval after
+                // another) goes on with the same wait.
+                waits:
+                  view.waits.at(-1)?.to === null
+                    ? view.waits
+                    : [...view.waits, { from: at, to: null }],
+              }
             : {
                 // A background subagent that still runs works on.
                 endedAt: view.backgroundAgents > 0 ? null : at,

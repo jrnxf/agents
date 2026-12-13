@@ -4,6 +4,7 @@
 export * from "./builtin-steps"
 export * from "./duration"
 export * from "./items"
+export * from "./outline"
 export * from "./run-stream"
 export * from "./session-stream"
 export * from "./steps"
