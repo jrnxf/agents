@@ -320,6 +320,8 @@ The first channel is Web Push, sent by the service itself:
 | `POST /api/runs/:id/budget-override` | Start a queued run past the budget limit that holds it, once. See [the run failure spec](docs/specs/run-failure.md) 4.3 |
 | `POST /api/approvals/:id` | Approve or deny, with an optional note |
 | `GET /api/usage` | Plan window, API credits, budgets |
+| `GET /api/credentials` | The paused pools: when, the status, the runs that wait and the last resume check. See [the credential health spec](docs/specs/credential-health/spec.md) 4.7 |
+| `POST /api/credentials/:pool/check` | Run the resume check of a paused pool now. Only a 2xx of the model API resumes it. The answer is the new state of the pool |
 | `GET /api/events` | SSE for live state of all runs |
 | `POST /api/push/subscriptions`, `DELETE /api/push/subscriptions` | Store a Web Push subscription of a device, remove it |
 | `GET /api/push/key` | The public VAPID key for the browser, or null when push is off |

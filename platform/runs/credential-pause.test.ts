@@ -1,5 +1,6 @@
-// A refused credential pauses its pool (credential health spec 4.3, 4.4).
-// The executor runs with the fake runner and a real Postgres. The revoked
+// A refused credential pauses its pool, and a passed check resumes it
+// (credential health spec 4.3 to 4.5). The executor runs with the fake
+// runner and a real Postgres. A fake model API answers the resume check. The revoked
 // recording is text.jsonl with the result that `claude` 2.1.332 gives for a
 // 401 of the model API on the host: subtype success, is_error true, terminal
 // reason api_error and api_error_status 401.
@@ -10,6 +11,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { listApprovals } from "../db/approvals"
+import { listOpenCredentialPauses } from "../db/credential-pauses"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, moveRun, setRunUsage } from "../db/runs"
@@ -20,16 +22,24 @@ import {
   startPostgres,
   type TestPostgres,
 } from "../testing/postgres"
-import { createCredentialHealth } from "./credential-health"
+import {
+  createCredentialHealth,
+  type CredentialHealth,
+} from "./credential-health"
 import { createExecutor, type Executor, type ExecutorNotice } from "./executor"
 
 import type { Registry } from "../registry"
 import type { Runner } from "../runtime/runner"
+import type { FailureCause } from "./failure-cause"
 
 let postgres: TestPostgres
 let fixtureDir: string
 
-const opened: { dbs: Db[]; executors: Executor[] } = { dbs: [], executors: [] }
+const opened: {
+  dbs: Db[]
+  executors: Executor[]
+  healths: CredentialHealth[]
+} = { dbs: [], executors: [], healths: [] }
 
 beforeAll(async () => {
   postgres = await startPostgres()
@@ -55,6 +65,7 @@ beforeAll(async () => {
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterEach(async () => {
+  for (const health of opened.healths.splice(0)) health.close()
   for (const executor of opened.executors.splice(0)) await executor.close()
   for (const db of opened.dbs.splice(0)) await db.close()
 })
@@ -102,7 +113,10 @@ const registry: Registry = {
 }
 
 // The plan agent plays the revoked recording, the others a good one.
-function runner(starts: string[]): Runner {
+function runner(
+  starts: string[],
+  resumes: { runId: string; sessionId: string }[],
+): Runner {
   const inner = createFakeRunner({
     fixtureDir,
     recordings: (entry) =>
@@ -115,20 +129,58 @@ function runner(starts: string[]): Runner {
       starts.push(input.run.id)
       return inner.start(input)
     },
-    resume: (input) => inner.resume(input),
+    resume(input) {
+      resumes.push({ runId: input.run.id, sessionId: input.sessionId })
+      return inner.resume(input)
+    },
   }
 }
 
-async function setup(options: { budget?: boolean } = {}) {
+// A made-up token: the fake model API never sees a real one.
+const planToken = "test-plan-token"
+
+// The model API of the resume check: it answers each check with the next
+// answer. "hang" never answers, so the time limit of the check ends it.
+function modelApi(answers: (number | "hang")[]) {
+  const requests: Request[] = []
+  return {
+    requests,
+    fetch(request: Request): Promise<Response> {
+      requests.push(request)
+      const answer = answers.shift() ?? 500
+      if (answer === "hang") {
+        return new Promise((_, reject) => {
+          request.signal.addEventListener("abort", () =>
+            reject(request.signal.reason),
+          )
+        })
+      }
+      return Promise.resolve(new Response("{}", { status: answer }))
+    },
+  }
+}
+
+async function setup(
+  options: { budget?: boolean; checks?: (number | "hang")[] } = {},
+) {
   const url = await postgres.createDatabase()
   await migrate(url)
   const db = createDb(url)
   opened.dbs.push(db)
-  const health = createCredentialHealth({ db })
+  const api = modelApi(options.checks ?? [])
+  const health = createCredentialHealth({
+    db,
+    credentials: { planToken },
+    fetch: api.fetch,
+    timeoutMs: 50,
+    log: () => undefined,
+  })
+  opened.healths.push(health)
   const starts: string[] = []
+  const resumes: { runId: string; sessionId: string }[] = []
   const executor = createExecutor({
     db,
-    runner: runner(starts),
+    runner: runner(starts, resumes),
     registry,
     liveRunLimit: 4,
     log: () => undefined,
@@ -144,7 +196,7 @@ async function setup(options: { budget?: boolean } = {}) {
       notices.push(notice)
     }
   })
-  return { db, health, executor, starts, notices }
+  return { db, health, executor, starts, resumes, notices, api }
 }
 
 async function waitFor(check: () => Promise<boolean>, what: string) {
@@ -276,4 +328,121 @@ test("a paused pool sends a budget push for its held runs", async () => {
   expect((await getRun(db, run.id))?.state).toBe("queued")
   expect(executor.hold(run.id)?.layer).toBe("model_api")
   expect(notices).toEqual([])
+})
+
+const refusal: FailureCause = {
+  layer: "model_api",
+  status: 401,
+  errorType: "authentication_error",
+  upstreamRequestId: null,
+  requestId: null,
+  limits: [],
+}
+
+// Pauses the plan pool from an ended run, as a 401 of that run would.
+async function pausePlan(db: Db, health: CredentialHealth): Promise<void> {
+  const ended = await createRun(db, {
+    agentId: otherPlanAgent.id,
+    trigger: manualTrigger,
+    title: "Refused run",
+    pool: "plan",
+  })
+  await moveRun(db, ended.id, "running")
+  await moveRun(db, ended.id, "succeeded")
+  await health.pause("plan", { runId: ended.id, cause: refusal })
+}
+
+test("a pool stays paused after a new token", async () => {
+  const { db, health, executor, starts, notices, api } = await setup({
+    checks: [200],
+  })
+  await pausePlan(db, health)
+  const first = await executor.submit({
+    agentId: otherPlanAgent.id,
+    trigger: manualTrigger,
+  })
+  const second = await executor.submit({
+    agentId: otherPlanAgent.id,
+    trigger: manualTrigger,
+  })
+  await executor.idle()
+  expect(starts).toEqual([])
+  // The start of the service checks each paused pool.
+  await health.checkAll()
+  await waitForState(db, first.id, "succeeded")
+  await waitForState(db, second.id, "succeeded")
+  expect(starts).toEqual([first.id, second.id])
+  expect(health.paused("plan")).toBeNull()
+  expect(await listOpenCredentialPauses(db)).toEqual([])
+  // The check sends the plan credential as the proxy does.
+  const [request] = api.requests
+  expect(request?.url).toBe(
+    "https://api.anthropic.com/v1/messages/count_tokens",
+  )
+  expect(request?.headers.get("authorization")).toBe(`Bearer ${planToken}`)
+  expect(request?.headers.get("anthropic-beta")).toBe("oauth-2025-04-20")
+  expect(notices).toContainEqual(
+    expect.objectContaining({
+      type: "credential",
+      action: "resumed",
+      pool: "plan",
+      by: "check",
+      waiting: { runs: 2, agents: [otherPlanAgent.id] },
+    }),
+  )
+})
+
+test("a restart with the same dead token resumes the pool", async () => {
+  const { db, health, executor } = await setup({ checks: [401] })
+  await pausePlan(db, health)
+  const run = await executor.submit({
+    agentId: otherPlanAgent.id,
+    trigger: manualTrigger,
+  })
+  // A new process reads the pause and checks it.
+  const restarted = createCredentialHealth({
+    db,
+    credentials: { planToken },
+    fetch: () => Promise.resolve(new Response("{}", { status: 401 })),
+    log: () => undefined,
+  })
+  opened.healths.push(restarted)
+  await restarted.recover()
+  await restarted.checkAll()
+  expect(restarted.paused("plan")).toMatchObject({ checkResult: "401" })
+  expect(await health.check("plan", "owner")).toMatchObject({
+    result: "401",
+    paused: expect.objectContaining({ checkResult: "401" }),
+  })
+  await executor.idle()
+  expect((await getRun(db, run.id))?.state).toBe("queued")
+})
+
+test("a pool resumes on a check that never reached the API", async () => {
+  const { db, health } = await setup({ checks: [500, "hang"] })
+  await pausePlan(db, health)
+  expect(await health.check("plan", "owner")).toMatchObject({ result: "500" })
+  expect(await health.check("plan", "owner")).toMatchObject({
+    result: "error",
+  })
+  expect(await listOpenCredentialPauses(db)).toEqual([
+    expect.objectContaining({ pool: "plan", checkResult: "error" }),
+  ])
+})
+
+test("a paused run stays waiting after the resume", async () => {
+  const { db, health, executor, resumes } = await setup({ checks: [200] })
+  const run = await executor.submit({
+    agentId: planAgent.id,
+    trigger: manualTrigger,
+  })
+  await waitForState(db, run.id, "waiting")
+  await health.check("plan", "owner")
+  await waitForState(db, run.id, "succeeded")
+  expect(resumes).toEqual([
+    { runId: run.id, sessionId: "00000000-0000-4000-8000-000000000001" },
+  ])
+  expect(await listApprovals(db, run.id)).toEqual([
+    expect.objectContaining({ state: "approved" }),
+  ])
 })

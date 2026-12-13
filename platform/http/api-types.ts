@@ -980,6 +980,33 @@ export type StoreSetResponse = { entry: ApiStoreEntry }
 export type StoreDeleteRequest = { key: string; expectedUpdatedAt: string }
 export type StoreDeleteResponse = { key: string }
 
+// A pool whose credential the model API refused (credential health spec
+// 4.7). Only an open pause is an ApiCredentialPause.
+export type ApiCredentialPause = {
+  pool: "plan" | "api"
+  /** The env key that holds the credential. */
+  variable: "CLAUDE_CODE_OAUTH_TOKEN" | "ANTHROPIC_API_KEY"
+  pausedAt: string
+  status: number
+  runId: string | null
+  /** The runs that wait for the pool: queued or paused. */
+  waiting: { runs: number; agents: string[] }
+  checkedAt: string | null
+  /** The HTTP status of the last check, "error" or "missing". */
+  checkResult: string | null
+}
+
+// GET /api/credentials: the open pauses only.
+export type CredentialsResponse = { pools: ApiCredentialPause[] }
+
+// POST /api/credentials/:pool/check: the state of the pool after the check.
+// `pause` is null when the pool runs. `result` is null when no check ran,
+// as the pool was not paused.
+export type CredentialCheckResponse = {
+  pause: ApiCredentialPause | null
+  result: string | null
+}
+
 export type UsageResponse = {
   plan: {
     windows: ApiPlanWindow[]
