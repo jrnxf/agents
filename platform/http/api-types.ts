@@ -57,6 +57,9 @@ export type ApiErrorCode =
   | "repository_changed"
   | "no_session"
   | "too_large"
+  // A continue of a ticket attempt whose run did not fail (retry from a
+  // workspace spec 4.1). A 409.
+  | "not_failed"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -652,9 +655,11 @@ export type FollowUpRequest = {
   attachments?: string[]
 }
 export type FollowUpResponse = { run: ApiRun }
-// The trigger detail of a run with the trigger `retry`.
+// The trigger detail of a run with the trigger `retry`, and the part of a
+// continued ticket attempt (`ticket` with `from: "continue"`, retry from a
+// workspace spec 3.2) that its marker reads.
 export type ApiRetryDetail = {
-  from: "step" | "start"
+  from: "step" | "start" | "continue"
   retryOfNumber: number
   // The failed step that the new attempt starts at. Null from the start.
   step: number | null
@@ -1551,6 +1556,11 @@ export type TicketClaimRequest = {
   // inherits the ones of the failed attempt (model pick spec 7).
   model?: string
   effort?: Effort
+  // Retry only: `continue` goes on from the failed attempt, on a copy of its
+  // workspace and a fork of its session. The default is `fresh` (retry from
+  // a workspace spec 4.1). A continue that cannot run is a 409 with the code
+  // `not_failed`, `no_session` or `workspace_gone`: retry it fresh then.
+  from?: "continue" | "fresh"
 }
 export type TicketClaimResponse = { claim: ApiTicketClaim }
 

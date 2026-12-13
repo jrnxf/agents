@@ -159,6 +159,7 @@ import {
   isInteractive,
   isStepRetry,
 } from "./chain"
+import { causeOfContinue, continuePrompt, isContinue } from "./continue"
 import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
 import {
   readFailureCause,
@@ -432,7 +433,8 @@ export type Executor = {
    * As submit, but `create` stores the run, so a caller can write it with
    * other rows in one transaction (ticket loop spec 5.3). The executor checks
    * the agent and makes the title first. When `create` returns null, no run
-   * was stored and nothing queues.
+   * was stored and nothing queues. A `fork` is the one that `create`
+   * stores: its copied steps go to the listeners, as for a submit.
    */
   submitWith(
     input: Pick<
@@ -444,6 +446,7 @@ export type Executor = {
       | "modelPickId"
       | "repository"
       | "handoffFrom"
+      | "fork"
     >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
   ): Promise<RunRecord | null>
@@ -830,7 +833,7 @@ type Resume = Pick<
 >
 
 // A run that has a session before its first start is a retry from the
-// failed step (spec 5.8), or a follow-up (interactive session 5.2):
+// failed step (spec 5.8), a continued ticket attempt, or a follow-up (interactive session 5.2):
 // createRun stored the session and the mapper state to go on from. The
 // first message of a follow-up is the text of the owner.
 function forkOf(run: RunRecord): Resume | string {
@@ -843,7 +846,13 @@ function forkOf(run: RunRecord): Resume | string {
     mapperState: resumedMapperState(mapperState),
     prompt: isFollowUpKind(run)
       ? followUpText(run.input)
-      : [retryPrompt, stoppedSubagentsPrompt(mapperState)]
+      : [
+          // A continued ticket attempt names its failure in the service's
+          // own words (retry from a workspace spec 4.3).
+          (isContinue(run) ? continuePrompt(causeOfContinue(run)) : null) ??
+            retryPrompt,
+          stoppedSubagentsPrompt(mapperState),
+        ]
           .filter((part) => part !== "")
           .join("\n\n"),
     forkSession: true,
@@ -2921,7 +2930,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       return run
     },
 
-    submitWith: (input, create) => submitThrough(input, create),
+    submitWith: (input, create) =>
+      submitThrough(input, create, (created) => {
+        for (const event of input.fork?.events ?? []) {
+          notifyEvent(created, event)
+        }
+      }),
 
     async recover() {
       return serial(async () => {

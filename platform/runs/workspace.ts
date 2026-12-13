@@ -230,14 +230,18 @@ export const NEW_BASE_REF = "refs/agents/base"
  * The branch of a new workspace row. A chat keeps one branch (interactive
  * session 5.2), so a copy (a follow-up, a retry from the failed step, and a
  * retry from the start of a follow-up) takes the branch of its source, and
- * its pr.open updates the pull request of the chat (5.8).
+ * its pr.open updates the pull request of the chat (5.8). A ticket run
+ * always takes the branch of its own attempt, also on a copy (retry from a
+ * workspace spec 3.1): the ticket loop looks for that branch.
  */
 function branchOfCopy(
   agentId: string,
   run: { number: number; ticket?: RunTicket | null },
   source: RunWorkspace | null,
 ): string {
-  return source !== null ? source.branch : workspaceBranch(agentId, run)
+  return source !== null && run.ticket == null
+    ? source.branch
+    : workspaceBranch(agentId, run)
 }
 
 /**
@@ -662,10 +666,16 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // before its checkpoint (5.2), so with no step and no write: its
         // pushed commit is the one of the source, whose refs the lease holds
         // for the pin below.
+        // A ticket run takes none: it has a branch of its own and always
+        // creates its pull request (retry from a workspace spec 3.1).
         const recorded =
-          source !== null && run.retryOf !== null && run.retryOf !== copyFrom
-            ? ((await getWorkspace(db, run.retryOf)) ?? source)
-            : source
+          run.ticket != null
+            ? null
+            : source !== null &&
+                run.retryOf !== null &&
+                run.retryOf !== copyFrom
+              ? ((await getWorkspace(db, run.retryOf)) ?? source)
+              : source
         row = await insertWorkspace(db, {
           runId: run.id,
           volume: sandboxName(run.id),
@@ -708,7 +718,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // model would take for the work of the failed run. It goes, and the
         // copy starts again.
         if (known !== null) await sandbox.remove(run.id)
-        await copyVolume(sandbox, copyFrom, run.id, workspace.image)
+        await copyVolume(sandbox, copyFrom, run, workspace.image)
         // Before the mark: a done copy proves its pin, and the lease of the
         // source ends at the mark (source-lease.ts).
         if (row.baseCommit !== null) {
@@ -985,15 +995,19 @@ const prepareHome = [
 async function copyVolume(
   sandbox: Sandbox,
   fromRunId: string,
-  toRunId: string,
+  to: { id: string; ticket?: RunTicket | null },
   image: string,
 ): Promise<void> {
   try {
-    await sandbox.copyVolume(fromRunId, toRunId, image)
+    await sandbox.copyVolume(fromRunId, to.id, image)
   } catch (error) {
     if (error instanceof SandboxError && error.code === "no_sandbox") {
+      // A ticket retries fresh, with a new clone (retry from a workspace
+      // spec 4.1).
       throw new Error(
-        "The volume of the failed run is gone, so its work cannot be copied. Retry it from the start.",
+        `The volume of the failed run is gone, so its work cannot be copied. ${
+          to.ticket == null ? "Retry it from the start." : "Retry it fresh."
+        }`,
         { cause: error },
       )
     }
