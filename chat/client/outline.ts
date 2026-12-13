@@ -4,6 +4,8 @@
 // one line under it. A run with no task list is one list of sections. The
 // clocks leave out the waits for the owner. No React and no DOM, so
 // `bun test` covers it.
+
+import { callPhase, type RunView, type StreamStep } from "./run-stream"
 import { cdFolder, commandOf, stripCd } from "./steps"
 import {
   activeMs,
@@ -12,8 +14,6 @@ import {
   type ReplyTurn,
   type Turn,
 } from "./turns"
-
-import type { RunView, StreamStep } from "./run-stream"
 
 type Wait = RunView["waits"][number]
 
@@ -88,14 +88,25 @@ const text = (value: unknown): string =>
 /**
  * The time of an ended call from the start of its step to its result, waits
  * left out. A call with no times keeps the time of its group.
+ *
+ * Two spans, one place each:
+ * - `step` counts the time that the model wrote the input, so a long heredoc
+ *   reads as a long call. The fold line and the long-call bar use it.
+ * - `run` counts the execution only: from `callStartedAt`, where the live
+ *   timer of the row starts, to the result. The duration in the row uses it,
+ *   so the final value is the last live value and does not jump (spec 4.4).
+ *   It is 0 until the result, because the live timer shows that time.
  */
 function callTime(
+  span: "step" | "run",
   step: StreamStep,
   group: CallGroup,
   waits: readonly Wait[],
   now: number,
 ): number {
-  const from = stepStart(step)
+  if (span === "run" && callPhase(step) !== "finished") return 0
+  const from =
+    span === "step" ? stepStart(step) : (step.callStartedAt ?? step.inputAt)
   if (from === null || step.resultAt === null) return group.durationMs ?? 0
   return activeMs(from, step.resultAt, waits, now)
 }
@@ -427,9 +438,15 @@ export type OutlineCall = CallClass & {
   waitedMs: number
   /**
    * The time of the call from the start of its step, so the time that the
-   * model took to write a long input counts. Waits are left out.
+   * model took to write a long input counts. Waits are left out. The fold
+   * line and the long-call bar use it.
    */
   ms: number
+  /**
+   * The execution of the call only, the span of its live timer, so the
+   * duration in its row does not jump at the end. 0 until the result.
+   */
+  runMs: number
 }
 
 /** A call, or a thought of the model, under a line of the model. */
@@ -666,7 +683,8 @@ export function buildOutline(input: OutlineInput): Outline {
         step.approval === null
           ? 0
           : waitedIn(stepStart(step), step.resultAt, waits, now),
-      ms: callTime(step, group, waits, now),
+      ms: callTime("step", step, group, waits, now),
+      runMs: callTime("run", step, group, waits, now),
     }
   }
 
