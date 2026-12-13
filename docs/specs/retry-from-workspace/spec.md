@@ -1,7 +1,7 @@
 # Spec: retry a ticket from its workspace
 
-Status: draft for the owner's review. Nothing in it is built.
-Date: 2026-12-12.
+Status: approved. The owner accepted the recommendations of section 6 on 2026-12-13. Nothing in it is built.
+Date: 2026-12-12. Updated 2026-12-13.
 
 This is a delta spec on [the ticket loop spec](../ticket-loop.md) (5.3, the retry), [the interactive session spec](../interactive-session.md) (5.2, the copy of a workspace) and [the model pick spec](../model-pick.md) (7, the step-up). It changes only what it names. Where it is silent, those specs hold.
 
@@ -145,7 +145,7 @@ The Tickets card keeps its row of a ticket that needs the owner: Retry and Relea
 
 ## 6. The owner's decisions
 
-| Question | Recommendation |
+| Question | Decision (owner, 2026-12-13) |
 |---|---|
 | A memory field in the retry | No. Show the peak and where to raise it (3.4). The run profile spec already decided one source of memory |
 | The default of the main button | Continue, when it can run. All three failed attempts had a kept workspace. Fresh stays in the menu |
