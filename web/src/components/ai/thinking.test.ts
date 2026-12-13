@@ -33,11 +33,11 @@ describe("idleSince", () => {
     expect(idleSince(closed)).toBe(2000)
   })
 
-  test("a step that is not a thought starts the next thought", () => {
+  test("a thought that ends last does not start the next thought", () => {
     const view = {
       startedAt: 0,
       steps: [
-        step("thinking", { startedAt: 100, resultAt: 900 }),
+        step("thinking", { startedAt: 100, resultAt: 3000 }),
         step("tool", { startedAt: 1000, resultAt: 2000 }),
       ],
       waits: [{ to: 2500 }],

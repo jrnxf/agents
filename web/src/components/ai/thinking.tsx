@@ -6,9 +6,9 @@ import { cn } from "@/lib/utils"
 
 /**
  * The seconds of thinking before the label shows its count. A shorter thought
- * shows "Thinking" alone (spec 6, decision 2).
+ * shows "Thinking" alone (decision 2 of the live run stability spec).
  */
-export const THINKING_COUNT_FROM_SECS = 3
+const THINKING_COUNT_FROM_SECS = 3
 
 /**
  * "Thinking 4s": the live label while the agent thinks. The light of the
