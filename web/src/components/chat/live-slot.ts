@@ -46,7 +46,8 @@ export type SlotPick =
  * - The newest call whose row is in sight comes first.
  * - Else thinking shows, once the model thought for `FLIP_BACK_HOLD_MS`. A
  *   call that showed stays until then, so a short gap between two model
- *   requests does not flash "Thinking".
+ *   requests does not flash "Thinking". In a new section, with no call to
+ *   keep, thinking shows at once.
  * - Else the slot keeps what it showed while a hidden call runs, or until
  *   `FLIP_BACK_HOLD_MS` after the last start or end of a call. So a fast call
  *   between two thoughts does not empty the slot for a frame.
@@ -69,14 +70,16 @@ export function pickSlot(input: {
     prev?.kind === "call"
       ? rows.find((r) => r.call.step.step === prev.step)
       : undefined
-  const kept = prev?.kind === "call" && held === undefined ? null : prev
+  // A call of an older section: the slot moved on, and cannot keep it.
+  const gone = prev?.kind === "call" && held === undefined
+  const kept = gone ? null : prev
   const wake = (pick: SlotPick) => ({ pick, wakeAt: nextEdge(edges, now) })
   if (seen !== undefined) {
     return wake({ kind: "call", step: seen.call.step.step })
   }
   if (thinking !== null) {
     const ready =
-      prev?.kind === "thinking" || thinking.since === null
+      prev?.kind === "thinking" || thinking.since === null || gone
         ? -Infinity
         : thinking.since + FLIP_BACK_HOLD_MS
     edges.push(ready)

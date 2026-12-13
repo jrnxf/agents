@@ -101,7 +101,7 @@ const showsCall = (pick: SlotPick, step: number) =>
   pick?.kind === "call" && pick.step === step
 
 describe("the live slot", () => {
-  test("a call that ends in one frame flashes its row", () => {
+  test("a call that ends before its reveal never draws a row", () => {
     // The model thinks, runs a 50ms call, and thinks again.
     const call = { step: 1, open: 1000, end: 1050 }
     const frames = play(
@@ -118,7 +118,7 @@ describe("the live slot", () => {
     expect(end?.counted).toBe(1)
   })
 
-  test("the summary count waits for the linger of a call", () => {
+  test("the summary count rises while the row lingers", () => {
     const call = { step: 1, open: 0, end: 400 }
     const frames = play([call], (t) => (t >= call.end ? call.end : null), 2000)
     const shown = frames.filter((f) => showsCall(f.pick, 1))
@@ -132,7 +132,7 @@ describe("the live slot", () => {
     expect(showsCall(end?.pick ?? null, 1)).toBe(true)
   })
 
-  test("a short thought between two calls flashes Thinking", () => {
+  test("a short thought between two calls does not flash Thinking", () => {
     // A ends at 400, the model thinks for 50ms, then B runs.
     const a = { step: 1, open: 0, end: 400 }
     const b = { step: 2, open: 450, end: 3000 }

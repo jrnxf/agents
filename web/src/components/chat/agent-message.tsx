@@ -31,13 +31,7 @@ import { ApprovalCard, AnswerError } from "./approval-card"
 import { opensInSheet } from "./call-sheet"
 import { ChatTool } from "./chat-tool"
 import { CopyAction } from "./copy-action"
-import {
-  inSight,
-  nextEdge,
-  pickSlot,
-  rowWindow,
-  type SlotPick,
-} from "./live-slot"
+import { nextEdge, pickSlot, rowWindow, type SlotPick } from "./live-slot"
 import { LiveDuration } from "./steps"
 import {
   ChainOfThought,
@@ -90,8 +84,8 @@ type Context = {
   longestMs: number
   folder: string | null
   /**
-   * The row of a live call is in sight: revealed and not yet folded (spec
-   * 4.3). Once the run ended, a call shows while it runs, with no delay.
+   * A running call outside the live slot pins: it revealed (spec 4.3). Once
+   * the run ended, a call shows while it runs, with no delay.
    */
   shows(call: OutlineCall): boolean
 }
@@ -289,6 +283,7 @@ export function AgentMessage({
     thinking ? { since: thinkingSince } : null,
     thinkingSince,
     live || active,
+    now,
   )
   const context: Context = {
     cards,
@@ -396,7 +391,7 @@ function Timeline({
   context: Context
 }) {
   const ids = scrollIds(outline.sections)
-  const newest = outline.sections.at(-1)
+  const newest = slotSection(outline)
   const sections = (list: readonly OutlineSection[]) =>
     list.map((section) => (
       <Section
@@ -748,11 +743,15 @@ type LiveActivity =
  * clock, so a reload does not start them again. A run that is not live
  * skips them: it draws the final states at once.
  *
+ * A row lingers only in the slot. Once another call or a new section takes
+ * the slot, the ended call folds, so the row never jumps to a pinned place.
+ *
  * A call with a card is not live work: it waits for the owner, pinned with
  * its card. `between` is the model that thinks between two steps. `since`
  * is the start of the thought of the run (`idleSince`). A thinking step
  * keeps it, so the count does not start again when the wait between steps
  * turns into a thinking step.
+ * `serviceNow` is the ticking clock of the outline.
  */
 function useLiveRows(
   outline: Outline,
@@ -760,14 +759,15 @@ function useLiveRows(
   between: { since: number | null } | null,
   since: number | null,
   live: boolean,
+  serviceNow: number,
 ): { live: LiveActivity | null; shows: (call: OutlineCall) => boolean } {
   const offset = React.use(ClockOffsetContext)
   // The browser clock of the last state change. A timer moves it at the
   // next edge of a state, so the page draws each state when it starts.
   const [clock, setClock] = React.useState(() => Date.now())
   const [prev, setPrev] = React.useState<SlotPick>(null)
-  const now = clock + offset
-  const newest = outline.sections.at(-1)
+  const now = Math.max(clock + offset, serviceNow)
+  const newest = slotSection(outline)
   const calls = (newest?.entries ?? []).flatMap((e) =>
     e.kind === "call" && !cards.has(e.call.step.step) ? [e.call] : [],
   )
@@ -781,22 +781,26 @@ function useLiveRows(
   const slot = live ? pickSlot({ calls, thinking, prev, now }) : null
   const pick = slot?.pick ?? null
   if (!samePick(pick, prev)) setPrev(pick)
-  const windows = live
-    ? outline.sections.flatMap((s) =>
-        s.entries.flatMap((e) => {
-          if (e.kind !== "call") return []
-          const { from, to } = rowWindow(e.call)
-          return [from, to]
-        }),
-      )
-    : []
-  const edges = [...windows, slot?.wakeAt ?? Infinity]
+  // When each running call reveals: the only edge outside the slot.
+  const reveals = new Map(
+    live
+      ? outline.sections.flatMap((s) =>
+          s.entries.flatMap((e) =>
+            e.kind === "call" && callPhase(e.call.step) !== "finished"
+              ? [[e.call.step.step, rowWindow(e.call).from] as const]
+              : [],
+          ),
+        )
+      : [],
+  )
+  const edges = [...reveals.values(), slot?.wakeAt ?? Infinity]
   const wakeAt = live ? nextEdge(edges, now) : null
   React.useEffect(() => {
     if (wakeAt === null) return
-    // One millisecond late, so the clock is past the edge when it draws.
+    // One millisecond late, so the clock is past the edge when it draws,
+    // even when the timer fires early or the wall clock steps back.
     const timer = setTimeout(
-      () => setClock(Date.now()),
+      () => setClock(Math.max(Date.now(), wakeAt - offset + 1)),
       Math.max(0, wakeAt - offset - Date.now() + 1),
     )
     return () => clearTimeout(timer)
@@ -812,9 +816,27 @@ function useLiveRows(
         : call === undefined
           ? null
           : { kind: "call", call },
+    // A running call outside the slot pins once it revealed.
     shows: (c) =>
-      live ? inSight(rowWindow(c), now) : callPhase(c.step) !== "finished",
+      live
+        ? (reveals.get(c.step.step) ?? Infinity) <= now
+        : callPhase(c.step) !== "finished",
   }
+}
+
+/**
+ * The section that holds the live slot: the newest one, unless it is only a
+ * line of the model with no text yet. Such a line comes one event before
+ * its text, and the reply then takes it out of the work. The slot does not
+ * leave its row for that one event.
+ */
+function slotSection(outline: Outline): OutlineSection | undefined {
+  const newest = outline.sections.at(-1)
+  const empty =
+    newest !== undefined &&
+    newest.entries.length === 0 &&
+    newest.text?.step.text === ""
+  return empty ? (outline.sections.at(-2) ?? newest) : newest
 }
 
 function samePick(a: SlotPick, b: SlotPick): boolean {
@@ -943,15 +965,20 @@ function Fold({
   ]
     .filter((part) => part !== null)
     .join(" · ")
+  // Before the first call ends, the line names the running calls, but the
+  // panel has no row to open yet.
+  const empty = section.entries.every(
+    (e) => (e.kind === "call" ? e.call.step : e.step).status === "running",
+  )
   return (
-    <Collapsible render={<div data-slot="fold" />}>
+    <Collapsible disabled={empty} render={<div data-slot="fold" />}>
       <CollapsibleTrigger
         render={
           // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
           <button
             type="button"
             data-slot="fold-header"
-            className="group/fold -ml-1.5 flex w-fit max-w-[calc(100%+0.375rem)] items-center gap-2 rounded-md px-1.5 text-left text-xs leading-6 text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="group/fold -ml-1.5 flex w-fit max-w-[calc(100%+0.375rem)] items-center gap-2 rounded-md px-1.5 text-left text-xs leading-6 text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-[disabled]:pointer-events-none"
           />
         }
       >
