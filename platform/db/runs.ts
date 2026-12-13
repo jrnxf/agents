@@ -109,6 +109,11 @@ export type NewRun = {
   effort?: Effort
   /** The pick of the router that set the model (model pick spec 6). */
   modelPickId?: string
+  /**
+   * The spend cap of the run, in USD. Only a ticket retry sets it (retry
+   * from a workspace spec 3.4). None: the cap of the agent.
+   */
+  maxUsd?: number
   /** The ended run that a follow-up goes on from (interactive session 5.2). */
   continues?: string
   /** The first run of the chat. With none, the new run starts a chat. */
@@ -176,6 +181,8 @@ export type RunRecord = {
   effort: Effort | null
   /** The pick of the router that set the model (model pick spec 9). */
   modelPickId: string | null
+  /** The spend cap of the run. Null: the cap of its agent. */
+  maxUsd: number | null
   /** As stored. The API checks it again before it sends it. */
   resultUrl: string | null
   resultLevel: ResultLevel | null
@@ -277,6 +284,7 @@ function toRun(row: RunRow): RunRecord {
     model: row.model,
     effort: row.effort as Effort | null,
     modelPickId: row.modelPickId,
+    maxUsd: row.maxUsd,
     resultUrl: row.resultUrl,
     resultLevel: row.resultLevel as ResultLevel | null,
     handoff:
@@ -469,6 +477,7 @@ export async function createRunIn(
         model: newRun.model ?? null,
         effort: newRun.effort ?? null,
         modelPickId: newRun.modelPickId ?? null,
+        maxUsd: newRun.maxUsd ?? null,
       })
       .returning(),
   )

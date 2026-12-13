@@ -52,6 +52,7 @@ function apiRun(over: Partial<ApiRun> = {}): ApiRun {
     label: null,
     model: null,
     effort: null,
+    maxUsd: null,
     resultLevel: null,
     resultUrl: null,
     pullRequest: null,

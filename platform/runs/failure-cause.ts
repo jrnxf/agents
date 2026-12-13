@@ -54,10 +54,13 @@ export type LimitScope = "run" | "agent" | "pool" | "account" | "host"
 
 export type LimitUnit = "usd" | "fraction" | "mb" | "gb" | "minutes"
 
-/** A setting that changes a limit, in the agent file or the host env. */
+/**
+ * A setting that changes a limit: in the agent file, in the host env, or in
+ * the body of a ticket retry (`maxUsd`, for its new run only).
+ */
 export type LimitSetting = {
   key: string
-  where: "agent" | "host"
+  where: "agent" | "host" | "retry"
   change: "raise" | "lower"
 }
 
@@ -107,7 +110,12 @@ const settingsOf: Record<LimitName, LimitSetting[]> = {
   api_cap: [{ key: "API_CREDIT_MONTHLY_USD", where: "host", change: "raise" }],
   plan_ceiling: [{ key: "PLAN_CEILING", where: "host", change: "raise" }],
   plan_window: [],
-  run_spend: [{ key: "limits.maxUsd", where: "agent", change: "raise" }],
+  // The spend cap of a ticket retry raises the cap of its new run only, with
+  // no deploy (retry from a workspace spec 4.4).
+  run_spend: [
+    { key: "maxUsd", where: "retry", change: "raise" },
+    { key: "limits.maxUsd", where: "agent", change: "raise" },
+  ],
   run_time: [{ key: "limits.maxMinutes", where: "agent", change: "raise" }],
   sandbox_disk: [
     { key: "workspace.limits.diskGb", where: "agent", change: "raise" },

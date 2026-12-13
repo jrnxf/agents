@@ -45,6 +45,7 @@ function run(
     pool: "plan",
     model: null,
     effort: null,
+    maxUsd: null,
     resultSentence: state === "succeeded" ? "Done" : null,
     label,
     resultLevel: null,

@@ -344,6 +344,11 @@ export type SubmitInput = {
    * route or the dispatcher checked that it belongs to the agent.
    */
   modelPickId?: string
+  /**
+   * The spend cap of this run only, in USD. Only a ticket retry sets it, in
+   * the bounds that it checked (retry from a workspace spec 3.4).
+   */
+  maxUsd?: number
   /** The ended run that a follow-up goes on from (interactive session 5.2). */
   continues?: string
   /** The first run of the chat. With none, the run starts a chat. */
@@ -442,6 +447,7 @@ export type Executor = {
       | "model"
       | "effort"
       | "modelPickId"
+      | "maxUsd"
       | "repository"
       | "handoffFrom"
     >,
@@ -686,6 +692,18 @@ function taskText(entry: Agent, run: RunRecord): string {
 export function timeLimitMessage(maxMinutes: number): string {
   const unit = maxMinutes === 1 ? "minute" : "minutes"
   return `The run passed its time limit of ${maxMinutes} ${unit} of running time.`
+}
+
+/**
+ * The spend cap of a run: its own cap, from a ticket retry, else the cap of
+ * its agent (retry from a workspace spec 4.4). Undefined for an agent with
+ * no workspace.
+ */
+export function runMaxUsd(
+  run: Pick<RunRecord, "maxUsd">,
+  agent: Pick<Agent, "limits">,
+): number | undefined {
+  return run.maxUsd ?? agent.limits.maxUsd
 }
 
 /**
@@ -1652,7 +1670,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
     }
     if ((capFails || sizeFails) && outcome.status === "failed") {
-      const { maxUsd } = agent.limits
+      const maxUsd = runMaxUsd(run, agent)
       await fail(
         run,
         sizeFails
@@ -2767,6 +2785,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       | "model"
       | "effort"
       | "modelPickId"
+      | "maxUsd"
       | "repository"
       | "handoffFrom"
     >,
@@ -2821,6 +2840,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         ...(model === null || input.modelPickId === undefined
           ? {}
           : { modelPickId: input.modelPickId }),
+        ...(input.maxUsd === undefined ? {} : { maxUsd: input.maxUsd }),
         ...(repository === undefined ? {} : { repository }),
         ...(input.handoffFrom === undefined
           ? {}

@@ -295,6 +295,8 @@ export type Workspaces = {
       ticket?: RunTicket | null
       issue?: number | null
       model?: string | null
+      /** The spend cap of the run. Null or absent: the cap of the agent. */
+      maxUsd?: number | null
     },
     agent: Agent,
     options?: {
@@ -647,7 +649,12 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // Before the container too: it mounts the folder of the socket, and
       // `claude` in it must not reach a closed socket.
       const proxyRun = inSandbox(agent)
-        ? modelProxyRun(agent, run.model ?? resolveModel(agent.model), network)
+        ? modelProxyRun(
+            agent,
+            run.model ?? resolveModel(agent.model),
+            network,
+            run.maxUsd ?? null,
+          )
         : undefined
       const model =
         proxyRun === undefined

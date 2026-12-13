@@ -315,7 +315,10 @@ export type ModelProxyRun = {
    * of `workspace.models`, as ids or aliases. Each must have a price.
    */
   models: readonly string[]
-  /** The spend cap of the run, in USD at API prices (`limits.maxUsd`). */
+  /**
+   * The spend cap of the run, in USD at API prices: the cap of a ticket
+   * retry, else `limits.maxUsd` of the agent.
+   */
   maxUsd: number
   /**
    * The network level of this start of the run. Only `full` allows the web
@@ -330,6 +333,8 @@ export type ModelProxyRun = {
  * of the agent and the models of its workspace, its pool, its spend cap and
  * its network level.
  * `model` is the stored model of the run, checked with `assertRunModel`.
+ * `runMaxUsd` is the cap of the run itself, from a ticket retry. It wins over
+ * the cap of the agent (retry from a workspace spec 4.4).
  * Undefined for an agent with no workspace, which has no sandbox and no
  * proxy.
  */
@@ -337,6 +342,7 @@ export function modelProxyRun(
   agent: Agent,
   model: string,
   network: NetworkLevel,
+  runMaxUsd: number | null,
 ): ModelProxyRun | undefined {
   const { workspace, limits } = agent
   if (workspace === undefined || limits.maxUsd === undefined) return undefined
@@ -344,7 +350,7 @@ export function modelProxyRun(
     agentId: agent.id,
     pool: agent.pool,
     models: [...new Set([model, ...runModels(agent)])],
-    maxUsd: limits.maxUsd,
+    maxUsd: runMaxUsd ?? limits.maxUsd,
     network,
   }
 }

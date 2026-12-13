@@ -322,13 +322,17 @@ function scopeWords(record: ApiLimitRecord): string {
 }
 
 // "Raise `key` in the agent file.", or "Or raise ..." after another way.
+// The setting of a retry is the spend cap of a ticket retry, for its run only.
 function settingWords(
   setting: ApiLimitRecord["settings"][number],
   or = false,
 ): string {
+  const change = or ? `Or ${setting.change}` : cap(setting.change)
+  if (setting.where === "retry") {
+    return `${change} the spend cap of a ticket retry, for that run only.`
+  }
   const where =
     setting.where === "agent" ? "the agent file" : "the env of the host"
-  const change = or ? `Or ${setting.change}` : cap(setting.change)
   return `${change} \`${setting.key}\` in ${where}.`
 }
 
