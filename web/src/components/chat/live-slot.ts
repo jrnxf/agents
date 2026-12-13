@@ -30,7 +30,7 @@ export function rowWindow(call: OutlineCall): RowWindow {
   return { from, to: Math.max(end, from + MIN_DISPLAY_MS) }
 }
 
-export const inSight = (window: RowWindow, now: number): boolean =>
+const inSight = (window: RowWindow, now: number): boolean =>
   window.from <= now && now < window.to
 
 /** What the live slot shows: a call by its step, thinking, or nothing. */

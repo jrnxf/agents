@@ -277,14 +277,14 @@ export function AgentMessage({
   const [toggled, setToggled] = React.useState<boolean>()
   const open = toggled ?? (active || live || holdsCard || failed)
   const ended = reply !== null && !live && !active
-  const rows = useLiveRows(
+  const rows = useLiveRows({
     outline,
     cards,
-    thinking ? { since: thinkingSince } : null,
-    thinkingSince,
-    live || active,
-    now,
-  )
+    between: thinking,
+    since: thinkingSince,
+    live: live || active,
+    serviceNow: now,
+  })
   const context: Context = {
     cards,
     failure,
@@ -747,20 +747,27 @@ type LiveActivity =
  * the slot, the ended call folds, so the row never jumps to a pinned place.
  *
  * A call with a card is not live work: it waits for the owner, pinned with
- * its card. `between` is the model that thinks between two steps. `since`
- * is the start of the thought of the run (`idleSince`). A thinking step
+ * its card. `between` is true while the model thinks between two steps.
+ * `since` is the start of the thought of the run (`idleSince`). A thinking step
  * keeps it, so the count does not start again when the wait between steps
  * turns into a thinking step.
  * `serviceNow` is the ticking clock of the outline.
  */
-function useLiveRows(
-  outline: Outline,
-  cards: Context["cards"],
-  between: { since: number | null } | null,
-  since: number | null,
-  live: boolean,
-  serviceNow: number,
-): { live: LiveActivity | null; shows: (call: OutlineCall) => boolean } {
+function useLiveRows({
+  outline,
+  cards,
+  between,
+  since,
+  live,
+  serviceNow,
+}: {
+  outline: Outline
+  cards: Context["cards"]
+  between: boolean
+  since: number | null
+  live: boolean
+  serviceNow: number
+}): { live: LiveActivity | null; shows: (call: OutlineCall) => boolean } {
   const offset = React.use(ClockOffsetContext)
   // The browser clock of the last state change. A timer moves it at the
   // next edge of a state, so the page draws each state when it starts.
@@ -778,6 +785,8 @@ function useLiveRows(
     thought?.kind === "thinking"
       ? { since: since ?? thought.step.openedAt }
       : between
+        ? { since }
+        : null
   const slot = live ? pickSlot({ calls, thinking, prev, now }) : null
   const pick = slot?.pick ?? null
   if (!samePick(pick, prev)) setPrev(pick)
