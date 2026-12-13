@@ -95,7 +95,14 @@ function HeaderCost({ head }: { head: HeadLine }) {
           >
             {cost}
           </PopoverTrigger>
-          <PopoverContent side="bottom" initialFocus={false}>
+          <PopoverContent
+            side="bottom"
+            fit
+            initialFocus={false}
+            // The popup sits inside the facts button in the React tree, so a
+            // click in it must not toggle the details panel.
+            onClick={(event) => event.stopPropagation()}
+          >
             {ceiling === null ? (
               "Spent so far"
             ) : (
@@ -144,7 +151,7 @@ export function RunFactsTrigger({
         />
       }
     >
-      <span className="flex min-w-0 items-center gap-3.5 overflow-hidden">
+      <span className="flex min-w-0 items-center gap-3.5 overflow-clip">
         <Fact className="shrink-0">
           <ClockIcon aria-hidden className={iconClass} />
           <span className="font-medium text-foreground">{head.short}</span>

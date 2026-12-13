@@ -622,6 +622,35 @@ describe("header numbers", () => {
     ])
   })
 
+  // Bug: the SDK estimate of a live sandbox run can sit under the spend that
+  // the model proxy reported, so the header cost dropped to it.
+  test("the header cost stays when a lower SDK estimate arrives", () => {
+    const spend = reduceRunView(view(), {
+      event: "model.spend",
+      id: 1,
+      data: {
+        seq: 1,
+        type: "model.spend",
+        usd: 0.75,
+        spentUsd: 0.75,
+        heldUsd: 0,
+      },
+    })
+    const estimate = reduceRunView(spend, {
+      event: "cost",
+      id: 2,
+      data: {
+        seq: 2,
+        type: "cost",
+        queryCostUsd: 0.7,
+        totalCostUsd: 0.7,
+        steps: [],
+        estimate: true,
+      },
+    })
+    expect(head(apiRun(), estimate).cost).toBe("$0.75")
+  })
+
   // Bug: a sandbox run that is cancelled with a request open shows the worst
   // cost of that request for good, as its last live figure.
   test("an ended run shows its stored cost", () => {

@@ -709,7 +709,12 @@ function applyStored(
       })
     }
     case "cost": {
-      let next: RunView = { ...view, totalCostUsd: event.totalCostUsd }
+      // The estimate of the SDK can sit under the spend that the model
+      // proxy reported, so the live figure keeps the higher one.
+      let next: RunView = {
+        ...view,
+        totalCostUsd: Math.max(view.totalCostUsd, event.totalCostUsd),
+      }
       for (const part of event.steps) {
         next = patchStep(next, indexOfStep(next.steps, part.step), {
           costUsd: part.costUsd,
@@ -728,7 +733,10 @@ function applyStored(
           totalCostUsd: event.totalCostUsd,
           usage: event.usage,
         },
-        totalCostUsd: event.totalCostUsd ?? view.totalCostUsd,
+        totalCostUsd: Math.max(
+          view.totalCostUsd,
+          event.totalCostUsd ?? view.totalCostUsd,
+        ),
         state: event.status === "deferred" ? "waiting" : view.state,
         ...(at === null
           ? {}
