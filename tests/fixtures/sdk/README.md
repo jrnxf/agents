@@ -16,6 +16,9 @@ Each `.jsonl` file is a message stream of the Claude Agent SDK, one message per 
 | `structured-output` | The result of a run as structured output                            |
 | `echo-read`         | `demo.read_note` one time. The script has no scenario.              |
 | `notes-plan`        | `demo.read_note` 7 times. The script has no scenario.               |
+| `live-run`          | Bash 2 times, the first fails at once. Spend lines of the proxy.    |
+
+`live-run` comes from no scenario. It joins the message shapes of `notes-plan`, `thinking` and `sandbox-builtins`, and adds `model.spend` lines, which the fake runner plays as lines of the service.
 
 No recording file calls `pr.open`. `tests/coding-run.test.ts` builds one at test time from `sandbox-builtins` and `defer-allow`.
 
