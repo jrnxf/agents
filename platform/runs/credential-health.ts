@@ -11,6 +11,7 @@ import {
 } from "../db/credential-pauses"
 import { statusOf } from "./error-status"
 
+import type { NewApproval } from "../db/approvals"
 import type { Db } from "../db/pool"
 import type { Pool } from "../define"
 import type { FailureCause } from "./failure-cause"
@@ -70,5 +71,51 @@ export function createCredentialHealth(deps: { db: Db }): CredentialHealth {
     close() {
       open.clear()
     },
+  }
+}
+
+/** The name of the credential of a pool, in the words of the owner. */
+export function credentialName(pool: Pool): string {
+  return pool === "plan" ? "plan token" : "API key"
+}
+
+/** The reason sentence of a run that waits for its pool (spec 4.3). */
+export function credentialHoldSentence(pool: Pool): string {
+  return `Waits for a working ${credentialName(pool)}.`
+}
+
+/**
+ * The typed cause of the hold of a run of a paused pool (spec 4.3). Its
+ * class is credential, so the failure view shows "Fix the credential".
+ */
+export function credentialHoldCause(pause: CredentialPause): FailureCause {
+  return {
+    layer: "model_api",
+    status: pause.status,
+    errorType: pause.errorType,
+    upstreamRequestId: pause.upstreamRequestId,
+    requestId: null,
+    limits: [],
+  }
+}
+
+/**
+ * The approval of a live run that got a 401 (spec 4.4). It has no resume
+ * time: the resume of the pool approves it.
+ */
+export function credentialApproval(pool: Pool): NewApproval {
+  const name = credentialName(pool)
+  return {
+    kind: "budget",
+    toolName: "budget",
+    toolUseId: "budget:credential",
+    input: { budget: "credential", pool },
+    matchKey: "budget:credential",
+    reason: null,
+    question: `The model API refused the ${name}. Resume this run?`,
+    effect: `The service resumes the run on the same session when the ${name} works again. Approve to resume it now. Deny to stop the run.`,
+    fields: [],
+    body: null,
+    calls: 1,
   }
 }
