@@ -1,5 +1,6 @@
 import {
   buildOutline,
+  callPhase,
   clockLabel,
   foldLine,
   formatDuration,
@@ -964,7 +965,10 @@ function CallRow({
         icon
         inSheet={opensInSheet(call.group)}
         recovered={call.recovered}
-        durationMs={call.ms}
+        // The execution only, as the live timer counted it, so the time
+        // does not jump when the call ends. 0 while it runs: the live
+        // timer of PinnedCall shows that time.
+        durationMs={call.runMs}
         {...look}
         note={
           look.note !== undefined && waited !== undefined
@@ -1010,15 +1014,21 @@ function PinnedCall({
       </div>
     )
   }
-  if (step.status === "running") {
+  // One state per row (spec rule 4). While the model writes the input, the
+  // call has not started, so the row shows no timer. The timer starts at
+  // `callStartedAt`, when the command starts to run, and never restarts.
+  const phase = callPhase(step)
+  if (phase !== "finished") {
     return (
       <CallRow
         call={call}
         context={context}
         after={
-          <span className="text-live num">
-            <LiveDuration startedAt={step.callStartedAt ?? step.startedAt} />
-          </span>
+          phase === "running" && step.callStartedAt !== null ? (
+            <span className="text-live num">
+              <LiveDuration startedAt={step.callStartedAt} />
+            </span>
+          ) : undefined
         }
       />
     )
