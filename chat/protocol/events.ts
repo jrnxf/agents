@@ -431,9 +431,8 @@ export type ModelRefusalEvent = {
 export type ModelSpendEvent = {
   type: "model.spend"
   /**
-   * The figure of the spend cap: `spentUsd` plus `heldUsd`. A line with no
-   * split (an older log, or the line at the end of a run, when no request is
-   * open) has only this figure.
+   * The figure of the spend cap: `spentUsd` plus `heldUsd`. A line of an
+   * older log has only this figure.
    */
   usd: number
   /** The cost of the replies that ended. It never goes down. */

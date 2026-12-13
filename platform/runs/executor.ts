@@ -1704,7 +1704,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       if (proxyEnd.spendUsd !== null) {
         try {
           const spend = await appendServiceEvents(db, run.id, [
-            { type: "model.spend", usd: proxyEnd.spendUsd },
+            // No request is open after the close, so all of it is spent.
+            {
+              type: "model.spend",
+              usd: proxyEnd.spendUsd,
+              spentUsd: proxyEnd.spendUsd,
+              heldUsd: 0,
+            },
           ])
           for (const event of spend) notifyEvent(run, event)
         } catch (error) {

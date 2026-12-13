@@ -545,8 +545,9 @@ export function liveTotals(
     costUsd: live ? Math.max(run.costUsd, view.totalCostUsd) : run.costUsd,
     // The worst cost of the open model requests. It is not spent, and it
     // drops to 0 between two requests, so the header keeps it apart (live
-    // run stability spec 4.5).
-    heldUsd: live ? view.heldUsd : 0,
+    // run stability spec 4.5). A run that waits has no open request, even
+    // when the last line of its proxy did not reach the log.
+    heldUsd: live && runStateOf(run, view) === "running" ? view.heldUsd : 0,
   }
 }
 

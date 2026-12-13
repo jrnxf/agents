@@ -434,8 +434,9 @@ type Ledger = {
   tooLarge: boolean
   /** True while the socket is open. */
   open: boolean
-  /** The figures of the last `model.spend` line, as "spent held". */
-  reported: string | null
+  /** The figures of the last `model.spend` line. */
+  reportedSpentUsd: number | null
+  reportedHeldUsd: number | null
   /** The last sample of each plan window that went to the stream. */
   samples: Map<string, string>
 }
@@ -927,9 +928,14 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   function report(ledger: Ledger): void {
     const spentUsd = micro(ledger.spentUsd)
     const heldUsd = micro(ledger.heldUsd)
-    const key = `${spentUsd} ${heldUsd}`
-    if (key === ledger.reported) return
-    ledger.reported = key
+    if (
+      spentUsd === ledger.reportedSpentUsd &&
+      heldUsd === ledger.reportedHeldUsd
+    ) {
+      return
+    }
+    ledger.reportedSpentUsd = spentUsd
+    ledger.reportedHeldUsd = heldUsd
     line(ledger.runId, {
       type: "model.spend",
       usd: spendOf(ledger),
@@ -1790,7 +1796,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       capRefused: false,
       tooLarge: false,
       open: false,
-      reported: null,
+      reportedSpentUsd: null,
+      reportedHeldUsd: null,
       samples: new Map(),
     }
     ledger.agentId = input.agentId
@@ -1798,7 +1805,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     ledger.spentUsd = usd + waitingUsd
     ledger.capRefused = false
     ledger.tooLarge = false
-    ledger.reported = null
+    ledger.reportedSpentUsd = null
+    ledger.reportedHeldUsd = null
     ledger.samples.clear()
 
     // The folder of the run is the account's alone. The relay of the

@@ -7,6 +7,7 @@ import {
   ClockIcon,
   SparkleIcon,
 } from "lucide-react"
+import * as React from "react"
 
 import { type HeadLine } from "@/api/transcript"
 import { type ResultLink } from "@/api/view"
@@ -24,7 +25,6 @@ import { useThrottledValue } from "@/hooks/use-throttled-value"
 import { cn } from "@/lib/utils"
 
 import type { ApiRun } from "@platform/http/api-types"
-import type * as React from "react"
 
 const iconClass = "size-3 shrink-0 text-muted-foreground/70"
 
@@ -48,9 +48,15 @@ const HEADER_NUMBER_MS = 500
  * stability spec 4.5). The final cost shows at once.
  */
 function HeaderCost({ head }: { head: HeadLine }) {
-  const interval = head.live ? HEADER_NUMBER_MS : 0
-  const cost = useThrottledValue(head.cost, interval)
-  const ceiling = useThrottledValue(head.costCeiling, interval)
+  const figures = React.useMemo(
+    () => ({ cost: head.cost, ceiling: head.costCeiling }),
+    [head.cost, head.costCeiling],
+  )
+  // One throttle for both, so the tooltip never names a request that ended.
+  const { cost, ceiling } = useThrottledValue(
+    figures,
+    head.live ? HEADER_NUMBER_MS : 0,
+  )
   if (cost === null) return null
   return (
     <Fact className="max-md:hidden">

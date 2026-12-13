@@ -805,8 +805,8 @@ function applyStored(
       // The cost of a run in the sandbox, from its model proxy. The figure
       // is the spend of the replies that ended, so it only goes up. The
       // worst cost of the open requests stays apart: it drops to 0 between
-      // two requests. A line with no split (an older log, or the line at
-      // the end of the run) gives one figure, which stands as it is.
+      // two requests. A line of an older log gives one figure, which stands
+      // as it is.
       return event.spentUsd === undefined
         ? { ...view, totalCostUsd: event.usd, heldUsd: 0 }
         : {
