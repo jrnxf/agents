@@ -439,6 +439,19 @@ function newStep(
   }
 }
 
+/**
+ * The one state of a call row (spec rule 4): the model writes its input, the
+ * call runs, or it finished. A row draws a live timer only while it runs,
+ * and its final facts only once it finished, so it never shows both.
+ */
+export type CallPhase = "writing" | "running" | "finished"
+
+export function callPhase(step: StreamStep): CallPhase {
+  if (step.status !== "running" || step.resultAt !== null) return "finished"
+  // The input, not its time: a frame with no time still moves the phase.
+  return step.input === null ? "writing" : "running"
+}
+
 // The stored events carry the SDK name of a tool (`mcp__server__tool`). The UI
 // shows the name of the agent definition (spec 12). A name that is not an SDK
 // name, as of a tool of the SDK itself, stays as it is.
@@ -603,18 +616,22 @@ function applyStored(
         callStartedAt: at,
       })
     }
-    case "tool.result":
-      return patchStep(
-        view,
-        indexOfStep(view.steps, event.step, event.toolUseId),
+    case "tool.result": {
+      const index = indexOfStep(view.steps, event.step, event.toolUseId)
+      const ended: StreamStep["status"] = event.isError ? "error" : "done"
+      return patchStep(view, index, {
         // The result holds the output, so the live copy goes.
-        {
-          output: event.output,
-          isError: event.isError,
-          liveOutput: null,
-          resultAt: at,
-        },
-      )
+        output: event.output,
+        isError: event.isError,
+        liveOutput: null,
+        resultAt: at,
+        // A result ends the call. Its step.end comes as the next event, and
+        // the page can draw a frame between the two: the row then showed
+        // its exit code beside a live timer (spec rule 4). The status
+        // changes with the result, and step.end confirms it.
+        ...(view.steps[index]?.status === "running" ? { status: ended } : {}),
+      })
+    }
     case "approval.request": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       // The stored approval can come first after a reload. Keep it.

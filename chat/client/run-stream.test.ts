@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
 
+import { buildOutline } from "./outline"
 import {
   LIVE_OUTPUT_CHARS,
+  callPhase,
   initialRunView,
   reconnectAction,
   reduceRunView,
@@ -977,6 +979,82 @@ describe("reduceRunView step clock", () => {
       held,
     )
     expect(resumed.steps[0]?.callStartedAt).toBe(90_000)
+  })
+
+  // Bug: a call timer goes back to 0.0s when the command starts. It counted
+  // while the model wrote the input.
+  test("a call has no timer while the model writes its input, and its timer starts with the command", () => {
+    const writing = play([
+      at(stored(runStart), 1_000),
+      at(stored(toolStart), 1_500),
+    ])
+    expect(writing.steps.map(callPhase)).toEqual(["writing"])
+    const running = play(
+      [
+        at(
+          stored({
+            seq: 3,
+            type: "tool.input",
+            step: 1,
+            toolName: "demo.send_mail",
+            toolUseId: "toolu_1",
+            input: { to: "owner@example.com" },
+          }),
+          3_500,
+        ),
+      ],
+      writing,
+    )
+    expect(running.steps.map(callPhase)).toEqual(["running"])
+    expect(running.steps[0]?.callStartedAt).toBe(3_500)
+  })
+
+  // Bug: a finished call shows its exit code beside a running timer
+  // ("exit 0 · 2.1s" and "0.8s"). Its result came one frame before its
+  // step.end, so the row still ran, and its time counted from the step start.
+  test("a tool result finishes the call at once, with the time of its live timer", () => {
+    const view = play([
+      at(stored(runStart), 1_000),
+      at(stored(toolStart), 1_500),
+      at(
+        stored({
+          seq: 3,
+          type: "tool.input",
+          step: 1,
+          toolName: "demo.send_mail",
+          toolUseId: "toolu_1",
+          input: { to: "owner@example.com" },
+        }),
+        3_500,
+      ),
+      at(
+        stored({
+          seq: 4,
+          type: "tool.result",
+          step: 1,
+          toolUseId: "toolu_1",
+          isError: false,
+          output: "Sent.",
+        }),
+        4_300,
+      ),
+    ])
+    // Each part of the row reads the same state: the status too.
+    expect(view.steps.map(callPhase)).toEqual(["finished"])
+    expect(view.steps[0]?.status).toBe("done")
+    const now = 4_400
+    const turns = buildTurns({ view, live: true, now, finished: null })
+    const outline = buildOutline({
+      turns: turns.map((turn) => ({ turn, failedStep: null })),
+      waits: [],
+      now,
+      live: true,
+    })
+    const [call] = outline.sections.flatMap((section) => section.calls)
+    // The row: from the start of the command, as the live timer counted.
+    expect(call?.runMs).toBe(800)
+    // The fold line and the long-call bar: from the start of the step.
+    expect(call?.ms).toBe(2_800)
   })
 
   test("two deferrals before one resume make one wait", () => {

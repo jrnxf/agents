@@ -92,7 +92,7 @@ describe("classifyCall", () => {
   // each command for a run hid the edits.
   test("a command that writes a file is an edit, and one that only reads is not", () => {
     const kind = (command: string) => {
-      const { kind, via } = classifyCall(bash(1, command))
+      const { kind, via } = classifyCall(bash(1, command), null)
       return via === null ? kind : `${kind} via ${via}`
     }
     expect(kind("cd /work/repo && sed -i 's/a/b/' chat/client/turns.ts")).toBe(
@@ -113,6 +113,21 @@ describe("classifyCall", () => {
     expect(kind("git commit -m 'x'")).toBe("run")
     expect(kind("rm web/src/old.tsx")).toBe("delete")
     expect(kind("bun test chat/client > /work/test.log 2>&1")).toBe("run")
+  })
+
+  test("a script is an edit only when it writes a file inside the work folder", () => {
+    const kind = (command: string) =>
+      classifyCall(bash(1, command), "/work/repo").kind
+    expect(kind(`python3 -c "open('/tmp/a.bin','wb').write(b'x')"`)).toBe("run")
+    expect(kind(`python3 -c "open('src/a.py','w').write('x')"`)).toBe("edit")
+    expect(kind(`node -e 'fs.writeFileSync("/work/repo/a.ts", "x")'`)).toBe(
+      "edit",
+    )
+    expect(
+      kind(
+        "bun -e 'Bun.write(`${os.tmpdir()}/a.tgz`, await fetch(\"https://example.com/x/a.tgz\"))'",
+      ),
+    ).toBe("run")
   })
 
   test("the cd in front of a command does not show", () => {
@@ -145,6 +160,25 @@ describe("foldLine", () => {
     expect(text(foldLine(calls, "counts"))).toBe(
       "Read 3 files · 1 search · 1 edit",
     )
+  })
+
+  // A `bun -e` call that downloaded a release with fetch showed as "1 edit".
+  test("a script that downloads a file outside the work is a run, not an edit", () => {
+    const fold = (command: string) => {
+      const { sections } = outline([
+        say(1, "Fetching the release."),
+        bash(2, "cd /work/repo && bun test"),
+        bash(3, `cd /work/repo && ${command}`),
+      ])
+      return text(foldLine(sections[0]?.calls ?? [], "counts"))
+    }
+    const download = (to: string) =>
+      `bun -e 'await Bun.write("${to}", await fetch("https://example.com/a").then((r) => r.arrayBuffer()))'`
+    expect(fold(download("/work/dl/tool.tgz"))).toBe("Ran 2 commands")
+    expect(fold(download("/work/repo/vendor/tool.tgz"))).toBe(
+      "1 edit · ran 1 command",
+    )
+    expect(fold(download("vendor/tool.tgz"))).toBe("1 edit · ran 1 command")
   })
 
   test("a failed call that the run went on from counts as recovered", () => {
