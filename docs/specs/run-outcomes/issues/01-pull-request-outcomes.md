@@ -4,7 +4,7 @@ Wave 1. Spec: [run outcomes](../spec.md), section 5.1.
 
 ## What
 
-1. Migration `0066_pull_request_times.sql`: add `merged_at` and `closed_at` (`timestamptz`, null) to `pull_request_states`. Take the next free number on `main` and the open branches.
+1. Migration `0068_pull_request_times.sql` (0066 and 0067 were taken): add `merged_at` and `closed_at` (`timestamptz`, null) to `pull_request_states`. Take the next free number on `main` and the open branches.
 2. Add `mergedAt` and `closedAt` to the GraphQL pull request read in `platform/tickets/github.ts`, and store them in `writePullStates` (`platform/db/pull-states.ts`). The thread feed path stores them too.
 3. Add the graphile-worker cron task `outcomes:pull-states`, every 15m, in `platform/triggers/queue.ts`. It reads each pull request that a workspace row names and that is not final: no stored row, `open`, or `closed` with `closed_at` in the last 7d. One read per repository per tick.
 4. A failed read writes one log line with the repository and the error, and stores nothing.

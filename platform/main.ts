@@ -50,6 +50,7 @@ import {
   type Executor,
   type RecoverReport,
 } from "./runs/executor"
+import { pullReaderOf } from "./runs/pull-states"
 import { createSkillLists } from "./runs/skills"
 import { createSdkRunner } from "./runtime/sdk-runner"
 import { PostgresSessionStore } from "./runtime/session-store"
@@ -342,6 +343,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       registry,
       executor,
       tickets,
+      ...(ticketReader === undefined
+        ? {}
+        : { pullReader: pullReaderOf(ticketReader) }),
       channel,
       log,
       beforeSlots: async () => {

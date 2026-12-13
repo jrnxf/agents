@@ -37,6 +37,12 @@ import {
   type MissedSlots,
 } from "../db/triggers"
 import {
+  PULL_STATES_TASK,
+  pullStatesCrontab,
+  sweepPullStates,
+  type PullReader,
+} from "../runs/pull-states"
+import {
   DISPATCH_TASK,
   dispatchCrontab,
   dispatchTickets,
@@ -89,6 +95,11 @@ export type TriggerOptions = {
     DispatchDeps,
     "reader" | "specs" | "executor" | "ownerLogin" | "channel" | "pickModel"
   >
+  /**
+   * The pull request read of the sweep (run outcomes spec 5.1). With none,
+   * the GitHub App is not set, and the queue has no sweep line.
+   */
+  pullReader?: PullReader
   /** The push channel of reminders. Undefined when push is not set up. */
   channel?: NotificationChannel
   log?: (message: string) => void
@@ -108,7 +119,7 @@ function describeError(error: unknown): string {
 export async function startTriggers(
   options: TriggerOptions,
 ): Promise<Triggers> {
-  const { db, registry, executor, tickets } = options
+  const { db, registry, executor, tickets, pullReader } = options
   const log = options.log ?? ((message: string) => console.warn(message))
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
 
@@ -155,6 +166,9 @@ export async function startTriggers(
   // hand, and a tick waits for it, so two of them never propose one spec
   // at once.
   let proposing: Promise<void> = Promise.resolve()
+  // The pull request sweep runs beside the worker too, as it reads GitHub. A
+  // fire while a sweep runs is skipped.
+  let sweeping: Promise<void> | undefined
 
   const stop = (): Promise<void> => {
     stopped ??= (async () => {
@@ -165,6 +179,7 @@ export async function startTriggers(
       } finally {
         await dispatching
         await proposing
+        await sweeping
         await queueDb.close()
         // The last heartbeat is the moment of the stop, so a short stop
         // shows no gap to the next start. A start that failed has stored no
@@ -207,7 +222,11 @@ export async function startTriggers(
         if (level === "warning" || level === "error") log(message)
       }),
       parsedCronItems: parseCrontab(
-        [crontabFor(registry), tickets ? dispatchCrontab : ""]
+        [
+          crontabFor(registry),
+          tickets ? dispatchCrontab : "",
+          pullReader ? pullStatesCrontab : "",
+        ]
           .filter((line) => line !== "")
           .join("\n"),
       ),
@@ -281,6 +300,23 @@ export async function startTriggers(
               dispatching = undefined
             })
         },
+        // With no GitHub App, the sweep is not a task at all.
+        ...(pullReader === undefined
+          ? {}
+          : {
+              [PULL_STATES_TASK]: () => {
+                if (sweeping || stopped) return
+                sweeping = sweepPullStates({ db, read: pullReader, log })
+                  .catch((error: unknown) =>
+                    log(
+                      `The pull request sweep failed: ${describeError(error)}`,
+                    ),
+                  )
+                  .finally(() => {
+                    sweeping = undefined
+                  })
+              },
+            }),
       },
     })
 

@@ -108,7 +108,7 @@ The design below follows the decisions of section 4.
 
 ### 5.1 Pull request outcomes
 
-1. Migration `0066_pull_request_times.sql` adds `merged_at` and `closed_at` (both `timestamptz`, null) to `pull_request_states`. Check `main` and the open branches for the next free number first.
+1. Migration `0068_pull_request_times.sql` adds `merged_at` and `closed_at` (both `timestamptz`, null) to `pull_request_states`. Check `main` and the open branches for the next free number first.
 2. The GraphQL read of fact 20 also asks for `mergedAt` and `closedAt`. The thread feed path stores them too.
 3. A graphile-worker cron task `outcomes:pull-states` runs every 15m. It reads each pull request that a workspace row names and that is not final:
    - no row in `pull_request_states`, or

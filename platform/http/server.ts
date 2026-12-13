@@ -5,7 +5,7 @@ import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
 import { createCanceller } from "../controls/cancel"
 import { remember } from "../remember"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
-import { createPullStates, type PullState } from "../runs/pull-states"
+import { createPullStates, pullReaderOf } from "../runs/pull-states"
 import { createSkillLists, type SkillLists } from "../runs/skills"
 import {
   checkRequest,
@@ -50,7 +50,6 @@ import type { Registry } from "../registry"
 import type { CredentialHealth } from "../runs/credential-health"
 import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
-import type { PullRequestRead } from "../tickets/claim-moves"
 import type { TicketReader } from "../tickets/github"
 import type { ApiRelay } from "./api-types"
 
@@ -125,11 +124,6 @@ export type HttpServer = {
   stop(): Promise<void>
 }
 
-function pullStateOf(pull: PullRequestRead): PullState {
-  if (pull.merged || pull.state === "MERGED") return "merged"
-  return pull.state === "CLOSED" ? "closed" : "open"
-}
-
 // One line for each route module. A later task adds its factory here and
 // edits nothing else.
 export function defaultRoutes(
@@ -165,17 +159,7 @@ export function defaultRoutes(
   const { ticketReader } = deps
   const pullStates = createPullStates({
     db: deps.db,
-    read:
-      ticketReader &&
-      (async (repository, numbers) => {
-        const read = await ticketReader.readTick(repository, [], numbers)
-        return new Map(
-          [...read.pullRequests].map(([number, pull]) => [
-            number,
-            pull === null ? null : pullStateOf(pull),
-          ]),
-        )
-      }),
+    read: ticketReader && pullReaderOf(ticketReader),
   })
   return [
     ...agentRoutes({
