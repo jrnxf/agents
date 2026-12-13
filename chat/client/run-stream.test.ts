@@ -979,6 +979,32 @@ describe("reduceRunView step clock", () => {
     expect(resumed.steps[0]?.callStartedAt).toBe(90_000)
   })
 
+  test("two deferrals before one resume make one wait", () => {
+    // A budget approval, then the approval of the call itself: the run
+    // waits from the first deferral to the resume, and no wait stays open.
+    const deferred = (seq: number): StoredEvent => ({
+      seq,
+      type: "result",
+      status: "deferred",
+      subtype: "success",
+      stopReason: "tool_deferred",
+      terminalReason: null,
+      totalCostUsd: 0,
+      costIsEstimate: true,
+      usage: zeroTokens,
+      text: "",
+      structuredOutput: null,
+      errors: [],
+    })
+    const view = play([
+      at(stored(runStart), 1_000),
+      at(stored(deferred(3)), 2_000),
+      at(stored(deferred(4)), 50_000),
+      at(stored({ ...runStart, seq: 5, resumed: true }), 60_000),
+    ])
+    expect(view.waits).toEqual([{ from: 2_000, to: 60_000 }])
+  })
+
   test("a resumed run starts the clock of its open step again", () => {
     // The wait for the owner is not part of the step duration (step.end
     // counts from the resume), so the live clock does the same.
