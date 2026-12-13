@@ -84,9 +84,11 @@ const SCRIPT = /^(python3?|node|bun|deno)\s+(-c|-e|--eval)\b/
 // path in a variable names none.
 const SCRIPT_TARGETS = [
   /(?:writeFileSync|writeFile|appendFileSync|appendFile|Bun\.write)\(\s*\\?["'`]([^"'`\\]+)/g,
-  /open\(\s*\\?["']([^"'\\]+)\\?["']\s*,\s*\\?["'][wa]\+?["']/g,
-  /Path\(\s*\\?["']([^"'\\]+)\\?["']\s*\)\.write_(?:text|bytes)/g,
+  /open\(\s*[rbfu]{0,2}\\?["']([^"'\\]+)\\?["']\s*,\s*\\?["'][wa]\+?b?["']/g,
+  /Path\(\s*[rbfu]{0,2}\\?["']([^"'\\]+)\\?["']\s*\)\.write_(?:text|bytes)/g,
 ]
+// A path that starts in the home folder, a variable or a parent folder.
+const OUTSIDE = /^(~|\$|\.\.\/)|\$\{/
 const FILE_PATH =
   /(?:^|[\s"'=(:])((?:\.{0,2}\/)?(?:[\w.@-]+\/)*[\w.@-]+\.[A-Za-z][\w]{0,9})(?=$|[\s"'),;:|>])/g
 
@@ -146,17 +148,17 @@ function shellWords(line: string): string[] {
  * that writes to a path it builds at run time names no file, so it is a run
  * too, unless the command names a file of the work.
  */
-function scriptWrites(
-  command: string,
-  named: readonly string[],
-  folder: string | null,
-): string[] {
+function scriptWrites(command: string, folder: string | null): string[] {
   const targets = SCRIPT_TARGETS.flatMap((pattern) =>
     [...command.matchAll(pattern)].flatMap((m) => (m[1] ? [m[1]] : [])),
   )
-  const paths = targets.length > 0 ? targets : named
+  // The path of a URL is no file of the work.
+  const paths =
+    targets.length > 0
+      ? targets
+      : commandPaths(command.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, ""))
   return ownPaths(
-    paths.filter((p) => !p.startsWith("~")),
+    paths.filter((p) => !OUTSIDE.test(p)),
     folder,
   )
 }
@@ -183,7 +185,7 @@ function classifyCommand(raw: string, folder: string | null): CallClass {
   }
   if (SCRIPT.test(first.trim())) {
     const written = SCRIPT_WRITES.test(command)
-      ? scriptWrites(command, paths, folder)
+      ? scriptWrites(command, folder)
       : []
     return written.length > 0
       ? { kind: "edit", paths: written, via: "script" }
@@ -215,7 +217,7 @@ function classifyCommand(raw: string, folder: string | null): CallClass {
  */
 export function classifyCall(
   step: StreamStep,
-  folder: string | null = null,
+  folder: string | null,
 ): CallClass {
   const input = step.input
   const path = text(input?.file_path) || text(input?.notebook_path)
