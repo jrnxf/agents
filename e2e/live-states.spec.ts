@@ -1,21 +1,27 @@
 import { expect, test, type APIRequestContext } from "@playwright/test"
 
+import { liveRunInput } from "../scripts/fake-service"
+
 // The guard of docs/specs/live-run-stability (issue 09). Every bug of spec
 // 2.1 lived for 17-42ms: a person sees a flash, and a screenshot almost never
 // catches it. This test watches each painted frame of the live part of the
 // run page and fails when a state shows for less than one eye fixation, or
 // when a live number goes down.
+//
+// The bug it guards: a part of the live run page flashes, jumps back or
+// counts down, so a person reads a state that was never true.
+// Value score (docs/testing.md): 75. No unit test of one component sees
+// these bugs, and each came back as a new symptom before (issue 09).
 
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
 test.use({ baseURL })
 
-// With this input the echo agent plays tests/fixtures/sdk/live-run.jsonl
-// (liveRunInput in scripts/fake-service.ts): it thinks for about 2s, runs a
-// command that fails at once, writes and runs a slower command, and answers.
-// Its recording holds the spend lines of the model proxy, so the spend drops
-// between two model requests, as it does in a sandbox run.
-const liveRunInput = "live-run"
+// With liveRunInput the echo agent plays tests/fixtures/sdk/live-run.jsonl:
+// it thinks for about 2s, runs a command that fails at once, writes and runs
+// a slower command, and answers. Its recording holds the spend lines of the
+// model proxy, so the spend drops between two model requests, as it does in a
+// sandbox run.
 
 // An eye fixation in reading lasts about 200-250ms (spec 2.4). A state that
 // shows for less cannot be read.
@@ -29,7 +35,11 @@ type Frame = {
   state: string | null
   /** The first amount in the facts line of the header: "$0.75". */
   cost: string | null
-  /** Each visible row of the transcript: a call ("step 3") or "thinking". */
+  /**
+   * Each visible part of the live page with its text: a call row ("step 3"),
+   * the thinking row ("thinking"), the other text of the transcript
+   * ("transcript") and the facts line of the header ("header").
+   */
   rows: [key: string, text: string][]
 }
 
@@ -42,26 +52,45 @@ function watchLiveStates(): void {
   Reflect.set(window, "liveFrames", frames)
   let changed = true
   let last = ""
-  // oxlint-disable-next-line unicorn/consistent-function-scoping -- the page gets only the source of this function, so its helpers live inside it
+  // The page gets only the source of this function, so its helpers live
+  // inside it.
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- see above
+  const words = (text: string) => text.replaceAll(/\s+/g, " ").trim()
   const read = (at: number): Frame => {
     const view = document.querySelector<HTMLElement>("[data-slot=run-view]")
     const facts = document.querySelector("[data-slot=run-facts]")
     const transcript = document.querySelector('[aria-label="Run transcript"]')
     const rows: [string, string][] = []
     const seen = new Set<string>()
-    const found =
-      transcript?.querySelectorAll<HTMLElement>(
-        "[data-slot=step], [data-slot=thinking]",
-      ) ?? []
-    for (const row of found) {
+    const rowSelector = "[data-slot=step], [data-slot=thinking]"
+    for (const row of transcript?.querySelectorAll<HTMLElement>(rowSelector) ??
+      []) {
       // A closed fold keeps its rows in the page, hidden.
       if (!row.checkVisibility()) continue
       const key =
         row.dataset.slot === "step" ? `step ${row.dataset.step}` : "thinking"
       if (seen.has(key)) continue
       seen.add(key)
-      rows.push([key, (row.textContent ?? "").replaceAll(/\s+/g, " ").trim()])
+      rows.push([key, words(row.textContent ?? "")])
     }
+    // Every other visible text node of the transcript, in page order.
+    const other: string[] = []
+    if (transcript !== null) {
+      const walker = document.createTreeWalker(transcript, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node !== null;) {
+        const parent = node.parentElement
+        if (
+          parent !== null &&
+          parent.closest(rowSelector) === null &&
+          parent.checkVisibility()
+        ) {
+          other.push(node.textContent ?? "")
+        }
+        node = walker.nextNode()
+      }
+    }
+    rows.push(["transcript", words(other.join(" "))])
+    if (facts !== null) rows.push(["header", words(facts.textContent ?? "")])
     return {
       at,
       state: view?.dataset.runState ?? null,
@@ -107,10 +136,15 @@ function shape(text: string): string {
   return text.replaceAll(/\d+(?:\.\d+)?/g, "#")
 }
 
-/** Append-only text grows in place: the old text is a subsequence of it. */
-function grows(from: string, to: string): boolean {
+/**
+ * Append-only text grows in place: no part of the old text went away, so the
+ * old shape is a subsequence of the new one. The text of a call row grows in
+ * the middle, as its timer stays at the end.
+ */
+function grows(text: string, next: string): boolean {
+  const from = shape(text)
   let at = 0
-  for (const char of to) {
+  for (const char of shape(next)) {
     if (at < from.length && char === from[at]) at += 1
   }
   return at === from.length
@@ -179,26 +213,48 @@ function shortStates(lives: readonly Life[], zero: number): string[] {
       )
       continue
     }
+    // A state starts where the text last changed other than by growth, so
+    // text that grows in place counts as one state. The start of the first
+    // state of a row in the first frame is not known.
+    let since = life.start
+    let known = !life.early
     for (const [index, state] of shown.entries()) {
-      if (index === 0 && life.early) continue
       const next = shown[index + 1]
       if (next === undefined) {
-        // A call ends in its final state. Any other row must not change
-        // just before it goes.
-        if (end === null || key.startsWith("step") || index === 0) continue
-        if (end - state.from < fixationMs) {
+        // The last state of a part must show long enough before the part
+        // goes. For a call it is its final state. The check of the whole row
+        // above covers a row with one state.
+        if (end === null || !known || since === life.start) continue
+        if (end - since < fixationMs) {
           found.push(
-            `at ${ms(state.from - zero)}, ${key} showed "${state.text}" for ${ms(end - state.from)}, then went away`,
+            `at ${ms(since - zero)}, ${key} showed "${state.text}" for ${ms(end - since)}, then went away`,
           )
         }
         continue
       }
       if (grows(state.text, next.text)) continue
-      if (next.from - state.from < fixationMs) {
+      // The text that went away came after the last state that the next
+      // text still holds.
+      let gone = since
+      let goneKnown = known
+      for (let held = index - 1; held >= 0; held -= 1) {
+        const kept = shown[held]
+        const after = shown[held + 1]
+        if (kept === undefined || after === undefined) break
+        if (after.from <= since) break
+        if (grows(kept.text, next.text)) {
+          gone = after.from
+          goneKnown = true
+          break
+        }
+      }
+      if (goneKnown && next.from - gone < fixationMs) {
         found.push(
-          `at ${ms(state.from - zero)}, ${key} showed "${state.text}" for ${ms(next.from - state.from)}, then "${next.text}"`,
+          `at ${ms(gone - zero)}, ${key} showed "${state.text}" for ${ms(next.from - gone)}, then "${next.text}"`,
         )
       }
+      since = next.from
+      known = true
     }
   }
   return found
@@ -216,7 +272,10 @@ function lastTime(text: string): number | null {
   return Number(time[1] ?? 0) * 60 + Number(time[2])
 }
 
-/** The header cost or a call timer that went down while the run was live. */
+/**
+ * The header cost, a call timer or the thinking timer that went down while
+ * the run was live.
+ */
 function fallingNumbers(frames: readonly Frame[], lives: Life[]): string[] {
   const found: string[] = []
   // The run row holds the final cost after the end, so only live frames
@@ -231,7 +290,7 @@ function fallingNumbers(frames: readonly Frame[], lives: Life[]): string[] {
     cost = frame.cost
   }
   for (const life of lives) {
-    if (!life.key.startsWith("step")) continue
+    if (!life.key.startsWith("step") && life.key !== "thinking") continue
     let before: { text: string; secs: number } | null = null
     for (const frame of frames) {
       if (frame.at < life.start || (life.end !== null && frame.at >= life.end))
@@ -266,12 +325,6 @@ test("a live state shows for less than one fixation, or a live number goes down"
   page,
   request,
 }) => {
-  // Expected to fail until the live run stability tasks land: the header
-  // cost (issue 01), the call state (02), the live slot (03), the reveal and
-  // linger (04), the command stream (05) and the thinking timer (06). The
-  // timing tuning (issue 09, step 4) removes this mark.
-  test.fail()
-
   await page.addInitScript(watchLiveStates)
   const runId = await startRun(request)
   await page.goto(`/runs/${runId}`)
@@ -282,13 +335,34 @@ test("a live state shows for less than one fixation, or a live number goes down"
   const frames = liveWindow(
     await page.evaluate(() => Reflect.get(window, "liveFrames") as Frame[]),
   )
-
-  // The page must watch the run from before its first call, or the guard
-  // sees only the replay of the history.
-  const [first] = frames
-  expect(first?.rows.map(([key]) => key) ?? null).toEqual(["thinking"])
-
   const lives = rowLives(frames)
-  expect.soft(shortStates(lives, first?.at ?? 0)).toEqual([])
-  expect.soft(fallingNumbers(frames, lives)).toEqual([])
+
+  // The guard means something only when it saw the whole live run of
+  // live-run: from before its first call, through the call of its second
+  // request, with a cost. These checks come before the mark below, so a
+  // broken setup still fails.
+  const [first] = frames
+  const keys = first?.rows.map(([key]) => key) ?? []
+  expect(keys.filter((key) => key.startsWith("step"))).toEqual([])
+  const sawCommand = frames.some((frame) =>
+    frame.rows.some(
+      ([key, text]) =>
+        key.startsWith("step") && text.includes("bun test src/sum.test.ts"),
+    ),
+  )
+  expect(sawCommand).toBe(true)
+  expect(frames.some((frame) => frame.cost !== null)).toBe(true)
+
+  // Expected to fail until the live run stability tasks land: the header
+  // cost (issue 01), the call state (02), the live slot (03), the reveal and
+  // linger (04), the command stream (05) and the thinking timer (06). The
+  // timing tuning (issue 09, step 4) removes this mark.
+  test.fail()
+
+  await test.step("a live state shows for less than one fixation", () => {
+    expect.soft(shortStates(lives, first?.at ?? 0)).toEqual([])
+  })
+  await test.step("a live number goes down", () => {
+    expect.soft(fallingNumbers(frames, lives)).toEqual([])
+  })
 })
