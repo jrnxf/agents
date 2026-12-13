@@ -332,6 +332,7 @@ export function AgentMessage({
                 outline,
                 context,
                 thinking ? { kind: "thinking", since: thinkingSince } : null,
+                thinkingSince,
               )}
               context={context}
             />
@@ -728,17 +729,21 @@ type LiveActivity =
  * call that runs there comes first, the newest one. A call with a card is
  * not live work: it waits for the owner, pinned with its card. With none,
  * the run shows `between`: the model thinks between two steps, or nothing.
+ * `since` is the start of the thought of the run (`idleSince`). A thinking
+ * step keeps it, so the count does not start again when the wait between
+ * steps turns into a thinking step.
  */
 function liveActivity(
   outline: Outline,
   context: Pick<Context, "cards">,
   between: LiveActivity | null,
+  since: number | null,
 ): LiveActivity | null {
   const entries = outline.sections.at(-1)?.entries ?? []
   for (const entry of entries.toReversed()) {
     if (entry.kind === "thinking") {
       if (entry.step.status === "running") {
-        return { kind: "thinking", since: entry.step.openedAt }
+        return { kind: "thinking", since: since ?? entry.step.openedAt }
       }
       continue
     }
