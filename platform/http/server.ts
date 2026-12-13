@@ -28,6 +28,7 @@ import { eventRoutes } from "./routes/events"
 import { hookRoutes } from "./routes/hooks"
 import { machineRoutes } from "./routes/machine"
 import { modelPickRoutes } from "./routes/model-pick"
+import { outcomeRoutes } from "./routes/outcomes"
 import { pushRoutes } from "./routes/push"
 import { reminderRoutes } from "./routes/reminders"
 import { repositoryRoutes } from "./routes/repositories"
@@ -195,6 +196,7 @@ export function defaultRoutes(
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
     ...reminderRoutes(deps),
+    ...outcomeRoutes(deps),
     ...repositoryRoutes(deps),
     ...pushRoutes({
       db: deps.db,
