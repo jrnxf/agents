@@ -2,7 +2,8 @@
 // spec 5.3). The dispatcher never starts a second run for a claimed ticket
 // by itself: only these answers of the owner move a `needs_human` claim.
 
-import { getRun } from "../db/runs"
+import { forkStepOf, stepFork } from "../controls/step-fork"
+import { getRunWithSteps } from "../db/runs"
 import {
   getTicketClaim,
   listTicketLists,
@@ -10,11 +11,14 @@ import {
   releaseTicketClaim,
   retryTicketClaim,
   ticketRunAgents,
+  type ClaimContinue,
   type RetryClaimResult,
   type TicketClaim,
 } from "../db/tickets"
+import { getWorkspace } from "../db/workspaces"
 import { pickRunModel, RunModelError, type Agent, type Effort } from "../define"
 import { ticketAgentOf, type Registry } from "../registry"
+import { continueCause } from "../runs/continue"
 import { RunRejectedError, type Executor } from "../runs/executor"
 import { ticketBranch } from "./claim-moves"
 import { ticketStatus } from "./ready"
@@ -22,7 +26,7 @@ import { ticketStatus } from "./ready"
 import type { Json } from "@jrnxf/agents/chat/protocol"
 
 import type { Db } from "../db/pool"
-import type { RunRecord } from "../db/runs"
+import type { RunRecord, StepRecord } from "../db/runs"
 import type { TicketRunInput } from "./dispatch"
 import type { TicketReader } from "./github"
 
@@ -38,9 +42,16 @@ export type ClaimKey = {
  * The model and the effort of a retry (model pick spec 7). With none, the
  * retry inherits the ones of the failed attempt. `maxUsd` is the spend cap
  * of the new run only (retry from a workspace spec 3.4). With none, the run
- * has the cap of the agent.
+ * has the cap of the agent. `from` picks a fresh attempt (the default) or a
+ * continue of the failed attempt on a copy of its workspace (retry from a
+ * workspace spec 4.2).
  */
-export type RetryPick = { model?: string; effort?: Effort; maxUsd?: number }
+export type RetryPick = {
+  model?: string
+  effort?: Effort
+  maxUsd?: number
+  from?: RetryFrom
+}
 
 /**
  * The highest spend cap of a retry, as a multiple of the cap of the agent.
@@ -48,6 +59,23 @@ export type RetryPick = { model?: string; effort?: Effort; maxUsd?: number }
  * from a workspace spec 6).
  */
 const MAX_RETRY_CAP_FACTOR = 4
+
+export type RetryFrom = "continue" | "fresh"
+
+/**
+ * Why a continue cannot run (spec 4.1). `not_failed`: the run of the claim
+ * did not fail. `no_session`: it has no session or no saved stream state.
+ * `workspace_gone`: its workspace is gone, or is of another repository.
+ */
+export type ContinueRefusal = "not_failed" | "no_session" | "workspace_gone"
+
+/** The hint of each refusal of a continue: a fresh attempt still works. */
+const continueRefusals: Record<ContinueRefusal, string> = {
+  not_failed:
+    "The last attempt did not fail, so it cannot continue. Retry it fresh.",
+  no_session: "The last attempt has no session to go on from. Retry it fresh.",
+  workspace_gone: "The workspace of the last attempt is gone. Retry it fresh.",
+}
 
 /**
  * Why a retry or a release did not apply. `not_found`: the ticket has no
@@ -70,6 +98,8 @@ export type ClaimAnswerOutcome<T> =
       /** One sentence for the owner. */
       message: string
       claim?: TicketClaim
+      /** Why a continue cannot run. A fresh retry can. */
+      code?: ContinueRefusal
     }
 
 /** A GitHub read of a retry failed. The route gives it as a 502. */
@@ -103,6 +133,72 @@ function refused(
   claim: TicketClaim,
 ): ClaimAnswerOutcome<never> {
   return { applied: false, reason: "refused", message, claim }
+}
+
+function refusedContinue(
+  code: ContinueRefusal,
+  claim: TicketClaim,
+): ClaimAnswerOutcome<never> {
+  return {
+    applied: false,
+    reason: "refused",
+    code,
+    message: continueRefusals[code],
+    claim,
+  }
+}
+
+/**
+ * The continue of the failed run of a claim (retry from a workspace spec
+ * 4.2): its fork from the failed step, or after its last stored step when it
+ * failed with none (a failure of the platform), and the detail of the new
+ * attempt. It checks the run and its workspace with no lock.
+ */
+async function continueOf(
+  db: Db,
+  claim: TicketClaim,
+  last: { run: RunRecord; steps: StepRecord[] } | null,
+  repository: string,
+): Promise<
+  { ok: true; continued: ClaimContinue } | { ok: false; code: ContinueRefusal }
+> {
+  if (last === null || last.run.state !== "failed") {
+    return { ok: false, code: "not_failed" }
+  }
+  const { run: failed, steps } = last
+  const step = forkStepOf(failed, steps, true)
+  const forked = step === null ? null : await stepFork(db, failed, steps, step)
+  if (forked === null) return { ok: false, code: "no_session" }
+  const workspace = await getWorkspace(db, failed.id)
+  // A row that is not removed can be copied: the end of a run notifies
+  // before it keeps the row, so a fast retry can see it `live`. A row whose
+  // own copy never finished holds no work.
+  if (
+    workspace === null ||
+    workspace.state === "removed" ||
+    workspace.copyPending ||
+    workspace.repository?.toLowerCase() !== repository
+  ) {
+    return { ok: false, code: "workspace_gone" }
+  }
+  return {
+    ok: true,
+    continued: {
+      retryOf: failed.id,
+      chain: failed.chain,
+      fork: forked.fork,
+      detail: {
+        repository,
+        issue: claim.issueNumber,
+        from: "continue",
+        retryOfNumber: failed.number,
+        continuesAttempt: claim.attempt,
+        step: forked.step,
+        reusedSteps: forked.reusedSteps,
+        cause: continueCause(failed, workspace.memory),
+      },
+    },
+  }
 }
 
 /**
@@ -178,7 +274,8 @@ export async function retryTicket(
 
   // The model of the next attempt: the owner's pick, else the one of the
   // failed attempt (model pick spec 7).
-  const failed = await getRun(deps.db, claim.runId)
+  const last = await getRunWithSteps(deps.db, claim.runId)
+  const failed = last?.run ?? null
   let model: string | null
   try {
     model = pickRunModel(found.agent, pick.model, failed?.model ?? null)
@@ -239,6 +336,15 @@ export async function retryTicket(
     )
   }
 
+  // A continue goes on from the failed attempt (retry from a workspace spec
+  // 4.2). The transaction checks its workspace again under the lock.
+  let continued: ClaimContinue | undefined
+  if (pick.from === "continue") {
+    const checked = await continueOf(deps.db, claim, last, repository)
+    if (!checked.ok) return refusedContinue(checked.code, claim)
+    continued = checked.continued
+  }
+
   // Step 3: the next attempt and its run, in one transaction.
   const input: TicketRunInput = {
     issue: {
@@ -259,6 +365,7 @@ export async function retryTicket(
         ...(model !== null && { model }),
         ...(effort !== undefined && { effort }),
         ...(pick.maxUsd !== undefined && { maxUsd: pick.maxUsd }),
+        ...(continued !== undefined && { fork: continued.fork }),
       },
       async (run) => {
         outcome.result = await retryTicketClaim(deps.db, {
@@ -267,6 +374,7 @@ export async function retryTicket(
           attempt: key.attempt,
           listId: list.id,
           run,
+          ...(continued !== undefined && { continued }),
         })
         return outcome.result.retried ? outcome.result.run : null
       },
@@ -300,6 +408,8 @@ export async function retryTicket(
         `The list of #${key.issueNumber} changed during the retry. Try again.`,
         now,
       )
+    case "workspace_gone":
+      return refusedContinue("workspace_gone", now)
     case "busy":
       return {
         applied: false,

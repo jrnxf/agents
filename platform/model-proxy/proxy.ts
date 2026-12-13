@@ -59,7 +59,12 @@ import {
 } from "../db/model-requests"
 import { runModels, type Agent, type Pool } from "../define"
 import { MissingCredentialError, type Credentials } from "../runtime/env"
-import { MODEL_API_HOST } from "../sandbox/hosts"
+import {
+  credentialOf,
+  MODEL_API_ORIGIN,
+  setCredentialHeaders,
+  type ModelCredential,
+} from "./credential"
 
 import type {
   RateLimitSampleEvent,
@@ -84,11 +89,6 @@ export const MODEL_PLACEHOLDER = "proxy-managed"
 
 /** The most requests of one run at one time. No data supports 4 (M4 6.11). */
 export const MAX_IN_FLIGHT = 4
-
-/** The beta header that a plan token needs (M4 3.1). */
-export const OAUTH_BETA = "oauth-2025-04-20"
-
-const UPSTREAM = `https://${MODEL_API_HOST}`
 
 /** The folder of a run in `dir`, as the egress proxy names it. */
 const SOCKET_DIR = "socket"
@@ -444,7 +444,7 @@ type Ledger = {
 type Live = {
   runId: string
   ledger: Ledger
-  credential: { header: "authorization" | "x-api-key"; value: string }
+  credential: ModelCredential
   /** Each allowed model id. */
   models: readonly string[]
   maxUsd: number
@@ -877,7 +877,7 @@ function describe(error: unknown): string {
 export function createModelProxy(options: ModelProxyOptions): ModelProxy {
   const { db, credentials, log, onLine } = options
   const holdWaitMs = options.holdWaitMs ?? HOLD_WAIT_MS
-  const upstream = (options.upstream ?? UPSTREAM).replace(/\/+$/, "")
+  const upstream = (options.upstream ?? MODEL_API_ORIGIN).replace(/\/+$/, "")
   const live = new Map<string, Live>()
   // The spend of each run with an open socket, or with a record that waits.
   const ledgers = new Map<string, Ledger>()
@@ -1473,13 +1473,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       )
     }
 
-    if (run.credential.header === "authorization") {
-      if (!betas.includes(OAUTH_BETA)) betas.push(OAUTH_BETA)
-      headers.set("authorization", `Bearer ${run.credential.value}`)
-    } else {
-      headers.set("x-api-key", run.credential.value)
-    }
-    if (betas.length > 0) headers.set("anthropic-beta", betas.join(","))
+    setCredentialHeaders(headers, run.credential, betas)
 
     // The request of the model API ends with its reply, or when the proxy
     // of the run closes. The sandbox cannot cut it: the model API bills a
@@ -1809,10 +1803,7 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       runId,
       ledger,
       pool: input.pool,
-      credential:
-        input.pool === "plan"
-          ? { header: "authorization", value }
-          : { header: "x-api-key", value },
+      credential: credentialOf(input.pool, value),
       models,
       maxUsd: input.maxUsd,
       search: input.network === "full",

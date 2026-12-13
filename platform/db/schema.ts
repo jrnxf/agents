@@ -633,3 +633,19 @@ export const reminders = pgTable("reminders", {
     .notNull(),
   firedAt: timestamp("fired_at", { withTimezone: true, mode: "date" }),
 })
+
+export const credentialPauses = pgTable("credential_pauses", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  pool: text("pool").notNull(),
+  pausedAt: timestamp("paused_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  runId: uuid("run_id"),
+  status: integer("status").notNull(),
+  errorType: text("error_type"),
+  upstreamRequestId: text("upstream_request_id"),
+  checkedAt: timestamp("checked_at", { withTimezone: true, mode: "date" }),
+  checkResult: text("check_result"),
+  resumedAt: timestamp("resumed_at", { withTimezone: true, mode: "date" }),
+  resumedBy: text("resumed_by"),
+})

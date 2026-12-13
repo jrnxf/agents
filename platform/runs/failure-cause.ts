@@ -239,6 +239,20 @@ export function failureClass(
   return "input"
 }
 
+/**
+ * True when the model API refused the credential of the pool itself
+ * (credential health spec 4.1): a 401 of the model API layer. The status
+ * comes from the record of the model proxy or from the result of `claude` on
+ * the host, never from the result of a sandbox, so a forged 401 there does
+ * not count. A refusal of the proxy has the layer model_proxy. A 403 is for
+ * one model or one feature, and a 402 is not in this build.
+ */
+export function isCredentialRefusal(
+  cause: Pick<FailureCause, "layer" | "status" | "errorType">,
+): boolean {
+  return cause.layer === "model_api" && statusOf(cause) === 401
+}
+
 /** The facts that a failure site knows. Each is optional. */
 export type CauseFacts = {
   layer?: FailureLayer

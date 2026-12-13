@@ -49,6 +49,11 @@ const aliases: Record<string, string> = {
   haiku: "claude-haiku-5-5",
 }
 
+/** The model with the lowest input price, for a check that makes no output. */
+export const cheapestModel = Object.entries(inputPrices).reduce((low, entry) =>
+  entry[1].input < low[1].input ? entry : low,
+)[0]
+
 export const highestInputPrice = Math.max(
   ...Object.values(inputPrices).map((price) => price.input),
 )

@@ -57,6 +57,9 @@ export type ApiErrorCode =
   | "repository_changed"
   | "no_session"
   | "too_large"
+  // A continue of a ticket attempt whose run did not fail (retry from a
+  // workspace spec 4.1). A 409.
+  | "not_failed"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -656,9 +659,11 @@ export type FollowUpRequest = {
   attachments?: string[]
 }
 export type FollowUpResponse = { run: ApiRun }
-// The trigger detail of a run with the trigger `retry`.
+// The trigger detail of a run with the trigger `retry`, and the part of a
+// continued ticket attempt (`ticket` with `from: "continue"`, retry from a
+// workspace spec 3.2) that its marker reads.
 export type ApiRetryDetail = {
-  from: "step" | "start"
+  from: "step" | "start" | "continue"
   retryOfNumber: number
   // The failed step that the new attempt starts at. Null from the start.
   step: number | null
@@ -983,6 +988,33 @@ export type StoreSetResponse = { entry: ApiStoreEntry }
 // DELETE /api/agents/:id/store (spec 5.14). The same check as a set.
 export type StoreDeleteRequest = { key: string; expectedUpdatedAt: string }
 export type StoreDeleteResponse = { key: string }
+
+// A pool whose credential the model API refused (credential health spec
+// 4.7). Only an open pause is an ApiCredentialPause.
+export type ApiCredentialPause = {
+  pool: "plan" | "api"
+  /** The env key that holds the credential. */
+  variable: "CLAUDE_CODE_OAUTH_TOKEN" | "ANTHROPIC_API_KEY"
+  pausedAt: string
+  status: number
+  runId: string | null
+  /** The runs that wait for the pool: queued or paused. */
+  waiting: { runs: number; agents: string[] }
+  checkedAt: string | null
+  /** The HTTP status of the last check, "error" or "missing". */
+  checkResult: string | null
+}
+
+// GET /api/credentials: the open pauses only.
+export type CredentialsResponse = { pools: ApiCredentialPause[] }
+
+// POST /api/credentials/:pool/check: the state of the pool after the check.
+// `pause` is null when the pool runs. `result` is null when no check ran,
+// as the pool was not paused.
+export type CredentialCheckResponse = {
+  pause: ApiCredentialPause | null
+  result: string | null
+}
 
 export type UsageResponse = {
   plan: {
@@ -1555,6 +1587,11 @@ export type TicketClaimRequest = {
   // inherits the ones of the failed attempt (model pick spec 7).
   model?: string
   effort?: Effort
+  // Retry only: `continue` goes on from the failed attempt, on a copy of its
+  // workspace and a fork of its session. The default is `fresh` (retry from
+  // a workspace spec 4.1). A continue that cannot run is a 409 with the code
+  // `not_failed`, `no_session` or `workspace_gone`: retry it fresh then.
+  from?: "continue" | "fresh"
 }
 export type TicketClaimResponse = { claim: ApiTicketClaim }
 

@@ -108,11 +108,13 @@ const claimBody = z.strictObject({
 })
 
 // A retry may name the model and the effort of its attempt (model pick
-// spec 7), and the spend cap of its new run (retry from a workspace spec
-// 3.4). `retryTicket` checks the cap against the cap of the agent.
+// spec 7), the spend cap of its new run (retry from a workspace spec 3.4),
+// and whether it continues the failed attempt (retry from a workspace spec
+// 4.1). `retryTicket` checks the cap against the cap of the agent.
 const retryBody = claimBody.extend({
   ...runModelFields,
   maxUsd: z.number().positive().optional(),
+  from: z.enum(["continue", "fresh"]).optional(),
 })
 
 const cardAnswerBody = z.strictObject({
@@ -319,6 +321,11 @@ async function claimAnswer(
   }
   if (outcome.reason === "bad_model" || outcome.reason === "bad_cap") {
     throw new HttpError(400, "bad_request", outcome.message)
+  }
+  // A continue that cannot run names its reason (retry from a workspace
+  // spec 4.1).
+  if (outcome.code !== undefined) {
+    throw new HttpError(409, outcome.code, outcome.message)
   }
   throw new HttpError(
     outcome.reason === "not_found" ? 404 : 409,
@@ -670,6 +677,7 @@ export function ticketRoutes(deps: {
                 ...(key.model !== undefined && { model: key.model }),
                 ...(key.effort !== undefined && { effort: key.effort }),
                 ...(key.maxUsd !== undefined && { maxUsd: key.maxUsd }),
+                ...(key.from !== undefined && { from: key.from }),
               },
             ),
           )

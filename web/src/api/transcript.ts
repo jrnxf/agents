@@ -144,14 +144,18 @@ const isCount = (value: ApiJson | undefined): value is number =>
  */
 export function retryDetailOf(run: ApiRun): ApiRetryDetail | null {
   const detail = run.trigger.detail
-  if (run.trigger.kind !== "retry") return null
+  if (run.trigger.kind !== "retry" && run.trigger.kind !== "ticket") {
+    return null
+  }
   if (detail === null || typeof detail !== "object" || Array.isArray(detail)) {
     return null
   }
   const { from, retryOfNumber, step, reusedSteps } = detail
-  if (from !== "step" && from !== "start") return null
+  if (from !== "step" && from !== "start" && from !== "continue") return null
+  // A ticket run is a retry only when it continues a failed attempt.
+  if ((run.trigger.kind === "ticket") !== (from === "continue")) return null
   if (!isCount(retryOfNumber)) return null
-  if (from === "step" ? !isCount(step) : step !== null) return null
+  if (from === "start" ? step !== null : !isCount(step)) return null
   if (!Array.isArray(reusedSteps) || !reusedSteps.every(isCount)) return null
   return {
     from,
@@ -179,7 +183,9 @@ function retryMarker(
   const from =
     detail.step === null ? "the start" : `step ${String(detail.step)}`
   return [
-    `Retry of run #${detail.retryOfNumber} from ${from}`,
+    detail.from === "continue"
+      ? `Continues run #${detail.retryOfNumber} from ${from}`
+      : `Retry of run #${detail.retryOfNumber} from ${from}`,
     reusedWords(detail.reusedSteps),
     timeLabel(startedAt, now),
   ]

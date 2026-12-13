@@ -71,6 +71,7 @@ import {
 import { budgetHoldSentence } from "../budget/hold"
 import { noLiveSpend, type LiveSpend } from "../budget/rules"
 import {
+  answerApproval,
   claimResume,
   endRun,
   listResumableRuns,
@@ -78,6 +79,10 @@ import {
 } from "../db/approvals"
 import { releaseAttachments, toRef } from "../db/attachments"
 import { insertBudgetOverride } from "../db/budget-overrides"
+import {
+  countCredentialWaiting,
+  listCredentialApprovalIds,
+} from "../db/credential-pauses"
 import { openedPullRequest } from "../db/ledger"
 import { setRunInput } from "../db/run-input"
 import {
@@ -123,6 +128,7 @@ import {
   type ApprovalView,
   type ApprovedCall,
   type Effort,
+  type Pool,
   type ToolChat,
   type ToolSandbox,
 } from "../define"
@@ -159,8 +165,19 @@ import {
   isInteractive,
   isStepRetry,
 } from "./chain"
+import { causeOfContinue, continuePrompt, isContinue } from "./continue"
+import {
+  credentialApproval,
+  credentialHoldCause,
+  credentialHoldSentence,
+  credentialName,
+  type CredentialChange,
+  type CredentialHealth,
+  type CredentialPause,
+} from "./credential-health"
 import { DISK_CHECK_MS, watchDisk, type DiskWatch } from "./disk-watch"
 import {
+  isCredentialRefusal,
   readFailureCause,
   runFailureFacts,
   hostMemoryFacts,
@@ -303,6 +320,33 @@ export type ExecutorNotice =
    * time, and the sweeper or a follow-up can remove the row.
    */
   | { type: "workspace"; runId: string; agentId: string }
+  /**
+   * The model API refused the credential of a pool, and this run opened its
+   * pause (credential health spec 4.6). A second 401 sends none.
+   */
+  | {
+      type: "credential"
+      action: "paused"
+      pool: Pool
+      pause: CredentialPause
+      runId: string
+      agentId: string
+      runNumber: number
+    }
+  /**
+   * A paused pool works again (credential health spec 4.5). `waiting` counts
+   * the runs that waited for it at the resume: its queued runs and its runs
+   * that waited with a credential approval.
+   */
+  | {
+      type: "credential"
+      action: "resumed"
+      pool: Pool
+      pause: CredentialPause
+      by: "check" | "owner"
+      at: Date
+      waiting: { runs: number; agents: string[] }
+    }
 
 export type SubmitInput = {
   agentId: string
@@ -437,7 +481,8 @@ export type Executor = {
    * As submit, but `create` stores the run, so a caller can write it with
    * other rows in one transaction (ticket loop spec 5.3). The executor checks
    * the agent and makes the title first. When `create` returns null, no run
-   * was stored and nothing queues.
+   * was stored and nothing queues. A `fork` is the one that `create`
+   * stores: its copied steps go to the listeners, as for a submit.
    */
   submitWith(
     input: Pick<
@@ -450,6 +495,7 @@ export type Executor = {
       | "maxUsd"
       | "repository"
       | "handoffFrom"
+      | "fork"
     >,
     create: (run: NewSubmittedRun) => Promise<RunRecord | null>,
   ): Promise<RunRecord | null>
@@ -606,6 +652,11 @@ export type ExecutorDeps = {
   registry: Registry
   /** `config.liveRunLimit`. */
   liveRunLimit: number
+  /**
+   * The paused pools of the credential health spec. With none, no pool
+   * pauses on a refused credential.
+   */
+  credentialHealth?: CredentialHealth
   /** The budget of spec 5.10. With none, no budget holds or stops a run. */
   budget?: {
     planCeiling: number
@@ -848,7 +899,7 @@ type Resume = Pick<
 >
 
 // A run that has a session before its first start is a retry from the
-// failed step (spec 5.8), or a follow-up (interactive session 5.2):
+// failed step (spec 5.8), a continued ticket attempt, or a follow-up (interactive session 5.2):
 // createRun stored the session and the mapper state to go on from. The
 // first message of a follow-up is the text of the owner.
 function forkOf(run: RunRecord): Resume | string {
@@ -861,7 +912,13 @@ function forkOf(run: RunRecord): Resume | string {
     mapperState: resumedMapperState(mapperState),
     prompt: isFollowUpKind(run)
       ? followUpText(run.input)
-      : [retryPrompt, stoppedSubagentsPrompt(mapperState)]
+      : [
+          // A continued ticket attempt names its failure in the service's
+          // own words (retry from a workspace spec 4.3).
+          (isContinue(run) ? continuePrompt(causeOfContinue(run)) : null) ??
+            retryPrompt,
+          stoppedSubagentsPrompt(mapperState),
+        ]
           .filter((part) => part !== "")
           .join("\n\n"),
     forkSession: true,
@@ -897,6 +954,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   const resuming = new Set<string>()
   // The queued ids of runs that an earlier process left in `running`.
   const recovering = new Set<string>()
+  // The held ids of runs whose pool is paused for its credential, with the
+  // pool (credential health spec 4.3).
+  const credentialHeld = new Map<string, Pool>()
   const ledger = createLedger(db)
   // Resumes asked for while the run still held its slot: the answer came
   // after the new wait was stored and before the stream let go.
@@ -1153,6 +1213,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       resuming.delete(runId)
       recovering.delete(runId)
     }
+    credentialHeld.delete(runId)
     // A run that waited for memory can have blocked the ones behind it.
     admission.release(runId)
     enforcer?.forget(runId)
@@ -1192,6 +1253,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   }
 
   function stopTimers(): void {
+    stopCredentialWatch?.()
     if (recheckTimer !== null) clearTimeout(recheckTimer)
     recheckTimer = null
     recheckAt = null
@@ -1251,6 +1313,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           } else {
             resuming.delete(id)
             recovering.delete(id)
+            credentialHeld.delete(id)
             // A claim that failed can have taken room.
             admission.release(id)
             if (resumeAfter.delete(id) && !closed) {
@@ -1518,6 +1581,100 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     await endWorkspace(run)
   }
 
+  // Pauses the pool of a run whose failure is a refused credential (spec
+  // 4.4), and sends the notice when this run opened the pause. True when the
+  // run can wait for the pool: it has a session and the pool is paused.
+  // Never throws: a run that cannot wait fails as before.
+  async function pauseForCredential(
+    run: RunRecord,
+    failure: RunFailure,
+    sessionId: string | null,
+  ): Promise<boolean> {
+    const health = deps.credentialHealth
+    if (health === undefined) return false
+    try {
+      const cause = await readFailureCause(
+        db,
+        run.id,
+        {
+          kind: failure.kind,
+          facts: runFailureFacts(failure),
+          sandboxed: sandboxed.has(run.id),
+          since: streamStarts.get(run.id) ?? null,
+        },
+        log,
+      )
+      if (!isCredentialRefusal(cause)) return false
+      if (await health.pause(run.pool, { runId: run.id, cause })) {
+        const pause = health.paused(run.pool)
+        if (pause !== null) notifyCredential(run, pause)
+      }
+      return sessionId !== null && health.paused(run.pool) !== null
+    } catch (error) {
+      log(
+        `The pool of the run ${run.id} could not pause: ${describeError(error)}`,
+      )
+      return false
+    }
+  }
+
+  function notifyCredential(run: RunRecord, pause: CredentialPause): void {
+    const notice: ExecutorNotice = {
+      type: "credential",
+      action: "paused",
+      pool: pause.pool,
+      pause,
+      runId: run.id,
+      agentId: run.agentId,
+      runNumber: run.number,
+    }
+    for (const listener of allListeners) guarded(() => listener(notice))
+  }
+
+  // The resume of a pool (credential health spec 4.5): the runs that
+  // waited with a credential approval resume on their session, and the
+  // queued runs of the pool go back to the queue in their order.
+  async function resumeForCredential(
+    change: Extract<CredentialChange, { type: "resumed" }>,
+  ): Promise<void> {
+    const pool = change.pause.pool
+    let waiting: { runs: number; agents: string[] } = { runs: 0, agents: [] }
+    try {
+      waiting = await countCredentialWaiting(db, pool)
+      for (const id of await listCredentialApprovalIds(db, pool)) {
+        // The service approves for the owner: the credential works.
+        const result = await answerApproval(db, id, {
+          state: "approved",
+          note: null,
+        })
+        if (result.kind !== "answered") continue
+        notifyEvent(result.run, result.event)
+        if (result.pendingLeft === 0) resumeRun(result.run.id)
+      }
+    } catch (error) {
+      // A run that stays waiting keeps its approval. The owner can answer
+      // it by hand.
+      log(
+        `The resume of the ${credentialName(pool)} could not resume each run: ${describeError(error)}`,
+      )
+    }
+    wake()
+    const notice: ExecutorNotice = {
+      type: "credential",
+      action: "resumed",
+      pool,
+      pause: change.pause,
+      by: change.by,
+      at: change.at,
+      waiting,
+    }
+    for (const listener of allListeners) guarded(() => listener(notice))
+  }
+  const stopCredentialWatch = deps.credentialHealth?.subscribe((change) => {
+    if (change.type !== "resumed" || closed) return
+    void resumeForCredential(change)
+  })
+
   // Closes the model proxy of a sandbox run: it cuts the replies that are
   // still open and waits for their records, so the run row holds the cost
   // of the run before it ends (M4 6.11). A failure here does not stop the
@@ -1623,13 +1780,22 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     // The same for a request over the body cap of the proxy (interactive
     // session spec 5.5).
     const sizeFails = !capFails && proxyFails(proxyEnd?.tooLarge)
+    // The model API refused the credential of the pool: the pool pauses,
+    // and a run with a session waits for it (credential health spec 4.4).
+    const credentialStop =
+      outcome.status === "failed" &&
+      budgetStop === null &&
+      !capFails &&
+      !sizeFails &&
+      streamError === null &&
+      !stopRequested.has(run.id) &&
+      !breached.has(run.id) &&
+      (await pauseForCredential(run, outcome.failure, outcome.sessionId))
     // A pause for the plan limit resumes on the same session, so its steers
     // stay as notes for that resume too.
     const pauses =
       outcome.status === "failed" &&
-      budgetStop !== null &&
-      !capFails &&
-      !sizeFails
+      ((budgetStop !== null && !capFails && !sizeFails) || credentialStop)
     if (outcome.undeliveredSteers.length > 0) {
       // A note keeps the attachments of its steer for the resume, and a
       // dropped steer gives them back and deletes its files (spec 5.5). A
@@ -1742,6 +1908,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
               resumeAt: budgetStop.approval.resumeAt ?? null,
             })
           }
+          await workspaces.pause(run.id, agent)
+          return
+        }
+        // The pool waits for its credential, and the run with it. The
+        // resume of the pool approves the approval.
+        if (credentialStop) {
+          const opened = await openApprovals(db, run.id, [
+            credentialApproval(run.pool),
+          ])
+          for (const event of opened.events) notifyEvent(opened.run, event)
+          notifyState(opened.run)
           await workspaces.pause(run.id, agent)
           return
         }
@@ -2083,6 +2260,46 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     return "held"
   }
 
+  // Holds a run of a paused pool (credential health spec 4.3). It sets no
+  // recheck timer: the resume of the pool wakes the held runs. A run that
+  // waits for its credential blocks no run that waits for memory.
+  async function holdForCredential(runId: string): Promise<boolean> {
+    const health = deps.credentialHealth
+    if (
+      health === undefined ||
+      (health.paused("plan") === null && health.paused("api") === null)
+    ) {
+      return false
+    }
+    let pool: Pool
+    try {
+      const run = await getRun(db, runId)
+      if (run === null || health.paused(run.pool) === null) return false
+      pool = run.pool
+    } catch (error) {
+      // A database error must not lose the run, nor start it on a paused
+      // pool. Hold it and check it again.
+      log(
+        `The pool of the run ${runId} could not be read: ${describeError(error)}`,
+      )
+      admission.release(runId)
+      scheduleRecheck(
+        new Date(clock().getTime() + (deps.budget?.retryMs ?? 5000)),
+      )
+      return true
+    }
+    credentialHeld.set(runId, pool)
+    admission.release(runId)
+    return true
+  }
+
+  // The open pause that holds a run, or null.
+  function credentialHoldOf(runId: string): CredentialPause | null {
+    const pool = credentialHeld.get(runId)
+    if (pool === undefined) return null
+    return deps.credentialHealth?.paused(pool) ?? null
+  }
+
   // A run that waits for its group key blocks no run that waits for memory.
   function holdForGroup(runId: string): "held" {
     admission.release(runId)
@@ -2115,7 +2332,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       const isResume = resuming.has(runId)
       // The owner denied a budget approval: the run stops instead.
-      if (isResume && enforcer !== null && (await budgetDenied(db, runId))) {
+      if (
+        isResume &&
+        (enforcer !== null || deps.credentialHealth !== undefined) &&
+        (await budgetDenied(db, runId))
+      ) {
         try {
           await settleCancelled(runId, "waiting")
         } catch (error) {
@@ -2123,6 +2344,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         }
         return null
       }
+      // Before the budget, so a paused pool sends no budget push. A resume
+      // of a paused pool waits too, as an approve of the owner can come
+      // first.
+      if (await holdForCredential(runId)) return "held"
       if (!isResume && enforcer !== null) {
         try {
           const queued = await getRun(db, runId)
@@ -2941,7 +3166,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       return run
     },
 
-    submitWith: (input, create) => submitThrough(input, create),
+    submitWith: (input, create) =>
+      submitThrough(input, create, (created) => {
+        for (const event of input.fork?.events ?? []) {
+          notifyEvent(created, event)
+        }
+      }),
 
     async recover() {
       return serial(async () => {
@@ -3034,10 +3264,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
 
     dequeue: drop,
 
-    holdReason: (runId) =>
-      admission.reason(runId) ?? budgetHoldSentence(enforcer?.hold(runId)),
+    holdReason: (runId) => {
+      const pause = credentialHoldOf(runId)
+      if (pause !== null) return credentialHoldSentence(pause.pool)
+      return (
+        admission.reason(runId) ?? budgetHoldSentence(enforcer?.hold(runId))
+      )
+    },
 
-    hold: (runId) => admission.hold(runId) ?? enforcer?.hold(runId) ?? null,
+    hold: (runId) => {
+      const pause = credentialHoldOf(runId)
+      if (pause !== null) return credentialHoldCause(pause)
+      return admission.hold(runId) ?? enforcer?.hold(runId) ?? null
+    },
 
     async overrideBudget(runId, by) {
       const run = await getRun(db, runId)

@@ -32,3 +32,10 @@ This is the core of the build. Without it, a dead token fails each run of the po
 ## Dependencies
 
 01 the pause store.
+
+## Changes to the plan
+
+- The hold of a run has no `requestId`. The pause row does not store it, and the `upstreamRequestId` names the refused request.
+- A steer that the model never read stays as a note for the resume, as for a plan rejection. The spec did not name it.
+- A deny of the credential approval stops the run also when the service has no budget config. Before, only the budget enforcer read a deny.
+- A database error while the claim reads the pool of a run holds the run, and checks it again after 5s. The run must not start on a paused pool, and must not be lost.
