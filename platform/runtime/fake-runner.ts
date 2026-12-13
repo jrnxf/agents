@@ -52,7 +52,11 @@ import {
   REPO_DIR,
 } from "./sandboxed"
 
-import type { PlatformEvent, ResultEvent } from "@jrnxf/agents/chat/protocol"
+import type {
+  ModelSpendEvent,
+  PlatformEvent,
+  ResultEvent,
+} from "@jrnxf/agents/chat/protocol"
 
 import type { Agent } from "../define"
 import type { AttachedProcess } from "../sandbox/types"
@@ -61,7 +65,15 @@ import type { AttachedProcess } from "../sandbox/types"
 type SdkMessage = Parameters<EventMapper["map"]>[0]
 type ResultMessage = Extract<SdkMessage, { type: "result" }>
 
-function isTextDelta(message: SdkMessage): boolean {
+/**
+ * A line of a recording: a message of the SDK, or a spend line of the model
+ * proxy. The service writes the spend line into the stream of a sandbox run
+ * each time the figure changes, and the fake runner plays it at its place,
+ * so a recording can hold the spend of a run between its model requests.
+ */
+type RecordedLine = SdkMessage | ModelSpendEvent
+
+function isTextDelta(message: RecordedLine): boolean {
   if (message.type !== "stream_event") return false
   const { event } = message
   return (
@@ -150,12 +162,12 @@ export function createFakeRunner(deps: FakeRunnerDeps): Runner {
   }
 }
 
-async function load(dir: string, name: string): Promise<SdkMessage[]> {
+async function load(dir: string, name: string): Promise<RecordedLine[]> {
   const text = await readFile(join(dir, `${name}.jsonl`), "utf8")
   return text
     .split("\n")
     .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line) as SdkMessage)
+    .map((line) => JSON.parse(line) as RecordedLine)
 }
 
 // The result that ends an interrupted turn, in the shape that the SDK
@@ -179,7 +191,10 @@ function interruptResult(
 
 type UserMessage = Extract<SdkMessage, { type: "user" }>
 
-function isResultOf(message: SdkMessage, toolUseId: string): boolean {
+function isResultOf(
+  message: RecordedLine,
+  toolUseId: string,
+): message is UserMessage {
   if (message.type !== "user") return false
   const { content } = message.message
   return (
@@ -374,7 +389,7 @@ function play(
         }
         return null
       }
-      let messages: SdkMessage[]
+      let messages: RecordedLine[]
       try {
         messages = await load(deps.fixtureDir ?? defaultFixtureDir, recording)
       } catch {
@@ -443,6 +458,10 @@ function play(
             }
           }
           break
+        }
+        if (message.type === "model.spend") {
+          push([mapper.record(message)])
+          continue
         }
         // The model reads a steer at the next model call, as the CLI does
         // with priority "next" in the SDK runner.

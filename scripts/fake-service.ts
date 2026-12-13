@@ -13,6 +13,8 @@
 //   that ends with no valid result.
 // - `pr-agent` opens a pull request with its first run. A follow-up of that
 //   run plays a plain text answer.
+// - `echo` with the input "live-run" plays a coding run with the spend lines
+//   of its model proxy (tests/fixtures/sdk/live-run.jsonl).
 // Every other agent plays the recording of the options.
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -148,6 +150,11 @@ async function writeNoResult(dir: string): Promise<void> {
   await writeFile(join(dir, `${noResult}.jsonl`), `${body.join("\n")}\n`)
 }
 
+// The input of an echo run that plays live-run: it thinks, runs a command
+// that fails at once, runs a slower one, and answers. Between two model
+// requests its spend drops, as the spend of the model proxy does.
+export const liveRunInput = "live-run"
+
 // The run of pr-agent: echo-read with its one call renamed to pr.open, which
 // returns an example pull request URL. The follow-up plays the text
 // recording under the same init, so the tools of the child match the agent.
@@ -234,6 +241,7 @@ function fixtureRunner(
   ): Runner =>
     createFakeRunner({ ...base, recordings: { start, resumes }, runTools })
   const fallback = play(recording)
+  const liveRun = play("live-run")
   const failing = play("notes-plan", ["echo-read"], true)
   const failingNoResult = play(noResult)
   const prRun = play(prOpen, [prFollowUp], true)
@@ -251,6 +259,9 @@ function fixtureRunner(
           : failing.start(input)
       }
       if (input.agent.id === "pr-agent") return prRun.start(input)
+      if (input.agent.id === "echo" && input.context.input === liveRunInput) {
+        return liveRun.start(input)
+      }
       if (input.agent.id !== "ask-agent") return fallback.start(input)
       if (input.context.input !== "two") return askApproved.start(input)
       twoCalls.add(input.run.id)
