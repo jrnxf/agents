@@ -11,7 +11,13 @@ import {
   type TraceStep,
 } from "@platform/diagram/trace"
 import { useQuery } from "@tanstack/react-query"
+import { MinusIcon, PlusIcon } from "lucide-react"
 import * as React from "react"
+import {
+  TransformComponent,
+  TransformWrapper,
+  useControls,
+} from "react-zoom-pan-pinch"
 
 import { recentQuery, runQuery } from "@/api/queries"
 import { ago } from "@/api/tickets-view"
@@ -559,6 +565,10 @@ export function AgentDiagram({ entry }: { entry: ApiAgent }) {
     enabled: last !== null,
   })
 
+  const frameRef = React.useRef<HTMLDivElement>(null)
+  const fits = useFits(frameRef, layout.width)
+  const measured = fits !== null
+
   const svgRef = React.useRef<SVGSVGElement>(null)
   const overlayRef = React.useRef<SVGGElement>(null)
   const dotRef = React.useRef<SVGCircleElement>(null)
@@ -568,9 +578,20 @@ export function AgentDiagram({ entry }: { entry: ApiAgent }) {
   React.useLayoutEffect(() => {
     const svg = svgRef.current
     const overlay = overlayRef.current
-    if (!svg || !overlay || !firstShow(entry.id)) return
+    // Wait for the measure, so the entrance plays on the figure that stays.
+    if (!measured || !svg || !overlay || !firstShow(entry.id)) return
     return playEntrance(svg, overlay)
-  }, [entry.id])
+  }, [entry.id, measured])
+
+  const figure = {
+    layout,
+    lit: view,
+    tracing: view.tracing,
+    svgRef,
+    overlayRef,
+    dotRef,
+    paths,
+  }
 
   const detailRun = detail.data?.run
   const ready =
@@ -586,7 +607,10 @@ export function AgentDiagram({ entry }: { entry: ApiAgent }) {
   }
 
   return (
-    <div data-slot="agent-diagram-card" className={card}>
+    <div
+      data-slot="agent-diagram-card"
+      className={cn(card, fits === false && "block")}
+    >
       <div className={header}>
         {recent.isPending ? (
           <Pill className="h-[22px] w-44 rounded-full" />
@@ -603,20 +627,161 @@ export function AgentDiagram({ entry }: { entry: ApiAgent }) {
           {view.say}
         </span>
       </div>
-      <Figure
-        layout={layout}
-        lit={view}
-        tracing={view.tracing}
-        svgRef={svgRef}
-        overlayRef={overlayRef}
-        dotRef={dotRef}
-        paths={paths}
-      />
+      <div ref={frameRef}>
+        {fits === false ? (
+          <Canvas layout={layout}>
+            <Figure natural {...figure} />
+          </Canvas>
+        ) : (
+          <Figure {...figure} />
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Whether the figure fits its card at full size. Null until the first
+ * measure. A figure that does not fit goes on a canvas that pans and zooms.
+ */
+function useFits(
+  frame: React.RefObject<HTMLDivElement | null>,
+  width: number,
+): boolean | null {
+  const [fits, setFits] = React.useState<boolean | null>(null)
+  React.useLayoutEffect(() => {
+    const el = frame.current
+    if (!el) return
+    const measure = () =>
+      setFits(el.getBoundingClientRect().width >= width - 0.5)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [frame, width])
+  return fits
+}
+
+/* ------------------------------------------------------------------
+   The canvas: on a narrow card, the same figure in a box that pans and
+   pinch-zooms. It opens at Fit, in the center. The wheel scrolls the page.
+------------------------------------------------------------------ */
+
+type SetTransform = (x: number, y: number, scale: number, ms?: number) => void
+
+const fitPad = 12
+const zoomStep = 0.3
+const motionMs = (ms: number) => (reducedMotion() ? 0 : ms)
+
+/** Scales the figure to the box less its pad, and centers it. */
+function fitView(
+  box: HTMLElement | null,
+  layout: DiagramLayout,
+  set: SetTransform,
+  ms: number,
+) {
+  if (!box) return
+  const w = box.clientWidth
+  const h = box.clientHeight
+  const scale = Math.min(
+    (w - 2 * fitPad) / layout.width,
+    (h - 2 * fitPad) / layout.height,
+  )
+  set(
+    (w - layout.width * scale) / 2,
+    (h - layout.height * scale) / 2,
+    scale,
+    ms,
+  )
+}
+
+function Canvas({
+  layout,
+  children,
+}: {
+  layout: DiagramLayout
+  children: React.ReactNode
+}) {
+  const box = React.useRef<HTMLDivElement>(null)
+  return (
+    <div
+      ref={box}
+      data-slot="agent-diagram-canvas"
+      className="relative h-90 overflow-hidden rounded-lg bg-(--dg-paper)"
+    >
+      <TransformWrapper
+        minScale={0.2}
+        maxScale={2}
+        limitToBounds={false}
+        wheel={{ disabled: true }}
+        doubleClick={{ step: 0.5 }}
+        onInit={(ref) => fitView(box.current, layout, ref.setTransform, 0)}
+      >
+        <TransformComponent wrapperClass="size-full! cursor-grab active:cursor-grabbing">
+          {children}
+        </TransformComponent>
+        <ZoomBar box={box} layout={layout} />
+      </TransformWrapper>
+    </div>
+  )
+}
+
+function ZoomBar({
+  box,
+  layout,
+}: {
+  box: React.RefObject<HTMLDivElement | null>
+  layout: DiagramLayout
+}) {
+  const { zoomIn, zoomOut, setTransform } = useControls()
+
+  // A new width (a turned phone) fits the figure again.
+  React.useEffect(() => {
+    const el = box.current
+    if (!el) return
+    let width = el.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return
+      width = el.clientWidth
+      fitView(el, layout, setTransform, 0)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [box, layout, setTransform])
+
+  return (
+    <div className="absolute right-2 bottom-2 flex items-center gap-0.5 rounded-lg border bg-card p-0.5 shadow-xs">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Zoom out"
+        onClick={() => zoomOut(zoomStep, motionMs(200))}
+      >
+        <MinusIcon />
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={() =>
+          fitView(box.current, layout, setTransform, motionMs(250))
+        }
+      >
+        Fit
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Zoom in"
+        onClick={() => zoomIn(zoomStep, motionMs(200))}
+      >
+        <PlusIcon />
+      </Button>
     </div>
   )
 }
 
 function Figure({
+  natural = false,
   layout,
   lit,
   tracing,
@@ -625,6 +790,8 @@ function Figure({
   dotRef,
   paths,
 }: {
+  /** At its own size, for the canvas, not shrunk to the card. */
+  natural?: boolean
   layout: DiagramLayout
   lit: Lit
   tracing: boolean
@@ -644,7 +811,7 @@ function Figure({
       data-tracing={tracing || undefined}
       viewBox={`0 0 ${layout.width} ${layout.height}`}
       style={{ "--dg-w": `${layout.width}px` } as React.CSSProperties}
-      className="block h-auto w-(--dg-w) max-w-full"
+      className={cn("block h-auto w-(--dg-w)", !natural && "max-w-full")}
       role="img"
       aria-labelledby={`${titleId} ${descId}`}
     >
