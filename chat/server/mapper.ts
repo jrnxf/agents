@@ -132,6 +132,11 @@ type Step = {
   toolUseId?: string
   /** The Agent call of a step of a subagent. */
   parentToolUseId?: string
+  /**
+   * The partial JSON of the input of a Bash call, and how many characters
+   * of its command went out as `command.delta`. Unset on other steps.
+   */
+  input?: { json: string; sent: number }
 }
 
 type StreamEvent = SDKPartialAssistantMessage["event"]
@@ -311,6 +316,7 @@ export function createEventMapper(options: {
           block = openStep(content.type)
         } else if (content.type === "tool_use") {
           block = openStep("tool", content.name, content.id)
+          if (content.name === "Bash") block.input = { json: "", sent: 0 }
         }
         return
       }
@@ -336,6 +342,11 @@ export function createEventMapper(options: {
             text: delta.thinking,
             stored: false,
           })
+        } else if (
+          delta.type === "input_json_delta" &&
+          block.input !== undefined
+        ) {
+          onCommandDelta(block, block.input, delta.partial_json)
         }
         return
       }
@@ -351,6 +362,27 @@ export function createEventMapper(options: {
         call = null
         return
     }
+  }
+
+  // The live command of a Bash call (spec live run stability, rule 1). The
+  // decoded command only grows as the JSON grows, so each delta is the part
+  // after what went out.
+  function onCommandDelta(
+    step: Step,
+    input: { json: string; sent: number },
+    json: string,
+  ): void {
+    input.json += json
+    const command = partialStringField(input.json, "command")
+    if (command === null || command.length <= input.sent) return
+    out.push({
+      type: "command.delta",
+      step: step.step,
+      toolUseId: step.toolUseId ?? "",
+      text: command.slice(input.sent),
+      stored: false,
+    })
+    input.sent = command.length
   }
 
   // The SDK sends one assistant message for each block, before the
@@ -896,6 +928,85 @@ function resultText(content: ToolResultContent): string {
   return content
     .map((part) => (part.type === "text" ? part.text : `[${part.type}]`))
     .join("\n")
+}
+
+const JSON_ESCAPES: Record<string, string> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+}
+
+/**
+ * The string value of a top-level field of a JSON object that is still
+ * being written, as far as it goes. Null while the field has not started,
+ * or when a value before it is not a string, a number, true, false or null.
+ * An escape that is not complete yet is left out until its rest comes.
+ */
+export function partialStringField(json: string, key: string): string | null {
+  let at = 0
+  const space = () => {
+    while (at < json.length && /\s/.test(json.charAt(at))) at++
+  }
+  // A string from `at`, which is on its opening quote. `whole`: null when it
+  // does not end in the text.
+  const string = (whole: boolean): string | null => {
+    let value = ""
+    at++
+    while (at < json.length) {
+      const char = json.charAt(at)
+      if (char === '"') {
+        at++
+        return value
+      }
+      if (char !== "\\") {
+        value += char
+        at++
+        continue
+      }
+      const code = json.charAt(at + 1)
+      if (code === "u") {
+        const hex = json.slice(at + 2, at + 6)
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) break
+        value += String.fromCharCode(Number.parseInt(hex, 16))
+        at += 6
+        continue
+      }
+      const escaped = JSON_ESCAPES[code]
+      if (escaped === undefined) break
+      value += escaped
+      at += 2
+    }
+    return whole ? null : value
+  }
+  space()
+  if (json.charAt(at) !== "{") return null
+  at++
+  for (;;) {
+    space()
+    if (json.charAt(at) !== '"') return null
+    const name = string(true)
+    if (name === null) return null
+    space()
+    if (json.charAt(at) !== ":") return null
+    at++
+    space()
+    if (name === key) return json.charAt(at) === '"' ? string(false) : null
+    if (json.charAt(at) === '"') {
+      if (string(true) === null) return null
+    } else {
+      const scalar = /^[-+.\w]+/.exec(json.slice(at))
+      if (scalar === null) return null
+      at += scalar[0].length
+    }
+    space()
+    if (json.charAt(at) !== ",") return null
+    at++
+  }
 }
 
 function toJsonObject(value: unknown): JsonObject {

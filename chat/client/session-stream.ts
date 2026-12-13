@@ -8,6 +8,7 @@ import * as React from "react"
 
 import {
   SessionGoneError,
+  type ApiCommandDelta,
   type ApiRunDelta,
   type ApiToolOutput,
   type Cursor,
@@ -413,7 +414,7 @@ function reduceFrame(
       return isUserMessage(event) ? onUserMessage(next, event) : next
     }
     case "delta": {
-      const data: ApiRunDelta | ApiToolOutput =
+      const data: ApiRunDelta | ApiToolOutput | ApiCommandDelta =
         frame.kind === "tool"
           ? {
               type: "tool.output",
@@ -422,11 +423,18 @@ function reduceFrame(
               text: frame.text,
               ...(frame.cut ? { cut: true as const } : {}),
             }
-          : {
-              type: frame.kind === "text" ? "text.delta" : "thinking.delta",
-              step: frame.step,
-              text: frame.text,
-            }
+          : frame.kind === "command"
+            ? {
+                type: "command.delta",
+                step: frame.step,
+                toolUseId: frame.toolUseId,
+                text: frame.text,
+              }
+            : {
+                type: frame.kind === "text" ? "text.delta" : "thinking.delta",
+                step: frame.step,
+                text: frame.text,
+              }
       return onSegment(view, frame.segment ?? "", (segment) =>
         runFrame(segment, { event: data.type, data }),
       )
@@ -556,6 +564,16 @@ export function parseSseFrame(
         toolUseId: output.toolUseId,
         text: output.text,
         ...(output.cut ? { cut: true as const } : {}),
+      }
+    }
+    case "command.delta": {
+      const delta = data as ApiCommandDelta
+      return {
+        type: "delta",
+        kind: "command",
+        step: delta.step,
+        toolUseId: delta.toolUseId,
+        text: delta.text,
       }
     }
     case "snapshot":

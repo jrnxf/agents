@@ -6,8 +6,9 @@
 // no app that imports the protocol door needs the SDK or agents code.
 //
 // Left out on purpose:
-// - Tool input deltas (input_json_delta) and thinking signatures. The full
-//   input comes with tool.input, and the UI shows no partial input.
+// - Tool input deltas (input_json_delta), except the command of a Bash
+//   call (CommandDeltaEvent), and thinking signatures. The full input comes
+//   with tool.input.
 // - system:status, system:thinking_tokens (an estimate that the final usage
 //   replaces), hook attachments and the other SDK progress messages. The
 //   runner reads command_lifecycle for the steer events, and maps no frame
@@ -552,7 +553,25 @@ export type ToolOutputEvent = {
   stored: false
 }
 
-export type DeltaEvent = TextDeltaEvent | ThinkingDeltaEvent | ToolOutputEvent
+/**
+ * The command of a Bash call while the model writes it: the next characters
+ * of its `command` field, decoded from the partial JSON of the input. The
+ * texts of one step join into a prefix of the final command, so the live
+ * row can show it before tool.input holds the whole input.
+ */
+export type CommandDeltaEvent = {
+  type: "command.delta"
+  step: number
+  toolUseId: string
+  text: string
+  stored: false
+}
+
+export type DeltaEvent =
+  | TextDeltaEvent
+  | ThinkingDeltaEvent
+  | ToolOutputEvent
+  | CommandDeltaEvent
 
 export type PlatformEvent = StoredEvent | DeltaEvent
 

@@ -10,6 +10,7 @@
 
 import type {
   ApiClock,
+  ApiCommandDelta,
   ApiLive,
   ApiLogged,
   ApiReset,
@@ -186,6 +187,14 @@ function writeSession(
         toolUseId: event.toolUseId,
         text: event.text,
         ...(event.cut ? { cut: true as const } : {}),
+      }
+      stream.send({ event: event.type, data })
+    } else if (event.type === "command.delta") {
+      const data: ApiCommandDelta = {
+        type: event.type,
+        step: event.step,
+        toolUseId: event.toolUseId,
+        text: event.text,
       }
       stream.send({ event: event.type, data })
     } else {

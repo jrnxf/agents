@@ -36,6 +36,8 @@ export type ApiOutputFormat = "text" | "terminal" | "diff"
 // - `text.delta` and `thinking.delta`: a delta, with no `id:`.
 // - `tool.output`: the output of a running tool call, with no `id:` (see
 //   ApiToolOutput).
+// - `command.delta`: the next characters of the command of a Bash call
+//   while the model writes it, with no `id:` (see ApiCommandDelta).
 // - `end`: the last frame. The run reached `succeeded`, `failed` or
 //   `cancelled`, and the server closes the stream after it. A client that
 //   sees `end` must not connect again.
@@ -92,6 +94,18 @@ export type ApiToolOutput = {
   // cannot be told from one that lost its start. On a delta: the service
   // skipped output to catch up, so the text replaces what the client has.
   cut?: true
+}
+
+// The command of a Bash call while the model writes it (spec live run
+// stability, rule 1). The client appends each text to the command of the
+// step. The tool.input frame holds the whole command, so a client may drop
+// these frames once it has the input. No snapshot holds them: a client that
+// connects while the model writes waits for the input.
+export type ApiCommandDelta = {
+  type: "command.delta"
+  step: number
+  toolUseId: string
+  text: string
 }
 
 export type ApiRunEnd = {

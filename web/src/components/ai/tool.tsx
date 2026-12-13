@@ -56,6 +56,7 @@ export function ToolHeader({
   pill,
   meta,
   opens = true,
+  wide = false,
   className,
   ...props
 }: Omit<React.ComponentProps<typeof CollapsibleTrigger>, "title"> & {
@@ -69,6 +70,12 @@ export function ToolHeader({
   meta?: React.ReactNode
   /** False when the call has nothing to show. */
   opens?: boolean
+  /**
+   * The line takes the full width, and the summary takes the room that is
+   * left, so the meta and the chevron stay at the right edge while the
+   * summary grows or the meta comes.
+   */
+  wide?: boolean
 }) {
   const live = isLive(state)
   const line = (
@@ -81,8 +88,13 @@ export function ToolHeader({
       <span className="shrink-0 text-foreground/85">
         {live ? <Shimmer duration={1.5}>{title}</Shimmer> : title}
       </span>
-      {summary && (
-        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+      {(summary || wide) && (
+        <span
+          className={cn(
+            "min-w-0 truncate font-mono text-xs text-muted-foreground",
+            wide && "flex-1",
+          )}
+        >
           {summary}
         </span>
       )}
@@ -105,8 +117,10 @@ export function ToolHeader({
       )}
     </>
   )
-  const shape =
-    "-ml-1.5 flex min-h-6 w-fit max-w-[calc(100%+0.375rem)] items-center gap-2 rounded-md px-1.5 text-left text-sm"
+  const shape = cn(
+    "-ml-1.5 flex min-h-6 max-w-[calc(100%+0.375rem)] items-center gap-2 rounded-md px-1.5 text-left text-sm",
+    wide ? "w-[calc(100%+0.375rem)]" : "w-fit",
+  )
   if (!opens) {
     return (
       <div data-slot="tool-header" className={cn(shape, className)}>

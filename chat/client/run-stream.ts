@@ -7,6 +7,7 @@
 import {
   fromSdkName,
   type ApiClock,
+  type ApiCommandDelta,
   type ApiLogged,
   type ApiOutputFormat,
   type ApiRunDelta,
@@ -49,6 +50,12 @@ export type StreamStep = {
   text: string
   /** The input of a tool call. Null until `tool.input` arrives. */
   input: ApiJsonObject | null
+  /**
+   * The command of a Bash call so far, while the model writes it: the
+   * `command.delta` frames joined. Null before the first one. `input` holds
+   * the whole command once it comes.
+   */
+  partialCommand: string | null
   /** The text of the tool result. Null until the tool returns. */
   output: string | null
   /**
@@ -320,6 +327,7 @@ export type RunStreamData =
   | StoredFrame
   | ApiRunDelta
   | ApiToolOutput
+  | ApiCommandDelta
   | ApiRunEnd
   | ApiClock
 
@@ -407,6 +415,7 @@ function newStep(
     parentToolUseId: null,
     text: "",
     input: null,
+    partialCommand: null,
     output: null,
     format: null,
     liveOutput: null,
@@ -884,6 +893,17 @@ function applyToolOutput(view: RunView, frame: ApiToolOutput): RunView {
   })
 }
 
+function applyCommandDelta(view: RunView, frame: ApiCommandDelta): RunView {
+  const index = indexOfStep(view.steps, frame.step, frame.toolUseId)
+  const step = view.steps[index]
+  if (step === undefined || step.kind !== "tool") return view
+  // The input holds the whole command, so a late delta adds nothing.
+  if (step.status !== "running" || step.input !== null) return view
+  return patchStep(view, index, {
+    partialCommand: (step.partialCommand ?? "") + frame.text,
+  })
+}
+
 // A delta has no seq. The type check narrows by literal, which a union of two
 // literals in one member does not do, so a guard states it.
 function isDelta(data: StoredFrame | ApiRunDelta): data is ApiRunDelta {
@@ -914,6 +934,7 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
     return { ...view, steps, state: data.state, ended: true, openStep: null }
   }
   if (data.type === "tool.output") return applyToolOutput(view, data)
+  if (data.type === "command.delta") return applyCommandDelta(view, data)
   if (isDelta(data)) return applyDelta(view, data)
   if (data.seq <= view.lastSeq) return view
   // When the event happened, on the clock of the service. The time the frame

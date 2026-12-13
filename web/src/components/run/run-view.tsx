@@ -3,6 +3,7 @@ import {
   contextTokens,
   itemIdOfStep,
   toolArgument,
+  writesUnseen,
   type ApprovalCardState,
   type Connection,
   type RunView as RunStream,
@@ -490,9 +491,19 @@ function RunViewInner({
     !followUp &&
     state !== "queued" &&
     (start !== null || link !== null || offer !== null)
-  // The line that says the agent works, between two steps of a live run.
-  const thinking = state === "running" && view.openStep === null && !view.ended
-  const thinkingSince = thinking ? idleSince(view) : null
+  // The line that says the agent works, between two steps of a live run. A
+  // call whose input has no text to show yet still counts as thinking, and
+  // its start does not restart the count.
+  const writing = view.steps.find(
+    (s) => s.step === view.openStep && writesUnseen(s),
+  )
+  const thinking =
+    state === "running" &&
+    (view.openStep === null || writing !== undefined) &&
+    !view.ended
+  const thinkingSince = thinking
+    ? idleSince({ ...view, steps: view.steps.filter((s) => s !== writing) })
+    : null
 
   // The review of the changed files of a call opens in a dialog over the
   // chat. The last review stays in place while the dialog fades out.

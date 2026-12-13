@@ -16,6 +16,7 @@ import {
   type OutlineTask,
   type ReplyTurn,
   type Turn,
+  writesUnseen,
 } from "@jrnxf/agents/chat/client"
 import {
   ChevronRightIcon,
@@ -599,6 +600,7 @@ function pinnedCalls(
     if (entry.kind !== "call") return []
     const { call } = entry
     if (live?.kind === "call" && live.call === call) return []
+    if (writesUnseen(call.step)) return []
     const running = call.step.status === "running"
     const long = section.long.includes(call)
     const card = context.cards.has(call.step.step)
@@ -743,6 +745,8 @@ function liveActivity(
       continue
     }
     const { call } = entry
+    // A call shows once it has text: until then the model still thinks.
+    if (writesUnseen(call.step)) continue
     if (call.step.status === "running" && !context.cards.has(call.step.step)) {
       return { kind: "call", call }
     }
@@ -778,6 +782,7 @@ function LiveSlot({
           key={activity.call.group.id}
           call={activity.call}
           context={context}
+          wide
         />
       )}
     </div>
@@ -945,10 +950,12 @@ function CallRow({
   call,
   context,
   after,
+  wide,
 }: {
   call: OutlineCall
   context: Context
   after?: React.ReactNode
+  wide?: boolean
 }) {
   const failed = isFailed(call, context)
   const atCall = failed ? context.failure?.call(call.step) : null
@@ -976,6 +983,7 @@ function CallRow({
             : (look.note ?? waited)
         }
         after={after}
+        wide={wide}
       />
       {atCall?.below}
       {call.step.approval?.id != null && (
@@ -993,9 +1001,12 @@ function CallRow({
 function PinnedCall({
   call,
   context,
+  wide,
 }: {
   call: OutlineCall
   context: Context
+  /** The live slot: the line keeps its time and chevron at the right edge. */
+  wide?: boolean
 }) {
   const anchorRef = useAnchorRef(
     context.registerAnchor,
@@ -1023,6 +1034,7 @@ function PinnedCall({
       <CallRow
         call={call}
         context={context}
+        wide={wide}
         after={
           phase === "running" && step.callStartedAt !== null ? (
             <span className="text-live num">
@@ -1038,6 +1050,7 @@ function PinnedCall({
     <CallRow
       call={call}
       context={context}
+      wide={wide}
       after={
         ms >= 1000 ? (
           <TimeBar ms={ms} longestMs={context.longestMs} />

@@ -5,6 +5,7 @@ import { join } from "node:path"
 import {
   createEventMapper,
   initialMapperState,
+  partialStringField,
   type MapperState,
 } from "./mapper"
 
@@ -620,6 +621,48 @@ test("a stream from the sandbox gives no tokens, no cost and no plan sample", ()
   expect(ofType(events, "rate_limit.sample")).toEqual([])
   expect(results(events).map((e) => e.totalCostUsd)).toEqual([null])
   expect(results(events).map((e) => e.usage.outputTokens)).toEqual([0])
+})
+
+// Bug: a Bash call showed an empty bar while the model wrote its command,
+// as the mapper dropped the partial input (live run stability, rule 1).
+describe("the command of a Bash call while the model writes it", () => {
+  const mapper = createEventMapper({ now: () => 0 })
+  const events = load("sandbox-builtins").flatMap((message) =>
+    mapper.map(message),
+  )
+
+  test("its deltas join to the command of the input, and no other call sends one", () => {
+    const bash = starts(events).filter(
+      (e) => e.toolName === "Bash" && e.parentToolUseId === undefined,
+    )
+    expect(bash.length).toBeGreaterThan(0)
+    for (const start of bash) {
+      const deltas = ofType(events, "command.delta").filter(
+        (d) => d.step === start.step,
+      )
+      const input = ofType(events, "tool.input").find(
+        (e) => e.step === start.step,
+      )
+      expect(deltas.length).toBeGreaterThan(1)
+      expect(deltas.map((d) => d.text).join("")).toBe(
+        String(input?.input.command),
+      )
+    }
+    const steps = new Set(bash.map((e) => e.step))
+    expect(
+      ofType(events, "command.delta").filter((d) => !steps.has(d.step)),
+    ).toEqual([])
+  })
+
+  test("a partial input gives a prefix of the command, also inside an escape", () => {
+    const command = 'printf "a\\tb" \u0001é\n echo \\ done'
+    const json = JSON.stringify({ description: "x, y", timeout: 5, command })
+    for (let end = 0; end <= json.length; end++) {
+      const value = partialStringField(json.slice(0, end), "command")
+      expect(value === null || command.startsWith(value)).toBe(true)
+    }
+    expect(partialStringField(json, "command")).toBe(command)
+  })
 })
 
 // Bug: the mapper dropped each frame of a subagent, so the run page showed
