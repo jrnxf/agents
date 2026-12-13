@@ -77,8 +77,18 @@ const GIT_READS = /\bgit\s+(log|diff|status|show|blame|grep|ls-files)\b/
 const GIT_WRITES = /\bgit\s+(add|commit|push|stash|checkout|reset|merge|rebase)/
 // A script that writes a file, in Python or JavaScript.
 const SCRIPT_WRITES =
-  /writeFileSync|writeFile\(|Bun\.write|write_text|write_bytes|\.write\(|open\([^)]*["'][wa]\+?["']/
+  /writeFileSync|writeFile\(|appendFile|Bun\.write|write_text|write_bytes|\.write\(|open\([^)]*["'][wa]\+?["']/
 const SCRIPT = /^(python3?|node|bun|deno)\s+(-c|-e|--eval)\b/
+// The file that a write call of a script names as a string, such as
+// `Bun.write("a.ts", ...)` or `open('a.ts', 'w')`. A script that builds the
+// path in a variable names none.
+const SCRIPT_TARGETS = [
+  /(?:writeFileSync|writeFile|appendFileSync|appendFile|Bun\.write)\(\s*\\?["'`]([^"'`\\]+)/g,
+  /open\(\s*[rbfu]{0,2}\\?["']([^"'\\]+)\\?["']\s*,\s*\\?["'][wa]\+?b?["']/g,
+  /Path\(\s*[rbfu]{0,2}\\?["']([^"'\\]+)\\?["']\s*\)\.write_(?:text|bytes)/g,
+]
+// A path that starts in the home folder, a variable or a parent folder.
+const OUTSIDE = /^(~|\$)|\$\{|(^|\/)\.\.\//
 const FILE_PATH =
   /(?:^|[\s"'=(:])((?:\.{0,2}\/)?(?:[\w.@-]+\/)*[\w.@-]+\.[A-Za-z][\w]{0,9})(?=$|[\s"'),;:|>])/g
 
@@ -152,8 +162,30 @@ function shellWords(line: string): string[] {
     .filter((word) => word !== "")
 }
 
+/**
+ * The files of the work that a script writes. A script that downloads a
+ * release to a folder outside the work writes none, so it is a run. A script
+ * that writes to a path it builds at run time has no target to check. Then
+ * any file that the command names counts, read or written, so a script that
+ * reads a file of the work and writes elsewhere is still an edit.
+ */
+function scriptWrites(command: string, folder: string | null): string[] {
+  const targets = SCRIPT_TARGETS.flatMap((pattern) =>
+    [...command.matchAll(pattern)].flatMap((m) => (m[1] ? [m[1]] : [])),
+  )
+  // The path of a URL is no file of the work.
+  const paths =
+    targets.length > 0
+      ? targets
+      : commandPaths(command.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, ""))
+  return ownPaths(
+    paths.filter((p) => !OUTSIDE.test(p)),
+    folder,
+  )
+}
+
 /** What a command does: read, search, list, edit, delete or run. */
-function classifyCommand(raw: string): CallClass {
+function classifyCommand(raw: string, folder: string | null): CallClass {
   const command = stripCd(raw)
   const first = command.split("\n")[0] ?? ""
   const quiet = first
@@ -173,8 +205,11 @@ function classifyCommand(raw: string): CallClass {
     return { kind: "edit", paths, via: "heredoc" }
   }
   if (SCRIPT.test(first.trim())) {
-    return SCRIPT_WRITES.test(command)
-      ? { kind: "edit", paths, via: "script" }
+    const written = SCRIPT_WRITES.test(command)
+      ? scriptWrites(command, folder)
+      : []
+    return written.length > 0
+      ? { kind: "edit", paths: written, via: "script" }
       : { kind: "run", paths, via: null }
   }
   if (/>/.test(quiet) || GIT_WRITES.test(quiet)) {
@@ -196,8 +231,15 @@ function classifyCommand(raw: string): CallClass {
   return { kind: "read", paths, via: null }
 }
 
-/** What a call does, and the files it names. */
-export function classifyCall(step: StreamStep): CallClass {
+/**
+ * What a call does, and the files it names. `folder` is the work folder of
+ * the run (see `workFolder`). A script counts as an edit only when it writes
+ * a file inside it.
+ */
+export function classifyCall(
+  step: StreamStep,
+  folder: string | null,
+): CallClass {
   const input = step.input
   const path = text(input?.file_path) || text(input?.notebook_path)
   switch (step.toolName) {
@@ -219,7 +261,7 @@ export function classifyCall(step: StreamStep): CallClass {
     case "Skill":
       return { kind: "skill", paths: [], via: null }
     case "Bash":
-      return classifyCommand(commandOf(input))
+      return classifyCommand(commandOf(input), folder)
     default:
       return { kind: "other", paths: [], via: null }
   }
@@ -680,7 +722,7 @@ export function buildOutline(input: OutlineInput): Outline {
   const toCall = (item: Extract<Flat, { kind: "call" }>): OutlineCall => {
     const { step, group, turn } = item
     const errored = step.isError || step.status === "error"
-    const sort = classifyCall(step)
+    const sort = classifyCall(step, folder)
     return {
       ...sort,
       paths: ownPaths(sort.paths, folder),
