@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useMatchRoute, useNavigate } from "@tanstack/react-router"
+import { useMatchRoute, useNavigate, useRouter } from "@tanstack/react-router"
 import * as React from "react"
 
 import { PULL_REQUEST_CARD } from "./pull-request-card"
@@ -101,6 +101,7 @@ export function RunControlsProvider({
   children: React.ReactNode
 }) {
   const navigate = useNavigate()
+  const router = useRouter()
   const matchRoute = useMatchRoute()
   const client = useQueryClient()
   const answer = useAnswerApproval(runId)
@@ -196,10 +197,10 @@ export function RunControlsProvider({
             message: answer.error.message,
           }
         : null,
-    retry(from) {
+    retry(retryFrom) {
       if (retryPending || opening !== null) return
       sendRetry(
-        { from },
+        { from: retryFrom },
         {
           // A retry from a step is in the same thread, and its page shares
           // the stream of the thread with this page. A retry from the start
@@ -207,10 +208,13 @@ export function RunControlsProvider({
           // in its first frame and not the skeleton.
           onSuccess: async ({ run }) => {
             if (run.chain !== chain) {
-              setOpening(from)
+              const from = router.state.location.href
+              setOpening(retryFrom)
               await client.ensureQueryData(runQuery(run.chain)).catch(() => {})
               await warmChatSession(client, run.chain, run.id)
               setOpening(null)
+              // The owner went to another page in the meantime, which wins.
+              if (router.state.location.href !== from) return
             }
             void navigate({
               to: "/threads/$threadId",

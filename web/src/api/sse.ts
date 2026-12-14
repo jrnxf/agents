@@ -89,6 +89,8 @@ type ChatSessionState = { view: SessionView; connection: Connection }
  * frame or more while it read the chat again, as after a retry.
  */
 type SharedSession = {
+  chain: string
+  client: QueryClient
   state: ChatSessionState
   listeners: Set<() => void>
   /** The pages and the warm-ups that hold the stream open. */
@@ -104,30 +106,22 @@ const sessions = new Map<string, SharedSession>()
 // than one frame.
 const keepOpenMs = 5_000
 
-function sharedSession(client: QueryClient, chain: string): SharedSession {
-  const known = sessions.get(chain)
-  if (known !== undefined) return known
-  const session: SharedSession = {
-    state: { view: initialSessionView(), connection: "connecting" },
-    listeners: new Set(),
-    holds: 0,
-    controller: new AbortController(),
-    close: null,
-  }
-  const update = (state: ChatSessionState) => {
-    session.state = state
-    for (const listener of session.listeners) listener()
-  }
-  sessions.set(chain, session)
-  // A render that React throws away holds nothing, so the stream closes as
-  // one that no page holds.
-  closeLater(chain, session)
+function update(session: SharedSession, state: ChatSessionState): void {
+  session.state = state
+  for (const listener of session.listeners) listener()
+}
+
+/** Reads the chat from its start, into a new view. */
+function open(session: SharedSession): void {
+  const controller = new AbortController()
+  session.controller = controller
+  session.state = { view: initialSessionView(), connection: "connecting" }
   void follow(
-    chainSource(cachedChain(client, chain)),
-    session.controller.signal,
+    chainSource(cachedChain(session.client, session.chain)),
+    controller.signal,
     {
       frame: (frame) =>
-        update({
+        update(session, {
           ...session.state,
           view: reduceSessionView(session.state.view, {
             type: "frame",
@@ -135,9 +129,30 @@ function sharedSession(client: QueryClient, chain: string): SharedSession {
             at: Date.now(),
           }),
         }),
-      connection: (connection) => update({ ...session.state, connection }),
+      connection: (connection) =>
+        update(session, { ...session.state, connection }),
     },
   )
+}
+
+function sharedSession(client: QueryClient, chain: string): SharedSession {
+  const known = sessions.get(chain)
+  if (known !== undefined && known.client === client) return known
+  if (known !== undefined) known.controller.abort()
+  const session: SharedSession = {
+    chain,
+    client,
+    state: { view: initialSessionView(), connection: "connecting" },
+    listeners: new Set(),
+    holds: 0,
+    controller: new AbortController(),
+    close: null,
+  }
+  sessions.set(chain, session)
+  open(session)
+  // A render that React throws away holds nothing, so the stream closes as
+  // one that no page holds.
+  closeLater(session)
   return session
 }
 
@@ -145,19 +160,32 @@ function hold(session: SharedSession): void {
   session.holds += 1
   if (session.close !== null) clearTimeout(session.close)
   session.close = null
+  // The stream closed while no page held it, or the host did not know the
+  // chat yet, as just after a retry: read it again.
+  if (
+    session.controller.signal.aborted ||
+    session.state.connection === "not_found"
+  ) {
+    if (sessions.get(session.chain) !== session) {
+      sessions.get(session.chain)?.controller.abort()
+      sessions.set(session.chain, session)
+    }
+    open(session)
+    update(session, session.state)
+  }
 }
 
-function closeLater(chain: string, session: SharedSession): void {
+function closeLater(session: SharedSession): void {
   session.close = setTimeout(() => {
     if (session.holds > 0) return
     session.controller.abort()
-    if (sessions.get(chain) === session) sessions.delete(chain)
+    if (sessions.get(session.chain) === session) sessions.delete(session.chain)
   }, keepOpenMs)
 }
 
-function release(chain: string, session: SharedSession): void {
+function release(session: SharedSession): void {
   session.holds -= 1
-  if (session.holds === 0) closeLater(chain, session)
+  if (session.holds === 0) closeLater(session)
 }
 
 /**
@@ -178,11 +206,17 @@ export function warmChatSession(
       clearTimeout(timer)
       session.listeners.delete(check)
       // The page takes its own hold when it mounts, which comes after this.
-      setTimeout(() => release(chain, session), 0)
+      setTimeout(() => release(session), 0)
       resolve()
     }
     const check = () => {
-      if (segmentOf(session.state.view, runId)?.replayed === true) done()
+      const { view, connection } = session.state
+      if (
+        connection === "not_found" ||
+        segmentOf(view, runId)?.replayed === true
+      ) {
+        done()
+      }
     }
     const timer = setTimeout(done, waitMs)
     session.listeners.add(check)
@@ -201,14 +235,14 @@ export function useChatSession(chain: string): ChatSessionState {
   const session = sharedSession(client, chain)
   const subscribe = React.useCallback(
     (listener: () => void) => {
-      hold(session)
       session.listeners.add(listener)
+      hold(session)
       return () => {
         session.listeners.delete(listener)
-        release(chain, session)
+        release(session)
       }
     },
-    [chain, session],
+    [session],
   )
   return React.useSyncExternalStore(subscribe, () => session.state)
 }
