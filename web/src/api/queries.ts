@@ -18,6 +18,7 @@ import { keys } from "./keys"
 import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
 import { readEndedRun } from "./session-source"
+import { rowEnded } from "./transcript"
 
 import type {
   ModelPickResponse,
@@ -599,10 +600,10 @@ export function useSuspenseRun(runId: string) {
   return useSuspenseQuery(runQuery(runId))
 }
 
-// The waits between the reads of a run row that lags its stream: 1s, then
-// twice as long each time up to 8s, and no read after about 2m.
-const rowWaitMs = (attempt: number) => Math.min(1_000 * 2 ** attempt, 8_000)
-const rowAttempts = 20
+// The waits between the reads of a run row that lags its stream: each
+// second for the first 10s, then each 5s, and no read after about 2m.
+const rowWaitMs = (attempt: number) => (attempt < 10 ? 1_000 : 5_000)
+const rowAttempts = 32
 
 /**
  * Loads the run row again until it has the end that the stream already has.
@@ -615,11 +616,10 @@ export function useRowEnd(runId: string, streamEnded: boolean): void {
   const client = useQueryClient()
   const run = useRun(runId)
   const state = run.data?.run.state
-  const rowEnded =
-    state === "succeeded" || state === "failed" || state === "cancelled"
+  const ended = state !== undefined && rowEnded(state)
   const gone = run.error instanceof ApiRequestError && run.error.status === 404
   React.useEffect(() => {
-    if (!streamEnded || rowEnded || gone) return
+    if (!streamEnded || ended || gone) return
     let attempt = 0
     let timer: ReturnType<typeof setTimeout> | undefined
     const next = () => {
@@ -632,7 +632,7 @@ export function useRowEnd(runId: string, streamEnded: boolean): void {
     }
     next()
     return () => clearTimeout(timer)
-  }, [streamEnded, rowEnded, gone, client, runId])
+  }, [streamEnded, ended, gone, client, runId])
 }
 
 /**

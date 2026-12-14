@@ -52,12 +52,14 @@ export function ConversationContent({
         )}
       >
         {children}
-        {/* A panel over the end of the transcript, such as the queue of the
-            composer, sets --conversation-overlay, so the end stays in view.
-            The margin takes back the gap, so the spacer has no size unset. */}
+        {/* A panel over the end of the transcript sets its height, so the
+            end stays in view: the queue of the composer sets
+            --conversation-overlay, and the pinned bar of a run
+            --conversation-bar. The margin takes back the gap, so the spacer
+            has no size unset. */}
         <div
           aria-hidden
-          className="-mt-5 h-(--conversation-overlay) shrink-0"
+          className="-mt-5 h-[calc(var(--conversation-overlay,0px)+var(--conversation-bar,0px))] shrink-0"
         />
       </MessageScrollerContent>
     </MessageScrollerViewport>

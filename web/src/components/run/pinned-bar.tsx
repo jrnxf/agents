@@ -127,6 +127,28 @@ export function useFollowToTarget(key: string | null): void {
 }
 
 /**
+ * Gives the transcript room at its end for the pinned bar that lies over it,
+ * so the last message stays in reach. It sets --conversation-bar
+ * (ConversationContent) on the run view while the bar shows.
+ */
+export function useBarRoom(): React.RefCallback<HTMLDivElement> {
+  return React.useCallback((box: HTMLDivElement | null) => {
+    if (box === null) return
+    const host = box.closest<HTMLElement>("[data-slot=run-view]")
+    if (host === null) return
+    const set = () =>
+      host.style.setProperty("--conversation-bar", `${box.offsetHeight}px`)
+    set()
+    const observer = new ResizeObserver(set)
+    observer.observe(box)
+    return () => {
+      observer.disconnect()
+      host.style.removeProperty("--conversation-bar")
+    }
+  }, [])
+}
+
+/**
  * Custom: the compact bar that takes over when the buttons of a waiting
  * approval or a failed step leave the frame. For an approval it is one chip
  * that brings the card back, as the answer belongs at the card. For a failed

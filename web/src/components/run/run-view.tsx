@@ -22,6 +22,7 @@ import { causeOf } from "./failure-view"
 import { HoldBlock } from "./hold-block"
 import {
   PinnedBar,
+  useBarRoom,
   useFollowToTarget,
   useAnchors,
   useLeftView,
@@ -488,6 +489,7 @@ function RunViewInner({
   const { anchors, register } = useAnchors()
   const leftView = useLeftView(anchors)
   useFollowToTarget(pinned?.anchorId ?? null)
+  const barRoom = useBarRoom()
 
   const live = state === "running" || state === "waiting"
   const queued = state === "queued"
@@ -543,6 +545,29 @@ function RunViewInner({
       ? null
       : (view.steps.find((s) => s.approval?.id === shown)?.approval ?? null)
 
+  const bar =
+    showBar && pinned ? (
+      <PinnedBar
+        target={pinned}
+        onJump={() => {
+          // The owner can close the timeline that holds the buttons.
+          // The find of the browser opens a closed panel with this
+          // event, with no animation, so the jump lands on the
+          // buttons in the next frame.
+          anchors
+            .get(pinned.anchorId)
+            ?.closest("[hidden=until-found]")
+            ?.dispatchEvent(new Event("beforematch"))
+          requestAnimationFrame(() =>
+            scrollToMessage(pinned.itemId, {
+              align: "end",
+              behavior: "smooth",
+              scrollMargin: -belowAnchor(anchors, pinned),
+            }),
+          )
+        }}
+      />
+    ) : null
   return (
     <div
       data-slot="run-view"
@@ -603,65 +628,47 @@ function RunViewInner({
         {(showBar || composer) && (
           <div
             data-slot="composer-area"
-            className={cn(
-              "@container/composer relative shrink-0 px-4 md:px-5",
-              composer && "pt-1 pb-[max(1rem,env(safe-area-inset-bottom))]",
-            )}
+            className="@container/composer relative shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
           >
-            {showBar && pinned && (
-              // The bar lies over the end of the transcript, above the queue
-              // of the composer (--conversation-overlay) or the field. In the
-              // flow, the queue that lies over the transcript covered it.
-              <div
-                className={cn(
-                  "pointer-events-none absolute inset-x-4 md:inset-x-5",
-                  composer
-                    ? "bottom-[calc(100%-0.25rem+var(--conversation-overlay,0px))]"
-                    : "bottom-[max(0.5rem,env(safe-area-inset-bottom))]",
+            {composer ? (
+              <>
+                {bar !== null && (
+                  // The bar lies over the end of the transcript, above the
+                  // queue of the composer (--conversation-overlay) or the
+                  // field. In the flow, the queue that lies over the
+                  // transcript covered it.
+                  <div
+                    ref={barRoom}
+                    className="pointer-events-none absolute inset-x-4 bottom-[calc(100%-0.25rem+var(--conversation-overlay,0px))] md:inset-x-5"
+                  >
+                    <div className="pointer-events-auto mx-auto w-full max-w-3xl">
+                      {bar}
+                    </div>
+                  </div>
                 )}
-              >
-                <div className="pointer-events-auto mx-auto w-full max-w-3xl">
-                  <PinnedBar
-                    target={pinned}
-                    onJump={() => {
-                      // The owner can close the timeline that holds the buttons.
-                      // The find of the browser opens a closed panel with this
-                      // event, with no animation, so the jump lands on the
-                      // buttons in the next frame.
-                      anchors
-                        .get(pinned.anchorId)
-                        ?.closest("[hidden=until-found]")
-                        ?.dispatchEvent(new Event("beforematch"))
-                      requestAnimationFrame(() =>
-                        scrollToMessage(pinned.itemId, {
-                          align: "end",
-                          behavior: "smooth",
-                          scrollMargin: -belowAnchor(anchors, pinned),
-                        }),
-                      )
-                    }}
-                  />
+                <div className="mx-auto w-full max-w-3xl">
+                  {/* A queued run takes no steer yet. The composer holds its
+                      place, so it does not pop in when the run starts. */}
+                  <div inert={queued} className="contents">
+                    <Composer
+                      run={run}
+                      mode={
+                        state === "running" || queued
+                          ? "steer"
+                          : state === "waiting"
+                            ? "note"
+                            : "follow-up"
+                      }
+                      view={view}
+                    />
+                  </div>
                 </div>
-              </div>
-            )}
-            {composer && (
-              <div className="mx-auto w-full max-w-3xl">
-                {/* A queued run takes no steer yet. The composer holds its
-                    place, so it does not pop in when the run starts. */}
-                <div inert={queued} className="contents">
-                  <Composer
-                    run={run}
-                    mode={
-                      state === "running" || queued
-                        ? "steer"
-                        : state === "waiting"
-                          ? "note"
-                          : "follow-up"
-                    }
-                    view={view}
-                  />
-                </div>
-              </div>
+              </>
+            ) : (
+              // With no composer, nothing lies over the end of the
+              // transcript. The bar takes its place under it, above the dock
+              // of a phone.
+              <div className="mx-auto w-full max-w-3xl">{bar}</div>
             )}
           </div>
         )}

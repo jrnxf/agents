@@ -174,10 +174,14 @@ function hold(session: SharedSession): void {
     session.controller.signal.aborted ||
     session.state.connection === "not_found"
   ) {
-    // A newer session of the chat stays as it is: another page may hold it.
-    // It closes on its own once no page holds it.
+    // A newer session of the chat that a page holds stays as it is, and this
+    // page reads on its own stream until it lets go. One that nobody holds
+    // gives way.
     const current = sessions.get(session.chain)
-    if (current === undefined || current.holds === 0) {
+    if (current !== session && (current?.holds ?? 0) === 0) {
+      if (current !== undefined && current.handOffs === 0) {
+        current.controller.abort()
+      }
       sessions.set(session.chain, session)
     }
     open(session)

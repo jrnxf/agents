@@ -32,6 +32,11 @@ import type {
 
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
+/** The run row has its end. */
+export function rowEnded(state: ApiRunState): boolean {
+  return ENDED.includes(state)
+}
+
 /**
  * The state that the run view shows. The stream is newer than the run row
  * while the run is live. A run row at its end wins, because the replay of a

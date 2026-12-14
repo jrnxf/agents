@@ -273,10 +273,12 @@ function useOverlayRoom(): React.RefCallback<HTMLDivElement> {
     }
     if (host === null) return
     const target = host
-    const scroller = host.querySelector<HTMLElement>(
-      "[data-slot=message-scroller-viewport]",
-    )
     const set = () => {
+      // The transcript can mount again under the same queue, so each set
+      // finds its scroller again.
+      const scroller = target.querySelector<HTMLElement>(
+        "[data-slot=message-scroller-viewport]",
+      )
       // The scroller follows a taller transcript one frame late, so in that
       // frame the queue covered the last message. A transcript at its end
       // moves with the spacer in the same frame.
