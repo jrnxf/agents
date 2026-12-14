@@ -83,6 +83,7 @@ import {
   countCredentialWaiting,
   listCredentialApprovalIds,
 } from "../db/credential-pauses"
+import { sightingOutcomesOfRun, type FindingOutcome } from "../db/findings"
 import { openedPullRequest } from "../db/ledger"
 import { setRunInput } from "../db/run-input"
 import {
@@ -296,13 +297,15 @@ export type ExecutorNotice =
   /**
    * `notify`: the result of a passed run asks for a notification. `ticket`:
    * the claim of a ticket run that moved with the end of the run (ticket
-   * loop spec 5.3).
+   * loop spec 5.3). `findings`: the outcome of each finding that a passed
+   * run that asks reported, for the repeat push rule (findings spec 5.5).
    */
   | {
       type: "state"
       run: RunRecord
       notify?: boolean
       ticket?: TicketClaim
+      findings?: FindingOutcome[]
     }
   /** A hold, an ask or a pause of the budget (spec 5.10), for T36. */
   | {
@@ -1146,12 +1149,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     run: RunRecord,
     notify?: boolean,
     ticket?: TicketClaim | null,
+    findings?: FindingOutcome[],
   ): void {
     const notice: ExecutorNotice = {
       type: "state",
       run,
       notify,
       ...(ticket ? { ticket } : {}),
+      ...(findings === undefined ? {} : { findings }),
     }
     for (const listener of allListeners) {
       guarded(() => listener(notice))
@@ -1892,8 +1897,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           undefined,
           result.url,
         )
+        // Only a run that asks for a push needs its findings (spec 5.5). A
+        // failed read sends the push as a run with no finding does.
+        const findings = result.notify
+          ? await sightingOutcomesOfRun(db, run.id).catch((error: unknown) => {
+              log(`The findings of run ${run.id}: ${describeError(error)}`)
+              return undefined
+            })
+          : undefined
         for (const event of ended.events) notifyEvent(ended.run, event)
-        notifyState(ended.run, result.notify, ended.ticket)
+        notifyState(ended.run, result.notify, ended.ticket, findings)
         await endWorkspace(run)
         return
       }

@@ -27,3 +27,9 @@ The two flaky tests of spec section 2 sent 7 pushes. With this rule they send 2.
 ## Dependencies
 
 The findings store. It touches `platform/notify/notifier.ts`, as the handoff task does.
+
+## Changes to the plan
+
+1. "Back after a fix: " goes before the result sentence, on the first line. The handoff line stays the second line, as it is. So a push with both reads "Back after a fix: <sentence>" and then "<label>: tap to hand it to <agent>." A reopened run with no sentence starts with "Back after a fix.".
+2. The executor reads the outcomes only for a passed run that asks for a push. When the read fails, it logs the failure and the push goes out as for a run with no finding. A lost push is worse than one more push.
+3. The two bug tests run in `platform/runs/executor.test.ts`, through the store, the executor and the notifier. The store gets `sightingOutcomesOfRun`.
