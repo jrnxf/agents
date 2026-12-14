@@ -130,13 +130,15 @@ A tool row goes through the Codex states:
 1. **Hidden.** The call started less than 300ms ago. Nothing draws. The live slot keeps its current content.
 2. **Visible.** The row shows in the live slot.
 3. **Lingering.** The call finished. The row shows its final state (exit code, final duration) in the same element, in the same frame. It stays until it has been visible for 600ms.
-4. **Folded or kept.** A quiet success folds into the summary line. A failure that ends the run stays pinned, as today.
+4. **Folded or kept.** A quiet success folds into the summary line. A failure that ends the run stays pinned, as today. The newest call of the newest section keeps its own row, live and after the end (section 6, decision 6).
 
 A call that ends while it is hidden never draws. Its count goes into the summary line at once (rule 3).
 
 ### 4.4 The call timer
 
 - The timer of a call starts when the command starts to run (`callStartedAt`). While the model writes the input, the row shows no timer.
+- The timer shows next to the spinner of a running row from 1s, in whole seconds.
+- While the model writes the input of a file call, the row shows the path. The service sends the whole path in one `command.delta` once the model has written it.
 - The final duration measures the same span as the live timer, so the value does not jump at the end. The time the model took to write the input can show apart, in the call detail.
 
 ### 4.5 The header cost
@@ -157,6 +159,12 @@ The owner accepted each recommendation on 2026-12-13.
 2. **The thinking timer.** Options: show the count from 1s (today); from 3s; never. Recommendation: from 3s. This is an inference from the Nielsen Norman 1s limit and the Zed thresholds. No source gives a number for thinking rows.
 3. **Tenths of a second on a call timer.** Options: keep "0.7s"; whole seconds under a minute, as Gemini and Codex do. Recommendation: whole seconds for a live timer, tenths only in a final duration under 10s. Tenths change 10 times a second, which rule 6 and section 2.3 advise against.
 4. **A script that writes a file counts as an edit.** A `bun -e` call that downloaded a file showed as "1 edit". Options: keep; count it as a run unless it writes a file of the work. Recommendation: count it as a run unless a path it writes is inside the work folder. `classifyCommand` already has the work folder idea for `/tmp` scripts.
+
+The owner accepted these on 2026-12-14, after the owner saw a run that hid text and showed a running row with no change for 80s:
+
+5. **Thoughts.** A thought shows as a muted italic line between the folds, clamped to 2 lines with "Show all". It streams in place and never goes into a fold.
+6. **The newest call.** The newest call of the newest section keeps its row, so a call row no longer shows and then folds away. The row stays after the end, so the end moves nothing.
+7. **A call that waits for the owner.** It shows only as its approval card. The row above the card is gone, and the header says "Waiting for you".
 
 ## 7. Done when
 
