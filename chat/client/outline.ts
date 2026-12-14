@@ -316,15 +316,14 @@ const baseName = (path: string) => path.split("/").at(-1) ?? path
 ------------------------------------------------------------------ */
 
 /**
- * One part of a folded line. `names` are file names, in a list that shows
- * the first two and "+N". With no names, `lead` is the whole part, such as
- * "2 searches".
+ * One part of a folded line: "read 2 files", or "edited `chat.ts` 7 times".
+ * `names` are file names that show as code between `lead` and `tail`.
  */
 export type FoldPart = {
   lead: string
   names: string[]
-  /** The names after the first two. */
-  more: number
+  /** The words after the names, such as "7 times". Empty for none. */
+  tail: string
   /** A failure that the agent recovered from, in a quieter style. */
   quiet?: boolean
 }
@@ -332,77 +331,74 @@ export type FoldPart = {
 const plural = (n: number, one: string, many: string) =>
   n === 1 ? one : many.replace("#", String(n))
 
-const named = (lead: string, files: string[]): FoldPart => ({
-  lead,
-  names: files.slice(0, 2),
-  more: Math.max(0, files.length - 2),
-})
-
-const counted = (lead: string): FoldPart => ({ lead, names: [], more: 0 })
+const counted = (lead: string): FoldPart => ({ lead, names: [], tail: "" })
 
 /**
- * The folded line of the calls under one line of the model. A group that runs
- * now names its files ("Read executor.ts, ledger.ts +4 · edited chat.ts").
- * Once the next line starts, it counts them ("Read 6 files · 1 edit").
+ * A change to one or two files names them: "edited `chat.ts` 7 times". More
+ * files are counted: "edited 3 files".
  */
-export function foldLine(
-  calls: readonly OutlineCall[],
-  mode: "names" | "counts",
-): FoldPart[] {
+function changed(verb: string, calls: readonly OutlineCall[]): FoldPart {
+  const files = [...new Set(calls.flatMap((c) => c.paths.map(baseName)))]
+  if (files.length === 0 || files.length > 2) {
+    const n = Math.max(files.length, calls.length)
+    return counted(plural(n, `${verb} 1 file`, `${verb} # files`))
+  }
+  return {
+    lead: verb,
+    names: files,
+    tail: files.length === 1 && calls.length > 1 ? `${calls.length} times` : "",
+  }
+}
+
+/**
+ * The folded line of the calls between two lines of the model, as T3 Code
+ * sums them up: "Ran 5 commands", or "Read 1 file, edited `chat.ts` 7 times".
+ * The parts go in a fixed order, the first with a capital letter.
+ */
+export function foldLine(calls: readonly OutlineCall[]): FoldPart[] {
   const by = new Map<CallKind, OutlineCall[]>()
   for (const call of calls) {
     const list = by.get(call.kind) ?? []
     list.push(call)
     by.set(call.kind, list)
   }
-  const names = (list: OutlineCall[]) => [
-    ...new Set(list.flatMap((c) => c.paths.map(baseName))),
-  ]
   const parts: FoldPart[] = []
   const reads = by.get("read") ?? []
   if (reads.length > 0) {
-    const files = names(reads)
+    const files = new Set(reads.flatMap((c) => c.paths))
     const unnamed = reads.filter((c) => c.paths.length === 0).length
     parts.push(
-      mode === "names" && files.length > 0
-        ? named("read", files)
-        : counted(
-            plural(files.length + unnamed, "read 1 file", "read # files"),
-          ),
+      counted(plural(files.size + unnamed, "read 1 file", "read # files")),
     )
   }
-  const searches = by.get("search")?.length ?? 0
-  if (searches > 0)
-    parts.push(counted(plural(searches, "1 search", "# searches")))
-  const lists = by.get("list")?.length ?? 0
-  if (lists > 0) parts.push(counted(plural(lists, "1 listing", "# listings")))
+  // A Grep and a Glob both read as a search.
+  const searches =
+    (by.get("search")?.length ?? 0) + (by.get("list")?.length ?? 0)
+  if (searches > 0) {
+    parts.push(counted(plural(searches, "searched once", "searched # times")))
+  }
   const edits = by.get("edit") ?? []
-  if (edits.length > 0) {
-    const files = names(edits)
-    parts.push(
-      mode === "names" && files.length > 0
-        ? named("edited", files)
-        : counted(plural(edits.length, "1 edit", "# edits")),
-    )
-  }
+  if (edits.length > 0) parts.push(changed("edited", edits))
   const deletes = by.get("delete") ?? []
-  if (deletes.length > 0) {
-    const files = names(deletes)
+  if (deletes.length > 0) parts.push(changed("deleted", deletes))
+  const runs = by.get("run")?.length ?? 0
+  if (runs > 0) {
+    parts.push(counted(plural(runs, "ran 1 command", "ran # commands")))
+  }
+  const skills = by.get("skill")?.length ?? 0
+  if (skills > 0) {
+    parts.push(counted(plural(skills, "used 1 skill", "used # skills")))
+  }
+  const tasks = by.get("task")?.length ?? 0
+  if (tasks > 0) {
     parts.push(
-      mode === "names" && files.length > 0
-        ? named("deleted", files)
-        : counted(plural(deletes.length, "1 deletion", "# deletions")),
+      counted(
+        plural(tasks, "updated the tasks 1 time", "updated the tasks # times"),
+      ),
     )
   }
-  const runs = by.get("run")?.length ?? 0
-  if (runs > 0)
-    parts.push(counted(plural(runs, "ran 1 command", "ran # commands")))
-  const skills = by.get("skill")?.length ?? 0
-  if (skills > 0) parts.push(counted(plural(skills, "1 skill", "# skills")))
-  const tasks = by.get("task")?.length ?? 0
-  if (tasks > 0)
-    parts.push(counted(plural(tasks, "1 task update", "# task updates")))
-  // Any other tool by its name, in the order of its first call.
+  // Any other tool by its name, in the order of its first call. A subagent
+  // reads as one.
   const others = new Map<string, number>()
   for (const call of by.get("other") ?? []) {
     const name = call.group.toolName
@@ -410,14 +406,24 @@ export function foldLine(
   }
   for (const [name, count] of others) {
     parts.push(
-      counted(count === 1 ? `called ${name}` : `called ${name} ×${count}`),
+      counted(
+        name === "Agent"
+          ? plural(count, "ran 1 subagent", "ran # subagents")
+          : count === 1
+            ? `called ${name}`
+            : `called ${name} ${count} times`,
+      ),
     )
   }
   const recovered = calls.filter((c) => c.recovered).length
   if (recovered > 0) {
     parts.push({
       ...counted(
-        plural(recovered, "1 recovered failure", "# recovered failures"),
+        plural(
+          recovered,
+          "recovered from 1 failure",
+          "recovered from # failures",
+        ),
       ),
       quiet: true,
     })

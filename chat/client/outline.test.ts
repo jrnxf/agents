@@ -85,11 +85,11 @@ function outline(steps: StreamStep[], live = false, replied = false) {
 const text = (parts: ReturnType<typeof foldLine>) =>
   parts
     .map((p) =>
-      [p.lead, p.names.join(", ") + (p.more > 0 ? ` +${p.more}` : "")]
-        .join(" ")
-        .trim(),
+      [p.lead, p.names.map((n) => `\`${n}\``).join(", "), p.tail]
+        .filter(Boolean)
+        .join(" "),
     )
-    .join(" · ")
+    .join(", ")
 
 describe("classifyCall", () => {
   // Builder run #25 changed most files with a command, so a fold that took
@@ -142,28 +142,29 @@ describe("classifyCall", () => {
 })
 
 describe("foldLine", () => {
-  test("the running group names its files, and a done group counts them", () => {
-    const { sections } = outline(
-      [
-        say(1, "Reading the executor."),
-        call(2, "Read", { file_path: "/work/repo/platform/executor.ts" }),
-        call(3, "Read", { file_path: "/work/repo/platform/ledger.ts" }),
-        call(4, "Read", { file_path: "/work/repo/platform/a.ts" }),
-        call(5, "Grep", { pattern: "x" }),
-        bash(6, "cd /work/repo && sed -i 's/a/b/' chat/client/chat.ts"),
-        call(7, "Read", { file_path: "/work/repo/platform/executor.ts" }),
-      ],
-      true,
+  // Builder run #38 showed 7 rows for 7 edits of one file. Its fold says so
+  // in one line.
+  test("a fold counts reads and commands, and names a file that it edited", () => {
+    const { sections } = outline([
+      say(1, "Reading the executor."),
+      call(2, "Read", { file_path: "/work/repo/platform/executor.ts" }),
+      call(3, "Read", { file_path: "/work/repo/platform/ledger.ts" }),
+      call(4, "Read", { file_path: "/work/repo/platform/executor.ts" }),
+      call(5, "Grep", { pattern: "x" }),
+      bash(6, "cd /work/repo && sed -i 's/a/b/' chat/client/chat.ts"),
+      call(7, "Edit", { file_path: "/work/repo/chat/client/chat.ts" }),
+      bash(8, "cd /work/repo && bun test"),
+    ])
+    expect(text(foldLine(sections[0]?.calls ?? []))).toBe(
+      "Read 2 files, searched once, edited `chat.ts` 2 times, ran 1 command",
     )
-    const [section] = sections
-    expect(section?.active).toBe(true)
-    const calls = section?.calls ?? []
-    expect(text(foldLine(calls, "names"))).toBe(
-      "Read executor.ts, ledger.ts +1 · 1 search · edited chat.ts",
-    )
-    expect(text(foldLine(calls, "counts"))).toBe(
-      "Read 3 files · 1 search · 1 edit",
-    )
+    const many = outline([
+      say(1, "Editing."),
+      call(2, "Edit", { file_path: "/work/repo/a.ts" }),
+      call(3, "Edit", { file_path: "/work/repo/b.ts" }),
+      call(4, "Write", { file_path: "/work/repo/c.ts" }),
+    ])
+    expect(text(foldLine(many.sections[0]?.calls ?? []))).toBe("Edited 3 files")
   })
 
   // A `bun -e` call that downloaded a release with fetch showed as "1 edit".
@@ -174,15 +175,17 @@ describe("foldLine", () => {
         bash(2, "cd /work/repo && bun test"),
         bash(3, `cd /work/repo && ${command}`),
       ])
-      return text(foldLine(sections[0]?.calls ?? [], "counts"))
+      return text(foldLine(sections[0]?.calls ?? []))
     }
     const download = (to: string) =>
       `bun -e 'await Bun.write("${to}", await fetch("https://example.com/a").then((r) => r.arrayBuffer()))'`
     expect(fold(download("/work/dl/tool.tgz"))).toBe("Ran 2 commands")
     expect(fold(download("/work/repo/vendor/tool.tgz"))).toBe(
-      "1 edit · ran 1 command",
+      "Edited `tool.tgz`, ran 1 command",
     )
-    expect(fold(download("vendor/tool.tgz"))).toBe("1 edit · ran 1 command")
+    expect(fold(download("vendor/tool.tgz"))).toBe(
+      "Edited `tool.tgz`, ran 1 command",
+    )
   })
 
   test("a failed call that the run went on from counts as recovered", () => {
@@ -193,8 +196,8 @@ describe("foldLine", () => {
     ])
     const [section] = sections
     expect(section?.calls.map((c) => c.recovered)).toEqual([true, false])
-    expect(foldLine(section?.calls ?? [], "counts").at(-1)).toMatchObject({
-      lead: "1 recovered failure",
+    expect(foldLine(section?.calls ?? []).at(-1)).toMatchObject({
+      lead: "recovered from 1 failure",
       quiet: true,
     })
   })
