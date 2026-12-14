@@ -16,6 +16,10 @@ export type Frame = {
    * ("transcript") and the facts line of the header ("header").
    */
   rows: [key: string, text: string][]
+  /** Each visible approval card: its title, state and whether Deny works. */
+  cards: { title: string; state: string | null; denyDisabled: boolean | null }[]
+  /** scrollTop of the transcript scroller. */
+  scrollTop: number | null
   /** The work line of each reply on screen, in page order: state and text. */
   folds: [state: string, text: string][]
   /** The top of the pull request card in the scrolled content, or null. */
@@ -88,6 +92,22 @@ export function watchLiveStates(): void {
     }
     rows.push(["transcript", words(other.join(" "))])
     if (facts !== null) rows.push(["header", words(facts.textContent ?? "")])
+    const cards = [
+      ...document.querySelectorAll<HTMLElement>("[data-slot=approval-card]"),
+    ]
+      .filter((card) => visible(card))
+      .map((card) => {
+        const deny = [...card.querySelectorAll("button")].find(
+          (button) => words(button.textContent ?? "") === "Deny",
+        )
+        return {
+          title: words(
+            card.querySelector("[data-slot=item-title]")?.textContent ?? "",
+          ),
+          state: card.dataset.approvalState ?? null,
+          denyDisabled: deny === undefined ? null : deny.disabled,
+        }
+      })
     // Positions count from the top of the scrolled content, so a scroll does
     // not read as a move.
     const scroller =
@@ -114,6 +134,8 @@ export function watchLiveStates(): void {
       state: view?.dataset.runState ?? null,
       cost: facts?.textContent?.match(/\$\d+(?:\.\d+)?/)?.[0] ?? null,
       rows,
+      cards,
+      scrollTop: scroller?.scrollTop ?? null,
       folds,
       pr:
         card === null || card === undefined || !visible(card)
@@ -130,6 +152,8 @@ export function watchLiveStates(): void {
         frame.state,
         frame.cost,
         frame.rows,
+        frame.cards,
+        frame.scrollTop,
         frame.folds,
         frame.pr,
         frame.texts,
@@ -149,6 +173,14 @@ export function watchLiveStates(): void {
     characterData: true,
     attributes: true,
   })
+  // A scroll changes no node, and the scroller does not bubble its event.
+  document.addEventListener(
+    "scroll",
+    () => {
+      changed = true
+    },
+    { capture: true },
+  )
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
       shifts.push({

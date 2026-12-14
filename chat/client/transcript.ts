@@ -23,6 +23,11 @@ export type ApprovalCardState = "open" | "answered"
  * The events do not say which wait an approval belongs to. The SDK keeps the
  * last deferred call of a turn and drops the others (spec 5.7), so the kept
  * call after a dropped one says it: that call runs only after the resume.
+ *
+ * Only a stored approval (an `approval` event) opens a card. The
+ * approval.request before it only sets `approvalRequested`. When the service
+ * approves a call by itself, it stores an approved row but sends no
+ * `approval` event, so that call shows no card.
  */
 export function approvalCards(
   steps: StreamStep[],
@@ -42,6 +47,14 @@ export function approvalCards(
     }
   }
   return new Map([...cards].toReversed())
+}
+
+/**
+ * True while a call waits for its stored approval: the stream sent its
+ * approval.request, and its card comes a moment later.
+ */
+export function awaitsStoredApproval(steps: readonly StreamStep[]): boolean {
+  return steps.some((s) => s.status === "running" && s.approvalRequested)
 }
 
 /**

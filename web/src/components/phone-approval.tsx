@@ -1,5 +1,6 @@
 import {
   approvalCards,
+  awaitsStoredApproval,
   effectLines,
   formatDuration,
   type ApprovalCardState,
@@ -294,9 +295,7 @@ function Ask({
             ? `Waiting for approval, ${position} of ${total}`
             : "Waiting for approval"}
         </StatusBadge>
-        <h1 className={cn(title, "mt-3")}>
-          {approval.question ?? "Allow this call?"}
-        </h1>
+        <h1 className={cn(title, "mt-3")}>{approval.question}</h1>
         <p className="mt-1.5 text-sm leading-5 wrap-break-word text-muted-foreground">
           <span className={mono}>{run.agentId}</span> run #{run.number} wants to
           call <span className={mono}>{approval.toolName}</span>
@@ -495,10 +494,11 @@ export function PhoneApproval({ runId }: { runId: string }) {
   const state = runStateOf(row, view)
   const cards = state === "waiting" ? approvalCards(view.steps) : NO_CARDS
   // The calls with no answer, in their order. The owner answers the first.
-  const open = view.steps
-    .filter((s) => cards.get(s.step) === "open")
-    .map((s) => s.approval)
-    .filter((a) => a != null && !(a.id !== null && answered.has(a.id)))
+  const open = view.steps.flatMap((s) => {
+    const { approval } = s
+    if (cards.get(s.step) !== "open" || approval === null) return []
+    return answered.has(approval.id) ? [] : [approval]
+  })
   const current = open[0]
   const error = answer.isError ? answer.error.message : null
   // The approval of the last answer, for an error that shows at a later call.
@@ -526,11 +526,14 @@ export function PhoneApproval({ runId }: { runId: string }) {
     // The row says that the run waits, and the stream did not reach the
     // call yet.
     if (row.state === "waiting" && view.state !== "waiting") return <Loading />
+    // The stored approval comes a moment after the call, and only it opens
+    // a card.
+    if (state === "waiting" && awaitsStoredApproval(view.steps)) {
+      return <Loading />
+    }
     return <NothingWaits run={row} stream={view} error={null} />
   }
-  // The stored approval comes a moment after the call. It has the id.
   const { id } = current
-  if (id === null) return <Loading />
 
   return (
     <ReviewProvider>
@@ -539,7 +542,7 @@ export function PhoneApproval({ runId }: { runId: string }) {
         key={id}
         run={row}
         stream={view}
-        approval={{ ...current, id }}
+        approval={current}
         position={cards.size - open.length + 1}
         total={cards.size}
         busy={answer.isPending ? answer.variables.decision : null}

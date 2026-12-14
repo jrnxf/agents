@@ -114,8 +114,14 @@ export type StreamStep = {
   tokens: TokenCounts | null
   /** An estimate (spec risk R8). */
   costUsd: number | null
-  /** Set when the call waited for the owner. */
+  /** The stored approval of a call that waited for the owner. */
   approval: StepApproval | null
+  /**
+   * True from the approval.request of the call until its stored approval
+   * comes, or until the call runs. The request comes a frame or more before
+   * the stored approval, with no question and no id, so it opens no card.
+   */
+  approvalRequested: boolean
   /**
    * True for a step that a retry from the failed step copied from the
    * failed run (spec 5.8). The model did not do it again.
@@ -125,15 +131,14 @@ export type StreamStep = {
 
 /** The approval of a tool call, as the card shows it. */
 export type StepApproval = {
-  /** Null until the service stores the approval. */
-  id: string | null
+  id: string
   toolName: string
   toolUseId: string
-  /** The input without `reason`, once the approval is stored. */
+  /** The input without `reason`. */
   input: ApiJsonObject
   state: ApprovalState
-  question: string | null
-  effect: string | null
+  question: string
+  effect: string
   fields: { label: string; value: string }[]
   body: string | null
   /** Why the model makes the call. */
@@ -456,6 +461,7 @@ function newStep(
     tokens: null,
     costUsd: null,
     approval: null,
+    approvalRequested: false,
     reused,
   }
 }
@@ -549,6 +555,7 @@ function applyStored(
                   ...s,
                   startedAt: at,
                   callStartedAt: s.inputAt === null ? null : at,
+                  approvalRequested: false,
                 }
               : s,
           )
@@ -646,6 +653,7 @@ function applyStored(
         isError: event.isError,
         liveOutput: null,
         resultAt: at,
+        approvalRequested: false,
         // A result ends the call. Its step.end comes as the next event, and
         // the page can draw a frame between the two: the row then showed
         // its exit code beside a live timer (spec rule 4). The status
@@ -656,26 +664,13 @@ function applyStored(
     case "approval.request": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       // The stored approval can come first after a reload. Keep it.
-      if (view.steps[index]?.approval?.id) return { ...view, state: "waiting" }
+      if (view.steps[index]?.approval != null) {
+        return { ...view, state: "waiting" }
+      }
       // The approval holds the call, so its time bar waits for the resume.
       const patched = patchStep(view, index, {
         callStartedAt: null,
-        approval: {
-          id: null,
-          toolName: definitionToolName(event.toolName),
-          toolUseId: event.toolUseId,
-          input: event.input,
-          state: "pending",
-          question: null,
-          effect: null,
-          fields: [],
-          body: null,
-          reason: null,
-          note: null,
-          calls: 1,
-          pullRequest: null,
-          changes: null,
-        },
+        approvalRequested: true,
       })
       return { ...patched, state: "waiting" }
     }
@@ -683,6 +678,7 @@ function applyStored(
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       const patched = patchStep(view, index, {
         callStartedAt: null,
+        approvalRequested: false,
         approval: {
           id: event.id,
           toolName: event.toolName,

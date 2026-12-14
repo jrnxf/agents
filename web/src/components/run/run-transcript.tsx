@@ -204,7 +204,7 @@ function prChange(
   for (const step of steps.toReversed()) {
     if (step.toolName !== "pr.open" || step.status !== "done") continue
     const approval = step.approval
-    if (approval?.id == null || approval.changes == null) continue
+    if (approval === null || approval.changes === null) continue
     return { approvalId: approval.id, changes: approval.changes }
   }
   return null

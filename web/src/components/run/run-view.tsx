@@ -427,7 +427,7 @@ function RunViewInner({
         itemId,
         anchorId: `${itemId}#${asks.step}`,
         stepNumber: asks.step,
-        title: approval.question ?? "Allow this call?",
+        title: approval.question,
         detail:
           approval.effect ||
           [approval.toolName, toolArgument(approval.input)]
@@ -646,7 +646,7 @@ function RunViewInner({
           </div>
         )}
       </div>
-      {reviewed?.id != null && reviewed.changes !== null && (
+      {reviewed != null && reviewed.changes !== null && (
         <ChangesReviewDialog
           key={reviewed.id}
           open={review.open === reviewed.id}
@@ -657,7 +657,6 @@ function RunViewInner({
               ? {
                   busy: controls.answering !== null,
                   onAnswer: (decision) => {
-                    if (reviewed.id === null) return
                     controls.answer(reviewed.id, decision)
                     review.setOpen(null)
                   },

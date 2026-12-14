@@ -35,6 +35,7 @@ function bash(end: number | null): StreamStep {
     tokens: null,
     costUsd: null,
     approval: null,
+    approvalRequested: false,
     reused: false,
   }
 }

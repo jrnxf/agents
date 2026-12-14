@@ -251,7 +251,6 @@ describe("reduceRunView stored events", () => {
       "demo.send_mail",
       "StructuredOutput",
     ])
-    expect(view.steps[1]?.approval?.toolName).toBe("demo.send_mail")
   })
 
   // Bug: a long command shows no output until it ends, or a reload during
@@ -388,23 +387,9 @@ describe("reduceRunView stored events", () => {
     ])
     expect(view.state).toBe("waiting")
     // The request says only that the call waits. The stored approval comes
-    // with the next event.
-    expect(view.steps[0]?.approval).toEqual({
-      id: null,
-      toolName: "demo.write",
-      toolUseId: "toolu_2",
-      input: { body: "x" },
-      state: "pending",
-      question: null,
-      effect: null,
-      fields: [],
-      body: null,
-      reason: null,
-      note: null,
-      calls: 1,
-      pullRequest: null,
-      changes: null,
-    })
+    // with the next event, and only it is an approval.
+    expect(view.steps[0]?.approval).toBeNull()
+    expect(view.steps[0]?.approvalRequested).toBe(true)
   })
 
   const twoCalls: RunStreamFrame[] = [

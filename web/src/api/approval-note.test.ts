@@ -47,4 +47,32 @@ describe("the note of an answer", () => {
     // With no approval waiting the baseline follows the draft.
     expect(nextBaseline(second, null, "b")).toEqual({ key: null, draft: "b" })
   })
+
+  test("text typed between the request and the stored approval is the note", () => {
+    // The composer takes a note from the approval.request on.
+    const requested = {
+      ...step(2, null),
+      status: "running",
+      approvalRequested: true,
+    } as StreamStep
+    const baseline = nextBaseline(none, pendingApprovalKey([requested]), "")
+    const stored = nextBaseline(
+      baseline,
+      pendingApprovalKey([step(2, "pending")]),
+      "Use the tag",
+    )
+    expect(approvalNote("Use the tag", stored)).toBe("Use the tag")
+  })
+
+  test("a request of a step that stopped holds no key", () => {
+    // A step can stop after its request with no stored approval. A later
+    // approval must then take a new baseline, or a half-written steer goes
+    // out as its note.
+    const stopped = {
+      ...step(1, null),
+      status: "error",
+      approvalRequested: true,
+    } as StreamStep
+    expect(pendingApprovalKey([stopped, step(3, "pending")])).toBe("step-3")
+  })
 })
