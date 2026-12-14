@@ -22,6 +22,7 @@ import {
   CallError,
   IoBlock,
   inputText,
+  LiveTimer,
   showsError,
   stepIcon,
   toolIcon,
@@ -673,6 +674,9 @@ export function StepRow({
               className="size-3.5 animate-spin text-live motion-reduce:animate-none"
             />
           )}
+          {/* The live clock of the call, from when it starts to run (spec
+              4.4). While the model writes the input, it has none. */}
+          {spinning && !many && <LiveTimer startedAt={only.callStartedAt} />}
           {time !== null && <span>{time}</span>}
           <StepClock at={clockAt} />
         </span>
