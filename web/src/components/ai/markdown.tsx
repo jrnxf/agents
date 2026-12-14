@@ -1,12 +1,4 @@
-import * as React from "react"
-import {
-  Block,
-  type BlockProps,
-  type Components,
-  parseMarkdownIntoBlocks,
-  Streamdown,
-  type StreamdownProps,
-} from "streamdown"
+import { type Components, Streamdown, type StreamdownProps } from "streamdown"
 
 import { cn } from "@/lib/utils"
 
@@ -33,11 +25,15 @@ const components: Components = {
       <table {...props} />
     </div>
   ),
-  a: ({ href, children }) => (
-    <a href={safeHref(href)} target="_blank" rel="noreferrer">
-      {children}
-    </a>
-  ),
+  // A link in the page (a footnote) stays in the tab.
+  a: ({ href, children }) =>
+    href?.startsWith("#") ? (
+      <a href={href}>{children}</a>
+    ) : (
+      <a href={safeHref(href)} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    ),
   blockquote: "blockquote",
   code: "code",
   h1: "h1",
@@ -70,12 +66,19 @@ const components: Components = {
 // component checks the address instead.
 const none: Plugins = []
 
-// The schemes a link may use. Streamdown's urlTransform passes every address
-// through, unlike the one of react-markdown, so a javascript: link must stop
+// The schemes a link may use: the list of react-markdown. Streamdown's
+// urlTransform passes every address through, so a javascript: link must stop
 // here. The URL parser reads the scheme as the browser does: it drops a tab
 // or a newline inside it. An address with no scheme (a path or #anchor)
 // takes the scheme of the base.
-const safeSchemes = new Set(["http:", "https:", "mailto:"])
+const safeSchemes = new Set([
+  "http:",
+  "https:",
+  "irc:",
+  "ircs:",
+  "mailto:",
+  "xmpp:",
+])
 function safeHref(href: string | undefined) {
   if (href === undefined || !URL.canParse(href, "https://base.invalid/")) {
     return undefined
@@ -146,31 +149,22 @@ function caretAtEnd() {
   }
 }
 
-// The plugins of the last block, with the caret. One array for each list
-// of plugins, so a block that streamdown memoizes keeps its plugins.
-const withCaret = new WeakMap<Plugins, Plugins>()
-function caretPlugins(plugins: Plugins): Plugins {
-  let found = withCaret.get(plugins)
+// Streamdown renders each block of the text on its own, so each block gets a
+// caret at its end. Only the caret of the last block shows: the caret in the
+// last top-level element, or a caret that is the last element itself. A
+// custom block parse would find the last block, but streamdown then repairs
+// the whole text again for each chunk, not only the new part.
+const streamingPlugins = new WeakMap<Plugins, Plugins>()
+function withCaret(plugins: Plugins): Plugins {
+  let found = streamingPlugins.get(plugins)
   if (found === undefined) {
     found = [...plugins, caretAtEnd]
-    withCaret.set(plugins, found)
+    streamingPlugins.set(plugins, found)
   }
   return found
 }
-
-// Streamdown parses the text into blocks and renders each block on its own,
-// so a rehype plugin sees one block. The caret goes in the last block only:
-// the parse writes the count of blocks here, and the block reads it.
-const BlockCount = React.createContext<{ current: number } | null>(null)
-
-function CaretBlock(props: BlockProps) {
-  const count = React.useContext(BlockCount)
-  const last = count !== null && props.index === count.current - 1
-  const plugins = props.rehypePlugins ?? none
-  return (
-    <Block {...props} rehypePlugins={last ? caretPlugins(plugins) : plugins} />
-  )
-}
+const lastCaretOnly =
+  "[&>:not(:last-child)_.caret]:hidden [&>.caret:not(:last-child)]:hidden"
 
 /**
  * Markdown text from an agent, rendered with GitHub's extensions (tables,
@@ -197,31 +191,23 @@ export function MarkdownText({
   rehypePlugins?: Plugins
   className?: string
 }) {
-  const count = React.useRef(0)
-  const parse = React.useCallback((markdown: string) => {
-    const blocks = parseMarkdownIntoBlocks(markdown)
-    count.current = blocks.length
-    return blocks
-  }, [])
   return (
-    <BlockCount.Provider value={streaming ? count : null}>
+    <>
       <Streamdown
         mode={whole ? "static" : "streaming"}
         parseIncompleteMarkdown={streaming}
-        parseMarkdownIntoBlocksFn={parse}
-        BlockComponent={CaretBlock}
-        rehypePlugins={rehypePlugins ?? none}
+        rehypePlugins={
+          streaming ? withCaret(rehypePlugins ?? none) : (rehypePlugins ?? none)
+        }
         components={components}
         controls={false}
         linkSafety={noLinkDialog}
-        className={cn(markdownProse, className)}
+        className={cn(markdownProse, streaming && lastCaretOnly, className)}
       >
         {text}
       </Streamdown>
       {/* No text yet, so no block holds the caret. */}
-      {streaming && text.trim() === "" && (
-        <span className="caret" data-slot="caret" />
-      )}
-    </BlockCount.Provider>
+      {streaming && text === "" && <span className="caret" data-slot="caret" />}
+    </>
   )
 }

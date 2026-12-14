@@ -39,12 +39,16 @@ describe("MarkdownText", () => {
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;")
   })
 
-  // The bug: each block of a streaming reply shows its own caret, as
-  // streamdown runs the rehype plugins once for each block.
-  test("a streaming reply has one caret, at the end of its last block", () => {
+  // The bug: the caret of a streaming reply shows in the wrong place, or
+  // twice. Streamdown renders each block on its own, so each block has a
+  // caret, and a CSS rule hides all but the one in the last element.
+  test("a streaming reply has its caret at the end of its last block", () => {
     const html = render("# Plan\n\nFirst **step\n\n- one\n- tw", true)
-    expect(html.match(/data-slot="caret"/g)).toHaveLength(1)
-    expect(html).toMatch(/<li>tw<span class="caret" data-slot="caret">/)
+    expect(html).toMatch(
+      /<li>tw<span class="caret" data-slot="caret"><\/span><\/li>\s*<\/ul><\/div>$/,
+    )
+    expect(render("", true).match(/data-slot="caret"/g)).toHaveLength(1)
+    expect(render("\n\n", true).match(/data-slot="caret"/g)).toHaveLength(1)
     expect(render("Done.\n\n- one")).not.toContain("caret")
   })
 })
