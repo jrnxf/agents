@@ -6,6 +6,8 @@
 // starts a new query() in a new one. state() gives a JSON value to store at
 // the end of a stream. A mapper made from it continues the numbers.
 
+import { JSONParser } from "@streamparser/json"
+
 import type {
   SDKAssistantMessage,
   SDKMessage,
@@ -132,7 +134,16 @@ type Step = {
   toolUseId?: string
   /** The Agent call of a step of a subagent. */
   parentToolUseId?: string
+  /**
+   * The reader of the command of a Bash call while the model writes it, and
+   * how many characters of it went out as `command.delta`. Unset on other
+   * steps, and after the input of the call is complete.
+   */
+  command?: CommandStream
 }
+
+/** The command of a Bash call as it streams: its reader, and what went out. */
+type CommandStream = { read: (chunk: string) => string; sent: number }
 
 type StreamEvent = SDKPartialAssistantMessage["event"]
 type MessageStart = Extract<StreamEvent, { type: "message_start" }>
@@ -311,6 +322,9 @@ export function createEventMapper(options: {
           block = openStep(content.type)
         } else if (content.type === "tool_use") {
           block = openStep("tool", content.name, content.id)
+          if (content.name === "Bash") {
+            block.command = { read: fieldReader("command"), sent: 0 }
+          }
         }
         return
       }
@@ -336,12 +350,18 @@ export function createEventMapper(options: {
             text: delta.thinking,
             stored: false,
           })
+        } else if (
+          delta.type === "input_json_delta" &&
+          block.command !== undefined
+        ) {
+          onCommandDelta(block, block.command, delta.partial_json)
         }
         return
       }
       case "content_block_stop":
         // A tool step ends at its result, which comes after the call.
         if (block && block.kind !== "tool") endStep(block, "done")
+        if (block) block.command = undefined
         block = null
         return
       case "message_delta":
@@ -351,6 +371,27 @@ export function createEventMapper(options: {
         call = null
         return
     }
+  }
+
+  // The live command of a Bash call (spec live run stability, rule 1). Each
+  // delta is the next characters of the decoded command, with the count
+  // that went out before it, so a client that missed some can tell.
+  function onCommandDelta(
+    step: Step,
+    command: CommandStream,
+    json: string,
+  ): void {
+    const text = command.read(json)
+    if (text === "") return
+    out.push({
+      type: "command.delta",
+      step: step.step,
+      toolUseId: step.toolUseId ?? "",
+      at: command.sent,
+      text,
+      stored: false,
+    })
+    command.sent += text.length
   }
 
   // The SDK sends one assistant message for each block, before the
@@ -896,6 +937,43 @@ function resultText(content: ToolResultContent): string {
   return content
     .map((part) => (part.type === "text" ? part.text : `[${part.type}]`))
     .join("\n")
+}
+
+/**
+ * Reads the string value of a top-level field of a JSON object while the
+ * object is being written. Each call takes the next chunk of the JSON and
+ * gives the new characters of the value, or "" when none came.
+ *
+ * `@streamparser/json` emits the value so far after each chunk. It decodes
+ * each character once, and it holds back an escape or a high surrogate that
+ * is not complete yet, so the text that went out never changes. A value
+ * that is no string, or JSON that is not valid, gives nothing more.
+ */
+export function fieldReader(key: string): (chunk: string) => string {
+  const parser = new JSONParser({
+    paths: [`$.${key}`],
+    keepStack: false,
+    emitPartialTokens: true,
+    emitPartialValues: true,
+  })
+  let value = ""
+  let done = false
+  parser.onValue = (info) => {
+    if (typeof info.value !== "string") return
+    value = info.value
+    if (info.partial !== true) done = true
+  }
+  parser.onError = () => {
+    done = true
+  }
+  let sent = 0
+  return (chunk) => {
+    if (done) return ""
+    parser.write(chunk)
+    const text = value.slice(sent)
+    sent = value.length
+    return text
+  }
 }
 
 function toJsonObject(value: unknown): JsonObject {

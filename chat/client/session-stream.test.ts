@@ -12,11 +12,13 @@ import {
 import {
   follow,
   initialSessionView,
+  parseSseFrame,
   reduceSessionView,
   segmentOf,
   type SessionAction,
   type SessionView,
 } from "./session-stream"
+import { writesUnseen } from "./steps"
 
 function event(cursor: string, data: StoredEvent | SessionEvent) {
   return {
@@ -81,6 +83,38 @@ describe("reduceSessionView", () => {
     expect(textOf(view, 1)).toBe("Hello world")
     expect(view.cursor).toBe("2")
     expect(segmentOf(view, "")?.replayed).toBe(true)
+  })
+
+  // Bug: a Bash call showed an empty bar while the model wrote its command
+  // (live run stability, rule 1). The call shows from its first characters.
+  test("a Bash call shows nothing until its command streams in", () => {
+    const sse = (at: number, text: string): SessionAction => {
+      const data = { type: "command.delta", step: 1, toolUseId: "t1", at, text }
+      const parsed = parseSseFrame(data.type, null, JSON.stringify(data))
+      if (parsed === null) throw new Error("the frame did not parse")
+      return frame(parsed)
+    }
+    const step = (view: SessionView) => segmentOf(view, "")?.view.steps[0]
+    const start = play([
+      event("1", runStart),
+      event("2", {
+        seq: 2,
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "Bash",
+        toolUseId: "t1",
+      }),
+    ])
+    const open = step(start)
+    expect(open !== undefined && writesUnseen(open)).toBe(true)
+    // A client that connects after the start shows none of the command.
+    const late = play([sse(4, "te")], start)
+    expect(step(late)?.partialCommand).toBeNull()
+    const streaming = play([sse(0, "bun "), sse(4, "te")], start)
+    expect(step(streaming)?.partialCommand).toBe("bun te")
+    const shown = step(streaming)
+    expect(shown !== undefined && writesUnseen(shown)).toBe(false)
   })
 
   // Bug: a sent message shows two times, as sending and in the transcript.

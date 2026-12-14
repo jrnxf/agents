@@ -5,18 +5,31 @@
 // merged, so GitHub gets at most one read per repository each minute while
 // the owner looks. The feed waits a short time for a read, and else shows
 // the stored state, which the read updates for the next load.
+//
+// A sweep every 15m reads each pull request of a run that is not final, so
+// the outcomes of an agent are known also when no one looks (run outcomes
+// spec 5.1).
 
 import {
+  listPullsToSweep,
   readPullStates,
   writePullStates,
+  type PullKey,
+  type PullRead,
   type PullState,
 } from "../db/pull-states"
 
 import type { Db } from "../db/pool"
+import type { PullRequestRead } from "../tickets/claim-moves"
+import type { TicketReader } from "../tickets/github"
 
-export type { PullState }
+export type { PullKey, PullRead, PullState }
 
-export type PullKey = { repository: string; number: number }
+/** The graphile-worker task of the sweep. */
+export const PULL_STATES_TASK = "outcomes:pull-states"
+
+/** The crontab line of the sweep: every 15m, one attempt. */
+export const pullStatesCrontab = `*/15 * * * * ${PULL_STATES_TASK} ?id=outcomes-pull-states&jobKey=outcomes-pull-states&max=1`
 
 /**
  * Reads the states of pull requests of one repository. A number that is not
@@ -25,11 +38,97 @@ export type PullKey = { repository: string; number: number }
 export type PullReader = (
   repository: string,
   numbers: readonly number[],
-) => Promise<Map<number, PullState | null>>
+) => Promise<Map<number, PullRead | null>>
 
 export type PullStates = {
   /** The known state of each pull request, by `pullKey`. */
   states(pulls: readonly PullKey[]): Promise<Map<string, PullState>>
+}
+
+function pullReadOf(pull: PullRequestRead): PullRead {
+  const state: PullState =
+    pull.merged || pull.state === "MERGED"
+      ? "merged"
+      : pull.state === "CLOSED"
+        ? "closed"
+        : "open"
+  return { state, mergedAt: pull.mergedAt, closedAt: pull.closedAt }
+}
+
+/** The pull request read of the GitHub App, through the ticket reader. */
+export function pullReaderOf(
+  reader: Pick<TicketReader, "readTick">,
+): PullReader {
+  return async (repository, numbers) => {
+    const read = await reader.readTick(repository, [], numbers)
+    return new Map(
+      [...read.pullRequests].map(([number, pull]) => [
+        number,
+        pull === null ? null : pullReadOf(pull),
+      ]),
+    )
+  }
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Reads the pull requests of one repository and stores what GitHub knows.
+ * A failed read writes one log line and stores nothing.
+ */
+async function readRepository(
+  deps: {
+    db: Db
+    read: PullReader
+    now: () => Date
+    log: (line: string) => void
+  },
+  repository: string,
+  numbers: readonly number[],
+): Promise<void> {
+  try {
+    const found = await deps.read(repository, numbers)
+    await writePullStates(
+      deps.db,
+      [...found].flatMap(([number, pull]) =>
+        pull === null ? [] : [{ repository, number, ...pull }],
+      ),
+      deps.now(),
+    )
+  } catch (error) {
+    deps.log(
+      `The pull request read of ${repository} failed: ${describeError(error)}`,
+    )
+  }
+}
+
+/**
+ * One tick of the sweep: one read for each repository with a pull request
+ * that is not final. The first tick reads the whole history.
+ */
+export async function sweepPullStates(deps: {
+  db: Db
+  read: PullReader
+  now?: () => Date
+  log?: (line: string) => void
+}): Promise<void> {
+  const now = deps.now ?? (() => new Date())
+  const log = deps.log ?? ((line: string) => console.error(line))
+  const byRepository = new Map<string, number[]>()
+  for (const pull of await listPullsToSweep(deps.db, now())) {
+    const numbers = byRepository.get(pull.repository) ?? []
+    numbers.push(pull.number)
+    byRepository.set(pull.repository, numbers)
+  }
+  for (const [repository, numbers] of byRepository) {
+    await readRepository(
+      { db: deps.db, read: deps.read, now, log },
+      repository,
+      numbers,
+    )
+  }
 }
 
 /** The pull requests whose last read time the service keeps. */
@@ -62,26 +161,6 @@ export function createPullStates(deps: {
   // read a minute too.
   const tried = new Map<string, number>()
 
-  async function readRepository(
-    reader: PullReader,
-    repository: string,
-    numbers: readonly number[],
-  ): Promise<void> {
-    try {
-      const found = await reader(repository, numbers)
-      await writePullStates(
-        db,
-        [...found].flatMap(([number, state]) =>
-          state === null ? [] : [{ repository, number, state }],
-        ),
-        now(),
-      )
-    } catch (error) {
-      const text = error instanceof Error ? error.message : String(error)
-      log(`The pull request read of ${repository} failed: ${text}`)
-    }
-  }
-
   return {
     async states(pulls) {
       const unique = new Map(pulls.map((pull) => [pullKey(pull), pull]))
@@ -110,7 +189,11 @@ export function createPullStates(deps: {
           byRepository.set(pull.repository, numbers)
         }
         for (const [repository, numbers] of byRepository) {
-          const done = readRepository(read, repository, numbers)
+          const done = readRepository(
+            { db, read, now, log },
+            repository,
+            numbers,
+          )
           waits.push(done)
           for (const number of numbers) {
             const key = pullKey({ repository, number })

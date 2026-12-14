@@ -173,7 +173,7 @@ export const threadViews = pgTable("thread_views", {
 })
 
 // The state of each pull request that a thread names, from the last GitHub
-// read (migration 0053).
+// read (migration 0053), and when it merged or closed (migration 0068).
 export const pullRequestStates = pgTable(
   "pull_request_states",
   {
@@ -184,6 +184,8 @@ export const pullRequestStates = pgTable(
       withTimezone: true,
       mode: "date",
     }).notNull(),
+    mergedAt: timestamp("merged_at", { withTimezone: true, mode: "date" }),
+    closedAt: timestamp("closed_at", { withTimezone: true, mode: "date" }),
   },
   (table) => [primaryKey({ columns: [table.repository, table.number] })],
 )

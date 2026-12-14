@@ -3,6 +3,7 @@ import {
   callArgument,
   callSummary,
   commandLine,
+  partialCommandLine,
   commandOf,
   formatStepDuration,
   toolResultLine,
@@ -160,16 +161,10 @@ function Summary({ step }: { step: StreamStep }) {
       </>
     )
   }
-  // The input of a call comes after its start. A bar holds the place of the
-  // argument until then, so the line keeps its shape.
+  // The input of a call comes after its start. Until then, a Bash call
+  // shows its command as the model writes it, and any other call nothing.
   if (step.input === null && step.status === "running") {
-    return (
-      <span
-        aria-hidden
-        data-slot="summary-placeholder"
-        className="inline-block h-3 w-28 animate-pulse rounded-sm bg-muted align-middle motion-reduce:animate-none"
-      />
-    )
+    return partialCommandLine(step.partialCommand ?? "")
   }
   const argument =
     step.format === "terminal"
@@ -327,6 +322,7 @@ export function ChatTool({
   recovered = false,
   durationMs,
   after,
+  wide = false,
 }: {
   group: CallGroup
   /** Why the run failed, when it failed at this call. */
@@ -347,6 +343,8 @@ export function ChatTool({
   durationMs?: number
   /** After the meta of the call, as a time bar or a live clock. */
   after?: React.ReactNode
+  /** The line takes the full width (see `ToolHeader`). */
+  wide?: boolean
 }) {
   const [only] = group.steps
   const many = group.steps.length > 1
@@ -408,6 +406,7 @@ export function ChatTool({
           )
         }
         pill={pill}
+        wide={wide}
       />
       <ToolContent>
         {many ? (

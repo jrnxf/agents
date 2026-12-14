@@ -297,10 +297,11 @@ function toShape(raw: NonNullable<RawShape>): ShapeRead {
   }
 }
 
-// The fields of a pull request of a tick: its state, its branch, the rollup
-// of the checks of its head commit, and whether GitHub can merge it.
+// The fields of a pull request of a tick: its state, when it merged or
+// closed, its branch, the rollup of the checks of its head commit, and
+// whether GitHub can merge it.
 const pullRequestFields =
-  "number state merged headRefName mergeable commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"
+  "number state merged mergedAt closedAt headRefName mergeable commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"
 
 // Each alias `iN` reads the issue of `$nN`, and each `pN` the pull request of
 // `$pN`.
@@ -342,6 +343,8 @@ type RawPullRequest = {
   number: number
   state: "OPEN" | "CLOSED" | "MERGED"
   merged: boolean
+  mergedAt: string | null
+  closedAt: string | null
   headRefName: string
   mergeable?: MergeableState
   commits?: {
@@ -350,6 +353,11 @@ type RawPullRequest = {
     } | null)[]
   }
 } | null
+
+/** A GitHub time, or null for none. */
+function timeOf(value: string | null | undefined): Date | null {
+  return value === null || value === undefined ? null : new Date(value)
+}
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = []
@@ -585,6 +593,8 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
                 number: pr.number,
                 state: pr.state,
                 merged: pr.merged,
+                mergedAt: timeOf(pr.mergedAt),
+                closedAt: timeOf(pr.closedAt),
                 headRefName: pr.headRefName,
                 checks: pullChecks(
                   pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ??

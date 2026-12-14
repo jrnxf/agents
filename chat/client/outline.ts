@@ -565,6 +565,11 @@ export type OutlineInput = {
   waits?: readonly Wait[]
   now: number
   live: boolean
+  /**
+   * The reply after the work started, so the agent went on past each error
+   * of the work. Unset: no reply yet.
+   */
+  replied?: boolean
 }
 
 type Flat =
@@ -704,10 +709,11 @@ function waitedIn(
 
 /** The outline of the work of one reply. */
 export function buildOutline(input: OutlineInput): Outline {
-  const { turns, now, live } = input
+  const { turns, now, live, replied = false } = input
   const waits = input.waits ?? turns[0]?.turn.waits ?? []
   const flat = flatten(turns)
   const allSteps = turns.flatMap((t) => t.turn.steps)
+  const lastStep = Math.max(...allSteps.map((s) => s.step))
   const folder = workFolder(allSteps)
   const starts = allSteps
     .map(stepStart)
@@ -731,7 +737,12 @@ export function buildOutline(input: OutlineInput): Outline {
       group,
       step,
       turn,
-      recovered: errored && !item.failed,
+      // While the run is live, the agent recovered only once a later step
+      // or the reply started. Before that, the error can still end the run,
+      // so the line would say "recovered" for a few frames before the
+      // failure shows.
+      recovered:
+        errored && !item.failed && (!live || replied || step.step < lastStep),
       waitedMs:
         step.approval === null
           ? 0

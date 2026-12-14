@@ -1,11 +1,18 @@
-import Markdown, { type Components, type Options } from "react-markdown"
-import remarkGfm from "remark-gfm"
+import { type Components, Streamdown, type StreamdownProps } from "streamdown"
 
 import { cn } from "@/lib/utils"
 
+type Plugins = NonNullable<StreamdownProps["rehypePlugins"]>
+
 // The text comes from an agent, so the page loads nothing from it: an image
 // shows its text, and a link opens in a new tab with no referrer. Raw HTML
-// in the text stays text, as react-markdown has no rehype-raw here.
+// in the text stays text: with no rehype-raw in the plugins, streamdown
+// turns it into text.
+//
+// Each element streamdown styles itself is a plain element here. Its own
+// elements add copy and download buttons, a Shiki code view, Mermaid and a
+// link dialog, and they need its Tailwind classes. The app keeps its own
+// look (markdownProse) instead.
 const components: Components = {
   img: ({ alt }) => (
     <span className="rounded-sm bg-muted px-1 py-0.5 text-xs text-muted-foreground">
@@ -18,16 +25,76 @@ const components: Components = {
       <table {...props} />
     </div>
   ),
-  a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noreferrer">
-      {children}
-    </a>
-  ),
+  // A link in the page (a footnote) stays in the tab.
+  a: ({ href, children }) =>
+    href?.startsWith("#") ? (
+      <a href={href}>{children}</a>
+    ) : (
+      <a href={safeHref(href)} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    ),
+  blockquote: "blockquote",
+  code: "code",
+  h1: "h1",
+  h2: "h2",
+  h3: "h3",
+  h4: "h4",
+  h5: "h5",
+  h6: "h6",
+  hr: "hr",
+  li: "li",
+  ol: "ol",
+  p: "p",
+  pre: "pre",
+  section: "section",
+  strong: "strong",
+  sub: "sub",
+  sup: "sup",
+  tbody: "tbody",
+  td: "td",
+  th: "th",
+  thead: "thead",
+  tr: "tr",
+  ul: "ul",
 }
 
-/** The look of rendered Markdown. The caller sets the size of the text. */
-export const markdownProse = cn(
-  "wrap-break-word text-foreground",
+// Streamdown's default rehype plugins are rehype-raw, rehype-sanitize and
+// rehype-harden. Raw HTML must stay text, so rehype-raw is out. Sanitize and
+// harden are out too: they drop the source lines that the review marks read,
+// and with no raw HTML the tree holds only Markdown elements. The link
+// component checks the address instead.
+const none: Plugins = []
+
+// The schemes a link may use: the list of react-markdown. Streamdown's
+// urlTransform passes every address through, so a javascript: link must stop
+// here. The URL parser reads the scheme as the browser does: it drops a tab
+// or a newline inside it. An address with no scheme (a path or #anchor)
+// takes the scheme of the base.
+const safeSchemes = new Set([
+  "http:",
+  "https:",
+  "irc:",
+  "ircs:",
+  "mailto:",
+  "xmpp:",
+])
+function safeHref(href: string | undefined) {
+  if (href === undefined || !URL.canParse(href, "https://base.invalid/")) {
+    return undefined
+  }
+  const { protocol } = new URL(href, "https://base.invalid/")
+  return safeSchemes.has(protocol) ? href : undefined
+}
+
+// The link above opens the page itself, so streamdown's link dialog is off.
+const noLinkDialog = { enabled: false }
+
+// The look of rendered Markdown. The caller sets the size and the color of
+// the text.
+const markdownProse = cn(
+  // Streamdown puts space between its blocks. The margins below do that.
+  "space-y-0 wrap-break-word",
   "[&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
   "[&_h1]:mt-6 [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold [&_h1]:tracking-tight",
   "[&_h2]:mt-6 [&_h2]:mb-2 [&_h2]:text-base [&_h2]:font-semibold",
@@ -44,24 +111,103 @@ export const markdownProse = cn(
   "[&_td]:border-b [&_td]:px-2 [&_td]:py-1.5 [&_td]:align-top",
 )
 
+// The few fields of a HTML syntax tree node that the caret reads.
+type Node = {
+  type: string
+  tagName?: string
+  value?: string
+  properties?: Record<string, unknown>
+  children?: Node[]
+}
+
+// Elements that hold no text, so the caret goes after them, not in them.
+const voids = new Set(["br", "hr", "img", "input"])
+
+/**
+ * A rehype plugin that puts the caret at the end of the last text: in the
+ * last item of a list, the last cell of a table or the last line of code.
+ */
+function caretAtEnd() {
+  return (tree: Node) => {
+    let parent = tree
+    for (;;) {
+      const last = (parent.children ?? []).findLast(
+        (child) => !(child.type === "text" && child.value?.trim() === ""),
+      )
+      if (last?.type !== "element" || voids.has(last.tagName ?? "")) break
+      parent = last
+    }
+    parent.children = [
+      ...(parent.children ?? []),
+      {
+        type: "element",
+        tagName: "span",
+        properties: { className: ["caret"], dataSlot: "caret" },
+        children: [],
+      },
+    ]
+  }
+}
+
+// Streamdown renders each block of the text on its own, so each block gets a
+// caret at its end. Only the caret of the last block shows: the caret in the
+// last top-level element, or a caret that is the last element itself. A
+// custom block parse would find the last block, but streamdown then repairs
+// the whole text again for each chunk, not only the new part.
+const streamingPlugins = new WeakMap<Plugins, Plugins>()
+function withCaret(plugins: Plugins): Plugins {
+  let found = streamingPlugins.get(plugins)
+  if (found === undefined) {
+    found = [...plugins, caretAtEnd]
+    streamingPlugins.set(plugins, found)
+  }
+  return found
+}
+const lastCaretOnly =
+  "[&>:not(:last-child)_.caret]:hidden [&>.caret:not(:last-child)]:hidden"
+
 /**
  * Markdown text from an agent, rendered with GitHub's extensions (tables,
  * task lists, strikethrough). It loads nothing and renders no raw HTML.
+ *
+ * While `streaming`, streamdown closes the Markdown that is not finished
+ * yet (an open `**`, a code fence or a link), so the text does not show
+ * raw and then change, and a caret blinks at the end of the text.
  */
 export function MarkdownText({
   text,
+  streaming = false,
+  static: whole = false,
   rehypePlugins,
+  className,
 }: {
   text: string
-  rehypePlugins?: Options["rehypePlugins"]
+  streaming?: boolean
+  /**
+   * Renders the text as one tree, not one tree for each block, so a rehype
+   * plugin sees the whole text and its line numbers.
+   */
+  static?: boolean
+  rehypePlugins?: Plugins
+  className?: string
 }) {
   return (
-    <Markdown
-      remarkPlugins={[remarkGfm]}
-      rehypePlugins={rehypePlugins}
-      components={components}
-    >
-      {text}
-    </Markdown>
+    <>
+      <Streamdown
+        mode={whole ? "static" : "streaming"}
+        parseIncompleteMarkdown={streaming}
+        rehypePlugins={
+          streaming ? withCaret(rehypePlugins ?? none) : (rehypePlugins ?? none)
+        }
+        components={components}
+        controls={false}
+        linkSafety={noLinkDialog}
+        className={cn(markdownProse, streaming && lastCaretOnly, className)}
+      >
+        {text}
+      </Streamdown>
+      {/* No text yet, so no block holds the caret. */}
+      {streaming && text === "" && <span className="caret" data-slot="caret" />}
+    </>
   )
 }

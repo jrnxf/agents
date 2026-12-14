@@ -1,10 +1,11 @@
+import { callPhase, type ApiJsonObject, type StreamStep } from "./run-stream"
+
 // The terminal block and the diff block of a tool step as plain data (M4 8,
 // E1 and E2): how a command ended, where its output was cut, and the lines
 // of a diff with the line numbers of the new file. The run view picks a
 // block from the output format of the tool, never from its name. No React
 // and no DOM, so `bun test` covers it.
 import type { Json } from "../protocol"
-import type { ApiJsonObject, StreamStep } from "./run-stream"
 
 function isPlain(value: Json | undefined): value is string | number {
   return typeof value === "string" || typeof value === "number"
@@ -76,7 +77,9 @@ export function commandOf(input: ApiJsonObject | null): string {
   return typeof command === "string" ? command : toolArgument(input)
 }
 
-const CD_PREFIX = /^\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:;|&&)\s*/
+// A bare folder does not start with a quote, so the open quote of a folder
+// that is still being written is not one.
+const CD_PREFIX = /^\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|"'][^\s;&|]*)\s*(?:;|&&)\s*/
 
 /**
  * The command without the `cd <folder>;` or `cd <folder> &&` in front of
@@ -104,6 +107,36 @@ export function cdFolder(command: string): string | null {
 export function commandLine(command: string): string {
   const [first = "", ...more] = stripCd(command).split("\n")
   return more.length > 0 ? `${first} …` : first
+}
+
+// The start of a `cd <folder> &&` that is not complete yet: once it is,
+// stripCd takes it away.
+const OPEN_CD =
+  /^\s*(?:c|cd(?:[ \t]+(?:"[^"]*"?|'[^']*'?|[^\s;&|"']+)?[ \t]*&?)?)$/
+
+/**
+ * The command line of a Bash call while the model writes it: the line that
+ * `commandLine` gives for the whole command, as far as it goes. A `cd` in
+ * front shows nothing until its `&&` or `;` comes, so the text only grows.
+ */
+export function partialCommandLine(command: string): string {
+  return OPEN_CD.test(stripCd(command)) ? "" : commandLine(command)
+}
+
+/**
+ * True while the model writes the command of a Bash call and the call has
+ * no text to show yet. The live view keeps "Thinking" then, not an empty
+ * row. Any other call shows its name while the model writes its input.
+ */
+export function writesUnseen(step: StreamStep): boolean {
+  return (
+    step.kind === "tool" &&
+    step.toolName === "Bash" &&
+    callPhase(step) === "writing" &&
+    // Once the command showed text, it keeps it: no need to read it again.
+    step.commandShownAt === null &&
+    partialCommandLine(step.partialCommand ?? "") === ""
+  )
 }
 
 // The first sentence of the result of a command, as the `shell.run` tool wrote

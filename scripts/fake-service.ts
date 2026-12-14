@@ -155,6 +155,18 @@ async function writeNoResult(dir: string): Promise<void> {
 // requests its spend drops, as the spend of the model proxy does.
 export const liveRunInput = "live-run"
 
+// The time before each input delta of live-run. A model writes the second
+// command in about 1s (spec "a live run page that does not flicker or jump",
+// 2.1: 0.7-1.2s), and the recording has 24 deltas for it, so the command
+// grows in the page as it does in a real run.
+const liveRunInputDeltaMs = 40
+
+// The time before each model message of live-run: the time to the first
+// token of a model request. Artificial Analysis measured 0.66-1.02s for Claude
+// Haiku 4.5 across its API providers, so 600ms is the low end. Without it a
+// fake reply starts 0.3s after a call ends, sooner than any real one.
+const liveRunRequestMs = 600
+
 // The run of pr-agent: echo-read with its one call renamed to pr.open, which
 // returns an example pull request URL. The follow-up plays the text
 // recording under the same init, so the tools of the child match the agent.
@@ -241,7 +253,12 @@ function fixtureRunner(
   ): Runner =>
     createFakeRunner({ ...base, recordings: { start, resumes }, runTools })
   const fallback = play(recording)
-  const liveRun = play("live-run")
+  const liveRun = createFakeRunner({
+    ...base,
+    recordings: { start: "live-run" },
+    inputDeltaDelayMs: liveRunInputDeltaMs,
+    requestDelayMs: liveRunRequestMs,
+  })
   const failing = play("notes-plan", ["echo-read"], true)
   const failingNoResult = play(noResult)
   const prRun = play(prOpen, [prFollowUp], true)

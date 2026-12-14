@@ -182,6 +182,7 @@ export function toApiRun(run: RunRecord): ApiRun {
     // `createRunExtras` fills these for a list and for a detail.
     pullRequest: null,
     handoff: null,
+    handoffFrom: run.handoffFrom,
     // `createRunExtras` fills this for a list and for a detail.
     modelPick: null,
     workspace: null,

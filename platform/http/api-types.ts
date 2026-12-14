@@ -364,6 +364,10 @@ export type ApiRun = {
   // or the target agent cannot take it. A list and a detail of runs give it.
   // The answer of a control has null.
   handoff: ApiRunHandoff | null
+  // The run whose handoff started this run (M4 6.16), so the run page can
+  // link the source. A retry keeps it. Null for a run that no handoff
+  // started.
+  handoffFrom: string | null
   // The router's pick of the run, with its reason (model pick spec 10). Null
   // for a run that no pick started, and in the answer of a control or a
   // start. `router` is the model that made the pick.
@@ -1659,3 +1663,55 @@ export type ApiAttachment = {
   removed: boolean
 }
 export type UploadAttachmentResponse = { attachment: ApiAttachment }
+
+// The outcomes of the runs of one agent in a window (run outcomes spec 5.4).
+// The window selects runs by their creation time, and every number comes
+// from those runs. Times are milliseconds, cost is USD.
+export type ApiAgentOutcomes = {
+  agentId: string
+  runs: {
+    total: number
+    succeeded: number
+    failed: number
+    cancelled: number
+    // Queued, running or waiting.
+    live: number
+  }
+  costUsd: number
+  // Distinct pull requests of the runs, by their stored state. Unknown has
+  // no stored state yet.
+  pullRequests: {
+    merged: number
+    closed: number
+    open: number
+    unknown: number
+  }
+  // Null with no merged pull request.
+  usdPerMergedPullRequest: number | null
+  time: {
+    queuedMs: number
+    workedMs: number
+    waitedOnOwnerMs: number
+    waitedOnBudgetMs: number
+    // Wall clock minus the four above: a stop of the service, a resume.
+    otherMs: number
+  }
+  // Offered: runs with a handoff. Taken: offered runs that a run started
+  // from, each counted once.
+  handoffs: { offered: number; taken: number }
+}
+
+// GET /api/outcomes: each agent with a run in the window, removed agents
+// too.
+export type OutcomesResponse = {
+  from: string
+  to: string
+  agents: ApiAgentOutcomes[]
+}
+
+// GET /api/agents/:id/outcomes.
+export type AgentOutcomesResponse = {
+  from: string
+  to: string
+  outcomes: ApiAgentOutcomes
+}

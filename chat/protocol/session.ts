@@ -144,8 +144,8 @@ export type SegmentEnd = "succeeded" | "failed" | "cancelled"
  *   it. A run event (`step.start`, `tool.result` and the others that the run
  *   reducer knows) may leave out its `seq`: the page then counts the events
  *   of each segment from 1. The step numbers are required.
- * - delta: live text, thinking or tool output. It has no cursor, so it never
- *   replays.
+ * - delta: live text, thinking, tool output or the command of a Bash call
+ *   while the model writes it. It has no cursor, so it never replays.
  * - snapshot: what is open at a join. It replaces the partial text and the
  *   partial output: a delta has no cursor, so the page cannot know which
  *   deltas it has.
@@ -177,6 +177,16 @@ export type SessionFrame<E extends { type: string } = SessionEvent> =
       text: string
       /** The host skipped output: the text replaces what the page has. */
       cut?: true
+      segment?: string
+    }
+  | {
+      type: "delta"
+      /** The command of a Bash call while the model writes it. */
+      kind: "command"
+      step: number
+      toolUseId: string
+      at: number
+      text: string
       segment?: string
     }
   | { type: "snapshot"; open: OpenState; segment?: string }
