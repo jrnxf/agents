@@ -28,6 +28,7 @@ import {
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 
+import type { BlockedAttempt } from "../blocked/detect"
 import type { ToolFailureFacts } from "./tool-failure"
 
 // The CLI puts the tool_use_id of the model call in the `_meta` of each MCP
@@ -61,6 +62,8 @@ export type WrapToolsInput = {
   // failed (spec 5.3). The wrapper does not abort: an abort ends the input
   // of the child, and the runner then cannot interrupt the turn.
   onToolFailure: (failure: ToolFailure) => void
+  /** Takes each block of a call (blocked attempts spec). */
+  onBlocked?: (attempt: BlockedAttempt) => void
 }
 
 function text(value: string, isError = false): CallToolResult {
@@ -151,6 +154,7 @@ export function wrapTools(
     findings: input.findings,
     sandbox: input.sandbox,
     approvals: input.approvals,
+    onBlocked: input.onBlocked,
   })
   const groups = new Map<string, ReturnType<typeof wrapTool>[]>()
   for (const tool of input.agent.tools) {

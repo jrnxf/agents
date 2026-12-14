@@ -711,3 +711,17 @@ export const findingSightings = pgTable(
   },
   (table) => [primaryKey({ columns: [table.findingId, table.runId] })],
 )
+
+/** One block of a run by the sandbox or the policy (blocked attempts spec). */
+export const blockedAttempts = pgTable("blocked_attempts", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  runId: uuid("run_id").notNull(),
+  agentId: text("agent_id").notNull(),
+  kind: text("kind").notNull(),
+  subject: text("subject").notNull(),
+  detail: text("detail"),
+  toolUseId: text("tool_use_id"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})

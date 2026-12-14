@@ -28,12 +28,14 @@ import {
   type ToolReminders,
   type ToolStore,
 } from "../define"
+import { BlockedAddressError } from "../tools/address-guard"
 import { memoryStore } from "../tools/kv"
 import { toJsonObject } from "./policy"
 import { toolFailureFacts, type ToolFailureFacts } from "./tool-failure"
 
 import type { JsonObject } from "@jrnxf/agents/chat/protocol"
 
+import type { BlockedAttempt } from "../blocked/detect"
 import type { Db } from "../db/pool"
 
 /** The store of the ledger. The service keeps it in Postgres. */
@@ -224,6 +226,7 @@ export async function runHandler(
   tool: AnyTool,
   input: unknown,
   context: ToolContext,
+  onError?: (error: unknown) => void,
 ): Promise<ToolCallEnd> {
   // AnyTool takes `never` so that tools of every schema fit in one list. The
   // caller parses the input with `tool.input` first.
@@ -241,6 +244,7 @@ export async function runHandler(
       error: null,
     }
   } catch (error) {
+    onError?.(error)
     if (error instanceof ToolError) {
       return {
         state: "done",
@@ -274,6 +278,8 @@ export function endResult(tool: AnyTool, end: ToolCallEnd): ToolResult {
 }
 
 export type ToolCallerInput = {
+  /** Takes each call that the address guard refused (blocked attempts spec). */
+  onBlocked?: (attempt: BlockedAttempt) => void
   ledger: ToolLedger
   run: { id: string; number?: number }
   agent: { id: string }
@@ -454,7 +460,16 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
       ...(approvedCall === undefined ? {} : { approvedCall }),
       ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
     }
-    const end = await runHandler(call.tool, call.parsed, context)
+    const end = await runHandler(call.tool, call.parsed, context, (error) => {
+      if (error instanceof BlockedAddressError) {
+        input.onBlocked?.({
+          kind: "network_refused",
+          subject: error.host,
+          detail: `${call.tool.name}: ${error.address} is a private address`,
+          toolUseId: call.toolUseId,
+        })
+      }
+    })
     return finishWith(call, attemptNumber, end)
   }
 

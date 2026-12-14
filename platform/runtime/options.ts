@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, realpathSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { z } from "zod"
 
+import { shortDetail, type BlockedAttempt } from "../blocked/detect"
 import { resolveModel } from "../budget/prices"
 import {
   resultJsonSchema,
@@ -90,6 +91,8 @@ export type QueryOptionsInput = {
   /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
   approvals?: CallApprovals
   onToolFailure: (failure: ToolFailure) => void
+  /** Takes each block of a call (blocked attempts spec). */
+  onBlocked?: (attempt: BlockedAttempt) => void
   /** Replaces the default policy hook, for example on resume (T26). */
   hooks?: Options["hooks"]
   /** True for a run that a person started (interactive session 5.1). */
@@ -125,6 +128,8 @@ export type PolicyControl = {
    * level with no question.
    */
   builtins?: NetworkLevel
+  /** Takes each call that the hook denied (blocked attempts spec). */
+  onBlocked?: (attempt: BlockedAttempt) => void
 }
 
 // The tool input comes from the child, so it passes a schema before a
@@ -140,6 +145,18 @@ export function policyHooks(
     control.decide ?? ((call: ToolCall) => policyDecision(agent, call.toolName))
   const callback: HookCallback = async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {}
+    // A deny of the policy itself is a blocked attempt. A stop is not, and
+    // a deny of the decider is an answer of the owner, which approvals
+    // holds already.
+    const block = (reason: string) => {
+      control.onBlocked?.({
+        kind: "policy_denied",
+        subject: input.tool_name,
+        detail: shortDetail(reason),
+        toolUseId: input.tool_use_id,
+      })
+      return decision("deny", reason)
+    }
     if (control.gate && !(await control.gate(input.tool_use_id))) {
       return decision("deny", "The run stopped before this call.")
     }
@@ -158,26 +175,19 @@ export function policyHooks(
     // wait ends the stream, and a resume cannot go back into a subagent, so
     // its Agent call would get no result. Only the main agent calls them.
     if (typeof input.agent_id === "string" && input.agent_id !== "") {
-      return decision(
-        "deny",
+      return block(
         `${input.tool_name} is a tool of the main agent. A subagent cannot call it.`,
       )
     }
     const toolName = agentToolName(agent, input.tool_name)
     if (toolName === null) {
-      return decision(
-        "deny",
-        `${input.tool_name} is not a tool of the agent ${agent.id}.`,
-      )
+      return block(`${input.tool_name} is not a tool of the agent ${agent.id}.`)
     }
     const parsed = toolInput.safeParse(input.tool_input ?? {})
     // A call with an input that the schema rejects cannot be judged, so it
     // fails closed: the decider never sees an empty stand-in.
     if (!parsed.success) {
-      return decision(
-        "deny",
-        `The input of ${input.tool_name} is not a JSON object.`,
-      )
+      return block(`The input of ${input.tool_name} is not a JSON object.`)
     }
     const verdict = await decide({
       toolName,
@@ -253,6 +263,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
       sandbox: input.sandbox,
       approvals: input.approvals,
       onToolFailure: input.onToolFailure,
+      onBlocked: input.onBlocked,
     }),
     hooks: input.hooks ?? policyHooks(agent),
     abortController: input.abortController,
@@ -330,6 +341,7 @@ export function buildSandboxQueryOptions(
       sandbox: input.sandbox,
       approvals: input.approvals,
       onToolFailure: input.onToolFailure,
+      onBlocked: input.onBlocked,
     }),
     hooks: input.hooks ?? policyHooks(agent, { builtins: container.network }),
     abortController: input.abortController,
