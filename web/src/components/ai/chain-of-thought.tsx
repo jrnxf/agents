@@ -1,12 +1,7 @@
-import { ChevronRightIcon } from "lucide-react"
 import * as React from "react"
 
 import { panelMotion } from "./panel-motion"
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
+import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 
 /**
@@ -23,76 +18,6 @@ export function ChainOfThought({
       className={cn("flex w-full min-w-0 flex-col", className)}
       {...props}
     />
-  )
-}
-
-/**
- * Text that keeps the room of `text` when it is wider than the content, so a
- * count that gains a digit does not move what follows it. The room is
- * invisible and not read out.
- */
-export function Reserve({
-  text,
-  className,
-  children,
-}: {
-  text?: string | null
-  className?: string
-  children: React.ReactNode
-}) {
-  return (
-    <span className={cn("inline-grid", className)}>
-      {text != null && (
-        <span aria-hidden className="invisible col-start-1 row-start-1">
-          {text}
-        </span>
-      )}
-      <span className="col-start-1 row-start-1">{children}</span>
-    </span>
-  )
-}
-
-/** The line that opens the timeline: "Worked for 1m 1s · 5 calls". */
-export function ChainOfThoughtHeader({
-  children,
-  meta,
-  reserve,
-  className,
-}: {
-  children: React.ReactNode
-  meta?: React.ReactNode
-  /**
-   * The widest text that `meta` will take for a while ("99 calls"). The line
-   * keeps the room of it, so a count that gains a digit does not move the
-   * chevron. Invisible, and not read out.
-   */
-  reserve?: string | null
-  className?: string
-}) {
-  return (
-    <CollapsibleTrigger
-      data-slot="chain-of-thought-header"
-      className={cn(
-        "group/cot -mx-1.5 flex h-7 w-fit max-w-full items-center gap-1.5 rounded-md px-1.5 text-left text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
-        className,
-      )}
-    >
-      <span className="min-w-0 truncate">{children}</span>
-      {meta && (
-        <>
-          <span aria-hidden className="text-muted-foreground/50">
-            ·
-          </span>
-          <Reserve text={reserve} className="shrink-0 num">
-            {meta}
-          </Reserve>
-        </>
-      )}
-      <ChevronRightIcon
-        aria-hidden
-        className="size-3.5 shrink-0 opacity-70 transition-transform duration-200 group-data-[panel-open]/cot:rotate-90"
-      />
-    </CollapsibleTrigger>
   )
 }
 
