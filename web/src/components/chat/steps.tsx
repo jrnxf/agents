@@ -2,17 +2,24 @@ import {
   bashView,
   formatDuration,
   isBuiltinStep,
+  type CallKind,
   type StreamStep,
 } from "@jrnxf/agents/chat/client"
 import {
   BotIcon,
   DatabaseIcon,
   FilePenLineIcon,
+  FileTextIcon,
+  FolderIcon,
   GitPullRequestArrowIcon,
   GlobeIcon,
+  ListTodoIcon,
   MailIcon,
+  PencilIcon,
   SearchIcon,
+  SparklesIcon,
   SquareTerminalIcon,
+  Trash2Icon,
   WorkflowIcon,
   WrenchIcon,
 } from "lucide-react"
@@ -33,7 +40,9 @@ export function toolIcon(tool: string) {
   if (tool.startsWith("fetch") || tool.startsWith("rss")) return <GlobeIcon />
   if (tool.startsWith("memory") || tool.startsWith("kv"))
     return <DatabaseIcon />
-  if (tool.startsWith("github")) return <GitPullRequestArrowIcon />
+  if (tool.startsWith("github") || tool.startsWith("pr.")) {
+    return <GitPullRequestArrowIcon />
+  }
   if (tool.startsWith("ci")) return <WorkflowIcon />
   if (tool.startsWith("mail")) return <MailIcon />
   return <WrenchIcon />
@@ -45,6 +54,33 @@ export function stepIcon(step: StreamStep) {
   if (step.format === "terminal") return <SquareTerminalIcon />
   if (step.format === "diff") return <FilePenLineIcon />
   return toolIcon(step.toolName ?? "tool")
+}
+
+/**
+ * The kind icon of a step row: what the call did (ran, read, edited),
+ * from its class. A call of no known kind has the icon of its tool.
+ */
+export function kindIcon(kind: CallKind, step: StreamStep) {
+  switch (kind) {
+    case "run":
+      return <SquareTerminalIcon />
+    case "read":
+      return <FileTextIcon />
+    case "search":
+      return <SearchIcon />
+    case "list":
+      return <FolderIcon />
+    case "edit":
+      return <PencilIcon />
+    case "delete":
+      return <Trash2Icon />
+    case "task":
+      return <ListTodoIcon />
+    case "skill":
+      return <SparklesIcon />
+    case "other":
+      return stepIcon(step)
+  }
 }
 
 /** The clock of a step that runs now, in whole seconds. */

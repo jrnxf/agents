@@ -283,6 +283,7 @@ export function Transcript<I extends ChatItem>({
   active,
   registerAnchor,
   receipt,
+  actions,
   tail,
   outgoing,
   label = "Transcript",
@@ -309,6 +310,8 @@ export function Transcript<I extends ChatItem>({
   registerAnchor?: RegisterAnchor
   /** What shows above an ended reply, from the items after it. */
   receipt?: Receipt<I>
+  /** More buttons beside the copy button of the last reply, once it ends. */
+  actions?: React.ReactNode
   /**
    * What shows after the turns, as the hold of a queued run. A failure of a
    * run is an item of the host, with its renderer, so it keeps its place
@@ -379,6 +382,7 @@ export function Transcript<I extends ChatItem>({
                 active={active}
                 registerAnchor={registerAnchor}
                 receipt={receiptOf(row)}
+                actions={row.id === last?.id ? actions : undefined}
               />
             )}
           </ConversationItem>

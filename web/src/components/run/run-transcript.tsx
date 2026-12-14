@@ -1,30 +1,19 @@
 import { taskList, type ReplyTurn } from "@jrnxf/agents/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { ChevronRightIcon, RotateCcwIcon } from "lucide-react"
 import * as React from "react"
 
 import { PrCard } from "./chat-parts"
-import {
-  CauseSteps,
-  StartFailure,
-  ToolCause,
-  toolIsFailedCall,
-} from "./failure-view"
+import { CauseCard, StartFailure, toolIsFailedCall } from "./failure-view"
 import { RetryCard, type FailureContext } from "./retry-card"
 import { sizeLabel } from "@/api/attachments"
 import { ApiRequestError } from "@/api/client"
 import { failureView } from "@/api/failure"
 import { skillsQuery, useApprovalChanges } from "@/api/queries"
 import { RunTranscriptSkeleton } from "@/app/skeletons"
-import {
-  ChainOfThoughtContent,
-  ChainOfThoughtStep,
-} from "@/components/ai/chain-of-thought"
 import { type TurnFailure } from "@/components/chat/agent-message"
 import { useAnchorRef } from "@/components/chat/anchors"
 import { MarkerRow } from "@/components/chat/markers"
-import { showsError } from "@/components/chat/steps"
 import {
   SentAttachment,
   Transcript,
@@ -35,7 +24,6 @@ import {
   type RendererProps,
 } from "@/components/chat/transcript"
 import { Counts, FileIcon, PathText } from "@/components/review/parts"
-import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Skeleton } from "@/components/ui/skeleton"
 
 import type { ApprovalCardState } from "@jrnxf/agents/chat/client"
@@ -265,8 +253,8 @@ function ChangedFiles({ approvalId }: { approvalId: string }) {
 }
 
 /**
- * What an ended run made, above its summary: chips for the pull request, its
- * files and the task list, then the card of the pull request.
+ * What an ended run made, under its reply: the card of the pull request,
+ * with its files, then the task list.
  */
 function RunReceipt({
   turns,
@@ -281,68 +269,34 @@ function RunReceipt({
   const done = tasks.filter((t) => t.status === "completed").length
   if (pr === undefined) return null
   return (
-    <div data-slot="run-receipt" className="flex flex-col gap-3">
-      <Collapsible render={<div className="flex flex-col gap-2" />}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <a
-            href={pr.url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-card px-2.5 text-ui leading-none font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            <span aria-hidden className="size-2 rounded-full bg-merged" />
-            PR <span className="num">#{pr.number}</span>
-          </a>
-          {change !== null && (
-            <CollapsibleTrigger
-              render={
-                // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
-                <button
-                  type="button"
-                  className="group/files inline-flex h-7 items-center gap-1.5 rounded-full border bg-card px-2.5 text-ui leading-none outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
-                />
+    <div data-slot="run-receipt" className="flex flex-col gap-2">
+      <PrCard
+        pr={pr}
+        change={
+          change === null
+            ? null
+            : {
+                ...change.changes,
+                list: <ChangedFiles approvalId={change.approvalId} />,
               }
-            >
-              <span className="num">
-                {change.changes.files === 1
-                  ? "1 file"
-                  : `${change.changes.files} files`}
-              </span>
-              <Counts
-                added={change.changes.added}
-                removed={change.changes.removed}
-                className="text-xs"
-              />
-              <ChevronRightIcon
-                aria-hidden
-                className="size-3.5 text-muted-foreground transition-transform duration-200 group-data-[panel-open]/files:rotate-90"
-              />
-            </CollapsibleTrigger>
+        }
+      />
+      {tasks.length > 0 && (
+        <span className="inline-flex h-7 w-fit items-center gap-1.5 rounded-full border bg-card px-2.5 text-ui leading-none">
+          {done === tasks.length ? (
+            <span aria-hidden className="size-2 rounded-full bg-pass" />
+          ) : (
+            <span
+              aria-hidden
+              className="size-2 rounded-full bg-muted-foreground/50"
+            />
           )}
-          {tasks.length > 0 && (
-            <span className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-card px-2.5 text-ui leading-none">
-              {done === tasks.length ? (
-                <span aria-hidden className="size-2 rounded-full bg-pass" />
-              ) : (
-                <span
-                  aria-hidden
-                  className="size-2 rounded-full bg-muted-foreground/50"
-                />
-              )}
-              <span className="num">
-                {done}/{tasks.length}
-              </span>{" "}
-              tasks
-            </span>
-          )}
-        </div>
-        {change !== null && (
-          <ChainOfThoughtContent className="w-full max-w-lg rounded-xl border bg-card px-3 py-2">
-            <ChangedFiles approvalId={change.approvalId} />
-          </ChainOfThoughtContent>
-        )}
-      </Collapsible>
-      <PrCard pr={pr} />
+          <span className="num">
+            {done}/{tasks.length}
+          </span>{" "}
+          tasks
+        </span>
+      )}
     </div>
   )
 }
@@ -378,33 +332,27 @@ function turnFailureOf(failure: FailureContext): TurnFailure {
       const atCall = typed ? toolIsFailedCall(failure, step.kind) : null
       return {
         error: atCall === false ? null : failureView(failure.failure).stepError,
-        below: atCall === true && (
-          <ToolCause failure={failure} step={step.step} />
-        ),
       }
     },
     after(step, anchorRef) {
       if (typed) {
         return (
-          <CauseSteps
+          <CauseCard
             failure={failure}
             step={step.step}
-            callRow={!toolIsFailedCall(failure, step.kind)}
+            call={step}
             anchorRef={anchorRef}
           />
         )
       }
       return (
-        <ChainOfThoughtStep icon={<RotateCcwIcon />}>
-          <RetryCard
-            failure={{ ...failure.failure, step: step.step }}
-            // A failed tool call shows its own error above the card.
-            showMessage={!showsError(step)}
-            saidAt={failure.saidAt}
-            agentId={failure.agentId}
-            anchorRef={anchorRef}
-          />
-        </ChainOfThoughtStep>
+        <RetryCard
+          failure={{ ...failure.failure, step: step.step }}
+          call={step}
+          saidAt={failure.saidAt}
+          agentId={failure.agentId}
+          anchorRef={anchorRef}
+        />
       )
     },
   }
@@ -436,6 +384,8 @@ export function RunTranscript({
   active: boolean
   registerAnchor: RegisterAnchor
   tail?: React.ReactNode
+  /** The buttons of the run beside the copy button of its last reply. */
+  actions?: React.ReactNode
   outgoing?: Outgoing
   className?: string
 }) {

@@ -1,39 +1,21 @@
-import {
-  ChevronRightIcon,
-  CircleXIcon,
-  ClockIcon,
-  PlayIcon,
-  RotateCcwIcon,
-  WrenchIcon,
-} from "lucide-react"
+import { CircleXIcon, ClockIcon, PlayIcon, RotateCcwIcon } from "lucide-react"
 
 import { useRunControls } from "./controls"
+import { EndCard, EndPart, PaneCode, type EndTone } from "./end-card"
 import { causeView, type CauseView, type LimitMeter } from "@/api/failure-cause"
 import { useBudgetOverride } from "@/api/queries"
-import {
-  ChainOfThought,
-  ChainOfThoughtContent,
-  ChainOfThoughtHeader,
-  ChainOfThoughtStep,
-  ChainOfThoughtSteps,
-} from "@/components/ai/chain-of-thought"
 import { Message } from "@/components/ai/message"
-import { panelMotion } from "@/components/ai/panel-motion"
-import { CodeSpans } from "@/components/chat/code-spans"
+import { inputText } from "@/components/chat/steps"
 import { Button } from "@/components/ui/button"
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
+
+import type { StreamStep } from "@jrnxf/agents/chat/client"
 
 import type { FailureContext } from "./retry-card"
 import type { AnchorRef } from "@/components/chat/anchors"
 
-/** Red for a failed run, amber for a queued run that a limit holds. */
-type Tone = "failed" | "held"
+type Tone = EndTone
 
 /** A raw text of the failure, with where it came from. */
 export type RawText = { source: string; text: string }
@@ -99,14 +81,12 @@ export function CauseFacts({ facts }: { facts: CauseView["facts"] }) {
   return (
     <dl
       data-slot="cause-facts"
-      className="grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-lg border bg-card px-3 py-2.5 text-[0.8125rem] leading-5 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-y-1"
+      className="grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-lg border bg-card px-3 py-2.5 text-ui leading-5 sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-y-1"
     >
       {/* On a phone each label sits over its value, as in the mock. */}
       {facts.map(([label, value]) => (
         <div key={label} className="min-w-0 sm:contents">
-          <dt className="text-xs text-muted-foreground sm:text-[0.8125rem]">
-            {label}
-          </dt>
+          <dt className="text-xs text-muted-foreground sm:text-ui">{label}</dt>
           <dd className="min-w-0 wrap-anywhere text-foreground">{value}</dd>
         </div>
       ))}
@@ -114,47 +94,11 @@ export function CauseFacts({ facts }: { facts: CauseView["facts"] }) {
   )
 }
 
-/**
- * The raw texts, behind a disclosure, as the service kept them. It starts
- * open for the input class: there the raw error is the first step of the fix.
- */
-function RawDisclosure({ raw, open }: { raw: RawText[]; open: boolean }) {
-  if (raw.length === 0) return null
-  return (
-    <Collapsible data-slot="cause-raw" defaultOpen={open}>
-      <CollapsibleTrigger className="group/raw -ml-1 flex items-center gap-1 rounded-sm px-1 text-xs leading-5 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
-        <ChevronRightIcon
-          aria-hidden
-          className="size-3.5 transition-transform duration-200 group-data-[panel-open]/raw:rotate-90"
-        />
-        Raw error
-      </CollapsibleTrigger>
-      <CollapsibleContent className={panelMotion}>
-        <div className="flex flex-col gap-2 pt-1.5">
-          {raw.map((entry) => (
-            <figure
-              key={entry.source}
-              className="rounded-md bg-muted px-3 py-2.5 font-mono text-xs leading-5"
-            >
-              <pre className="wrap-anywhere whitespace-pre-wrap text-destructive">
-                {entry.text}
-              </pre>
-              <figcaption className="mt-1 font-sans text-muted-foreground">
-                {entry.source}
-              </figcaption>
-            </figure>
-          ))}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  )
-}
-
 /** One limit record as a bar: the use, the limit and its reset. */
 function Meter({ meter, tone }: { meter: LimitMeter; tone: Tone }) {
   return (
     <div data-slot="limit-meter" data-held={meter.held || undefined}>
-      <div className="flex items-baseline justify-between gap-3 text-[0.8125rem] leading-5">
+      <div className="flex items-baseline justify-between gap-3 text-ui leading-5">
         <span className="min-w-0 text-muted-foreground">
           {meter.label}
           <span className="text-muted-foreground/70"> · {meter.scope}</span>
@@ -187,11 +131,11 @@ function Meter({ meter, tone }: { meter: LimitMeter; tone: Tone }) {
           />
         )}
       </div>
-      <p className="mt-1 text-xs leading-[1.125rem] text-muted-foreground num">
+      <p className="mt-1 text-xs leading-4.5 text-muted-foreground num">
         {meter.sub}
       </p>
       {meter.override && (
-        <p className="text-xs leading-[1.125rem] text-muted-foreground">
+        <p className="text-xs leading-4.5 text-muted-foreground">
           {meter.override}
         </p>
       )}
@@ -216,203 +160,6 @@ export function LimitMeters({
   )
 }
 
-/** The line of the failed call: its name, target, status and state. */
-function CallLine({ view, tone }: { view: CauseView; tone: Tone }) {
-  return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-      <span className="shrink-0 font-medium text-foreground/85">
-        {view.callName}
-      </span>
-      {view.callTarget && (
-        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-          {view.callTarget}
-        </span>
-      )}
-      {view.statusLabel && tone === "failed" && (
-        <span className="shrink-0 font-mono text-xs text-muted-foreground">
-          {view.statusLabel}
-        </span>
-      )}
-      <span
-        className={cn(
-          "shrink-0 rounded-full px-1.5 text-[0.6875rem] leading-[1.125rem] font-medium",
-          tone === "held"
-            ? "bg-attn-soft text-attn"
-            : "bg-destructive/10 text-destructive",
-        )}
-      >
-        {tone === "held" ? "Waiting" : "Failed"}
-      </span>
-    </span>
-  )
-}
-
-/**
- * Custom: the failed call as a row of the timeline, as a failed tool call
- * is. It opens to its facts, the limit records and the raw error.
- */
-export function FailedCallStep({
-  view,
-  raw,
-  tone = "failed",
-}: {
-  view: CauseView
-  raw: RawText[]
-  tone?: Tone
-}) {
-  return (
-    <ChainOfThoughtStep
-      data-slot="failed-call"
-      status="active"
-      icon={
-        tone === "held" ? (
-          <ClockIcon className="text-attn" />
-        ) : (
-          <CircleXIcon className="text-destructive" />
-        )
-      }
-    >
-      <div className="flex min-h-6 items-center text-sm">
-        <CallLine view={view} tone={tone} />
-      </div>
-      <div className="mt-2 flex flex-col gap-3">
-        <LimitMeters meters={view.meters} tone={tone} />
-        <CauseFacts facts={view.facts} />
-        <RawDisclosure raw={raw} open={view.class === "input"} />
-      </div>
-    </ChainOfThoughtStep>
-  )
-}
-
-/**
- * The facts and the raw error of a failed tool call. The row of the call
- * is the failed call, so these go under it.
- */
-export function ToolCauseFacts({
-  view,
-  raw,
-}: {
-  view: CauseView
-  raw: RawText[]
-}) {
-  return (
-    <div data-slot="failed-call" className="mt-2 flex flex-col gap-3">
-      <LimitMeters meters={view.meters} tone="failed" />
-      <CauseFacts facts={view.facts} />
-      <RawDisclosure raw={raw} open={view.class === "input"} />
-    </div>
-  )
-}
-
-/**
- * Custom: the fix card under the failed call. The class picks the title,
- * the next action and the order of the buttons.
- */
-export function FixCard({
-  view,
-  tone,
-  runId,
-  anchorRef,
-}: {
-  view: CauseView
-  tone: Tone
-  runId: string
-  anchorRef?: AnchorRef
-}) {
-  const controls = useRunControls()
-  const override = useBudgetOverride(runId)
-  const busy = controls.retrying !== null
-  const { retry } = view
-  const retryButton = retry && (
-    <Button
-      size="sm"
-      variant={retry.first ? "default" : "outline"}
-      disabled={busy}
-      onClick={() => controls.retry(retry.from)}
-    >
-      <RotateCcwIcon />
-      {retry.label}
-    </Button>
-  )
-  const overrideError = override.error === null ? null : override.error.message
-  const error = tone === "failed" ? controls.retryError : overrideError
-  const hasButtons = retry !== null || view.override
-  return (
-    <section
-      data-slot="fix-card"
-      data-class={view.class}
-      className="rounded-lg border bg-card text-sm leading-5"
-    >
-      <div className="px-4 pt-3.5 pb-3">
-        <h4 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.9375rem] leading-[1.375rem] font-medium text-foreground">
-          <span
-            className={cn(
-              "inline-flex h-5 items-center rounded-md border px-1.5 text-xs font-medium",
-              tone === "held"
-                ? "border-attn/40 text-attn"
-                : "border-destructive/40 text-destructive",
-            )}
-          >
-            {view.layerLabel}
-          </span>
-          {view.title}
-        </h4>
-        <p className="mt-1 text-[0.8125rem] leading-5 text-muted-foreground">
-          {view.say}
-        </p>
-        <h5 className="mt-3 mb-1 text-xs leading-4 font-normal text-muted-foreground">
-          What to do
-        </h5>
-        <ol className="list-decimal space-y-1 pl-5 text-foreground marker:text-muted-foreground">
-          {view.fix.map((step) => (
-            <li key={step} className="pl-0.5">
-              <CodeSpans text={step} />
-            </li>
-          ))}
-        </ol>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t px-4 py-3">
-        <p className="min-w-48 flex-1 text-[0.8125rem] text-muted-foreground">
-          {view.note}
-        </p>
-        {hasButtons && (
-          <div ref={anchorRef} className="flex flex-wrap items-center gap-2">
-            {retry?.first && retryButton}
-            {view.override && (
-              <Button
-                size="sm"
-                disabled={override.isPending}
-                onClick={() => override.mutate()}
-              >
-                <PlayIcon />
-                Start past the limit
-              </Button>
-            )}
-            {!retry?.first && retryButton}
-          </div>
-        )}
-      </div>
-      {error !== null && (
-        <p
-          role="alert"
-          className="px-4 pb-3 text-xs leading-5 text-destructive"
-        >
-          {error}
-        </p>
-      )}
-    </section>
-  )
-}
-
-/** The fix card as the last step of the timeline. */
-export function FixStep(props: React.ComponentProps<typeof FixCard>) {
-  return (
-    <ChainOfThoughtStep icon={<WrenchIcon />}>
-      <FixCard {...props} />
-    </ChainOfThoughtStep>
-  )
-}
-
 /**
  * True when the failed step is a tool call and the cause is in the tool or
  * in GitHub: the row of the call is then the failed call.
@@ -425,55 +172,189 @@ export function toolIsFailedCall(
   return stepKind === "tool" && (layer === "tool" || layer === "github")
 }
 
-/** The facts of a typed cause under the row of the failed tool call. */
-export function ToolCause({
-  failure,
-  step,
-}: {
-  failure: FailureContext
-  step: number
-}) {
-  const view = useFailedCauseView(failure, step)
-  if (view === null) return null
-  return <ToolCauseFacts view={view} raw={rawTexts(failure)} />
+/** "The run stopped at step 4", or "The run did not start". */
+export function stoppedTitle(step: number | null): string {
+  return step === null
+    ? "The run did not start"
+    : `The run stopped at step ${step}`
 }
 
-/**
- * The end of the timeline of a failed run with a typed cause: the failed
- * call, unless the row of a tool call is the failed call, then the fix card.
- */
-export function CauseSteps({
-  failure,
-  step,
-  callRow,
-  anchorRef,
+/** The facts, the limit records and the other raw texts of a cause. */
+function CauseDetails({
+  view,
+  raw,
+  tone,
 }: {
-  failure: FailureContext
-  step: number | null
-  /** False when the row of the failed tool call stands for the call. */
-  callRow: boolean
-  anchorRef?: AnchorRef
+  view: CauseView
+  raw: RawText[]
+  tone: EndTone
 }) {
-  const view = useFailedCauseView(failure, step)
-  if (view === null) return null
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-muted-foreground">{view.say}</p>
+      <LimitMeters meters={view.meters} tone={tone} />
+      <CauseFacts facts={view.facts} />
+      {raw.map((entry) => (
+        <figure key={entry.source} className="flex flex-col gap-1">
+          <figcaption className="text-xs text-muted-foreground">
+            {entry.source}
+          </figcaption>
+          <PaneCode text={entry.text} />
+        </figure>
+      ))}
+    </div>
+  )
+}
+
+/** The retry buttons of a cause: from the start, then from the step. */
+function RetryButtons({
+  view,
+  step,
+}: {
+  view: CauseView
+  step: number | null
+}) {
+  const controls = useRunControls()
+  const busy = controls.retrying !== null
+  const { retry } = view
+  if (retry === null) return null
+  if (retry.from === "start" || step === null) {
+    return (
+      <Button size="sm" disabled={busy} onClick={() => controls.retry("start")}>
+        <RotateCcwIcon />
+        {retry.label}
+      </Button>
+    )
+  }
   return (
     <>
-      {callRow && <FailedCallStep view={view} raw={rawTexts(failure)} />}
-      <FixStep
-        view={view}
-        tone="failed"
-        runId={failure.runId}
-        anchorRef={anchorRef}
-      />
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => controls.retry("start")}
+      >
+        Retry from the start
+      </Button>
+      <Button size="sm" disabled={busy} onClick={() => controls.retry("step")}>
+        <RotateCcwIcon />
+        Retry from step {step}
+      </Button>
     </>
   )
 }
 
 /**
- * A run with a typed cause whose failure no turn holds: the failed call in a
- * timeline of its own, then the fix card. A run that failed before its first
- * step has no failed step. A failed step that no turn shows, such as a step
- * of a subagent, keeps its number, so the retry can go on from it.
+ * Custom: the one card of a failed run with a typed cause. It says where
+ * the run stopped, the error once and what to do. The input and the facts
+ * stay closed. The footer offers the retry that can pass.
+ */
+export function CauseCard({
+  failure,
+  step,
+  call,
+  anchorRef,
+}: {
+  failure: FailureContext
+  step: number | null
+  /** The failed call, for its name and its input. Null when none ran. */
+  call: StreamStep | null
+  anchorRef?: AnchorRef
+}) {
+  const controls = useRunControls()
+  const view = useFailedCauseView(failure, step)
+  if (view === null) return null
+  const [first, ...rest] = rawTexts(failure)
+  const atTool = call !== null && toolIsFailedCall(failure, call.kind)
+  const input = call === null ? null : inputText(call)
+  return (
+    <EndCard
+      slot="fix-card"
+      data-class={view.class}
+      tone="failed"
+      icon={<CircleXIcon />}
+      title={stoppedTitle(step)}
+      subtitle={
+        atTool ? (
+          <>
+            <code className="font-mono text-xs text-foreground">
+              {call.toolName ?? view.callName}
+            </code>{" "}
+            failed, so the agent could not go on.
+          </>
+        ) : (
+          view.title
+        )
+      }
+      error={first?.text ?? null}
+      fix={view.fix}
+      panes={[
+        ...(input === null
+          ? []
+          : [{ label: "Input", body: <PaneCode text={input} /> }]),
+        {
+          label: "Details",
+          body: <CauseDetails view={view} raw={rest} tone="failed" />,
+        },
+      ]}
+      note={view.note}
+      buttons={<RetryButtons view={view} step={step} />}
+      anchorRef={anchorRef}
+      alert={controls.retryError}
+    />
+  )
+}
+
+/**
+ * Custom: a queued run that a limit holds, in amber: nothing failed. It
+ * says when the run starts, and offers "Start past the limit" for a budget
+ * limit.
+ */
+export function HoldCard({ view, runId }: { view: CauseView; runId: string }) {
+  const override = useBudgetOverride(runId)
+  return (
+    <EndCard
+      slot="hold-card"
+      data-class={view.class}
+      tone="held"
+      icon={<ClockIcon />}
+      title={view.title}
+      subtitle={view.say}
+      fix={view.fix}
+      panes={[
+        {
+          label: "Details",
+          body: <CauseDetails view={view} raw={[]} tone="held" />,
+        },
+      ]}
+      note={view.note}
+      buttons={
+        view.override && (
+          <Button
+            size="sm"
+            disabled={override.isPending}
+            onClick={() => override.mutate()}
+          >
+            <PlayIcon />
+            Start past the limit
+          </Button>
+        )
+      }
+      alert={override.error === null ? null : override.error.message}
+    >
+      {view.meters.length > 0 && (
+        <EndPart>
+          <LimitMeters meters={view.meters} tone="held" />
+        </EndPart>
+      )}
+    </EndCard>
+  )
+}
+
+/**
+ * A run with a typed cause whose failure no turn holds: a run that failed
+ * before its first step, or at a step that no turn shows, such as a step
+ * of a subagent. That step keeps its number, so the retry can go on from it.
  */
 export function StartFailure({
   failure,
@@ -482,24 +363,14 @@ export function StartFailure({
   failure: FailureContext
   anchorRef?: AnchorRef
 }) {
-  const { step } = failure.failure
   return (
     <Message from="assistant" data-slot="agent-message">
-      <ChainOfThought defaultOpen>
-        <ChainOfThoughtHeader>
-          {step === null ? "Did not start" : `Failed at step ${step}`}
-        </ChainOfThoughtHeader>
-        <ChainOfThoughtContent>
-          <ChainOfThoughtSteps>
-            <CauseSteps
-              failure={failure}
-              step={step}
-              callRow
-              anchorRef={anchorRef}
-            />
-          </ChainOfThoughtSteps>
-        </ChainOfThoughtContent>
-      </ChainOfThought>
+      <CauseCard
+        failure={failure}
+        step={failure.failure.step}
+        call={null}
+        anchorRef={anchorRef}
+      />
     </Message>
   )
 }

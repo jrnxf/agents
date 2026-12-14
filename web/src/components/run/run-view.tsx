@@ -8,12 +8,7 @@ import {
   type Connection,
   type RunView as RunStream,
 } from "@jrnxf/agents/chat/client"
-import {
-  ExternalLinkIcon,
-  PencilIcon,
-  RotateCcwIcon,
-  SquareIcon,
-} from "lucide-react"
+import { ExternalLinkIcon, PencilIcon, RotateCcwIcon } from "lucide-react"
 import * as React from "react"
 
 import { SandboxChip, sandboxOf } from "./chat-parts"
@@ -31,6 +26,7 @@ import {
   useLeftView,
   type PinnedTarget,
 } from "./pinned-bar"
+import { endsWithMark, ReplyActions, RunEnd } from "./reply-actions"
 import { ResultLinkButton } from "./result-link"
 import { RunDetailsPanel, RunFactsTrigger } from "./run-details"
 import { RunTranscript } from "./run-transcript"
@@ -43,12 +39,12 @@ import {
 } from "@/api/chat"
 import { ApiRequestError } from "@/api/client"
 import { failureOf, failureView } from "@/api/failure"
-import { useCancelRun } from "@/api/queries"
 import {
   buildTranscript,
   headLine,
   runStateOf,
   runTurns,
+  type TranscriptItem,
 } from "@/api/transcript"
 import { type ResultLink, resultLink, runStatusOf } from "@/api/view"
 import {
@@ -119,6 +115,14 @@ function handoffOffer(run: ApiRun, state: ApiRunState): HandoffOffer | null {
   return offerOfRun({ ...run, state })
 }
 
+/** The pull request of the chat: the last one that a run opened. */
+function pullRequestOf(
+  items: readonly TranscriptItem[],
+): { url: string; number: number } | null {
+  const item = items.findLast((one) => one.type === "pr")
+  return item?.type === "pr" ? item.pr : null
+}
+
 /**
  * The run header: the state, the title over a line of facts, and the
  * actions. The facts line opens a panel with every fact of the run.
@@ -132,6 +136,7 @@ function RunHeader({
   now,
   followUp,
   docked,
+  pullRequest,
 }: {
   run: ApiRun
   /** The title of the thread: the same in every state and every run. */
@@ -143,11 +148,18 @@ function RunHeader({
   followUp: boolean
   /** The phone dock shows the hand-off and the result link instead. */
   docked: boolean
+  /** The pull request of the chat, for the pill beside the title. */
+  pullRequest: { url: string; number: number } | null
 }) {
   const context = contextTokens(view.steps)
-  const cancel = useCancelRun(run.id)
   const head = headLine({ run, view, model, now })
   const link = state === "succeeded" ? resultLink(run.resultUrl) : null
+  // A pull request shows as a pill beside the title, not as a button.
+  const prLink = link !== null && link.chip !== "Link" ? link : null
+  const pr =
+    pullRequest !== null
+      ? { url: pullRequest.url, chip: `PR #${pullRequest.number}` }
+      : prLink
   const live = state === "running" || state === "waiting"
   const sandbox = sandboxOf(
     run,
@@ -175,12 +187,27 @@ function RunHeader({
           <div className="min-w-0 flex-1">
             {/* A phone wraps a long title to two lines, as it has no hover
                 to show the rest. */}
-            <h1
-              title={title}
-              className="line-clamp-2 text-sm leading-6 font-semibold tracking-tight text-foreground md:line-clamp-1"
-            >
-              {title}
-            </h1>
+            <div className="flex min-w-0 items-start gap-2">
+              <h1
+                title={title}
+                className="line-clamp-2 min-w-0 text-sm leading-6 font-semibold tracking-tight text-foreground md:line-clamp-1"
+              >
+                {title}
+              </h1>
+              {pr !== null && (
+                <a
+                  href={pr.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  data-slot="pr-pill"
+                  className="mt-0.5 inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border px-2 text-xs font-medium text-foreground outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <span aria-hidden className="size-1.5 rounded-full bg-pass" />
+                  {pr.chip}
+                  <span className="sr-only">, opens in a new tab</span>
+                </a>
+              )}
+            </div>
             <RunFactsTrigger run={run} head={head} />
           </div>
           <div className="flex shrink-0 items-center gap-1 pt-0.5">
@@ -194,17 +221,6 @@ function RunHeader({
                 memory={run.workspace?.memory ?? null}
               />
             )}
-            {live && (
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={cancel.isPending}
-                onClick={() => cancel.mutate()}
-              >
-                <SquareIcon className="size-2.5 fill-current" />
-                Cancel<span className="max-md:sr-only"> run</span>
-              </Button>
-            )}
             {offer !== null && (
               <HandoffButton
                 offer={offer}
@@ -214,7 +230,7 @@ function RunHeader({
             {takenBy !== null && (
               <HandedOff takenBy={takenBy} className="h-6 px-1" />
             )}
-            {link !== null && (
+            {link !== null && prLink === null && (
               // A narrow header keeps the icon alone, so a phone keeps the
               // link when the composer takes the place of the dock.
               <a
@@ -545,6 +561,7 @@ function RunViewInner({
           now={now}
           followUp={followUp}
           docked={docked}
+          pullRequest={pullRequestOf(items)}
         />
         <CallSheetProvider turns={turns}>
           <div className="relative flex min-h-0 flex-1 flex-col">
@@ -559,9 +576,19 @@ function RunViewInner({
               active={live}
               registerAnchor={register}
               tail={
-                state === "queued" &&
-                run.hold !== null && <HoldBlock run={run} />
+                state === "queued" && run.hold !== null ? (
+                  <HoldBlock run={run} />
+                ) : (
+                  endsWithMark(run) && (
+                    <RunEnd
+                      run={run}
+                      lead={headLine({ run, view, model, now }).lead}
+                      start={start}
+                    />
+                  )
+                )
               }
+              actions={<ReplyActions run={run} start={start} docked={docked} />}
               outgoing={outgoing}
               className={cn("min-h-0 flex-1", docked && "max-md:pb-24")}
             />
