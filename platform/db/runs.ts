@@ -190,6 +190,8 @@ export type RunRecord = {
   handoff: StoredHandoff | null
   /** The run whose handoff the owner started this run from (M4 6.16). */
   handoffFrom: string | null
+  /** When the owner dismissed the handoff offer (findings spec 5.9). */
+  handoffDismissedAt: Date | null
   failedStep: number | null
   failureMessage: string | null
   /** Null for a run that is not failed, or that failed before the kind was kept. */
@@ -253,7 +255,7 @@ export class RunNotInStateError extends Error {
 
 type RunRow = typeof runs.$inferSelect
 
-function toRun(row: RunRow): RunRecord {
+export function toRun(row: RunRow): RunRecord {
   if (!isRunState(row.state)) {
     throw new Error(`The run ${row.id} has an unknown state "${row.state}".`)
   }
@@ -292,6 +294,7 @@ function toRun(row: RunRow): RunRecord {
         ? null
         : { task: row.handoffTask, repository: row.handoffRepository },
     handoffFrom: row.handoffFrom,
+    handoffDismissedAt: row.handoffDismissedAt,
     failedStep: row.failedStep,
     failureMessage: row.failureMessage,
     failureKind: row.failureKind as FailureKind | null,

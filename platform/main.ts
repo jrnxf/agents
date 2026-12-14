@@ -31,6 +31,7 @@ import {
 } from "./db/ticket-changes"
 import { createGitHubGraphQL } from "./github/app"
 import { createGitHubClient } from "./github/app"
+import { handoffOf } from "./http/routes/run-extras"
 import { startServer, type HttpServer } from "./http/server"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import { createModelPicker } from "./model-pick/router"
@@ -300,7 +301,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
             watchers,
           })
     if (channel !== undefined) {
-      notifier = startNotifier({ source: executor, channel, log })
+      notifier = startNotifier({
+        source: executor,
+        channel,
+        log,
+        handoffOf: (run) => handoffOf(run, registry),
+      })
     }
     // The lock comes before the recovery: a second process must not resume
     // the runs that the first one runs. The recovery comes before the first

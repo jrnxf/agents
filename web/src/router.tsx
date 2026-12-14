@@ -13,6 +13,7 @@ import { feedQueryOf } from "@/api/feed-view"
 import {
   agentQuery,
   agentsQuery,
+  handoffsQuery,
   threadFeedQuery,
   machineQuery,
   queryClient,
@@ -26,6 +27,7 @@ import {
   usageQuery,
   useSuspenseRun,
 } from "@/api/queries"
+import { offerOfRun } from "@/app/handoff-dialog-state"
 import {
   HomeSkeleton,
   MachineSkeleton,
@@ -34,6 +36,7 @@ import {
   ScheduleSkeleton,
   UsageSkeleton,
 } from "@/app/skeletons"
+import { useOpenHandoffOnce } from "@/components/handoff-dialog"
 import { PageHeader, ScreenError } from "@/components/page"
 import { Shell } from "@/components/shell"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
@@ -73,6 +76,8 @@ const homeRoute = createRoute({
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
       queryClient.ensureQueryData(scheduleQuery),
+      // "Waiting for you" comes first on the page, so the page waits for it.
+      queryClient.ensureQueryData(handoffsQuery),
     ])
     await Promise.all(
       agents.agents.map((agent) =>
@@ -202,6 +207,10 @@ const agentRoute = createRoute({
 const runRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/runs/$runId",
+  // A push of a run with a handoff offer opens the page with
+  // `?handoff=open`, and the page opens the form (findings spec 5.9).
+  validateSearch: (search: Record<string, unknown>): { handoff?: "open" } =>
+    search.handoff === "open" ? { handoff: "open" } : {},
   loader: async ({ params: { runId } }) => {
     // The page loads the earlier runs of the chat itself, and waits for them
     // 3s at most, so a slow or failed one never holds the loader.
@@ -238,6 +247,12 @@ const runRoute = createRoute({
     // The loader fetched the row. One page per thread, so a follow-up swaps
     // in place, and a run of another thread gets a new page.
     const { data } = useSuspenseRun(runId)
+    const { handoff } = runRoute.useSearch()
+    const clearHandoff = React.useCallback(
+      () => void navigate({ search: {}, replace: true }),
+      [navigate],
+    )
+    useOpenHandoffOnce(handoff === "open", offerOfRun(data.run), clearHandoff)
     return <RunLinkPage key={data.run.chain} runId={runId} onMove={onMove} />
   },
 })

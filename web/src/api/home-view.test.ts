@@ -9,6 +9,7 @@ import {
   newestRuns,
   slotLabel,
   todayStats,
+  waitingRows,
 } from "./home-view"
 
 import type {
@@ -421,5 +422,43 @@ describe("todayStats", () => {
       apiRun({ number: 1, startedAt: iso(at(26, 9)) }),
     ]
     expect(todayStats(new Map([["echo", whole]]), [], 2, now).runs).toBe("1")
+  })
+})
+
+describe("Waiting for you", () => {
+  const offer = (n: number, endedAt: number) =>
+    apiRun({
+      id: `offer-${n}`,
+      number: n,
+      endedAt: iso(endedAt),
+      handoff: {
+        agentId: "builder",
+        label: "Fix it",
+        repository: null,
+        task: "Fix the test.",
+        state: "open",
+        takenBy: null,
+      },
+    })
+
+  // The bug: a run that blocks on a question of the owner drops off Home
+  // behind a week of handoff offers, and an offer stays after its 7d.
+  test("a waiting run drops off Home behind five handoff offers", () => {
+    const offers = [1, 2, 3, 4, 5].map((n) => offer(n, at(27, 9 + n)))
+    const old = offer(6, at(20, 14, 21))
+    const asking = liveRun({ id: "ask-1", state: "waiting" })
+    const { rows, more } = waitingRows(
+      [liveRun({ state: "running" }), asking],
+      [...offers, old],
+      now,
+    )
+    expect(rows.map((row) => row.id)).toEqual([
+      "ask-1",
+      "offer-5",
+      "offer-4",
+      "offer-3",
+      "offer-2",
+    ])
+    expect(more).toBe(1)
   })
 })

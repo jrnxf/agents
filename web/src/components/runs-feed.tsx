@@ -56,6 +56,7 @@ import { localDay, type ResultLink, type Run, type RunStatus } from "@/api/view"
 import { useOptionalHandoffDialog } from "@/app/handoff-dialog-state"
 import { useLive } from "@/app/live-runs"
 import { CodeSpans } from "@/components/chat/code-spans"
+import { HandedOff } from "@/components/handoff-dialog"
 import { levelLabel, ResultIcon, StatusIcon } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
@@ -715,6 +716,15 @@ function HandoffChip({ run }: { run: Run }) {
   const dialog = useOptionalHandoffDialog()
   if (dialog === null || run.handoff === undefined) return null
   const { handoff } = run
+  // A taken offer names the run that took it (findings spec 5.9).
+  if (handoff.state === "taken" && handoff.takenBy !== null) {
+    return (
+      <HandedOff
+        takenBy={handoff.takenBy}
+        className={cn(chipLook, focusRing)}
+      />
+    )
+  }
   return (
     <button
       type="button"

@@ -17,6 +17,11 @@ import {
 } from "@/components/home/fleet"
 import { sectionLabel } from "@/components/home/parts"
 import { TICKETS_BOX, type TicketsBox } from "@/components/home/tickets"
+import {
+  WAITING_SHOWN,
+  waitingGrid,
+  waitingRow,
+} from "@/components/home/waiting"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -119,6 +124,30 @@ export function TicketsSkeleton({ className }: { className?: string }) {
   )
 }
 
+/**
+ * "Waiting for you" with the rows of the last visit, or nothing when it had
+ * none, so the sections under it do not move when the page comes.
+ */
+function WaitingSkeleton() {
+  const shown = recall<number>(WAITING_SHOWN) ?? 0
+  if (shown <= 0) return null
+  return (
+    <section aria-busy>
+      <SectionLabel className={sectionLabel}>Waiting for you</SectionLabel>
+      <div className={cn(waitingGrid, "mt-1")}>
+        {Array.from({ length: Math.min(shown, 5) }, (_, row) => (
+          <div key={row} className={waitingRow}>
+            <Skeleton className="h-3 w-9" />
+            <Skeleton className="size-1.5" />
+            <Skeleton className="h-3.5 w-3/5" />
+            <Skeleton className="h-6 w-28" />
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 export function HomeSkeleton() {
   return (
     <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
@@ -130,6 +159,7 @@ export function HomeSkeleton() {
       <div className={cn(homeBody, "overflow-hidden")}>
         <div className={cn(homePanes, homeGutter)}>
           <div className="grid min-w-0 gap-y-10">
+            <WaitingSkeleton />
             {ticketsShown() && <TicketsSkeleton />}
             <section>
               <SectionLabel className={sectionLabel}>Activity</SectionLabel>

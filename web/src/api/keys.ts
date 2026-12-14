@@ -43,6 +43,8 @@ export const keys = {
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,
   reminders: ["reminders"] as const,
+  // The open handoff offers for "Waiting for you" on Home (findings 5.9).
+  handoffs: ["handoffs"] as const,
   // The lists, claims and blocker cards of the ticket loop, in one query.
   tickets: ["tickets"] as const,
   // The router's pick for one task of the start form (model pick spec 10).
