@@ -36,15 +36,19 @@ export function ConversationContent({
   children,
   label = "Conversation",
   ref,
+  viewportRef,
 }: {
   className?: string
   children: React.ReactNode
   label?: string
   /** The element that holds the messages, as tall as all of them. */
   ref?: React.Ref<HTMLDivElement>
+  /** The element that scrolls. */
+  viewportRef?: React.Ref<HTMLDivElement>
 }) {
   return (
     <MessageScrollerViewport
+      ref={viewportRef}
       aria-label={label}
       className="px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5"
     >

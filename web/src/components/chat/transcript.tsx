@@ -274,73 +274,112 @@ export type Outgoing = {
 }
 
 /**
- * Holds the height of the messages while an approval card shows, and after
- * it goes until new content fills the space. A card at the end of a
- * scrolled view made the view shorter when it went: the browser clamped the
- * scroll, and every row above moved down in one frame.
+ * Holds the height of the messages when an approval card goes, until new
+ * content fills the space. A card at the end of a scrolled view made the
+ * view shorter when it went: the browser clamped the scroll, and every row
+ * above moved down in one frame.
  *
- * The floor grows with the content while a card shows, so it already holds
- * when the card goes. It goes when the content is taller again, when the
- * owner scrolls up so far that the space under the messages is out of view,
- * or when the transcript shows another chat (`chat`).
+ * The floor follows the content while a card shows, so it already holds in
+ * the frame that the card goes. Then it goes when:
+ * - the content is as tall again,
+ * - the content gets shorter for another reason (a call closes its details),
+ * - the view changes its size (a narrower window, the phone keyboard),
+ * - the owner scrolls so far up that the space under the messages is out
+ *   of view, or to the top: the browser then has no scroll to clamp.
  */
 function useCardFloor(
-  ref: React.RefObject<HTMLDivElement | null>,
+  content: React.RefObject<HTMLDivElement | null>,
+  viewport: React.RefObject<HTMLDivElement | null>,
   card: boolean,
-  chat: string | undefined,
 ): void {
-  const floor = React.useRef(0)
   const track = React.useRef(card)
   React.useLayoutEffect(() => {
     track.current = card
   }, [card])
   React.useLayoutEffect(() => {
-    const node = ref.current
-    if (node === null) return
+    const node = content.current
+    const view = viewport.current
+    if (node === null || view === null) return
+    // The padding under the last message, read once: it is a class.
+    const pad = Number.parseFloat(getComputedStyle(node).paddingBottom) || 0
+    let floor = 0
+    // The height of the messages with no floor, and its last value after
+    // the card went (null until the first one).
+    let natural = 0
+    let since: number | null = null
+    // The bottom of the messages and the height of the view, in the scroll
+    // space of the view. The scroll handler reads only these.
+    let bottom = 0
+    let viewHeight = view.clientHeight
     const set = (px: number) => {
-      floor.current = px
+      floor = px
+      since = null
       node.style.minHeight = px === 0 ? "" : `max(100%, ${px}px)`
     }
-    set(0)
-    // Runs after layout and before paint, so a new floor holds from the
-    // frame in which the content grew.
-    const observer = new ResizeObserver(() => {
-      const height = node.offsetHeight
-      if (track.current) {
-        if (height > floor.current) set(height)
-      } else if (floor.current > 0 && height > floor.current) {
-        set(0)
+    const measure = () => {
+      // The lowest edge of the messages. The scroller keeps an empty marker
+      // after them, so the last child is not always the last message.
+      const top = node.getBoundingClientRect().top
+      let end = top
+      for (const child of node.children) {
+        end = Math.max(end, child.getBoundingClientRect().bottom)
       }
+      natural = Math.ceil(end - top + pad)
+      bottom = top - view.getBoundingClientRect().top + view.scrollTop + natural
+    }
+    const check = () => {
+      measure()
+      const height = view.clientHeight
+      const resized = height !== viewHeight
+      viewHeight = height
+      if (track.current) {
+        if (natural !== floor) set(natural)
+        return
+      }
+      if (floor === 0) return
+      if (natural >= floor) return set(0)
+      // The first change after the card went is the card itself.
+      if (since === null) {
+        since = natural
+        return
+      }
+      if (natural < since || resized) return set(0)
+      since = natural
+    }
+    // Runs after layout and before paint, so a new floor holds from the
+    // frame in which the content changed.
+    const observer = new ResizeObserver(check)
+    const watch = (element: Element) => observer.observe(element)
+    watch(node)
+    watch(view)
+    for (const child of node.children) watch(child)
+    // A message that comes or goes. The floor holds the size of the
+    // content, so a message that goes resizes nothing: check it here.
+    const children = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const added of record.addedNodes) {
+          if (added instanceof Element) watch(added)
+        }
+        for (const removed of record.removedNodes) {
+          if (removed instanceof Element) observer.unobserve(removed)
+        }
+      }
+      check()
     })
-    observer.observe(node)
-    // The scroll view: the nearest parent that scrolls.
-    let scroller = node.parentElement
-    while (
-      scroller !== null &&
-      !/auto|scroll/.test(getComputedStyle(scroller).overflowY)
-    ) {
-      scroller = scroller.parentElement
-    }
-    // The floor can go with no move when the bottom of the view is inside
-    // the messages, or when the view is at the top: the browser then has no
-    // scroll to clamp.
+    children.observe(node, { childList: true })
     const onScroll = () => {
-      const last = node.lastElementChild
-      if (track.current || floor.current === 0) return
-      if (scroller === null || last === null) return
-      const pad = Number.parseFloat(getComputedStyle(node).paddingBottom)
-      const bottom = last.getBoundingClientRect().bottom + pad
-      const inside = bottom >= scroller.getBoundingClientRect().bottom
-      if (inside || scroller.scrollTop === 0) set(0)
+      if (track.current || floor === 0) return
+      const inside = bottom >= view.scrollTop + viewHeight
+      if (inside || view.scrollTop === 0) set(0)
     }
-    scroller?.addEventListener("scroll", onScroll, { passive: true })
+    view.addEventListener("scroll", onScroll, { passive: true })
     return () => {
       observer.disconnect()
-      scroller?.removeEventListener("scroll", onScroll)
+      children.disconnect()
+      view.removeEventListener("scroll", onScroll)
       set(0)
     }
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- another chat starts with no floor, so a new chat must run the effect again
-  }, [ref, chat])
+  }, [content, viewport])
 }
 
 /**
@@ -402,7 +441,8 @@ export function Transcript<I extends ChatItem>({
   className?: string
 }) {
   const content = React.useRef<HTMLDivElement>(null)
-  useCardFloor(content, cards.size > 0, items[0]?.id)
+  const viewport = React.useRef<HTMLDivElement>(null)
+  useCardFloor(content, viewport, cards.size > 0)
   const grouped = rowsOf(items)
   // The next turn joins the last reply of this run, even when the pull
   // request card of the run sits after it. A message of the owner after
@@ -429,7 +469,7 @@ export function Transcript<I extends ChatItem>({
       : undefined
   return (
     <Conversation className={cn("@container/tr", className)}>
-      <ConversationContent ref={content} label={label}>
+      <ConversationContent ref={content} viewportRef={viewport} label={label}>
         {rows.map((row) => (
           <ConversationItem key={row.id} id={row.id}>
             {row.type === "item" ? (

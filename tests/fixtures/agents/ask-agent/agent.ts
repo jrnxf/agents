@@ -70,6 +70,9 @@ const readNote = defineTool({
   },
 })
 
+/** The tools of the recordings defer-allow, ask-two and ask-three. */
+export const askTools = [addEvent, readNote, saveNote, sendMail]
+
 export default defineAgent({
   id: "ask-agent",
   description: "An agent for the approval tests. Its write tools ask first.",
@@ -79,7 +82,7 @@ export default defineAgent({
   // The input changes nothing here. The fake service of the browser tests
   // reads it to pick the recording that a run plays.
   triggers: [manual({ input: { label: "Recording", required: false } })],
-  tools: [addEvent, readNote, saveNote, sendMail],
+  tools: askTools,
   limits: { maxTurns: 6 },
   title: () => "Ask agent",
   prompt: () =>

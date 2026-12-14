@@ -10,7 +10,8 @@ import { expect, test, type APIRequestContext } from "@playwright/test"
 //
 // The bug it guards: around an approval, the run page flashes a state for a
 // frame or two, or the rows jump, so the owner reads a state that was never
-// true.
+// true. A deny of a budget approval ends the run, so the page must not say
+// "Running" on the way to "Cancelled".
 // Value score (docs/testing.md): 70. Approve and deny are core controls of a
 // run, and no unit test sees what the page paints frame by frame.
 // e2e/live-states.spec.ts plays only live-run, which has no approval.
@@ -35,14 +36,14 @@ type Frame = {
   head: string | null
   /** The header shows a cost. */
   cost: boolean
-  /** The left edge of the fact after the cost: the agent and run number. */
-  agentX: number | null
   /** The placeholder of the composer. */
   placeholder: string | null
   /** An approval card shows. */
   card: boolean
-  /** Each visible call row: its step, its text and its top edge. */
-  rows: { step: string; text: string; y: number }[]
+  /** Each visible call row: its step and its text. */
+  rows: { step: string; text: string }[]
+  /** How far the transcript is scrolled. */
+  scroll: number | null
 }
 
 // Runs in the page before its own scripts. A MutationObserver marks the page
@@ -65,14 +66,12 @@ function watchWaitingState(): void {
     const view = document.querySelector<HTMLElement>("[data-slot=run-view]")
     const facts = document.querySelector("[data-slot=run-facts]")
     const cost = facts?.querySelector("[data-slot=run-cost]") ?? null
-    // The agent fact is the last one: the innermost span that ends in "#N".
-    const agent = [...(facts?.querySelectorAll("span") ?? [])].findLast(
-      (span) => /#\d+$/.test(words(span.textContent ?? "")),
-    )
     const field = document.querySelector<HTMLTextAreaElement>(
       "[data-slot=composer-area] textarea",
     )
-    const transcript = document.querySelector('[aria-label="Run transcript"]')
+    const transcript = document.querySelector<HTMLElement>(
+      '[aria-label="Run transcript"]',
+    )
     const rows: Frame["rows"] = []
     for (const row of transcript?.querySelectorAll<HTMLElement>(
       "[data-slot=step]",
@@ -81,7 +80,6 @@ function watchWaitingState(): void {
       rows.push({
         step: row.dataset.step ?? "",
         text: words(row.textContent ?? ""),
-        y: Math.round(row.getBoundingClientRect().top),
       })
     }
     return {
@@ -89,15 +87,12 @@ function watchWaitingState(): void {
       state: view?.dataset.runState ?? null,
       head: facts?.querySelector("[data-slot=run-state]")?.textContent ?? null,
       cost: cost !== null,
-      agentX:
-        agent === undefined
-          ? null
-          : Math.round(agent.getBoundingClientRect().left),
       placeholder: field?.placeholder ?? null,
       card: [...document.querySelectorAll("[data-slot=approval-card]")].some(
         visible,
       ),
       rows,
+      scroll: transcript === null ? null : Math.round(transcript.scrollTop),
     }
   }
   const tick = (at: number) => {
@@ -159,13 +154,17 @@ function beforeAnswer(
     const value = pick(frame)
     if (values.at(-1)?.value !== value) values.push({ value, from: frame.at })
   }
-  if (values.length > 2) {
+  // The first value may have shown before the first frame: on a slow load
+  // the page paints late, and its first state ("Queued", or the start of
+  // "Running") is true but short. It counts as neither a change nor a flash.
+  const counted = values.slice(1)
+  if (counted.length > 2) {
     found.push(
-      `${name} changed ${values.length - 1} times before the answer: ${values.map((v) => JSON.stringify(v.value)).join(" -> ")}`,
+      `${name} changed ${counted.length - 1} times before the answer: ${values.map((v) => JSON.stringify(v.value)).join(" -> ")}`,
     )
   }
-  for (const [index, { value, from }] of values.entries()) {
-    const next = values[index + 1]
+  for (const [index, { value, from }] of counted.entries()) {
+    const next = counted[index + 1]
     if (next !== undefined && next.from - from < fixationMs) {
       found.push(
         `${name} showed ${JSON.stringify(value)} for ${ms(next.from - from)}`,
@@ -237,8 +236,11 @@ function shortRowStates(run: Run): string[] {
   return found
 }
 
-/** No call row moves in the frame that the approval card goes. */
-function rowsMoveWithCard(run: Run): string[] {
+/**
+ * The transcript keeps its scroll in the frame that the approval card goes.
+ * A view that got shorter clamped the scroll, and every row moved down.
+ */
+function scrollWithCard(run: Run): string[] {
   const found: string[] = []
   let seen = false
   for (const [index, frame] of run.frames.entries()) {
@@ -246,13 +248,10 @@ function rowsMoveWithCard(run: Run): string[] {
     if (before === undefined) continue
     seen ||= frame.card
     if (!(before.card && !frame.card)) continue
-    for (const row of frame.rows) {
-      const was = before.rows.find((one) => one.step === row.step)
-      if (was !== undefined && was.y !== row.y) {
-        found.push(
-          `step ${row.step} moved ${row.y - was.y}px when the card went`,
-        )
-      }
+    if (before.scroll !== frame.scroll) {
+      found.push(
+        `the transcript scrolled from ${before.scroll} to ${frame.scroll} when the card went`,
+      )
     }
   }
   return seen ? found : ["no approval card showed"]
@@ -266,20 +265,50 @@ function costPopsIn(run: Run): string[] {
   const live = run.frames.filter((frame) => frame.head !== null)
   const late = live.findIndex((frame) => frame.cost)
   if (late === 0) return []
-  const before = live[late - 1]
   const after = live[late]
-  if (late === -1 || before === undefined || after === undefined) {
-    return ["the header showed no cost"]
-  }
+  if (late === -1 || after === undefined) return ["the header showed no cost"]
   return [
-    `the cost showed ${ms(after.at - (live[0]?.at ?? 0))} after the header, and the agent fact moved from x ${before.agentX} to x ${after.agentX}`,
+    `the cost showed ${ms(after.at - (live[0]?.at ?? 0))} after the header`,
   ]
 }
 
-async function startRun(request: APIRequestContext): Promise<string> {
+/**
+ * After the deny of a budget approval the service cancels the run. The
+ * header and the composer never say that it runs.
+ */
+function runsAfterDeny(run: Run): string[] {
+  const after = run.frames.filter((frame) => frame.at >= run.clickAt)
+  const running = after.find(
+    (frame) => frame.head === "Running" || frame.state === "running",
+  )
+  return running === undefined
+    ? []
+    : [
+        `the header said ${JSON.stringify(running.head)} at ${ms(running.at - run.clickAt)} after the deny`,
+      ]
+}
+
+type Flow = {
+  name: string
+  agentId: string
+  input?: string
+  button: "Approve" | "Deny"
+  /** How long the owner reads the card before the answer. */
+  readMs: number
+  /** The state the run ends in. */
+  end: "succeeded" | "cancelled"
+}
+
+async function startRun(
+  request: APIRequestContext,
+  flow: Pick<Flow, "agentId" | "input">,
+): Promise<string> {
   // The service accepts a state change only with its own Origin.
   const response = await request.post("/api/runs", {
-    data: { agentId: "ask-agent" },
+    data: {
+      agentId: flow.agentId,
+      ...(flow.input === undefined ? {} : { input: flow.input }),
+    },
     headers: { origin },
   })
   expect(response.status()).toBe(201)
@@ -287,12 +316,61 @@ async function startRun(request: APIRequestContext): Promise<string> {
   return run.id
 }
 
-const flows = [
-  { name: "approve", button: "Approve", waitMs: 500 },
-  { name: "deny", button: "Deny", waitMs: 500 },
+/**
+ * Spends past the budget of budget-agent. Its live check counts the cost of
+ * a model request only after the call of that request, so the first run of
+ * a new service asks for the call, and each run after it asks the budget.
+ */
+async function overBudget(request: APIRequestContext): Promise<void> {
+  const runId = await startRun(request, { agentId: "budget-agent" })
+  await expect
+    .poll(async () => {
+      const response = await request.get(`/api/runs/${runId}`)
+      const { run } = (await response.json()) as { run: { state: string } }
+      return run.state
+    })
+    .toBe("waiting")
+  const cancel = await request.post(`/api/runs/${runId}/cancel`, {
+    headers: { origin },
+  })
+  expect(cancel.ok()).toBe(true)
+}
+
+// The ask runs play at the pace of the real recording (input "paced").
+const flows: Flow[] = [
+  {
+    name: "approve",
+    agentId: "ask-agent",
+    input: "paced",
+    button: "Approve",
+    readMs: 500,
+    end: "succeeded",
+  },
+  {
+    name: "deny",
+    agentId: "ask-agent",
+    input: "paced",
+    button: "Deny",
+    readMs: 500,
+    end: "succeeded",
+  },
   // The owner answers as soon as the buttons take a click.
-  { name: "fast approve", button: "Approve", waitMs: 0 },
-] as const
+  {
+    name: "fast approve",
+    agentId: "ask-agent",
+    input: "paced",
+    button: "Approve",
+    readMs: 0,
+    end: "succeeded",
+  },
+  {
+    name: "budget deny",
+    agentId: "budget-agent",
+    button: "Deny",
+    readMs: 500,
+    end: "cancelled",
+  },
+]
 
 for (const flow of flows) {
   test(`${flow.name}: the page goes to the waiting state and back in one step`, async ({
@@ -300,19 +378,29 @@ for (const flow of flows) {
     request,
   }) => {
     await page.addInitScript(watchWaitingState)
-    const runId = await startRun(request)
+    if (flow.agentId === "budget-agent") await overBudget(request)
+    const runId = await startRun(request, flow)
     await page.goto(`/runs/${runId}`)
     const view = page.locator("[data-slot=run-view]")
     await expect(view).toHaveAttribute("data-run-state", "waiting")
-    const button = page
-      .locator("[data-slot=approval-card]")
-      .getByRole("button", { name: flow.button, exact: true })
+    const card = page.locator("[data-slot=approval-card]")
+    if (flow.agentId === "budget-agent") {
+      await expect(card).toContainText("budget")
+    }
+    const button = card.getByRole("button", { name: flow.button, exact: true })
     await expect(button).toBeEnabled()
-    // The owner reads the card before the answer, as a person does.
-    if (flow.waitMs > 0) await page.waitForTimeout(flow.waitMs)
+    // The owner reads the card before the answer, as a person does: the
+    // card has shown for that long.
+    if (flow.readMs > 0) {
+      await page.waitForFunction((readMs) => {
+        const frames = Reflect.get(window, "waitFrames") as Frame[]
+        const shown = frames.find((frame) => frame.card)
+        return shown !== undefined && performance.now() - shown.at >= readMs
+      }, flow.readMs)
+    }
     const clickAt = await page.evaluate(() => performance.now())
     await button.click()
-    await expect(view).toHaveAttribute("data-run-state", "succeeded")
+    await expect(view).toHaveAttribute("data-run-state", flow.end)
     const frames = await page.evaluate(
       () => Reflect.get(window, "waitFrames") as Frame[],
     )
@@ -326,14 +414,20 @@ for (const flow of flows) {
         ])
         .toEqual([])
     })
-    await test.step("the answer changes the header, the composer and the row in one frame", () => {
-      expect.soft(answerStep(run)).toEqual([])
-    })
-    await test.step("no call row state shows for less than one fixation", () => {
-      expect.soft(shortRowStates(run)).toEqual([])
-    })
-    await test.step("no call row moves when the card goes", () => {
-      expect.soft(rowsMoveWithCard(run)).toEqual([])
+    if (flow.end === "cancelled") {
+      await test.step("the page never says that the run runs after the deny", () => {
+        expect.soft(runsAfterDeny(run)).toEqual([])
+      })
+    } else {
+      await test.step("the answer changes the header, the composer and the row in one frame", () => {
+        expect.soft(answerStep(run)).toEqual([])
+      })
+      await test.step("no call row state shows for less than one fixation", () => {
+        expect.soft(shortRowStates(run)).toEqual([])
+      })
+    }
+    await test.step("the transcript keeps its scroll when the card goes", () => {
+      expect.soft(scrollWithCard(run)).toEqual([])
     })
     await test.step("the cost does not pop in", () => {
       expect.soft(costPopsIn(run)).toEqual([])

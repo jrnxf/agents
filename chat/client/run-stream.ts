@@ -292,6 +292,13 @@ export type RunView = {
    */
   waits: { from: number; to: number | null }[]
   /**
+   * True from the last answer of a wait to the next `run.start` or wait.
+   * The state is then `running` before the service starts the resume, so
+   * the page changes with the answer. A replay that ends here means the
+   * resume did not start yet (session-stream.ts).
+   */
+  resumeAsked: boolean
+  /**
    * The clock of the service less the clock of the browser, from the clock
    * frame of the newest connection. A clock that runs now counts to
    * `Date.now() + clockOffsetMs`. A time between two events needs none: both
@@ -331,6 +338,7 @@ export function initialRunView(): RunView {
     backgroundAgents: 0,
     resultEnded: false,
     waits: [],
+    resumeAsked: false,
     clockOffsetMs: 0,
   }
 }
@@ -570,6 +578,7 @@ function applyStored(
         steps,
         waits,
         state: "running",
+        resumeAsked: false,
         model: event.model,
         startedAt: view.startedAt ?? at,
         // A new `claude` has no subagent of the last one. A stream that the
@@ -665,14 +674,14 @@ function applyStored(
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       // The stored approval can come first after a reload. Keep it.
       if (view.steps[index]?.approval != null) {
-        return { ...view, state: "waiting" }
+        return { ...view, state: "waiting", resumeAsked: false }
       }
       // The approval holds the call, so its time bar waits for the resume.
       const patched = patchStep(view, index, {
         callStartedAt: null,
         approvalRequested: true,
       })
-      return { ...patched, state: "waiting" }
+      return { ...patched, state: "waiting", resumeAsked: false }
     }
     case "approval": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
@@ -696,7 +705,7 @@ function applyStored(
           changes: event.changes ?? null,
         },
       })
-      return { ...patched, state: "waiting" }
+      return { ...patched, state: "waiting", resumeAsked: false }
     }
     case "approval.update": {
       const index = view.steps.findIndex((s) => s.approval?.id === event.id)
@@ -712,17 +721,23 @@ function applyStored(
       // run.start of the resume comes tens of milliseconds later, so the
       // header and the composer change in the same frame as the call row,
       // not one or two frames after it.
-      // A budget approval has no call row, and the service may cancel the
-      // run on its answer, so only the answer of a call ends the wait here.
+      // The service cancels the run instead when the owner denied a budget
+      // approval of the wait (budgetDenied). A budget approval sits on the
+      // row of the call that asked, so the row alone does not tell.
       const answered =
         current != null &&
         view.state === "waiting" &&
-        !patched.steps.some((s) => s.approval?.state === "pending")
+        !patched.steps.some(
+          (s) =>
+            s.approval?.state === "pending" ||
+            (s.approval?.toolName === "budget" &&
+              s.approval.state === "denied"),
+        )
       // An answer takes the notes that came before it, as the server does.
       return {
         ...patched,
         notes: [],
-        ...(answered ? { state: "running" as const } : {}),
+        ...(answered ? { state: "running" as const, resumeAsked: true } : {}),
       }
     }
     case "step.usage": {
