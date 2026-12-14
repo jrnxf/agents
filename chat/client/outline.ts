@@ -731,7 +731,13 @@ export function buildOutline(input: OutlineInput): Outline {
       group,
       step,
       turn,
-      recovered: errored && !item.failed,
+      // While the run is live, the agent recovered only once a later step
+      // started. Before that, the error can still end the run, so the line
+      // would say "recovered" for a few frames before the failure shows.
+      recovered:
+        errored &&
+        !item.failed &&
+        (!live || allSteps.some((s) => s.step > step.step)),
       waitedMs:
         step.approval === null
           ? 0

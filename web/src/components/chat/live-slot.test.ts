@@ -6,7 +6,7 @@ import {
 } from "@jrnxf/agents/chat/client"
 import { describe, expect, test } from "bun:test"
 
-import { pickSlot, type SlotPick } from "./live-slot"
+import { emptySlot, pickSlot, type SlotPick, type SlotState } from "./live-slot"
 import { FLIP_BACK_HOLD_MS, MIN_DISPLAY_MS } from "./live-timing"
 
 /**
@@ -90,12 +90,17 @@ function play(
   thinking: (t: number) => number | null,
   until: number,
 ) {
-  const frames: { t: number; pick: SlotPick; counted: number }[] = []
-  let prev: SlotPick = null
+  const frames: {
+    t: number
+    pick: SlotPick
+    pinned: ReadonlySet<number>
+    counted: number
+  }[] = []
+  let prev: SlotState = emptySlot
   for (let t = 0; t <= until; t += 16) {
     const section = sectionAt(calls, t)
     const since = thinking(t)
-    const { pick } = pickSlot({
+    const { state, pinned } = pickSlot({
       calls: (section?.entries ?? []).flatMap((e) =>
         e.kind === "call" ? [e.call] : [],
       ),
@@ -103,8 +108,13 @@ function play(
       prev,
       now: t,
     })
-    frames.push({ t, pick, counted: section?.calls.length ?? 0 })
-    prev = pick
+    frames.push({
+      t,
+      pick: state.pick,
+      pinned,
+      counted: section?.calls.length ?? 0,
+    })
+    prev = state
   }
   return frames
 }
@@ -166,5 +176,31 @@ describe("the live slot", () => {
     expect(shown.some((f) => f.pick?.kind === "thinking")).toBe(false)
     expect(shown.every((f) => f.pick !== null)).toBe(true)
     expect(showsCall(frames.at(-1)?.pick ?? null, 2)).toBe(true)
+  })
+  test("parallel calls: each row shows for the minimum display, and a call that waits for the slot can skip it", () => {
+    // A runs. B starts while A shows, and C ends while B holds the slot.
+    const a = { step: 1, open: 0, end: 2000 }
+    const b = { step: 2, open: 500, end: 3000 }
+    const c = { step: 3, open: 1000, end: 1400 }
+    const frames = play([a, b, c], () => null, 4000)
+    const visible = (step: number) =>
+      frames.filter((f) => showsCall(f.pick, step) || f.pinned.has(step))
+    // C ended before the slot was free: it never draws.
+    expect(visible(3)).toEqual([])
+    for (const step of [1, 2]) {
+      const shown = visible(step)
+      const first = shown[0]?.t ?? 0
+      const last = shown.at(-1)?.t ?? 0
+      // One run of frames, with no gap, of at least the minimum display.
+      expect(shown.length).toBe((last - first) / 16 + 1)
+      expect(last + 16 - first).toBeGreaterThanOrEqual(MIN_DISPLAY_MS)
+    }
+    // B takes the slot only once A showed there for the minimum display.
+    const aFirst = frames.find((f) => showsCall(f.pick, 1))?.t ?? 0
+    const bFirst = frames.find((f) => showsCall(f.pick, 2))?.t ?? 0
+    expect(bFirst - aFirst).toBeGreaterThanOrEqual(MIN_DISPLAY_MS)
+    // A stays above B, and keeps its final state there after it ends.
+    const ended = frames.find((f) => f.t >= a.end + MIN_DISPLAY_MS - 16)
+    expect(ended?.pinned.has(1)).toBe(true)
   })
 })

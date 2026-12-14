@@ -33,8 +33,15 @@ import { ApprovalCard, AnswerError } from "./approval-card"
 import { opensInSheet } from "./call-sheet"
 import { ChatTool } from "./chat-tool"
 import { CopyAction } from "./copy-action"
-import { nextEdge, pickSlot, rowWindow, type SlotPick } from "./live-slot"
-import { HEADER_NUMBER_RATE_MS } from "./live-timing"
+import {
+  emptySlot,
+  nextEdge,
+  pickSlot,
+  revealAt,
+  sameState,
+  type SlotState,
+} from "./live-slot"
+import { FLIP_BACK_HOLD_MS, HEADER_NUMBER_RATE_MS } from "./live-timing"
 import { LiveDuration } from "./steps"
 import {
   ChainOfThought,
@@ -111,6 +118,26 @@ function useServiceNow(live: boolean): number {
     return () => clearInterval(timer)
   }, [live])
   return now + offset
+}
+
+/**
+ * True while the service clock is before `at`. It draws again once `at`
+ * passes. `now` is the ticking clock of the reply.
+ */
+function useBefore(at: number | null, now: number): boolean {
+  const offset = React.use(ClockOffsetContext)
+  // The browser clock of the last draw that the timer asked for.
+  const [clock, setClock] = React.useState(() => Date.now())
+  const before = at !== null && Math.max(clock + offset, now) < at
+  React.useEffect(() => {
+    if (!before || at === null) return
+    const timer = setTimeout(
+      () => setClock(Math.max(Date.now(), at - offset + 1)),
+      Math.max(0, at - offset - Date.now() + 1),
+    )
+    return () => clearTimeout(timer)
+  }, [before, at, offset])
+  return before
 }
 
 /** "4m 21s", "37s": the time of a chapter or a wait. */
@@ -288,10 +315,19 @@ export function AgentMessage({
   /** What the run made, such as its pull request, above an ended reply. */
   receipt?: React.ReactNode
 }) {
-  const { work, reply } = replyOf(turns, thinking)
-  const failed = turns.some((t) => t.failedStep !== null)
+  // A reply that ended stays the reply for the flip-back hold after the model
+  // goes back to work, as the run most often ends in that time. Else the
+  // text goes back into the work for a few frames before the end (spec 4.1).
   const live = thinking || turns.some((t) => t.turn.live)
   const now = useServiceNow(live || active)
+  const holding = useBefore(
+    thinking && thinkingSince !== null
+      ? thinkingSince + FLIP_BACK_HOLD_MS
+      : null,
+    now,
+  )
+  const { work, reply } = replyOf(turns, thinking && !holding)
+  const failed = turns.some((t) => t.failedStep !== null)
   const outline = buildOutline({ turns: work, now, live: live || active })
   // The count of the line changes at most twice a second while the run is
   // live (spec 4.1), and the final count shows at once.
@@ -310,7 +346,8 @@ export function AgentMessage({
     cards,
     between: thinking,
     since: thinkingSince,
-    live: live || active,
+    // The reply ends the slot: its text shows at once, under the work.
+    live: (live || active) && reply === null,
     serviceNow: now,
   })
   const context: Context = {
@@ -427,17 +464,23 @@ function Timeline({
 }) {
   const ids = scrollIds(outline.sections)
   const newest = slotSection(outline)
+  // A line of the model with no text yet does not draw: the slot stays in the
+  // section before it (`slotSection`), and the text most often turns into
+  // the reply.
+  const last = outline.sections.at(-1)
   const sections = (list: readonly OutlineSection[]) =>
-    list.map((section) => (
-      <Section
-        key={section.id}
-        section={section}
-        first={section === outline.sections[0]}
-        scrollTurn={ids.get(section.id)}
-        live={section === newest ? live : null}
-        context={context}
-      />
-    ))
+    list
+      .filter((section) => section === newest || section !== last)
+      .map((section) => (
+        <Section
+          key={section.id}
+          section={section}
+          first={section === outline.sections[0]}
+          scrollTurn={ids.get(section.id)}
+          live={section === newest ? live : null}
+          context={context}
+        />
+      ))
   if (newest === undefined) {
     // No step shows yet: the slot sits where the first section puts it, so
     // its place does not change when that section comes. React mounts it
@@ -739,7 +782,9 @@ function Section({
         ) : (
           <SectionLine first={first} />
         )}
-        {(folded.length > 0 || thoughts) && (
+        {/* A thought that ended while the slot thinks again names no call
+            yet, so the line waits for one. */}
+        {(folded.length > 0 || (thoughts && live?.kind !== "thinking")) && (
           <Fold section={section} calls={folded} context={context} />
         )}
         {pinned.length > 0 && (
@@ -771,22 +816,19 @@ type LiveActivity =
   | { kind: "call"; call: OutlineCall }
 
 /**
- * What the live slot and the pinned calls show now (spec 4.3). A call row
- * waits `REVEAL_MS` before it shows and stays `MIN_DISPLAY_MS` once shown;
- * the slot holds `FLIP_BACK_HOLD_MS` before it changes from a call back to
- * thinking. The states come from the times of the steps on the service
+ * What the live slot and the pinned calls show now (spec 4.3), by the rules
+ * of `pickSlot`. The states come from the times of the steps on the service
  * clock, so a reload does not start them again. A run that is not live
  * skips them: it draws the final states at once.
  *
- * A row lingers only in the slot. Once another call or a new section takes
- * the slot, the ended call folds, so the row never jumps to a pinned place.
+ * In an older section a running call pins once it revealed, and folds when
+ * it ends. A call with a card is not live work: it waits for the owner,
+ * pinned with its card.
  *
- * A call with a card is not live work: it waits for the owner, pinned with
- * its card. `between` is true while the model thinks between two steps.
- * `since` is the start of the thought of the run (`idleSince`). A thinking step
- * keeps it, so the count does not start again when the wait between steps
- * turns into a thinking step.
- * `serviceNow` is the ticking clock of the outline.
+ * `between` is true while the model thinks between two steps. `since` is the
+ * start of the thought of the run (`idleSince`). A thinking step keeps it,
+ * so the count does not start again when the wait between steps turns into
+ * a thinking step. `serviceNow` is the ticking clock of the outline.
  */
 function useLiveRows({
   outline,
@@ -807,7 +849,7 @@ function useLiveRows({
   // The browser clock of the last state change. A timer moves it at the
   // next edge of a state, so the page draws each state when it starts.
   const [clock, setClock] = React.useState(() => Date.now())
-  const [prev, setPrev] = React.useState<SlotPick>(null)
+  const [prev, setPrev] = React.useState<SlotState>(emptySlot)
   const now = Math.max(clock + offset, serviceNow)
   const newest = slotSection(outline)
   // A Bash call whose command has no text yet is not live work: the model
@@ -834,17 +876,21 @@ function useLiveRows({
         ? { since }
         : null
   const slot = live ? pickSlot({ calls, thinking, prev, now }) : null
-  const pick = slot?.pick ?? null
-  if (!samePick(pick, prev)) setPrev(pick)
-  // When each running call reveals: the only edge outside the slot.
+  const state = slot?.state ?? emptySlot
+  if (!sameState(state, prev)) setPrev(state)
+  const { pick } = state
+  const inSlot = new Set(calls.map((c) => c.step.step))
+  // When each running call of an older section reveals: the only edge
+  // outside the slot.
   const reveals = new Map(
     live
       ? outline.sections.flatMap((s) =>
           s.entries.flatMap((e) =>
             e.kind === "call" &&
+            !inSlot.has(e.call.step.step) &&
             callPhase(e.call.step) !== "finished" &&
             !writesUnseen(e.call.step)
-              ? [[e.call.step.step, rowWindow(e.call).from] as const]
+              ? [[e.call.step.step, revealAt(e.call)] as const]
               : [],
           ),
         )
@@ -869,15 +915,17 @@ function useLiveRows({
   return {
     live:
       pick?.kind === "thinking"
-        ? pick
+        ? { kind: "thinking", since: pick.since }
         : call === undefined
           ? null
           : { kind: "call", call },
-    // A running call outside the slot pins once it revealed.
-    shows: (c) =>
-      live
-        ? (reveals.get(c.step.step) ?? Infinity) <= now
-        : callPhase(c.step) !== "finished",
+    shows: (c) => {
+      if (!live) return callPhase(c.step) !== "finished"
+      if (inSlot.has(c.step.step)) {
+        return slot?.pinned.has(c.step.step) ?? false
+      }
+      return (reveals.get(c.step.step) ?? Infinity) <= now
+    },
   }
 }
 
@@ -894,12 +942,6 @@ function slotSection(outline: Outline): OutlineSection | undefined {
     newest.entries.length === 0 &&
     newest.text?.step.text === ""
   return empty ? (outline.sections.at(-2) ?? newest) : newest
-}
-
-function samePick(a: SlotPick, b: SlotPick): boolean {
-  if (a === null || b === null) return a === b
-  if (a.kind === "call") return b.kind === "call" && a.step === b.step
-  return b.kind === "thinking" && a.since === b.since
 }
 
 /**

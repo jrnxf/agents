@@ -1,26 +1,17 @@
 // The states of a tool row on the live run page (spec "a live run page that
 // does not flicker or jump", 4.3): hidden, visible, lingering, then folded
-// or kept. All times are on the service clock, so a reload of a live run
-// draws the same states and does not start them again. No React and no DOM,
-// so `bun test` covers it.
+// or kept. All times are on the service clock. No React and no DOM, so
+// `bun test` covers it.
 import { callPhase, type OutlineCall } from "@jrnxf/agents/chat/client"
 
 import { FLIP_BACK_HOLD_MS, MIN_DISPLAY_MS, REVEAL_MS } from "./live-timing"
 
 /**
- * When the row of a call is in sight: from its reveal to the end of its
- * linger. `to` is Infinity while the call runs. A window with `to <= from`
- * never draws: the call ended while its row was hidden.
+ * The first time the row of a call can show: `REVEAL_MS` after its step
+ * opened, and for a Bash call not before its command has text. A call with
+ * no open time can show at once.
  */
-export type RowWindow = { from: number; to: number }
-
-/**
- * The window of the row of a call. The row shows `REVEAL_MS` after the step
- * opened, and stays until it was in sight for `MIN_DISPLAY_MS` and the call
- * ended. A call with no start time shows at once, and one with no end time
- * folds at once, as before these states.
- */
-export function rowWindow(call: OutlineCall): RowWindow {
+export function revealAt(call: OutlineCall): number {
   const { step } = call
   const opened = step.openedAt ?? step.startedAt
   // A Bash call shows once its command has text (`writesUnseen`): from the
@@ -33,82 +24,191 @@ export function rowWindow(call: OutlineCall): RowWindow {
       : Infinity
   // With neither time, the reveal counts from the open alone.
   const shown = Number.isFinite(text) ? text : -Infinity
-  const from = opened === null ? -Infinity : Math.max(opened + REVEAL_MS, shown)
-  if (callPhase(step) !== "finished") return { from, to: Infinity }
-  const end = step.resultAt
-  if (end === null || end < from) return { from, to: from }
-  return { from, to: Math.max(end, from + MIN_DISPLAY_MS) }
+  return opened === null ? -Infinity : Math.max(opened + REVEAL_MS, shown)
 }
-
-const inSight = (window: RowWindow, now: number): boolean =>
-  window.from <= now && now < window.to
 
 /** What the live slot shows: a call by its step, thinking, or nothing. */
 export type SlotPick =
-  | { kind: "call"; step: number }
-  | { kind: "thinking"; since: number | null }
+  | { kind: "call"; step: number; at: number }
+  | { kind: "thinking"; since: number | null; at: number }
   | null
 
+/** What the slot showed, and since when each row of its section shows. */
+export type SlotState = {
+  /** `at` is when the pick took the slot. */
+  pick: SlotPick
+  /**
+   * When the row of each call of the section first showed, in the slot or
+   * pinned above it. A call that never showed is not here.
+   */
+  shown: ReadonlyMap<number, number>
+}
+
+export const emptySlot: SlotState = { pick: null, shown: new Map() }
+
+/** The same thing in the slot: a call with the same step, or thinking. */
+export function sameSlot(a: SlotPick, b: SlotPick): boolean {
+  if (a === null || b === null) return a === b
+  if (a.kind === "call") return b.kind === "call" && a.step === b.step
+  return b.kind === "thinking"
+}
+
+/** The same state: one pick from the same time, and the same rows shown. */
+export function sameState(a: SlotState, b: SlotState): boolean {
+  const pick =
+    a.pick === null || b.pick === null
+      ? a.pick === b.pick
+      : sameSlot(a.pick, b.pick) &&
+        a.pick.at === b.pick.at &&
+        (a.pick.kind === "call" ||
+          (b.pick.kind === "thinking" && a.pick.since === b.pick.since))
+  return (
+    pick &&
+    a.shown.size === b.shown.size &&
+    [...a.shown].every(([step, at]) => b.shown.get(step) === at)
+  )
+}
+
 /**
- * What the live slot shows at `now`, and the next time that can change with
- * no new event.
+ * What the live slot and the rows above it show at `now`, and the next time
+ * that can change with no new event. Each state shows for at least
+ * `MIN_DISPLAY_MS`:
  *
- * - The newest call whose row is in sight comes first.
- * - Else thinking shows, once the model thought for `FLIP_BACK_HOLD_MS`. A
- *   call that showed stays until then, so a short gap between two model
- *   requests does not flash "Thinking". In a new section, with no call to
- *   keep, thinking shows at once.
+ * - A row shows `REVEAL_MS` after its call starts. A call that ends sooner
+ *   never draws: its count goes into the fold line at once.
+ * - What took the slot, a call or thinking, keeps it for `MIN_DISPLAY_MS`. A
+ *   call that is ready in that time waits, hidden, and never draws if it ends
+ *   first.
+ * - A call that showed keeps its final state for `MIN_DISPLAY_MS` after it
+ *   ends, in the slot or in its place above it.
+ * - Then the newest running call takes the slot. An older running call shows
+ *   above it, in the place it keeps when the slot moves on.
+ * - Else thinking shows, once the model thought for `FLIP_BACK_HOLD_MS`,
+ *   and a call that ended held the slot that long after its minimum
+ *   display. In a section with no call, thinking shows at once.
  * - Else the slot keeps what it showed while a hidden call runs, or until
- *   `FLIP_BACK_HOLD_MS` after the last start or end of a call. So a fast call
- *   between two thoughts does not empty the slot for a frame.
+ *   `FLIP_BACK_HOLD_MS` after the last start or end of a call, so a fast
+ *   call between two thoughts does not empty the slot for a frame.
+ *
+ * Only the slot can empty with no wait: the caller ends it when the reply
+ * starts, so the reply text is never late and nothing above it jumps.
  *
  * `calls` are the calls of the newest section that the slot can show, in
- * order. `prev` is what the slot showed last.
+ * order. `prev` is the state of the last call.
  */
 export function pickSlot(input: {
   calls: readonly OutlineCall[]
   thinking: { since: number | null } | null
-  prev: SlotPick
+  prev: SlotState
   now: number
-}): { pick: SlotPick; wakeAt: number | null } {
+}): { state: SlotState; pinned: ReadonlySet<number>; wakeAt: number | null } {
   const { calls, thinking, prev, now } = input
-  const rows = calls.map((call) => ({ call, window: rowWindow(call) }))
-  const edges = rows.flatMap((r) => [r.window.from, r.window.to])
-  const seen = rows.filter((r) => inSight(r.window, now)).at(-1)
-  // The call that the slot showed, while it is still a call of the section.
+  const edges: number[] = []
+  const rows = calls.map((call) => {
+    const step = call.step.step
+    const end =
+      callPhase(call.step) === "finished"
+        ? (call.step.resultAt ?? -Infinity)
+        : null
+    const shownAt = prev.shown.get(step)
+    const reveal = revealAt(call)
+    if (end === null) edges.push(reveal)
+    // A row that showed before its call ended keeps its final state.
+    const lingers =
+      end !== null && shownAt !== undefined && shownAt <= end
+        ? end + MIN_DISPLAY_MS
+        : -Infinity
+    edges.push(lingers)
+    return {
+      step,
+      shownAt,
+      end,
+      lingers: now < lingers,
+      ready: end === null && reveal <= now,
+    }
+  })
+  const last = prev.pick
   const held =
-    prev?.kind === "call"
-      ? rows.find((r) => r.call.step.step === prev.step)
-      : undefined
+    last?.kind === "call" ? rows.find((r) => r.step === last.step) : undefined
   // A call of an older section: the slot moved on, and cannot keep it.
-  const gone = prev?.kind === "call" && held === undefined
-  const kept = gone ? null : prev
-  const wake = (pick: SlotPick) => ({ pick, wakeAt: nextEdge(edges, now) })
-  if (seen !== undefined) {
-    return wake({ kind: "call", step: seen.call.step.step })
-  }
-  if (thinking !== null) {
-    const ready =
-      prev?.kind === "thinking" || thinking.since === null || gone
-        ? -Infinity
-        : thinking.since + FLIP_BACK_HOLD_MS
-    edges.push(ready)
-    return wake(
-      now < ready ? kept : { kind: "thinking", since: thinking.since },
+  const moved = prev.pick?.kind === "call" && held === undefined
+  const kept = moved ? null : prev.pick
+  // What holds the slot keeps it until it showed long enough.
+  const holdUntil = kept === null ? -Infinity : kept.at + MIN_DISPLAY_MS
+  edges.push(holdUntil)
+
+  const want = ((): SlotPick => {
+    // A call that ended keeps the slot until its final state showed long
+    // enough.
+    if (held?.lingers === true) return kept
+    const fresh = rows.findLast((r) => r.ready)
+    if (fresh !== undefined) return { kind: "call", step: fresh.step, at: now }
+    if (thinking !== null) {
+      // A call that ended holds the slot from the end of its minimum
+      // display, so a reply that starts soon after replaces its final state,
+      // with no "Thinking" between them.
+      const flipFrom =
+        held?.end === null || held === undefined
+          ? -Infinity
+          : Math.max(holdUntil, held.end + MIN_DISPLAY_MS)
+      const ready =
+        prev.pick?.kind === "thinking" ||
+        thinking.since === null ||
+        moved ||
+        rows.length === 0
+          ? -Infinity
+          : Math.max(thinking.since, flipFrom) + FLIP_BACK_HOLD_MS
+      edges.push(ready)
+      return now < ready
+        ? kept
+        : { kind: "thinking", since: thinking.since, at: now }
+    }
+    const pending = rows.some((r) => r.shownAt === undefined && !r.ready)
+    const lastEdge = Math.max(
+      ...calls.flatMap(({ step }) => [
+        step.openedAt ?? -Infinity,
+        step.resultAt ?? -Infinity,
+      ]),
     )
+    const quietAt = lastEdge + FLIP_BACK_HOLD_MS
+    edges.push(quietAt)
+    return pending || now < quietAt ? kept : null
+  })()
+
+  const hold = want !== null && !sameSlot(want, kept) && now < holdUntil
+  const next = hold ? kept : want
+  // The same pick keeps the time it took the slot, and thinking takes the
+  // newest start of the thought.
+  const pick: SlotPick =
+    next === null || kept === null || !sameSlot(next, kept)
+      ? next
+      : next.kind === "thinking"
+        ? { ...next, at: kept.at }
+        : kept
+  const slotStep = pick?.kind === "call" ? pick.step : null
+  // An older running call shows above the call of the slot, and a row that
+  // showed keeps its final state in its place. A call newer than the slot
+  // waits for it, hidden.
+  const pinned = new Set(
+    rows
+      .filter(
+        (r) =>
+          r.step !== slotStep &&
+          (r.lingers || (r.ready && slotStep !== null && r.step < slotStep)),
+      )
+      .map((r) => r.step),
+  )
+  const shown = new Map<number, number>()
+  for (const r of rows) {
+    const visible = r.step === slotStep || pinned.has(r.step)
+    const at = r.shownAt ?? (visible ? now : undefined)
+    if (at !== undefined) shown.set(r.step, at)
   }
-  const pending = rows.some(
-    (r) => r.window.to === Infinity && now < r.window.from,
-  )
-  const last = Math.max(
-    ...rows.flatMap(({ call: { step } }) => [
-      step.openedAt ?? -Infinity,
-      step.resultAt ?? -Infinity,
-    ]),
-  )
-  const quietAt = last + FLIP_BACK_HOLD_MS
-  edges.push(quietAt)
-  return wake(pending || now < quietAt ? kept : null)
+  return {
+    state: { pick, shown },
+    pinned,
+    wakeAt: nextEdge(edges, now),
+  }
 }
 
 /** The first time after `now` in `edges`, or null for none. */
