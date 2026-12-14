@@ -424,14 +424,24 @@ export type ModelRefusalEvent = {
 }
 
 /**
- * The spend of a sandbox run so far, from its model proxy (M4 6.11): the
- * cost of the replies that ended, and the worst cost of the open requests.
- * The service writes it from the host each time the figure changes, so the
- * run page shows it live. The run row holds the cost of the written records.
+ * The spend of a sandbox run so far, from its model proxy (M4 6.11). The
+ * service writes it from the host each time a figure changes, so the run
+ * page shows it live. The run row holds the cost of the written records.
  */
 export type ModelSpendEvent = {
   type: "model.spend"
+  /**
+   * The figure of the spend cap: `spentUsd` plus `heldUsd`. A line of an
+   * older log has only this figure.
+   */
   usd: number
+  /** The cost of the replies that ended. It never goes down. */
+  spentUsd?: number
+  /**
+   * The worst cost of the requests that are open, held against the cap. It
+   * is 0 between two requests.
+   */
+  heldUsd?: number
 }
 
 /**

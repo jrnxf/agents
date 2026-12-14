@@ -403,6 +403,11 @@ export type ModelProxy = {
   flush(): Promise<void>
 }
 
+// A figure in dollars, to the micro dollar.
+function micro(usd: number): number {
+  return Math.round(usd * 1e6) / 1e6
+}
+
 /**
  * The spend of one run. It outlives the socket while a record of the run
  * waits for its write, so the budget keeps that cost.
@@ -429,8 +434,9 @@ type Ledger = {
   tooLarge: boolean
   /** True while the socket is open. */
   open: boolean
-  /** The figure of the last `model.spend` line. */
-  reportedUsd: number | null
+  /** The figures of the last `model.spend` line. */
+  reportedSpentUsd: number | null
+  reportedHeldUsd: number | null
   /** The last sample of each plan window that went to the stream. */
   samples: Map<string, string>
 }
@@ -910,17 +916,32 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
   }
 
-  // The spend of the run on its page: the replies that ended, and the worst
-  // cost of the open requests. A line goes out when the figure changes.
+  // The figure of the cap: the replies that ended, and the worst cost of the
+  // open requests.
   function spendOf(ledger: Ledger): number {
-    return Math.round((ledger.spentUsd + ledger.heldUsd) * 1e6) / 1e6
+    return micro(ledger.spentUsd + ledger.heldUsd)
   }
 
+  // The spend on the page of the run. The page shows the replies that ended,
+  // and the worst cost of the open requests apart, because that reserve
+  // drops to 0 between two requests. A line goes out when a figure changes.
   function report(ledger: Ledger): void {
-    const usd = spendOf(ledger)
-    if (usd === ledger.reportedUsd) return
-    ledger.reportedUsd = usd
-    line(ledger.runId, { type: "model.spend", usd })
+    const spentUsd = micro(ledger.spentUsd)
+    const heldUsd = micro(ledger.heldUsd)
+    if (
+      spentUsd === ledger.reportedSpentUsd &&
+      heldUsd === ledger.reportedHeldUsd
+    ) {
+      return
+    }
+    ledger.reportedSpentUsd = spentUsd
+    ledger.reportedHeldUsd = heldUsd
+    line(ledger.runId, {
+      type: "model.spend",
+      usd: spendOf(ledger),
+      spentUsd,
+      heldUsd,
+    })
   }
 
   // A closed run leaves when its last record is in the database.
@@ -1775,7 +1796,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       capRefused: false,
       tooLarge: false,
       open: false,
-      reportedUsd: null,
+      reportedSpentUsd: null,
+      reportedHeldUsd: null,
       samples: new Map(),
     }
     ledger.agentId = input.agentId
@@ -1783,7 +1805,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     ledger.spentUsd = usd + waitingUsd
     ledger.capRefused = false
     ledger.tooLarge = false
-    ledger.reportedUsd = null
+    ledger.reportedSpentUsd = null
+    ledger.reportedHeldUsd = null
     ledger.samples.clear()
 
     // The folder of the run is the account's alone. The relay of the

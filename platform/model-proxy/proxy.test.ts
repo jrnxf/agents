@@ -490,6 +490,34 @@ describe("the rules", () => {
     expect(await spentUsd(runId)).toBeCloseTo(usageCost, 6)
   })
 
+  // Bug: the run page shows the worst cost of an open request as spend, so
+  // the header cost drops between two requests (live run stability 4.5).
+  test("a spend line gives the spend of the replies that ended apart from the worst cost of the open request", async () => {
+    const lines: ServiceLineEvent[] = []
+    const { send } = await openProxy({}, { lines })
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    answer = async () => {
+      await held
+      return streamed()
+    }
+    const reply = send(message())
+    while (seen.length === 0) await Bun.sleep(5)
+    release()
+    await (await reply).text()
+    const spends = lines.flatMap((l) => (l.type === "model.spend" ? [l] : []))
+    expect(spends).toHaveLength(2)
+    const [open, ended] = spends
+    // While the request is open, only its reserve is held, and none of it
+    // is spent. The cap still sees both.
+    expect(open?.spentUsd).toBe(0)
+    expect(open?.heldUsd).toBeGreaterThan(0)
+    expect(open?.usd).toBe(open?.heldUsd)
+    expect(ended?.spentUsd).toBeCloseTo(usageCost, 6)
+    expect(ended?.heldUsd).toBe(0)
+    expect(ended?.usd).toBe(ended?.spentUsd)
+  })
+
   // Bug: parallel requests all pass the cap check before the first reply
   // ends, so the run spends the cap several times over.
   // Bug: after Send now cut a reply, the next request got 429 until the cut

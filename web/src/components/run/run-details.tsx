@@ -1,4 +1,5 @@
 import { formatCount, modelName } from "@jrnxf/agents/chat/client"
+import { useThrottledValue } from "@tanstack/react-pacer"
 import { Link } from "@tanstack/react-router"
 import {
   BotIcon,
@@ -7,6 +8,7 @@ import {
   ClockIcon,
   SparkleIcon,
 } from "lucide-react"
+import * as React from "react"
 
 import { type HeadLine } from "@/api/transcript"
 import { type ResultLink } from "@/api/view"
@@ -15,10 +17,14 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 
 import type { ApiRun } from "@platform/http/api-types"
-import type * as React from "react"
 
 const iconClass = "size-3 shrink-0 text-muted-foreground/70"
 
@@ -28,6 +34,91 @@ function Fact({ className, ...props }: React.ComponentProps<"span">) {
       className={cn("inline-flex min-w-0 items-center gap-1.5", className)}
       {...props}
     />
+  )
+}
+
+// A live number in the header changes at most twice a second (live run
+// stability spec 4.1). Rich: "Only refresh twice a second to prevent jitter".
+const HEADER_NUMBER_MS = 500
+
+/**
+ * The cost in the header. While the run is live it is the spend of the
+ * replies that ended, which only goes up. The most the run may have spent
+ * while a model request is open shows apart, in a popover (live run
+ * stability spec 4.5). The final cost shows at once.
+ *
+ * The popover, not a tooltip: Base UI turns tooltips off on touch, and the
+ * figure is not a hint to skip. The trigger opens on hover, on a tap, on
+ * Tab and on Enter or Space.
+ */
+function HeaderCost({ head }: { head: HeadLine }) {
+  const figures = React.useMemo(
+    () => ({ cost: head.cost, ceiling: head.costCeiling }),
+    [head.cost, head.costCeiling],
+  )
+  // One throttle for both, so the popover never names a request that ended.
+  const [throttled] = useThrottledValue(figures, { wait: HEADER_NUMBER_MS })
+  const { cost, ceiling } = head.live ? throttled : figures
+  const [open, setOpen] = React.useState(false)
+  if (cost === null) return null
+  return (
+    <Fact>
+      <CircleDollarSignIcon aria-hidden className={iconClass} />
+      {head.live ? (
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            data-slot="run-cost"
+            openOnHover
+            nativeButton={false}
+            // The facts line is itself a button: the trigger must not also
+            // toggle the details panel.
+            onClick={(event) => event.stopPropagation()}
+            // A tooltip opens when a key brings focus to it, a popover does
+            // not. Tab opens this one, and the focus stays on the figure.
+            onFocus={(event) => {
+              if (event.currentTarget.matches(":focus-visible")) setOpen(true)
+            }}
+            onBlur={() => setOpen(false)}
+            onKeyDown={(event) => {
+              // Close first, so the popup does not catch the focus that Tab
+              // moves on.
+              if (event.key === "Tab") setOpen(false)
+            }}
+            render={
+              // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes the cost as the text of the control
+              <span
+                role="button"
+                tabIndex={0}
+                className="rounded-sm num underline decoration-muted-foreground/50 decoration-dotted underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              />
+            }
+          >
+            {cost}
+          </PopoverTrigger>
+          <PopoverContent
+            side="bottom"
+            fit
+            initialFocus={false}
+            // The popup sits inside the facts button in the React tree, so a
+            // click in it must not toggle the details panel.
+            onClick={(event) => event.stopPropagation()}
+          >
+            {ceiling === null ? (
+              "Spent so far"
+            ) : (
+              <span>
+                Up to <span className="num">{ceiling}</span> while a model
+                request is open
+              </span>
+            )}
+          </PopoverContent>
+        </Popover>
+      ) : (
+        <span data-slot="run-cost" className="num">
+          {cost}
+        </span>
+      )}
+    </Fact>
   )
 }
 
@@ -60,7 +151,7 @@ export function RunFactsTrigger({
         />
       }
     >
-      <span className="flex min-w-0 items-center gap-3.5 overflow-hidden">
+      <span className="flex min-w-0 items-center gap-3.5 overflow-clip">
         <Fact className="shrink-0">
           <ClockIcon aria-hidden className={iconClass} />
           <span className="font-medium text-foreground">{head.short}</span>
@@ -77,12 +168,7 @@ export function RunFactsTrigger({
             </span>
           </Fact>
         )}
-        {head.cost !== null && (
-          <Fact className="max-md:hidden">
-            <CircleDollarSignIcon aria-hidden className={iconClass} />
-            <span className="num">{head.cost}</span>
-          </Fact>
-        )}
+        <HeaderCost head={head} />
         <Fact className="max-md:hidden">
           <BotIcon aria-hidden className={iconClass} />
           <span className="truncate">
