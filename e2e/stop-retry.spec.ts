@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Locator, type Page } from "@playwright/test"
 
 import { liveRunInput } from "../scripts/fake-service"
 
@@ -56,6 +56,11 @@ type Frame = {
   gap: number | null
   /** How far the transcript can scroll. */
   room: number | null
+  /**
+   * How far the last message of the transcript reaches under the top of the
+   * queue of the composer, while the queue shows.
+   */
+  cover: number | null
 }
 
 type Shift = { at: number; value: number; input: boolean; nodes: string }
@@ -117,6 +122,17 @@ function watchPage(): void {
     const bar = [...document.querySelectorAll("[data-slot=pinned-bar]")].some(
       (element) => visible(element),
     )
+    const queue = document.querySelector("[data-slot=composer-queue]")
+    const last = [
+      ...(transcript?.querySelectorAll("[data-message-id]") ?? []),
+    ].at(-1)
+    const cover =
+      queue !== null && visible(queue) && last !== undefined
+        ? Math.round(
+            last.getBoundingClientRect().bottom -
+              queue.getBoundingClientRect().top,
+          )
+        : null
     return {
       at,
       path: location.pathname,
@@ -138,6 +154,7 @@ function watchPage(): void {
             ),
       room:
         scroller == null ? null : scroller.scrollHeight - scroller.clientHeight,
+      cover,
     }
   }
   const tick = (at: number) => {
@@ -197,6 +214,23 @@ async function mark(page: Page, name: string): Promise<void> {
     const log = Reflect.get(window, "pageLog") as Recorded
     log.marks[key] = performance.now()
   }, name)
+}
+
+/**
+ * Waits until the page painted no change for `quietMs`: the scroll settled,
+ * and a late bar had its time to show.
+ */
+async function settled(page: Page, quietMs = 400): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const log = Reflect.get(window, "pageLog") as Recorded
+          return performance.now() - (log.frames.at(-1)?.at ?? 0)
+        }),
+      { message: "the page keeps changing", intervals: [100] },
+    )
+    .toBeGreaterThanOrEqual(quietMs)
 }
 
 async function recorded(page: Page): Promise<Recorded> {
@@ -300,8 +334,7 @@ test("a failure shows in place, at the end of the transcript", async ({
   page,
 }) => {
   await failedRun(page)
-  // The scroll has time to settle, and a late bar time to show.
-  await page.waitForTimeout(1000)
+  await settled(page)
   const { frames, shifts } = await recorded(page)
   const start = frames.findIndex((frame) => frame.state === "failed")
   expect(start).toBeGreaterThan(-1)
@@ -343,7 +376,7 @@ for (const retry of [
 ]) {
   test(`a retry from ${retry.from} opens in place`, async ({ page }) => {
     const runId = await failedRun(page)
-    await page.waitForTimeout(500)
+    await settled(page)
     // A stream that answers in 150ms, as on a phone. A page that opens a new
     // stream for the retry shows its skeleton for that long, and on a fast
     // machine for a frame at most.
@@ -364,8 +397,7 @@ for (const retry of [
     await expect(view).toHaveAttribute("data-run-state", retry.ends, {
       timeout: 20_000,
     })
-    // The scroll has time to settle after the end.
-    await page.waitForTimeout(1000)
+    await settled(page)
     const { frames, shifts, marks } = await recorded(page)
     const clicked = marks.retry ?? 0
     const after = frames.filter((frame) => frame.at >= clicked)
@@ -419,6 +451,90 @@ test("a queued steer leaves the transcript and the composer in place", async ({
   // so the window ends with the last live frame.
   const end =
     frames.findLast((frame) => frame.state === "running")?.at ?? Infinity
-  const quiet = quietShifts(shifts, marks.steer ?? 0, end)
-  expect(sum(quiet), JSON.stringify(quiet)).toBeLessThan(shiftLimit)
+  const steered = marks.steer ?? 0
+  await test.step("the layout shifts with no input", () => {
+    const quiet = quietShifts(shifts, steered, end)
+    expect.soft(sum(quiet), JSON.stringify(quiet)).toBeLessThan(shiftLimit)
+  })
+  await test.step("the queue covers the last message", () => {
+    // The spacer grows with the queue. A scroll that follows it a frame late
+    // leaves the last message under the queue for that frame.
+    expect
+      .soft(
+        frames
+          .filter(
+            (frame) =>
+              frame.at >= steered &&
+              frame.at < end &&
+              frame.cover !== null &&
+              frame.cover > 0,
+          )
+          .map(
+            (frame) =>
+              `at ${ms(frame.at - steered)}, the queue covers ${frame.cover}px of the last message`,
+          ),
+      )
+      .toEqual([])
+  })
 })
+
+/** The element takes a click at its middle: nothing lies over it. */
+async function onTop(locator: Locator): Promise<boolean> {
+  return locator.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    const top = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2,
+    )
+    return top !== null && element.contains(top)
+  })
+}
+
+for (const viewport of [
+  { width: 390, height: 480 },
+  { width: 1280, height: 420 },
+]) {
+  test(`a queued note leaves the pinned bar in reach at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    // The queue lies over the end of the transcript. It covered the pinned
+    // bar, which sits just above the composer, so the bar could not be
+    // clicked while a note waited.
+    await page.setViewportSize(viewport)
+    const runId = await startRun(page, "ask-agent", "two")
+    await page.goto(`/runs/${runId}`)
+    const view = page.locator("[data-slot=run-view]")
+    await expect(view).toHaveAttribute("data-run-state", "waiting")
+    // The answer to the mail leaves the note card open above the end. At
+    // the end, the bar stands in for its buttons.
+    const cards = page.locator("[data-slot=approval-card]")
+    await cards.nth(1).getByRole("button", { name: "Approve" }).click()
+    await expect(cards.nth(1)).toHaveAttribute(
+      "data-approval-state",
+      "approved",
+    )
+    // The owner scrolls to the end, past the buttons of the note card.
+    await page
+      .getByLabel("Run transcript")
+      .evaluate((transcript) =>
+        transcript
+          .closest("[data-slot=message-scroller-viewport]")
+          ?.scrollTo({ top: 1e6 }),
+      )
+    const bar = page.locator("[data-slot=pinned-bar]")
+    await expect(bar).toBeVisible()
+    const field = page.getByRole("textbox", { name: "Note for your answer" })
+    await field.fill("Use the trip folder.")
+    await field.press("Enter")
+    await expect(page.locator("[data-slot=queued-note]")).toBeVisible()
+    await expect(bar).toBeInViewport({ ratio: 1 })
+    expect(await onTop(bar), "the bar is under another element").toBe(true)
+    // The bar brings the buttons back, clear of the queue.
+    await bar.click()
+    await expect(bar).toHaveCount(0)
+    const approve = cards.nth(0).getByRole("button", { name: "Approve" })
+    await expect
+      .poll(() => onTop(approve), { message: "the queue covers the buttons" })
+      .toBe(true)
+  })
+}

@@ -502,6 +502,7 @@ function RunViewInner({
     // An agent with no workspace goes on too. The route refuses the rest.
     (run.workspace === null || run.workspace.state !== "removed")
   const showBar = pinned !== null && leftView
+  const composer = live || followUp || queued
   // A phone shows the actions of an ended run at the bottom. The approval
   // screen of a phone has no start dialog.
   const link = state === "succeeded" ? resultLink(run.resultUrl) : null
@@ -599,37 +600,54 @@ function RunViewInner({
             )}
           </div>
         </CallSheetProvider>
-        {(showBar || live || followUp || queued) && (
+        {(showBar || composer) && (
           <div
             data-slot="composer-area"
-            className="@container/composer shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
+            className={cn(
+              "@container/composer relative shrink-0 px-4 md:px-5",
+              composer && "pt-1 pb-[max(1rem,env(safe-area-inset-bottom))]",
+            )}
           >
-            <div className="mx-auto w-full max-w-3xl">
-              {showBar && pinned && (
-                <PinnedBar
-                  target={pinned}
-                  onJump={() => {
-                    // The owner can close the timeline that holds the buttons.
-                    // The find of the browser opens a closed panel with this
-                    // event, with no animation, so the jump lands on the
-                    // buttons in the next frame.
-                    anchors
-                      .get(pinned.anchorId)
-                      ?.closest("[hidden=until-found]")
-                      ?.dispatchEvent(new Event("beforematch"))
-                    requestAnimationFrame(() =>
-                      scrollToMessage(pinned.itemId, {
-                        align: "end",
-                        behavior: "smooth",
-                        scrollMargin: -belowAnchor(anchors, pinned),
-                      }),
-                    )
-                  }}
-                />
-              )}
-              {(live || followUp || queued) && (
-                // A queued run takes no steer yet. The composer holds its
-                // place, so it does not pop in when the run starts.
+            {showBar && pinned && (
+              // The bar lies over the end of the transcript, above the queue
+              // of the composer (--conversation-overlay) or the field. In the
+              // flow, the queue that lies over the transcript covered it.
+              <div
+                className={cn(
+                  "pointer-events-none absolute inset-x-4 md:inset-x-5",
+                  composer
+                    ? "bottom-[calc(100%-0.25rem+var(--conversation-overlay,0px))]"
+                    : "bottom-[max(0.5rem,env(safe-area-inset-bottom))]",
+                )}
+              >
+                <div className="pointer-events-auto mx-auto w-full max-w-3xl">
+                  <PinnedBar
+                    target={pinned}
+                    onJump={() => {
+                      // The owner can close the timeline that holds the buttons.
+                      // The find of the browser opens a closed panel with this
+                      // event, with no animation, so the jump lands on the
+                      // buttons in the next frame.
+                      anchors
+                        .get(pinned.anchorId)
+                        ?.closest("[hidden=until-found]")
+                        ?.dispatchEvent(new Event("beforematch"))
+                      requestAnimationFrame(() =>
+                        scrollToMessage(pinned.itemId, {
+                          align: "end",
+                          behavior: "smooth",
+                          scrollMargin: -belowAnchor(anchors, pinned),
+                        }),
+                      )
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+            {composer && (
+              <div className="mx-auto w-full max-w-3xl">
+                {/* A queued run takes no steer yet. The composer holds its
+                    place, so it does not pop in when the run starts. */}
                 <div inert={queued} className="contents">
                   <Composer
                     run={run}
@@ -643,8 +661,8 @@ function RunViewInner({
                     view={view}
                   />
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
       </div>
