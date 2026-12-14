@@ -496,15 +496,19 @@ function RunViewInner({
   // A message after the end starts a follow-up in a copy of the workspace
   // (interactive session spec 5.2). A ticket run never takes one. The route
   // checks the rest, such as a newer run of the chat.
-  const followUp =
+  const goesOn =
     (state === "succeeded" || state === "failed" || state === "cancelled") &&
-    view.ended &&
     run.trigger.kind !== "ticket" &&
     tip &&
     // An agent with no workspace goes on too. The route refuses the rest.
     (run.workspace === null || run.workspace.state !== "removed")
+  const followUp = goesOn && view.ended
+  // The state ends a frame or more before the view reads the end. The
+  // composer holds its place then, inert: to let it go for that frame grew
+  // the transcript, and the browser clamped its scroll to the top.
+  const ending = goesOn && !view.ended
   const showBar = pinned !== null && leftView
-  const composer = live || followUp || queued
+  const composer = live || goesOn || queued
   // A phone shows the actions of an ended run at the bottom. The approval
   // screen of a phone has no start dialog.
   const link = state === "succeeded" ? resultLink(run.resultUrl) : null
@@ -513,7 +517,7 @@ function RunViewInner({
     useOptionalHandoffDialog() === null ? null : handoffOffer(run, state)
   const docked =
     !live &&
-    !followUp &&
+    !goesOn &&
     state !== "queued" &&
     (start !== null || link !== null || offer !== null)
   // The line that says the agent works, between two steps of a live run. A
@@ -647,9 +651,10 @@ function RunViewInner({
                   </div>
                 )}
                 <div className="mx-auto w-full max-w-3xl">
-                  {/* A queued run takes no steer yet. The composer holds its
-                      place, so it does not pop in when the run starts. */}
-                  <div inert={queued} className="contents">
+                  {/* A queued run takes no steer yet, and an ending run no
+                      follow-up. The composer holds its place, so it does
+                      not pop in or out when the state changes. */}
+                  <div inert={queued || ending} className="contents">
                     <Composer
                       run={run}
                       mode={

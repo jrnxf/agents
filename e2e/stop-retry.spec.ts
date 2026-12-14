@@ -430,8 +430,12 @@ test("a queued steer leaves the transcript and the composer in place", async ({
   // live-run thinks for about 2s, then runs its first command. A steer in
   // that command waits for the next step, and the agent reads it with no
   // click.
+  // An ended call goes into a closed fold, so only the live one shows.
   await expect(
-    page.getByLabel("Run transcript").locator("[data-slot=step]").first(),
+    page
+      .getByLabel("Run transcript")
+      .locator("[data-slot=step]:visible")
+      .first(),
   ).toBeVisible()
   const field = page.getByRole("textbox", { name: "Steer the run" })
   await field.fill("Please also check the edge case.")

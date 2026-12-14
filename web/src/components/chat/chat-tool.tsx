@@ -566,6 +566,7 @@ export function StepRow({
   durationMs,
   live = false,
   clockAt,
+  bare = false,
 }: {
   group: CallGroup
   /** The kind icon of the step. */
@@ -587,6 +588,11 @@ export function StepRow({
   live?: boolean
   /** When the step started, on the browser clock, for the hover time. */
   clockAt: number | null
+  /**
+   * A line of its own outside the box of rows, as a live call under a fold.
+   * Its icon lines up with the text of the reply.
+   */
+  bare?: boolean
 }) {
   const [only] = group.steps
   const many = group.steps.length > 1
@@ -625,6 +631,7 @@ export function StepRow({
       render={
         <div
           className={cn(
+            bare && "-mx-3 rounded-md",
             tone === "failed" && "bg-destructive/8",
             tone === "waits" && "bg-attn-soft",
           )}
@@ -639,6 +646,7 @@ export function StepRow({
             className={cn(
               STEP_ROW_GRID,
               "group/row outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
+              bare && "rounded-md",
               tone === "plain" &&
                 "hover:bg-muted/60 data-[panel-open]:bg-muted/40",
             )}

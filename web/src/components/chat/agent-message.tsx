@@ -4,6 +4,7 @@ import {
   callPhase,
   commandLine,
   commandOf,
+  foldLine,
   formatDuration,
   formatStepDuration,
   replyOf,
@@ -28,6 +29,7 @@ import * as React from "react"
 
 import { useAnchorRef, type AnchorRef, type RegisterAnchor } from "./anchors"
 import { ApprovalCard, AnswerError } from "./approval-card"
+import { callDiff } from "./call-detail"
 import { opensInSheet } from "./call-sheet"
 import { STEP_ROW_GRID, StepClock, StepIcon, StepRow } from "./chat-tool"
 import { CopyAction } from "./copy-action"
@@ -50,7 +52,7 @@ import {
   ReasoningContent,
   ReasoningTrigger,
 } from "@/components/ai/reasoning"
-import { CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
 import { cn } from "@/lib/utils"
@@ -410,7 +412,7 @@ export function AgentMessage({
     shows: slot.shows,
   }
   const groups = workGroups(outline, slot.live, context)
-  const rows = groups.flatMap((group) => group.rows)
+  const steps = groups.reduce((n, group) => n + stepCount(group), 0)
   const calls = outline.sections.flatMap((s) =>
     s.entries.flatMap((e) => (e.kind === "call" ? [e.call] : [])),
   )
@@ -442,18 +444,14 @@ export function AgentMessage({
         ? {
             kind: "live",
             ms: workMs,
-            now: nowText(slot.live, outline.folder),
+            now: nowText(slot.live, outline.folder, open),
           }
-        : rows.length > 0
+        : steps > 0
           ? {
               kind: "ended",
               text: [
                 workedFor(workMs),
-                count(
-                  rows.filter((r) => r.kind !== "chapter").length,
-                  "step",
-                  "steps",
-                ),
+                count(steps, "step", "steps"),
                 failedStep != null && `failed at step ${failedStep}`,
               ]
                 .filter(Boolean)
@@ -476,28 +474,27 @@ export function AgentMessage({
           open={open}
           onOpenChange={setToggled}
           // A line with no work under it opens nothing.
-          disabled={rows.length === 0}
+          disabled={steps === 0}
         >
-          <WorkHeader head={head} opens={rows.length > 0} />
-          {rows.length > 0 && (
-            <ChainOfThoughtContent className="pt-2 pb-0">
-              <div
-                data-slot="work-rows"
-                className="flex flex-col divide-y overflow-hidden rounded-lg border"
-              >
-                {groups.map((group) => (
-                  <div
-                    key={group.key}
-                    data-turn={group.turn}
-                    data-first-step={group.firstStep}
-                    data-last-step={group.lastStep}
-                    className="flex flex-col divide-y"
-                  >
-                    {group.rows.map((row) => (
-                      <WorkRowView key={row.key} row={row} context={context} />
-                    ))}
-                  </div>
-                ))}
+          <WorkHeader head={head} opens={steps > 0} />
+          {steps > 0 && (
+            <ChainOfThoughtContent className="pt-1 pb-0">
+              <div data-slot="work-rows" className="flex flex-col">
+                {groups.map((group) =>
+                  group.kind === "chapter" ? (
+                    <ChapterRow
+                      key={group.key}
+                      chapter={group.chapter}
+                      number={group.number}
+                    />
+                  ) : (
+                    <SectionView
+                      key={group.key}
+                      group={group}
+                      context={context}
+                    />
+                  ),
+                )}
               </div>
             </ChainOfThoughtContent>
           )}
@@ -559,13 +556,20 @@ const VERBS: Record<OutlineCall["kind"], string> = {
   other: "Calling",
 }
 
-/** "Running `bun test`": what the run does now, for the status line. */
+/**
+ * "Running `bun test`": what the run does now, for the status line. A call
+ * shows there only while the work is closed.
+ */
 function nowText(
   live: LiveActivity | null,
   folder: string | null,
+  open: boolean,
 ): React.ReactNode {
   if (live === null) return null
   if (live.kind === "thinking") return "Thinking"
+  // The call has a line of its own under the work, so the status line does
+  // not say it again while the work is open.
+  if (open) return null
   const { call } = live
   const { step } = call
   const [path] = call.paths
@@ -671,21 +675,37 @@ function WorkHeader({
 ------------------------------------------------------------------ */
 
 type WorkRow =
-  | { kind: "chapter"; key: string; chapter: OutlineChapter; number: number }
-  | { kind: "text" | "thinking"; key: string; step: StreamStep }
+  | { kind: "thinking"; key: string; step: StreamStep }
   | { kind: "call"; key: string; call: OutlineCall; live: boolean }
 
 /**
- * The rows of one line of the model, with the turn and the steps that they
- * hold, so a jump or a test can find where a turn is. A chapter head is a
- * group of its own, with no turn.
+ * A chapter head, or one line of the model and the calls after it: its text,
+ * the fold of the calls that ended, and the calls on lines of their own. The
+ * section carries its turn and steps, so a jump or a test can find it.
  */
-type WorkGroup = {
-  key: string
-  turn?: number
-  firstStep?: number
-  lastStep?: number
-  rows: WorkRow[]
+type WorkGroup =
+  | { kind: "chapter"; key: string; chapter: OutlineChapter; number: number }
+  | {
+      kind: "section"
+      key: string
+      turn?: number
+      firstStep?: number
+      lastStep?: number
+      text: StreamStep | null
+      /** The calls and thoughts that ended, behind one fold line. */
+      folded: WorkRow[]
+      /**
+       * The calls that stay on lines of their own: one that runs, one that
+       * waits for the owner, the failed call, and one that ended a moment
+       * ago and holds its final state for the minimum display (spec 4.3).
+       */
+      own: WorkRow[]
+    }
+
+/** The steps that a group shows: its text, its fold and its own lines. */
+function stepCount(group: WorkGroup): number {
+  if (group.kind === "chapter") return 0
+  return (group.text === null ? 0 : 1) + group.folded.length + group.own.length
 }
 
 function isFailed(call: OutlineCall, context: Context): boolean {
@@ -697,10 +717,14 @@ function isFailed(call: OutlineCall, context: Context): boolean {
 }
 
 /**
- * The rows of the work, in order: a line of the model, a thought, or a
- * call. A call that runs shows once it revealed (spec 4.3), so a fast call
- * never draws a live row for a frame. A thought shows once it ended: while
- * the model thinks, the status line says so.
+ * The work, in order, as T3 Code shows it: each line of the model as text,
+ * and the calls after it folded into one line. A fold breaks only at a line
+ * of the model (owner decision 2026-12-14). A call that runs shows on a line
+ * of its own once it revealed (spec 4.3), so a fast call never draws a live
+ * line for a frame. It joins the fold once it ended and held its final state.
+ * A call that waits for the owner, and the call that failed the run, never
+ * fold. A thought shows in the fold once it ended: while the model thinks,
+ * the status line says so.
  */
 function workGroups(
   outline: Outline,
@@ -709,19 +733,21 @@ function workGroups(
 ): WorkGroup[] {
   const newest = slotSection(outline)
   const last = outline.sections.at(-1)
+  const liveRun = last?.active === true
   const ofSection = (section: OutlineSection): WorkGroup[] => {
     // A line of the model with no text yet does not draw: it most often
     // turns into the reply.
     if (section !== newest && section === last) return []
-    const out: WorkRow[] = []
-    const { text } = section
-    if (text !== null && text.step.text.trim() !== "") {
-      out.push({ kind: "text", key: `text-${text.step.step}`, step: text.step })
-    }
+    const folded: WorkRow[] = []
+    const own: WorkRow[] = []
+    const text =
+      section.text !== null && section.text.step.text.trim() !== ""
+        ? section.text.step
+        : null
     for (const entry of section.entries) {
       if (entry.kind === "thinking") {
         if (entry.step.status !== "running" && entry.step.text.trim() !== "") {
-          out.push({
+          folded.push({
             kind: "thinking",
             key: `thinking-${entry.step.step}`,
             step: entry.step,
@@ -731,74 +757,222 @@ function workGroups(
       }
       const { call } = entry
       if (writesUnseen(call.step)) continue
-      const card = context.cards.has(call.step.step)
+      const card = context.cards.get(call.step.step)
       const finished = callPhase(call.step) === "finished"
       const now =
         live?.kind === "call" && live.call.step.step === call.step.step
-      const shown =
-        finished ||
-        now ||
-        card ||
-        context.shows(call) ||
-        isFailed(call, context)
-      if (!shown) continue
-      out.push({
+      const row: WorkRow = {
         kind: "call",
         key: call.group.id,
         call,
-        live: !finished && !card,
-      })
+        live: !finished && card === undefined,
+      }
+      const alone =
+        card === "open" ||
+        (card !== undefined && !finished) ||
+        now ||
+        context.shows(call) ||
+        isFailed(call, context)
+      if (alone) own.push(row)
+      else if (finished) folded.push(row)
     }
-    if (out.length === 0) return []
+    // A fold of thoughts alone waits while its section is live: its line
+    // said "Thought" and then, a moment later, "Ran 1 command". The header
+    // says that the agent thinks in the meantime.
+    if (
+      liveRun &&
+      section === newest &&
+      folded.every((row) => row.kind === "thinking")
+    ) {
+      folded.length = 0
+    }
+    if (text === null && folded.length === 0 && own.length === 0) return []
     const turns = [
       section.text?.turn,
       ...section.entries.map((e) => (e.kind === "call" ? e.call.turn : e.turn)),
     ].filter((turn) => turn !== undefined)
-    const steps = out
-      .flatMap((row) =>
-        row.kind === "call"
-          ? [row.call.step.step]
-          : row.kind === "chapter"
-            ? []
-            : [row.step.step],
-      )
-      .toSorted((a, b) => a - b)
+    const steps = [
+      ...(text === null ? [] : [text.step]),
+      ...[...folded, ...own].map((row) =>
+        row.kind === "call" ? row.call.step.step : row.step.step,
+      ),
+    ].toSorted((a, b) => a - b)
     return [
       {
+        kind: "section",
         key: section.id,
         turn: turns.at(-1)?.index,
         firstStep: steps[0],
         lastStep: steps.at(-1),
-        rows: out,
+        text,
+        folded,
+        own,
       },
     ]
   }
   if (outline.chapters === null) return outline.sections.flatMap(ofSection)
   return outline.chapters.flatMap((chapter, index) => [
     {
+      kind: "chapter" as const,
       key: chapter.id,
-      rows: [
-        {
-          kind: "chapter" as const,
-          key: chapter.id,
-          chapter,
-          number: index + 1,
-        },
-      ],
+      chapter,
+      number: index + 1,
     },
     ...chapter.sections.flatMap(ofSection),
   ])
 }
 
-function WorkRowView({ row, context }: { row: WorkRow; context: Context }) {
+/** One line of the model and the calls after it. */
+function SectionView({
+  group,
+  context,
+}: {
+  group: Extract<WorkGroup, { kind: "section" }>
+  context: Context
+}) {
+  return (
+    <div
+      data-turn={group.turn}
+      data-first-step={group.firstStep}
+      data-last-step={group.lastStep}
+      className="flex flex-col"
+    >
+      {group.text !== null && <ModelText step={group.text} />}
+      {group.folded.length > 0 && (
+        <Fold rows={group.folded} context={context} />
+      )}
+      {group.own.map((row) => (
+        <WorkRowView key={row.key} row={row} context={context} bare />
+      ))}
+    </div>
+  )
+}
+
+/** A line of the model, as body text between the folds. */
+function ModelText({ step }: { step: StreamStep }) {
+  return (
+    <MessageContent className="my-1.5">
+      <MessageResponse
+        data-slot="turn-text"
+        data-step={step.step}
+        text={step.text}
+        streaming={step.status === "running"}
+      />
+    </MessageContent>
+  )
+}
+
+/** "+33 −21": the lines that the edits of a fold added and removed. */
+function foldDiff(calls: readonly OutlineCall[]): {
+  added: number
+  removed: number
+} {
+  let added = 0
+  let removed = 0
+  for (const call of calls) {
+    if (call.kind !== "edit") continue
+    const view = callDiff(call.step)?.view
+    added += view?.added ?? 0
+    removed += view?.removed ?? 0
+  }
+  return { added, removed }
+}
+
+/**
+ * The calls between two lines of the model, as one line that sums them up:
+ * "Read 1 file, edited `chat.ts` 7 times", the lines changed and the time.
+ * A click opens the rows of the calls under it. The rows stay in the page
+ * while it is closed, so the find of the browser reaches them.
+ */
+function Fold({ rows, context }: { rows: WorkRow[]; context: Context }) {
+  const [open, setOpen] = React.useState(false)
+  const calls = rows.flatMap((row) => (row.kind === "call" ? [row.call] : []))
+  const parts = foldLine(calls)
+  const { added, removed } = foldDiff(calls)
+  const ms = calls.reduce((sum, call) => sum + call.ms, 0)
+  return (
+    <Collapsible data-slot="fold" open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger
+        render={
+          // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
+          <button
+            type="button"
+            className={cn(
+              STEP_ROW_GRID,
+              "group/fold -mx-3 w-[calc(100%+1.5rem)] rounded-md text-sm text-muted-foreground outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
+            )}
+          />
+        }
+      >
+        <StepIcon>
+          <ChevronRightIcon className="transition-transform duration-200 group-data-[panel-open]/fold:rotate-90" />
+        </StepIcon>
+        <span className="min-w-0 truncate">
+          {parts.length === 0
+            ? "Thought"
+            : parts.map((part, index) => (
+                <span
+                  key={part.lead}
+                  className={cn(part.quiet === true && "italic")}
+                >
+                  {index > 0 && ", "}
+                  {part.lead}
+                  {part.names.map((name, at) => (
+                    <React.Fragment key={name}>
+                      {at > 0 ? ", " : " "}
+                      <code className="font-mono text-xs text-foreground/85">
+                        {name}
+                      </code>
+                    </React.Fragment>
+                  ))}
+                  {part.tail !== "" && ` ${part.tail}`}
+                </span>
+              ))}
+        </span>
+        <span className="flex h-5.5 items-center gap-2.5 text-xs whitespace-nowrap num">
+          {(added > 0 || removed > 0) && (
+            <span className="inline-flex gap-1 font-mono">
+              {added > 0 && <span className="text-pass">+{added}</span>}
+              {removed > 0 && (
+                <span className="text-destructive">−{removed}</span>
+              )}
+            </span>
+          )}
+          {ms >= 1000 && <span>{formatStepDuration(ms)}</span>}
+        </span>
+      </CollapsibleTrigger>
+      <ChainOfThoughtContent className="pt-1 pb-2 sm:pl-7">
+        <div className="flex flex-col divide-y overflow-hidden rounded-lg border">
+          {rows.map((row) => (
+            <WorkRowView key={row.key} row={row} context={context} />
+          ))}
+        </div>
+      </ChainOfThoughtContent>
+    </Collapsible>
+  )
+}
+
+function WorkRowView({
+  row,
+  context,
+  bare = false,
+}: {
+  row: WorkRow
+  context: Context
+  bare?: boolean
+}) {
   switch (row.kind) {
-    case "chapter":
-      return <ChapterRow chapter={row.chapter} number={row.number} />
-    case "text":
     case "thinking":
       return <ThoughtRow step={row.step} context={context} />
     case "call":
-      return <CallRow call={row.call} live={row.live} context={context} />
+      return (
+        <CallRow
+          call={row.call}
+          live={row.live}
+          context={context}
+          bare={bare}
+        />
+      )
   }
 }
 
@@ -812,7 +986,10 @@ function ChapterRow({
 }) {
   const done = chapter.tasks.filter((t) => t.status === "completed").length
   return (
-    <div data-slot="chapter" className={cn(STEP_ROW_GRID, "bg-muted/40")}>
+    <div
+      data-slot="chapter"
+      className={cn(STEP_ROW_GRID, "-mx-3 mt-2 w-auto rounded-md bg-muted/40")}
+    >
       <StepIcon>
         <ListChecksIcon />
       </StepIcon>
@@ -832,7 +1009,7 @@ function ChapterRow({
 const THOUGHT_CLAMP = 220
 
 /**
- * A line or a thought of the model, as an italic row. A long thought shows
+ * A thought of the model, as an italic row in a fold. A long thought shows
  * its first lines, and opens to the rest.
  */
 function ThoughtRow({ step, context }: { step: StreamStep; context: Context }) {
@@ -841,7 +1018,7 @@ function ThoughtRow({ step, context }: { step: StreamStep; context: Context }) {
   const at = stepAt(step)
   return (
     <div
-      data-slot={step.kind === "thinking" ? "thinking" : "turn-text"}
+      data-slot="thinking"
       data-step={step.step}
       className={cn(STEP_ROW_GRID, "group/row")}
     >
@@ -897,10 +1074,13 @@ function CallRow({
   call,
   live,
   context,
+  bare,
 }: {
   call: OutlineCall
   live: boolean
   context: Context
+  /** A line of its own, outside a fold. */
+  bare: boolean
 }) {
   const { step } = call
   const failed = isFailed(call, context)
@@ -921,6 +1101,7 @@ function CallRow({
         durationMs={call.ms}
         live={live}
         clockAt={at === null ? null : at - context.offset}
+        bare={bare}
         {...callLook(call, context.folder)}
       />
     </div>
