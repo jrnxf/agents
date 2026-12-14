@@ -52,6 +52,13 @@ export function ConversationContent({
         )}
       >
         {children}
+        {/* A panel over the end of the transcript, such as the queue of the
+            composer, sets --conversation-overlay, so the end stays in view.
+            The margin takes back the gap, so the spacer has no size unset. */}
+        <div
+          aria-hidden
+          className="-mt-5 h-(--conversation-overlay) shrink-0"
+        />
       </MessageScrollerContent>
     </MessageScrollerViewport>
   )

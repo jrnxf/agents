@@ -11,6 +11,7 @@ import {
   XIcon,
   ZapIcon,
 } from "lucide-react"
+import * as React from "react"
 
 import {
   Queue,
@@ -103,8 +104,10 @@ export function ComposerQueue({
 }) {
   const outgoingKind = outgoing?.kind ?? null
   const firstCan = sendNow?.can === true
+  const ref = useOverlayRoom()
   return (
     <Queue
+      ref={ref}
       data-slot="composer-queue"
       // The queue lies over the end of the transcript, tucked behind the
       // field. In the flow it grew the composer when a steer queued and
@@ -246,6 +249,43 @@ export function ComposerQueue({
       )}
     </Queue>
   )
+}
+
+// The part of the queue that hides behind the field.
+const tuckPx = 20
+
+/**
+ * Gives the transcript room at its end for the queue that lies over it, so
+ * the last message, the approval buttons or the retry stay in reach. It sets
+ * --conversation-overlay (ConversationContent) on the nearest box that holds
+ * the transcript, in the frame the queue shows, and takes it back when the
+ * queue goes.
+ */
+function useOverlayRoom(): React.RefCallback<HTMLDivElement> {
+  return React.useCallback((queue: HTMLDivElement | null) => {
+    if (queue === null) return
+    let host = queue.parentElement
+    while (
+      host !== null &&
+      host.querySelector("[data-slot=message-scroller-viewport]") === null
+    ) {
+      host = host.parentElement
+    }
+    if (host === null) return
+    const target = host
+    const set = () =>
+      target.style.setProperty(
+        "--conversation-overlay",
+        `${Math.max(0, queue.offsetHeight - tuckPx)}px`,
+      )
+    set()
+    const observer = new ResizeObserver(set)
+    observer.observe(queue)
+    return () => {
+      observer.disconnect()
+      target.style.removeProperty("--conversation-overlay")
+    }
+  }, [])
 }
 
 /**
