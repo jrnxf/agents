@@ -605,7 +605,7 @@ export function StepRow({
   // An approved call that runs keeps "approved by you" beside its spinner,
   // so the words do not go for the frames between the answer and the result.
   const result = spinning
-    ? only.approval?.state === "approved"
+    ? !many && only.approval?.state === "approved"
       ? "approved by you"
       : null
     : rowResult(group, state, tone, recovered)

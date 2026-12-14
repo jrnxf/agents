@@ -548,6 +548,44 @@ describe("reduceRunView stored events", () => {
     expect(play([answer(8, "approval-1")], one).state).toBe("running")
   })
 
+  // A budget approval has no call row, and the service cancels the run when
+  // the owner denies it. The page must not say "Running" until the cancel.
+  test("the answer of an approval with no call row keeps the wait", () => {
+    const update = (seq: number, id: string, state: "approved" | "denied") =>
+      stored({ seq, type: "approval.update", id, state, note: null })
+    const running = play([
+      ...twoCalls,
+      update(7, "approval-1", "approved"),
+      update(8, "approval-2", "approved"),
+    ])
+    expect(running.state).toBe("running")
+    const budget = play(
+      [
+        stored({
+          seq: 9,
+          type: "approval",
+          id: "budget-1",
+          step: null,
+          toolName: "budget",
+          toolUseId: "budget:api-cap",
+          input: { budget: "api-cap" },
+          reason: null,
+          question: "Let this run go on past the API cap?",
+          effect: "Deny to stop the run.",
+          fields: [],
+          body: null,
+          calls: 1,
+          state: "pending",
+        }),
+      ],
+      running,
+    )
+    expect(budget.state).toBe("waiting")
+    expect(play([update(10, "budget-1", "denied")], budget).state).toBe(
+      "waiting",
+    )
+  })
+
   test("a resumed run.start returns the state to running", () => {
     const waiting = play([
       stored({

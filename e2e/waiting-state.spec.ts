@@ -87,9 +87,7 @@ function watchWaitingState(): void {
     return {
       at,
       state: view?.dataset.runState ?? null,
-      head:
-        facts?.querySelector(".font-medium.text-foreground")?.textContent ??
-        null,
+      head: facts?.querySelector("[data-slot=run-state]")?.textContent ?? null,
       cost: cost !== null,
       agentX:
         agent === undefined

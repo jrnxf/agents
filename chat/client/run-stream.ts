@@ -712,7 +712,10 @@ function applyStored(
       // run.start of the resume comes tens of milliseconds later, so the
       // header and the composer change in the same frame as the call row,
       // not one or two frames after it.
+      // A budget approval has no call row, and the service may cancel the
+      // run on its answer, so only the answer of a call ends the wait here.
       const answered =
+        current != null &&
         view.state === "waiting" &&
         !patched.steps.some((s) => s.approval?.state === "pending")
       // An answer takes the notes that came before it, as the server does.

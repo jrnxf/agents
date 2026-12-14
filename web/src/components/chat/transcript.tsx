@@ -280,8 +280,9 @@ export type Outgoing = {
  * scroll, and every row above moved down in one frame.
  *
  * The floor grows with the content while a card shows, so it already holds
- * when the card goes. It goes when the content is taller again, or when the
- * transcript shows another chat (`chat`).
+ * when the card goes. It goes when the content is taller again, when the
+ * owner scrolls up so far that the space under the messages is out of view,
+ * or when the transcript shows another chat (`chat`).
  */
 function useCardFloor(
   ref: React.RefObject<HTMLDivElement | null>,
@@ -312,8 +313,30 @@ function useCardFloor(
       }
     })
     observer.observe(node)
+    // The scroll view: the nearest parent that scrolls.
+    let scroller = node.parentElement
+    while (
+      scroller !== null &&
+      !/auto|scroll/.test(getComputedStyle(scroller).overflowY)
+    ) {
+      scroller = scroller.parentElement
+    }
+    // The floor can go with no move when the bottom of the view is inside
+    // the messages, or when the view is at the top: the browser then has no
+    // scroll to clamp.
+    const onScroll = () => {
+      const last = node.lastElementChild
+      if (track.current || floor.current === 0) return
+      if (scroller === null || last === null) return
+      const pad = Number.parseFloat(getComputedStyle(node).paddingBottom)
+      const bottom = last.getBoundingClientRect().bottom + pad
+      const inside = bottom >= scroller.getBoundingClientRect().bottom
+      if (inside || scroller.scrollTop === 0) set(0)
+    }
+    scroller?.addEventListener("scroll", onScroll, { passive: true })
     return () => {
       observer.disconnect()
+      scroller?.removeEventListener("scroll", onScroll)
       set(0)
     }
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- another chat starts with no floor, so a new chat must run the effect again

@@ -152,7 +152,9 @@ export function RunFactsTrigger({
       <span className="flex min-w-0 items-center gap-3.5 overflow-clip">
         <Fact className="shrink-0">
           <ClockIcon aria-hidden className={iconClass} />
-          <span className="font-medium text-foreground">{head.short}</span>
+          <span data-slot="run-state" className="font-medium text-foreground">
+            {head.short}
+          </span>
           {head.worked !== null && <span className="num">{head.worked}</span>}
         </Fact>
         {model !== null && (
