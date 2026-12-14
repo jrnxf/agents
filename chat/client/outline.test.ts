@@ -64,7 +64,7 @@ const update = (n: number, taskId: string, status: string) =>
     { output: `Updated task #${taskId} status` },
   )
 
-function outline(steps: StreamStep[], live = false) {
+function outline(steps: StreamStep[], live = false, replied = false) {
   const now = (steps.at(-1)?.step ?? 0) * 1000 + 1000
   const turns = buildTurns({
     view: { steps, startedAt: 0, endedAt: live ? null : now, waits: [] },
@@ -77,6 +77,7 @@ function outline(steps: StreamStep[], live = false) {
     waits: [],
     now,
     live,
+    replied,
   })
 }
 
@@ -195,6 +196,19 @@ describe("foldLine", () => {
       lead: "1 recovered failure",
       quiet: true,
     })
+  })
+
+  test("in a live run, the last failed call counts as recovered once the reply starts", () => {
+    const steps = [
+      say(1, "Trying the test."),
+      bash(2, "bun test", { isError: true }),
+    ]
+    // The error can still end the run, so it is not recovered yet.
+    expect(outline(steps, true).sections[0]?.calls[0]?.recovered).toBe(false)
+    // The reply came after it, so the label does not change at the run end.
+    expect(outline(steps, true, true).sections[0]?.calls[0]?.recovered).toBe(
+      true,
+    )
   })
 })
 

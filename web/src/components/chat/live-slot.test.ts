@@ -12,7 +12,8 @@ import { FLIP_BACK_HOLD_MS, MIN_DISPLAY_MS } from "./live-timing"
 /**
  * A call as it stands at time `t`: running until `end`, then done. Its input
  * comes at `input` (else at `open`), and its command first shows text at
- * `shown` (else never by a delta).
+ * `shown` (else never by a delta). Its result reaches the page at `seen`
+ * (else at `end`).
  */
 type Call = {
   step: number
@@ -20,10 +21,11 @@ type Call = {
   end: number
   input?: number
   shown?: number
+  seen?: number
 }
 
 function callAt(call: Call, t: number): StreamStep {
-  const done = t >= call.end
+  const done = t >= (call.seen ?? call.end)
   return {
     step: call.step,
     kind: "tool",
@@ -122,6 +124,10 @@ function play(
 const showsCall = (pick: SlotPick, step: number) =>
   pick?.kind === "call" && pick.step === step
 
+/** The frames in which the row of `step` shows, in the slot or above it. */
+const rowFrames = (frames: ReturnType<typeof play>, step: number) =>
+  frames.filter((f) => showsCall(f.pick, step) || f.pinned.has(step))
+
 describe("the live slot", () => {
   test("a call that ends in one frame never shows a row", () => {
     // The model thinks, runs a 50ms call, and thinks again.
@@ -202,5 +208,51 @@ describe("the live slot", () => {
     // A stays above B, and keeps its final state there after it ends.
     const ended = frames.find((f) => f.t >= a.end + MIN_DISPLAY_MS - 16)
     expect(ended?.pinned.has(1)).toBe(true)
+  })
+
+  test("a row whose result comes late still shows its final state for the minimum display", () => {
+    // A ends at 290 on the service, just before its row reveals, and the
+    // page sees the result at 340. B then takes the slot, and A stays above.
+    const a = { step: 1, open: 0, end: 290, seen: 340 }
+    const b = { step: 2, open: 100, end: 3000 }
+    const frames = play([a, b], () => null, 2000)
+    const final = rowFrames(frames, 1).filter((f) => f.t >= a.seen)
+    expect(final.length * 16).toBeGreaterThanOrEqual(MIN_DISPLAY_MS - 16)
+  })
+
+  test("a call that ended unseen does not keep the slot when the model stops", () => {
+    // The model thinks, makes a 50ms call, then waits for an answer.
+    const call = { step: 1, open: 1000, end: 1050 }
+    const frames = play([call], (t) => (t < call.open ? 0 : null), 3000)
+    expect(rowFrames(frames, 1)).toEqual([])
+    const quiet = call.end + FLIP_BACK_HOLD_MS + 16
+    expect(
+      frames.filter((f) => f.t >= quiet).every((f) => f.pick === null),
+    ).toBe(true)
+  })
+
+  test("a call keeps its final state in its place when a new section takes the slot", () => {
+    // A ends at 500. At 700 the model starts a new line of text.
+    const a = { step: 1, open: 0, end: 500 }
+    const call = (t: number) =>
+      sectionAt([a], t)?.entries.flatMap((e) =>
+        e.kind === "call" ? [e.call] : [],
+      ) ?? []
+    let prev: SlotState = emptySlot
+    const shown: number[] = []
+    for (let t = 0; t <= 2000; t += 16) {
+      const moved = t >= 700
+      const { state, pinned } = pickSlot({
+        calls: moved ? [] : call(t),
+        others: moved ? call(t) : [],
+        thinking: null,
+        prev,
+        now: t,
+      })
+      if (showsCall(state.pick, 1) || pinned.has(1)) shown.push(t)
+      prev = state
+    }
+    expect(shown.at(-1)).toBeGreaterThanOrEqual(a.end + MIN_DISPLAY_MS - 16)
+    expect(shown.length).toBe(((shown.at(-1) ?? 0) - (shown[0] ?? 0)) / 16 + 1)
   })
 })

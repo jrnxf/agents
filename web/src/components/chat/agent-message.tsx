@@ -33,14 +33,7 @@ import { ApprovalCard, AnswerError } from "./approval-card"
 import { opensInSheet } from "./call-sheet"
 import { ChatTool } from "./chat-tool"
 import { CopyAction } from "./copy-action"
-import {
-  emptySlot,
-  nextEdge,
-  pickSlot,
-  revealAt,
-  sameState,
-  type SlotState,
-} from "./live-slot"
+import { emptySlot, pickSlot, sameState, type SlotState } from "./live-slot"
 import { FLIP_BACK_HOLD_MS, HEADER_NUMBER_RATE_MS } from "./live-timing"
 import { LiveDuration } from "./steps"
 import {
@@ -121,22 +114,47 @@ function useServiceNow(live: boolean): number {
 }
 
 /**
- * True while the service clock is before `at`. It draws again once `at`
- * passes. `now` is the ticking clock of the reply.
+ * The service clock for a live state, read at each draw, and the timer that
+ * draws again at the next edge of the state: pass that edge to `useWakeAt`
+ * with `setClock`. A state that a new event starts gets the time it draws,
+ * not the last tick of the reply, which can be a second old.
  */
-function useBefore(at: number | null, now: number): boolean {
+function useEdgeClock(): {
+  now: number
+  setClock: React.Dispatch<React.SetStateAction<number>>
+} {
   const offset = React.use(ClockOffsetContext)
-  // The browser clock of the last draw that the timer asked for.
-  const [clock, setClock] = React.useState(() => Date.now())
-  const before = at !== null && Math.max(clock + offset, now) < at
+  // The browser clock of the edge that the last timer woke for, so a timer
+  // that fires early still draws past its edge.
+  const [clock, setClock] = React.useState(0)
+  // oxlint-disable-next-line react/purity -- a live state stamps the time it draws, and a hold counts from it
+  const now = Math.max(clock, Date.now()) + offset
+  return { now, setClock }
+}
+
+/** Draws again at `at` on the service clock (see `useEdgeClock`). */
+function useWakeAt(
+  at: number | null,
+  setClock: React.Dispatch<React.SetStateAction<number>>,
+): void {
+  const offset = React.use(ClockOffsetContext)
   React.useEffect(() => {
-    if (!before || at === null) return
+    if (at === null) return
+    // One millisecond late, so the clock is past the edge when it draws,
+    // even when the timer fires early or the wall clock steps back.
     const timer = setTimeout(
       () => setClock(Math.max(Date.now(), at - offset + 1)),
       Math.max(0, at - offset - Date.now() + 1),
     )
     return () => clearTimeout(timer)
-  }, [before, at, offset])
+  }, [at, offset, setClock])
+}
+
+/** True while the service clock is before `at`. It draws again at `at`. */
+function useBefore(at: number | null): boolean {
+  const { now, setClock } = useEdgeClock()
+  const before = at !== null && now < at
+  useWakeAt(before ? at : null, setClock)
   return before
 }
 
@@ -324,11 +342,15 @@ export function AgentMessage({
     thinking && thinkingSince !== null
       ? thinkingSince + FLIP_BACK_HOLD_MS
       : null,
-    now,
   )
   const { work, reply } = replyOf(turns, thinking && !holding)
   const failed = turns.some((t) => t.failedStep !== null)
-  const outline = buildOutline({ turns: work, now, live: live || active })
+  const outline = buildOutline({
+    turns: work,
+    now,
+    live: live || active,
+    replied: reply !== null,
+  })
   // The count of the line changes at most twice a second while the run is
   // live (spec 4.1), and the final count shows at once.
   const [calledSoFar] = useThrottledValue(outline.calls, {
@@ -845,12 +867,11 @@ function useLiveRows({
   live: boolean
   serviceNow: number
 }): { live: LiveActivity | null; shows: (call: OutlineCall) => boolean } {
-  const offset = React.use(ClockOffsetContext)
-  // The browser clock of the last state change. A timer moves it at the
-  // next edge of a state, so the page draws each state when it starts.
-  const [clock, setClock] = React.useState(() => Date.now())
+  // A timer draws the page at the next edge of a state, so each state shows
+  // when it starts.
+  const { now: drawn, setClock } = useEdgeClock()
   const [prev, setPrev] = React.useState<SlotState>(emptySlot)
-  const now = Math.max(clock + offset, serviceNow)
+  const now = Math.max(drawn, serviceNow)
   const newest = slotSection(outline)
   // A Bash call whose command has no text yet is not live work: the model
   // still thinks, so the call neither takes the slot nor pins.
@@ -875,39 +896,20 @@ function useLiveRows({
       : between || writing
         ? { since }
         : null
-  const slot = live ? pickSlot({ calls, thinking, prev, now }) : null
+  // The calls of the older sections show in their places: a running one
+  // once it reveals, and one that showed keeps its final state there.
+  const others = outline.sections.flatMap((s) =>
+    s === newest
+      ? []
+      : s.entries.flatMap((e) =>
+          e.kind === "call" && !writesUnseen(e.call.step) ? [e.call] : [],
+        ),
+  )
+  const slot = live ? pickSlot({ calls, others, thinking, prev, now }) : null
   const state = slot?.state ?? emptySlot
   if (!sameState(state, prev)) setPrev(state)
   const { pick } = state
-  const inSlot = new Set(calls.map((c) => c.step.step))
-  // When each running call of an older section reveals: the only edge
-  // outside the slot.
-  const reveals = new Map(
-    live
-      ? outline.sections.flatMap((s) =>
-          s.entries.flatMap((e) =>
-            e.kind === "call" &&
-            !inSlot.has(e.call.step.step) &&
-            callPhase(e.call.step) !== "finished" &&
-            !writesUnseen(e.call.step)
-              ? [[e.call.step.step, revealAt(e.call)] as const]
-              : [],
-          ),
-        )
-      : [],
-  )
-  const edges = [...reveals.values(), slot?.wakeAt ?? Infinity]
-  const wakeAt = live ? nextEdge(edges, now) : null
-  React.useEffect(() => {
-    if (wakeAt === null) return
-    // One millisecond late, so the clock is past the edge when it draws,
-    // even when the timer fires early or the wall clock steps back.
-    const timer = setTimeout(
-      () => setClock(Math.max(Date.now(), wakeAt - offset + 1)),
-      Math.max(0, wakeAt - offset - Date.now() + 1),
-    )
-    return () => clearTimeout(timer)
-  }, [wakeAt, offset])
+  useWakeAt(slot?.wakeAt ?? null, setClock)
   const call =
     pick?.kind === "call"
       ? calls.find((c) => c.step.step === pick.step)
@@ -919,13 +921,10 @@ function useLiveRows({
         : call === undefined
           ? null
           : { kind: "call", call },
-    shows: (c) => {
-      if (!live) return callPhase(c.step) !== "finished"
-      if (inSlot.has(c.step.step)) {
-        return slot?.pinned.has(c.step.step) ?? false
-      }
-      return (reveals.get(c.step.step) ?? Infinity) <= now
-    },
+    shows: (c) =>
+      slot === null
+        ? callPhase(c.step) !== "finished"
+        : slot.pinned.has(c.step.step),
   }
 }
 
