@@ -13,13 +13,29 @@ import { expect, test, type APIRequestContext } from "@playwright/test"
 // true. A deny of a budget approval ends the run, so the page must not say
 // "Running" on the way to "Cancelled".
 // Value score (docs/testing.md): 70. Approve and deny are core controls of a
-// run, and no unit test sees what the page paints frame by frame.
+// run, and no unit test sees what the page paints frame by frame. The phone
+// runs score 65: the phone has its own layout, and only there the rows
+// jumped 1.4s after the card went, a bug that the desktop runs missed.
 // e2e/live-states.spec.ts plays only live-run, which has no approval.
 
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-// A short window, so the card at the end of the transcript scrolls it.
-test.use({ baseURL, viewport: { width: 1280, height: 460 } })
+test.use({ baseURL })
+
+// A short window, so the card at the end of the transcript scrolls it. The
+// phone has its own layout: there the kept height let go 1.4s after the card
+// went, and the rows jumped then.
+const widths = [
+  { name: "desktop", use: { viewport: { width: 1280, height: 460 } } },
+  {
+    name: "phone",
+    use: {
+      viewport: { width: 390, height: 560 },
+      hasTouch: true,
+      isMobile: true,
+    },
+  },
+] as const
 
 const origin = new URL(baseURL ?? "http://127.0.0.1").origin
 
@@ -237,24 +253,33 @@ function shortRowStates(run: Run): string[] {
 }
 
 /**
- * The transcript keeps its scroll in the frame that the approval card goes.
- * A view that got shorter clamped the scroll, and every row moved down.
+ * The transcript keeps its scroll from the frame that the approval card goes
+ * to the end of the run. A view that got shorter clamped the scroll, and
+ * every row moved down. The owner does not scroll in these tests, so only a
+ * follow of new content may move it, and that moves it down the page, never
+ * up.
  */
 function scrollWithCard(run: Run): string[] {
   const found: string[] = []
-  let seen = false
-  for (const [index, frame] of run.frames.entries()) {
+  const gone = run.frames.findIndex(
+    (frame, index) => index > 0 && run.frames[index - 1]?.card && !frame.card,
+  )
+  if (!run.frames.some((frame) => frame.card))
+    return ["no approval card showed"]
+  if (gone === -1) return ["the approval card did not go"]
+  const start = run.frames[gone - 1]?.at ?? 0
+  for (let index = gone; index < run.frames.length; index++) {
     const before = run.frames[index - 1]
-    if (before === undefined) continue
-    seen ||= frame.card
-    if (!(before.card && !frame.card)) continue
-    if (before.scroll !== frame.scroll) {
+    const frame = run.frames[index]
+    if (before === undefined || frame === undefined) continue
+    if (before.scroll === null || frame.scroll === null) continue
+    if (frame.scroll < before.scroll) {
       found.push(
-        `the transcript scrolled from ${before.scroll} to ${frame.scroll} when the card went`,
+        `the transcript scrolled from ${before.scroll} to ${frame.scroll} at ${ms(frame.at - start)} after the card went`,
       )
     }
   }
-  return seen ? found : ["no approval card showed"]
+  return found
 }
 
 /**
@@ -372,65 +397,83 @@ const flows: Flow[] = [
   },
 ]
 
-for (const flow of flows) {
-  test(`${flow.name}: the page goes to the waiting state and back in one step`, async ({
-    page,
-    request,
-  }) => {
-    await page.addInitScript(watchWaitingState)
-    if (flow.agentId === "budget-agent") await overBudget(request)
-    const runId = await startRun(request, flow)
-    await page.goto(`/runs/${runId}`)
-    const view = page.locator("[data-slot=run-view]")
-    await expect(view).toHaveAttribute("data-run-state", "waiting")
-    const card = page.locator("[data-slot=approval-card]")
-    if (flow.agentId === "budget-agent") {
-      await expect(card).toContainText("budget")
-    }
-    const button = card.getByRole("button", { name: flow.button, exact: true })
-    await expect(button).toBeEnabled()
-    // The owner reads the card before the answer, as a person does: the
-    // card has shown for that long.
-    if (flow.readMs > 0) {
-      await page.waitForFunction((readMs) => {
-        const frames = Reflect.get(window, "waitFrames") as Frame[]
-        const shown = frames.find((frame) => frame.card)
-        return shown !== undefined && performance.now() - shown.at >= readMs
-      }, flow.readMs)
-    }
-    const clickAt = await page.evaluate(() => performance.now())
-    await button.click()
-    await expect(view).toHaveAttribute("data-run-state", flow.end)
-    const frames = await page.evaluate(
-      () => Reflect.get(window, "waitFrames") as Frame[],
-    )
-    const run: Run = { frames, clickAt }
+// The phone runs the flows that go on after the card: a budget deny ends the
+// run, and its page has the same layout logic as the desktop one.
+const flowsAt = (width: (typeof widths)[number]) =>
+  width.name === "phone"
+    ? flows.filter((flow) => flow.agentId === "ask-agent")
+    : flows
 
-    await test.step("the header and the composer change once before the answer", () => {
-      expect
-        .soft([
-          ...beforeAnswer(run, "the header", (frame) => frame.head),
-          ...beforeAnswer(run, "the composer", (frame) => frame.placeholder),
-        ])
-        .toEqual([])
-    })
-    if (flow.end === "cancelled") {
-      await test.step("the page never says that the run runs after the deny", () => {
-        expect.soft(runsAfterDeny(run)).toEqual([])
-      })
-    } else {
-      await test.step("the answer changes the header, the composer and the row in one frame", () => {
-        expect.soft(answerStep(run)).toEqual([])
-      })
-      await test.step("no call row state shows for less than one fixation", () => {
-        expect.soft(shortRowStates(run)).toEqual([])
+for (const width of widths)
+  test.describe(width.name, () => {
+    test.use(width.use)
+    for (const flow of flowsAt(width)) {
+      test(`${flow.name}: the page goes to the waiting state and back in one step`, async ({
+        page,
+        request,
+      }) => {
+        await page.addInitScript(watchWaitingState)
+        if (flow.agentId === "budget-agent") await overBudget(request)
+        const runId = await startRun(request, flow)
+        await page.goto(`/runs/${runId}`)
+        const view = page.locator("[data-slot=run-view]")
+        await expect(view).toHaveAttribute("data-run-state", "waiting")
+        const card = page.locator("[data-slot=approval-card]")
+        if (flow.agentId === "budget-agent") {
+          await expect(card).toContainText("budget")
+        }
+        const button = card.getByRole("button", {
+          name: flow.button,
+          exact: true,
+        })
+        await expect(button).toBeEnabled()
+        // The owner reads the card before the answer, as a person does: the
+        // card has shown for that long.
+        if (flow.readMs > 0) {
+          await page.waitForFunction((readMs) => {
+            const frames = Reflect.get(window, "waitFrames") as Frame[]
+            const shown = frames.find((frame) => frame.card)
+            return shown !== undefined && performance.now() - shown.at >= readMs
+          }, flow.readMs)
+        }
+        const clickAt = await page.evaluate(() => performance.now())
+        await button.click()
+        await expect(view).toHaveAttribute("data-run-state", flow.end)
+        const frames = await page.evaluate(
+          () => Reflect.get(window, "waitFrames") as Frame[],
+        )
+        const run: Run = { frames, clickAt }
+
+        await test.step("the header and the composer change once before the answer", () => {
+          expect
+            .soft([
+              ...beforeAnswer(run, "the header", (frame) => frame.head),
+              ...beforeAnswer(
+                run,
+                "the composer",
+                (frame) => frame.placeholder,
+              ),
+            ])
+            .toEqual([])
+        })
+        if (flow.end === "cancelled") {
+          await test.step("the page never says that the run runs after the deny", () => {
+            expect.soft(runsAfterDeny(run)).toEqual([])
+          })
+        } else {
+          await test.step("the answer changes the header, the composer and the row in one frame", () => {
+            expect.soft(answerStep(run)).toEqual([])
+          })
+          await test.step("no call row state shows for less than one fixation", () => {
+            expect.soft(shortRowStates(run)).toEqual([])
+          })
+        }
+        await test.step("the transcript keeps its scroll when the card goes", () => {
+          expect.soft(scrollWithCard(run)).toEqual([])
+        })
+        await test.step("the cost does not pop in", () => {
+          expect.soft(costPopsIn(run)).toEqual([])
+        })
       })
     }
-    await test.step("the transcript keeps its scroll when the card goes", () => {
-      expect.soft(scrollWithCard(run)).toEqual([])
-    })
-    await test.step("the cost does not pop in", () => {
-      expect.soft(costPopsIn(run)).toEqual([])
-    })
   })
-}

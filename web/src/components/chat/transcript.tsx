@@ -280,12 +280,14 @@ export type Outgoing = {
  * above moved down in one frame.
  *
  * The floor follows the content while a card shows, so it already holds in
- * the frame that the card goes. Then it goes when:
+ * the frame that the card goes. Then it goes only when:
  * - the content is as tall again,
- * - the content gets shorter for another reason (a call closes its details),
- * - the view changes its size (a narrower window, the phone keyboard),
  * - the owner scrolls so far up that the space under the messages is out
  *   of view, or to the top: the browser then has no scroll to clamp.
+ * Content that gets shorter later (a row that ends, a call that closes its
+ * details) or a view that changes its size keeps the floor. To let it go
+ * then clamped the scroll as well: at phone width the rows jumped 79px down
+ * 1.4s after the card went.
  */
 function useCardFloor(
   content: React.RefObject<HTMLDivElement | null>,
@@ -303,17 +305,14 @@ function useCardFloor(
     // The padding under the last message, read once: it is a class.
     const pad = Number.parseFloat(getComputedStyle(node).paddingBottom) || 0
     let floor = 0
-    // The height of the messages with no floor, and its last value after
-    // the card went (null until the first one).
+    // The height of the messages with no floor.
     let natural = 0
-    let since: number | null = null
     // The bottom of the messages and the height of the view, in the scroll
     // space of the view. The scroll handler reads only these.
     let bottom = 0
     let viewHeight = view.clientHeight
     const set = (px: number) => {
       floor = px
-      since = null
       node.style.minHeight = px === 0 ? "" : `max(100%, ${px}px)`
     }
     const measure = () => {
@@ -330,9 +329,7 @@ function useCardFloor(
       bottom = top - view.getBoundingClientRect().top + view.scrollTop + natural
     }
     const check = () => {
-      const height = view.clientHeight
-      const resized = height !== viewHeight
-      viewHeight = height
+      viewHeight = view.clientHeight
       // With no card and no floor, nothing reads the rows.
       if (!track.current && floor === 0) return
       measure()
@@ -340,14 +337,7 @@ function useCardFloor(
         if (natural !== floor) set(natural)
         return
       }
-      if (natural >= floor) return set(0)
-      // The first change after the card went is the card itself.
-      if (since === null) {
-        since = natural
-        return
-      }
-      if (natural < since || resized) return set(0)
-      since = natural
+      if (natural >= floor) set(0)
     }
     // Runs after layout and before paint, so a new floor holds from the
     // frame in which the content changed.
