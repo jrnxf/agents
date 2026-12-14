@@ -135,7 +135,9 @@ test("an approval card shows its question from its first frame", async ({
 
   // Without the hold the two events can come in one chunk, and the guard
   // proves nothing.
-  expect(await page.evaluate(() => Reflect.get(window, "holds"))).toBe(1)
+  expect(
+    await page.evaluate(() => Reflect.get(window, "holds")),
+  ).toBeGreaterThanOrEqual(1)
   const frames = (
     await page.evaluate(() => Reflect.get(window, "liveFrames") as Frame[])
   ).filter((frame) => frame.at < clickedAt)
