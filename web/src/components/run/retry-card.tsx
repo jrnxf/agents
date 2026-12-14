@@ -1,23 +1,17 @@
 import { Link } from "@tanstack/react-router"
-import {
-  ChevronRightIcon,
-  CircleXIcon,
-  DatabaseIcon,
-  RotateCcwIcon,
-} from "lucide-react"
+import { CircleXIcon, DatabaseIcon, RotateCcwIcon } from "lucide-react"
 
 import { useRunControls } from "./controls"
+import { EndCard, EndPart, PaneCode } from "./end-card"
+import { stoppedTitle } from "./failure-view"
 import { failureView, type RunFailure } from "@/api/failure"
 import { CodeSpans } from "@/components/chat/code-spans"
 import { CopyAction } from "@/components/chat/copy-action"
+import { inputText } from "@/components/chat/steps"
 import { Button, buttonVariants } from "@/components/ui/button"
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 
+import type { StreamStep } from "@jrnxf/agents/chat/client"
 import type { ApiFailedRequest } from "@platform/http/api-types"
 
 import type { AnchorRef } from "@/components/chat/anchors"
@@ -40,7 +34,7 @@ function FixCommand({ command }: { command: string }) {
   return (
     <div
       data-slot="fix-command"
-      className="flex items-center gap-2 rounded-md border bg-muted/50 py-1.5 pr-1.5 pl-3 font-mono text-[0.8125rem] leading-5"
+      className="flex items-center gap-2 rounded-md border bg-muted/50 py-1.5 pr-1.5 pl-3 font-mono text-ui leading-5"
     >
       <span aria-hidden className="text-muted-foreground/60 select-none">
         $
@@ -52,19 +46,20 @@ function FixCommand({ command }: { command: string }) {
 }
 
 /**
- * Custom: the end card of a failed run, at its failed step. It says why the
- * run failed, what to do, and offers only the retry that can pass.
+ * Custom: the end card of a failed run with no typed cause, at its failed
+ * step. It says why the run failed, what to do, and offers only the retry
+ * that can pass.
  */
 export function RetryCard({
   failure,
-  showMessage = true,
+  call = null,
   saidAt,
   agentId,
   anchorRef,
 }: {
   failure: RunFailure
-  /** False when the failed step above already shows the message. */
-  showMessage?: boolean
+  /** The failed call, for its input. */
+  call?: StreamStep | null
   /** The step of the last text of the model, for the quote. */
   saidAt?: number | null
   /** The agent of the run, for the link to its Store tab. */
@@ -88,74 +83,30 @@ export function RetryCard({
       : null
   // The quote is left out when the quoted step is the step just above.
   const said = view.said !== null && saidAt !== step ? view.said : null
-  const message =
-    view.said === null && showMessage && failure.message
-      ? failure.message
-      : null
+  const message = view.said === null ? failure.message : null
+  const input = call === null ? null : inputText(call)
   return (
-    <div
-      data-slot="retry-actions"
+    <EndCard
+      slot="retry-actions"
       data-failure-kind={failure.kind ?? "unknown"}
-      className="rounded-lg border bg-card p-4 text-sm leading-5"
-    >
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
-        <span className="inline-flex h-6 items-center gap-1 rounded-full bg-destructive/10 px-2 text-xs font-medium text-destructive">
-          <CircleXIcon className="size-3.5" />
-          {view.label}
-        </span>
-        <h4 className="min-w-48 flex-1 text-[0.9375rem] leading-[1.375rem] font-medium text-foreground">
-          {view.heading}
-        </h4>
-      </div>
-
-      {message && (
-        <p className="mt-3 wrap-break-word whitespace-pre-wrap text-foreground">
-          <CodeSpans text={message} />
-        </p>
-      )}
-
-      {said && (
-        <section className="mt-3.5">
-          <h5 className="mb-1.5 text-xs leading-4 font-normal text-muted-foreground">
-            What the agent said
-          </h5>
-          <blockquote className="border-l-2 py-0.5 pl-3 text-sm leading-[1.375rem] wrap-break-word whitespace-pre-wrap text-foreground">
-            <CodeSpans text={said} />
-            {saidAt != null && (
-              <span className="block text-xs leading-[1.125rem] text-muted-foreground/70">
-                Step {saidAt} · last text of the model
-              </span>
-            )}
-          </blockquote>
-        </section>
-      )}
-
-      {view.command && (
-        <section className="mt-3.5">
-          <h5 className="mb-1.5 text-xs leading-4 font-normal text-muted-foreground">
-            What to do
-          </h5>
-          <FixCommand command={view.command} />
-        </section>
-      )}
-
-      {failure.detail && (
-        <Collapsible className="mt-3">
-          <CollapsibleTrigger className="group/tech flex items-start gap-1.5 rounded-sm text-left text-xs leading-[1.125rem] text-muted-foreground/70 outline-none hover:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
-            <ChevronRightIcon className="mt-0.5 size-3.5 shrink-0 transition-transform group-data-[panel-open]/tech:rotate-90" />
-            Technical detail
-          </CollapsibleTrigger>
-          <CollapsibleContent className="mt-1.5 ml-5 font-mono text-xs leading-[1.125rem] wrap-anywhere whitespace-pre-wrap text-muted-foreground">
-            {failure.detail}
-          </CollapsibleContent>
-        </Collapsible>
-      )}
-
-      <div className="-mx-4 mt-4 -mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t px-4 py-3">
-        <p className="min-w-56 flex-1 text-[0.8125rem] text-muted-foreground">
-          {view.note}
-        </p>
-        <div ref={anchorRef} className="flex flex-wrap items-center gap-2">
+      tone="failed"
+      icon={<CircleXIcon />}
+      title={step === null ? view.heading : stoppedTitle(step)}
+      subtitle={step === null ? view.label : view.heading}
+      error={message}
+      panes={[
+        ...(input === null
+          ? []
+          : [{ label: "Input", body: <PaneCode text={input} /> }]),
+        ...(failure.detail
+          ? [{ label: "Details", body: <PaneCode text={failure.detail} /> }]
+          : []),
+      ]}
+      note={view.note}
+      anchorRef={anchorRef}
+      alert={controls.retryError}
+      buttons={
+        <>
           {target !== null && (
             <Link
               to="/agents/$agentId"
@@ -187,7 +138,7 @@ export function RetryCard({
             disabled={busy}
             onClick={() => controls.retry("start")}
           >
-            <RotateCcwIcon />
+            {!fromStep && <RotateCcwIcon />}
             Retry from the start
           </Button>
           {fromStep && (
@@ -200,16 +151,30 @@ export function RetryCard({
               Retry from step {step}
             </Button>
           )}
-        </div>
-      </div>
-      {controls.retryError !== null && (
-        <p
-          role="alert"
-          className="-mx-4 -mb-4 px-4 pb-3 text-xs leading-5 text-destructive"
-        >
-          {controls.retryError}
-        </p>
+        </>
+      }
+    >
+      {said && (
+        <EndPart>
+          <h5 className="mb-1.5 font-medium text-foreground">
+            What the agent said
+          </h5>
+          <blockquote className="border-l-2 py-0.5 pl-3 wrap-break-word whitespace-pre-wrap text-foreground">
+            <CodeSpans text={said} />
+            {saidAt != null && (
+              <span className="block text-xs text-muted-foreground/70">
+                Step {saidAt} · last text of the model
+              </span>
+            )}
+          </blockquote>
+        </EndPart>
       )}
-    </div>
+      {view.command && (
+        <EndPart>
+          <h5 className="mb-1.5 font-medium text-foreground">What to do</h5>
+          <FixCommand command={view.command} />
+        </EndPart>
+      )}
+    </EndCard>
   )
 }

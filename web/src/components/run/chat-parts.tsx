@@ -1,7 +1,18 @@
-import { ArrowUpRightIcon, GitPullRequestIcon } from "lucide-react"
+import {
+  ArrowUpRightIcon,
+  ChevronRightIcon,
+  GitPullRequestIcon,
+} from "lucide-react"
 
 import { formatBytes } from "@/api/machine-view"
+import { panelMotion } from "@/components/ai/panel-motion"
+import { Counts } from "@/components/review/parts"
 import { Button, buttonVariants } from "@/components/ui/button"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
 import {
   Popover,
   PopoverContent,
@@ -17,6 +28,7 @@ import type {
   ApiRun,
   ApiRunWorkspace,
 } from "@platform/http/api-types"
+import type * as React from "react"
 
 import type { ChatPullRequest } from "@/api/transcript"
 
@@ -287,59 +299,102 @@ function updatedWords(pr: ChatPullRequest): string | null {
     : `Updated by runs ${runs.join(", ")} and ${last}`
 }
 
+/** The size of the change of a pull request, with its file list. */
+export type PrChange = {
+  files: number
+  added: number
+  removed: number
+  /** The file list, shown when the reader opens it. */
+  list: React.ReactNode
+}
+
 /**
  * The pull request of the chat. A follow-up adds a commit to it, so the card
  * stays after the run that opened it and names the runs that updated it.
  */
-export function PrCard({ pr }: { pr: ChatPullRequest }) {
+export function PrCard({
+  pr,
+  change = null,
+}: {
+  pr: ChatPullRequest
+  change?: PrChange | null
+}) {
   const updated = updatedWords(pr)
   return (
-    <div
-      data-slot="pr-card"
-      className="flex w-full max-w-lg items-center gap-3 rounded-xl border bg-card py-2.5 pr-3 pl-2.5"
+    <Collapsible
+      render={
+        <section
+          data-slot="pr-card"
+          className="w-full overflow-hidden rounded-xl border bg-card"
+        />
+      }
     >
-      <span
-        aria-hidden
-        className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-live-soft text-live"
-      >
-        <GitPullRequestIcon className="size-4" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-sm leading-5 font-medium">
-          {pr.title ?? `Pull request #${pr.number}`}
+      <div className="flex items-center gap-3 px-3.5 py-3">
+        <span
+          aria-hidden
+          className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-pass/12 text-pass"
+        >
+          <GitPullRequestIcon className="size-4" />
         </span>
-        <span className="truncate text-xs leading-4 text-muted-foreground">
-          <span className="num">#{pr.number}</span>
-          {pr.branch !== null && (
-            <>
-              {" · "}
-              <span className="font-mono">{pr.branch}</span>
-            </>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-sm leading-5 font-medium">
+            {pr.title ?? `Pull request #${pr.number}`}
+          </span>
+          <span className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-0.5 text-xs leading-5 text-muted-foreground">
+            <span className="num">#{pr.number}</span>
+            {pr.branch !== null && (
+              <code className="min-w-0 truncate font-mono text-foreground">
+                {pr.branch}
+              </code>
+            )}
+            {change !== null && (
+              <Counts added={change.added} removed={change.removed} />
+            )}
+            {change !== null && (
+              <CollapsibleTrigger
+                render={
+                  // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
+                  <button
+                    type="button"
+                    data-slot="pr-files-toggle"
+                    className="group/files -mx-1 inline-flex items-center gap-1 rounded-sm px-1 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+                  />
+                }
+              >
+                <span className="num">
+                  {change.files === 1 ? "1 file" : `${change.files} files`}
+                </span>
+                <ChevronRightIcon
+                  aria-hidden
+                  className="size-3 transition-transform duration-200 group-data-[panel-open]/files:rotate-90"
+                />
+              </CollapsibleTrigger>
+            )}
+            {updated !== null && <span className="num">{updated}</span>}
+          </span>
+        </span>
+        {/* Not a Button: Base UI would give the link the role of a button. */}
+        <a
+          href={pr.url}
+          target="_blank"
+          rel="noreferrer"
+          className={cn(
+            buttonVariants({ variant: "outline", size: "sm" }),
+            "shrink-0",
           )}
-          {updated !== null && (
-            <>
-              {" · "}
-              <span className="num">{updated}</span>
-            </>
-          )}
-        </span>
-      </span>
-      {/* Not a Button: Base UI would give the link the role of a button. */}
-      <a
-        href={pr.url}
-        target="_blank"
-        rel="noreferrer"
-        className={cn(
-          buttonVariants({ variant: "outline", size: "sm" }),
-          "shrink-0",
-        )}
-      >
-        Open
-        <ArrowUpRightIcon aria-hidden />
-        <span className="sr-only">
-          pull request #{pr.number}, opens in a new tab
-        </span>
-      </a>
-    </div>
+        >
+          Open
+          <ArrowUpRightIcon aria-hidden />
+          <span className="sr-only">
+            pull request #{pr.number}, opens in a new tab
+          </span>
+        </a>
+      </div>
+      {change !== null && (
+        <CollapsibleContent className={panelMotion}>
+          <div className="border-t px-3.5 py-2">{change.list}</div>
+        </CollapsibleContent>
+      )}
+    </Collapsible>
   )
 }

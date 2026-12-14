@@ -1,11 +1,19 @@
 import * as React from "react"
 
-type StartDialogState = { open: boolean; agent: string | null }
+type StartDialogState = {
+  open: boolean
+  agent: string | null
+  /** The text that the form opens with, such as the input of a run again. */
+  input: string
+}
 
 export type StartDialogApi = {
   state: StartDialogState
-  /** Open the dialog, with an agent picked when the caller knows one. */
-  openFor: (agent?: string) => void
+  /**
+   * Open the dialog, with an agent picked when the caller knows one, and its
+   * text filled in when the caller has one.
+   */
+  openFor: (agent?: string, input?: string) => void
   close: () => void
 }
 
@@ -19,11 +27,13 @@ export function StartDialogProvider({
   const [state, setState] = React.useState<StartDialogState>({
     open: false,
     agent: null,
+    input: "",
   })
   const api = React.useMemo<StartDialogApi>(
     () => ({
       state,
-      openFor: (agent) => setState({ open: true, agent: agent ?? null }),
+      openFor: (agent, input) =>
+        setState({ open: true, agent: agent ?? null, input: input ?? "" }),
       close: () => setState((s) => ({ ...s, open: false })),
     }),
     [state],

@@ -90,7 +90,8 @@ export function StartDialog() {
     setSeenOpenFor(openFor)
     if (openFor !== null) {
       setAgentId(openFor)
-      setInput("")
+      // The text belongs to the agent that the caller named.
+      setInput(wanted ? state.input : "")
       setOwnerPick(null)
       setNoRepository(false)
       repositoryPick.reset()

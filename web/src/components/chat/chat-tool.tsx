@@ -11,6 +11,7 @@ import {
   type StreamStep,
   type SubagentEntry,
 } from "@jrnxf/agents/chat/client"
+import { LoaderCircleIcon } from "lucide-react"
 import * as React from "react"
 
 import { CallDetail, callDiff, callTerminal, inTerminal } from "./call-detail"
@@ -26,12 +27,18 @@ import {
   toolIcon,
 } from "./steps"
 import { TerminalEndNote } from "./terminal-block"
+import { panelMotion } from "@/components/ai/panel-motion"
 import {
   Tool,
   ToolContent,
   ToolHeader,
   type ToolState,
 } from "@/components/ai/tool"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
 import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
@@ -107,7 +114,7 @@ function SubagentWords({ step }: { step: StreamStep }) {
       data-slot="subagent-step"
       data-step={step.step}
       className={cn(
-        "py-0.5 text-[0.8125rem] leading-5 wrap-break-word whitespace-pre-wrap",
+        "py-0.5 text-ui leading-5 wrap-break-word whitespace-pre-wrap",
         step.kind === "thinking"
           ? "text-muted-foreground italic"
           : "text-foreground/90",
@@ -156,7 +163,7 @@ function Summary({ step }: { step: StreamStep }) {
       <>
         {agent.name !== null && `${agent.name} `}
         {agent.task !== null && (
-          <span className="font-sans text-[0.8125rem]">{agent.task}</span>
+          <span className="font-sans text-ui">{agent.task}</span>
         )}
       </>
     )
@@ -383,9 +390,7 @@ export function ChatTool({
         title={
           <>
             {verb && `${verb} `}
-            <span className="font-mono text-[0.8125rem]">
-              {title ?? group.toolName}
-            </span>
+            <span className="font-mono text-ui">{title ?? group.toolName}</span>
           </>
         }
         summary={
@@ -431,5 +436,258 @@ export function ChatTool({
         )}
       </ToolContent>
     </Tool>
+  )
+}
+
+/* ------------------------------------------------------------------
+   The step row
+------------------------------------------------------------------ */
+
+/** How a step row looks: plain, failed, or waiting for the owner. */
+export type StepTone = "plain" | "failed" | "waits"
+
+/**
+ * The grid of a step row: the kind icon, what the step did, and its result
+ * at the right edge. Each row is 38px high: a 22px line and 8px above and
+ * below it.
+ */
+export const STEP_ROW_GRID =
+  "grid w-full grid-cols-[1.125rem_minmax(0,1fr)_auto] items-start gap-2.5 px-3 py-2 text-left text-ui leading-5.5"
+
+/** The kind icon at the start of a step row. */
+export function StepIcon({
+  children,
+  tone = "plain",
+}: {
+  children: React.ReactNode
+  tone?: StepTone
+}) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex h-5.5 items-center [&_svg]:size-3.5",
+        tone === "failed"
+          ? "text-destructive"
+          : tone === "waits"
+            ? "text-attn"
+            : "text-muted-foreground/70",
+      )}
+    >
+      {children}
+    </span>
+  )
+}
+
+/** The wall clock of a step, as "12:31". It shows on hover only. */
+export function StepClock({ at }: { at: number | null }) {
+  if (at === null) return null
+  const text = new Date(at).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  })
+  return (
+    <span className="invisible font-mono text-xs group-hover/row:visible max-sm:hidden">
+      {text}
+    </span>
+  )
+}
+
+/** "12 lines": the size of an output, for the right edge of its row. */
+function outputWords(output: string | null): string {
+  if (output === null || output.trim() === "") return ""
+  const lines = output.trimEnd().split("\n").length
+  return lines === 1 ? "1 line" : `${lines} lines`
+}
+
+/**
+ * What a step row shows after the tool name: the command, the path or the
+ * first plain input value. No result: that goes at the right edge.
+ */
+function rowArgument(step: StreamStep): string {
+  // The input of a call comes after its start. Until then, a Bash call
+  // shows its command as the model writes it, and any other call nothing.
+  if (step.input === null && step.status === "running") {
+    return partialCommandLine(step.partialCommand ?? "")
+  }
+  return step.format === "terminal"
+    ? commandLine(commandOf(step.input))
+    : callArgument(step)
+}
+
+/** What a step row says at its right edge, before its time. */
+function rowResult(
+  group: CallGroup,
+  state: ToolState,
+  tone: StepTone,
+  recovered: boolean,
+): React.ReactNode {
+  const [only] = group.steps
+  if (only === undefined) return null
+  if (tone === "waits") return <span className="text-attn">waits for you</span>
+  if (state === "output-denied") return "denied by you"
+  if (state === "output-cancelled") return "not run"
+  if (tone === "failed") return <span className="text-destructive">failed</span>
+  if (state === "output-error") {
+    return recovered ? <span className="italic">recovered</span> : "failed"
+  }
+  if (state === "output-stopped") return PILL[only.status]?.toLowerCase()
+  const meta = metaOf(group, state)
+  const approved =
+    only.approval?.state === "approved" ? "approved by you" : null
+  if (meta !== null) return joined([meta, approved])
+  if (approved !== null) return approved
+  if (
+    state === "output-available" &&
+    only.format !== "terminal" &&
+    only.format !== "diff" &&
+    only.toolName !== "Agent"
+  ) {
+    return outputWords(only.output) || null
+  }
+  return null
+}
+
+/**
+ * One step of the work, as one row of the box: the kind icon, the tool and
+ * its argument, and the result at the right edge (exit 1, +2 −1, 12 lines).
+ * A click opens the input and the output of the call under the row. On a
+ * phone, a call that the sheet holds opens there.
+ */
+export function StepRow({
+  group,
+  icon,
+  tone = "plain",
+  failureMessage,
+  inSheet = false,
+  title,
+  summary,
+  recovered = false,
+  durationMs,
+  live = false,
+  clockAt,
+}: {
+  group: CallGroup
+  /** The kind icon of the step. */
+  icon: React.ReactNode
+  tone?: StepTone
+  /** Why the run failed, when it failed at this call. */
+  failureMessage: string | null
+  /** The sheet of a phone holds the call (`sheetCalls`). */
+  inSheet?: boolean
+  /** In place of the tool name, as "Edit" for a command that edits a file. */
+  title?: React.ReactNode
+  /** In place of the argument of the call. */
+  summary?: React.ReactNode
+  /** The call failed and the run went on. */
+  recovered?: boolean
+  /** The time of the call from its step start. */
+  durationMs?: number
+  /** The call runs now: a spinner takes the place of the result. */
+  live?: boolean
+  /** When the step started, on the browser clock, for the hover time. */
+  clockAt: number | null
+}) {
+  const [only] = group.steps
+  const many = group.steps.length > 1
+  const state = groupState(group)
+  const phone = useIsPhone()
+  const openSheet = useOpenCall()
+  const [open, setOpen] = React.useState(false)
+  if (only === undefined) return null
+  const sheet = inSheet && !many && phone
+  const verb = many ? undefined : VERB[state]
+  const ms = durationMs ?? group.durationMs
+  const time =
+    !live && ms !== null && ms >= 1000 ? formatStepDuration(ms) : null
+  const result = live ? null : rowResult(group, state, tone, recovered)
+  return (
+    <Collapsible
+      data-slot="step"
+      data-step={only.step}
+      data-tone={tone}
+      open={open}
+      onOpenChange={(next) => {
+        if (next && sheet) {
+          openSheet(only.step)
+          return
+        }
+        setOpen(next)
+      }}
+      render={
+        <div
+          className={cn(
+            tone === "failed" && "bg-destructive/8",
+            tone === "waits" && "bg-attn-soft",
+          )}
+        />
+      }
+    >
+      <CollapsibleTrigger
+        render={
+          // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
+          <button
+            type="button"
+            className={cn(
+              STEP_ROW_GRID,
+              "group/row outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
+              tone === "plain" &&
+                "hover:bg-muted/60 data-[panel-open]:bg-muted/40",
+            )}
+          />
+        }
+      >
+        <StepIcon tone={tone}>{icon}</StepIcon>
+        <span className="min-w-0 truncate text-muted-foreground">
+          <span className="mr-1.5 font-medium text-foreground">
+            {verb && `${verb} `}
+            {title ?? group.toolName}
+          </span>
+          <span className="font-mono text-xs text-foreground/85">
+            {summary ?? (many ? callSummary(group).text : rowArgument(only))}
+          </span>
+        </span>
+        <span className="flex h-5.5 items-center gap-2.5 text-xs whitespace-nowrap text-muted-foreground num">
+          {live ? (
+            <LoaderCircleIcon
+              aria-label="Runs now"
+              className="size-3.5 animate-spin text-live motion-reduce:animate-none"
+            />
+          ) : (
+            result !== null &&
+            result !== undefined &&
+            result !== "" && (
+              <span className="max-w-[14rem] truncate">{result}</span>
+            )
+          )}
+          {time !== null && <span>{time}</span>}
+          <StepClock at={clockAt} />
+        </span>
+      </CollapsibleTrigger>
+      <CollapsibleContent className={panelMotion}>
+        <div className="flex min-w-0 flex-col gap-2 pr-3 pb-3 pl-10">
+          {many ? (
+            <div className="flex flex-col gap-0.5">
+              {group.each.map((one) => (
+                <ChatTool
+                  key={one.id}
+                  group={one}
+                  failureMessage={null}
+                  icon
+                  inSheet={inSheet}
+                />
+              ))}
+            </div>
+          ) : (
+            <Detail
+              group={group}
+              step={only}
+              state={state}
+              failureMessage={failureMessage}
+            />
+          )}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
