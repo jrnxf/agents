@@ -10,6 +10,7 @@ import {
   type Agent,
   type PromptContext,
   type ToolSandbox,
+  type ToolFindings,
   type ToolReminders,
   type ToolStore,
 } from "../define"
@@ -82,6 +83,8 @@ export type QueryOptionsInput = {
   store?: ToolStore
   /** The reminders of the run, for remind (reminders spec 4.3). */
   reminders?: ToolReminders
+  /** The findings of the run, for the findings tools (findings spec 5.7). */
+  findings?: ToolFindings
   /** The sandbox of the run, for the tools of a workspace (M4 6.4). */
   sandbox?: ToolSandbox
   /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
@@ -246,6 +249,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
       ledger: input.ledger,
       store: input.store,
       reminders: input.reminders,
+      findings: input.findings,
       sandbox: input.sandbox,
       approvals: input.approvals,
       onToolFailure: input.onToolFailure,
@@ -322,6 +326,7 @@ export function buildSandboxQueryOptions(
       ledger: input.ledger,
       store: input.store,
       reminders: input.reminders,
+      findings: input.findings,
       sandbox: input.sandbox,
       approvals: input.approvals,
       onToolFailure: input.onToolFailure,

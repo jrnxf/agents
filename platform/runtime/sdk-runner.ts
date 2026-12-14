@@ -558,6 +558,7 @@ function launch(
       ledger: input.ledger ?? memoryLedger(),
       store: input.store,
       reminders: input.reminders,
+      findings: input.findings,
       sandbox: input.sandbox,
       approvals: input.approvals,
       interactive: input.interactive,

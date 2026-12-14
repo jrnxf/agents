@@ -24,6 +24,7 @@ import {
   type ApprovedCall,
   type ToolContext,
   type ToolSandbox,
+  type ToolFindings,
   type ToolReminders,
   type ToolStore,
 } from "../define"
@@ -284,6 +285,8 @@ export type ToolCallerInput = {
   store?: ToolStore
   /** The reminders of the run (reminders spec 4.3). */
   reminders?: ToolReminders
+  /** The findings of the run, for the findings tools (findings spec 5.7). */
+  findings?: ToolFindings
   /**
    * The sandbox of the run, bound to it (M4 6.4). The executor passes it for
    * an agent with a workspace. A handler gets it as `context.sandbox`.
@@ -447,6 +450,7 @@ export function createToolCaller(input: ToolCallerInput): ToolCaller {
       toolCall: { id: call.toolUseId, attempt: attemptNumber },
       store,
       ...(input.reminders === undefined ? {} : { reminders: input.reminders }),
+      ...(input.findings === undefined ? {} : { findings: input.findings }),
       ...(approvedCall === undefined ? {} : { approvedCall }),
       ...(input.sandbox === undefined ? {} : { sandbox: input.sandbox }),
     }

@@ -428,3 +428,40 @@ export async function sightingOutcomesOfRun(
   // The CHECK of the table holds outcome to FindingOutcome.
   return rows.map((row) => row.outcome as FindingOutcome)
 }
+
+/**
+ * The finding of a key and the sighting of a run on it, or null when the run
+ * did not report that key. A reconcile of `findings.report` reads it: it
+ * locks nothing and changes nothing.
+ */
+export async function findReported(
+  db: Db,
+  sighting: {
+    runId: string
+    key: Pick<CheckedFindingReport, "kind" | "repository" | "signature">
+  },
+): Promise<{ finding: FindingRecord; sighting: SightingRecord } | null> {
+  const { runId, key } = sighting
+  const [row] = await run(
+    db.orm
+      .select({ finding: findings, sighting: findingSightings })
+      .from(findings)
+      .innerJoin(
+        findingSightings,
+        and(
+          eq(findingSightings.findingId, findings.id),
+          eq(findingSightings.runId, runId),
+        ),
+      )
+      .where(
+        and(
+          eq(findings.kind, key.kind),
+          sameRepository(key.repository),
+          eq(findings.signature, key.signature),
+        ),
+      ),
+  )
+  return row === undefined
+    ? null
+    : { finding: findingOf(row.finding), sighting: sightingOf(row.sighting) }
+}

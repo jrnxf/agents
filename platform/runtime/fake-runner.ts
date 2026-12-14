@@ -373,6 +373,7 @@ function play(
     agent: { id: agent.id },
     store: input.store,
     reminders: input.reminders,
+    findings: input.findings,
     sandbox: input.sandbox,
     approvals: input.approvals,
   })

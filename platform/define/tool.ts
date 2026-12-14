@@ -66,6 +66,83 @@ export type ToolReminders = {
   find: (dedupeKey: string) => Promise<ToolReminder | null>
 }
 
+/** A report of a finding as `findings.report` takes it (findings spec 5.7). */
+export type ToolFindingReport = {
+  kind: string
+  repository?: string
+  signature: string
+  title: string
+  pullRequest?: number
+  commit?: string
+  url?: string
+  detail?: string
+}
+
+export type ToolFindingState = "open" | "known" | "fixed"
+
+/** What a report did to its finding (findings spec 5.3). */
+export type ToolFindingOutcome = "new" | "repeat" | "reopened"
+
+export type ToolFinding = {
+  id: string
+  kind: string
+  repository: string | null
+  signature: string
+  title: string
+  state: ToolFindingState
+  count: number
+  firstSeenAt: Date
+  lastSeenAt: Date
+  stateNote: string | null
+  link: string | null
+}
+
+export type ToolFindingSighting = {
+  runId: string
+  agentId: string
+  seenAt: Date
+  outcome: ToolFindingOutcome
+  pullRequest: number | null
+  commit: string | null
+  url: string | null
+  detail: string | null
+}
+
+export type ToolFindingFilter = {
+  kind?: string
+  repository?: string
+  states: ToolFindingState[]
+  limit: number
+}
+
+export type ToolFindingUpdate = {
+  state?: ToolFindingState
+  note?: string
+  link?: string
+}
+
+// The findings of the platform, seen from one run (findings spec 5.7). The
+// platform fixes the run and its agent, so a sighting names only this run.
+export type ToolFindings = {
+  /** Reports a finding for this run. Throws ToolError with what to change. */
+  report: (
+    report: ToolFindingReport,
+  ) => Promise<{ finding: ToolFinding; outcome: ToolFindingOutcome }>
+  /**
+   * The finding of the key of a report, when this run has a sighting of it,
+   * or null. Throws ToolError for a report that the check refuses.
+   */
+  reported: (
+    report: ToolFindingReport,
+  ) => Promise<{ finding: ToolFinding; outcome: ToolFindingOutcome } | null>
+  /** The findings, each with its newest sightings, newest first. */
+  list: (
+    filter: ToolFindingFilter,
+  ) => Promise<{ finding: ToolFinding; sightings: ToolFindingSighting[] }[]>
+  /** Changes a finding. Throws ToolError with what to change. */
+  update: (id: string, update: ToolFindingUpdate) => Promise<ToolFinding>
+}
+
 // The sandbox of the run (M4 6.4). The platform fixes the run, so a tool can
 // reach no other run's sandbox. The platform makes, stops and removes it.
 export type ToolSandbox = {
@@ -359,6 +436,8 @@ export type ToolContext = {
   store: ToolStore
   /** Absent where the service gives a run no reminders (a runner test). */
   reminders?: ToolReminders
+  /** Absent where the service gives a run no findings (a runner test). */
+  findings?: ToolFindings
   /** Absent for an agent with no `workspace`. */
   sandbox?: ToolSandbox
   /**

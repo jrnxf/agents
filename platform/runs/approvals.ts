@@ -23,6 +23,7 @@ import {
   type ApprovedCall,
   type ToolContext,
   type ToolName,
+  type ToolFindings,
   type ToolReminders,
   type ToolSandbox,
 } from "../define"
@@ -82,6 +83,8 @@ export type CallScope = {
   sandbox?: ToolSandbox
   /** The reminders of the run, for remind (reminders spec 4.3). */
   reminders?: ToolReminders
+  /** The findings of the run, for the findings tools (findings spec 5.7). */
+  findings?: ToolFindings
   /** Aborts when the service stops for a deploy. */
   signal?: AbortSignal
   /**
@@ -108,6 +111,7 @@ export function callContext(
     },
     store: createAgentStore(db, agent.id),
     ...(scope.reminders === undefined ? {} : { reminders: scope.reminders }),
+    ...(scope.findings === undefined ? {} : { findings: scope.findings }),
     ...(scope.sandbox === undefined ? {} : { sandbox: scope.sandbox }),
     ...(scope.signal === undefined ? {} : { signal: scope.signal }),
   }

@@ -18,6 +18,7 @@ import type {
   PromptContext,
   ToolName,
   ToolSandbox,
+  ToolFindings,
   ToolReminders,
   ToolStore,
 } from "../define"
@@ -117,6 +118,8 @@ export type StartRunInput = {
   store?: ToolStore
   /** The reminders of the run, for remind (reminders spec 4.3). */
   reminders?: ToolReminders
+  /** The findings of the run, for the findings tools (findings spec 5.7). */
+  findings?: ToolFindings
   /**
    * The sandbox of the run, bound to it (M4 6.4). The executor passes it for
    * an agent with a workspace, and the tools get it as `context.sandbox`.
