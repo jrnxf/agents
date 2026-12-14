@@ -208,18 +208,23 @@ export function RunControlsProvider({
           // in its first frame and not the skeleton.
           onSuccess: async ({ run }) => {
             if (run.chain !== chain) {
-              const from = router.state.location.href
+              const from = router.state.location.pathname
               setOpening(retryFrom)
               await client.ensureQueryData(runQuery(run.chain)).catch(() => {})
               await warmChatSession(client, run.chain, run.id)
-              setOpening(null)
               // The owner went to another page in the meantime, which wins.
-              if (router.state.location.href !== from) return
+              // A new hash or search on this page does not count.
+              if (router.state.location.pathname !== from) {
+                setOpening(null)
+                return
+              }
             }
-            void navigate({
+            // The button stays busy until the page moves, so a second click
+            // cannot start a second thread.
+            await navigate({
               to: "/threads/$threadId",
               params: { threadId: run.chain },
-            })
+            }).finally(() => setOpening(null))
           },
         },
       )

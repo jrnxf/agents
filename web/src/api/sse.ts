@@ -95,6 +95,11 @@ type SharedSession = {
   listeners: Set<() => void>
   /** The pages and the warm-ups that hold the stream open. */
   holds: number
+  /**
+   * The holds of finished warm-ups that wait for their page. The page takes
+   * one when it mounts, so the stream never lies unheld in between.
+   */
+  handOffs: number
   controller: AbortController
   close: ReturnType<typeof setTimeout> | null
 }
@@ -145,6 +150,7 @@ function sharedSession(client: QueryClient, chain: string): SharedSession {
     state: { view: initialSessionView(), connection: "connecting" },
     listeners: new Set(),
     holds: 0,
+    handOffs: 0,
     controller: new AbortController(),
     close: null,
   }
@@ -157,17 +163,21 @@ function sharedSession(client: QueryClient, chain: string): SharedSession {
 }
 
 function hold(session: SharedSession): void {
-  session.holds += 1
+  // A page takes over the hold of a warm-up that waits for it.
+  if (session.handOffs > 0) session.handOffs -= 1
+  else session.holds += 1
   if (session.close !== null) clearTimeout(session.close)
   session.close = null
   // The stream closed while no page held it, or the host did not know the
-  // chat yet, as just after a retry: read it again.
+  // chat yet: read it again.
   if (
     session.controller.signal.aborted ||
     session.state.connection === "not_found"
   ) {
-    if (sessions.get(session.chain) !== session) {
-      sessions.get(session.chain)?.controller.abort()
+    // A newer session of the chat stays as it is: another page may hold it.
+    // It closes on its own once no page holds it.
+    const current = sessions.get(session.chain)
+    if (current === undefined || current.holds === 0) {
       sessions.set(session.chain, session)
     }
     open(session)
@@ -189,6 +199,23 @@ function release(session: SharedSession): void {
 }
 
 /**
+ * Leaves the hold of a warm-up for the page that comes next. If no page
+ * takes it in `keepOpenMs`, as when the owner went elsewhere, it goes.
+ */
+function handOff(session: SharedSession): void {
+  session.handOffs += 1
+  setTimeout(() => {
+    if (session.handOffs === 0) return
+    session.handOffs -= 1
+    release(session)
+  }, keepOpenMs)
+}
+
+// How long a warm-up waits before it reads again a chat that the host did
+// not know yet, as just after a retry.
+const notFoundRetryMs = 250
+
+/**
  * Opens the stream of a chat before its page, and resolves once the stream
  * holds the whole replay of `runId`, or after `waitMs`. A page that opens the
  * chat then shows the run in its first frame.
@@ -202,20 +229,30 @@ export function warmChatSession(
   const session = sharedSession(client, chain)
   hold(session)
   return new Promise<void>((resolve) => {
+    let again: ReturnType<typeof setTimeout> | null = null
     const done = () => {
       clearTimeout(timer)
+      if (again !== null) clearTimeout(again)
       session.listeners.delete(check)
-      // The page takes its own hold when it mounts, which comes after this.
-      setTimeout(() => release(session), 0)
+      // The page takes this hold when it mounts, after this resolves.
+      handOff(session)
       resolve()
     }
     const check = () => {
       const { view, connection } = session.state
-      if (
-        connection === "not_found" ||
-        segmentOf(view, runId)?.replayed === true
-      ) {
+      if (segmentOf(view, runId)?.replayed === true) {
         done()
+        return
+      }
+      // The host may not know the new chat for a moment. A page that took
+      // over then would open the stream again from an empty view.
+      if (connection === "not_found" && again === null) {
+        again = setTimeout(() => {
+          again = null
+          session.controller.abort()
+          open(session)
+          update(session, session.state)
+        }, notFoundRetryMs)
       }
     }
     const timer = setTimeout(done, waitMs)
