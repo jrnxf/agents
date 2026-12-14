@@ -12,6 +12,7 @@ import type {
 } from "@jrnxf/agents/chat/protocol"
 import type { UUID } from "node:crypto"
 
+import type { BlockedAttempt } from "../blocked/detect"
 import type {
   Agent,
   Effort,
@@ -106,6 +107,11 @@ export type StartRunInput = {
   run: StreamRun
   context: PromptContext
   decide?: ToolDecider
+  /**
+   * Takes each call that the policy hook denied or the address guard
+   * refused (blocked attempts spec).
+   */
+  onBlocked?: (attempt: BlockedAttempt) => void
   /** The answers of the owner, for the check of an `ask` call (M4 6.4). */
   approvals?: CallApprovals
   /**

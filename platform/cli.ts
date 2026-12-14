@@ -26,6 +26,7 @@ Commands:
   reminders <command>    Set, list, move and cancel the reminders of the service that runs now
   tickets propose|list   Propose a ticket list, or show the ticket lists of the service that runs now
   model-picks [--days N] Show the router's picks per model, of the last 30 days by default
+  blocked [--days N]     Show what the sandbox or the policy blocked most, of the last 30 days by default
   reset [--all] [--yes]  Delete the run history, or every table with --all
   sandbox ensure         Build the sandbox image and pull the proxy image when they are stale
   sandbox build [flags]  Build the sandbox image agents-sandbox:2. Flags go to podman build
@@ -192,6 +193,22 @@ async function modelPicks(args: readonly string[]): Promise<number> {
   }
 }
 
+async function blocked(args: readonly string[]): Promise<number> {
+  const { loadConfig } = await import("./config")
+  const { createDb } = await import("./db/pool")
+  const { runBlockedCommand } = await import("./blocked/report")
+  const { databaseUrl } = loadConfig(process.env)
+  const db = createDb(databaseUrl)
+  try {
+    const result = await runBlockedCommand(args, { db })
+    const write = result.code === 0 ? console.log : console.error
+    write(result.output)
+    return result.code
+  } finally {
+    await db.close()
+  }
+}
+
 async function reset(args: readonly string[]): Promise<number> {
   const { loadConfig } = await import("./config")
   const { createDb } = await import("./db/pool")
@@ -324,6 +341,7 @@ function hostCommand(
   if (name === "migrate" && none) return migrateCommand
   if (name === "store") return () => store(tail)
   if (name === "model-picks") return () => modelPicks(tail)
+  if (name === "blocked") return () => blocked(tail)
   if (name === "reset") return () => reset(tail)
   if (name === "sandbox" && tail[0] === "ensure" && tail.length === 1) {
     return sandboxEnsure

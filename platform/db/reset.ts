@@ -33,6 +33,7 @@ const history = {
   run_steps: schema.runSteps,
   run_events: schema.runEvents,
   approvals: schema.approvals,
+  blocked_attempts: schema.blockedAttempts,
   tool_calls: schema.toolCalls,
   session_entries: schema.sessionEntries,
   agent_run_counters: schema.agentRunCounters,

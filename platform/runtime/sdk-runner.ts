@@ -574,10 +574,12 @@ function launch(
         // No interrupted mark: the tool failure stays the reason.
         if (!interrupting) interrupting = stop(false)
       },
+      onBlocked: input.onBlocked,
       hooks: policyHooks(agent, {
         gate,
         decide,
         builtins: container?.network,
+        onBlocked: input.onBlocked,
       }),
     }
     options = {

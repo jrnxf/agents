@@ -62,6 +62,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 import { randomUUID } from "node:crypto"
 
+import { bashBlock, type BlockedAttempt } from "../blocked/detect"
 import {
   budgetDenied,
   createEnforcer,
@@ -78,6 +79,7 @@ import {
   openApprovals,
 } from "../db/approvals"
 import { releaseAttachments, toRef } from "../db/attachments"
+import { insertBlockedAttempts } from "../db/blocked-attempts"
 import { insertBudgetOverride } from "../db/budget-overrides"
 import {
   countCredentialWaiting,
@@ -865,6 +867,13 @@ type StreamState = {
    * its first step. The end of the stream waits for it.
    */
   checkpoint?: Promise<void>
+  /** The command of each Bash call that has no result yet, by call id. */
+  bashCommands: Map<string, string>
+  /**
+   * The kill count of the sandbox at the last Bash call that exited with
+   * 137, so the next one counts only a newer kill.
+   */
+  oomKills: number | null
 }
 
 /** The longest last text of the model that a failed run keeps as its reason. */
@@ -1446,11 +1455,86 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         }
         notifyEvent(run, event, at)
         if (event.type === "tool.result") rebaseline(run.id, arrivals.count)
+        noteBash(run, event, stream)
       }
       return null
     } catch (error) {
       return describeError(error)
     }
+  }
+
+  // Stores the blocks of a run (blocked attempts spec). A failed write
+  // only logs: a block is a fact for the report, never a reason to stop.
+  function recordBlocks(
+    run: Pick<RunRecord, "id" | "agentId">,
+    attempts: readonly BlockedAttempt[],
+  ): void {
+    if (attempts.length === 0) return
+    void insertBlockedAttempts(
+      db,
+      { runId: run.id, agentId: run.agentId },
+      attempts,
+    ).catch((error: unknown) => {
+      log(
+        `The blocked attempts of the run ${run.id} were not stored: ${describeError(error)}`,
+      )
+    })
+  }
+
+  // A Bash call that exited with 127 lacks its command. One that exited
+  // with 137 counts as a memory kill only when the kill count of the
+  // sandbox rose: any SIGKILL gives 137.
+  function noteBash(
+    run: RunRecord,
+    event: PlatformEvent,
+    stream: StreamState,
+  ): void {
+    if (event.type === "tool.input") {
+      const command = event.input.command
+      if (event.toolName === "Bash" && typeof command === "string") {
+        stream.bashCommands.set(event.toolUseId, command)
+      }
+      return
+    }
+    if (event.type !== "tool.result") return
+    const command = stream.bashCommands.get(event.toolUseId)
+    if (command === undefined) return
+    stream.bashCommands.delete(event.toolUseId)
+    const block = bashBlock({
+      command,
+      output: event.output ?? "",
+      isError: event.isError,
+      toolUseId: event.toolUseId,
+    })
+    if (block === null) return
+    if (block.kind === "missing_command") {
+      recordBlocks(run, [block])
+      return
+    }
+    void (async () => {
+      const memory = await readMemory(run.id, true)
+      if (memory === undefined) return
+      const before =
+        stream.oomKills ?? (await memoryBaselines.get(run.id))?.oomKills ?? 0
+      stream.oomKills = memory.oomKills
+      if (memory.oomKills <= before) return
+      const limitMb =
+        memory.limitBytes === null
+          ? null
+          : Math.round(memory.limitBytes / (1024 * 1024))
+      recordBlocks(run, [
+        {
+          kind: "memory_kill",
+          subject: block.subject,
+          detail: limitMb === null ? null : `limit ${limitMb} MB`,
+          toolUseId: block.toolUseId,
+        },
+      ])
+    })().catch((error: unknown) => {
+      log(
+        `The memory kill check of the run ${run.id} failed: ${describeError(error)}`,
+      )
+    })
   }
 
   // The memory of the sandbox of a run, or undefined when it has none or
@@ -2869,6 +2953,8 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         budget,
         views,
         proxied,
+        bashCommands: new Map(),
+        oomKills: null,
       }
       streamState = stream
       const interactive = await isInteractive(run, (id) => getRun(db, id))
@@ -2903,6 +2989,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           },
           context: { now, input: firstInput, runNumber: run.number },
           decide: budget?.decide ?? decide,
+          onBlocked: (attempt: BlockedAttempt) => recordBlocks(run, [attempt]),
           approvals: callApprovals(db, entry, run.id, approvedCalls),
           ledger,
           store: createAgentStore(db, entry.id),

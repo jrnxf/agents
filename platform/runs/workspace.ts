@@ -48,7 +48,9 @@
 // outside a stream, into the log. The attach comes in the stream, so its
 // event takes a seq of the stream (`streamLine`).
 
+import { egressRefusals } from "../blocked/detect"
 import { resolveModel } from "../budget/prices"
+import { insertBlockedAttempts } from "../db/blocked-attempts"
 import {
   findLateWrite,
   getGitHubWrite,
@@ -429,6 +431,26 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     } catch (error) {
       log(`${what} failed: ${describeError(error)}`)
     }
+  }
+
+  // The hosts that the egress proxy refused for a run (blocked attempts
+  // spec). A failed read or write only logs.
+  async function recordRefusedHosts(runId: string): Promise<void> {
+    if (egress === undefined) return
+    await quietly(
+      `The read of the refused hosts of the run ${runId}`,
+      async () => {
+        const refused = egressRefusals(await egress.log(runId))
+        if (refused.length === 0) return
+        const owner = await getRun(db, runId)
+        if (owner === null) return
+        await insertBlockedAttempts(
+          db,
+          { runId, agentId: owner.agentId },
+          refused,
+        )
+      },
+    )
   }
 
   // The memory of the container of a run, read before it stops or goes: the
@@ -954,6 +976,9 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           // copy of it (interactive session 5.2).
           await sandbox.removeContainer(runId)
           await keepMemory(runId, memory)
+          // The log goes with the folder of the proxy. It holds each line of
+          // the run, also from before a pause, so it is read once, here.
+          await recordRefusedHosts(runId)
           // After the sandbox: its container mounts the folder of the proxy.
           await egress?.remove(runId)
           await keepWorkspace(

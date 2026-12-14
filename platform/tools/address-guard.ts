@@ -71,6 +71,21 @@ export function isBlockedAddress(text: string): boolean {
   return blockedV6.some((range) => v6.match(range))
 }
 
+/**
+ * A refused request to a private or loopback address. The service records
+ * it as a blocked attempt (blocked attempts spec), by its class.
+ */
+export class BlockedAddressError extends Error {
+  readonly host: string
+  readonly address: string
+  constructor(message: string, host: string, address: string) {
+    super(message)
+    this.name = "BlockedAddressError"
+    this.host = host
+    this.address = address
+  }
+}
+
 export type GuardedFetchOptions = {
   /** The tool name, for the error that the model reads. */
   tool: string
@@ -122,8 +137,10 @@ export function createGuardedFetch(
     const addresses = ipaddr.isValid(host) ? [host] : await resolve(host)
     const bad = addresses.find(isBlockedAddress)
     if (bad !== undefined) {
-      throw new Error(
+      throw new BlockedAddressError(
         `${options.tool} does not read private or loopback addresses: ${host} resolves to ${bad}. An agent can allow a host with allowHosts.`,
+        host,
+        bad,
       )
     }
   }
