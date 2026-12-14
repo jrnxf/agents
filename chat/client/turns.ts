@@ -58,8 +58,9 @@ const NO_ENTRIES: SubagentEntry[] = []
  * Where each step shows. A step of a subagent shows on the rail of the Agent
  * call that started it (M4 8, E6), and a subagent of a subagent is one more
  * rail. The turns hold only the steps of the main model. A step of a
- * subagent that has an approval shows in the main list, where its card can
- * show. So does a step whose parent is no step of the run.
+ * subagent that has an approval, or is running and has asked for one, shows
+ * in the main list, where its card can show. So does a step whose parent is
+ * no step of the run.
  */
 export function placeSteps(steps: readonly StreamStep[]): {
   main: StreamStep[]
@@ -92,7 +93,7 @@ export function placeSteps(steps: readonly StreamStep[]): {
     if (
       parent === null ||
       step.approval !== null ||
-      step.approvalRequested ||
+      (step.approvalRequested && step.status === "running") ||
       !reachesMain(step)
     ) {
       main.push(step)

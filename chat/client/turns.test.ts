@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test"
 
-import { activeMs, buildTurns, callSummary, groupTurns, replyOf } from "./turns"
+import {
+  activeMs,
+  buildTurns,
+  callSummary,
+  groupTurns,
+  placeSteps,
+  replyOf,
+} from "./turns"
 
 import type { StreamStep } from "./run-stream"
 
@@ -294,5 +301,29 @@ describe("replyOf", () => {
     const items = turns.map((turn) => ({ turn, failedStep: null }))
     const shown = replyOf(items, false).reply
     expect(shown?.kind === "turn" && shown.item.turn.text).toBe("Done.")
+  })
+})
+
+describe("placeSteps", () => {
+  const agent = tool(1, "Agent", { toolUseId: "agent-1" })
+  const asked = (status: StreamStep["status"]) =>
+    tool(2, "Bash", {
+      toolUseId: "bash-2",
+      parentToolUseId: "agent-1",
+      status,
+      approvalRequested: true,
+    })
+
+  test("a running subagent call that asked for approval shows in the main list", () => {
+    expect(
+      placeSteps([agent, asked("running")]).main.map((s) => s.step),
+    ).toEqual([1, 2])
+  })
+
+  // The flag stays on a call that stopped before its approval came.
+  test("a subagent call that asked and then stopped stays on its rail", () => {
+    expect(placeSteps([agent, asked("error")]).main.map((s) => s.step)).toEqual(
+      [1],
+    )
   })
 })
