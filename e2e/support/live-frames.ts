@@ -1,0 +1,161 @@
+// The frame watcher of the live run guards. It runs in the page and logs each
+// painted frame of the live part of the run page in window.liveFrames, and
+// each layout shift in window.liveShifts.
+
+/** One painted frame of the live part of the page. */
+export type Frame = {
+  /** The time of the frame, from requestAnimationFrame. */
+  at: number
+  /** data-run-state of the run view. */
+  state: string | null
+  /** The first amount in the facts line of the header: "$0.75". */
+  cost: string | null
+  /**
+   * Each visible part of the live page with its text: a call row ("step 3"),
+   * the thinking row ("thinking"), the other text of the transcript
+   * ("transcript") and the facts line of the header ("header").
+   */
+  rows: [key: string, text: string][]
+  /** The work line of each reply on screen, in page order: state and text. */
+  folds: [state: string, text: string][]
+  /** The top of the pull request card in the scrolled content, or null. */
+  pr: number | null
+  /** The top of each answer text in the scrolled content, in page order. */
+  texts: number[]
+}
+
+/** One layout shift entry of the page. */
+export type Shift = { at: number; value: number }
+
+// Runs in the page before its own scripts. A MutationObserver marks the page
+// as changed, and the next animation frame reads the live part, so each entry
+// is a frame that the browser painted. A state that React drew and took back
+// before a paint is not in the log, as a person cannot see it either.
+export function watchLiveStates(): void {
+  const frames: Frame[] = []
+  const shifts: Shift[] = []
+  Reflect.set(window, "liveFrames", frames)
+  Reflect.set(window, "liveShifts", shifts)
+  let changed = true
+  let last = ""
+  // The page gets only the source of this function, so its helpers live
+  // inside it.
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- see above
+  const words = (text: string) => text.replaceAll(/\s+/g, " ").trim()
+  // What a person can see: not hidden, and not in a panel that closes, which
+  // counts as gone from the frame its close starts. The text that holds the
+  // width of a number is in the page with visibility: hidden.
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- see above
+  const visible = (element: Element) =>
+    element.checkVisibility({ visibilityProperty: true }) &&
+    element.closest("[data-slot=collapsible-content][data-closed]") === null
+  const read = (at: number): Frame => {
+    // A follow-up loads the new run behind the shown one, hidden.
+    const view = [
+      ...document.querySelectorAll<HTMLElement>("[data-slot=run-view]"),
+    ].find((element) => element.checkVisibility())
+    const facts = view?.querySelector("[data-slot=run-facts]") ?? null
+    const transcript =
+      view?.querySelector('[aria-label="Run transcript"]') ?? null
+    const rows: [string, string][] = []
+    const seen = new Set<string>()
+    const rowSelector = "[data-slot=step], [data-slot=thinking]"
+    for (const row of transcript?.querySelectorAll<HTMLElement>(rowSelector) ??
+      []) {
+      // A closed fold keeps its rows in the page, hidden.
+      if (!visible(row)) continue
+      const key =
+        row.dataset.slot === "step" ? `step ${row.dataset.step}` : "thinking"
+      if (seen.has(key)) continue
+      seen.add(key)
+      rows.push([key, words(row.textContent ?? "")])
+    }
+    // Every other visible text node of the transcript, in page order.
+    const other: string[] = []
+    if (transcript !== null) {
+      const walker = document.createTreeWalker(transcript, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node !== null;) {
+        const parent = node.parentElement
+        if (
+          parent !== null &&
+          parent.closest(rowSelector) === null &&
+          visible(parent)
+        ) {
+          other.push(node.textContent ?? "")
+        }
+        node = walker.nextNode()
+      }
+    }
+    rows.push(["transcript", words(other.join(" "))])
+    if (facts !== null) rows.push(["header", words(facts.textContent ?? "")])
+    // Positions count from the top of the scrolled content, so a scroll does
+    // not read as a move.
+    const scroller =
+      view?.querySelector("[data-slot=message-scroller-viewport]") ?? null
+    const top =
+      (scroller?.getBoundingClientRect().top ?? 0) - (scroller?.scrollTop ?? 0)
+    const folds: [string, string][] = []
+    for (const header of transcript?.querySelectorAll<HTMLElement>(
+      "[data-slot=chain-of-thought-header]",
+    ) ?? []) {
+      if (!visible(header)) continue
+      folds.push([header.dataset.state ?? "", words(header.textContent ?? "")])
+    }
+    const card = transcript?.querySelector("[data-slot=pr-card]")
+    const texts: number[] = []
+    for (const text of transcript?.querySelectorAll("[data-slot=turn-text]") ??
+      []) {
+      if (visible(text)) {
+        texts.push(Math.round(text.getBoundingClientRect().top - top))
+      }
+    }
+    return {
+      at,
+      state: view?.dataset.runState ?? null,
+      cost: facts?.textContent?.match(/\$\d+(?:\.\d+)?/)?.[0] ?? null,
+      rows,
+      folds,
+      pr:
+        card === null || card === undefined || !visible(card)
+          ? null
+          : Math.round(card.getBoundingClientRect().top - top),
+      texts,
+    }
+  }
+  const tick = (at: number) => {
+    if (changed) {
+      changed = false
+      const frame = read(at)
+      const key = JSON.stringify([
+        frame.state,
+        frame.cost,
+        frame.rows,
+        frame.folds,
+        frame.pr,
+        frame.texts,
+      ])
+      if (key !== last) {
+        last = key
+        frames.push(frame)
+      }
+    }
+    requestAnimationFrame(tick)
+  }
+  new MutationObserver(() => {
+    changed = true
+  }).observe(document, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+  })
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      shifts.push({
+        at: entry.startTime,
+        value: Number(Reflect.get(entry, "value")),
+      })
+    }
+  }).observe({ type: "layout-shift", buffered: true })
+  requestAnimationFrame(tick)
+}

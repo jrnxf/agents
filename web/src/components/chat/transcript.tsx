@@ -127,27 +127,34 @@ function rowsOf<I extends ChatItem>(items: readonly I[]): Row<I>[] {
 
 /**
  * Moves the items that a receipt takes into the ended reply before them.
- * A reply that runs or waits keeps them as rows, as the work shows first.
+ * A live reply holds them back: its answer still grows, and it would push a
+ * row under it down. They show in the receipt when the reply ends, under the
+ * answer, so they never move. A reply that stopped with no answer keeps
+ * them as rows.
  */
 function withReceipts<I extends ChatItem>(
   rows: Row<I>[],
   receipt: Receipt<I> | undefined,
-  ended: (row: Extract<Row<I>, { type: "reply" }>) => boolean,
+  state: (row: Extract<Row<I>, { type: "reply" }>) => "ended" | "live" | null,
 ): Row<I>[] {
   if (receipt === undefined) return rows
   const out: Row<I>[] = []
   let reply: Extract<Row<I>, { type: "reply" }> | null = null
+  let holds = false
   for (const row of rows) {
     if (row.type === "reply") {
-      reply = ended(row) ? { ...row, taken: [] } : null
+      const now = state(row)
+      reply = now === "ended" ? { ...row, taken: [] } : null
+      holds = now === "live"
       out.push(reply ?? row)
       continue
     }
-    if (reply !== null && receipt.takes(row.item)) {
-      reply.taken.push(row.item)
+    if ((reply !== null || holds) && receipt.takes(row.item)) {
+      reply?.taken.push(row.item)
       continue
     }
     reply = null
+    holds = false
     out.push(row)
   }
   return out
@@ -308,7 +315,7 @@ export function Transcript<I extends ChatItem>({
   active: boolean
   /** Receives the buttons of each item that has some, for a pinned bar. */
   registerAnchor?: RegisterAnchor
-  /** What shows above an ended reply, from the items after it. */
+  /** What shows under an ended reply, from the items after it. */
   receipt?: Receipt<I>
   /** More buttons beside the copy button of the last reply, once it ends. */
   actions?: React.ReactNode
@@ -336,11 +343,14 @@ export function Transcript<I extends ChatItem>({
   const lastRow = grouped[at]
   const last = lastRow?.type === "reply" ? lastRow : undefined
   const thinkingAlone = thinking && last === undefined
-  const rows = withReceipts(grouped, receipt, (row) =>
-    row.past
-      ? replyEnded(row.turns, false, false)
-      : replyEnded(row.turns, thinking && row.id === last?.id, active),
-  )
+  const rows = withReceipts(grouped, receipt, (row) => {
+    if (row.past) return replyEnded(row.turns, false, false) ? "ended" : null
+    const thinks = thinking && row.id === last?.id
+    if (replyEnded(row.turns, thinks, active)) return "ended"
+    return thinks || active || row.turns.some((t) => t.turn.live)
+      ? "live"
+      : null
+  })
   const receiptOf = (row: Extract<Row<I>, { type: "reply" }>) =>
     receipt !== undefined && row.taken.length > 0
       ? receipt.render({ turns: row.turns, items: row.taken })
