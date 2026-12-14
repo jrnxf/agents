@@ -15,6 +15,7 @@ import {
   endedRunQuery,
   runQuery,
   useMarkThreadSeen,
+  useRowEnd,
   useSuspenseAgents,
   useSuspenseRun,
 } from "@/api/queries"
@@ -288,23 +289,15 @@ function RunPageBody({
     if (seesFailure) markSeen(chain)
   }, [seesFailure, chain, markSeen])
   const ended = view.ended
-  // The run view waits for the row to show a failure (runStateOf), so a row
-  // that did not load the end loads again until it has it.
-  const rowEnded = endedStates.has(run.data.run.state)
   React.useEffect(() => {
     // The run row holds the end time, the cost and the failed step. The live
     // frame of the shell marks the other caches of the run, so a second mark
     // here would load each of them two times.
     if (ended) void refresh(client, keys.run(runId))
   }, [ended, client, runId])
-  React.useEffect(() => {
-    if (!ended || rowEnded) return
-    const timer = setInterval(
-      () => void refresh(client, keys.run(runId)),
-      1_000,
-    )
-    return () => clearInterval(timer)
-  }, [ended, rowEnded, client, runId])
+  // The run view waits for the row to show a failure (runStateOf), so a row
+  // that did not load the end loads again until it has it.
+  useRowEnd(runId, ended)
   // A sandbox run gets its tokens from the records of its model proxy, which
   // add them to the run row (M4 6.11). A new spend figure of the proxy says
   // that a request started or ended, so the row loads again. The worst cost

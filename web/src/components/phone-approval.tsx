@@ -12,7 +12,7 @@ import { ChevronLeftIcon, ChevronRightIcon, FileDiffIcon } from "lucide-react"
 import * as React from "react"
 
 import { ApiRequestError } from "@/api/client"
-import { useAgents, useAnswerApproval, useRun } from "@/api/queries"
+import { useAgents, useAnswerApproval, useRowEnd, useRun } from "@/api/queries"
 import { runChanged } from "@/api/run-changed"
 import { useRunStream } from "@/api/sse"
 import {
@@ -464,6 +464,9 @@ export function PhoneApproval({ runId }: { runId: string }) {
       runChanged(client, { runId, agentId })
     }
   }, [ended, streamState, rowState, client, runId, agentId])
+  // The screen shows a failure once the row has it (runStateOf), as the run
+  // page does.
+  useRowEnd(runId, ended)
 
   const missing =
     connection === "not_found" ||
