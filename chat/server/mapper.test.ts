@@ -665,14 +665,15 @@ describe("the command of a Bash call while the model writes it", () => {
     const plain = JSON.stringify({ description: "x, y", timeout: 5, command })
     for (const json of [plain, plain.replace("😀", "\\ud83d\\ude00")]) {
       const read = fieldReader("command")
-      const texts = [...json].flatMap((char) => read(char) || [])
+      // One UTF-16 unit at a time, so a pair also comes in two chunks.
+      const texts = json.split("").flatMap((unit) => read(unit) || [])
       expect(texts.join("")).toBe(command)
       // With the u flag a pair is one character, so only a half matches.
       expect(texts.filter((text) => /\p{Cs}/u.test(text))).toEqual([])
     }
     // A field inside an object before it is not the field.
     const nested = fieldReader("command")
-    expect(nested('{"a": {"command": "x"}, "command": "y"}')).toBe("")
+    expect(nested('{"a": {"command": "x"}, "command": "y"}')).toBe("y")
   })
 })
 

@@ -6,6 +6,8 @@
 // starts a new query() in a new one. state() gives a JSON value to store at
 // the end of a stream. A mapper made from it continues the numbers.
 
+import { JSONParser } from "@streamparser/json"
+
 import type {
   SDKAssistantMessage,
   SDKMessage,
@@ -937,121 +939,39 @@ function resultText(content: ToolResultContent): string {
     .join("\n")
 }
 
-const JSON_ESCAPES: Record<string, string> = {
-  '"': '"',
-  "\\": "\\",
-  "/": "/",
-  b: "\b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "\t",
-}
-
-// Where the string value of a top-level field of a JSON object that is
-// still being written starts: the index after its opening quote. "wait"
-// while the text does not reach it yet. "never" when a value before it is
-// not a string, a number, true, false or null, or the value is no string.
-function valueStart(json: string, key: string): number | "wait" | "never" {
-  let at = 0
-  const space = () => {
-    while (at < json.length && /\s/.test(json.charAt(at))) at++
-  }
-  // Steps over the string that starts at `at`. Null when it does not end in
-  // the text yet. A field name has no escape in practice, so a name with one
-  // does not match the key, which is safe.
-  const skipString = (): string | null => {
-    const end = /^"((?:[^"\\]|\\.)*)"/.exec(json.slice(at))
-    if (end === null) return null
-    at += end[0].length
-    return end[1] ?? ""
-  }
-  const expect = (char: string): "ok" | "wait" | "never" => {
-    space()
-    if (at >= json.length) return "wait"
-    if (json.charAt(at) !== char) return "never"
-    at++
-    return "ok"
-  }
-  let next = expect("{")
-  if (next !== "ok") return next
-  for (;;) {
-    space()
-    if (at >= json.length) return "wait"
-    if (json.charAt(at) !== '"') return "never"
-    const name = skipString()
-    if (name === null) return "wait"
-    next = expect(":")
-    if (next !== "ok") return next
-    space()
-    if (at >= json.length) return "wait"
-    const first = json.charAt(at)
-    if (name === key) return first === '"' ? at + 1 : "never"
-    if (first === '"') {
-      if (skipString() === null) return "wait"
-    } else {
-      const scalar = /^[-+.\w]+/.exec(json.slice(at))
-      if (scalar === null) return "never"
-      at += scalar[0].length
-    }
-    next = expect(",")
-    if (next !== "ok") return next
-  }
-}
-
-const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff
-
 /**
  * Reads the string value of a top-level field of a JSON object while the
  * object is being written. Each call takes the next chunk of the JSON and
- * gives the new characters of the value, or "" when none came. It decodes
- * each character once, so a long value costs linear time. An escape, or a
- * high surrogate, that is not complete yet waits for its rest, so the text
- * that went out never changes.
+ * gives the new characters of the value, or "" when none came.
+ *
+ * `@streamparser/json` emits the value so far after each chunk. It decodes
+ * each character once, and it holds back an escape or a high surrogate that
+ * is not complete yet, so the text that went out never changes. A value
+ * that is no string, or JSON that is not valid, gives nothing more.
  */
 export function fieldReader(key: string): (chunk: string) => string {
-  let json = ""
-  // The next index of the value to decode. Null before the value starts.
-  let at: number | null = null
+  const parser = new JSONParser({
+    paths: [`$.${key}`],
+    keepStack: false,
+    emitPartialTokens: true,
+    emitPartialValues: true,
+  })
+  let value = ""
   let done = false
+  parser.onValue = (info) => {
+    if (typeof info.value !== "string") return
+    value = info.value
+    if (info.partial !== true) done = true
+  }
+  parser.onError = () => {
+    done = true
+  }
+  let sent = 0
   return (chunk) => {
-    json += chunk
     if (done) return ""
-    if (at === null) {
-      const start = valueStart(json, key)
-      if (start === "never") done = true
-      if (typeof start !== "number") return ""
-      at = start
-    }
-    let text = ""
-    while (at < json.length) {
-      const char = json.charAt(at)
-      if (char === '"') {
-        done = true
-        break
-      }
-      if (char !== "\\") {
-        if (isHighSurrogate(char.charCodeAt(0)) && at + 1 >= json.length) break
-        text += char
-        at++
-        continue
-      }
-      const code = json.charAt(at + 1)
-      if (code === "u") {
-        const hex = /^\\u([0-9a-fA-F]{4})/.exec(json.slice(at, at + 6))
-        if (hex === null) break
-        const unit = Number.parseInt(hex[1] ?? "", 16)
-        // The low half of a pair comes as the next escape.
-        if (isHighSurrogate(unit) && at + 12 > json.length) break
-        text += String.fromCharCode(unit)
-        at += 6
-        continue
-      }
-      const escaped = JSON_ESCAPES[code]
-      if (escaped === undefined) break
-      text += escaped
-      at += 2
-    }
+    parser.write(chunk)
+    const text = value.slice(sent)
+    sent = value.length
     return text
   }
 }
