@@ -10,9 +10,12 @@ import {
 import * as React from "react"
 
 import { feedQueryOf } from "@/api/feed-view"
+import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import {
   agentQuery,
   agentsQuery,
+  findingCountsQuery,
+  findingsQuery,
   handoffsQuery,
   threadFeedQuery,
   machineQuery,
@@ -30,6 +33,7 @@ import {
 import { offerOfRun } from "@/app/handoff-dialog-state"
 import {
   HomeSkeleton,
+  KnownIssuesSkeleton,
   MachineSkeleton,
   RunSkeleton,
   RunsSkeleton,
@@ -48,6 +52,7 @@ import {
 } from "@/routes/agent"
 import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
+import { KnownIssuesScreen } from "@/routes/known-issues"
 import { MachineScreen } from "@/routes/machine"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
@@ -78,6 +83,7 @@ const homeRoute = createRoute({
       queryClient.ensureQueryData(scheduleQuery),
       // "Waiting for you" comes first on the page, so the page waits for it.
       queryClient.ensureQueryData(handoffsQuery),
+      queryClient.ensureQueryData(findingCountsQuery),
     ])
     await Promise.all(
       agents.agents.map((agent) =>
@@ -328,6 +334,37 @@ const runsRoute = createRoute({
   component: RunsScreen,
 })
 
+// The Known issues screen (findings spec 5.8). The filters and the open
+// panel are in the URL, so a reload and a link keep them.
+const knownIssuesRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/known-issues",
+  validateSearch: parseFindingSearch,
+  loader: () => queryClient.ensureQueryData(findingsQuery),
+  pendingComponent: KnownIssuesSkeleton,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Known issues" />
+      <ScreenError
+        error={error}
+        what="the findings"
+        missing="No findings found."
+      />
+    </div>
+  ),
+  component: function KnownIssuesRoute() {
+    const search = knownIssuesRoute.useSearch()
+    const navigate = knownIssuesRoute.useNavigate()
+    return (
+      <KnownIssuesScreen
+        filter={filterOfSearch(search)}
+        findingId={search.finding ?? null}
+        onSearch={(next) => void navigate({ search: next, replace: true })}
+      />
+    )
+  },
+})
+
 const scheduleRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/schedule",
@@ -391,6 +428,7 @@ const routeTree = rootRoute.addChildren([
     runsRoute,
     runRoute,
     threadRoute,
+    knownIssuesRoute,
     scheduleRoute,
     machineRoute,
     usageRoute,

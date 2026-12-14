@@ -12,6 +12,7 @@ import { useLive } from "@/app/live-runs"
 import { TicketsSkeleton, ticketsShown } from "@/app/skeletons"
 import { Activity } from "@/components/home/activity"
 import { Fleet, Today } from "@/components/home/fleet"
+import { KnownIssuesLine } from "@/components/home/known-issues-line"
 import { TicketsSection } from "@/components/home/tickets"
 import { WaitingForYou } from "@/components/home/waiting"
 import { Mono, PageHeader, SectionLabel } from "@/components/page"
@@ -144,6 +145,7 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
           <div data-pane="rail" className={homeRail}>
             <Fleet tiles={tiles} />
             <Today stats={stats} />
+            <KnownIssuesLine />
           </div>
         </div>
       </div>

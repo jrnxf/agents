@@ -1734,3 +1734,74 @@ export type AgentOutcomesResponse = {
   to: string
   outcomes: ApiAgentOutcomes
 }
+
+// The Known issues screen (findings spec 5.8).
+
+export type ApiFindingState = "open" | "known" | "fixed"
+
+// One run that saw a finding (findings spec 5.2).
+export type ApiFindingSighting = {
+  runId: string
+  // Null when the run is gone.
+  runNumber: number | null
+  agentId: string
+  // ISO 8601.
+  seenAt: string
+  // What the report did to the finding.
+  outcome: "new" | "repeat" | "reopened"
+  pullRequest: number | null
+  commit: string | null
+  url: string | null
+  detail: string | null
+}
+
+export type ApiFinding = {
+  id: string
+  kind: string
+  // "owner/name", or null for a finding of no repository.
+  repository: string | null
+  signature: string
+  title: string
+  state: ApiFindingState
+  // The number of sightings.
+  count: number
+  // ISO 8601.
+  firstSeenAt: string
+  lastSeenAt: string
+  stateChangedAt: string
+  // Why the state changed, such as "Ticket #301".
+  stateNote: string | null
+  // The ticket or the pull request that works on it.
+  link: string | null
+  reopenedCount: number
+  // The handoff of the newest sighting run, while its offer is open. Null
+  // when that run offers none, or the offer was taken, dismissed or is old.
+  offer: {
+    from: { runId: string; agentId: string; number: number }
+    handoff: ApiRunHandoff
+  } | null
+}
+
+// GET /api/findings. Takes `state` (a comma list of states, default
+// open,known), `kind`, `repository` (or `none` for no repository) and
+// `limit` (default 200, at most 500). The order is open, known, fixed, and
+// in each state the newest sighting first. `counts` counts all findings,
+// with no filter.
+export type FindingsResponse = {
+  findings: ApiFinding[]
+  counts: Record<ApiFindingState, number>
+}
+
+// GET /api/findings/:id and PATCH /api/findings/:id. The sightings are
+// newest first.
+export type FindingResponse = {
+  finding: ApiFinding
+  sightings: ApiFindingSighting[]
+}
+
+// PATCH /api/findings/:id. Null clears the note or the link.
+export type UpdateFindingRequest = {
+  state?: ApiFindingState
+  note?: string | null
+  link?: string | null
+}

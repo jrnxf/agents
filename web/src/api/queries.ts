@@ -48,6 +48,9 @@ import type {
   RunListResponse,
   RunResponse,
   HandoffsResponse,
+  FindingResponse,
+  FindingsResponse,
+  UpdateFindingRequest,
   SkillsResponse,
   ScheduleResponse,
   RemindersResponse,
@@ -286,6 +289,38 @@ export const handoffsQuery = queryOptions({
   queryFn: ({ signal }) => api.get<HandoffsResponse>("/api/handoffs", signal),
 })
 
+/**
+ * All findings for the Known issues screen (findings spec 5.8). The screen
+ * filters them itself. Open and known come first, so a long tail of fixed
+ * findings is what the limit cuts.
+ */
+export const findingsQuery = queryOptions({
+  queryKey: keys.findingList,
+  queryFn: ({ signal }) =>
+    api.get<FindingsResponse>(
+      "/api/findings?state=open,known,fixed&limit=500",
+      signal,
+    ),
+})
+
+/** The number of findings in each state, for the line on Home. */
+export const findingCountsQuery = queryOptions({
+  queryKey: keys.findingCounts,
+  queryFn: ({ signal }) =>
+    api.get<FindingsResponse>("/api/findings?limit=0", signal),
+  select: (data) => data.counts,
+})
+
+export const findingQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.finding(id),
+    queryFn: ({ signal }) =>
+      api.get<FindingResponse>(
+        `/api/findings/${encodeURIComponent(id)}`,
+        signal,
+      ),
+  })
+
 export const runQuery = (runId: string) =>
   queryOptions({
     queryKey: keys.run(runId),
@@ -470,6 +505,26 @@ export function useScheduleUnskip(scheduleId: string, onTakenBack: () => void) {
  */
 export function useSuspenseReminders() {
   return useSuspenseQuery({ ...remindersQuery, refetchInterval: 60_000 })
+}
+
+export function useSuspenseFindings() {
+  return useSuspenseQuery({ ...findingsQuery, refetchInterval: 60_000 })
+}
+
+/**
+ * Changes the state or the note of a finding. The lists and the panel load
+ * again, also after a refusal.
+ */
+export function useUpdateFinding(findingId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (body: UpdateFindingRequest) =>
+      api.patch<FindingResponse>(
+        `/api/findings/${encodeURIComponent(findingId)}`,
+        body,
+      ),
+    onSettled: () => refresh(client, keys.findings),
+  })
 }
 
 /** Cancels a pending reminder. The list loads again, also after a refusal. */

@@ -29,3 +29,12 @@ No bug test of its own. The view model test guards the order of the groups, whic
 ## Dependencies
 
 The findings store, and the handoff task for item 4.
+
+## Changes to the plan
+
+- The screen loads all findings once (`state=open,known,fixed&limit=500`) and filters them in the browser. A change of filter shows at once, and each view tab and each select option shows its count. `listFindings` puts open findings first, so the limit can cut only old fixed ones.
+- `GET /api/findings` also answers `counts`, the findings of each state. The Home line reads it with `limit=0`, so it needs no route of its own.
+- The `repository` query takes `none` for the findings of no repository. The repository select uses the same value.
+- A state change with an empty note clears the old note, because the note says why the finding is in its state.
+- The count query is in the new file `platform/db/findings-view.ts`, so `platform/db/findings.ts` does not change.
+- The web client gets a `patch` method for the state change.
