@@ -724,12 +724,14 @@ function applyStored(
       // The service cancels the run instead when the owner denied a budget
       // approval of the wait (budgetDenied). A budget approval sits on the
       // row of the call that asked, so the row alone does not tell. A step
-      // that a retry copied keeps the deny of the run before.
+      // that a retry copied keeps the deny of the run before. A request with
+      // no approval yet still waits too.
       const answered =
         current != null &&
         view.state === "waiting" &&
         !patched.steps.some(
           (s) =>
+            s.approvalRequested ||
             s.approval?.state === "pending" ||
             (!s.reused &&
               s.approval?.toolName === "budget" &&
