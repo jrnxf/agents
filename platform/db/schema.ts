@@ -683,6 +683,16 @@ export const findings = pgTable("findings", {
   reopenedCount: integer("reopened_count").default(0).notNull(),
 })
 
+/** One run that a finding started (findings spec 5.6). */
+export const findingTriggerRuns = pgTable("finding_trigger_runs", {
+  runId: uuid("run_id").primaryKey(),
+  findingId: uuid("finding_id").notNull(),
+  agentId: text("agent_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
+
 /** One run that saw a finding (findings spec 5.2). */
 export const findingSightings = pgTable(
   "finding_sightings",

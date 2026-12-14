@@ -41,6 +41,13 @@ function triggerRow(t: Trigger): DiagramRow {
       }
     case "reminder":
       return { key: "reminder", text: "reminder", ref: "reminder" }
+    case "finding":
+      return {
+        key: "finding",
+        text: `${t.kinds.join(", ")} at ${t.atCount}`,
+        note: t.repositories ? t.repositories.join(", ") : "every repo",
+        ref: "finding",
+      }
   }
 }
 

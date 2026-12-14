@@ -54,6 +54,7 @@ const KIND_WORD = {
   manual: "manual",
   tickets: "tickets",
   reminder: "reminder",
+  finding: "finding",
 } as const
 
 /** What starts a run of an event trigger, in a sentence or two. */
@@ -67,6 +68,13 @@ function eventDetail(trigger: EventTrigger): string {
     ]
       .filter(Boolean)
       .join(" ")
+  }
+  if (trigger.kind === "finding") {
+    const where =
+      trigger.repositories === null
+        ? "any repository"
+        : trigger.repositories.join(", ")
+    return `A finding of the kind ${trigger.kinds.join(" or ")} in ${where} starts a run when it is seen ${trigger.atCount} ${trigger.atCount === 1 ? "time" : "times"}. It starts once until the finding comes back after a fix.`
   }
   if (trigger.kind === "reminder") {
     return [

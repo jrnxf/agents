@@ -76,6 +76,7 @@ export type TriggerKind =
   | "ticket"
   | "followup"
   | "reminder"
+  | "finding"
 export type RunTrigger = { kind: TriggerKind; detail?: Json }
 export type RunPool = "plan" | "api"
 

@@ -201,12 +201,38 @@ export type ReminderTrigger = Readonly<{
   input?: z.ZodType
 }>
 
+export type FindingOptions = {
+  /** One kind of finding, or a list of kinds, such as "flake". */
+  kind: string | readonly string[]
+  /** The count at which a run starts: a whole number from 1 to 100. */
+  atCount: number
+  /**
+   * Each one as "owner/name". With none, a finding of any repository counts,
+   * and a finding with no repository counts too.
+   */
+  repositories?: readonly string[]
+}
+
+/**
+ * A finding that repeats starts a run (findings spec 5.6): a report makes
+ * the count of an `open` finding reach `atCount`, and this agent has no
+ * trigger run of the finding since it last became `open`.
+ */
+export type FindingTrigger = Readonly<{
+  kind: "finding"
+  kinds: readonly string[]
+  atCount: number
+  /** Null: each repository, and no repository. */
+  repositories: readonly string[] | null
+}>
+
 export type Trigger =
   | ScheduleTrigger
   | WebhookTrigger
   | ManualTrigger
   | TicketsTrigger
   | ReminderTrigger
+  | FindingTrigger
 
 const durationUnits: Record<string, number> = {
   m: 60_000,
@@ -350,6 +376,97 @@ export function reminder(options: ReminderOptions = {}): ReminderTrigger {
     throw invalid("reminder", "input", "it must be a zod schema")
   }
   return Object.freeze({ kind: "reminder", input: options.input })
+}
+
+// The kind of a finding: platform/findings/check.ts and 0070_findings.sql
+// hold the same rule.
+const findingKindPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/
+const maxFindingKindLength = 40
+const maxFindingAtCount = 100
+
+export function finding(options: FindingOptions): FindingTrigger {
+  const kinds: unknown[] =
+    typeof options?.kind === "string"
+      ? [options.kind]
+      : Array.isArray(options?.kind)
+        ? [...(options.kind as unknown[])]
+        : []
+  if (kinds.length === 0) {
+    throw invalid(
+      "finding",
+      "kind",
+      'it needs one kind or a list of kinds, such as "flake"',
+    )
+  }
+  for (const kind of kinds) {
+    if (
+      typeof kind !== "string" ||
+      kind.length > maxFindingKindLength ||
+      !findingKindPattern.test(kind)
+    ) {
+      throw invalid(
+        "finding",
+        "kind",
+        `${JSON.stringify(kind)} must be kebab-case, 1 to ${maxFindingKindLength} characters`,
+      )
+    }
+  }
+  const { atCount } = options
+  if (
+    !Number.isInteger(atCount) ||
+    atCount < 1 ||
+    atCount > maxFindingAtCount
+  ) {
+    throw invalid(
+      "finding",
+      "atCount",
+      `it must be a whole number from 1 to ${maxFindingAtCount}`,
+    )
+  }
+  const { repositories } = options
+  if (
+    repositories !== undefined &&
+    (!Array.isArray(repositories) || repositories.length === 0)
+  ) {
+    throw invalid(
+      "finding",
+      "repositories",
+      "it needs at least one repository. Leave it out to cover each repository",
+    )
+  }
+  for (const repository of repositories ?? []) {
+    if (typeof repository !== "string" || !repositoryPattern.test(repository)) {
+      throw invalid(
+        "finding",
+        "repositories",
+        `${JSON.stringify(repository)} is not "owner/name"`,
+      )
+    }
+  }
+  return Object.freeze({
+    kind: "finding",
+    kinds: Object.freeze([...new Set(kinds as string[])]),
+    atCount,
+    repositories:
+      repositories === undefined ? null : Object.freeze([...repositories]),
+  })
+}
+
+/**
+ * True when the trigger takes a finding of this kind and repository. GitHub
+ * names are not case-sensitive.
+ */
+export function findingTriggerTakes(
+  trigger: FindingTrigger,
+  finding: { kind: string; repository: string | null },
+): boolean {
+  if (!trigger.kinds.includes(finding.kind)) return false
+  if (trigger.repositories === null) return true
+  const { repository } = finding
+  return (
+    repository !== null &&
+    trigger.repositories.some((name) => sameName(name, repository))
+  )
 }
 
 /** The reminder trigger of an agent, or undefined when it has none. */

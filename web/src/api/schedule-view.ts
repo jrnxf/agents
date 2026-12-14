@@ -155,6 +155,7 @@ export function unscheduledWords(triggers: ApiUnscheduled["triggers"]): string {
     ...(triggers.includes("webhook") ? ["by webhook"] : []),
     ...(triggers.includes("tickets") ? ["from approved tickets"] : []),
     ...(triggers.includes("reminder") ? ["from a reminder"] : []),
+    ...(triggers.includes("finding") ? ["when a finding repeats"] : []),
   ]
   if (ways.length === 0) return "It has no trigger."
   return ways.length === 1

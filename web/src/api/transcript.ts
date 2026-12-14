@@ -224,6 +224,7 @@ const TRIGGER_NAMES: Record<ApiRun["trigger"]["kind"], string> = {
   ticket: "ticket",
   followup: "follow-up",
   reminder: "reminder",
+  finding: "finding",
 }
 
 function leadWords(state: ApiRunState, cancelledAtStep: number | null): string {

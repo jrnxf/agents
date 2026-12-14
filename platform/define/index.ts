@@ -77,6 +77,7 @@ export {
   type ToolStore,
 } from "./tool"
 export {
+  finding,
   issueLabel,
   manual,
   parseDuration,
@@ -87,6 +88,8 @@ export {
   tickets,
   webhook,
   withGroupKey,
+  type FindingOptions,
+  type FindingTrigger,
   type GroupedInput,
   type IssueLabelOptions,
   type ManualInput,

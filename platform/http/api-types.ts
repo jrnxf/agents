@@ -104,6 +104,14 @@ export type ApiTrigger =
       kind: "reminder"
       checksInput: boolean
     }
+  | {
+      // A finding that repeats starts a run (findings spec 5.6).
+      kind: "finding"
+      kinds: string[]
+      atCount: number
+      // Each one as "owner/name". Null: each repository, and none.
+      repositories: string[] | null
+    }
 
 // How the UI shows the result and the live output of a tool: part of the
 // chat protocol (chat/protocol/stream.ts).
@@ -426,6 +434,7 @@ export type ApiTriggerKind =
   | "ticket"
   | "followup"
   | "reminder"
+  | "finding"
 
 // Where in the call chain a failure was made.
 export type ApiFailureLayer =
@@ -1327,7 +1336,7 @@ export type ApiMissedSlot =
 
 export type ApiUnscheduled = {
   agentId: string
-  triggers: Array<"manual" | "webhook" | "tickets" | "reminder">
+  triggers: Array<"manual" | "webhook" | "tickets" | "reminder" | "finding">
 }
 
 export type ScheduleResponse = {

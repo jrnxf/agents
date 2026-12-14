@@ -17,6 +17,7 @@ export type TraceRun = {
     | "ticket"
     | "followup"
     | "reminder"
+    | "finding"
   /** "owner/name" of the run's workspace, or null. */
   repository: string | null
   /** The tools of the run's steps, in order, with whether each one ended done. */

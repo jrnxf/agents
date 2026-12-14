@@ -22,6 +22,7 @@ import {
   type FindingState,
 } from "../findings/check"
 import { findingLimits } from "../findings/limits"
+import { queueFindingJobs } from "./finding-triggers"
 import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
 import { findings, findingSightings, runs } from "./schema"
@@ -200,9 +201,18 @@ async function insertNew(
  */
 export async function reportFinding(
   db: Db,
-  sighting: { runId: string; agentId: string; report: CheckedFindingReport },
+  sighting: {
+    runId: string
+    agentId: string
+    report: CheckedFindingReport
+    /**
+     * The agents whose finding trigger the finding starts, as it is after
+     * the report (spec 5.6). Their jobs commit with the report.
+     */
+    startsAgents?: (finding: FindingRecord) => readonly string[]
+  },
 ): Promise<ReportedFinding> {
-  const { runId, agentId, report } = sighting
+  const { runId, agentId, report, startsAgents } = sighting
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     let row = await lockByKey(tx, report)
@@ -268,8 +278,10 @@ export async function reportFinding(
     )
     if (inserted === undefined)
       throw new Error("The insert returned no sighting")
+    const finding = findingOf(row)
+    await queueFindingJobs(tx, finding, startsAgents?.(finding) ?? [])
     return {
-      finding: findingOf(row),
+      finding,
       sighting: sightingOf(inserted),
       replayed: false,
     }
