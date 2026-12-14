@@ -22,6 +22,7 @@ import { causeOf } from "./failure-view"
 import { HoldBlock } from "./hold-block"
 import {
   PinnedBar,
+  useFollowToTarget,
   useAnchors,
   useLeftView,
   type PinnedTarget,
@@ -486,6 +487,7 @@ function RunViewInner({
   // the frame of the transcript.
   const { anchors, register } = useAnchors()
   const leftView = useLeftView(anchors)
+  useFollowToTarget(pinned?.anchorId ?? null)
 
   const live = state === "running" || state === "waiting"
   const queued = state === "queued"
