@@ -652,3 +652,48 @@ export const credentialPauses = pgTable("credential_pauses", {
   resumedAt: timestamp("resumed_at", { withTimezone: true, mode: "date" }),
   resumedBy: text("resumed_by"),
 })
+
+/** One fact that can come back (findings spec 5.2). */
+export const findings = pgTable("findings", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  kind: text("kind").notNull(),
+  repository: text("repository"),
+  signature: text("signature").notNull(),
+  title: text("title").notNull(),
+  state: text("state").default("open").notNull(),
+  count: integer("count").default(1).notNull(),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  stateChangedAt: timestamp("state_changed_at", {
+    withTimezone: true,
+    mode: "date",
+  })
+    .defaultNow()
+    .notNull(),
+  stateNote: text("state_note"),
+  link: text("link"),
+  reopenedCount: integer("reopened_count").default(0).notNull(),
+})
+
+/** One run that saw a finding (findings spec 5.2). */
+export const findingSightings = pgTable(
+  "finding_sightings",
+  {
+    findingId: uuid("finding_id").notNull(),
+    runId: uuid("run_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    seenAt: timestamp("seen_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+    outcome: text("outcome").notNull(),
+    pullRequest: integer("pull_request"),
+    commit: text("commit"),
+    url: text("url"),
+    detail: text("detail"),
+  },
+  (table) => [primaryKey({ columns: [table.findingId, table.runId] })],
+)
