@@ -9,7 +9,8 @@
 //   run of an approval, and a denial plays the recorded run of a denial. With
 //   the input "two" it asks for two calls in one turn.
 // - `failing-tool` runs its tool handler, so its run fails at step 4. A retry
-//   from that step plays echo-read. With the input "no-result" it plays a run
+//   from that step plays echo-read with its recorded tool result, so it
+//   passes. A retry from the start plays the first run again and fails. With the input "no-result" it plays a run
 //   that ends with no valid result.
 // - `pr-agent` opens a pull request with its first run. A follow-up of that
 //   run plays a plain text answer.
@@ -259,7 +260,13 @@ function fixtureRunner(
     inputDeltaDelayMs: liveRunInputDeltaMs,
     requestDelayMs: liveRunRequestMs,
   })
-  const failing = play("notes-plan", ["echo-read"], true)
+  // The first run of failing-tool runs its tool handler, so it fails at
+  // step 4. A retry is a new run with its own runner: it plays echo-read with
+  // the recorded tool result, so the retry passes. The handler fails on
+  // groceries for as long as this process runs, and a browser test cannot
+  // reach failOn of the agent in this process.
+  const failing = play("notes-plan", [], true)
+  const failingRetry = play("notes-plan", ["echo-read"])
   const failingNoResult = play(noResult)
   const prRun = play(prOpen, [prFollowUp], true)
   const askTwo = play("ask-two.start", [twoApproved])
@@ -285,7 +292,7 @@ function fixtureRunner(
       return askTwo.start(input)
     },
     resume(input) {
-      if (input.agent.id === "failing-tool") return failing.resume(input)
+      if (input.agent.id === "failing-tool") return failingRetry.resume(input)
       if (input.agent.id === "pr-agent") return prRun.resume(input)
       if (input.agent.id !== "ask-agent") return fallback.resume(input)
       if (twoCalls.has(input.run.id)) return askTwo.resume(input)
