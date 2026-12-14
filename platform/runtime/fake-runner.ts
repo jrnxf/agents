@@ -73,13 +73,19 @@ type ResultMessage = Extract<SdkMessage, { type: "result" }>
  */
 type RecordedLine = SdkMessage | ModelSpendEvent
 
-function isTextDelta(message: RecordedLine): boolean {
-  if (message.type !== "stream_event") return false
+/**
+ * The kind of a line that waits for the model: the start of a model message,
+ * a delta, or null for another line.
+ */
+function deltaKind(message: RecordedLine): "request" | "text" | "input" | null {
+  if (message.type !== "stream_event") return null
   const { event } = message
-  return (
-    event.type === "content_block_delta" &&
-    (event.delta.type === "text_delta" || event.delta.type === "thinking_delta")
-  )
+  if (event.type === "message_start") return "request"
+  if (event.type !== "content_block_delta") return null
+  if (event.delta.type === "text_delta") return "text"
+  if (event.delta.type === "thinking_delta") return "text"
+  if (event.delta.type === "input_json_delta") return "input"
+  return null
 }
 
 /** The recordings of one run, by name: a file `<name>.jsonl` in the dir. */
@@ -106,6 +112,16 @@ export type FakeRunnerDeps = {
    * while the run as a whole stays short.
    */
   deltaDelayMs?: number
+  /**
+   * Milliseconds before a tool input delta, so the input of a call (a
+   * command) grows as the model writes it. The default is `delayMs`.
+   */
+  inputDeltaDelayMs?: number
+  /**
+   * Milliseconds before the start of each model message: the time to the
+   * first token of a model request. The default is `delayMs`.
+   */
+  requestDelayMs?: number
   /** Milliseconds, for the step durations. The default is Date.now. */
   now?: () => number
   /**
@@ -437,9 +453,15 @@ function play(
 
       let modelCalls = 0
       for (const [index, message] of messages.entries()) {
-        const delay = isTextDelta(message)
-          ? (deps.deltaDelayMs ?? deps.delayMs ?? 0)
-          : (deps.delayMs ?? 0)
+        const kind = deltaKind(message)
+        const delay =
+          kind === "text"
+            ? (deps.deltaDelayMs ?? deps.delayMs ?? 0)
+            : kind === "input"
+              ? (deps.inputDeltaDelayMs ?? deps.delayMs ?? 0)
+              : kind === "request"
+                ? (deps.requestDelayMs ?? deps.delayMs ?? 0)
+                : (deps.delayMs ?? 0)
         await pause(index === 0 ? 0 : delay)
         if (interrupted) break
         if (childGone) {

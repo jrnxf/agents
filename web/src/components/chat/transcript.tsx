@@ -7,7 +7,6 @@ import {
   type ReplyTurn,
   type TurnItem,
 } from "@jrnxf/agents/chat/client"
-import { LoaderCircleIcon } from "lucide-react"
 import * as React from "react"
 
 import { AgentMessage, replyEnded, type TurnFailure } from "./agent-message"
@@ -25,7 +24,6 @@ import {
   MessageAttachments,
   MessageContent,
 } from "@/components/ai/message"
-import { ThinkingLabel } from "@/components/ai/thinking"
 import { cn } from "@/lib/utils"
 
 import type { RegisterAnchor } from "./anchors"
@@ -402,16 +400,18 @@ export function Transcript<I extends ChatItem>({
           </ConversationItem>
         ))}
         {thinkingAlone && (
+          // The reply before its first turn, in the shape it keeps when that
+          // turn comes, so "Thinking" stays in one place.
           <ConversationItem id="thinking">
-            <Message from="assistant">
-              <span className="flex items-center gap-2 text-sm leading-7 text-muted-foreground">
-                <LoaderCircleIcon
-                  aria-hidden
-                  className="size-3.5 animate-spin"
-                />
-                <ThinkingLabel since={thinkingSince} />
-              </span>
-            </Message>
+            <AgentMessage
+              turns={[]}
+              cards={cards}
+              failure={failure}
+              thinking
+              thinkingSince={thinkingSince}
+              active={active}
+              registerAnchor={registerAnchor}
+            />
           </ConversationItem>
         )}
       </ConversationContent>

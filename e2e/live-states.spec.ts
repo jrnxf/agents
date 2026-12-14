@@ -56,6 +56,13 @@ function watchLiveStates(): void {
   // inside it.
   // oxlint-disable-next-line unicorn/consistent-function-scoping -- see above
   const words = (text: string) => text.replaceAll(/\s+/g, " ").trim()
+  // What a person can see: not hidden, and not in a panel that closes, which
+  // counts as gone from the frame its close starts. The text that holds the
+  // width of a number is in the page with visibility: hidden.
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- see above
+  const visible = (element: Element) =>
+    element.checkVisibility({ visibilityProperty: true }) &&
+    element.closest("[data-slot=collapsible-content][data-closed]") === null
   const read = (at: number): Frame => {
     const view = document.querySelector<HTMLElement>("[data-slot=run-view]")
     const facts = document.querySelector("[data-slot=run-facts]")
@@ -66,7 +73,7 @@ function watchLiveStates(): void {
     for (const row of transcript?.querySelectorAll<HTMLElement>(rowSelector) ??
       []) {
       // A closed fold keeps its rows in the page, hidden.
-      if (!row.checkVisibility()) continue
+      if (!visible(row)) continue
       const key =
         row.dataset.slot === "step" ? `step ${row.dataset.step}` : "thinking"
       if (seen.has(key)) continue
@@ -82,7 +89,7 @@ function watchLiveStates(): void {
         if (
           parent !== null &&
           parent.closest(rowSelector) === null &&
-          parent.checkVisibility()
+          visible(parent)
         ) {
           other.push(node.textContent ?? "")
         }
@@ -121,14 +128,17 @@ function watchLiveStates(): void {
   requestAnimationFrame(tick)
 }
 
-/** The frames from the first live one to the first one after the end. */
-function liveWindow(frames: readonly Frame[]): Frame[] {
+/**
+ * The frames from the first live one on, and the frame before it. The frames
+ * after the end count too: a live state that the end takes back is a flash.
+ */
+function liveWindow(frames: readonly Frame[]): {
+  before: Frame | undefined
+  frames: Frame[]
+} {
   const start = frames.findIndex((frame) => frame.state === "running")
-  if (start === -1) return []
-  const end = frames.findIndex(
-    (frame, index) => index > start && frame.state !== "running",
-  )
-  return frames.slice(start, end === -1 ? undefined : end + 1)
+  if (start === -1) return { before: undefined, frames: [] }
+  return { before: frames[start - 1], frames: frames.slice(start) }
 }
 
 /** A number counts as the same state: a timer that ticks is one state. */
@@ -156,14 +166,21 @@ type Shown = { text: string; from: number }
 type Life = {
   key: string
   start: number
-  /** The row was in the first live frame, so its start is not known. */
+  /**
+   * The row was in the frame before the live ones, so its start is not
+   * known.
+   */
   early: boolean
   shown: Shown[]
   end: number | null
 }
 
-/** Each visible row from the frame it showed in to the frame it left. */
-function rowLives(frames: readonly Frame[]): Life[] {
+/**
+ * Each visible row from the frame it showed in to the frame it left.
+ * `before` is the frame before the live ones.
+ */
+function rowLives(frames: readonly Frame[], before: Frame | undefined): Life[] {
+  const earlier = new Set(before?.rows.map(([key]) => key) ?? [])
   const lives: Life[] = []
   const open = new Map<string, Life>()
   for (const [index, frame] of frames.entries()) {
@@ -175,7 +192,8 @@ function rowLives(frames: readonly Frame[]): Life[] {
         const started: Life = {
           key,
           start: frame.at,
-          early: index === 0,
+          // With no frame before, the page opened on a live run.
+          early: index === 0 && (before === undefined || earlier.has(key)),
           shown: [{ text, from: frame.at }],
           end: null,
         }
@@ -332,15 +350,14 @@ test("a live state shows for less than one fixation, or a live number goes down"
     "data-run-state",
     "succeeded",
   )
-  const frames = liveWindow(
+  const { before, frames } = liveWindow(
     await page.evaluate(() => Reflect.get(window, "liveFrames") as Frame[]),
   )
-  const lives = rowLives(frames)
+  const lives = rowLives(frames, before)
 
   // The guard means something only when it saw the whole live run of
   // live-run: from before its first call, through the call of its second
-  // request, with a cost. These checks come before the mark below, so a
-  // broken setup still fails.
+  // request, with a cost.
   const [first] = frames
   const keys = first?.rows.map(([key]) => key) ?? []
   expect(keys.filter((key) => key.startsWith("step"))).toEqual([])
@@ -352,12 +369,6 @@ test("a live state shows for less than one fixation, or a live number goes down"
   )
   expect(sawCommand).toBe(true)
   expect(frames.some((frame) => frame.cost !== null)).toBe(true)
-
-  // Expected to fail until the live run stability tasks land: the header
-  // cost (issue 01), the call state (02), the live slot (03), the reveal and
-  // linger (04), the command stream (05) and the thinking timer (06). The
-  // timing tuning (issue 09, step 4) removes this mark.
-  test.fail()
 
   await test.step("a live state shows for less than one fixation", () => {
     expect.soft(shortStates(lives, first?.at ?? 0)).toEqual([])
