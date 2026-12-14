@@ -22,6 +22,7 @@ import {
 } from "drizzle-orm"
 
 import { claimMoveOnRunEnd, type ClaimMove } from "../tickets/claim-moves"
+import { isPullChecks, type PullChecks } from "../tickets/pull-checks"
 import { ticketRevision } from "../tickets/revision"
 import { holdWorkspaceIn, lockWorkspaceIn } from "./chains"
 import { run, type Db, type Orm } from "./pool"
@@ -191,6 +192,8 @@ export type TicketClaim = {
   /** Why the ticket needs a human. Set only at `needs_human`. */
   reason: string | null
   prUrl: string | null
+  /** The check state of the pull request at the last tick. Null until read. */
+  prChecks: PullChecks | null
   createdAt: Date
   updatedAt: Date
 }
@@ -319,6 +322,7 @@ function toClaim(row: ClaimRow): TicketClaim {
     attempt: row.attempt,
     reason: row.reason,
     prUrl: row.prUrl,
+    prChecks: isPullChecks(row.prChecks) ? row.prChecks : null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   }
@@ -1529,6 +1533,8 @@ async function writeMove(
         state: move.state,
         reason: move.state === "needs_human" ? move.reason : null,
         prUrl: sql`COALESCE(${prUrl}, ${ticketClaims.prUrl})`,
+        // A claim that leaves or enters `pr_open` has no check state yet.
+        prChecks: null,
         updatedAt: sql`now()`,
       })
       .where(claimIs(claim.repository, claim.issueNumber))
@@ -1591,6 +1597,38 @@ export async function movePullRequestClaim(
     return writeMove(client, row, move)
   })
   return moved
+}
+
+/**
+ * Stores the check state that a tick read for the pull request of a claim at
+ * `pr_open`. It writes, and tells the console, only when the state changed.
+ * It keeps `updated_at`, as that is when the pull request opened. False when
+ * nothing changed, or the claim moved or got a new run since the read.
+ */
+export async function recordPullRequestChecks(
+  db: Db,
+  claim: Pick<TicketClaim, "repository" | "issueNumber" | "runId">,
+  checks: PullChecks,
+): Promise<boolean> {
+  return inTransaction(db, async (client) => {
+    const rows = await run(
+      ormOf(client)
+        .update(ticketClaims)
+        .set({ prChecks: checks })
+        .where(
+          and(
+            claimIs(claim.repository, claim.issueNumber),
+            eq(ticketClaims.runId, claim.runId),
+            eq(ticketClaims.state, "pr_open"),
+            sql`${ticketClaims.prChecks} IS DISTINCT FROM ${checks}`,
+          ),
+        )
+        .returning({ issueNumber: ticketClaims.issueNumber }),
+    )
+    if (rows.length === 0) return false
+    await notifyTicketChangeIn(client, "claim")
+    return true
+  })
 }
 
 /**

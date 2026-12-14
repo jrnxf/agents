@@ -40,12 +40,14 @@ import {
   issueUrl,
   listNames,
   openLinks,
+  pullMarkLabel,
   sameRepository,
   type Kind,
   type ListModel,
   type Question,
   type TreeNode,
 } from "@/api/tickets-view"
+import { PullMark } from "@/components/home/parts"
 import { InlinePick } from "@/components/model-pick"
 import { ScreenError, SectionLabel } from "@/components/page"
 import {
@@ -205,7 +207,8 @@ function Ext({
  * owner, a blue pulse while it runs, small and grey when the agent
  * can start it, a small ring while it waits on another ticket, a grey ring
  * when it waits on the owner's answer about another ticket, a green dot
- * when done, and a short dash when it left the list.
+ * when done, and a short dash when it left the list. A ticket with an open
+ * pull request shows the pull request mark instead, colored by its checks.
  */
 type DotKind =
   | "attn"
@@ -602,7 +605,17 @@ function DepsList({
                       : "grid-cols-[2.25rem_minmax(0,1fr)]",
                   )}
                 >
-                  {s && <Dot kind={dotOf[s.kind]} />}
+                  {s &&
+                    (s.kind === "pr" ? (
+                      <span className="grid size-4 flex-none place-items-center">
+                        <PullMark
+                          checks={s.checks ?? null}
+                          label={pullMarkLabel(s.checks)}
+                        />
+                      </span>
+                    ) : (
+                      <Dot kind={dotOf[s.kind]} />
+                    ))}
                   <IssueRef n={n} />
                   <span className="min-w-0 truncate">
                     {card.model.ticket(n).title}

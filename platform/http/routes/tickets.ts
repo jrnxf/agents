@@ -200,6 +200,7 @@ export function toApiTicketClaim(
     runId: claim.runId,
     reason: claim.reason,
     prUrl: claim.prUrl,
+    checks: claim.state === "pr_open" ? claim.prChecks : null,
     updatedAt: claim.updatedAt.toISOString(),
     attempts: attempts.map((run, index) => ({
       attempt: first + index,

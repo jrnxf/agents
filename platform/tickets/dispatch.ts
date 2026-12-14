@@ -21,6 +21,7 @@ import {
   listTicketLists,
   loopHasLiveRun,
   movePullRequestClaim,
+  recordPullRequestChecks,
   recordTicketWaits,
   releasedBlockers,
   stopTicket,
@@ -306,7 +307,12 @@ export async function dispatchTickets(
           repository,
           pr,
         )
-        if (move === null || move.state === "pr_open") continue
+        if (move === null || move.state === "pr_open") {
+          // The pull request stays open: keep its check state for the
+          // console.
+          if (pr) await recordPullRequestChecks(db, claim, pr.checks)
+          continue
+        }
         const moved = await movePullRequestClaim(db, claim, move)
         if (moved === null) continue
         report.moved.push(moved)

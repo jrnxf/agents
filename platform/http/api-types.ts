@@ -1432,6 +1432,16 @@ export type ApiTicketAttempt = {
   }
 }
 
+// The check state of the pull request of a claim at `pr_open`, from the last
+// tick: a check runs, a check failed, it conflicts with its base, every check
+// passed and GitHub can merge it, or GitHub has not checked the merge yet.
+export type ApiPullChecks =
+  | "running"
+  | "failed"
+  | "conflict"
+  | "ready"
+  | "unknown"
+
 // The claim of a ticket (spec 5.3). A retry or a release names `attempt`.
 export type ApiTicketClaim = {
   repository: string
@@ -1443,6 +1453,8 @@ export type ApiTicketClaim = {
   // Why the ticket needs the owner. Set only at `needs_human`.
   reason: string | null
   prUrl: string | null
+  // Set only at `pr_open`, after a tick read the pull request.
+  checks: ApiPullChecks | null
   updatedAt: string
   // Each attempt, the first one first. The last one is the current attempt.
   attempts: ApiTicketAttempt[]

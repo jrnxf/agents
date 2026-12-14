@@ -2,6 +2,7 @@
 // one approved list as columns by dependency depth, with the edges between
 // them. Every word comes from the list model of tickets-view.ts.
 import {
+  checksWord,
   issueUrl,
   pullNumber,
   sameRepository,
@@ -10,6 +11,8 @@ import {
   type StatusLink,
   type TicketsData,
 } from "./tickets-view"
+
+import type { ApiPullChecks } from "@platform/http/api-types"
 
 /** The dot of a node. The legend names each one. */
 export type NodeMark =
@@ -29,6 +32,8 @@ export type GraphNode = {
   note: string
   /** The state as a sentence, for the tooltip. */
   detail: string
+  /** The checks of an open pull request, for the color of its mark. */
+  checks: ApiPullChecks | null
   /** The run that works on the ticket now. Its start is null until it starts. */
   run: { number: number; agentId: string; since: number | null } | null
   /** The run, the pull request, or the issue on GitHub, from the dialog of the node. */
@@ -112,7 +117,12 @@ function nodeOf(model: ListModel, n: number): GraphNode | null {
     released: "",
     cancelled: "",
     ready: "ready",
-    pr: pr === null ? "PR open" : `PR #${pr}`,
+    pr: [
+      pr === null ? "PR open" : `PR #${pr}`,
+      status.checks ? checksWord[status.checks] : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
     // The agent and the timer stand in for the word of a run that works.
     running:
       run?.state === "queued" ? "queued" : since === null ? "starting" : "",
@@ -139,6 +149,7 @@ function nodeOf(model: ListModel, n: number): GraphNode | null {
         : markOf[status.kind],
     note: notes[status.kind],
     detail: [status.word, status.detail].filter(Boolean).join(": "),
+    checks: status.kind === "pr" ? (status.checks ?? null) : null,
     run:
       live && run ? { number: run.number, agentId: run.agentId, since } : null,
     link: status.link ?? {
@@ -164,6 +175,7 @@ function pendingNode(model: ListModel, n: number): GraphNode {
     mark: "attn",
     note: "",
     detail: "Waits for your approval",
+    checks: null,
     run: null,
     link: { label: `#${n}`, href: issueUrl(model.list.repository, n) },
     item: "approval",

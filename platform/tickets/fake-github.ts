@@ -5,6 +5,7 @@
 import { legacyReadyLabel } from "./github"
 
 import type { GitHubClient, GitHubGraphQL } from "../github/app"
+import type { MergeableState, RollupState } from "./pull-checks"
 
 export type FakeBlocker = {
   number: number
@@ -45,6 +46,10 @@ export type FakeIssue = {
 export type FakePullRequest = {
   state: "OPEN" | "CLOSED" | "MERGED"
   headRefName: string
+  /** The rollup of the head commit. None: the commit has no check. */
+  rollup?: RollupState
+  /** MERGEABLE when not set. */
+  mergeable?: MergeableState
 }
 
 /** A blocker that a merged pull request into the default branch closed. */
@@ -147,6 +152,18 @@ export function fakeGraphQL(
                 state: fixture.state,
                 merged: fixture.state === "MERGED",
                 headRefName: fixture.headRefName,
+                mergeable: fixture.mergeable ?? "MERGEABLE",
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: fixture.rollup
+                          ? { state: fixture.rollup }
+                          : null,
+                      },
+                    },
+                  ],
+                },
               }
             : null
           if (!fixture) {

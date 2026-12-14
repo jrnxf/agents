@@ -25,6 +25,7 @@ function claim(
     runId: `run-${issue}`,
     reason: null,
     prUrl: null,
+    checks: null,
     updatedAt: "2026-11-27T14:00:00Z",
     attempts: [
       {
