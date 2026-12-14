@@ -315,6 +315,11 @@
           "target": "@components/chat/transcript.tsx"
         },
         {
+          "path": "web/src/components/chat/work-time.ts",
+          "type": "registry:component",
+          "target": "@components/chat/work-time.ts"
+        },
+        {
           "path": "web/src/components/chat/wrap-toggle.tsx",
           "type": "registry:component",
           "target": "@components/chat/wrap-toggle.tsx"

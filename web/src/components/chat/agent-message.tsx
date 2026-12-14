@@ -1,5 +1,4 @@
 import {
-  activeMs,
   buildOutline,
   callArgument,
   callPhase,
@@ -35,6 +34,7 @@ import { CopyAction } from "./copy-action"
 import { emptySlot, pickSlot, sameState, type SlotState } from "./live-slot"
 import { FLIP_BACK_HOLD_MS } from "./live-timing"
 import { kindIcon } from "./steps"
+import { shownWorkMs, workedMs } from "./work-time"
 import {
   ChainOfThought,
   ChainOfThoughtContent,
@@ -243,59 +243,36 @@ function ReplyText({
   )
 }
 
-/**
- * The work time of the reply: the sum of its turns, waits for the owner left
- * out. A live turn counts to `now`, on the clock of this component, so the
- * count ticks also when the host builds the turns only at an event. The live
- * count and the final one are this one sum, so the count does not go down at
- * the end: the Claude Code timer leaves out the time at a permission prompt
- * too (spec 2.3, research.md).
- */
-function workedMs(turns: readonly ReplyTurn[], now: number): number {
-  let sum = 0
-  for (const { turn } of turns) {
-    sum +=
-      turn.live && turn.startedAt !== null
-        ? activeMs(turn.startedAt, now, turn.waits, now)
-        : (turn.durationMs ?? 0)
-  }
-  return sum
-}
-
 /** "Worked for 1m 12s", or "Worked" with no time. */
 function workedFor(ms: number): string {
   return ms > 0 ? `Worked for ${formatStepDuration(ms)}` : "Worked"
 }
 
 /**
- * The work time that the header shows, which never goes down. The end event
- * comes a little after the end, so the last live count can pass the final
- * one, and the first turn of a reply can start after the thought that the
- * count began at. The live count keeps the highest value it showed, and the
- * final one is at least the whole seconds of it.
+ * The work time that the header shows (see `shownWorkMs`). The high mark
+ * moves only while the reply runs, so a page that opens on an ended run
+ * shows the time of the service.
  */
 function useRisingMs(ms: number, running: boolean): number {
   const [high, setHigh] = React.useState(0)
-  const shown = running ? Math.max(ms, high) : Math.max(ms, wholeSeconds(high))
-  if (running && shown > high) setHigh(shown)
+  const shown = shownWorkMs(ms, high, running)
+  if (running && shown !== high) setHigh(shown)
   return shown
 }
 
-function wholeSeconds(ms: number): number {
-  return Math.floor(ms / 1000) * 1000
-}
-
 /**
- * The replies that this tab showed while their run was live, by `replyKey`.
- * The work of such a reply stays open when its run ends, so nothing moves
- * under the eyes of the owner (owner decision 2026-12-14). A page that opens
- * on a run that ended shows its work closed. The set lives as long as the
- * tab, as a follow-up mounts the run page again.
+ * The replies that this tab mounts, by `replyKey`: how many mounts hold
+ * each, and whether the tab showed it while its run was live. The work of
+ * a watched reply stays open when its run ends, so nothing moves under the
+ * eyes of the owner (owner decision 2026-12-14). A page that opens on a run
+ * that ended shows its work closed, so a key goes when the last reply with
+ * it unmounts. A follow-up mounts the run page again: the key stays when a
+ * new mount takes it in the same task, as in one commit of React.
  */
-const watchedLive = new Set<string>()
+const replyMarks = new Map<string, { mounts: number; watched: boolean }>()
 
 /**
- * The first step of the reply and when it opened, for `watchedLive`. Not the
+ * The first step of the reply and when it opened, for `replyMarks`. Not the
  * turn id: the page of a follow-up gives the turns of an earlier run ids of
  * their own, and each run of a thread counts its steps from 1. Null for a
  * step from before the service named its open time: such a run is not live.
@@ -313,9 +290,24 @@ function useWatchedLive(
 ): boolean {
   const key = replyKey(turns)
   React.useEffect(() => {
-    if (running && key !== null) watchedLive.add(key)
+    if (key === null) return
+    const mark = replyMarks.get(key) ?? { mounts: 0, watched: false }
+    mark.mounts += 1
+    replyMarks.set(key, mark)
+    return () => {
+      mark.mounts -= 1
+      queueMicrotask(() => {
+        if (mark.mounts === 0 && replyMarks.get(key) === mark) {
+          replyMarks.delete(key)
+        }
+      })
+    }
+  }, [key])
+  React.useEffect(() => {
+    const mark = key === null ? undefined : replyMarks.get(key)
+    if (running && mark !== undefined) mark.watched = true
   }, [running, key])
-  return running || (key !== null && watchedLive.has(key))
+  return running || (key !== null && replyMarks.get(key)?.watched === true)
 }
 
 function count(n: number, one: string, many: string): string {
@@ -433,7 +425,7 @@ export function AgentMessage({
   // Before its first turn, the reply counts from the thought.
   const workMs = useRisingMs(
     turns.length > 0
-      ? workedMs(turns, now)
+      ? workedMs(turns, now, live)
       : start === null || !running
         ? 0
         : now - start,
@@ -615,7 +607,11 @@ function WorkHeader({
         // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
         <button
           type="button"
-          className="group/cot -mx-1.5 flex h-7 w-fit max-w-full items-center gap-2 rounded-md px-1.5 text-left text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          className={cn(
+            "group/cot -mx-1.5 flex h-7 w-fit max-w-full items-center gap-2 rounded-md px-1.5 text-left text-sm text-muted-foreground transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+            // A line with no work under it is disabled, and shows no hover.
+            opens && "hover:text-foreground",
+          )}
         />
       }
     >
