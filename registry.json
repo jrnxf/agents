@@ -216,7 +216,11 @@
       "type": "registry:block",
       "title": "Chat transcript",
       "description": "The transcript of a chat session: turns, steps, tool calls, messages, code, diff and terminal blocks, markers and the approval card. It takes the state of the chat client as props.",
-      "dependencies": ["@jrnxf/agents", "lucide-react"],
+      "dependencies": [
+        "@jrnxf/agents",
+        "@tanstack/react-pacer",
+        "lucide-react"
+      ],
       "registryDependencies": [
         "@agents/chat-elements",
         "button",

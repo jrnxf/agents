@@ -1,7 +1,7 @@
 import { formatDuration } from "@jrnxf/agents/chat/client"
 
 import { Shimmer } from "./shimmer"
-import { useElapsedMs } from "@/hooks/use-elapsed-ms"
+import { useElapsedSecs } from "@/hooks/use-elapsed-ms"
 import { cn } from "@/lib/utils"
 
 /**
@@ -25,8 +25,7 @@ export function ThinkingLabel({
   since: number | null
   className?: string
 }) {
-  const elapsed = useElapsedMs(since)
-  const secs = elapsed === null ? 0 : Math.floor(elapsed / 1000)
+  const secs = useElapsedSecs(since) ?? 0
   return (
     <span data-slot="thinking" className={cn("inline-flex gap-1.5", className)}>
       <Shimmer duration={1.5} strong>

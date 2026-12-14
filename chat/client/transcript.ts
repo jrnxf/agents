@@ -125,11 +125,25 @@ export function itemIdOfStep(turns: readonly Turn[], step: number): string {
    Numbers
 ------------------------------------------------------------------ */
 
-/** "0.2s" below a minute, "2m 12s" from a minute on. */
+/**
+ * The final duration of a step. Tenths show only under 10s: "0.2s", "9.4s".
+ * From 10s it has whole seconds ("31s"), and from a minute "2m 12s". A live
+ * timer uses `formatLiveDuration`.
+ */
 export function formatStepDuration(ms: number): string {
   const tenths = Math.round(ms / 100)
-  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`
+  if (tenths < 100) return `${(tenths / 10).toFixed(1)}s`
   return formatDuration(ms / 1000)
+}
+
+/**
+ * The timer of a call that runs now: whole seconds, rounded down, so the
+ * text changes once a second ("0s", "31s", "2m 12s"). The final duration
+ * (`formatStepDuration`) is the last value plus at most one tick (live run
+ * stability spec, decision 3).
+ */
+export function formatLiveDuration(ms: number): string {
+  return formatDuration(Math.floor(Math.max(0, ms) / 1000))
 }
 
 export function formatCount(n: number): string {

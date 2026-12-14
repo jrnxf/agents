@@ -13,6 +13,7 @@ import * as React from "react"
 import { type HeadLine } from "@/api/transcript"
 import { type ResultLink } from "@/api/view"
 import { panelMotion } from "@/components/ai/panel-motion"
+import { HEADER_NUMBER_RATE_MS } from "@/components/chat/live-timing"
 import {
   CollapsibleContent,
   CollapsibleTrigger,
@@ -37,10 +38,6 @@ function Fact({ className, ...props }: React.ComponentProps<"span">) {
   )
 }
 
-// A live number in the header changes at most twice a second (live run
-// stability spec 4.1). Rich: "Only refresh twice a second to prevent jitter".
-const HEADER_NUMBER_MS = 500
-
 /**
  * The cost in the header. While the run is live it is the spend of the
  * replies that ended, which only goes up. The most the run may have spent
@@ -57,7 +54,9 @@ function HeaderCost({ head }: { head: HeadLine }) {
     [head.cost, head.costCeiling],
   )
   // One throttle for both, so the popover never names a request that ended.
-  const [throttled] = useThrottledValue(figures, { wait: HEADER_NUMBER_MS })
+  const [throttled] = useThrottledValue(figures, {
+    wait: HEADER_NUMBER_RATE_MS,
+  })
   const { cost, ceiling } = head.live ? throttled : figures
   const [open, setOpen] = React.useState(false)
   if (cost === null) return null

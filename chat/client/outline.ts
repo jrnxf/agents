@@ -535,6 +535,7 @@ export type OutlineChapter = {
   sections: OutlineSection[]
   atMs: number
   durationMs: number
+  /** The calls that ended. A call that runs counts when it ends. */
   calls: number
   /** The files that its calls changed or deleted. */
   files: number
@@ -552,6 +553,7 @@ export type Outline = {
   totalMs: number
   /** The longest call, for the time bars. */
   longestMs: number
+  /** The calls that ended. A call that runs counts when it ends. */
   calls: number
   /** The folder that the commands start in. */
   folder: string | null
@@ -817,10 +819,9 @@ export function buildOutline(input: OutlineInput): Outline {
   const last = sections.at(-1)
   if (live && last !== undefined) last.active = true
 
-  const callCount = sections.reduce(
-    (n, s) => n + s.calls.length + s.running.length,
-    0,
-  )
+  // The calls that ended. A call that runs counts when it ends, as the line
+  // of its fold does (live run stability spec 4.3), so the two numbers agree.
+  const callCount = sections.reduce((n, s) => n + s.calls.length, 0)
   const longestMs = Math.max(
     LONG_CALL_MS,
     ...sections.flatMap((s) => s.calls.map((c) => c.ms)),
@@ -923,7 +924,7 @@ export function buildOutline(input: OutlineInput): Outline {
       sections: draft.sections,
       atMs,
       durationMs,
-      calls: calls.length,
+      calls: draft.sections.reduce((n, s) => n + s.calls.length, 0),
       files: files.size,
       recovered: calls.filter((c) => c.recovered).length,
       waitedMs: waitedIn(

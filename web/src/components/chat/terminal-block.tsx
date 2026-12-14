@@ -1,7 +1,7 @@
 import {
   formatCount,
   formatDuration,
-  formatStepDuration,
+  formatLiveDuration,
   type TerminalEnd,
   type TerminalView,
 } from "@jrnxf/agents/chat/client"
@@ -208,7 +208,7 @@ function TimeBar({
         className="h-1"
       />
       <span className="flex justify-between text-[0.6875rem] leading-4 num">
-        <span>{formatStepDuration(elapsed)}</span>
+        <span>{formatLiveDuration(elapsed)}</span>
         <span>killed at {formatDuration(limitSec)}</span>
       </span>
     </CodeBlockFooter>
