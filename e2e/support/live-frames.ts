@@ -1,6 +1,6 @@
-// The frame watcher of the browser guards. It runs in the page and logs each
-// painted frame of the live part of the run page, so a guard can find a state
-// that showed for a frame or two. A screenshot almost never catches one.
+// The frame watcher of the live run guards. It runs in the page and logs each
+// painted frame of the live part of the run page in window.liveFrames, and
+// each layout shift in window.liveShifts.
 
 /** One painted frame of the live part of the page. */
 export type Frame = {
@@ -20,7 +20,16 @@ export type Frame = {
   cards: { title: string; state: string | null; denyDisabled: boolean | null }[]
   /** scrollTop of the transcript scroller. */
   scrollTop: number | null
+  /** The work line of each reply on screen, in page order: state and text. */
+  folds: [state: string, text: string][]
+  /** The top of the pull request card in the scrolled content, or null. */
+  pr: number | null
+  /** The top of each answer text in the scrolled content, in page order. */
+  texts: number[]
 }
+
+/** One layout shift entry of the page. */
+export type Shift = { at: number; value: number }
 
 // Runs in the page before its own scripts. A MutationObserver marks the page
 // as changed, and the next animation frame reads the live part, so each entry
@@ -28,7 +37,9 @@ export type Frame = {
 // before a paint is not in the log, as a person cannot see it either.
 export function watchLiveStates(): void {
   const frames: Frame[] = []
+  const shifts: Shift[] = []
   Reflect.set(window, "liveFrames", frames)
+  Reflect.set(window, "liveShifts", shifts)
   let changed = true
   let last = ""
   // The page gets only the source of this function, so its helpers live
@@ -43,9 +54,13 @@ export function watchLiveStates(): void {
     element.checkVisibility({ visibilityProperty: true }) &&
     element.closest("[data-slot=collapsible-content][data-closed]") === null
   const read = (at: number): Frame => {
-    const view = document.querySelector<HTMLElement>("[data-slot=run-view]")
-    const facts = document.querySelector("[data-slot=run-facts]")
-    const transcript = document.querySelector('[aria-label="Run transcript"]')
+    // A follow-up loads the new run behind the shown one, hidden.
+    const view = [
+      ...document.querySelectorAll<HTMLElement>("[data-slot=run-view]"),
+    ].find((element) => element.checkVisibility())
+    const facts = view?.querySelector("[data-slot=run-facts]") ?? null
+    const transcript =
+      view?.querySelector('[aria-label="Run transcript"]') ?? null
     const rows: [string, string][] = []
     const seen = new Set<string>()
     const rowSelector = "[data-slot=step], [data-slot=thinking]"
@@ -93,9 +108,27 @@ export function watchLiveStates(): void {
           denyDisabled: deny === undefined ? null : deny.disabled,
         }
       })
-    const scroller = document.querySelector(
-      "[data-slot=message-scroller-viewport]",
-    )
+    // Positions count from the top of the scrolled content, so a scroll does
+    // not read as a move.
+    const scroller =
+      view?.querySelector("[data-slot=message-scroller-viewport]") ?? null
+    const top =
+      (scroller?.getBoundingClientRect().top ?? 0) - (scroller?.scrollTop ?? 0)
+    const folds: [string, string][] = []
+    for (const header of transcript?.querySelectorAll<HTMLElement>(
+      "[data-slot=chain-of-thought-header]",
+    ) ?? []) {
+      if (!visible(header)) continue
+      folds.push([header.dataset.state ?? "", words(header.textContent ?? "")])
+    }
+    const card = transcript?.querySelector("[data-slot=pr-card]")
+    const texts: number[] = []
+    for (const text of transcript?.querySelectorAll("[data-slot=turn-text]") ??
+      []) {
+      if (visible(text)) {
+        texts.push(Math.round(text.getBoundingClientRect().top - top))
+      }
+    }
     return {
       at,
       state: view?.dataset.runState ?? null,
@@ -103,6 +136,12 @@ export function watchLiveStates(): void {
       rows,
       cards,
       scrollTop: scroller?.scrollTop ?? null,
+      folds,
+      pr:
+        card === null || card === undefined || !visible(card)
+          ? null
+          : Math.round(card.getBoundingClientRect().top - top),
+      texts,
     }
   }
   const tick = (at: number) => {
@@ -115,6 +154,9 @@ export function watchLiveStates(): void {
         frame.rows,
         frame.cards,
         frame.scrollTop,
+        frame.folds,
+        frame.pr,
+        frame.texts,
       ])
       if (key !== last) {
         last = key
@@ -139,5 +181,13 @@ export function watchLiveStates(): void {
     },
     { capture: true },
   )
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      shifts.push({
+        at: entry.startTime,
+        value: Number(Reflect.get(entry, "value")),
+      })
+    }
+  }).observe({ type: "layout-shift", buffered: true })
   requestAnimationFrame(tick)
 }
