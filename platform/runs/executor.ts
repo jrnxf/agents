@@ -133,6 +133,7 @@ import {
   type ToolChat,
   type ToolSandbox,
 } from "../define"
+import { createRunFindings } from "../findings/run-findings"
 import {
   TOO_LARGE_MESSAGE,
   type ModelProxy,
@@ -2711,10 +2712,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         runId,
         pushOn: deps.pushOn ?? false,
       })
+      const findings = createRunFindings(db, { runId, agentId: entry.id })
       const scope = {
         runNumber: run.number,
         ticketRun: run.trigger.kind === "ticket",
         reminders,
+        findings,
         ...(sandbox === undefined ? {} : { sandbox }),
         // A passed time limit also stops a settle or a view.
         signal: AbortSignal.any([suspended.signal, limitStop.signal]),
@@ -2900,6 +2903,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           ledger,
           store: createAgentStore(db, entry.id),
           reminders,
+          findings,
           interactive,
           firstSeq,
           ...(sandbox === undefined ? {} : { sandbox }),

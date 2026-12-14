@@ -28,3 +28,10 @@ This is how an agent reports what it found and reads what other runs found.
 ## Dependencies
 
 The findings store.
+
+## Changes to the plan
+
+1. The executor binds the field with `createRunFindings` in `platform/findings/run-findings.ts`, as it binds `reminders` with `createRunReminders`. That file turns a `FindingError` of the check into a `ToolError`.
+2. The reconcile reads the sighting with a new query, `findReported` in `platform/db/findings.ts`. It locks nothing.
+3. `findings.list` takes one `state`, or none for `open` and `known`.
+4. A second test guards "a refused report fails the run instead of telling the model": a refusal of the check must reach the model as a `ToolError`.

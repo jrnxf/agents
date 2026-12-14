@@ -26,6 +26,7 @@ export {
   type FetchFunction,
   type FetchToolOptions,
 } from "./fetch"
+export { findings } from "./findings"
 export { kv, kvLimits, memoryStore } from "./kv"
 export { remind } from "./remind"
 export { createPrOpenTool, findClosingKeyword, prLimits, prOpen } from "./pr"
