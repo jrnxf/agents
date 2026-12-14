@@ -658,6 +658,24 @@ export function defineAgent(definition: AgentDefinition): Agent {
       )
     }
   }
+  // A finding run on an agent with a fixed repository works on that one
+  // (findings spec 5.6), so the trigger can name only that repository.
+  if (workspace?.repository !== undefined) {
+    const fixed = workspace.repository
+    for (const trigger of definition.triggers) {
+      if (trigger.kind !== "finding") continue
+      const other = trigger.repositories?.find(
+        (repository) => repository.toLowerCase() !== fixed.toLowerCase(),
+      )
+      if (other !== undefined) {
+        fail(
+          id,
+          "triggers",
+          `the finding trigger names ${other}, but a run works on ${fixed}, the repository of the workspace`,
+        )
+      }
+    }
+  }
   // A wake checks its input against the one reminder trigger (reminders
   // spec 4.2), so a second one would never count.
   if (

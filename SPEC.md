@@ -239,6 +239,13 @@ Reminder:
 - A wake starts at most one run: the run and the `fired` mark commit in one transaction, under a lock of the reminder row. A cancel during the fire waits for the lock, so the two cannot both win.
 - The note of a wake goes into the first message of the run, after the prompt, in a marked block. It never goes into a push.
 
+Finding:
+
+- `finding({ kind, atCount, repositories? })` starts a run when a finding repeats. The [findings spec](docs/specs/findings/spec.md) 5.6 gives the rules.
+- A report that makes the count of an `open` finding reach `atCount` queues one job for each agent that the finding starts, in the transaction of the report, with the job key `finding:<finding id>:<agent id>`.
+- The job checks the finding again, then submits an unattended run with `trigger_kind = 'finding'` and `trigger_detail.findingId`. The run and its row in `finding_trigger_runs` commit in one transaction, under a lock of the finding.
+- An agent starts once for a finding until the finding becomes `open` again. A report of a `known` or a `fixed` finding starts nothing, and a finding that the owner marks `known` before the job runs starts nothing.
+
 ### 5.10 Usage budget
 
 Sources:

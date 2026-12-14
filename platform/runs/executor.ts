@@ -2712,7 +2712,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         runId,
         pushOn: deps.pushOn ?? false,
       })
-      const findings = createRunFindings(db, { runId, agentId: entry.id })
+      const findings = createRunFindings(db, {
+        runId,
+        agentId: entry.id,
+        agents: () => registry.agents(),
+      })
       const scope = {
         runNumber: run.number,
         ticketRun: run.trigger.kind === "ticket",

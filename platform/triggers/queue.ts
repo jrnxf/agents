@@ -49,6 +49,7 @@ import {
   type DispatchDeps,
 } from "../tickets/dispatch"
 import { proposeSpec } from "../tickets/watch"
+import { FINDING_TASK, handleFindingJob } from "./finding"
 import { handleReminder, REMINDER_TASK } from "./reminder"
 import {
   crontabFor,
@@ -247,6 +248,19 @@ export async function startTriggers(
               submit: (input, lock) => executor.submit(input, lock),
               channel: options.channel,
               lastAttempt: helpers.job.attempts >= helpers.job.max_attempts,
+            },
+            payload,
+          )
+        },
+        // A throw makes the queue run the job again later. The job checks
+        // the finding each time, so a retry starts no second run.
+        [FINDING_TASK]: async (payload) => {
+          await handleFindingJob(
+            {
+              db,
+              registry,
+              submit: (input, lock) => executor.submit(input, lock),
+              log,
             },
             payload,
           )

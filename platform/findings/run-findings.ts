@@ -22,8 +22,10 @@ import {
   FindingError,
   type CheckedFindingReport,
 } from "./check"
+import { findingTriggerAgents } from "./trigger"
 
 import type { Db } from "../db/pool"
+import type { Agent } from "../define/agent"
 
 function toolErrorOf(error: unknown): unknown {
   return error instanceof FindingError ? new ToolError(error.message) : error
@@ -60,14 +62,25 @@ function toTool(finding: FindingRecord): ToolFinding {
 
 export function createRunFindings(
   db: Db,
-  options: { runId: string; agentId: string },
+  options: {
+    runId: string
+    agentId: string
+    /** The agents of the service, for the finding trigger (spec 5.6). */
+    agents?: () => readonly Agent[]
+  },
 ): ToolFindings {
-  const { runId, agentId } = options
+  const { runId, agentId, agents } = options
   return {
     async report(report) {
       const key = await check(report)
       const reported = await checked(() =>
-        reportFinding(db, { runId, agentId, report: key }),
+        reportFinding(db, {
+          runId,
+          agentId,
+          report: key,
+          startsAgents: (finding) =>
+            findingTriggerAgents(agents?.() ?? [], finding),
+        }),
       )
       return {
         finding: toTool(reported.finding),

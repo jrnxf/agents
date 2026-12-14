@@ -134,6 +134,14 @@ function toApiTrigger(trigger: Trigger): ApiTrigger {
       }
     case "reminder":
       return { kind: "reminder", checksInput: trigger.input !== undefined }
+    case "finding":
+      return {
+        kind: "finding",
+        kinds: [...trigger.kinds],
+        atCount: trigger.atCount,
+        repositories:
+          trigger.repositories === null ? null : [...trigger.repositories],
+      }
   }
 }
 
