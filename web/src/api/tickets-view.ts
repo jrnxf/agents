@@ -238,6 +238,25 @@ export function ago(iso: string, nowMs: number): string {
   return `${Math.floor(hours / 24)}d ago`
 }
 
+/**
+ * How long a kept workspace stays: "2d left" and "until Dec 16", or "5h left"
+ * on its last day. Null keep time: the row has none yet, so it shows "Kept".
+ */
+export function keepLeft(
+  keepUntil: string | null,
+  nowMs: number,
+): { left: string; until: string | null } {
+  if (keepUntil === null) return { left: "Kept", until: null }
+  const at = new Date(keepUntil)
+  const until = `until ${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`
+  const hours = Math.floor((at.getTime() - nowMs) / 3_600_000)
+  if (hours < 1) return { left: "Goes soon", until }
+  return {
+    left: hours < 24 ? `${hours}h left` : `${Math.floor(hours / 24)}d left`,
+    until,
+  }
+}
+
 /** The number of a pull request link, or null. */
 export function pullNumber(url: string | null): number | null {
   const match = url ? /\/pull\/(\d+)/.exec(url) : null
@@ -260,16 +279,6 @@ const runWord = (run: ApiTicketAttempt["run"]) =>
       : run.state === "succeeded"
         ? `Run #${run.number} ended`
         : `Run #${run.number}`
-
-/** The line of an old branch: "PR #50, run #212 ended". */
-export function attemptNote(
-  attempt: ApiTicketAttempt,
-  prUrl: string | null,
-): string {
-  const pr = pullNumber(prUrl)
-  const run = runWord(attempt.run)
-  return pr === null ? run : `PR #${pr}, ${run.toLowerCase()}`
-}
 
 const closeWords: Record<ApiTicketCard["closeReason"], string> = {
   not_planned: "Closed as not planned",
@@ -496,7 +505,7 @@ function statusesOf(
     } else if (claim?.state === "released") {
       status = {
         kind: "released",
-        word: "Released",
+        word: "Dropped",
         detail: ago(claim.updatedAt, nowMs),
       }
     } else if (t.stoppedAt !== null) {

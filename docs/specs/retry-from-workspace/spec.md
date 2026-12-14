@@ -136,19 +136,36 @@ No other column. `retry_of`, `chain`, the attempt of the claim and the workspace
 
 ## 5. The web
 
-The Tickets card keeps its row of a ticket that needs the owner: Retry and Release.
+The "Needs you" dialog of a ticket on the home screen shows the failed attempt and its actions. The owner picked this design on a rally mock on 2026-12-14. From the top:
 
-- When a continue can run, the main button is "Continue attempt 1". When it cannot, the main button is "Retry fresh", with the reason in its tooltip ("The workspace is gone").
-- The menu of the split button holds "Continue" and "Fresh" as the first group, then the models of model pick 7 (the step-up mark stays on the fresh group only), then "Spend cap…", which opens a small field with the cap of the agent as its value.
-- Under the row, one grey line of facts for the failed attempt: the reason, the cost, the step, and "workspace kept until Dec 17". After a memory kill, it adds the peak and the limit, such as "memory peak 4096 MB of 4096 MB", and "raise `memoryMb` in the agent". Runs 17 and 19 came before the memory record, so their record is empty, and the line then shows the limit only.
-- The web task builds a mock on a rally page first. The owner picks the design before the build.
+1. The header: the attention dot and the issue number at the left, and "Run #N" at the right, as a link to the run page.
+2. The title, then the branch of the last attempt under a rule.
+3. Three tiles in one row:
+   - Model: "Opus 5.5" with the effort in small muted text.
+   - Spent: "$4.19". After a spend cap, "$10.07 of $10.00" with a thin meter that turns red when full.
+   - Workspace: "2d left until Dec 16", or "Gone".
+4. A red box with the cause, in real numbers:
+   - Memory kill: "The sandbox ran out of memory at 4096 MB. Raise `memoryMb` in the agent file, then continue."
+   - Spend cap: "The run hit its $10 spend cap. Raise the cap, then continue."
+   - Platform failure: "A platform failure stopped the run, not the work."
+   - Another cause shows the reason of the claim.
+5. The buttons:
+   - "Drop" at the left. It ends the ticket for good, after a confirm. The service still calls this a release.
+   - "Cap $25", after a spend cap only. It opens a field for the cap of the next attempt, from the cap of the agent to 4 times it (3.4). A value out of that range holds the retry buttons.
+   - "Retry fresh", a split button. Its main part keeps the model of the failed attempt. Its menu, "Retry fresh on", lists the models of model pick 7 with the step-up mark, and a pick starts the retry.
+   - "Continue attempt N", the main button. It goes on in the same workspace and session.
+   - When a continue cannot run, "Continue attempt N" is disabled with the reason in its tooltip ("The workspace is gone"), and "Retry fresh" becomes the main button.
+
+The service sends these facts with the claim of a ticket at `needs_human`, as `failed`: the cost, the cap and its retry range, the cause, the memory limit after a memory kill, the keep time, and why a continue cannot run.
+
+The branch line shows no commit or file count. A failed attempt's commits live only in its workspace volume, and the workspace row keeps no diff stat. A count needs a git call in the volume or a new column, which is more than this task.
 
 ## 6. The owner's decisions
 
 | Question | Decision (owner, 2026-12-13) |
 |---|---|
 | A memory field in the retry | No. Show the peak and where to raise it (3.4). The run profile spec already decided one source of memory |
-| The default of the main button | Continue, when it can run. All three failed attempts had a kept workspace. Fresh stays in the menu |
+| The default of the main button | Continue, when it can run. All three failed attempts had a kept workspace. "Retry fresh" stays as a second button |
 | The upper bound of `maxUsd` in a retry | 4 times the cap of the agent. No data. It only stops a typing error |
 | A continue after a cancel, or after a pull request closed with no merge | Not in this spec. Fresh only. A closed pull request is the case of a follow-up, which the ticket loop still refuses |
 

@@ -37,9 +37,10 @@ import {
 import { SectionLabel } from "@/components/page"
 import {
   ApproveBar,
+  AttemptBranch,
+  FailedFacts,
   HumanActions,
   ListQuestions,
-  OldBranches,
   PauseActions,
   PendingRow,
   QuestionBody,
@@ -255,6 +256,17 @@ function NodeFace({
               {node.run.agentId}
             </span>
           </span>
+        ) : inDialog && node.kind === "human" && "runId" in node.link ? (
+          // The dialog of a ticket that needs the owner names its run at the
+          // top right. The dot and the cause box say that it needs the owner.
+          <Link
+            data-face-note=""
+            to="/runs/$runId"
+            params={{ runId: node.link.runId }}
+            className={cn("ml-auto min-w-0 truncate text-link", stripLink)}
+          >
+            {node.link.label}
+          </Link>
         ) : (
           <span data-face-note="" className="ml-auto min-w-0 truncate num">
             {extra?.note ?? node.note}
@@ -755,18 +767,20 @@ function NodeDialog({
   )
 }
 
-/** A ticket that needs the owner: the reason, the attempts, Retry and Release. */
+/**
+ * A ticket that needs the owner (retry from a workspace spec 5): the branch
+ * of the last attempt, its facts and its cause, then Drop and the retries.
+ * The face above names the run.
+ */
 function Review({ node }: { node: GraphNode }) {
   const { model } = useCard()
   const t = model.ticket(node.n)
   return (
-    <Strip word="Needs you" link={node.link}>
-      {t.claim?.reason && (
-        <p className="mt-2 text-ui leading-5">{t.claim.reason}</p>
-      )}
-      <OldBranches t={t} className="mt-2.5 border-t pt-2.5" />
+    <div data-strip-body="">
+      <AttemptBranch t={t} className="mt-2.5 border-t pt-2.5" />
+      <FailedFacts t={t} className="mt-3" />
       <HumanActions t={t} className="mt-3" />
-    </Strip>
+    </div>
   )
 }
 
