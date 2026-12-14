@@ -273,11 +273,22 @@ function useOverlayRoom(): React.RefCallback<HTMLDivElement> {
     }
     if (host === null) return
     const target = host
-    const set = () =>
+    const scroller = host.querySelector<HTMLElement>(
+      "[data-slot=message-scroller-viewport]",
+    )
+    const set = () => {
+      // The scroller follows a taller transcript one frame late, so in that
+      // frame the queue covered the last message. A transcript at its end
+      // moves with the spacer in the same frame.
+      const atEnd =
+        scroller !== null &&
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1
       target.style.setProperty(
         "--conversation-overlay",
         `${Math.max(0, queue.offsetHeight - tuckPx)}px`,
       )
+      if (atEnd) scroller.scrollTop = scroller.scrollHeight
+    }
     set()
     const observer = new ResizeObserver(set)
     observer.observe(queue)
