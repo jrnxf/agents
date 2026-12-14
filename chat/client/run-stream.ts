@@ -27,6 +27,7 @@ import {
   type TokenCounts,
 } from "../protocol"
 import { partialCommandLine } from "./steps"
+import { awaitsStoredApproval } from "./transcript"
 
 /* ------------------------------------------------------------------
    The run stream: state
@@ -725,13 +726,14 @@ function applyStored(
       // approval of the wait (budgetDenied). A budget approval sits on the
       // row of the call that asked, so the row alone does not tell. A step
       // that a retry copied keeps the deny of the run before. A request with
-      // no approval yet still waits too.
+      // no approval yet still waits too, while its call runs: a stopped or
+      // dropped call keeps the flag, and waits for nothing.
       const answered =
         current != null &&
         view.state === "waiting" &&
+        !awaitsStoredApproval(patched.steps) &&
         !patched.steps.some(
           (s) =>
-            s.approvalRequested ||
             s.approval?.state === "pending" ||
             (!s.reused &&
               s.approval?.toolName === "budget" &&

@@ -548,6 +548,72 @@ describe("reduceRunView stored events", () => {
     expect(play([answer(8, "approval-1")], one).state).toBe("running")
   })
 
+  // The bug: a call that asked and then was dropped kept its request, so
+  // each later answer in the run left the header at "Waiting" until the
+  // run.start of the resume.
+  test("a dropped call that asked does not keep the wait", () => {
+    const view = play([
+      stored({
+        seq: 1,
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "mcp__demo__send_mail",
+        toolUseId: "toolu_1",
+      }),
+      stored({
+        seq: 2,
+        type: "approval.request",
+        step: 1,
+        toolName: "mcp__demo__send_mail",
+        toolUseId: "toolu_1",
+        input: { to: "crew@example.com" },
+      }),
+      stored({
+        seq: 3,
+        type: "step.end",
+        step: 1,
+        kind: "tool",
+        status: "dropped",
+        durationMs: 0,
+      }),
+      stored({
+        seq: 4,
+        type: "step.start",
+        step: 2,
+        kind: "tool",
+        toolName: "mcp__demo__save_note",
+        toolUseId: "toolu_2",
+      }),
+      stored({
+        seq: 5,
+        type: "approval",
+        id: "approval-2",
+        step: 2,
+        toolName: "demo.save_note",
+        toolUseId: "toolu_2",
+        input: { title: "trip" },
+        reason: null,
+        question: 'Save the note "trip"?',
+        effect: "Writes a note.",
+        fields: [],
+        body: null,
+        calls: 1,
+        state: "pending",
+      }),
+      stored({
+        seq: 6,
+        type: "approval.update",
+        id: "approval-2",
+        state: "approved",
+        note: null,
+      }),
+    ])
+    expect(view.steps[0]?.approvalRequested).toBe(true)
+    expect(view.state).toBe("running")
+    expect(view.resumeAsked).toBe(true)
+  })
+
   // The budget asks on the row of the call that it held (askApproval takes
   // the call id). A deny ends the run: the service cancels it, so the page
   // must not say "Running" until the cancel. An approve resumes it.
