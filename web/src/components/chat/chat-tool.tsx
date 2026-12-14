@@ -597,10 +597,18 @@ export function StepRow({
   if (only === undefined) return null
   const sheet = inSheet && !many && phone
   const verb = many ? undefined : VERB[state]
+  // A denied call never runs, so it shows its answer at once.
+  const spinning = live && state !== "output-denied"
   const ms = durationMs ?? group.durationMs
   const time =
-    !live && ms !== null && ms >= 1000 ? formatStepDuration(ms) : null
-  const result = live ? null : rowResult(group, state, tone, recovered)
+    !spinning && ms !== null && ms >= 1000 ? formatStepDuration(ms) : null
+  // An approved call that runs keeps "approved by you" beside its spinner,
+  // so the words do not go for the frames between the answer and the result.
+  const result = spinning
+    ? !many && only.approval?.state === "approved"
+      ? "approved by you"
+      : null
+    : rowResult(group, state, tone, recovered)
   return (
     <Collapsible
       data-slot="step"
@@ -648,17 +656,14 @@ export function StepRow({
           </span>
         </span>
         <span className="flex h-5.5 items-center gap-2.5 text-xs whitespace-nowrap text-muted-foreground num">
-          {live ? (
+          {result !== null && result !== undefined && result !== "" && (
+            <span className="max-w-[14rem] truncate">{result}</span>
+          )}
+          {spinning && (
             <LoaderCircleIcon
               aria-label="Runs now"
               className="size-3.5 animate-spin text-live motion-reduce:animate-none"
             />
-          ) : (
-            result !== null &&
-            result !== undefined &&
-            result !== "" && (
-              <span className="max-w-[14rem] truncate">{result}</span>
-            )
           )}
           {time !== null && <span>{time}</span>}
           <StepClock at={clockAt} />

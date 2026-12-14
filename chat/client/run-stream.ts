@@ -27,6 +27,7 @@ import {
   type TokenCounts,
 } from "../protocol"
 import { partialCommandLine } from "./steps"
+import { awaitsStoredApproval } from "./transcript"
 
 /* ------------------------------------------------------------------
    The run stream: state
@@ -114,8 +115,14 @@ export type StreamStep = {
   tokens: TokenCounts | null
   /** An estimate (spec risk R8). */
   costUsd: number | null
-  /** Set when the call waited for the owner. */
+  /** The stored approval of a call that waited for the owner. */
   approval: StepApproval | null
+  /**
+   * True from the approval.request of the call until its stored approval
+   * comes, or until the call runs. The request comes a frame or more before
+   * the stored approval, with no question and no id, so it opens no card.
+   */
+  approvalRequested: boolean
   /**
    * True for a step that a retry from the failed step copied from the
    * failed run (spec 5.8). The model did not do it again.
@@ -125,15 +132,14 @@ export type StreamStep = {
 
 /** The approval of a tool call, as the card shows it. */
 export type StepApproval = {
-  /** Null until the service stores the approval. */
-  id: string | null
+  id: string
   toolName: string
   toolUseId: string
-  /** The input without `reason`, once the approval is stored. */
+  /** The input without `reason`. */
   input: ApiJsonObject
   state: ApprovalState
-  question: string | null
-  effect: string | null
+  question: string
+  effect: string
   fields: { label: string; value: string }[]
   body: string | null
   /** Why the model makes the call. */
@@ -287,6 +293,13 @@ export type RunView = {
    */
   waits: { from: number; to: number | null }[]
   /**
+   * True from the last answer of a wait to the next `run.start` or wait.
+   * The state is then `running` before the service starts the resume, so
+   * the page changes with the answer. A replay that ends here means the
+   * resume did not start yet (session-stream.ts).
+   */
+  resumeAsked: boolean
+  /**
    * The clock of the service less the clock of the browser, from the clock
    * frame of the newest connection. A clock that runs now counts to
    * `Date.now() + clockOffsetMs`. A time between two events needs none: both
@@ -326,6 +339,7 @@ export function initialRunView(): RunView {
     backgroundAgents: 0,
     resultEnded: false,
     waits: [],
+    resumeAsked: false,
     clockOffsetMs: 0,
   }
 }
@@ -456,6 +470,7 @@ function newStep(
     tokens: null,
     costUsd: null,
     approval: null,
+    approvalRequested: false,
     reused,
   }
 }
@@ -549,6 +564,7 @@ function applyStored(
                   ...s,
                   startedAt: at,
                   callStartedAt: s.inputAt === null ? null : at,
+                  approvalRequested: false,
                 }
               : s,
           )
@@ -563,6 +579,7 @@ function applyStored(
         steps,
         waits,
         state: "running",
+        resumeAsked: false,
         model: event.model,
         startedAt: view.startedAt ?? at,
         // A new `claude` has no subagent of the last one. A stream that the
@@ -646,6 +663,7 @@ function applyStored(
         isError: event.isError,
         liveOutput: null,
         resultAt: at,
+        approvalRequested: false,
         // A result ends the call. Its step.end comes as the next event, and
         // the page can draw a frame between the two: the row then showed
         // its exit code beside a live timer (spec rule 4). The status
@@ -656,33 +674,21 @@ function applyStored(
     case "approval.request": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       // The stored approval can come first after a reload. Keep it.
-      if (view.steps[index]?.approval?.id) return { ...view, state: "waiting" }
+      if (view.steps[index]?.approval != null) {
+        return { ...view, state: "waiting", resumeAsked: false }
+      }
       // The approval holds the call, so its time bar waits for the resume.
       const patched = patchStep(view, index, {
         callStartedAt: null,
-        approval: {
-          id: null,
-          toolName: definitionToolName(event.toolName),
-          toolUseId: event.toolUseId,
-          input: event.input,
-          state: "pending",
-          question: null,
-          effect: null,
-          fields: [],
-          body: null,
-          reason: null,
-          note: null,
-          calls: 1,
-          pullRequest: null,
-          changes: null,
-        },
+        approvalRequested: true,
       })
-      return { ...patched, state: "waiting" }
+      return { ...patched, state: "waiting", resumeAsked: false }
     }
     case "approval": {
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       const patched = patchStep(view, index, {
         callStartedAt: null,
+        approvalRequested: false,
         approval: {
           id: event.id,
           toolName: event.toolName,
@@ -700,7 +706,7 @@ function applyStored(
           changes: event.changes ?? null,
         },
       })
-      return { ...patched, state: "waiting" }
+      return { ...patched, state: "waiting", resumeAsked: false }
     }
     case "approval.update": {
       const index = view.steps.findIndex((s) => s.approval?.id === event.id)
@@ -711,10 +717,34 @@ function applyStored(
           : patchStep(view, index, {
               approval: { ...current, state: event.state, note: event.note },
             })
+      if (event.state !== "approved" && event.state !== "denied") return patched
+      // The last answer ends the wait: the service resumes the run now. The
+      // run.start of the resume comes tens of milliseconds later, so the
+      // header and the composer change in the same frame as the call row,
+      // not one or two frames after it.
+      // The service cancels the run instead when the owner denied a budget
+      // approval of the wait (budgetDenied). A budget approval sits on the
+      // row of the call that asked, so the row alone does not tell. A step
+      // that a retry copied keeps the deny of the run before. A request with
+      // no approval yet still waits too, while its call runs: a stopped or
+      // dropped call keeps the flag, and waits for nothing.
+      const answered =
+        current != null &&
+        view.state === "waiting" &&
+        !awaitsStoredApproval(patched.steps) &&
+        !patched.steps.some(
+          (s) =>
+            s.approval?.state === "pending" ||
+            (!s.reused &&
+              s.approval?.toolName === "budget" &&
+              s.approval.state === "denied"),
+        )
       // An answer takes the notes that came before it, as the server does.
-      return event.state === "approved" || event.state === "denied"
-        ? { ...patched, notes: [] }
-        : patched
+      return {
+        ...patched,
+        notes: [],
+        ...(answered ? { state: "running" as const, resumeAsked: true } : {}),
+      }
     }
     case "step.usage": {
       const tokens: TokenCounts = {

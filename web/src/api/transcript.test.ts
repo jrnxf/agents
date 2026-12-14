@@ -56,6 +56,7 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     tokens: null,
     costUsd: null,
     approval: null,
+    approvalRequested: false,
     reused: false,
     ...over,
   }
@@ -548,6 +549,14 @@ describe("runStateOf", () => {
     expect(
       runStateOf(apiRun({ state: "running" }), view({ state: "succeeded" })),
     ).toBe("succeeded")
+  })
+
+  test("a failure shows once the run row has it", () => {
+    // Only the row names the failed step. Before it, the page showed a
+    // failed run with its work closed and no retry for one frame.
+    expect(
+      runStateOf(apiRun({ state: "running" }), view({ state: "failed" })),
+    ).toBe("running")
   })
 
   test("a run row at its end wins over the replay of the stream", () => {

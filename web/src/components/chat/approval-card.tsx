@@ -15,15 +15,6 @@ import type { StepApproval, StreamStep } from "@jrnxf/agents/chat/client"
 
 import type { AnchorRef } from "./anchors"
 
-function fieldLabel(key: string): string {
-  const words = key.replaceAll("_", " ")
-  return words.charAt(0).toUpperCase() + words.slice(1)
-}
-
-function fieldValue(value: unknown): string {
-  return typeof value === "string" ? value : JSON.stringify(value)
-}
-
 export type ApprovalDecision = "approve" | "deny"
 
 /**
@@ -115,30 +106,22 @@ export function ApprovalCard({
   const controls = React.use(ApprovalControlsContext)
   const answer = controls.can === false ? undefined : controls.answer
   const approval = step.approval
+  // Only a stored approval opens a card (approvalCards).
+  if (approval === null) return null
   const host = controls.card
-  if (approval != null && host?.shows(approval) === true) {
+  if (host?.shows(approval) === true) {
     return <host.Card approval={approval} anchorRef={anchorRef} />
   }
-  const id = approval?.id ?? null
-  const state = approval?.state ?? "pending"
+  const { id, state } = approval
   const denied = state === "denied"
-  // The stored approval has the view of the tool. Before it comes, the card
-  // shows the raw input.
-  const fields =
-    id !== null
-      ? (approval?.fields ?? []).map((field) => ({
-          key: field.label,
-          ...field,
-        }))
-      : Object.entries(approval?.input ?? {}).map(([key, value]) => ({
-          key,
-          label: fieldLabel(key),
-          value: fieldValue(value),
-        }))
+  const fields = approval.fields.map((field) => ({
+    key: field.label,
+    ...field,
+  }))
   const hasFacts =
-    fields.length > 0 || Boolean(approval?.body) || Boolean(approval?.reason)
+    fields.length > 0 || Boolean(approval.body) || Boolean(approval.reason)
   // One answer is on its way at a time, so a second click cannot race it.
-  const busy = id === null || controls.answering !== null
+  const busy = controls.answering !== null
   return (
     <div
       data-slot="approval-card"
@@ -165,12 +148,12 @@ export function ApprovalCard({
           )}
         </ItemMedia>
         <ItemContent>
-          <ItemTitle>{approval?.question ?? "Allow this call?"}</ItemTitle>
+          <ItemTitle>{approval.question}</ItemTitle>
           <ItemDescription className="line-clamp-none">
             <span className="font-mono text-ui text-foreground">
-              {approval?.toolName ?? step.toolName}
+              {approval.toolName}
             </span>{" "}
-            · {approval?.effect || "The agent asks before it runs this tool."}
+            · {approval.effect || "The agent asks before it runs this tool."}
           </ItemDescription>
         </ItemContent>
       </Item>
@@ -184,7 +167,7 @@ export function ApprovalCard({
               </dd>
             </React.Fragment>
           ))}
-          {approval?.body && (
+          {approval.body && (
             <>
               <dt className="text-muted-foreground">Body</dt>
               <dd className="min-w-0">
@@ -192,7 +175,7 @@ export function ApprovalCard({
               </dd>
             </>
           )}
-          {approval?.reason && (
+          {approval.reason && (
             <>
               <dt className="text-muted-foreground">Why</dt>
               <dd className="min-w-0 wrap-break-word text-muted-foreground">
@@ -225,14 +208,14 @@ export function ApprovalCard({
                   size="sm"
                   variant="outline"
                   disabled={busy}
-                  onClick={() => id !== null && answer(id, "deny")}
+                  onClick={() => answer(id, "deny")}
                 >
                   Deny
                 </Button>
                 <Button
                   size="sm"
                   disabled={busy}
-                  onClick={() => id !== null && answer(id, "approve")}
+                  onClick={() => answer(id, "approve")}
                 >
                   Approve
                 </Button>
@@ -251,7 +234,7 @@ export function ApprovalCard({
             </span>{" "}
             The run goes on after your last answer.
           </p>
-          {approval?.note && (
+          {approval.note && (
             <p className="wrap-break-word whitespace-pre-wrap">
               Your note: "{approval.note}"
             </p>

@@ -4,13 +4,11 @@ Wave 3. Spec: [retry a ticket from its workspace](../spec.md).
 
 ## What
 
-1. Build a mock of the retry row on a rally page, from the components of the app, with real states: a continue that can run, a continue that cannot (workspace gone), a memory kill, a spend limit. The owner picks one design before the build.
-2. In `web/src/components/tickets-card.tsx`, the split button of a ticket that needs the owner:
-   - The main button is "Continue attempt N" when a continue can run, else "Retry fresh" with the reason in its tooltip.
-   - The menu: "Continue" and "Fresh" first, then the models of model pick 7 (the step-up mark on fresh only), then "Spend cap…".
-3. One grey line of facts for the failed attempt: the reason, the cost, the step, the keep time of the workspace, and after a memory kill the peak and the limit.
-4. The attempts line shows "attempt 2, continues attempt 1".
-5. No "Loading..." text. A pending retry keeps the size of the button.
+1. Build a mock of the retry row on a rally page, from the components of the app, with real states: a continue that can run, a continue that cannot (workspace gone), a memory kill, a spend limit. The owner picks one design before the build. Done: the owner picked it on 2026-12-14.
+2. The service sends the facts of the failed attempt with each claim at `needs_human`: the cost, the cap and its retry range, the cause, the memory limit, the keep time, and why a continue cannot run.
+3. In the "Needs you" dialog of the home screen, build the design of spec 5: the run link, the branch, the Model, Spent and Workspace tiles, the red cause box, and the buttons Drop, Cap, Retry fresh and Continue attempt N.
+4. The word on screen for a release is "Drop", in the button, the confirm and the status. The claim state, the route and the blocker card keep "release".
+5. No "Loading..." text. A pending retry keeps the size of its button.
 
 ## Why
 

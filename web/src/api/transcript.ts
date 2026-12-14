@@ -32,13 +32,22 @@ import type {
 
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
+/** The run row has its end. */
+export function rowEnded(state: ApiRunState): boolean {
+  return ENDED.includes(state)
+}
+
 /**
  * The state that the run view shows. The stream is newer than the run row
  * while the run is live. A run row at its end wins, because the replay of a
- * finished run passes through `running` before its `end` frame.
+ * finished run passes through `running` before its `end` frame. A failure
+ * waits for the run row: only the row holds the failed step and the cause,
+ * so the failed step, its retry and the open work show in one frame.
  */
 export function runStateOf(run: ApiRun, view: RunView): ApiRunState {
-  return ENDED.includes(run.state) ? run.state : (view.state ?? run.state)
+  if (ENDED.includes(run.state)) return run.state
+  if (view.state === "failed") return run.state
+  return view.state ?? run.state
 }
 
 function tokenSum(tokens: ApiTokens | null): number {
@@ -277,8 +286,8 @@ export type HeadLine = {
   live: boolean
   /** The time that the run worked, or null before it started. */
   worked: string | null
-  /** "$0.18", or null for a live run before its first result. */
-  cost: string | null
+  /** The settled spend: "$0.18", or "$0.00" before the first result. */
+  cost: string
   /**
    * The most the live run may have spent while a model request is open:
    * the cost plus the worst cost of the open requests ("$3.55"). Null when
@@ -308,12 +317,9 @@ export function headLine(input: {
   const state = runStateOf(run, view)
   const ms = workedMs(run, view, now)
   const { costUsd, heldUsd } = liveTotals(run, view)
-  // The cost comes with the result of a query, so a live run has none
-  // before its first result, unless a model request is open.
-  const cost =
-    costUsd > 0 || heldUsd > 0 || !(state === "running" || state === "queued")
-      ? formatAmount(costUsd)
-      : null
+  // The settled spend, from the first frame: "$0.00" before the first
+  // result. A cost that showed only later moved the facts after it.
+  const cost = formatAmount(costUsd)
   const slot = scheduleSlot(run)
   let start = `${capitalize(TRIGGER_NAMES[run.trigger.kind])}, ${timeLabel(run.startedAt ?? run.createdAt, now)}`
   if (slot !== null) {

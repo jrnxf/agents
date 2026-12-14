@@ -15,7 +15,7 @@ import {
   type RetryClaimResult,
   type TicketClaim,
 } from "../db/tickets"
-import { getWorkspace } from "../db/workspaces"
+import { getWorkspace, type RunWorkspace } from "../db/workspaces"
 import { pickRunModel, RunModelError, type Agent, type Effort } from "../define"
 import { ticketAgentOf, type Registry } from "../registry"
 import { continueCause } from "../runs/continue"
@@ -58,7 +58,7 @@ export type RetryPick = {
  * No data sets it: it only stops a typing error, such as 250 for 25 (retry
  * from a workspace spec 6).
  */
-const MAX_RETRY_CAP_FACTOR = 4
+export const MAX_RETRY_CAP_FACTOR = 4
 
 export type RetryFrom = "continue" | "fresh"
 
@@ -149,6 +149,43 @@ function refusedContinue(
 }
 
 /**
+ * True when a continue can copy this workspace row. A row that is not
+ * removed can be copied: the end of a run notifies before it keeps the row,
+ * so a fast retry can see it `live`. A row whose own copy never finished
+ * holds no work. `repository` is in lower case.
+ */
+export function workspaceHoldsWork(
+  workspace: RunWorkspace | null,
+  repository: string,
+): workspace is RunWorkspace {
+  return (
+    workspace !== null &&
+    workspace.state !== "removed" &&
+    !workspace.copyPending &&
+    workspace.repository?.toLowerCase() === repository
+  )
+}
+
+/**
+ * Why a continue of this run cannot run, from its row and its workspace row
+ * alone, or null. The retry itself also checks the saved stream state of the
+ * session, so this one can say yes where the retry says `no_session`. The
+ * card reads it for its main button (spec 5).
+ */
+export function continueRefusalOf(
+  run: Pick<RunRecord, "state" | "sessionId">,
+  workspace: RunWorkspace | null,
+  repository: string,
+): ContinueRefusal | null {
+  if (run.state !== "failed") return "not_failed"
+  if (run.sessionId === null) return "no_session"
+  if (!workspaceHoldsWork(workspace, repository.toLowerCase())) {
+    return "workspace_gone"
+  }
+  return null
+}
+
+/**
  * The continue of the failed run of a claim (retry from a workspace spec
  * 4.2): its fork from the failed step, or after its last stored step when it
  * failed with none (a failure of the platform), and the detail of the new
@@ -170,15 +207,7 @@ async function continueOf(
   const forked = step === null ? null : await stepFork(db, failed, steps, step)
   if (forked === null) return { ok: false, code: "no_session" }
   const workspace = await getWorkspace(db, failed.id)
-  // A row that is not removed can be copied: the end of a run notifies
-  // before it keeps the row, so a fast retry can see it `live`. A row whose
-  // own copy never finished holds no work.
-  if (
-    workspace === null ||
-    workspace.state === "removed" ||
-    workspace.copyPending ||
-    workspace.repository?.toLowerCase() !== repository
-  ) {
+  if (!workspaceHoldsWork(workspace, repository)) {
     return { ok: false, code: "workspace_gone" }
   }
   return {

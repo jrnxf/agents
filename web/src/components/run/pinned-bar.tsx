@@ -8,6 +8,10 @@ import * as React from "react"
 
 import { useRunControls } from "./controls"
 import { Button } from "@/components/ui/button"
+import {
+  useMessageScroller,
+  useMessageScrollerScrollable,
+} from "@/components/ui/message-scroller"
 import { cn } from "@/lib/utils"
 
 import type { RegisterAnchor } from "@/components/chat/anchors"
@@ -97,6 +101,51 @@ export function useLeftView(anchors: Anchors): boolean {
     anchors.size > 0 &&
     [...anchors.values()].every((element) => inView.get(element) === false)
   )
+}
+
+/**
+ * Brings a new target of the pinned bar into view before the frame paints,
+ * when the transcript follows its end. The scroller follows a taller
+ * transcript only one frame later, as it waits for an animation frame after
+ * its resize observer. In that frame the retry or the approval card painted
+ * below the fold, the pinned bar showed over the composer, and the next frame
+ * jumped to the end. `key` names the target, null for none.
+ */
+export function useFollowToTarget(key: string | null): void {
+  const { scrollToEnd } = useMessageScroller()
+  // The scroller says "end: false" while it follows the end, so this reads
+  // as "the owner did not scroll up". The value of the frame before the new
+  // target counts, so the effect reads it before the next one stores it.
+  const { end } = useMessageScrollerScrollable()
+  const following = React.useRef(!end)
+  React.useLayoutEffect(() => {
+    if (key !== null && following.current) scrollToEnd({ behavior: "auto" })
+  }, [key, scrollToEnd])
+  React.useLayoutEffect(() => {
+    following.current = !end
+  }, [end])
+}
+
+/**
+ * Gives the transcript room at its end for the pinned bar that lies over it,
+ * so the last message stays in reach. It sets --conversation-bar
+ * (ConversationContent) on the run view while the bar shows.
+ */
+export function useBarRoom(): React.RefCallback<HTMLDivElement> {
+  return React.useCallback((box: HTMLDivElement | null) => {
+    if (box === null) return
+    const host = box.closest<HTMLElement>("[data-slot=run-view]")
+    if (host === null) return
+    const set = () =>
+      host.style.setProperty("--conversation-bar", `${box.offsetHeight}px`)
+    set()
+    const observer = new ResizeObserver(set)
+    observer.observe(box)
+    return () => {
+      observer.disconnect()
+      host.style.removeProperty("--conversation-bar")
+    }
+  }, [])
 }
 
 /**
