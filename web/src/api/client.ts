@@ -60,6 +60,7 @@ export type ApiClient = {
   get<T>(path: string, signal?: AbortSignal): Promise<T>
   post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T>
   put<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T>
+  patch<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T>
   delete<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T>
 }
 
@@ -67,7 +68,7 @@ type Fetcher = (path: string, init: RequestInit) => Promise<Response>
 
 export function createClient(fetcher: Fetcher = fetch): ApiClient {
   async function request<T>(
-    method: "GET" | "POST" | "PUT" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     body: unknown,
     signal: AbortSignal | undefined,
@@ -113,6 +114,7 @@ export function createClient(fetcher: Fetcher = fetch): ApiClient {
     get: (path, signal) => request("GET", path, undefined, signal),
     post: (path, body, signal) => request("POST", path, body, signal),
     put: (path, body, signal) => request("PUT", path, body, signal),
+    patch: (path, body, signal) => request("PATCH", path, body, signal),
     delete: (path, body, signal) => request("DELETE", path, body, signal),
   }
 }

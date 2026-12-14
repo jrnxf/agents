@@ -25,6 +25,7 @@ import { attachmentRoutes } from "./routes/attachments"
 import { controlRoutes } from "./routes/controls"
 import { credentialRoutes } from "./routes/credentials"
 import { eventRoutes } from "./routes/events"
+import { findingRoutes } from "./routes/findings"
 import { hookRoutes } from "./routes/hooks"
 import { machineRoutes } from "./routes/machine"
 import { modelPickRoutes } from "./routes/model-pick"
@@ -196,6 +197,7 @@ export function defaultRoutes(
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
     ...reminderRoutes(deps),
+    ...findingRoutes(deps),
     ...outcomeRoutes(deps),
     ...repositoryRoutes(deps),
     ...pushRoutes({

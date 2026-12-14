@@ -1,6 +1,7 @@
 import {
   CalendarIcon,
   ChartNoAxesColumnIcon,
+  CircleAlertIcon,
   HouseIcon,
   ListIcon,
   ServerIcon,
@@ -13,13 +14,19 @@ import {
  * of the command menu both read this list.
  */
 export const screens: {
-  id: "home" | "runs" | "schedule" | "machine" | "usage"
-  to: "/" | "/runs" | "/schedule" | "/machine" | "/usage"
+  id: "home" | "runs" | "known-issues" | "schedule" | "machine" | "usage"
+  to: "/" | "/runs" | "/known-issues" | "/schedule" | "/machine" | "/usage"
   label: string
   icon: LucideIcon
 }[] = [
   { id: "home", to: "/", label: "Home", icon: HouseIcon },
   { id: "runs", to: "/runs", label: "Runs", icon: ListIcon },
+  {
+    id: "known-issues",
+    to: "/known-issues",
+    label: "Known issues",
+    icon: CircleAlertIcon,
+  },
   { id: "schedule", to: "/schedule", label: "Schedule", icon: CalendarIcon },
   { id: "machine", to: "/machine", label: "Machine", icon: ServerIcon },
   { id: "usage", to: "/usage", label: "Usage", icon: ChartNoAxesColumnIcon },

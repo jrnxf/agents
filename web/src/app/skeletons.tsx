@@ -22,12 +22,19 @@ import {
   waitingGrid,
   waitingRow,
 } from "@/components/home/waiting"
+import {
+  FINDING_GROUPS,
+  findingButtons,
+  findingGrid,
+  findingList,
+} from "@/components/known-issues"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { Skeleton } from "@/components/ui/skeleton"
 import { recall } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 import { homeBody, homeGutter, homePanes, homeRail } from "@/routes/home"
+import { FindingViews, issuesBody } from "@/routes/known-issues"
 import {
   heroGrid,
   heroNote,
@@ -683,6 +690,59 @@ export function UsageSkeleton() {
             ))}
           </div>
         </div>
+      </div>
+    </div>
+  )
+}
+
+const FINDING_TITLES = ["w-3/5", "w-2/5", "w-1/2", "w-2/3", "w-1/3"]
+
+/**
+ * The Known issues screen while the findings load: the views, the two
+ * filters, and the groups of the last visit with their rows. A first visit
+ * gets one group of three rows.
+ */
+export function KnownIssuesSkeleton() {
+  const groups = recall<[string, number][]>(FINDING_GROUPS) ?? [["Open", 3]]
+  return (
+    <div
+      data-screen="known-issues"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader
+        title="Known issues"
+        toolbar={<FindingViews view="active" />}
+      />
+      <div className={cn(issuesBody, "overflow-hidden")}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Skeleton className="h-7 w-28" />
+          <Skeleton className="h-7 w-36" />
+        </div>
+        {groups.map(([label, count]) => (
+          <section key={label} className="mt-5">
+            <SectionLabel>{label}</SectionLabel>
+            <div className={findingList}>
+              {Array.from({ length: Math.min(count, 8) }, (_, row) => (
+                <div key={row} className={findingGrid}>
+                  <Skeleton className="mt-2 size-1.5 @2xl/issues:mt-0" />
+                  <span className="grid min-w-0">
+                    <Line
+                      bar={cn(
+                        "h-3.5 w-full",
+                        FINDING_TITLES[row % FINDING_TITLES.length],
+                      )}
+                    />
+                    <Line bar="h-3 w-72 max-w-full" />
+                  </span>
+                  <span className={findingButtons}>
+                    <Skeleton className="size-7" />
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
       </div>
     </div>
   )
