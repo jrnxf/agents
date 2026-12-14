@@ -4,9 +4,11 @@ import { join } from "node:path"
 import { z } from "zod"
 
 import { githubAppVariables } from "../config"
+import { reportFinding, updateFinding } from "../db/findings"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, getRunWithSteps, readEventsAfter } from "../db/runs"
+import { checkFindingReport, checkFindingUpdate } from "../findings/check"
 import { startNotifier } from "../notify/notifier"
 import { loadRegistry, type Registry } from "../registry"
 import { createFakeRunner } from "../runtime/fake-runner"
@@ -350,6 +352,118 @@ describe("a finished run", () => {
         body: "A check failed",
         url: `/runs/${run.id}`,
         runId: run.id,
+      },
+    ])
+  })
+
+  // A runner whose run reports one flake, as findings.report does, and then
+  // asks for a push.
+  function flakeRunner(signature: string): Runner {
+    const handle = (runId: string): RunHandle => ({
+      events: (async function* () {})(),
+      outcome: reportFinding(db, {
+        runId,
+        agentId: "notifying",
+        report: checkFindingReport({
+          kind: "flake",
+          repository: "example/app",
+          signature,
+          title: "A flaky test",
+        }),
+      }).then(() => ({
+        ...emptyOutcome(),
+        status: "finished" as const,
+        result: {
+          type: "result" as const,
+          status: "success" as const,
+          subtype: "success" as const,
+          stopReason: "end_turn",
+          terminalReason: null,
+          totalCostUsd: 0,
+          costIsEstimate: true,
+          usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            thinkingTokens: 0,
+          },
+          text: null,
+          structuredOutput: { sentence: "Likely flake", notify: true },
+          errors: [],
+        },
+      })),
+      steer: () => ({ id: "s" }),
+      removeSteer: async () => "not_found",
+      interrupt: async () => undefined,
+    })
+    return {
+      start: (input) => handle(input.run.id),
+      resume: (input) => handle(input.run.id),
+    }
+  }
+
+  function recordedPushes(executor: Executor): Notification[] {
+    const sent: Notification[] = []
+    startNotifier({
+      source: executor,
+      channel: {
+        name: "fake",
+        send: async (notification) => {
+          sent.push(notification)
+        },
+      },
+    })
+    return sent
+  }
+
+  // Findings spec 2 and 5.5: two flaky tests sent 7 pushes, one for each
+  // run that saw them again.
+  test("a repeat of a flake sends a push each time", async () => {
+    const executor = makeExecutor(flakeRunner("watch.test.ts > repeats"))
+    const sent = recordedPushes(executor)
+    const first = await finished(executor, "notifying")
+    await finished(executor, "notifying")
+    await finished(executor, "notifying")
+    expect(sent.map((push) => push.runId)).toEqual([first.run.id])
+  })
+
+  // Findings spec 5.4 and 5.5: a fixed finding that fails again must reach
+  // the owner, and say that it came back.
+  test("a fixed failure that comes back sends no push", async () => {
+    const executor = makeExecutor(flakeRunner("watch.test.ts > comes back"))
+    const sent = recordedPushes(executor)
+    const first = await finished(executor, "notifying")
+    // A replay of the report of the first run finds the finding, and
+    // changes nothing.
+    const finding = await reportFinding(db, {
+      runId: first.run.id,
+      agentId: "notifying",
+      report: checkFindingReport({
+        kind: "flake",
+        repository: "example/app",
+        signature: "watch.test.ts > comes back",
+        title: "A flaky test",
+      }),
+    })
+    await updateFinding(
+      db,
+      finding.finding.id,
+      checkFindingUpdate({ state: "fixed" }),
+    )
+    const back = await finished(executor, "notifying")
+    expect(sent).toEqual([
+      {
+        title: "Demo run",
+        body: "Likely flake",
+        url: `/runs/${first.run.id}`,
+        runId: first.run.id,
+      },
+      {
+        title: "Demo run",
+        body: "Back after a fix: Likely flake",
+        url: `/runs/${back.run.id}`,
+        runId: back.run.id,
       },
     ])
   })

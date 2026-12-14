@@ -276,6 +276,7 @@ A test reads the `tools` array of the `system:init` message and compares it with
 
 - The service sends a notification to the phone when a run needs an approval, when an agent reaches its budget, and when a run fails.
 - It also sends one notification when a run ends as `succeeded` and its result has `notify: true`. The title is the title of the run, the body is the result sentence, and the URL is the page of the run.
+- A passed run that reported one or more findings, each one a repeat, sends no notification, even with `notify: true`. A run with a new or a reopened finding, or with no finding, sends it. The platform holds this rule, so a model cannot break it. The body of a run with a reopened finding starts with "Back after a fix: " (findings spec 5.5).
 - The relay puller sends its own notifications, for example when the queue API refuses the pull (5.9).
 - A tap on an approval notification opens the approval screen of that run.
 - The text of an approval notification holds the agent, the question and the title of the call.

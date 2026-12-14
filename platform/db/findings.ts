@@ -410,3 +410,21 @@ export async function listFindings(
     sightings: sightings.get(row.id) ?? [],
   }))
 }
+
+/**
+ * The outcome of each sighting of a run (spec 5.5). The notifier reads them
+ * when the run ends: a run that only saw repeats sends no push.
+ */
+export async function sightingOutcomesOfRun(
+  db: Db,
+  runId: string,
+): Promise<FindingOutcome[]> {
+  const rows = await run(
+    db.orm
+      .select({ outcome: findingSightings.outcome })
+      .from(findingSightings)
+      .where(eq(findingSightings.runId, runId)),
+  )
+  // The CHECK of the table holds outcome to FindingOutcome.
+  return rows.map((row) => row.outcome as FindingOutcome)
+}
