@@ -174,6 +174,7 @@ export function toApiRun(run: RunRecord): ApiRun {
     label: run.label,
     model: run.model,
     effort: run.effort,
+    maxUsd: run.maxUsd,
     resultLevel: run.resultLevel,
     // Only a run that passed links its result. The model wrote the link, so
     // it is checked on each read too: old rows came from the events as-is.

@@ -4,10 +4,10 @@ Wave 1. Spec: [retry a ticket from its workspace](../spec.md).
 
 ## What
 
-1. A migration, numbered after the last one on `main` (0066 today), adds `runs.max_usd`, numeric, nullable. Null means the cap of the agent.
+1. A migration, numbered after the last one on `main`, adds `runs.max_usd`, numeric, nullable. Null means the cap of the agent. It is 0067: the open credential health pull request (#298) already takes 0066. The one of the two that merges second must take a number after the other.
 2. `POST /api/ticket-claims/retry` takes `maxUsd`. It must be at least `limits.maxUsd` of the agent and at most 4 times that value. Else the route answers 400.
 3. `modelProxyRun` (`platform/model-proxy/proxy.ts`), the spend limit message (`modelSpendLimitMessage` in `platform/runs/executor.ts`) and the `run_spend` failure cause read the cap of the run first.
-4. The `run_spend` failure cause names both settings: the cap of the retry and `limits.maxUsd` of the agent.
+4. The `run_spend` failure cause names both settings: the cap of the retry (`maxUsd`, a setting with `where: "retry"`) and `limits.maxUsd` of the agent.
 5. The API of a run shows its cap.
 
 ## Why
