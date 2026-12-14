@@ -874,8 +874,11 @@ export function buildOutline(input: OutlineInput): Outline {
     const durationMs =
       start === null || end === null ? 0 : activeMs(start, end, waits, now)
     const calls = draft.sections.flatMap((s) => [...s.calls, ...s.running])
+    // The counts of the chapter cover the calls that ended, as its call
+    // count does. The tasks below also read the calls that run.
+    const ended = draft.sections.flatMap((s) => s.calls)
     const files = new Set(
-      calls
+      ended
         .filter((c) => c.kind === "edit" || c.kind === "delete")
         .flatMap((c) => c.paths),
     )
@@ -924,9 +927,9 @@ export function buildOutline(input: OutlineInput): Outline {
       sections: draft.sections,
       atMs,
       durationMs,
-      calls: draft.sections.reduce((n, s) => n + s.calls.length, 0),
+      calls: ended.length,
       files: files.size,
-      recovered: calls.filter((c) => c.recovered).length,
+      recovered: ended.filter((c) => c.recovered).length,
       waitedMs: waitedIn(
         start,
         next === undefined ? (live ? now : runEnd) : stepStart(next.first),

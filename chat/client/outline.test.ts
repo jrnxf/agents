@@ -247,7 +247,7 @@ describe("buildOutline", () => {
   })
 
   test("a call that runs is not in the count until it ends", () => {
-    // The line of the header and the fold of the section count the same
+    // The count of the header and the fold of the section cover the same
     // calls: while a Bash call runs, the header said 8 and the fold said 7.
     const { calls, sections } = outline([
       say(1, "Looking."),

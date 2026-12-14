@@ -301,7 +301,8 @@ export function AgentMessage({
     t.turn.steps.some((s) => cards.get(s.step) === "open"),
   )
   const [toggled, setToggled] = React.useState<boolean>()
-  const open = toggled ?? (active || live || holdsCard || failed)
+  const running = active || live
+  const open = toggled ?? (running || holdsCard || failed)
   const ended = reply !== null && !live && !active
   const rows = useLiveRows({
     outline,
@@ -320,7 +321,7 @@ export function AgentMessage({
     shows: rows.shows,
   }
   const meta = workMeta(
-    active || live ? calledSoFar : outline.calls,
+    running ? calledSoFar : outline.calls,
     outline.chapters?.length ?? 0,
   )
   const replyPart = reply !== null && (
@@ -363,11 +364,11 @@ export function AgentMessage({
         <ChainOfThought open={open} onOpenChange={setToggled}>
           <ChainOfThoughtHeader
             meta={meta?.text}
-            reserve={active || live ? meta?.reserve : null}
+            reserve={running ? meta?.reserve : null}
           >
             {holdsCard ? (
               "Waiting for your answer"
-            ) : active || live ? (
+            ) : running ? (
               <Shimmer duration={1.5}>Working</Shimmer>
             ) : (
               workedFor(turns)

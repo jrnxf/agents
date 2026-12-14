@@ -1,6 +1,6 @@
 import {
   bashView,
-  formatLiveDuration,
+  formatDuration,
   isBuiltinStep,
   type StreamStep,
 } from "@jrnxf/agents/chat/client"
@@ -50,7 +50,7 @@ export function stepIcon(step: StreamStep) {
 /** The clock of a step that runs now, in whole seconds. */
 export function LiveDuration({ startedAt }: { startedAt: number | null }) {
   const secs = useElapsedSecs(startedAt)
-  return secs === null ? null : formatLiveDuration(secs * 1000)
+  return secs === null ? null : formatDuration(secs)
 }
 
 /* ------------------------------------------------------------------
