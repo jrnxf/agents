@@ -11,6 +11,7 @@ import {
   XIcon,
   ZapIcon,
 } from "lucide-react"
+import * as React from "react"
 
 import {
   Queue,
@@ -103,10 +104,17 @@ export function ComposerQueue({
 }) {
   const outgoingKind = outgoing?.kind ?? null
   const firstCan = sendNow?.can === true
+  const ref = useOverlayRoom()
   return (
     <Queue
+      ref={ref}
       data-slot="composer-queue"
-      className="mx-3 -mb-5 rounded-t-2xl rounded-b-none border-foreground/10 bg-muted/50 px-1.5 pt-1 pb-6 shadow-none"
+      // The queue lies over the end of the transcript, tucked behind the
+      // field. In the flow it grew the composer when a steer queued and
+      // shrank it when the agent read the steer, so the whole transcript
+      // jumped with no click. The muted tint lies on an opaque base, as the
+      // transcript is under it now.
+      className="absolute inset-x-3 bottom-full -mb-5 rounded-t-2xl rounded-b-none border-foreground/10 bg-background bg-linear-to-b from-muted/50 to-muted/50 px-1.5 pt-1 pb-6 shadow-none"
     >
       {(queued.length > 0 || outgoingKind === "steer") && (
         <QueueSection>
@@ -241,6 +249,56 @@ export function ComposerQueue({
       )}
     </Queue>
   )
+}
+
+// The part of the queue that hides behind the field.
+const tuckPx = 20
+
+/**
+ * Gives the transcript room at its end for the queue that lies over it, so
+ * the last message, the approval buttons or the retry stay in reach. It sets
+ * --conversation-overlay (ConversationContent) on the nearest box that holds
+ * the transcript, in the frame the queue shows, and takes it back when the
+ * queue goes.
+ */
+function useOverlayRoom(): React.RefCallback<HTMLDivElement> {
+  return React.useCallback((queue: HTMLDivElement | null) => {
+    if (queue === null) return
+    let host = queue.parentElement
+    while (
+      host !== null &&
+      host.querySelector("[data-slot=message-scroller-viewport]") === null
+    ) {
+      host = host.parentElement
+    }
+    if (host === null) return
+    const target = host
+    const set = () => {
+      // The transcript can mount again under the same queue, so each set
+      // finds its scroller again.
+      const scroller = target.querySelector<HTMLElement>(
+        "[data-slot=message-scroller-viewport]",
+      )
+      // The scroller follows a taller transcript one frame late, so in that
+      // frame the queue covered the last message. A transcript at its end
+      // moves with the spacer in the same frame.
+      const atEnd =
+        scroller !== null &&
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1
+      target.style.setProperty(
+        "--conversation-overlay",
+        `${Math.max(0, queue.offsetHeight - tuckPx)}px`,
+      )
+      if (atEnd) scroller.scrollTop = scroller.scrollHeight
+    }
+    set()
+    const observer = new ResizeObserver(set)
+    observer.observe(queue)
+    return () => {
+      observer.disconnect()
+      target.style.removeProperty("--conversation-overlay")
+    }
+  }, [])
 }
 
 /**

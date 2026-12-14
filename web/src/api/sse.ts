@@ -3,8 +3,11 @@
 // (@jrnxf/agents/chat/client), and the agents source gives it the runs of the
 // chat (./session-source).
 import {
+  follow,
   initialRunView,
+  initialSessionView,
   openStream,
+  reduceSessionView,
   segmentOf,
   useSession,
   type Connection,
@@ -77,24 +80,212 @@ export function cachedChain(client: QueryClient, chain: string): ChainRuns {
   }
 }
 
+type ChatSessionState = { view: SessionView; connection: Connection }
+
+/**
+ * The stream of one chat, shared by every page of the chat. A page of a run
+ * and the page of its thread are two routes, so a move between them mounts a
+ * new page. With a stream of its own, that page showed the skeleton for a
+ * frame or more while it read the chat again, as after a retry.
+ */
+type SharedSession = {
+  chain: string
+  client: QueryClient
+  state: ChatSessionState
+  listeners: Set<() => void>
+  /** The pages and the warm-ups that hold the stream open. */
+  holds: number
+  /**
+   * The holds of finished warm-ups that wait for their page. The page takes
+   * one when it mounts, so the stream never lies unheld in between.
+   */
+  handOffs: number
+  controller: AbortController
+  close: ReturnType<typeof setTimeout> | null
+}
+
+const sessions = new Map<string, SharedSession>()
+
+// How long a stream that no page holds stays open, so the next page of the
+// chat can take it over. A move between two routes lets go of it for less
+// than one frame.
+const keepOpenMs = 5_000
+
+function update(session: SharedSession, state: ChatSessionState): void {
+  session.state = state
+  for (const listener of session.listeners) listener()
+}
+
+/** Reads the chat from its start, into a new view. */
+function open(session: SharedSession): void {
+  const controller = new AbortController()
+  session.controller = controller
+  session.state = { view: initialSessionView(), connection: "connecting" }
+  void follow(
+    chainSource(cachedChain(session.client, session.chain)),
+    controller.signal,
+    {
+      frame: (frame) =>
+        update(session, {
+          ...session.state,
+          view: reduceSessionView(session.state.view, {
+            type: "frame",
+            frame,
+            at: Date.now(),
+          }),
+        }),
+      connection: (connection) =>
+        update(session, { ...session.state, connection }),
+    },
+  )
+}
+
+function sharedSession(client: QueryClient, chain: string): SharedSession {
+  const known = sessions.get(chain)
+  if (known !== undefined && known.client === client) return known
+  if (known !== undefined) known.controller.abort()
+  const session: SharedSession = {
+    chain,
+    client,
+    state: { view: initialSessionView(), connection: "connecting" },
+    listeners: new Set(),
+    holds: 0,
+    handOffs: 0,
+    controller: new AbortController(),
+    close: null,
+  }
+  sessions.set(chain, session)
+  open(session)
+  // A render that React throws away holds nothing, so the stream closes as
+  // one that no page holds.
+  closeLater(session)
+  return session
+}
+
+function hold(session: SharedSession): void {
+  // A page takes over the hold of a warm-up that waits for it.
+  if (session.handOffs > 0) session.handOffs -= 1
+  else session.holds += 1
+  if (session.close !== null) clearTimeout(session.close)
+  session.close = null
+  // The stream closed while no page held it, or the host did not know the
+  // chat yet: read it again.
+  if (
+    session.controller.signal.aborted ||
+    session.state.connection === "not_found"
+  ) {
+    // A newer session of the chat that a page holds stays as it is, and this
+    // page reads on its own stream until it lets go. One that nobody holds
+    // gives way.
+    const current = sessions.get(session.chain)
+    if (current !== session && (current?.holds ?? 0) === 0) {
+      if (current !== undefined && current.handOffs === 0) {
+        current.controller.abort()
+      }
+      sessions.set(session.chain, session)
+    }
+    open(session)
+    update(session, session.state)
+  }
+}
+
+function closeLater(session: SharedSession): void {
+  session.close = setTimeout(() => {
+    if (session.holds > 0) return
+    session.controller.abort()
+    if (sessions.get(session.chain) === session) sessions.delete(session.chain)
+  }, keepOpenMs)
+}
+
+function release(session: SharedSession): void {
+  session.holds -= 1
+  if (session.holds === 0) closeLater(session)
+}
+
+/**
+ * Leaves the hold of a warm-up for the page that comes next. If no page
+ * takes it in `keepOpenMs`, as when the owner went elsewhere, it goes.
+ */
+function handOff(session: SharedSession): void {
+  session.handOffs += 1
+  setTimeout(() => {
+    if (session.handOffs === 0) return
+    session.handOffs -= 1
+    release(session)
+  }, keepOpenMs)
+}
+
+// How long a warm-up waits before it reads again a chat that the host did
+// not know yet, as just after a retry.
+const notFoundRetryMs = 250
+
+/**
+ * Opens the stream of a chat before its page, and resolves once the stream
+ * holds the whole replay of `runId`, or after `waitMs`. A page that opens the
+ * chat then shows the run in its first frame.
+ */
+export function warmChatSession(
+  client: QueryClient,
+  chain: string,
+  runId: string,
+  waitMs = 3_000,
+): Promise<void> {
+  const session = sharedSession(client, chain)
+  hold(session)
+  return new Promise<void>((resolve) => {
+    let again: ReturnType<typeof setTimeout> | null = null
+    const done = () => {
+      clearTimeout(timer)
+      if (again !== null) clearTimeout(again)
+      session.listeners.delete(check)
+      // The page takes this hold when it mounts, after this resolves.
+      handOff(session)
+      resolve()
+    }
+    const check = () => {
+      const { view, connection } = session.state
+      if (segmentOf(view, runId)?.replayed === true) {
+        done()
+        return
+      }
+      // The host may not know the new chat for a moment. A page that took
+      // over then would open the stream again from an empty view.
+      if (connection === "not_found" && again === null) {
+        again = setTimeout(() => {
+          again = null
+          session.controller.abort()
+          open(session)
+          update(session, session.state)
+        }, notFoundRetryMs)
+      }
+    }
+    const timer = setTimeout(done, waitMs)
+    session.listeners.add(check)
+    check()
+  })
+}
+
 /**
  * The session of one chat: its runs as one stream, from the newest run on.
  * Each run is a segment of the view. The subscription goes on with each new
- * run of the chat, so the caller keys the component that uses it by the
- * chat. The page reads the runs before the newest on its own
+ * run of the chat. The page reads the runs before the newest on its own
  * (`endedRunQuery`).
  */
-export function useChatSession(chain: string): {
-  view: SessionView
-  connection: Connection
-} {
+export function useChatSession(chain: string): ChatSessionState {
   const client = useQueryClient()
-  const source = React.useMemo(
-    () => chainSource(cachedChain(client, chain)),
-    [client, chain],
+  const session = sharedSession(client, chain)
+  const subscribe = React.useCallback(
+    (listener: () => void) => {
+      session.listeners.add(listener)
+      hold(session)
+      return () => {
+        session.listeners.delete(listener)
+        release(session)
+      }
+    },
+    [session],
   )
-  const { view, connection } = useSession(source)
-  return { view, connection }
+  return React.useSyncExternalStore(subscribe, () => session.state)
 }
 
 /**

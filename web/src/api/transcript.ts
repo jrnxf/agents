@@ -32,13 +32,22 @@ import type {
 
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
+/** The run row has its end. */
+export function rowEnded(state: ApiRunState): boolean {
+  return ENDED.includes(state)
+}
+
 /**
  * The state that the run view shows. The stream is newer than the run row
  * while the run is live. A run row at its end wins, because the replay of a
- * finished run passes through `running` before its `end` frame.
+ * finished run passes through `running` before its `end` frame. A failure
+ * waits for the run row: only the row holds the failed step and the cause,
+ * so the failed step, its retry and the open work show in one frame.
  */
 export function runStateOf(run: ApiRun, view: RunView): ApiRunState {
-  return ENDED.includes(run.state) ? run.state : (view.state ?? run.state)
+  if (ENDED.includes(run.state)) return run.state
+  if (view.state === "failed") return run.state
+  return view.state ?? run.state
 }
 
 function tokenSum(tokens: ApiTokens | null): number {

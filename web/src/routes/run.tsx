@@ -15,6 +15,7 @@ import {
   endedRunQuery,
   runQuery,
   useMarkThreadSeen,
+  useRowEnd,
   useSuspenseAgents,
   useSuspenseRun,
 } from "@/api/queries"
@@ -294,6 +295,9 @@ function RunPageBody({
     // here would load each of them two times.
     if (ended) void refresh(client, keys.run(runId))
   }, [ended, client, runId])
+  // The run view waits for the row to show a failure (runStateOf), so a row
+  // that did not load the end loads again until it has it.
+  useRowEnd(runId, ended)
   // A sandbox run gets its tokens from the records of its model proxy, which
   // add them to the run row (M4 6.11). A new spend figure of the proxy says
   // that a request started or ended, so the row loads again. The worst cost
