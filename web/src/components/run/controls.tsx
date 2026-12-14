@@ -16,6 +16,7 @@ import {
   useRetryRun,
   type SentMessage,
 } from "@/api/queries"
+import { warmChatSession } from "@/api/sse"
 import {
   ApprovalControlsContext,
   type ApprovalDecision,
@@ -165,6 +166,9 @@ export function RunControlsProvider({
 
   const { mutate: sendAnswer, isPending: answerPending } = answer
   const { mutate: sendRetry, isPending: retryPending } = retry
+  // A retry from the start waits for the stream of its new thread before the
+  // page moves, and its button stays busy until then.
+  const [opening, setOpening] = React.useState<RetryFrom | null>(null)
   const controls: RunControls = {
     draft,
     setDraft,
@@ -193,20 +197,30 @@ export function RunControlsProvider({
           }
         : null,
     retry(from) {
-      if (retryPending) return
+      if (retryPending || opening !== null) return
       sendRetry(
         { from },
         {
-          // The retry is in the same thread, so the link stays the same.
-          onSuccess: ({ run }) =>
+          // A retry from a step is in the same thread, and its page shares
+          // the stream of the thread with this page. A retry from the start
+          // is a new thread: its stream opens here, so its page shows the run
+          // in its first frame and not the skeleton.
+          onSuccess: async ({ run }) => {
+            if (run.chain !== chain) {
+              setOpening(from)
+              await client.ensureQueryData(runQuery(run.chain)).catch(() => {})
+              await warmChatSession(client, run.chain, run.id)
+              setOpening(null)
+            }
             void navigate({
               to: "/threads/$threadId",
               params: { threadId: run.chain },
-            }),
+            })
+          },
         },
       )
     },
-    retrying: retry.isPending ? (retry.variables?.from ?? null) : null,
+    retrying: retry.isPending ? (retry.variables?.from ?? null) : opening,
     retryError: retry.isError ? retry.error.message : null,
     followUp(message, onEdit) {
       if (followingUp || failed !== undefined) return

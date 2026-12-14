@@ -3,8 +3,11 @@
 // (@jrnxf/agents/chat/client), and the agents source gives it the runs of the
 // chat (./session-source).
 import {
+  follow,
   initialRunView,
+  initialSessionView,
   openStream,
+  reduceSessionView,
   segmentOf,
   useSession,
   type Connection,
@@ -77,24 +80,137 @@ export function cachedChain(client: QueryClient, chain: string): ChainRuns {
   }
 }
 
+type ChatSessionState = { view: SessionView; connection: Connection }
+
+/**
+ * The stream of one chat, shared by every page of the chat. A page of a run
+ * and the page of its thread are two routes, so a move between them mounts a
+ * new page. With a stream of its own, that page showed the skeleton for a
+ * frame or more while it read the chat again, as after a retry.
+ */
+type SharedSession = {
+  state: ChatSessionState
+  listeners: Set<() => void>
+  /** The pages and the warm-ups that hold the stream open. */
+  holds: number
+  controller: AbortController
+  close: ReturnType<typeof setTimeout> | null
+}
+
+const sessions = new Map<string, SharedSession>()
+
+// How long a stream that no page holds stays open, so the next page of the
+// chat can take it over. A move between two routes lets go of it for less
+// than one frame.
+const keepOpenMs = 5_000
+
+function sharedSession(client: QueryClient, chain: string): SharedSession {
+  const known = sessions.get(chain)
+  if (known !== undefined) return known
+  const session: SharedSession = {
+    state: { view: initialSessionView(), connection: "connecting" },
+    listeners: new Set(),
+    holds: 0,
+    controller: new AbortController(),
+    close: null,
+  }
+  const update = (state: ChatSessionState) => {
+    session.state = state
+    for (const listener of session.listeners) listener()
+  }
+  sessions.set(chain, session)
+  // A render that React throws away holds nothing, so the stream closes as
+  // one that no page holds.
+  closeLater(chain, session)
+  void follow(
+    chainSource(cachedChain(client, chain)),
+    session.controller.signal,
+    {
+      frame: (frame) =>
+        update({
+          ...session.state,
+          view: reduceSessionView(session.state.view, {
+            type: "frame",
+            frame,
+            at: Date.now(),
+          }),
+        }),
+      connection: (connection) => update({ ...session.state, connection }),
+    },
+  )
+  return session
+}
+
+function hold(session: SharedSession): void {
+  session.holds += 1
+  if (session.close !== null) clearTimeout(session.close)
+  session.close = null
+}
+
+function closeLater(chain: string, session: SharedSession): void {
+  session.close = setTimeout(() => {
+    if (session.holds > 0) return
+    session.controller.abort()
+    if (sessions.get(chain) === session) sessions.delete(chain)
+  }, keepOpenMs)
+}
+
+function release(chain: string, session: SharedSession): void {
+  session.holds -= 1
+  if (session.holds === 0) closeLater(chain, session)
+}
+
+/**
+ * Opens the stream of a chat before its page, and resolves once the stream
+ * holds the whole replay of `runId`, or after `waitMs`. A page that opens the
+ * chat then shows the run in its first frame.
+ */
+export function warmChatSession(
+  client: QueryClient,
+  chain: string,
+  runId: string,
+  waitMs = 3_000,
+): Promise<void> {
+  const session = sharedSession(client, chain)
+  hold(session)
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      session.listeners.delete(check)
+      // The page takes its own hold when it mounts, which comes after this.
+      setTimeout(() => release(chain, session), 0)
+      resolve()
+    }
+    const check = () => {
+      if (segmentOf(session.state.view, runId)?.replayed === true) done()
+    }
+    const timer = setTimeout(done, waitMs)
+    session.listeners.add(check)
+    check()
+  })
+}
+
 /**
  * The session of one chat: its runs as one stream, from the newest run on.
  * Each run is a segment of the view. The subscription goes on with each new
- * run of the chat, so the caller keys the component that uses it by the
- * chat. The page reads the runs before the newest on its own
+ * run of the chat. The page reads the runs before the newest on its own
  * (`endedRunQuery`).
  */
-export function useChatSession(chain: string): {
-  view: SessionView
-  connection: Connection
-} {
+export function useChatSession(chain: string): ChatSessionState {
   const client = useQueryClient()
-  const source = React.useMemo(
-    () => chainSource(cachedChain(client, chain)),
-    [client, chain],
+  const session = sharedSession(client, chain)
+  const subscribe = React.useCallback(
+    (listener: () => void) => {
+      hold(session)
+      session.listeners.add(listener)
+      return () => {
+        session.listeners.delete(listener)
+        release(chain, session)
+      }
+    },
+    [chain, session],
   )
-  const { view, connection } = useSession(source)
-  return { view, connection }
+  return React.useSyncExternalStore(subscribe, () => session.state)
 }
 
 /**
