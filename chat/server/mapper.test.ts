@@ -631,7 +631,7 @@ describe("the command of a Bash call while the model writes it", () => {
     mapper.map(message),
   )
 
-  test("its deltas join to the command of the input, and no other call sends one", () => {
+  test("its deltas join to the command of the input, a file call sends its whole path once, and no other call sends one", () => {
     const bash = starts(events).filter(
       (e) => e.toolName === "Bash" && e.parentToolUseId === undefined,
     )
@@ -654,7 +654,27 @@ describe("the command of a Bash call while the model writes it", () => {
         at += delta.text.length
       }
     }
-    const steps = new Set(bash.map((e) => e.step))
+    // A part of a path would lose its front when the folder of the work
+    // comes off, so the path goes out once it is complete.
+    const files = starts(events).filter(
+      (e) =>
+        (e.toolName === "Read" ||
+          e.toolName === "Edit" ||
+          e.toolName === "Write") &&
+        e.parentToolUseId === undefined,
+    )
+    expect(files.length).toBeGreaterThan(0)
+    for (const start of files) {
+      const input = ofType(events, "tool.input").find(
+        (e) => e.step === start.step,
+      )
+      expect(
+        ofType(events, "command.delta")
+          .filter((d) => d.step === start.step)
+          .map((d) => [d.at, d.text]),
+      ).toEqual([[0, String(input?.input.file_path)]])
+    }
+    const steps = new Set([...bash, ...files].map((e) => e.step))
     expect(
       ofType(events, "command.delta").filter((d) => !steps.has(d.step)),
     ).toEqual([])

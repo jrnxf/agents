@@ -241,7 +241,12 @@ export function classifyCall(
   folder: string | null,
 ): CallClass {
   const input = step.input
-  const path = text(input?.file_path) || text(input?.notebook_path)
+  // While the model writes the input, the path of a file call can come
+  // ahead of it (`partialCommand`).
+  const path =
+    text(input?.file_path) ||
+    text(input?.notebook_path) ||
+    (input === null ? (step.partialCommand ?? "") : "")
   switch (step.toolName) {
     case "Read":
       return { kind: "read", paths: path ? [path] : [], via: null }

@@ -36,8 +36,9 @@ export type ApiOutputFormat = "text" | "terminal" | "diff"
 // - `text.delta` and `thinking.delta`: a delta, with no `id:`.
 // - `tool.output`: the output of a running tool call, with no `id:` (see
 //   ApiToolOutput).
-// - `command.delta`: the next characters of the command of a Bash call
-//   while the model writes it, with no `id:` (see ApiCommandDelta).
+// - `command.delta`: the next characters of the command of a Bash call, or
+//   the whole path of a file call, while the model writes the input, with
+//   no `id:` (see ApiCommandDelta).
 // - `end`: the last frame. The run reached `succeeded`, `failed` or
 //   `cancelled`, and the server closes the stream after it. A client that
 //   sees `end` must not connect again.
