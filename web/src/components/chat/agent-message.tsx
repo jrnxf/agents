@@ -875,9 +875,7 @@ function CardOf({ call, context }: { call: OutlineCall; context: Context }) {
   return (
     <div data-slot="step-card" data-step={step.step}>
       <ApprovalCard step={step} anchorRef={anchorRef} />
-      {step.approval?.id != null && (
-        <AnswerError approvalId={step.approval.id} />
-      )}
+      {step.approval != null && <AnswerError approvalId={step.approval.id} />}
     </div>
   )
 }

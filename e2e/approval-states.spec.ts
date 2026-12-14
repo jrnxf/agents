@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test"
+import { writeFile } from "node:fs/promises"
 
+import { gatedInput, gatePath } from "../scripts/fake-service"
 import { watchLiveStates, type Frame } from "./support/live-frames"
 
 // The guard of the approve flow (live run stability, wave 4). The stream
@@ -29,11 +31,17 @@ const ms = (value: number) => `${Math.round(value)}ms`
 
 // On the host the stored approval comes 17-50ms after approval.request, as
 // the service stores it after the stream of the call ends. The fake service
-// often sends both in one chunk, and then the old card never painted. Runs in
-// the page: it holds the rest of a run stream for 50ms after an
-// approval.request, as on the host.
-function holdAfterRequest(): void {
+// often sends both in one chunk, and then the page never painted the request
+// on its own. Runs in the page: it passes the run stream one message at a
+// time, and holds it for 50ms before and after an approval.request, so the
+// page paints the running call, then the request, then the stored approval.
+function holdAroundRequest(): void {
   const fetchOf = window.fetch.bind(window)
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- the page gets only the source of this function
+  const sleep = (ms: number) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms)
+    })
   const held = async (input: RequestInfo | URL, init?: RequestInit) => {
     const response = await fetchOf(input, init)
     const accept = new Headers(init?.headers).get("accept")
@@ -46,27 +54,37 @@ function holdAfterRequest(): void {
     const encoder = new TextEncoder()
     let buffer = ""
     const body = new ReadableStream<Uint8Array>({
+      // One message for each pull. A chunk can end inside a message, so the
+      // pull reads until it has a whole one: a pull that enqueues nothing
+      // is not called again, and the stream stalls.
       async pull(controller) {
-        const chunk = await reader.read()
-        if (chunk.done) {
-          if (buffer !== "") controller.enqueue(encoder.encode(buffer))
-          controller.close()
-          return
-        }
-        buffer += chunk.value
-        for (let cut = buffer.indexOf("\n\n"); cut !== -1;) {
-          const message = buffer.slice(0, cut + 2)
-          buffer = buffer.slice(cut + 2)
-          controller.enqueue(encoder.encode(message))
-          if (message.includes('"approval.request"')) {
-            Reflect.set(
-              window,
-              "holds",
-              Number(Reflect.get(window, "holds") ?? 0) + 1,
-            )
-            await new Promise((resolve) => setTimeout(resolve, 50))
+        for (;;) {
+          const cut = buffer.indexOf("\n\n")
+          if (cut !== -1) {
+            const message = buffer.slice(0, cut + 2)
+            buffer = buffer.slice(cut + 2)
+            const request = message.includes('"approval.request"')
+            if (request) {
+              Reflect.set(
+                window,
+                "holds",
+                Number(Reflect.get(window, "holds") ?? 0) + 1,
+              )
+              // The page paints the run before the request.
+              await sleep(50)
+            }
+            controller.enqueue(encoder.encode(message))
+            // And the request before the stored approval.
+            if (request) await sleep(50)
+            return
           }
-          cut = buffer.indexOf("\n\n")
+          const chunk = await reader.read()
+          if (chunk.done) {
+            if (buffer !== "") controller.enqueue(encoder.encode(buffer))
+            controller.close()
+            return
+          }
+          buffer += chunk.value
         }
       },
       cancel: (reason) => reader.cancel(reason),
@@ -85,22 +103,23 @@ test("an approval card shows its question from its first frame", async ({
   request,
 }) => {
   await page.addInitScript(watchLiveStates)
-  await page.addInitScript(holdAfterRequest)
-  // The page must be open before the run asks, so it sees the two events
-  // live, as the owner does. A run page that opens later reads the stored
-  // approval only.
-  await page.goto("/")
+  await page.addInitScript(holdAroundRequest)
+  // A gated run starts only when the test opens its gate, so the page
+  // follows the stream before the first event and sees each event live, as
+  // the owner does. A page that connects late gets a replay, and the page
+  // applies a replay in one go.
   const response = await request.post("/api/runs", {
-    data: { agentId: "ask-agent" },
+    data: { agentId: "ask-agent", input: gatedInput },
     headers: { origin },
   })
   expect(response.status()).toBe(201)
   const { run } = (await response.json()) as { run: { id: string } }
-  // The router follows a popstate, so the page stays and its watcher too.
-  await page.evaluate((path) => {
-    history.pushState({}, "", path)
-    dispatchEvent(new PopStateEvent("popstate"))
-  }, `/runs/${run.id}`)
+  await page.goto(`/runs/${run.id}`)
+  await expect(page.locator("[data-slot=run-view]")).toHaveAttribute(
+    "data-connection",
+    "open",
+  )
+  await writeFile(gatePath(run.id), "")
 
   const card = page.locator("[data-slot=approval-card]")
   await expect(card.locator("[data-slot=item-title]")).toHaveText(question)

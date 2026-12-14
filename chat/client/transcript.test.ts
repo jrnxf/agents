@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import {
   approvalCards,
+  awaitsStoredApproval,
   contextTokens,
   effectLines,
   formatLiveDuration,
@@ -50,6 +51,7 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     tokens: null,
     costUsd: null,
     approval: null,
+    approvalRequested: false,
     reused: false,
     ...over,
   }
@@ -171,14 +173,16 @@ describe("approvalCards", () => {
   })
 
   test("a call opens its card only with its stored approval", () => {
-    // approval.request comes a frame before the stored approval, with no id
-    // and no question. A card from it flashed "Allow this call?".
-    const requested = asked(1, "pending", "running")
-    const request = { ...requested.approval, id: null, question: null }
-    expect(
-      approvalCards([{ ...requested, approval: request } as StreamStep]),
-    ).toEqual(new Map())
-    expect(approvalCards([requested])).toEqual(new Map([[1, "open"]]))
+    // approval.request comes a frame before the stored approval. A card
+    // from it flashed "Allow this call?".
+    const requested = tool(1, "demo.save_note", {
+      status: "running",
+      approvalRequested: true,
+    })
+    expect(approvalCards([requested])).toEqual(new Map())
+    expect(awaitsStoredApproval([requested])).toBe(true)
+    // A call that the service approved by itself runs and ends.
+    expect(awaitsStoredApproval([{ ...requested, status: "done" }])).toBe(false)
   })
 
   test("an approval that the end of the run marked has no card", () => {

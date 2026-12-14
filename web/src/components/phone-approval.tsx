@@ -496,12 +496,10 @@ export function PhoneApproval({ runId }: { runId: string }) {
   const state = runStateOf(row, view)
   const cards = state === "waiting" ? approvalCards(view.steps) : NO_CARDS
   // The calls with no answer, in their order. The owner answers the first.
-  // approvalCards opens a card only for a stored approval, which has the id.
   const open = view.steps.flatMap((s) => {
     const { approval } = s
-    if (cards.get(s.step) !== "open" || approval?.id == null) return []
-    if (answered.has(approval.id)) return []
-    return [{ ...approval, id: approval.id }]
+    if (cards.get(s.step) !== "open" || approval === null) return []
+    return answered.has(approval.id) ? [] : [approval]
   })
   const current = open[0]
   const error = answer.isError ? answer.error.message : null

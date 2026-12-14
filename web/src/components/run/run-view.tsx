@@ -427,7 +427,7 @@ function RunViewInner({
         itemId,
         anchorId: `${itemId}#${asks.step}`,
         stepNumber: asks.step,
-        title: approval.question ?? "Allow this call?",
+        title: approval.question,
         detail:
           approval.effect ||
           [approval.toolName, toolArgument(approval.input)]

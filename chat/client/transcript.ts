@@ -24,17 +24,16 @@ export type ApprovalCardState = "open" | "answered"
  * last deferred call of a turn and drops the others (spec 5.7), so the kept
  * call after a dropped one says it: that call runs only after the resume.
  *
- * A call opens a card only with its stored approval. The approval.request
- * of the stream comes a frame or more before it, with no question and no id,
- * so a card from it showed a placeholder title and dead buttons for one
- * frame. A call that the service approves by itself never gets a stored
- * approval, so it never shows a card.
+ * Only a stored approval (an `approval` event) opens a card. The
+ * approval.request before it only sets `approvalRequested`. When the service
+ * approves a call by itself, it stores an approved row but sends no
+ * `approval` event, so that call shows no card.
  */
 export function approvalCards(
   steps: StreamStep[],
 ): Map<number, ApprovalCardState> {
   const cards = new Map<number, ApprovalCardState>()
-  if (!steps.some((s) => isStoredAsk(s.approval))) return cards
+  if (!steps.some((s) => s.approval?.state === "pending")) return cards
   // Backwards, so each dropped call knows the kept call of its turn.
   let keptWaits = false
   for (let i = steps.length - 1; i >= 0; i--) {
@@ -42,7 +41,7 @@ export function approvalCards(
     if (step === undefined || step.approval === null) continue
     if (step.status !== "dropped") keptWaits = step.status === "running"
     const { state } = step.approval
-    if (isStoredAsk(step.approval)) cards.set(step.step, "open")
+    if (state === "pending") cards.set(step.step, "open")
     else if (keptWaits && (state === "approved" || state === "denied")) {
       cards.set(step.step, "answered")
     }
@@ -50,24 +49,12 @@ export function approvalCards(
   return new Map([...cards].toReversed())
 }
 
-/** A stored approval that waits for the owner. */
-function isStoredAsk(approval: StreamStep["approval"]): boolean {
-  return approval?.state === "pending" && approval.id !== null
-}
-
 /**
- * True while a call that waits has only its approval.request: its stored
- * approval, and with it its card, comes a moment later. A call that the
- * service approved by itself keeps its request, but it ran, so it does not
- * count.
+ * True while a call waits for its stored approval: the stream sent its
+ * approval.request, and its card comes a moment later.
  */
 export function awaitsStoredApproval(steps: readonly StreamStep[]): boolean {
-  return steps.some(
-    (s) =>
-      s.status === "running" &&
-      s.approval?.state === "pending" &&
-      s.approval.id === null,
-  )
+  return steps.some((s) => s.status === "running" && s.approvalRequested)
 }
 
 /**

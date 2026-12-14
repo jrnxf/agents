@@ -7,7 +7,8 @@
 // steps of the run view and the chat:
 // - `ask-agent` asks before it saves a note. An approval plays the recorded
 //   run of an approval, and a denial plays the recorded run of a denial. With
-//   the input "two" it asks for two calls in one turn.
+//   the input "two" it asks for two calls in one turn. With the input
+//   "gated" it starts only when a test opens its gate (gatePath).
 // - `failing-tool` runs its tool handler, so its run fails at step 4. A retry
 //   from that step plays echo-read. With the input "no-result" it plays a run
 //   that ends with no valid result.
@@ -16,7 +17,7 @@
 // - `echo` with the input "live-run" plays a coding run with the spend lines
 //   of its model proxy (tests/fixtures/sdk/live-run.jsonl).
 // Every other agent plays the recording of the options.
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -217,6 +218,31 @@ async function writePrAgent(dir: string): Promise<void> {
   )
 }
 
+// The input of an ask-agent run that starts only when a test says so: when
+// the file at gatePath exists. So the page can follow the run stream before
+// the first event, and see each event live.
+export const gatedInput = "gated"
+
+/** The file that lets a gated run start. */
+export function gatePath(runId: string): string {
+  return join(tmpdir(), `fake-service-gate-${runId}`)
+}
+
+// After 30s the run starts anyway, so a test that failed before it opened
+// the gate holds no live run slot.
+async function gateOpens(runId: string): Promise<void> {
+  const until = Date.now() + 30_000
+  while (Date.now() < until) {
+    const open = await stat(gatePath(runId)).then(
+      () => true,
+      () => false,
+    )
+    if (open) break
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  await rm(gatePath(runId), { force: true })
+}
+
 // A handle for a stream that starts after a read of the database. The run
 // takes no steer before its stream starts.
 function lateHandle(runId: string, ready: Promise<RunHandle>): RunHandle {
@@ -280,6 +306,12 @@ function fixtureRunner(
         return liveRun.start(input)
       }
       if (input.agent.id !== "ask-agent") return fallback.start(input)
+      if (input.context.input === gatedInput) {
+        return lateHandle(
+          input.run.id,
+          gateOpens(input.run.id).then(() => askApproved.start(input)),
+        )
+      }
       if (input.context.input !== "two") return askApproved.start(input)
       twoCalls.add(input.run.id)
       return askTwo.start(input)

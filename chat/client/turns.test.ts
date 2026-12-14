@@ -33,6 +33,7 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     tokens: null,
     costUsd: null,
     approval: null,
+    approvalRequested: false,
     reused: false,
     ...over,
   }

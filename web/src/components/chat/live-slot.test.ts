@@ -54,6 +54,7 @@ function callAt(call: Call, t: number): StreamStep {
     tokens: null,
     costUsd: null,
     approval: null,
+    approvalRequested: false,
     reused: false,
   }
 }
