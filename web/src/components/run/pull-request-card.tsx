@@ -91,10 +91,9 @@ function PullRequestCard({
   const review = useReview()
   const { id, state, changes } = approval
   const denied = state === "denied"
-  const busy = id === null || controls.answering !== null
-  const seen =
-    id === null || changes === null ? 0 : review.marks(id).viewed.size
-  const reviewing = id !== null && review.open === id
+  const busy = controls.answering !== null
+  const seen = changes === null ? 0 : review.marks(id).viewed.size
+  const reviewing = review.open === id
   return (
     <div
       data-slot="approval-card"
@@ -139,7 +138,7 @@ function PullRequestCard({
         data-slot={state === "pending" ? "approval-actions" : "approval-answer"}
         className="flex items-center gap-2 border-t bg-subtle px-3.5 py-2.5"
       >
-        {changes !== null && changes.files > 0 && id !== null && (
+        {changes !== null && changes.files > 0 && (
           <Button
             size="sm"
             variant="outline"
@@ -174,7 +173,7 @@ function PullRequestCard({
               variant="outline"
               className="shrink-0"
               disabled={busy}
-              onClick={() => id !== null && controls.answer(id, "deny")}
+              onClick={() => controls.answer(id, "deny")}
             >
               Deny
             </Button>
@@ -182,7 +181,7 @@ function PullRequestCard({
               size="sm"
               className="shrink-0"
               disabled={busy}
-              onClick={() => id !== null && controls.answer(id, "approve")}
+              onClick={() => controls.answer(id, "approve")}
             >
               Approve
             </Button>

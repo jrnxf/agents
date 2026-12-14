@@ -15,7 +15,9 @@ export function pendingApprovalKey(
   steps: readonly StreamStep[],
 ): string | null {
   const step = steps.find(
-    (s) => s.approval?.state === "pending" || s.approvalRequested,
+    (s) =>
+      s.approval?.state === "pending" ||
+      (s.approvalRequested && s.status === "running"),
   )
   return step === undefined ? null : `step-${step.step}`
 }

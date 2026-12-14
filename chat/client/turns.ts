@@ -89,7 +89,12 @@ export function placeSteps(steps: readonly StreamStep[]): {
   const byParent = new Map<string, StreamStep[]>()
   for (const step of steps) {
     const parent = step.parentToolUseId
-    if (parent === null || step.approval !== null || !reachesMain(step)) {
+    if (
+      parent === null ||
+      step.approval !== null ||
+      step.approvalRequested ||
+      !reachesMain(step)
+    ) {
       main.push(step)
       continue
     }

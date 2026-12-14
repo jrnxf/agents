@@ -295,9 +295,7 @@ function Ask({
             ? `Waiting for approval, ${position} of ${total}`
             : "Waiting for approval"}
         </StatusBadge>
-        <h1 className={cn(title, "mt-3")}>
-          {approval.question ?? "Allow this call?"}
-        </h1>
+        <h1 className={cn(title, "mt-3")}>{approval.question}</h1>
         <p className="mt-1.5 text-sm leading-5 wrap-break-word text-muted-foreground">
           <span className={mono}>{run.agentId}</span> run #{run.number} wants to
           call <span className={mono}>{approval.toolName}</span>
