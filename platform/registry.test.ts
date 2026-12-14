@@ -82,6 +82,7 @@ describe("loadRegistry", () => {
       const agent = join(folder, "plain")
       await mkdir(join(agent, "tools"), { recursive: true })
       await mkdir(join(agent, "node_modules"))
+      await mkdir(join(agent, "fixtures"))
       await writeFile(join(agent, "agent.ts"), entry)
       await writeFile(join(agent, "agent.test.ts"), boom)
       await writeFile(join(agent, "prompt.ts"), boom)
@@ -89,6 +90,8 @@ describe("loadRegistry", () => {
       await writeFile(join(agent, "logo.png"), new Uint8Array([137, 0, 1]))
       await writeFile(join(agent, ".DS_Store"), "x")
       await writeFile(join(agent, "node_modules", "dep.js"), boom)
+      await writeFile(join(agent, "fixtures", "podman-df.json"), "{}")
+      await writeFile(join(agent, "tools", "helper.spec.ts"), boom)
       await writeFile(join(folder, "README.md"), "Not an agent.")
 
       const registry = await loadRegistry(folder)
@@ -100,7 +103,6 @@ describe("loadRegistry", () => {
           file.text === null,
         ]),
       ).toEqual([
-        ["plain/agent.test.ts", false],
         ["plain/agent.ts", false],
         ["plain/logo.png", true],
         ["plain/prompt.ts", false],

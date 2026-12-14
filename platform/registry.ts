@@ -74,8 +74,8 @@ export type AgentSource = {
   folder: string
   // The path of its agent.ts.
   entry: string
-  // Each file of the folder, sorted by path. Dot files and node_modules are
-  // left out.
+  // Each file of the folder, sorted by path. Dot files, node_modules, tests
+  // and test fixtures are left out.
   files: readonly AgentSourceFile[]
 }
 
@@ -233,6 +233,18 @@ function hidden(name: string): boolean {
   return name.startsWith(".")
 }
 
+// A test, and the data that only a test reads, is no part of what the agent
+// does, so the Console does not show it: agent.test.ts, prompt.spec.ts, and
+// each file under a fixtures, __fixtures__ or __tests__ folder.
+const testFolders = new Set(["fixtures", "__fixtures__", "__tests__"])
+function testOnly(parts: readonly string[]): boolean {
+  const name = parts.at(-1) ?? ""
+  return (
+    /\.(test|spec)\.[cm]?[jt]sx?$/.test(name) ||
+    parts.slice(0, -1).some((part) => testFolders.has(part))
+  )
+}
+
 async function isFile(path: string): Promise<boolean> {
   try {
     return (await lstat(path)).isFile()
@@ -259,6 +271,7 @@ async function readAgentFolder(
     const full = join(dirent.parentPath, dirent.name)
     const parts = relative(folder, full).split(sep)
     if (parts.some((part) => hidden(part) || part === "node_modules")) continue
+    if (testOnly(parts)) continue
     const bytes = await readFile(full)
     const text =
       bytes.length > sourceTextCap || bytes.includes(0)
