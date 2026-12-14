@@ -294,7 +294,7 @@ function tickQuery(issues: number, pullRequests: number): string {
     ...Array.from(
       { length: pullRequests },
       (_, i) =>
-        `p${i}: pullRequest(number: $p${i}) { number state merged headRefName }`,
+        `p${i}: pullRequest(number: $p${i}) { number state merged mergedAt closedAt headRefName }`,
     ),
   ]
   return `query Tickets($owner: String!, $name: String!, ${variables.join(", ")}) {
@@ -320,8 +320,15 @@ type RawPullRequest = {
   number: number
   state: "OPEN" | "CLOSED" | "MERGED"
   merged: boolean
+  mergedAt: string | null
+  closedAt: string | null
   headRefName: string
 } | null
+
+/** A GitHub time, or null for none. */
+function timeOf(value: string | null | undefined): Date | null {
+  return value === null || value === undefined ? null : new Date(value)
+}
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = []
@@ -557,6 +564,8 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
                 number: pr.number,
                 state: pr.state,
                 merged: pr.merged,
+                mergedAt: timeOf(pr.mergedAt),
+                closedAt: timeOf(pr.closedAt),
                 headRefName: pr.headRefName,
               }
             : null,

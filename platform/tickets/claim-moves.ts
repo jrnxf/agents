@@ -98,6 +98,10 @@ export type PullRequestRead = {
   number: number
   state: "OPEN" | "CLOSED" | "MERGED"
   merged: boolean
+  /** When it merged. Null when it did not. */
+  mergedAt: Date | null
+  /** When it closed, also by a merge. Null while it is open. */
+  closedAt: Date | null
   headRefName: string
 }
 
