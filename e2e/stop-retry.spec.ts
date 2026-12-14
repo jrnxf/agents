@@ -336,8 +336,10 @@ test("a failure shows in place, at the end of the transcript", async ({
 })
 
 for (const retry of [
-  { from: "step 4", button: "Retry from step 4" },
-  { from: "the start", button: "Retry from the start" },
+  // A retry from step 4 plays echo-read and passes. A retry from the start
+  // plays the first run again and fails (scripts/fake-service.ts).
+  { from: "step 4", button: "Retry from step 4", ends: "succeeded" },
+  { from: "the start", button: "Retry from the start", ends: "failed" },
 ]) {
   test(`a retry from ${retry.from} opens in place`, async ({ page }) => {
     const runId = await failedRun(page)
@@ -352,14 +354,17 @@ for (const retry of [
     await mark(page, "retry")
     await page.getByRole("button", { name: retry.button }).first().click()
     // A retry from step 4 is in the thread of the run, a retry from the
-    // start in a new thread.
-    await expect(page).not.toHaveURL(new RegExp(`/runs/${runId}$`))
-    await expect(page).toHaveURL(/\/threads\//)
+    // start in a new thread, which shows only the new run.
+    await expect(page).toHaveURL(
+      retry.ends === "succeeded"
+        ? new RegExp(`/threads/${runId}$`)
+        : new RegExp(`/threads/(?!${runId}$)`),
+    )
     const view = page.locator("[data-slot=run-view]:visible")
-    await expect(view).toHaveAttribute("data-run-state", /succeeded|failed/, {
+    await expect(view).toHaveAttribute("data-run-state", retry.ends, {
       timeout: 20_000,
     })
-    // The new run must be the shown one: it ends after the click.
+    // The scroll has time to settle after the end.
     await page.waitForTimeout(1000)
     const { frames, shifts, marks } = await recorded(page)
     const clicked = marks.retry ?? 0
