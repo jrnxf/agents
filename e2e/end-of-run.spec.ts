@@ -54,8 +54,22 @@ async function startRun(
 async function readLog(
   page: Page,
 ): Promise<{ frames: Frame[]; shifts: Shift[] }> {
-  // Let the end settle: a fold that closes takes about 200ms.
-  await page.waitForTimeout(1500)
+  // Let the end settle: a fold that closes takes about 200ms, and a loaded
+  // machine paints late. The page is calm when 1s passes with no new frame
+  // and no shift. A clock in the header may tick for ever, so stop at 8s.
+  const size = () =>
+    page.evaluate(
+      () =>
+        (Reflect.get(window, "liveFrames") as Frame[]).length +
+        (Reflect.get(window, "liveShifts") as Shift[]).length,
+    )
+  let last = await size()
+  for (let waited = 0; waited < 8000; waited += 1000) {
+    await page.waitForTimeout(1000)
+    const now = await size()
+    if (now === last) break
+    last = now
+  }
   return page.evaluate(() => ({
     frames: Reflect.get(window, "liveFrames") as Frame[],
     shifts: Reflect.get(window, "liveShifts") as Shift[],

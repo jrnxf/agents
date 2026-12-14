@@ -1,4 +1,5 @@
 import {
+  activeMs,
   buildOutline,
   callArgument,
   callPhase,
@@ -244,18 +245,44 @@ function ReplyText({
 
 /**
  * The work time of the reply: the sum of its turns, waits for the owner left
- * out. A live turn counts to now. The live count and the final one are this
- * one sum, so the count never goes down at the end: the Claude Code timer
- * leaves out the time at a permission prompt too (spec 2.3, research.md).
+ * out. A live turn counts to `now`, on the clock of this component, so the
+ * count ticks also when the host builds the turns only at an event. The live
+ * count and the final one are this one sum, so the count does not go down at
+ * the end: the Claude Code timer leaves out the time at a permission prompt
+ * too (spec 2.3, research.md).
  */
-function workedMs(turns: readonly ReplyTurn[]): number {
-  return turns.reduce((sum, t) => sum + (t.turn.durationMs ?? 0), 0)
+function workedMs(turns: readonly ReplyTurn[], now: number): number {
+  let sum = 0
+  for (const { turn } of turns) {
+    sum +=
+      turn.live && turn.startedAt !== null
+        ? activeMs(turn.startedAt, now, turn.waits, now)
+        : (turn.durationMs ?? 0)
+  }
+  return sum
 }
 
-/** "Worked for 1m 12s": the sum of the turns, waits left out. */
-function workedFor(turns: readonly ReplyTurn[]): string {
-  const ms = workedMs(turns)
+/** "Worked for 1m 12s", or "Worked" with no time. */
+function workedFor(ms: number): string {
   return ms > 0 ? `Worked for ${formatStepDuration(ms)}` : "Worked"
+}
+
+/**
+ * The work time that the header shows, which never goes down. The end event
+ * comes a little after the end, so the last live count can pass the final
+ * one, and the first turn of a reply can start after the thought that the
+ * count began at. The live count keeps the highest value it showed, and the
+ * final one is at least the whole seconds of it.
+ */
+function useRisingMs(ms: number, running: boolean): number {
+  const [high, setHigh] = React.useState(0)
+  const shown = running ? Math.max(ms, high) : Math.max(ms, wholeSeconds(high))
+  if (running && shown > high) setHigh(shown)
+  return shown
+}
+
+function wholeSeconds(ms: number): number {
+  return Math.floor(ms / 1000) * 1000
 }
 
 /**
@@ -270,12 +297,13 @@ const watchedLive = new Set<string>()
 /**
  * The first step of the reply and when it opened, for `watchedLive`. Not the
  * turn id: the page of a follow-up gives the turns of an earlier run ids of
- * their own, and each run of a thread counts its steps from 1.
+ * their own, and each run of a thread counts its steps from 1. Null for a
+ * step from before the service named its open time: such a run is not live.
  */
 function replyKey(turns: readonly ReplyTurn[]): string | null {
   const step = turns[0]?.turn.steps[0]
-  if (step === undefined) return null
-  return `${step.step}@${step.openedAt ?? step.startedAt ?? ""}`
+  if (step === undefined || step.openedAt === null) return null
+  return `${step.step}@${step.openedAt}`
 }
 
 /** True when this tab showed the reply while its run was live. */
@@ -402,6 +430,15 @@ export function AgentMessage({
   const open = toggled ?? (watched || failedStep !== undefined)
   const ended = reply !== null && !running
   const start = startOf(turns, thinkingSince)
+  // Before its first turn, the reply counts from the thought.
+  const workMs = useRisingMs(
+    turns.length > 0
+      ? workedMs(turns, now)
+      : start === null || !running
+        ? 0
+        : now - start,
+    running,
+  )
   // The status line shows for the whole of a live reply, from its first
   // frame, so it never blinks out and back between two turns. A reply with
   // no work that the owner watched keeps it at the end, so the answer under
@@ -412,20 +449,14 @@ export function AgentMessage({
       : running
         ? {
             kind: "live",
-            // Before its first turn, the reply counts from the thought.
-            ms:
-              turns.length > 0
-                ? workedMs(turns)
-                : start === null
-                  ? 0
-                  : now - start,
+            ms: workMs,
             now: nowText(slot.live, outline.folder),
           }
         : rows.length > 0
           ? {
               kind: "ended",
               text: [
-                workedFor(turns),
+                workedFor(workMs),
                 count(
                   rows.filter((r) => r.kind !== "chapter").length,
                   "step",
@@ -437,7 +468,7 @@ export function AgentMessage({
                 .join(" · "),
             }
           : watched
-            ? { kind: "ended", text: workedFor(turns) }
+            ? { kind: "ended", text: workedFor(workMs) }
             : null
   const clamp = ended && (receipt != null || outline.chapters !== null)
   const replyText =
@@ -449,7 +480,12 @@ export function AgentMessage({
   return (
     <Message from="assistant" data-slot="agent-message" className="group/turn">
       {head !== null && (
-        <ChainOfThought open={open} onOpenChange={setToggled}>
+        <ChainOfThought
+          open={open}
+          onOpenChange={setToggled}
+          // A line with no work under it opens nothing.
+          disabled={rows.length === 0}
+        >
           <WorkHeader head={head} opens={rows.length > 0} />
           {rows.length > 0 && (
             <ChainOfThoughtContent className="pt-2 pb-0">
