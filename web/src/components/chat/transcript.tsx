@@ -317,26 +317,29 @@ function useCardFloor(
       node.style.minHeight = px === 0 ? "" : `max(100%, ${px}px)`
     }
     const measure = () => {
-      // The lowest edge of the messages. The scroller keeps an empty marker
-      // after them, so the last child is not always the last message.
+      // The lowest edge of the messages. The scroller keeps a spacer after
+      // them, and gives it a height when it anchors a message to the top, so
+      // the last child is not always the last message.
       const top = node.getBoundingClientRect().top
       let end = top
       for (const child of node.children) {
+        if (child.hasAttribute("data-message-scroller-spacer")) continue
         end = Math.max(end, child.getBoundingClientRect().bottom)
       }
       natural = Math.ceil(end - top + pad)
       bottom = top - view.getBoundingClientRect().top + view.scrollTop + natural
     }
     const check = () => {
-      measure()
       const height = view.clientHeight
       const resized = height !== viewHeight
       viewHeight = height
+      // With no card and no floor, nothing reads the rows.
+      if (!track.current && floor === 0) return
+      measure()
       if (track.current) {
         if (natural !== floor) set(natural)
         return
       }
-      if (floor === 0) return
       if (natural >= floor) return set(0)
       // The first change after the card went is the card itself.
       if (since === null) {

@@ -139,6 +139,16 @@ describe("reduceSessionView", () => {
       const view = play([...asked, frame({ type: "live" }), answer])
       expect(stateOf(view)).toBe("running")
     })
+
+    test("a reconnect that replays the answer, the run waits", () => {
+      const view = play([
+        ...asked,
+        frame({ type: "live" }),
+        answer,
+        frame({ type: "live" }),
+      ])
+      expect(stateOf(view)).toBe("waiting")
+    })
   })
 
   // Bug: a Bash call showed an empty bar while the model wrote its command
