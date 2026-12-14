@@ -11,12 +11,14 @@ import {
   useSuspenseQueries,
   useSuspenseQuery,
 } from "@tanstack/react-query"
+import * as React from "react"
 
 import { ApiRequestError, api } from "./client"
 import { keys } from "./keys"
 import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
 import { readEndedRun } from "./session-source"
+import { rowEnded } from "./transcript"
 
 import type {
   ModelPickResponse,
@@ -596,6 +598,41 @@ export function useRun(runId: string | undefined) {
 
 export function useSuspenseRun(runId: string) {
   return useSuspenseQuery(runQuery(runId))
+}
+
+// The waits between the reads of a run row that lags its stream: each
+// second for the first 10s, then each 5s, and no read after about 2m.
+const rowWaitMs = (attempt: number) => (attempt < 10 ? 1_000 : 5_000)
+const rowAttempts = 32
+
+/**
+ * Loads the run row again until it has the end that the stream already has.
+ * The run view shows a failure only once the row has it (runStateOf), as
+ * only the row holds the failed step and the cause. The host can write the
+ * row a moment after the end frame. The reads stop when the row ends, when
+ * the run is gone (404), or after about 2m.
+ */
+export function useRowEnd(runId: string, streamEnded: boolean): void {
+  const client = useQueryClient()
+  const run = useRun(runId)
+  const state = run.data?.run.state
+  const ended = state !== undefined && rowEnded(state)
+  const gone = run.error instanceof ApiRequestError && run.error.status === 404
+  React.useEffect(() => {
+    if (!streamEnded || ended || gone) return
+    let attempt = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const next = () => {
+      if (attempt >= rowAttempts) return
+      timer = setTimeout(() => {
+        void refresh(client, keys.run(runId))
+        next()
+      }, rowWaitMs(attempt))
+      attempt += 1
+    }
+    next()
+    return () => clearTimeout(timer)
+  }, [streamEnded, ended, gone, client, runId])
 }
 
 /**

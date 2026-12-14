@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useMatchRoute, useNavigate } from "@tanstack/react-router"
+import { useMatchRoute, useNavigate, useRouter } from "@tanstack/react-router"
 import * as React from "react"
 
 import { PULL_REQUEST_CARD } from "./pull-request-card"
@@ -16,6 +16,7 @@ import {
   useRetryRun,
   type SentMessage,
 } from "@/api/queries"
+import { warmChatSession } from "@/api/sse"
 import {
   ApprovalControlsContext,
   type ApprovalDecision,
@@ -100,6 +101,7 @@ export function RunControlsProvider({
   children: React.ReactNode
 }) {
   const navigate = useNavigate()
+  const router = useRouter()
   const matchRoute = useMatchRoute()
   const client = useQueryClient()
   const answer = useAnswerApproval(runId)
@@ -165,6 +167,9 @@ export function RunControlsProvider({
 
   const { mutate: sendAnswer, isPending: answerPending } = answer
   const { mutate: sendRetry, isPending: retryPending } = retry
+  // A retry from the start waits for the stream of its new thread before the
+  // page moves, and its button stays busy until then.
+  const [opening, setOpening] = React.useState<RetryFrom | null>(null)
   const controls: RunControls = {
     draft,
     setDraft,
@@ -192,21 +197,39 @@ export function RunControlsProvider({
             message: answer.error.message,
           }
         : null,
-    retry(from) {
-      if (retryPending) return
+    retry(retryFrom) {
+      if (retryPending || opening !== null) return
       sendRetry(
-        { from },
+        { from: retryFrom },
         {
-          // The retry is in the same thread, so the link stays the same.
-          onSuccess: ({ run }) =>
-            void navigate({
+          // A retry from a step is in the same thread, and its page shares
+          // the stream of the thread with this page. A retry from the start
+          // is a new thread: its stream opens here, so its page shows the run
+          // in its first frame and not the skeleton.
+          onSuccess: async ({ run }) => {
+            if (run.chain !== chain) {
+              const from = router.state.location.pathname
+              setOpening(retryFrom)
+              await client.ensureQueryData(runQuery(run.chain)).catch(() => {})
+              await warmChatSession(client, run.chain, run.id)
+              // The owner went to another page in the meantime, which wins.
+              // A new hash or search on this page does not count.
+              if (router.state.location.pathname !== from) {
+                setOpening(null)
+                return
+              }
+            }
+            // The button stays busy until the page moves, so a second click
+            // cannot start a second thread.
+            await navigate({
               to: "/threads/$threadId",
               params: { threadId: run.chain },
-            }),
+            }).finally(() => setOpening(null))
+          },
         },
       )
     },
-    retrying: retry.isPending ? (retry.variables?.from ?? null) : null,
+    retrying: retry.isPending ? (retry.variables?.from ?? null) : opening,
     retryError: retry.isError ? retry.error.message : null,
     followUp(message, onEdit) {
       if (followingUp || failed !== undefined) return
