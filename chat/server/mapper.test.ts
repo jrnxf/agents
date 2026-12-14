@@ -5,6 +5,7 @@ import { join } from "node:path"
 import {
   createEventMapper,
   initialMapperState,
+  fieldReader,
   type MapperState,
 } from "./mapper"
 
@@ -620,6 +621,60 @@ test("a stream from the sandbox gives no tokens, no cost and no plan sample", ()
   expect(ofType(events, "rate_limit.sample")).toEqual([])
   expect(results(events).map((e) => e.totalCostUsd)).toEqual([null])
   expect(results(events).map((e) => e.usage.outputTokens)).toEqual([0])
+})
+
+// Bug: a Bash call showed an empty bar while the model wrote its command,
+// as the mapper dropped the partial input (live run stability, rule 1).
+describe("the command of a Bash call while the model writes it", () => {
+  const mapper = createEventMapper({ now: () => 0 })
+  const events = load("sandbox-builtins").flatMap((message) =>
+    mapper.map(message),
+  )
+
+  test("its deltas join to the command of the input, and no other call sends one", () => {
+    const bash = starts(events).filter(
+      (e) => e.toolName === "Bash" && e.parentToolUseId === undefined,
+    )
+    expect(bash.length).toBeGreaterThan(0)
+    for (const start of bash) {
+      const deltas = ofType(events, "command.delta").filter(
+        (d) => d.step === start.step,
+      )
+      const input = ofType(events, "tool.input").find(
+        (e) => e.step === start.step,
+      )
+      expect(deltas.length).toBeGreaterThan(1)
+      expect(deltas.map((d) => d.text).join("")).toBe(
+        String(input?.input.command),
+      )
+      // Each delta says where it starts, so a client that missed one can tell.
+      let at = 0
+      for (const delta of deltas) {
+        expect(delta.at).toBe(at)
+        at += delta.text.length
+      }
+    }
+    const steps = new Set(bash.map((e) => e.step))
+    expect(
+      ofType(events, "command.delta").filter((d) => !steps.has(d.step)),
+    ).toEqual([])
+  })
+
+  test("one character at a time, the command comes whole, with no half of an escape or a pair", () => {
+    const command = 'printf "a\\tb" \u0001é\n echo \\ done 😀'
+    const plain = JSON.stringify({ description: "x, y", timeout: 5, command })
+    for (const json of [plain, plain.replace("😀", "\\ud83d\\ude00")]) {
+      const read = fieldReader("command")
+      // One UTF-16 unit at a time, so a pair also comes in two chunks.
+      const texts = json.split("").flatMap((unit) => read(unit) || [])
+      expect(texts.join("")).toBe(command)
+      // With the u flag a pair is one character, so only a half matches.
+      expect(texts.filter((text) => /\p{Cs}/u.test(text))).toEqual([])
+    }
+    // A field inside an object before it is not the field.
+    const nested = fieldReader("command")
+    expect(nested('{"a": {"command": "x"}, "command": "y"}')).toBe("y")
+  })
 })
 
 // Bug: the mapper dropped each frame of a subagent, so the run page showed

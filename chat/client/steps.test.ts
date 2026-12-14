@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test"
 
 import { LIVE_OUTPUT_CHARS, type StreamStep } from "./run-stream"
-import { commandLine, diffView, terminalView } from "./steps"
+import {
+  commandLine,
+  diffView,
+  partialCommandLine,
+  terminalView,
+} from "./steps"
 
 // A long output as the block reads it: the first 10 000 and the last 20 000
 // characters, with the cut line between them.
@@ -19,6 +24,8 @@ function tool(over: Partial<StreamStep> = {}): StreamStep {
     parentToolUseId: null,
     text: "",
     input: { command: "bun test" },
+    partialCommand: null,
+    commandShownAt: null,
     output: null,
     format: "terminal",
     liveOutput: null,
@@ -115,6 +122,26 @@ describe("terminalView", () => {
       "cat > seed.sh <<'EOF' …",
     )
     expect(commandLine("bun test")).toBe("bun test")
+  })
+
+  // Bug: the text of a command that streams must only grow. A `cd` in
+  // front showed, then went away when its `&&` came, and the line jumped.
+  test("a command that streams shows a growing prefix of its final line", () => {
+    for (const command of [
+      "cd /work/repo && cd src; bun test",
+      'cd "a;b & c" && ls',
+      "cat > seed.sh <<'EOF'\nset -eu\nEOF",
+    ]) {
+      const final = commandLine(command)
+      let shown = ""
+      for (let end = 0; end <= command.length; end++) {
+        const line = partialCommandLine(command.slice(0, end))
+        expect(line.startsWith(shown)).toBe(true)
+        expect(final.startsWith(line)).toBe(true)
+        shown = line
+      }
+      expect(shown).toBe(final)
+    }
   })
 })
 

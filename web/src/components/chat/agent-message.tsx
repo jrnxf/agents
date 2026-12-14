@@ -16,6 +16,7 @@ import {
   type OutlineTask,
   type ReplyTurn,
   type Turn,
+  writesUnseen,
 } from "@jrnxf/agents/chat/client"
 import { useThrottledValue } from "@tanstack/react-pacer"
 import {
@@ -809,16 +810,27 @@ function useLiveRows({
   const [prev, setPrev] = React.useState<SlotPick>(null)
   const now = Math.max(clock + offset, serviceNow)
   const newest = slotSection(outline)
+  // A Bash call whose command has no text yet is not live work: the model
+  // still thinks, so the call neither takes the slot nor pins.
   const calls = (newest?.entries ?? []).flatMap((e) =>
-    e.kind === "call" && !cards.has(e.call.step.step) ? [e.call] : [],
+    e.kind === "call" &&
+    !cards.has(e.call.step.step) &&
+    !writesUnseen(e.call.step)
+      ? [e.call]
+      : [],
   )
   const thought = (newest?.entries ?? []).findLast(
     (e) => e.kind === "thinking" && e.step.status === "running",
   )
+  // Such a call counts as thinking here too, so the slot does not depend on
+  // the caller to say so in `between`.
+  const writing = (newest?.entries ?? []).some(
+    (e) => e.kind === "call" && writesUnseen(e.call.step),
+  )
   const thinking =
     thought?.kind === "thinking"
       ? { since: since ?? thought.step.openedAt }
-      : between
+      : between || writing
         ? { since }
         : null
   const slot = live ? pickSlot({ calls, thinking, prev, now }) : null
@@ -829,7 +841,9 @@ function useLiveRows({
     live
       ? outline.sections.flatMap((s) =>
           s.entries.flatMap((e) =>
-            e.kind === "call" && callPhase(e.call.step) !== "finished"
+            e.kind === "call" &&
+            callPhase(e.call.step) !== "finished" &&
+            !writesUnseen(e.call.step)
               ? [[e.call.step.step, rowWindow(e.call).from] as const]
               : [],
           ),
@@ -916,6 +930,7 @@ function LiveSlot({
           key={activity.call.group.id}
           call={activity.call}
           context={context}
+          wide
         />
       )}
     </div>
@@ -1111,10 +1126,12 @@ function CallRow({
   call,
   context,
   after,
+  wide,
 }: {
   call: OutlineCall
   context: Context
   after?: React.ReactNode
+  wide?: boolean
 }) {
   const failed = isFailed(call, context)
   const atCall = failed ? context.failure?.call(call.step) : null
@@ -1142,6 +1159,7 @@ function CallRow({
             : (look.note ?? waited)
         }
         after={after}
+        wide={wide}
       />
       {atCall?.below}
       {call.step.approval?.id != null && (
@@ -1159,9 +1177,12 @@ function CallRow({
 function PinnedCall({
   call,
   context,
+  wide,
 }: {
   call: OutlineCall
   context: Context
+  /** The live slot: the line keeps its time and chevron at the right edge. */
+  wide?: boolean
 }) {
   const anchorRef = useAnchorRef(
     context.registerAnchor,
@@ -1189,6 +1210,7 @@ function PinnedCall({
       <CallRow
         call={call}
         context={context}
+        wide={wide}
         after={
           phase === "running" && step.callStartedAt !== null ? (
             <span className="text-live num">
@@ -1204,6 +1226,7 @@ function PinnedCall({
     <CallRow
       call={call}
       context={context}
+      wide={wide}
       after={
         ms >= 1000 ? (
           <TimeBar ms={ms} longestMs={context.longestMs} />

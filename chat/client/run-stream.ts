@@ -7,6 +7,7 @@
 import {
   fromSdkName,
   type ApiClock,
+  type ApiCommandDelta,
   type ApiLogged,
   type ApiOutputFormat,
   type ApiRunDelta,
@@ -25,6 +26,7 @@ import {
   type StoredEvent,
   type TokenCounts,
 } from "../protocol"
+import { partialCommandLine } from "./steps"
 
 /* ------------------------------------------------------------------
    The run stream: state
@@ -49,6 +51,19 @@ export type StreamStep = {
   text: string
   /** The input of a tool call. Null until `tool.input` arrives. */
   input: ApiJsonObject | null
+  /**
+   * The command of a Bash call so far, while the model writes it: the
+   * `command.delta` frames joined. Null before the first one. `input` holds
+   * the whole command once it comes.
+   */
+  partialCommand: string | null
+  /**
+   * When the command of a Bash call first had text to show while the model
+   * wrote it (`partialCommandLine`), on the clock of the service. The row
+   * of the call counts its reveal and its display time from here. Null
+   * until then, and when no delta came.
+   */
+  commandShownAt: number | null
   /** The text of the tool result. Null until the tool returns. */
   output: string | null
   /**
@@ -331,6 +346,7 @@ export type RunStreamData =
   | StoredFrame
   | ApiRunDelta
   | ApiToolOutput
+  | ApiCommandDelta
   | ApiRunEnd
   | ApiClock
 
@@ -342,7 +358,10 @@ export type RunStreamFrame = {
   event: string
   id?: number
   data: RunStreamData
-  /** The browser clock when the frame came, in milliseconds. Only the clock frame uses it. */
+  /**
+   * The browser clock when the frame came, in milliseconds. The clock frame
+   * reads it, and a command delta, which has no time of the service.
+   */
   at?: number
 }
 
@@ -418,6 +437,8 @@ function newStep(
     parentToolUseId: null,
     text: "",
     input: null,
+    partialCommand: null,
+    commandShownAt: null,
     output: null,
     format: null,
     liveOutput: null,
@@ -912,6 +933,33 @@ function applyToolOutput(view: RunView, frame: ApiToolOutput): RunView {
   })
 }
 
+function applyCommandDelta(
+  view: RunView,
+  frame: ApiCommandDelta,
+  receivedAt: number | undefined,
+): RunView {
+  const index = indexOfStep(view.steps, frame.step, frame.toolUseId)
+  const step = view.steps[index]
+  if (step === undefined || step.kind !== "tool") return view
+  // The input holds the whole command, so a late delta adds nothing.
+  if (step.status !== "running" || step.input !== null) return view
+  // A client that joined, or connected again, while the model wrote the
+  // command misses its start. It shows none of it then, not a wrong part,
+  // and waits for the input.
+  const before = step.partialCommand ?? ""
+  if (frame.at !== before.length) return view
+  const command = before + frame.text
+  // A delta has no time of the service: the time it came stands in for it.
+  const shows =
+    step.commandShownAt === null &&
+    receivedAt !== undefined &&
+    partialCommandLine(command) !== ""
+  return patchStep(view, index, {
+    partialCommand: command,
+    ...(shows ? { commandShownAt: receivedAt + view.clockOffsetMs } : {}),
+  })
+}
+
 // A delta has no seq. The type check narrows by literal, which a union of two
 // literals in one member does not do, so a guard states it.
 function isDelta(data: StoredFrame | ApiRunDelta): data is ApiRunDelta {
@@ -942,6 +990,9 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
     return { ...view, steps, state: data.state, ended: true, openStep: null }
   }
   if (data.type === "tool.output") return applyToolOutput(view, data)
+  if (data.type === "command.delta") {
+    return applyCommandDelta(view, data, frame.at)
+  }
   if (isDelta(data)) return applyDelta(view, data)
   if (data.seq <= view.lastSeq) return view
   // When the event happened, on the clock of the service. The time the frame

@@ -3,6 +3,7 @@ import {
   contextTokens,
   itemIdOfStep,
   toolArgument,
+  writesUnseen,
   type ApprovalCardState,
   type Connection,
   type RunView as RunStream,
@@ -490,12 +491,20 @@ function RunViewInner({
     !followUp &&
     state !== "queued" &&
     (start !== null || link !== null || offer !== null)
-  // The line that says the agent works, between two steps of a live run.
+  // The line that says the agent works, between two steps of a live run. A
+  // Bash call whose command has no text to show yet still counts as
+  // thinking.
   const working = state === "running" && !view.ended
-  const thinking = working && view.openStep === null
+  const writing = view.steps.find(
+    (s) => s.step === view.openStep && writesUnseen(s),
+  )
+  const thinking = working && (view.openStep === null || writing !== undefined)
   // The thought of the run starts when its work stops. A thinking step keeps
-  // that time, so the count does not start again when the step opens.
-  const thinkingSince = working ? idleSince(view) : null
+  // that time, so the count does not start again when the step opens. Nor
+  // does a call whose command has no text yet.
+  const thinkingSince = working
+    ? idleSince({ ...view, steps: view.steps.filter((s) => s !== writing) })
+    : null
 
   // The review of the changed files of a call opens in a dialog over the
   // chat. The last review stays in place while the dialog fades out.

@@ -37,6 +37,8 @@ function step(n: number, over: Partial<StreamStep> = {}): StreamStep {
     parentToolUseId: null,
     text: "",
     input: null,
+    partialCommand: null,
+    commandShownAt: null,
     output: null,
     format: null,
     liveOutput: null,

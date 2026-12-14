@@ -9,8 +9,18 @@ import { describe, expect, test } from "bun:test"
 import { pickSlot, type SlotPick } from "./live-slot"
 import { FLIP_BACK_HOLD_MS, MIN_DISPLAY_MS } from "./live-timing"
 
-/** A call as it stands at time `t`: running until `end`, then done. */
-type Call = { step: number; open: number; end: number }
+/**
+ * A call as it stands at time `t`: running until `end`, then done. Its input
+ * comes at `input` (else at `open`), and its command first shows text at
+ * `shown` (else never by a delta).
+ */
+type Call = {
+  step: number
+  open: number
+  end: number
+  input?: number
+  shown?: number
+}
 
 function callAt(call: Call, t: number): StreamStep {
   const done = t >= call.end
@@ -23,6 +33,8 @@ function callAt(call: Call, t: number): StreamStep {
     parentToolUseId: null,
     text: "",
     input: { command: "ls" },
+    partialCommand: null,
+    commandShownAt: call.shown ?? null,
     output: done ? "ok" : null,
     format: null,
     liveOutput: null,
@@ -32,7 +44,7 @@ function callAt(call: Call, t: number): StreamStep {
     startedAt: call.open,
     turn: call.step,
     openedAt: call.open,
-    inputAt: call.open,
+    inputAt: call.input ?? call.open,
     callStartedAt: call.open,
     resultAt: done ? call.end : null,
     usageAt: null,
@@ -130,6 +142,15 @@ describe("the live slot", () => {
     const end = frames.find((f) => f.t >= call.end)
     expect(end?.counted).toBe(1)
     expect(showsCall(end?.pick ?? null, 1)).toBe(true)
+  })
+
+  test("a Bash row shows from its input when the first delta comes late", () => {
+    // The browser got the first delta after the whole input: the stamp on
+    // the delta must not hold the row back.
+    const call = { step: 1, open: 0, input: 400, shown: 2000, end: 5000 }
+    const frames = play([call], () => null, 3000)
+    const first = frames.find((f) => showsCall(f.pick, 1))
+    expect(first?.t).toBe(400)
   })
 
   test("a short thought between two calls does not flash Thinking", () => {
