@@ -1,0 +1,419 @@
+import { expect, test, type Page } from "@playwright/test"
+
+import { liveRunInput } from "../scripts/fake-service"
+
+// The guard of the stop and the retry (docs/specs/live-run-stability). A
+// failure, a retry or a queued steer changes the run page in place: no frame
+// with a blank transcript, no pinned bar over the buttons it stands for, no
+// scroll that falls to the top and climbs back, and no layout shift that the
+// owner did not cause. Each bug lived for one or two frames (17-33ms), so a
+// screenshot almost never catches one. The watcher is the one of
+// e2e/live-states.spec.ts: a MutationObserver marks the page as changed, and
+// the next animation frame reads it, so each entry is a painted frame.
+//
+// The bugs it guards: the transcript blanks or jumps to the top when a run
+// fails or a retry opens, a pinned bar pops over the composer while its
+// buttons show, and a queued steer grows the composer and shrinks it with no
+// click.
+// Value score (docs/testing.md): 70. The failure and the retry are the paths
+// where an owner acts on a broken run. No unit test sees a painted frame, and
+// e2e/live-states.spec.ts plays no failure, retry or steer.
+
+// The global setup publishes the address of the service (e2e/support).
+const baseURL = process.env.E2E_BASE_URL
+test.use({ baseURL })
+
+const origin = new URL(baseURL ?? "http://127.0.0.1").origin
+
+// A short window, so the work of the failed run is taller than the
+// transcript and the scroll must follow it.
+test.use({ viewport: { width: 1280, height: 460 } })
+
+// The layout shift that the owner did not cause, as a sum. One shift of the
+// composer was 0.011 to 0.017. A text that grows by a pixel is about 0.0001.
+const shiftLimit = 0.001
+
+/** One painted frame of the run page. */
+type Frame = {
+  /** The time of the frame, from requestAnimationFrame. */
+  at: number
+  path: string
+  /** The visible run views. */
+  views: number
+  /** data-run-state of the visible run view. */
+  state: string | null
+  /** The visible text of the transcript. */
+  text: number
+  /** The visible call rows of the transcript. */
+  steps: number
+  /** The retry button of the transcript shows in the frame of the scroll. */
+  retryInView: boolean
+  /** The retry button of the transcript is in the page, in view or not. */
+  retry: boolean
+  bar: boolean
+  scrollTop: number | null
+  /** How far the scroll is from the end. */
+  gap: number | null
+  /** How far the transcript can scroll. */
+  room: number | null
+}
+
+type Shift = { at: number; value: number; input: boolean; nodes: string }
+type Recorded = {
+  frames: Frame[]
+  shifts: Shift[]
+  marks: Record<string, number>
+}
+
+// Runs in the page before its own scripts. The page gets only the source of
+// this function, so its helpers live inside it.
+function watchPage(): void {
+  const frames: Frame[] = []
+  const shifts: Shift[] = []
+  const marks: Record<string, number> = {}
+  Reflect.set(window, "pageLog", { frames, shifts, marks })
+  let changed = true
+  let last = ""
+  // What a person can see: not hidden, and not in a panel that closes, which
+  // counts as gone from the frame its close starts.
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- see above
+  const visible = (element: Element) =>
+    element.checkVisibility({ visibilityProperty: true }) &&
+    element.closest("[data-slot=collapsible-content][data-closed]") === null
+  const read = (at: number): Frame => {
+    const views = [
+      ...document.querySelectorAll<HTMLElement>("[data-slot=run-view]"),
+    ].filter((view) => visible(view))
+    const view = views[0]
+    const transcript = view?.querySelector('[aria-label="Run transcript"]')
+    const scroller = transcript?.closest<HTMLElement>(
+      "[data-slot=message-scroller-viewport]",
+    )
+    let text = 0
+    if (transcript != null) {
+      const walker = document.createTreeWalker(transcript, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node !== null;) {
+        const parent = node.parentElement
+        if (parent !== null && visible(parent)) {
+          text += (node.textContent ?? "").trim().length
+        }
+        node = walker.nextNode()
+      }
+    }
+    const steps = [
+      ...(transcript?.querySelectorAll("[data-slot=step]") ?? []),
+    ].filter((step) => visible(step)).length
+    const retry = [...(transcript?.querySelectorAll("button") ?? [])].find(
+      (button) =>
+        visible(button) &&
+        (button.textContent ?? "").trim().startsWith("Retry from"),
+    )
+    let retryInView = false
+    if (retry !== undefined && scroller != null) {
+      const box = retry.getBoundingClientRect()
+      const frame = scroller.getBoundingClientRect()
+      retryInView = box.top >= frame.top && box.bottom <= frame.bottom
+    }
+    const bar = [...document.querySelectorAll("[data-slot=pinned-bar]")].some(
+      (element) => visible(element),
+    )
+    return {
+      at,
+      path: location.pathname,
+      views: views.length,
+      state: view?.dataset.runState ?? null,
+      text,
+      steps,
+      retryInView,
+      retry: retry !== undefined,
+      bar,
+      scrollTop: scroller == null ? null : Math.round(scroller.scrollTop),
+      gap:
+        scroller == null
+          ? null
+          : Math.round(
+              scroller.scrollHeight -
+                scroller.scrollTop -
+                scroller.clientHeight,
+            ),
+      room:
+        scroller == null ? null : scroller.scrollHeight - scroller.clientHeight,
+    }
+  }
+  const tick = (at: number) => {
+    if (changed && document.body !== null) {
+      changed = false
+      const frame = read(at)
+      const key = JSON.stringify({ ...frame, at: 0 })
+      if (key !== last) {
+        last = key
+        frames.push(frame)
+      }
+    }
+    requestAnimationFrame(tick)
+  }
+  new MutationObserver(() => {
+    changed = true
+  }).observe(document, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+  })
+  // A scroll changes no node, so it marks the page as changed too.
+  document.addEventListener(
+    "scroll",
+    () => {
+      changed = true
+    },
+    { capture: true, passive: true },
+  )
+  requestAnimationFrame(tick)
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      const shift = entry as PerformanceEntry & {
+        value: number
+        hadRecentInput: boolean
+        sources?: { node?: Node | null }[]
+      }
+      shifts.push({
+        at: shift.startTime,
+        value: shift.value,
+        input: shift.hadRecentInput,
+        nodes: (shift.sources ?? [])
+          .map((source) => {
+            const node = source.node
+            if (!(node instanceof Element)) return node?.nodeName ?? "?"
+            return node.getAttribute("data-slot") ?? node.nodeName
+          })
+          .join(", "),
+      })
+    }
+  }).observe({ type: "layout-shift", buffered: true })
+}
+
+async function mark(page: Page, name: string): Promise<void> {
+  await page.evaluate((key) => {
+    const log = Reflect.get(window, "pageLog") as Recorded
+    log.marks[key] = performance.now()
+  }, name)
+}
+
+async function recorded(page: Page): Promise<Recorded> {
+  return page.evaluate(() => Reflect.get(window, "pageLog") as Recorded)
+}
+
+async function startRun(
+  page: Page,
+  agentId: string,
+  input?: string,
+): Promise<string> {
+  // The service accepts a state change only with its own Origin.
+  const response = await page.request.post("/api/runs", {
+    data: input === undefined ? { agentId } : { agentId, input },
+    headers: { origin },
+  })
+  expect(response.status()).toBe(201)
+  const { run } = (await response.json()) as { run: { id: string } }
+  return run.id
+}
+
+const ms = (value: number) => `${Math.round(value)}ms`
+
+/** The frames in which the pinned bar shows while its buttons show too. */
+function barOverTarget(frames: readonly Frame[], zero: number): string[] {
+  return frames
+    .filter((frame) => frame.bar && frame.retryInView)
+    .map((frame) => `at ${ms(frame.at - zero)}, the bar shows over the retry`)
+}
+
+/** The frames with no run view, or with no visible transcript. */
+function blankFrames(frames: readonly Frame[], zero: number): string[] {
+  return frames
+    .filter((frame) => frame.views === 0 || frame.text === 0)
+    .map(
+      (frame) =>
+        `at ${ms(frame.at - zero)}, ${frame.views === 0 ? "no run view" : "a blank transcript"} on ${frame.path}`,
+    )
+}
+
+/**
+ * A scroll that falls to the top of a transcript taller than its frame and
+ * climbs back: the owner sees the top for a frame, then the end again. A
+ * scroll that was at the top all along and follows a taller transcript does
+ * not count.
+ */
+function scrollResets(frames: readonly Frame[], zero: number): string[] {
+  const found: string[] = []
+  let down = false
+  for (const [index, frame] of frames.entries()) {
+    if (frame.scrollTop === null) continue
+    if (frame.scrollTop > 0) {
+      down = true
+      continue
+    }
+    const fell = down && (frame.room ?? 0) > 1
+    down = false
+    if (!fell) continue
+    const back = frames
+      .slice(index + 1)
+      .find((next) => next.scrollTop !== null && next.scrollTop > 0)
+    if (back === undefined) continue
+    found.push(
+      `at ${ms(frame.at - zero)}, the scroll fell to the top, ${frame.gap}px from the end, and went to ${back.scrollTop} at ${ms(back.at - zero)}`,
+    )
+  }
+  return found
+}
+
+/** The layout shifts that the owner did not cause, from `from` on. */
+function quietShifts(
+  shifts: readonly Shift[],
+  from: number,
+  to = Infinity,
+): Shift[] {
+  return shifts.filter(
+    (shift) => !shift.input && shift.at >= from && shift.at < to,
+  )
+}
+
+function sum(shifts: readonly Shift[]): number {
+  return shifts.reduce((total, shift) => total + shift.value, 0)
+}
+
+/** Opens a new run of failing-tool and waits for its failure to show. */
+async function failedRun(page: Page): Promise<string> {
+  await page.addInitScript(watchPage)
+  const runId = await startRun(page, "failing-tool")
+  await page.goto(`/runs/${runId}`)
+  await expect(page.locator("[data-slot=run-view]")).toHaveAttribute(
+    "data-run-state",
+    "failed",
+  )
+  await expect(
+    page.getByRole("button", { name: "Retry from step 4" }).first(),
+  ).toBeVisible()
+  return runId
+}
+
+test("a failure shows in place, at the end of the transcript", async ({
+  page,
+}) => {
+  await failedRun(page)
+  // The scroll has time to settle, and a late bar time to show.
+  await page.waitForTimeout(1000)
+  const { frames, shifts } = await recorded(page)
+  const start = frames.findIndex((frame) => frame.state === "failed")
+  expect(start).toBeGreaterThan(-1)
+  const failed = frames.slice(start)
+  const zero = failed[0]?.at ?? 0
+
+  await test.step("the pinned bar shows over the retry", () => {
+    expect.soft(barOverTarget(failed, zero)).toEqual([])
+  })
+  await test.step("a frame of the failed run has no work", () => {
+    expect
+      .soft(
+        failed
+          .filter((frame) => frame.steps === 0 || frame.text === 0)
+          .map((frame) => `at ${ms(frame.at - zero)}, the work is gone`),
+      )
+      .toEqual([])
+  })
+  await test.step("the retry shows away from the end", () => {
+    // The failure adds the work and the retry at the end, and the scroll
+    // follows the end. The retry must land at the end in the frame it shows.
+    const first = failed.find((frame) => frame.retry)
+    expect.soft(first?.gap ?? 0).toBeLessThanOrEqual(1)
+  })
+  await test.step("the scroll goes to the top and back", () => {
+    expect.soft(scrollResets(frames, zero)).toEqual([])
+  })
+  await test.step("the layout shifts with no input", () => {
+    const quiet = quietShifts(shifts, frames[0]?.at ?? 0)
+    expect.soft(sum(quiet), JSON.stringify(quiet)).toBeLessThan(shiftLimit)
+  })
+})
+
+for (const retry of [
+  { from: "step 4", button: "Retry from step 4" },
+  { from: "the start", button: "Retry from the start" },
+]) {
+  test(`a retry from ${retry.from} opens in place`, async ({ page }) => {
+    const runId = await failedRun(page)
+    await page.waitForTimeout(500)
+    // A stream that answers in 150ms, as on a phone. A page that opens a new
+    // stream for the retry shows its skeleton for that long, and on a fast
+    // machine for a frame at most.
+    await page.route("**/api/runs/*/events*", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      await route.continue()
+    })
+    await mark(page, "retry")
+    await page.getByRole("button", { name: retry.button }).first().click()
+    // A retry from step 4 is in the thread of the run, a retry from the
+    // start in a new thread.
+    await expect(page).not.toHaveURL(new RegExp(`/runs/${runId}$`))
+    await expect(page).toHaveURL(/\/threads\//)
+    const view = page.locator("[data-slot=run-view]:visible")
+    await expect(view).toHaveAttribute("data-run-state", /succeeded|failed/, {
+      timeout: 20_000,
+    })
+    // The new run must be the shown one: it ends after the click.
+    await page.waitForTimeout(1000)
+    const { frames, shifts, marks } = await recorded(page)
+    const clicked = marks.retry ?? 0
+    const after = frames.filter((frame) => frame.at >= clicked)
+    expect(after.some((frame) => frame.path.startsWith("/threads/"))).toBe(true)
+
+    await test.step("the pinned bar shows over the retry", () => {
+      expect.soft(barOverTarget(after, clicked)).toEqual([])
+    })
+    await test.step("a frame has no run view or a blank transcript", () => {
+      expect.soft(blankFrames(after, clicked)).toEqual([])
+    })
+    await test.step("the scroll goes to the top and back", () => {
+      expect.soft(scrollResets(after, clicked)).toEqual([])
+    })
+    await test.step("the layout shifts with no input", () => {
+      const quiet = quietShifts(shifts, clicked)
+      expect.soft(sum(quiet), JSON.stringify(quiet)).toBeLessThan(shiftLimit)
+    })
+  })
+}
+
+test("a queued steer leaves the transcript and the composer in place", async ({
+  page,
+}) => {
+  await page.addInitScript(watchPage)
+  const runId = await startRun(page, "echo", liveRunInput)
+  await page.goto(`/runs/${runId}`)
+  const view = page.locator("[data-slot=run-view]")
+  await expect(view).toHaveAttribute("data-run-state", "running")
+  // live-run thinks for about 2s, then runs its first command. A steer in
+  // that command waits for the next step, and the agent reads it with no
+  // click.
+  await expect(
+    page.getByLabel("Run transcript").locator("[data-slot=step]").first(),
+  ).toBeVisible()
+  const field = page.getByRole("textbox", { name: "Steer the run" })
+  await field.fill("Please also check the edge case.")
+  await mark(page, "steer")
+  await field.press("Enter")
+  const queued = page.locator("[data-slot=queued-steer]")
+  await expect(queued).toBeVisible()
+  // The agent reads the steer at its next step, and the queue goes with no
+  // click.
+  await expect(queued).toHaveCount(0)
+  await mark(page, "read")
+  await expect(view).not.toHaveAttribute("data-run-state", "running", {
+    timeout: 20_000,
+  })
+  const { frames, shifts, marks } = await recorded(page)
+  // The end of the run closes its work, which is the fold of another guard,
+  // so the window ends with the last live frame.
+  const end =
+    frames.findLast((frame) => frame.state === "running")?.at ?? Infinity
+  const quiet = quietShifts(shifts, marks.steer ?? 0, end)
+  expect(sum(quiet), JSON.stringify(quiet)).toBeLessThan(shiftLimit)
+})
