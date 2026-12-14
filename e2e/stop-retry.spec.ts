@@ -494,7 +494,7 @@ for (const viewport of [
   { width: 390, height: 480 },
   { width: 1280, height: 420 },
 ]) {
-  test(`a queued note leaves the pinned bar in reach at ${viewport.width}px`, async ({
+  test(`a queued note leaves the pinned bar and the Latest pill in reach at ${viewport.width}px`, async ({
     page,
   }) => {
     // The queue lies over the end of the transcript. It covered the pinned
@@ -535,6 +535,15 @@ for (const viewport of [
     const approve = cards.nth(0).getByRole("button", { name: "Approve" })
     await expect
       .poll(() => onTop(approve), { message: "the queue covers the buttons" })
+      .toBe(true)
+    // The buttons are away from the end, so the Latest pill shows in the
+    // fade, above the queue that lies over the end of the transcript.
+    const latest = page.getByRole("button", { name: "Latest" })
+    await expect(latest).toBeVisible()
+    await expect
+      .poll(() => onTop(latest), {
+        message: "the queue covers the Latest pill",
+      })
       .toBe(true)
   })
 }
