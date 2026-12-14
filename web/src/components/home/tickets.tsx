@@ -1156,44 +1156,54 @@ export function TicketsSection({ className }: { className?: string }) {
       (w) =>
         `#ticket-card-${w.item.replace("question:", "")}` === location.hash,
     ) ?? null
-  const [picked, setPicked] = React.useState<OpenItem | null>(hashed)
-  const [moved, setMoved] = React.useState(false)
+  // The thing whose dialog shows, and how it opened. One value, so each
+  // open says whether a click grew it out of its node, and a closed dialog
+  // holds no flag.
+  const [picked, setPicked] = React.useState<{
+    item: OpenItem
+    moved: boolean
+  } | null>(() => {
+    const item = hashed()
+    return item && { item, moved: false }
+  })
   // A thing that the owner answered waits no more, so its dialog goes. So
   // does the dialog of a node whose state changed, or that left the graph.
-  const shown =
+  const live =
     picked &&
     graphOf
-      .get(picked.list)
+      .get(picked.item.list)
       ?.columns.flat()
-      .some((node) => node.n === picked.n && openKey(node) === picked.item)
+      .some(
+        (node) =>
+          node.n === picked.item.n && openKey(node) === picked.item.item,
+      )
       ? picked
       : null
+  const shown = live?.item ?? null
   const close = () => setPicked(null)
   const toggle = (next: OpenItem, byPointer: boolean) => {
-    setMoved(byPointer && shown === null)
-    setPicked(shown && same(shown)(next) ? null : next)
+    setPicked(
+      shown && same(shown)(next)
+        ? null
+        : { item: next, moved: byPointer && shown === null },
+    )
   }
   // The arrow keys on an open dialog go to the next thing that waits. From a
   // node where nothing waits, they go to the first or the last one.
   const step = (by: 1 | -1) => {
     if (!shown || waiting.length === 0) return
     const at = waiting.findIndex(same(shown))
-    if (at === -1) {
-      setMoved(false)
-      setPicked(by === 1 ? (waiting[0] ?? null) : (waiting.at(-1) ?? null))
-      return
+    let next: OpenItem | undefined
+    if (at === -1) next = by === 1 ? waiting[0] : waiting.at(-1)
+    else if (waiting.length >= 2) {
+      next = waiting[(at + by + waiting.length) % waiting.length]
     }
-    if (waiting.length < 2) return
-    setMoved(false)
-    setPicked(waiting[(at + by + waiting.length) % waiting.length] ?? null)
+    if (next !== undefined) setPicked({ item: next, moved: false })
   }
   React.useEffect(() => {
     const onHash = () => {
       const next = hashed()
-      if (next) {
-        setMoved(false)
-        setPicked(next)
-      }
+      if (next) setPicked({ item: next, moved: false })
     }
     window.addEventListener("hashchange", onHash)
     return () => window.removeEventListener("hashchange", onHash)
@@ -1207,7 +1217,9 @@ export function TicketsSection({ className }: { className?: string }) {
       : `${open} open`
   const marks = new Set(nodes.map((node) => node.mark))
   return (
-    <OpenContext value={{ open: shown, moved, toggle, close, step }}>
+    <OpenContext
+      value={{ open: shown, moved: live?.moved ?? false, toggle, close, step }}
+    >
       <section ref={section} data-section="tickets" className={className}>
         <SectionLabel className={sectionLabel}>
           Tickets <span className="font-normal num">{count}</span>
