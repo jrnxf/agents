@@ -1,6 +1,6 @@
 import {
   bashView,
-  formatStepDuration,
+  formatDuration,
   isBuiltinStep,
   type StreamStep,
 } from "@jrnxf/agents/chat/client"
@@ -25,7 +25,7 @@ import {
   CodeBlockHeader,
   CodeBlockTitle,
 } from "@/components/ui/code-block"
-import { useElapsedMs } from "@/hooks/use-elapsed-ms"
+import { useElapsedSecs } from "@/hooks/use-elapsed-ms"
 
 export function toolIcon(tool: string) {
   if (tool === "Agent") return <BotIcon />
@@ -47,10 +47,10 @@ export function stepIcon(step: StreamStep) {
   return toolIcon(step.toolName ?? "tool")
 }
 
-/** The clock of a step that runs now. */
+/** The clock of a step that runs now, in whole seconds. */
 export function LiveDuration({ startedAt }: { startedAt: number | null }) {
-  const elapsed = useElapsedMs(startedAt)
-  return elapsed === null ? null : formatStepDuration(elapsed)
+  const secs = useElapsedSecs(startedAt)
+  return secs === null ? null : formatDuration(secs)
 }
 
 /* ------------------------------------------------------------------

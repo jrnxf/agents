@@ -26,6 +26,7 @@ import {
   type StoredEvent,
   type TokenCounts,
 } from "../protocol"
+import { partialCommandLine } from "./steps"
 
 /* ------------------------------------------------------------------
    The run stream: state
@@ -56,6 +57,13 @@ export type StreamStep = {
    * the whole command once it comes.
    */
   partialCommand: string | null
+  /**
+   * When the command of a Bash call first had text to show while the model
+   * wrote it (`partialCommandLine`), on the clock of the service. The row
+   * of the call counts its reveal and its display time from here. Null
+   * until then, and when no delta came.
+   */
+  commandShownAt: number | null
   /** The text of the tool result. Null until the tool returns. */
   output: string | null
   /**
@@ -225,8 +233,18 @@ export type RunView = {
   /** The step that gets the deltas now: started and not ended. */
   openStep: number | null
   result: RunResult | null
-  /** The running total of the session. An estimate. */
+  /**
+   * The running total of the session. An estimate. For a sandbox run it is
+   * the spend of the replies that ended, and it never goes down while the
+   * stream plays.
+   */
   totalCostUsd: number
+  /**
+   * The worst cost of the model requests that are open now, which the
+   * proxy holds against the spend cap. 0 between two requests, and for a run
+   * outside the sandbox.
+   */
+  heldUsd: number
   /** The messages that the owner steered in, in order. */
   steers: RunSteer[]
   /** The model requests that the proxy refused, in order. */
@@ -294,6 +312,7 @@ export function initialRunView(): RunView {
     openStep: null,
     result: null,
     totalCostUsd: 0,
+    heldUsd: 0,
     steers: [],
     refusals: [],
     networkChanges: [],
@@ -416,6 +435,7 @@ function newStep(
     text: "",
     input: null,
     partialCommand: null,
+    commandShownAt: null,
     output: null,
     format: null,
     liveOutput: null,
@@ -707,7 +727,12 @@ function applyStored(
       })
     }
     case "cost": {
-      let next: RunView = { ...view, totalCostUsd: event.totalCostUsd }
+      // The estimate of the SDK can sit under the spend that the model
+      // proxy reported, so the live figure keeps the higher one.
+      let next: RunView = {
+        ...view,
+        totalCostUsd: Math.max(view.totalCostUsd, event.totalCostUsd),
+      }
       for (const part of event.steps) {
         next = patchStep(next, indexOfStep(next.steps, part.step), {
           costUsd: part.costUsd,
@@ -726,7 +751,10 @@ function applyStored(
           totalCostUsd: event.totalCostUsd,
           usage: event.usage,
         },
-        totalCostUsd: event.totalCostUsd ?? view.totalCostUsd,
+        totalCostUsd: Math.max(
+          view.totalCostUsd,
+          event.totalCostUsd ?? view.totalCostUsd,
+        ),
         state: event.status === "deferred" ? "waiting" : view.state,
         ...(at === null
           ? {}
@@ -817,9 +845,18 @@ function applyStored(
       return { ...view, refusals: [...view.refusals, refusal] }
     }
     case "model.spend":
-      // The cost of a run in the sandbox, from the records of its model
-      // proxy and the replies that are still open.
-      return { ...view, totalCostUsd: event.usd }
+      // The cost of a run in the sandbox, from its model proxy. The figure
+      // is the spend of the replies that ended, so it only goes up. The
+      // worst cost of the open requests stays apart: it drops to 0 between
+      // two requests. A line of an older log gives one figure, which stands
+      // as it is.
+      return event.spentUsd === undefined
+        ? { ...view, totalCostUsd: event.usd, heldUsd: 0 }
+        : {
+            ...view,
+            totalCostUsd: Math.max(view.totalCostUsd, event.spentUsd),
+            heldUsd: event.heldUsd ?? 0,
+          }
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "sandbox":
@@ -893,7 +930,11 @@ function applyToolOutput(view: RunView, frame: ApiToolOutput): RunView {
   })
 }
 
-function applyCommandDelta(view: RunView, frame: ApiCommandDelta): RunView {
+function applyCommandDelta(
+  view: RunView,
+  frame: ApiCommandDelta,
+  at: number | undefined,
+): RunView {
   const index = indexOfStep(view.steps, frame.step, frame.toolUseId)
   const step = view.steps[index]
   if (step === undefined || step.kind !== "tool") return view
@@ -902,9 +943,18 @@ function applyCommandDelta(view: RunView, frame: ApiCommandDelta): RunView {
   // A client that joined, or connected again, while the model wrote the
   // command misses its start. It shows none of it then, not a wrong part,
   // and waits for the input.
-  const command = step.partialCommand ?? ""
-  if (frame.at !== command.length) return view
-  return patchStep(view, index, { partialCommand: command + frame.text })
+  const before = step.partialCommand ?? ""
+  if (frame.at !== before.length) return view
+  const command = before + frame.text
+  // A delta has no time of the service: the time it came stands in for it.
+  const shows =
+    step.commandShownAt === null &&
+    at !== undefined &&
+    partialCommandLine(command) !== ""
+  return patchStep(view, index, {
+    partialCommand: command,
+    ...(shows ? { commandShownAt: at + view.clockOffsetMs } : {}),
+  })
 }
 
 // A delta has no seq. The type check narrows by literal, which a union of two
@@ -937,7 +987,9 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
     return { ...view, steps, state: data.state, ended: true, openStep: null }
   }
   if (data.type === "tool.output") return applyToolOutput(view, data)
-  if (data.type === "command.delta") return applyCommandDelta(view, data)
+  if (data.type === "command.delta") {
+    return applyCommandDelta(view, data, frame.at)
+  }
   if (isDelta(data)) return applyDelta(view, data)
   if (data.seq <= view.lastSeq) return view
   // When the event happened, on the clock of the service. The time the frame

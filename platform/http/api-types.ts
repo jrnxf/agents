@@ -342,6 +342,10 @@ export type ApiRun = {
   // that its agent has then. The effort is null when the run sends none.
   model: string | null
   effort: Effort | null
+  // The spend cap of this run, in USD at API prices, when a ticket retry set
+  // one (retry from a workspace spec 4.4). Null: the run has the cap of its
+  // agent (`limits.maxUsd`).
+  maxUsd: number | null
   // What the agent found: "ok", "warn" or "alert". Null when the agent gave
   // no level. The feed icon of a passed run shows it.
   resultLevel: "ok" | "warn" | "alert" | null
@@ -466,11 +470,11 @@ export type ApiLimitRecord = {
   window: string | null
   // ISO 8601. When the limit frees up by itself.
   resetsAt: string | null
-  // The settings that change the limit: in the agent file, or in the env of
-  // the host.
+  // The settings that change the limit: in the agent file, in the env of
+  // the host, or in the body of a ticket retry (`maxUsd`).
   settings: {
     key: string
-    where: "agent" | "host"
+    where: "agent" | "host" | "retry"
     change: "raise" | "lower"
   }[]
   // True when POST /api/runs/:id/budget-override can pass it.

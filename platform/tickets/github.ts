@@ -33,7 +33,11 @@ export const labelEventPage = 20
  */
 export const legacyReadyLabel = "ready-for-agent"
 
+// Contents (read) lets the read see the default branch of the pull request
+// that closed a blocker. Without it GitHub answers FORBIDDEN on
+// `defaultBranchRef`, so a blocker that a merge closed reads as not done.
 export const ticketReadPermissions = {
+  contents: "read",
   issues: "read",
   pull_requests: "read",
 } as const

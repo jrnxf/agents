@@ -1,0 +1,151 @@
+import {
+  buildOutline,
+  buildTurns,
+  type OutlineSection,
+  type StreamStep,
+} from "@jrnxf/agents/chat/client"
+import { describe, expect, test } from "bun:test"
+
+import { pickSlot, type SlotPick } from "./live-slot"
+import { FLIP_BACK_HOLD_MS, MIN_DISPLAY_MS } from "./live-timing"
+
+/** A call as it stands at time `t`: running until `end`, then done. */
+type Call = { step: number; open: number; end: number }
+
+function callAt(call: Call, t: number): StreamStep {
+  const done = t >= call.end
+  return {
+    step: call.step,
+    kind: "tool",
+    status: done ? "done" : "running",
+    toolName: "Bash",
+    toolUseId: `tool-${call.step}`,
+    parentToolUseId: null,
+    text: "",
+    input: { command: "ls" },
+    partialCommand: null,
+    commandShownAt: null,
+    output: done ? "ok" : null,
+    format: null,
+    liveOutput: null,
+    liveCut: false,
+    limitSec: null,
+    isError: false,
+    startedAt: call.open,
+    turn: call.step,
+    openedAt: call.open,
+    inputAt: call.open,
+    callStartedAt: call.open,
+    resultAt: done ? call.end : null,
+    usageAt: null,
+    durationMs: done ? call.end - call.open : null,
+    tokens: null,
+    costUsd: null,
+    approval: null,
+    reused: false,
+  }
+}
+
+/**
+ * The newest section of a live run at `t`, with the calls opened by then.
+ * Undefined before the first call.
+ */
+function sectionAt(
+  calls: readonly Call[],
+  t: number,
+): OutlineSection | undefined {
+  const steps = calls.filter((c) => c.open <= t).map((c) => callAt(c, t))
+  const turns = buildTurns({
+    view: { steps, startedAt: 0, endedAt: null, waits: [] },
+    live: true,
+    now: t,
+    finished: null,
+  })
+  const outline = buildOutline({
+    turns: turns.map((turn) => ({ turn, failedStep: null })),
+    waits: [],
+    now: t,
+    live: true,
+  })
+  return outline.sections.at(-1)
+}
+
+/**
+ * What the slot shows in each 16ms frame from 0 to `until`. `thinking`
+ * gives the start of the thought at `t`, or null when the model does not
+ * think then.
+ */
+function play(
+  calls: readonly Call[],
+  thinking: (t: number) => number | null,
+  until: number,
+) {
+  const frames: { t: number; pick: SlotPick; counted: number }[] = []
+  let prev: SlotPick = null
+  for (let t = 0; t <= until; t += 16) {
+    const section = sectionAt(calls, t)
+    const since = thinking(t)
+    const { pick } = pickSlot({
+      calls: (section?.entries ?? []).flatMap((e) =>
+        e.kind === "call" ? [e.call] : [],
+      ),
+      thinking: since === null ? null : { since },
+      prev,
+      now: t,
+    })
+    frames.push({ t, pick, counted: section?.calls.length ?? 0 })
+    prev = pick
+  }
+  return frames
+}
+
+const showsCall = (pick: SlotPick, step: number) =>
+  pick?.kind === "call" && pick.step === step
+
+describe("the live slot", () => {
+  test("a call that ends in one frame never shows a row", () => {
+    // The model thinks, runs a 50ms call, and thinks again.
+    const call = { step: 1, open: 1000, end: 1050 }
+    const frames = play(
+      [call],
+      (t) => (t < call.open ? 0 : t >= call.end ? call.end : null),
+      2000,
+    )
+    expect(frames.some((f) => showsCall(f.pick, 1))).toBe(false)
+    // Once "Thinking" shows, the slot keeps it through the call.
+    const thought = frames.filter((f) => f.t >= FLIP_BACK_HOLD_MS)
+    expect(thought.every((f) => f.pick?.kind === "thinking")).toBe(true)
+    // The count goes up in the first frame after the call ended.
+    const end = frames.find((f) => f.t >= call.end)
+    expect(end?.counted).toBe(1)
+  })
+
+  test("a finished call stays at least the minimum display, and the count rises at once", () => {
+    const call = { step: 1, open: 0, end: 400 }
+    const frames = play([call], (t) => (t >= call.end ? call.end : null), 2000)
+    const shown = frames.filter((f) => showsCall(f.pick, 1))
+    const first = shown[0]?.t ?? 0
+    const last = shown.at(-1)?.t ?? 0
+    // The row stays for the minimum display time, within one frame.
+    expect(last + 16 - first).toBeGreaterThanOrEqual(MIN_DISPLAY_MS)
+    // Yet the call counts from the frame it ended, while its row lingers.
+    const end = frames.find((f) => f.t >= call.end)
+    expect(end?.counted).toBe(1)
+    expect(showsCall(end?.pick ?? null, 1)).toBe(true)
+  })
+
+  test("a short thought between two calls does not flash Thinking", () => {
+    // A ends at 400, the model thinks for 50ms, then B runs.
+    const a = { step: 1, open: 0, end: 400 }
+    const b = { step: 2, open: 450, end: 3000 }
+    const frames = play(
+      [a, b],
+      (t) => (t >= a.end && t < b.open ? a.end : null),
+      2000,
+    )
+    const shown = frames.filter((f) => f.t >= 300)
+    expect(shown.some((f) => f.pick?.kind === "thinking")).toBe(false)
+    expect(shown.every((f) => f.pick !== null)).toBe(true)
+    expect(showsCall(frames.at(-1)?.pick ?? null, 2)).toBe(true)
+  })
+})

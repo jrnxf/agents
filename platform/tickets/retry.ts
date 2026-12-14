@@ -16,7 +16,7 @@ import {
   type TicketClaim,
 } from "../db/tickets"
 import { getWorkspace } from "../db/workspaces"
-import { pickRunModel, RunModelError, type Effort } from "../define"
+import { pickRunModel, RunModelError, type Agent, type Effort } from "../define"
 import { ticketAgentOf, type Registry } from "../registry"
 import { continueCause } from "../runs/continue"
 import { RunRejectedError, type Executor } from "../runs/executor"
@@ -40,15 +40,25 @@ export type ClaimKey = {
 
 /**
  * The model and the effort of a retry (model pick spec 7). With none, the
- * retry inherits the ones of the failed attempt. `from` picks a fresh
- * attempt (the default) or a continue of the failed attempt on a copy of
- * its workspace (retry from a workspace spec 4.2).
+ * retry inherits the ones of the failed attempt. `maxUsd` is the spend cap
+ * of the new run only (retry from a workspace spec 3.4). With none, the run
+ * has the cap of the agent. `from` picks a fresh attempt (the default) or a
+ * continue of the failed attempt on a copy of its workspace (retry from a
+ * workspace spec 4.2).
  */
 export type RetryPick = {
   model?: string
   effort?: Effort
+  maxUsd?: number
   from?: RetryFrom
 }
+
+/**
+ * The highest spend cap of a retry, as a multiple of the cap of the agent.
+ * No data sets it: it only stops a typing error, such as 250 for 25 (retry
+ * from a workspace spec 6).
+ */
+const MAX_RETRY_CAP_FACTOR = 4
 
 export type RetryFrom = "continue" | "fresh"
 
@@ -72,12 +82,19 @@ const continueRefusals: Record<ContinueRefusal, string> = {
  * claim. `moved`: the claim is not at `needs_human` with this attempt.
  * `refused`: a check of the retry failed. `busy`: the loop has a live run.
  * `bad_model`: the retry named a model that the agent does not allow.
+ * `bad_cap`: the spend cap of the retry is out of its bounds.
  */
 export type ClaimAnswerOutcome<T> =
   | ({ applied: true; claim: TicketClaim } & T)
   | {
       applied: false
-      reason: "not_found" | "moved" | "refused" | "busy" | "bad_model"
+      reason:
+        | "not_found"
+        | "moved"
+        | "refused"
+        | "busy"
+        | "bad_model"
+        | "bad_cap"
       /** One sentence for the owner. */
       message: string
       claim?: TicketClaim
@@ -272,6 +289,10 @@ export async function retryTicket(
     }
   }
   const effort = pick.effort ?? failed?.effort ?? undefined
+  const badCap = retryCapError(found.agent, pick.maxUsd)
+  if (badCap !== null) {
+    return { applied: false, reason: "bad_cap", message: badCap, claim }
+  }
 
   // Step 1: the checks of the dispatcher. A pause holds only before the
   // claim, so a retry does not check it.
@@ -343,6 +364,7 @@ export async function retryTicket(
         repository,
         ...(model !== null && { model }),
         ...(effort !== undefined && { effort }),
+        ...(pick.maxUsd !== undefined && { maxUsd: pick.maxUsd }),
         ...(continued !== undefined && { fork: continued.fork }),
       },
       async (run) => {
@@ -427,4 +449,24 @@ export async function releaseTicket(
     message: moved(result.claim, key.attempt),
     claim: result.claim,
   }
+}
+
+/**
+ * Why the spend cap of a retry is out of its bounds, or null. The cap is at
+ * least the cap of the agent and at most MAX_RETRY_CAP_FACTOR times it.
+ */
+function retryCapError(
+  agent: Pick<Agent, "id" | "limits">,
+  maxUsd: number | undefined,
+): string | null {
+  if (maxUsd === undefined) return null
+  const agentUsd = agent.limits.maxUsd
+  if (agentUsd === undefined) {
+    return `The agent ${agent.id} has no spend cap, so a retry cannot set one.`
+  }
+  const highest = agentUsd * MAX_RETRY_CAP_FACTOR
+  if (maxUsd < agentUsd || maxUsd > highest) {
+    return `The spend cap of the retry must be from ${agentUsd} to ${highest} USD (the cap of ${agent.id} is ${agentUsd} USD), not ${maxUsd}.`
+  }
+  return null
 }

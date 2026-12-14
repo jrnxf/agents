@@ -58,6 +58,7 @@ function rawIssue(
   number: number,
   fixture: FakeIssue,
   issues: Record<number, FakeIssue>,
+  canReadContents = true,
 ) {
   const nodes = (fixture.blockedBy ?? []).map((blocker) => ({
     id: `I_${blocker.number}`,
@@ -75,7 +76,11 @@ function rawIssue(
                       __typename: "PullRequest",
                       merged: blocker.closer.merged,
                       baseRefName: blocker.closer.base,
-                      repository: { defaultBranchRef: { name: "main" } },
+                      repository: {
+                        defaultBranchRef: canReadContents
+                          ? { name: "main" }
+                          : null,
+                      },
                     }
                   : { __typename: "Commit" },
             },
@@ -125,9 +130,12 @@ export function fakeGraphQL(
   pullRequests: Record<number, FakePullRequest> = {},
 ): GitHubGraphQL {
   return {
-    async query(_repository, _permissions, _query, variables) {
+    async query(_repository, permissions, _query, variables) {
       const repository: Record<string, unknown> = {}
       const errors = []
+      // As GitHub does, a token with no Contents (read) gets no default
+      // branch of a closing pull request, and one FORBIDDEN error for it.
+      const canReadContents = "contents" in permissions
       for (const [key, value] of Object.entries(variables)) {
         const pull = /^p(\d+)$/.exec(key)
         if (pull) {
@@ -188,8 +196,30 @@ export function fakeGraphQL(
         const alias = `${match[1] === "n" ? "i" : "s"}${match[2]}`
         const fixture = issues[value as number]
         repository[alias] = fixture
-          ? rawIssue(value as number, fixture, issues)
+          ? rawIssue(value as number, fixture, issues, canReadContents)
           : null
+        if (!canReadContents) {
+          for (const [k, blocker] of (fixture?.blockedBy ?? []).entries()) {
+            if (blocker.closer?.__typename !== "PullRequest") continue
+            errors.push({
+              type: "FORBIDDEN",
+              path: [
+                "repository",
+                alias,
+                "blockedBy",
+                "nodes",
+                k,
+                "timelineItems",
+                "nodes",
+                0,
+                "closer",
+                "repository",
+                "defaultBranchRef",
+              ],
+              message: "Resource not accessible by integration",
+            })
+          }
+        }
         for (let k = 0; k < (fixture?.forbidden ?? 0); k++) {
           errors.push({
             type: "FORBIDDEN",

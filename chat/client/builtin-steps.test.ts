@@ -15,6 +15,7 @@ function call(over: Partial<StreamStep> = {}): StreamStep {
     text: "",
     input: { command: "bun test" },
     partialCommand: null,
+    commandShownAt: null,
     output: null,
     format: "terminal",
     liveOutput: null,

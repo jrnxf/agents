@@ -437,7 +437,7 @@ function reduceFrame(
                 text: frame.text,
               }
       return onSegment(view, frame.segment ?? "", (segment) =>
-        runFrame(segment, { event: data.type, data }),
+        runFrame(segment, { event: data.type, data, at }),
       )
     }
     case "snapshot": {

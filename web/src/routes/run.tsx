@@ -296,11 +296,13 @@ function RunPageBody({
   }, [ended, client, runId])
   // A sandbox run gets its tokens from the records of its model proxy, which
   // add them to the run row (M4 6.11). A new spend figure of the proxy says
-  // that a request started or ended, so the row loads again.
-  const spendUsd = view.totalCostUsd
+  // that a request started or ended, so the row loads again. The worst cost
+  // of the open requests changes at both, the spend only at an end.
+  const spentUsd = view.totalCostUsd
+  const heldUsd = view.heldUsd
   React.useEffect(() => {
-    if (spendUsd > 0) void refresh(client, keys.run(runId))
-  }, [spendUsd, client, runId])
+    if (spentUsd > 0 || heldUsd > 0) void refresh(client, keys.run(runId))
+  }, [spentUsd, heldUsd, client, runId])
 
   // Until the replay of this run is complete, the transcript would play the
   // history as live text, so the skeleton holds the place. The earlier runs

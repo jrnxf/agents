@@ -315,7 +315,10 @@ export type ModelProxyRun = {
    * of `workspace.models`, as ids or aliases. Each must have a price.
    */
   models: readonly string[]
-  /** The spend cap of the run, in USD at API prices (`limits.maxUsd`). */
+  /**
+   * The spend cap of the run, in USD at API prices: the cap of a ticket
+   * retry, else `limits.maxUsd` of the agent.
+   */
   maxUsd: number
   /**
    * The network level of this start of the run. Only `full` allows the web
@@ -330,6 +333,8 @@ export type ModelProxyRun = {
  * of the agent and the models of its workspace, its pool, its spend cap and
  * its network level.
  * `model` is the stored model of the run, checked with `assertRunModel`.
+ * `runMaxUsd` is the cap of the run itself, from a ticket retry. It wins over
+ * the cap of the agent (retry from a workspace spec 4.4).
  * Undefined for an agent with no workspace, which has no sandbox and no
  * proxy.
  */
@@ -337,6 +342,7 @@ export function modelProxyRun(
   agent: Agent,
   model: string,
   network: NetworkLevel,
+  runMaxUsd: number | null,
 ): ModelProxyRun | undefined {
   const { workspace, limits } = agent
   if (workspace === undefined || limits.maxUsd === undefined) return undefined
@@ -344,7 +350,7 @@ export function modelProxyRun(
     agentId: agent.id,
     pool: agent.pool,
     models: [...new Set([model, ...runModels(agent)])],
-    maxUsd: limits.maxUsd,
+    maxUsd: runMaxUsd ?? limits.maxUsd,
     network,
   }
 }
@@ -403,6 +409,11 @@ export type ModelProxy = {
   flush(): Promise<void>
 }
 
+// A figure in dollars, to the micro dollar.
+function micro(usd: number): number {
+  return Math.round(usd * 1e6) / 1e6
+}
+
 /**
  * The spend of one run. It outlives the socket while a record of the run
  * waits for its write, so the budget keeps that cost.
@@ -429,8 +440,9 @@ type Ledger = {
   tooLarge: boolean
   /** True while the socket is open. */
   open: boolean
-  /** The figure of the last `model.spend` line. */
-  reportedUsd: number | null
+  /** The figures of the last `model.spend` line. */
+  reportedSpentUsd: number | null
+  reportedHeldUsd: number | null
   /** The last sample of each plan window that went to the stream. */
   samples: Map<string, string>
 }
@@ -910,17 +922,32 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     }
   }
 
-  // The spend of the run on its page: the replies that ended, and the worst
-  // cost of the open requests. A line goes out when the figure changes.
+  // The figure of the cap: the replies that ended, and the worst cost of the
+  // open requests.
   function spendOf(ledger: Ledger): number {
-    return Math.round((ledger.spentUsd + ledger.heldUsd) * 1e6) / 1e6
+    return micro(ledger.spentUsd + ledger.heldUsd)
   }
 
+  // The spend on the page of the run. The page shows the replies that ended,
+  // and the worst cost of the open requests apart, because that reserve
+  // drops to 0 between two requests. A line goes out when a figure changes.
   function report(ledger: Ledger): void {
-    const usd = spendOf(ledger)
-    if (usd === ledger.reportedUsd) return
-    ledger.reportedUsd = usd
-    line(ledger.runId, { type: "model.spend", usd })
+    const spentUsd = micro(ledger.spentUsd)
+    const heldUsd = micro(ledger.heldUsd)
+    if (
+      spentUsd === ledger.reportedSpentUsd &&
+      heldUsd === ledger.reportedHeldUsd
+    ) {
+      return
+    }
+    ledger.reportedSpentUsd = spentUsd
+    ledger.reportedHeldUsd = heldUsd
+    line(ledger.runId, {
+      type: "model.spend",
+      usd: spendOf(ledger),
+      spentUsd,
+      heldUsd,
+    })
   }
 
   // A closed run leaves when its last record is in the database.
@@ -1775,7 +1802,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       capRefused: false,
       tooLarge: false,
       open: false,
-      reportedUsd: null,
+      reportedSpentUsd: null,
+      reportedHeldUsd: null,
       samples: new Map(),
     }
     ledger.agentId = input.agentId
@@ -1783,7 +1811,8 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
     ledger.spentUsd = usd + waitingUsd
     ledger.capRefused = false
     ledger.tooLarge = false
-    ledger.reportedUsd = null
+    ledger.reportedSpentUsd = null
+    ledger.reportedHeldUsd = null
     ledger.samples.clear()
 
     // The folder of the run is the account's alone. The relay of the
