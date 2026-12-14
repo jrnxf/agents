@@ -707,10 +707,20 @@ function applyStored(
           : patchStep(view, index, {
               approval: { ...current, state: event.state, note: event.note },
             })
+      if (event.state !== "approved" && event.state !== "denied") return patched
+      // The last answer ends the wait: the service resumes the run now. The
+      // run.start of the resume comes tens of milliseconds later, so the
+      // header and the composer change in the same frame as the call row,
+      // not one or two frames after it.
+      const answered =
+        view.state === "waiting" &&
+        !patched.steps.some((s) => s.approval?.state === "pending")
       // An answer takes the notes that came before it, as the server does.
-      return event.state === "approved" || event.state === "denied"
-        ? { ...patched, notes: [] }
-        : patched
+      return {
+        ...patched,
+        notes: [],
+        ...(answered ? { state: "running" as const } : {}),
+      }
     }
     case "step.usage": {
       const tokens: TokenCounts = {

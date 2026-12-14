@@ -274,6 +274,53 @@ export type Outgoing = {
 }
 
 /**
+ * Holds the height of the messages while an approval card shows, and after
+ * it goes until new content fills the space. A card at the end of a
+ * scrolled view made the view shorter when it went: the browser clamped the
+ * scroll, and every row above moved down in one frame.
+ *
+ * The floor grows with the content while a card shows, so it already holds
+ * when the card goes. It goes when the content is taller again, or when the
+ * transcript shows another chat (`chat`).
+ */
+function useCardFloor(
+  ref: React.RefObject<HTMLDivElement | null>,
+  card: boolean,
+  chat: string | undefined,
+): void {
+  const floor = React.useRef(0)
+  const track = React.useRef(card)
+  React.useLayoutEffect(() => {
+    track.current = card
+  }, [card])
+  React.useLayoutEffect(() => {
+    const node = ref.current
+    if (node === null) return
+    const set = (px: number) => {
+      floor.current = px
+      node.style.minHeight = px === 0 ? "" : `max(100%, ${px}px)`
+    }
+    set(0)
+    // Runs after layout and before paint, so a new floor holds from the
+    // frame in which the content grew.
+    const observer = new ResizeObserver(() => {
+      const height = node.offsetHeight
+      if (track.current) {
+        if (height > floor.current) set(height)
+      } else if (floor.current > 0 && height > floor.current) {
+        set(0)
+      }
+    })
+    observer.observe(node)
+    return () => {
+      observer.disconnect()
+      set(0)
+    }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- another chat starts with no floor, so a new chat must run the effect again
+  }, [ref, chat])
+}
+
+/**
  * AI Elements: Conversation, on Message Scroller. The scroller follows the
  * newest reply while the view is at the end, and stops when the owner
  * scrolls up.
@@ -331,6 +378,8 @@ export function Transcript<I extends ChatItem>({
   label?: string
   className?: string
 }) {
+  const content = React.useRef<HTMLDivElement>(null)
+  useCardFloor(content, cards.size > 0, items[0]?.id)
   const grouped = rowsOf(items)
   // The next turn joins the last reply of this run, even when the pull
   // request card of the run sits after it. A message of the owner after
@@ -357,7 +406,7 @@ export function Transcript<I extends ChatItem>({
       : undefined
   return (
     <Conversation className={cn("@container/tr", className)}>
-      <ConversationContent label={label}>
+      <ConversationContent ref={content} label={label}>
         {rows.map((row) => (
           <ConversationItem key={row.id} id={row.id}>
             {row.type === "item" ? (

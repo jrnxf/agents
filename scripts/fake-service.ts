@@ -168,6 +168,12 @@ const liveRunInputDeltaMs = 40
 // fake reply starts 0.3s after a call ends, sooner than any real one.
 const liveRunRequestMs = 600
 
+// The same time before each model message of a run of ask-agent with one
+// call. The real defer-allow run took 1.9s from its start to its defer (its
+// duration_ms). With only delayMs, the run showed "Running" for 67ms before
+// "Waiting", a flash that no real run has.
+const askRequestMs = liveRunRequestMs
+
 // The run of pr-agent: echo-read with its one call renamed to pr.open, which
 // returns an example pull request URL. The follow-up plays the text
 // recording under the same init, so the tools of the child match the agent.
@@ -276,8 +282,14 @@ function fixtureRunner(
     start: string,
     resumes: string[] = [],
     runTools = false,
+    requestDelayMs?: number,
   ): Runner =>
-    createFakeRunner({ ...base, recordings: { start, resumes }, runTools })
+    createFakeRunner({
+      ...base,
+      recordings: { start, resumes },
+      runTools,
+      ...(requestDelayMs === undefined ? {} : { requestDelayMs }),
+    })
   const fallback = play(recording)
   const liveRun = createFakeRunner({
     ...base,
@@ -289,8 +301,18 @@ function fixtureRunner(
   const failingNoResult = play(noResult)
   const prRun = play(prOpen, [prFollowUp], true)
   const askTwo = play("ask-two.start", [twoApproved])
-  const askApproved = play("defer-allow.start", ["defer-allow.resume"])
-  const askDenied = play("defer-allow.start", ["defer-deny.resume"])
+  const askApproved = play(
+    "defer-allow.start",
+    ["defer-allow.resume"],
+    false,
+    askRequestMs,
+  )
+  const askDenied = play(
+    "defer-allow.start",
+    ["defer-deny.resume"],
+    false,
+    askRequestMs,
+  )
   // The runs that started with two calls in one turn.
   const twoCalls = new Set<string>()
 

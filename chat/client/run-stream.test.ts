@@ -531,6 +531,23 @@ describe("reduceRunView stored events", () => {
     expect(ended.steps[0]?.approval?.state).toBe("not_used")
   })
 
+  // The bug: after the last answer, the call row showed its answer while the
+  // header said "Waiting" and the composer asked for a note, for one or two
+  // frames until the run.start of the resume came.
+  test("the last answer of a wait returns the state to running", () => {
+    const answer = (seq: number, id: string) =>
+      stored({
+        seq,
+        type: "approval.update",
+        id,
+        state: "approved",
+        note: null,
+      })
+    const one = play([...twoCalls, answer(7, "approval-2")])
+    expect(one.state).toBe("waiting")
+    expect(play([answer(8, "approval-1")], one).state).toBe("running")
+  })
+
   test("a resumed run.start returns the state to running", () => {
     const waiting = play([
       stored({

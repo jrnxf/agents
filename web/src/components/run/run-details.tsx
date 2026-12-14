@@ -59,7 +59,6 @@ function HeaderCost({ head }: { head: HeadLine }) {
   })
   const { cost, ceiling } = head.live ? throttled : figures
   const [open, setOpen] = React.useState(false)
-  if (cost === null) return null
   return (
     <Fact>
       <CircleDollarSignIcon aria-hidden className={iconClass} />
@@ -285,10 +284,7 @@ export function RunDetailsPanel({
         >
           <Note className="num">{head.start}</Note>
         </Cell>
-        <Cell
-          label="Cost"
-          value={<span className="num">{head.cost ?? "None yet"}</span>}
-        >
+        <Cell label="Cost" value={<span className="num">{head.cost}</span>}>
           <Note>
             {run.pool === "plan"
               ? `At API prices, on ${head.pool}`
