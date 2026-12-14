@@ -683,7 +683,7 @@ cd /work
 printf '#include <stdio.h>\\nint main(void) { puts("built"); return 0; }\\n' > a.c
 cc a.c -o a && ./a
 git init -q repo && rg --version > /dev/null
-for p in git ripgrep build-essential chromium-headless-shell; do
+for p in git ripgrep build-essential chromium-headless-shell python3 procps curl; do
   echo "$p $(dpkg-query -W -f='\${Version}' "$p")"
 done
 echo "bun $(bun --version)"
