@@ -822,10 +822,15 @@ function useLiveRows({
   const thought = (newest?.entries ?? []).findLast(
     (e) => e.kind === "thinking" && e.step.status === "running",
   )
+  // Such a call counts as thinking here too, so the slot does not depend on
+  // the caller to say so in `between`.
+  const writing = (newest?.entries ?? []).some(
+    (e) => e.kind === "call" && writesUnseen(e.call.step),
+  )
   const thinking =
     thought?.kind === "thinking"
       ? { since: since ?? thought.step.openedAt }
-      : between
+      : between || writing
         ? { since }
         : null
   const slot = live ? pickSlot({ calls, thinking, prev, now }) : null

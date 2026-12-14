@@ -1,10 +1,11 @@
+import { callPhase, type ApiJsonObject, type StreamStep } from "./run-stream"
+
 // The terminal block and the diff block of a tool step as plain data (M4 8,
 // E1 and E2): how a command ended, where its output was cut, and the lines
 // of a diff with the line numbers of the new file. The run view picks a
 // block from the output format of the tool, never from its name. No React
 // and no DOM, so `bun test` covers it.
 import type { Json } from "../protocol"
-import type { ApiJsonObject, StreamStep } from "./run-stream"
 
 function isPlain(value: Json | undefined): value is string | number {
   return typeof value === "string" || typeof value === "number"
@@ -131,11 +132,9 @@ export function writesUnseen(step: StreamStep): boolean {
   return (
     step.kind === "tool" &&
     step.toolName === "Bash" &&
-    // The "writing" phase of `callPhase`, here so that this module needs
-    // no value of run-stream, which reads `partialCommandLine`.
-    step.status === "running" &&
-    step.resultAt === null &&
-    step.input === null &&
+    callPhase(step) === "writing" &&
+    // Once the command showed text, it keeps it: no need to read it again.
+    step.commandShownAt === null &&
     partialCommandLine(step.partialCommand ?? "") === ""
   )
 }

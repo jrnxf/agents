@@ -358,7 +358,10 @@ export type RunStreamFrame = {
   event: string
   id?: number
   data: RunStreamData
-  /** The browser clock when the frame came, in milliseconds. Only the clock frame uses it. */
+  /**
+   * The browser clock when the frame came, in milliseconds. The clock frame
+   * reads it, and a command delta, which has no time of the service.
+   */
   at?: number
 }
 
@@ -933,7 +936,7 @@ function applyToolOutput(view: RunView, frame: ApiToolOutput): RunView {
 function applyCommandDelta(
   view: RunView,
   frame: ApiCommandDelta,
-  at: number | undefined,
+  receivedAt: number | undefined,
 ): RunView {
   const index = indexOfStep(view.steps, frame.step, frame.toolUseId)
   const step = view.steps[index]
@@ -949,11 +952,11 @@ function applyCommandDelta(
   // A delta has no time of the service: the time it came stands in for it.
   const shows =
     step.commandShownAt === null &&
-    at !== undefined &&
+    receivedAt !== undefined &&
     partialCommandLine(command) !== ""
   return patchStep(view, index, {
     partialCommand: command,
-    ...(shows ? { commandShownAt: at + view.clockOffsetMs } : {}),
+    ...(shows ? { commandShownAt: receivedAt + view.clockOffsetMs } : {}),
   })
 }
 

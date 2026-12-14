@@ -24,13 +24,16 @@ export function rowWindow(call: OutlineCall): RowWindow {
   const { step } = call
   const opened = step.openedAt ?? step.startedAt
   // A Bash call shows once its command has text (`writesUnseen`): from the
-  // first text of the command, or from its whole input.
+  // first text of the command, or from its whole input. The first is the
+  // time a delta came, so a late delta can put it after the input. The
+  // input ends that wait in any case.
   const text =
-    step.toolName === "Bash" ? (step.commandShownAt ?? step.inputAt) : null
-  const from =
-    opened === null
-      ? -Infinity
-      : Math.max(opened + REVEAL_MS, text ?? -Infinity)
+    step.toolName === "Bash"
+      ? Math.min(step.commandShownAt ?? Infinity, step.inputAt ?? Infinity)
+      : Infinity
+  // With neither time, the reveal counts from the open alone.
+  const shown = Number.isFinite(text) ? text : -Infinity
+  const from = opened === null ? -Infinity : Math.max(opened + REVEAL_MS, shown)
   if (callPhase(step) !== "finished") return { from, to: Infinity }
   const end = step.resultAt
   if (end === null || end < from) return { from, to: from }
