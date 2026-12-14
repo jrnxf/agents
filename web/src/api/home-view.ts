@@ -1,5 +1,8 @@
 import { formatDuration } from "@jrnxf/agents/chat/client"
 
+// What the Home screen shows, from GET /api/agents, GET /api/schedule, the
+// newest runs of each agent and the live runs of GET /api/events.
+import { ago } from "./tickets-view"
 import {
   addDays,
   averageCost,
@@ -16,13 +19,12 @@ import {
   type StripState,
 } from "./view"
 
-// What the Home screen shows, from GET /api/agents, GET /api/schedule, the
-// newest runs of each agent and the live runs of GET /api/events.
 import type {
   ApiAgent,
   ApiAgentEntry,
   ApiLiveRun,
   ApiRun,
+  ApiRunHandoff,
   ApiRunState,
   ApiSchedule,
 } from "@platform/http/api-types"
@@ -509,4 +511,91 @@ export function todayStats(
     failed: runs.filter((r) => r.state === "failed").length,
     next: slot === null ? "None" : nextLabel(slot, nowMs),
   }
+}
+
+/** How many rows "Waiting for you" shows. The rest are in the run feed. */
+export const WAITING_ROWS = 5
+
+/** An offer older than this leaves Home (findings spec 5.10). */
+const OFFER_MS = 7 * 24 * 60 * 60 * 1000
+
+/** One row of "Waiting for you" on Home (findings spec 5.9). */
+export type WaitingRow =
+  | {
+      kind: "question"
+      id: string
+      /** The thread of the run, where the owner answers. */
+      thread: string
+      agent: string
+      n: number
+      text: string
+      time: string
+    }
+  | {
+      kind: "offer"
+      id: string
+      agent: string
+      n: number
+      /** The result sentence of the run. */
+      text: string
+      time: string
+      /** What the handoff button opens. */
+      offer: {
+        from: { runId: string; agentId: string; number: number }
+        handoff: ApiRunHandoff
+      }
+    }
+
+/**
+ * The rows of "Waiting for you": each live run that waits for the owner,
+ * oldest first, then each open handoff offer of the last 7d, newest first.
+ * A waiting run blocks work, so it comes before an offer. An offer that a
+ * run took, or that the owner dismissed, does not show, and an offer that
+ * passes 7d while the page is open leaves. `more` counts the rows past
+ * `count`.
+ */
+export function waitingRows(
+  live: ApiLiveRun[],
+  offers: ApiRun[],
+  nowMs: number,
+  count = WAITING_ROWS,
+): { rows: WaitingRow[]; more: number } {
+  const questions: WaitingRow[] = live
+    .filter((run) => run.state === "waiting")
+    .toSorted(
+      (a, b) =>
+        Date.parse(a.startedAt ?? a.createdAt) -
+        Date.parse(b.startedAt ?? b.createdAt),
+    )
+    .map((run) => ({
+      kind: "question",
+      id: run.id,
+      thread: run.chain,
+      agent: run.agentId,
+      n: run.number,
+      text: run.title,
+      time: ago(run.startedAt ?? run.createdAt, nowMs),
+    }))
+  const offered: WaitingRow[] = offers
+    .flatMap((run) => {
+      const endedAt = run.endedAt ?? run.createdAt
+      if (run.handoff?.state !== "open") return []
+      if (nowMs - Date.parse(endedAt) > OFFER_MS) return []
+      return [{ run, handoff: run.handoff, endedAt }]
+    })
+    .toSorted((a, b) => Date.parse(b.endedAt) - Date.parse(a.endedAt))
+    .map(({ run, handoff, endedAt }) => ({
+      kind: "offer",
+      id: run.id,
+      agent: run.agentId,
+      n: run.number,
+      text: run.resultSentence ?? run.title,
+      time: ago(endedAt, nowMs),
+      offer: {
+        from: { runId: run.id, agentId: run.agentId, number: run.number },
+        handoff,
+      },
+    }))
+  const all = [...questions, ...offered]
+  return { rows: all.slice(0, count), more: Math.max(0, all.length - count) }
 }

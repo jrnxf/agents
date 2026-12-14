@@ -26,6 +26,7 @@ import {
 import { Kbd } from "@/components/ui/kbd"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { cn } from "@/lib/utils"
 
 /**
  * The button of a passed run that opens the start form of an agent, filled
@@ -54,6 +55,55 @@ export function HandoffButton({
       {offer.handoff.label}
     </Button>
   )
+}
+
+/**
+ * "Handed off as run #N", in place of the button of a taken offer (findings
+ * spec 5.9). It links the run that took it.
+ */
+export function HandedOff({
+  takenBy,
+  className,
+}: {
+  takenBy: { runId: string; number: number }
+  className?: string
+}) {
+  return (
+    <Link
+      to="/runs/$runId"
+      params={{ runId: takenBy.runId }}
+      data-handed-off={takenBy.runId}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-md text-xs whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+        className,
+      )}
+    >
+      <WrenchIcon aria-hidden className="size-3" />
+      Handed off as run <span className="font-mono num">#{takenBy.number}</span>
+    </Link>
+  )
+}
+
+/**
+ * Opens the form of an open offer once when the page came from a push with
+ * `?handoff=open` (findings spec 5.9). `clear` then drops the parameter, so
+ * a reload does not open it again.
+ */
+export function useOpenHandoffOnce(
+  requested: boolean,
+  offer: HandoffOffer | null,
+  clear: () => void,
+) {
+  const dialog = useOptionalHandoffDialog()
+  const done = React.useRef(false)
+  React.useEffect(() => {
+    if (!requested || done.current) return
+    done.current = true
+    if (dialog !== null && offer !== null && offer.handoff.state === "open") {
+      dialog.open(offer)
+    }
+    clear()
+  }, [requested, offer, dialog, clear])
 }
 
 /** The short start form that a hand-off opens. The shell mounts it once. */

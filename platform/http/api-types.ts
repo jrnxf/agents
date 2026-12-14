@@ -540,7 +540,17 @@ export type ApiRunHandoff = {
   repository: string | null
   // The task, as the start form gets it. The owner can edit it there.
   task: string
+  // Where the offer stands (findings spec 5.9): open, taken by a run that
+  // names it in `handoffFrom`, dismissed by the owner, or old (over 7d).
+  state: "open" | "taken" | "dismissed" | "old"
+  // The first run that took the offer. Null unless the state is `taken`.
+  takenBy: { runId: string; number: number } | null
 }
+
+// GET /api/handoffs (findings spec 5.9): the passed runs with an open
+// handoff offer of the last 7d, newest first. Home lists them under
+// "Waiting for you".
+export type HandoffsResponse = { runs: ApiRun[] }
 
 export type ApiRunWorkspace = {
   // `live` while the run can still use it, `kept` after its end, `removed`

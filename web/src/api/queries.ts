@@ -47,6 +47,7 @@ import type {
   RunDetailResponse,
   RunListResponse,
   RunResponse,
+  HandoffsResponse,
   SkillsResponse,
   ScheduleResponse,
   RemindersResponse,
@@ -278,6 +279,12 @@ export const recentQuery = (agentId: string) =>
     queryFn: ({ signal }) =>
       api.get<RunListResponse>(runsPath(agentId, RECENT_LIMIT), signal),
   })
+
+/** The open handoff offers of the last 7d (findings spec 5.9). */
+export const handoffsQuery = queryOptions({
+  queryKey: keys.handoffs,
+  queryFn: ({ signal }) => api.get<HandoffsResponse>("/api/handoffs", signal),
+})
 
 export const runQuery = (runId: string) =>
   queryOptions({
@@ -670,6 +677,26 @@ export function useSetRepositoryNetwork() {
       )
     },
     onSettled: () => refresh(client, keys.repositories),
+  })
+}
+
+export function useSuspenseHandoffs() {
+  return useSuspenseQuery(handoffsQuery)
+}
+
+/**
+ * "Dismiss" of a handoff offer (findings spec 5.9). The offer leaves Home,
+ * and the run page keeps its button.
+ */
+export function useDismissHandoff(runId: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      api.post<RunResponse>(
+        `/api/runs/${encodeURIComponent(runId)}/handoff/dismiss`,
+      ),
+    onSettled: (data) =>
+      runChanged(client, { runId, agentId: data?.run.agentId }),
   })
 }
 

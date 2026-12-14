@@ -310,6 +310,10 @@ export const runs = pgTable("runs", {
   handoffTask: text("handoff_task"),
   handoffRepository: text("handoff_repository"),
   handoffFrom: uuid("handoff_from"),
+  handoffDismissedAt: timestamp("handoff_dismissed_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
   repository: text("repository"),
   model: text("model"),
   effort: text("effort"),

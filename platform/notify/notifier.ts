@@ -16,12 +16,37 @@ import { needsHumanNotice } from "../tickets/notices"
 import { createBudgetPusher } from "./budget-push"
 import { approvalUrl, runUrl } from "./urls"
 
+import type { RunRecord } from "../db/runs"
 import type { ExecutorNotice } from "../runs/executor"
 import type { NotificationChannel } from "./channel"
 
 export { approvalUrl, runUrl }
 
 export type Notifier = { stop(): void }
+
+/** The handoff button that a passed run offers: its text and its agent. */
+export type PushHandoff = { label: string; agentId: string }
+
+/**
+ * The push of a passed run that asks (M2 spec 5.5). With a handoff offer,
+ * the body gets a second line, and a tap opens the handoff form on the run
+ * page (findings spec 5.9).
+ */
+export function passedRunPush(
+  run: Pick<RunRecord, "id" | "title" | "resultSentence">,
+  handoff: PushHandoff | null,
+): { title: string; body: string; url: string } {
+  const sentence = run.resultSentence ?? ""
+  if (handoff === null) {
+    return { title: run.title, body: sentence, url: runUrl(run.id) }
+  }
+  const line = `${handoff.label}: tap to hand it to ${handoff.agentId}.`
+  return {
+    title: run.title,
+    body: sentence === "" ? line : `${sentence}\n${line}`,
+    url: `${runUrl(run.id)}?handoff=open`,
+  }
+}
 
 type Source = {
   subscribeAll(listener: (notice: ExecutorNotice) => void): () => void
@@ -33,6 +58,11 @@ export function startNotifier(options: {
   log?: (line: string) => void
   /** How long a queued budget hold waits for the others of its group. */
   budgetGroupMs?: number
+  /**
+   * The handoff that a passed run offers, or null. The registry knows the
+   * button of each agent. With none, a push names no handoff.
+   */
+  handoffOf?: (run: RunRecord) => PushHandoff | null
 }): Notifier {
   const { source, channel } = options
   const log = options.log ?? ((line: string) => console.warn(line))
@@ -170,7 +200,8 @@ export function startNotifier(options: {
           ticket?.state !== "needs_human" &&
           claimEnd(run.id)
         ) {
-          deliver(run.title, run.resultSentence ?? "", runUrl(run.id), run.id)
+          const push = passedRunPush(run, options.handoffOf?.(run) ?? null)
+          deliver(push.title, push.body, push.url, run.id)
         }
         if (isTerminalState(run.state)) {
           sent.delete(run.id)

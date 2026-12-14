@@ -8,7 +8,12 @@ import type { ExecutorNotice } from "../runs/executor"
 import type { Notification, NotificationChannel } from "./channel"
 
 // A source that the test drives, and a channel that records what it got.
-function setup(options: { failWith?: Error } = {}) {
+function setup(
+  options: {
+    failWith?: Error
+    handoffOf?: (run: RunRecord) => { label: string; agentId: string } | null
+  } = {},
+) {
   const listeners = new Set<(notice: ExecutorNotice) => void>()
   const sent: Notification[] = []
   const logs: string[] = []
@@ -30,6 +35,9 @@ function setup(options: { failWith?: Error } = {}) {
     log: (line) => logs.push(line),
     // A queued hold waits for the others of its group this long.
     budgetGroupMs: 1,
+    ...(options.handoffOf === undefined
+      ? {}
+      : { handoffOf: options.handoffOf }),
   })
   const emit = (notice: ExecutorNotice) => {
     for (const listener of listeners) listener(notice)
@@ -246,6 +254,25 @@ describe("the notifier", () => {
         title: "Check of example/app",
         body: "example/app: test failed on main: a missing file",
         url: "/runs/run-11",
+        runId: "run-11",
+      },
+    ])
+  })
+
+  // Findings spec 5.9: ci-triage offered "Fix it" 22 times, and the owner
+  // never knew, as the push named no handoff and opened no form.
+  test("the owner never sees a handoff in the push", async () => {
+    const { emit, sent } = setup({
+      handoffOf: (run) =>
+        run.id === "run-11" ? { label: "Fix it", agentId: "builder" } : null,
+    })
+    emit(succeededRun(true))
+    await flush()
+    expect(sent).toEqual([
+      {
+        title: "Check of example/app",
+        body: "example/app: test failed on main: a missing file\nFix it: tap to hand it to builder.",
+        url: "/runs/run-11?handoff=open",
         runId: "run-11",
       },
     ])

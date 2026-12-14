@@ -2,6 +2,7 @@ import { z } from "zod"
 
 import { AttachmentError, type Attachments } from "../../attachments/service"
 import { chainTip, listChain } from "../../db/chains"
+import { dismissHandoff, listOfferRuns } from "../../db/handoffs"
 import { getModelPick, markPickOverridden } from "../../db/model-picks"
 import { readModelRequest, type ModelRequestRow } from "../../db/model-requests"
 import {
@@ -39,6 +40,7 @@ import {
 } from "../../runs/executor"
 import { failureClass, type FailureCause } from "../../runs/failure-cause"
 import { buildFeed, emptyCounts, parseFeedFilter } from "../../runs/feed"
+import { HANDOFF_OFFER_MS } from "../../runs/handoff-offer"
 import { safeResultUrl } from "../../runs/result-url"
 import { ManualStartError, manualInput } from "../../triggers/manual"
 import { HttpError, json, type Route } from "../router"
@@ -57,10 +59,14 @@ import type {
   ApiRun,
   ApiRunReminder,
   ApiStep,
+  HandoffsResponse,
   RunDetailResponse,
   RunListResponse,
   RunResponse,
 } from "../api-types"
+
+// The most offers that GET /api/handoffs reads. Home shows 5 rows at most.
+const OFFERS_LIMIT = 50
 
 // The run number is an integer column.
 const maxRunNumber = 2_147_483_647
@@ -605,6 +611,48 @@ export function runRoutes(deps: {
           feed: feed.entries,
           counts: feed.counts,
         }
+        return json(body)
+      },
+    },
+    {
+      // The open handoff offers for "Waiting for you" on Home (findings
+      // spec 5.9). An offer whose target cannot take it now shows no button,
+      // so it is left out too.
+      method: "GET",
+      path: "/api/handoffs",
+      handler: async () => {
+        const rows = await listOfferRuns(deps.db, {
+          since: new Date(Date.now() - HANDOFF_OFFER_MS),
+          limit: OFFERS_LIMIT,
+        })
+        const runs = await deps.runExtras(rows)
+        const body: HandoffsResponse = {
+          runs: runs.filter((run) => run.handoff?.state === "open"),
+        }
+        return json(body)
+      },
+    },
+    {
+      // "Dismiss" of a handoff offer (findings spec 5.9). The run page still
+      // shows the button, so the owner can take it later.
+      method: "POST",
+      path: "/api/runs/:id/handoff/dismiss",
+      handler: async ({ params }) => {
+        const id = params.id ?? ""
+        const found = uuidPattern.test(id) ? await getRun(deps.db, id) : null
+        if (found === null) {
+          throw new HttpError(404, "not_found", `No run with id "${id}".`)
+        }
+        const dismissed = await dismissHandoff(deps.db, id)
+        if (dismissed === null) {
+          throw new HttpError(
+            409,
+            "conflict",
+            `The run ${id} offers no handoff.`,
+          )
+        }
+        const [run] = await deps.runExtras([dismissed])
+        const body: RunResponse = { run: run ?? toApiRun(dismissed) }
         return json(body)
       },
     },
