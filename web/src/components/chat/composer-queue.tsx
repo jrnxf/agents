@@ -106,7 +106,12 @@ export function ComposerQueue({
   return (
     <Queue
       data-slot="composer-queue"
-      className="mx-3 -mb-5 rounded-t-2xl rounded-b-none border-foreground/10 bg-muted/50 px-1.5 pt-1 pb-6 shadow-none"
+      // The queue lies over the end of the transcript, tucked behind the
+      // field. In the flow it grew the composer when a steer queued and
+      // shrank it when the agent read the steer, so the whole transcript
+      // jumped with no click. The muted tint lies on an opaque base, as the
+      // transcript is under it now.
+      className="absolute inset-x-3 bottom-full -mb-5 rounded-t-2xl rounded-b-none border-foreground/10 bg-background bg-linear-to-b from-muted/50 to-muted/50 px-1.5 pt-1 pb-6 shadow-none"
     >
       {(queued.length > 0 || outgoingKind === "steer") && (
         <QueueSection>
