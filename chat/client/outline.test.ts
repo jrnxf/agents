@@ -246,6 +246,18 @@ describe("buildOutline", () => {
     expect(sections).toHaveLength(2)
   })
 
+  test("a call that runs is not in the count until it ends", () => {
+    // The count of the header and the fold of the section cover the same
+    // calls: while a Bash call runs, the header said 8 and the fold said 7.
+    const { calls, sections } = outline([
+      say(1, "Looking."),
+      call(2, "Read", { file_path: "a.ts" }),
+      bash(3, "bun test", { status: "running", output: null, resultAt: null }),
+    ])
+    expect(sections.map((s) => s.calls.length)).toEqual([1])
+    expect(calls).toBe(1)
+  })
+
   test("the result call is no work", () => {
     const { calls } = outline([
       say(1, "Done."),

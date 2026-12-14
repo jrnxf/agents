@@ -17,6 +17,7 @@ import {
   type ReplyTurn,
   type Turn,
 } from "@jrnxf/agents/chat/client"
+import { useThrottledValue } from "@tanstack/react-pacer"
 import {
   ChevronRightIcon,
   CircleCheckIcon,
@@ -32,11 +33,13 @@ import { opensInSheet } from "./call-sheet"
 import { ChatTool } from "./chat-tool"
 import { CopyAction } from "./copy-action"
 import { nextEdge, pickSlot, rowWindow, type SlotPick } from "./live-slot"
+import { HEADER_NUMBER_RATE_MS } from "./live-timing"
 import { LiveDuration } from "./steps"
 import {
   ChainOfThought,
   ChainOfThoughtContent,
   ChainOfThoughtHeader,
+  Reserve,
 } from "@/components/ai/chain-of-thought"
 import {
   Message,
@@ -212,15 +215,33 @@ function count(n: number, one: string, many: string): string {
   return n === 1 ? `1 ${one}` : `${n} ${many}`
 }
 
-/** "142 calls · 4 chapters": what the line of the work counts. */
-function workMeta(outline: Outline): string | null {
+/**
+ * The widest `count` of a live line for a while: two digits at least, in the
+ * plural. A line that keeps this room does not move what follows it when its
+ * count gains a digit (9 to 10).
+ */
+function reserved(n: number, many: string): string {
+  return `${"9".repeat(Math.max(2, String(n).length))} ${many}`
+}
+
+/**
+ * "142 calls · 4 chapters": what the line of the work counts. `reserve` is
+ * the same line with each count at two digits or more, in the plural: the
+ * room that a live line keeps, so a count of 9 that turns 10 moves nothing.
+ */
+function workMeta(
+  calls: number,
+  chapters: number,
+): { text: string; reserve: string } | null {
   const parts = [
-    outline.calls > 0 ? count(outline.calls, "call", "calls") : null,
-    outline.chapters !== null && outline.chapters.length > 1
-      ? count(outline.chapters.length, "chapter", "chapters")
-      : null,
+    calls > 0 ? { n: calls, one: "call", many: "calls" } : null,
+    chapters > 1 ? { n: chapters, one: "chapter", many: "chapters" } : null,
   ].filter((part) => part !== null)
-  return parts.length === 0 ? null : parts.join(" · ")
+  if (parts.length === 0) return null
+  return {
+    text: parts.map((p) => count(p.n, p.one, p.many)).join(" · "),
+    reserve: parts.map((p) => reserved(p.n, p.many)).join(" · "),
+  }
 }
 
 /** The reply has ended: no turn runs, and the run waits for nothing. */
@@ -271,11 +292,17 @@ export function AgentMessage({
   const live = thinking || turns.some((t) => t.turn.live)
   const now = useServiceNow(live || active)
   const outline = buildOutline({ turns: work, now, live: live || active })
+  // The count of the line changes at most twice a second while the run is
+  // live (spec 4.1), and the final count shows at once.
+  const [calledSoFar] = useThrottledValue(outline.calls, {
+    wait: HEADER_NUMBER_RATE_MS,
+  })
   const holdsCard = work.some((t) =>
     t.turn.steps.some((s) => cards.get(s.step) === "open"),
   )
   const [toggled, setToggled] = React.useState<boolean>()
-  const open = toggled ?? (active || live || holdsCard || failed)
+  const running = active || live
+  const open = toggled ?? (running || holdsCard || failed)
   const ended = reply !== null && !live && !active
   const rows = useLiveRows({
     outline,
@@ -293,6 +320,10 @@ export function AgentMessage({
     folder: outline.folder,
     shows: rows.shows,
   }
+  const meta = workMeta(
+    running ? calledSoFar : outline.calls,
+    outline.chapters?.length ?? 0,
+  )
   const replyPart = reply !== null && (
     <>
       {reply.kind === "turn" ? (
@@ -331,10 +362,13 @@ export function AgentMessage({
       {ended && replyPart}
       {(work.length > 0 || thinking) && (
         <ChainOfThought open={open} onOpenChange={setToggled}>
-          <ChainOfThoughtHeader meta={workMeta(outline)}>
+          <ChainOfThoughtHeader
+            meta={meta?.text}
+            reserve={running ? meta?.reserve : null}
+          >
             {holdsCard ? (
               "Waiting for your answer"
-            ) : active || live ? (
+            ) : running ? (
               <Shimmer duration={1.5}>Working</Shimmer>
             ) : (
               workedFor(turns)
@@ -968,12 +1002,17 @@ function Fold({
   const mode = section.active ? "names" : "counts"
   const parts = foldLine(named, mode)
   const calls = section.calls.length
-  const meta = [
-    calls > 0 ? count(calls, "call", "calls") : null,
-    section.callMs >= 1000 ? span(section.callMs) : null,
-  ]
+  const time = section.callMs >= 1000 ? span(section.callMs) : null
+  const meta = [calls > 0 ? count(calls, "call", "calls") : null, time]
     .filter((part) => part !== null)
     .join(" · ")
+  // The line of the section that runs keeps the room of a count with two
+  // digits, so a ninth call that turns tenth does not move the chevron.
+  const reserve = section.active
+    ? [calls > 0 ? reserved(calls, "calls") : null, time]
+        .filter((part) => part !== null)
+        .join(" · ")
+    : null
   // Before the first call ends, the line names the running calls, but the
   // panel has no row to open yet.
   const empty = section.entries.every(
@@ -994,7 +1033,11 @@ function Fold({
         <span className="min-w-0 truncate">
           {parts.length > 0 ? <FoldText parts={parts} /> : "Thought"}
         </span>
-        {meta !== "" && <span className="shrink-0 num opacity-75">{meta}</span>}
+        {meta !== "" && (
+          <Reserve text={reserve} className="shrink-0 num opacity-75">
+            {meta}
+          </Reserve>
+        )}
         <ChevronRightIcon
           aria-hidden
           className="size-3.5 shrink-0 opacity-70 transition-transform duration-200 group-data-[panel-open]/fold:rotate-90"

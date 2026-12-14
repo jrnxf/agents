@@ -4,6 +4,7 @@ import {
   approvalCards,
   contextTokens,
   effectLines,
+  formatLiveDuration,
   formatStepDuration,
   skillCall,
   stepTokenLabel,
@@ -178,13 +179,25 @@ describe("approvalCards", () => {
 })
 
 describe("formats", () => {
-  test("a step duration has one decimal below a minute", () => {
+  test("a final duration has tenths only under 10s", () => {
     expect(formatStepDuration(0)).toBe("0.0s")
     expect(formatStepDuration(240)).toBe("0.2s")
-    expect(formatStepDuration(31_020)).toBe("31.0s")
+    expect(formatStepDuration(9_940)).toBe("9.9s")
+    expect(formatStepDuration(9_960)).toBe("10s")
+    expect(formatStepDuration(31_020)).toBe("31s")
     expect(formatStepDuration(59_960)).toBe("1m")
     expect(formatStepDuration(132_400)).toBe("2m 12s")
     expect(formatStepDuration(1_289_000)).toBe("21m 29s")
+  })
+
+  test("a live timer counts whole seconds, rounded down", () => {
+    expect(formatLiveDuration(0)).toBe("0s")
+    expect(formatLiveDuration(999)).toBe("0s")
+    expect(formatLiveDuration(1_000)).toBe("1s")
+    expect(formatLiveDuration(9_990)).toBe("9s")
+    expect(formatLiveDuration(59_999)).toBe("59s")
+    expect(formatLiveDuration(60_000)).toBe("1m")
+    expect(formatLiveDuration(132_400)).toBe("2m 12s")
   })
 
   test("the token line of a model call has input and output", () => {
