@@ -170,6 +170,17 @@ describe("approvalCards", () => {
     )
   })
 
+  test("a call opens its card only with its stored approval", () => {
+    // approval.request comes a frame before the stored approval, with no id
+    // and no question. A card from it flashed "Allow this call?".
+    const requested = asked(1, "pending", "running")
+    const request = { ...requested.approval, id: null, question: null }
+    expect(
+      approvalCards([{ ...requested, approval: request } as StreamStep]),
+    ).toEqual(new Map())
+    expect(approvalCards([requested])).toEqual(new Map([[1, "open"]]))
+  })
+
   test("an approval that the end of the run marked has no card", () => {
     expect(
       approvalCards([

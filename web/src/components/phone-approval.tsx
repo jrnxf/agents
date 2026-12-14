@@ -526,9 +526,19 @@ export function PhoneApproval({ runId }: { runId: string }) {
     // The row says that the run waits, and the stream did not reach the
     // call yet.
     if (row.state === "waiting" && view.state !== "waiting") return <Loading />
+    // The stored approval comes a moment after the call, and only it opens
+    // a card.
+    if (
+      state === "waiting" &&
+      view.steps.some(
+        (s) => s.approval?.state === "pending" && s.approval.id === null,
+      )
+    ) {
+      return <Loading />
+    }
     return <NothingWaits run={row} stream={view} error={null} />
   }
-  // The stored approval comes a moment after the call. It has the id.
+  // approvalCards opens a card only for a stored approval, which has the id.
   const { id } = current
   if (id === null) return <Loading />
 

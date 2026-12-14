@@ -23,12 +23,18 @@ export type ApprovalCardState = "open" | "answered"
  * The events do not say which wait an approval belongs to. The SDK keeps the
  * last deferred call of a turn and drops the others (spec 5.7), so the kept
  * call after a dropped one says it: that call runs only after the resume.
+ *
+ * A call opens a card only with its stored approval. The approval.request
+ * of the stream comes a frame or more before it, with no question and no id,
+ * so a card from it showed a placeholder title and dead buttons for one
+ * frame. A call that the service approves by itself never gets a stored
+ * approval, so it never shows a card.
  */
 export function approvalCards(
   steps: StreamStep[],
 ): Map<number, ApprovalCardState> {
   const cards = new Map<number, ApprovalCardState>()
-  if (!steps.some((s) => s.approval?.state === "pending")) return cards
+  if (!steps.some((s) => isStoredAsk(s.approval))) return cards
   // Backwards, so each dropped call knows the kept call of its turn.
   let keptWaits = false
   for (let i = steps.length - 1; i >= 0; i--) {
@@ -36,12 +42,17 @@ export function approvalCards(
     if (step === undefined || step.approval === null) continue
     if (step.status !== "dropped") keptWaits = step.status === "running"
     const { state } = step.approval
-    if (state === "pending") cards.set(step.step, "open")
+    if (isStoredAsk(step.approval)) cards.set(step.step, "open")
     else if (keptWaits && (state === "approved" || state === "denied")) {
       cards.set(step.step, "answered")
     }
   }
   return new Map([...cards].toReversed())
+}
+
+/** A stored approval that waits for the owner. */
+function isStoredAsk(approval: StreamStep["approval"]): boolean {
+  return approval?.state === "pending" && approval.id !== null
 }
 
 /**
