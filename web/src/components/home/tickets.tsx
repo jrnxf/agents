@@ -55,6 +55,8 @@ import { useNow } from "@/hooks/use-now"
 import { remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
+import type { ApiPullChecks } from "@platform/http/api-types"
+
 /**
  * Where the browser keeps the box of the section from the last visit: its
  * width and height, or false when it did not show. The skeleton takes that
@@ -1069,6 +1071,14 @@ function PendingSpec(props: SpecProps) {
 
 const legendBase: NodeMark[] = ["ready", "blocked", "running"]
 const legendMore: NodeMark[] = ["queued", "pr", "attn"]
+// The colors of the pull request mark. A conflict shows red, as a failed
+// check does: both need a new push.
+const legendPull: [ApiPullChecks, string][] = [
+  ["running", "Checks running"],
+  ["failed", "Check failed or conflicts"],
+  ["ready", "Ready to merge"],
+]
+
 const legendWord: Record<NodeMark, string> = {
   ready: "Ready",
   blocked: "Blocked",
@@ -1207,20 +1217,28 @@ export function TicketsSection({ className }: { className?: string }) {
         {nodes.length > 0 && (
           <p className="mt-6 flex flex-wrap gap-x-4 gap-y-1 pl-2 text-xs leading-4 text-muted-foreground">
             {[...legendBase, ...legendMore.filter((m) => marks.has(m))].map(
-              (mark) => (
-                <span key={mark} className="inline-flex items-center gap-1.5">
-                  {/* The legend holds still: the dot of a run pulses only on its node. */}
-                  {mark === "pr" ? (
-                    <PullMark checks="ready" />
-                  ) : (
+              (mark) =>
+                // A pull request mark has one entry for each color.
+                mark === "pr" ? (
+                  legendPull.map(([checks, word]) => (
+                    <span
+                      key={checks}
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <PullMark checks={checks} />
+                      {word}
+                    </span>
+                  ))
+                ) : (
+                  <span key={mark} className="inline-flex items-center gap-1.5">
+                    {/* The legend holds still: the dot of a run pulses only on its node. */}
                     <Dot
                       kind={mark === "running" ? "live" : markDot[mark].kind}
                       className={cn(mark === "running" && "animate-none")}
                     />
-                  )}
-                  {legendWord[mark]}
-                </span>
-              ),
+                    {legendWord[mark]}
+                  </span>
+                ),
             )}
           </p>
         )}
