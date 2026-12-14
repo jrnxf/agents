@@ -5,6 +5,7 @@
 import { formatDuration } from "@jrnxf/agents/chat/client"
 
 import type {
+  ApiPullChecks,
   ApiTicket,
   ApiTicketAttempt,
   ApiTicketCard,
@@ -61,6 +62,35 @@ export type Status = {
   /** One more fact: the run, the time, the attempt. */
   detail?: string
   link?: StatusLink
+  /** The checks of an open pull request. Null until a tick read them. */
+  checks?: ApiPullChecks | null
+}
+
+/** The check state of an open pull request in a few words: "checks running". */
+export const checksWord: Record<ApiPullChecks, string> = {
+  running: "checks running",
+  failed: "check failed",
+  conflict: "has conflicts",
+  ready: "ready to merge",
+  unknown: "",
+}
+
+/** The name of the pull request mark, for a screen reader and a hover. */
+export function pullMarkLabel(
+  checks: ApiPullChecks | null | undefined,
+): string {
+  switch (checks) {
+    case "running":
+      return "PR open, checks running"
+    case "failed":
+      return "PR open, a check failed"
+    case "conflict":
+      return "PR open, it conflicts with its base"
+    case "ready":
+      return "PR open, ready to merge"
+    default:
+      return "PR open"
+  }
 }
 
 export type TreeNode = {
@@ -409,10 +439,15 @@ function statusesOf(
       status = {
         kind: "pr",
         word: "PR open",
-        detail: [`Opened ${ago(claim.updatedAt, nowMs)}`, attempt]
+        detail: [
+          `Opened ${ago(claim.updatedAt, nowMs)}`,
+          claim.checks ? checksWord[claim.checks] : "",
+          attempt,
+        ]
           .filter(Boolean)
           .join(", "),
         link: pullLink(claim.prUrl),
+        checks: claim.checks,
       }
     } else if (claim?.state === "running") {
       // A claim turns running before its first run exists, so the status

@@ -19,6 +19,7 @@ import {
 } from "@/api/ticket-graph"
 import {
   issueUrl,
+  pullMarkLabel,
   showTickets,
   ticketsModel,
   type SpecLine,
@@ -27,9 +28,11 @@ import {
 import { liveDur } from "@/api/view"
 import {
   Dot,
+  PullMark,
+  TicketMark,
   cardLink,
   sectionLabel,
-  type DotKind,
+  type TicketMarkKind,
 } from "@/components/home/parts"
 import { SectionLabel } from "@/components/page"
 import {
@@ -53,6 +56,8 @@ import { useNow } from "@/hooks/use-now"
 import { remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
+import type { ApiPullChecks } from "@platform/http/api-types"
+
 /**
  * Where the browser keeps the box of the section from the last visit: its
  * width and height, or false when it did not show. The skeleton takes that
@@ -61,13 +66,14 @@ import { cn } from "@/lib/utils"
 export const TICKETS_BOX = "home-tickets-box"
 export type TicketsBox = { width: number; height: number } | false
 
-const markDot: Record<NodeMark, { kind: DotKind; label: string }> = {
-  ready: { kind: "solid", label: "Ready" },
-  blocked: { kind: "ring", label: "Blocked" },
-  queued: { kind: "queued", label: "Queued" },
-  running: { kind: "live", label: "Running" },
-  pr: { kind: "grey", label: "Pull request open" },
-  attn: { kind: "warn", label: "Needs you" },
+// The ring of each mark. A ticket with an open pull request shows the pull
+// request mark instead, so "pr" has no ring of its own.
+const markRing: Record<Exclude<NodeMark, "pr">, TicketMarkKind> = {
+  ready: "ready",
+  blocked: "blocked",
+  queued: "queued",
+  running: "running",
+  attn: "attn",
 }
 
 /**
@@ -205,7 +211,6 @@ function NodeFace({
   quiet: boolean
   inDialog?: boolean
 }) {
-  const mark = markDot[node.mark]
   const running = node.mark === "running"
   const extra = decorate?.(node.n)
   const Title = inDialog ? DialogPrimitive.Title : "span"
@@ -217,11 +222,23 @@ function NodeFace({
           inDialog && "pr-5.5",
         )}
       >
-        <Dot
-          kind={mark.kind}
-          label={mark.label}
-          className={cn(node.mark === "attn" && !quiet && "ping-dot")}
-        />
+        {/* A 12px box for each mark, so the numbers of a column line up
+            under the wider pull request mark. */}
+        <span
+          className={cn(
+            "grid size-3 flex-none place-items-center rounded-full",
+            node.mark === "attn" && !quiet && "ping-dot",
+          )}
+        >
+          {node.mark === "pr" ? (
+            <PullMark checks={node.checks} label={pullMarkLabel(node.checks)} />
+          ) : (
+            <TicketMark
+              kind={markRing[node.mark]}
+              label={legendWord[node.mark]}
+            />
+          )}
+        </span>
         <span className="flex-none font-mono num">#{node.n}</span>
         {running && node.run && node.run.since !== null ? (
           // The timer comes first and the row fills from the right, so in a
@@ -292,7 +309,9 @@ function Node({
       }
       className={cn(
         cardLink,
-        "relative block w-full min-w-0 px-3.5 pt-3 pb-3.25 text-left",
+        // A button centers its content, so a column keeps the top row in
+        // the corner of a node that a taller neighbor stretches.
+        "relative flex w-full min-w-0 flex-col items-stretch justify-start px-3.5 pt-3 pb-3.25 text-left",
         // The node of the run is a node like the others, one border step up.
         running &&
           "border-border-strong pointer-fine:hover:border-border-hover",
@@ -1057,6 +1076,14 @@ function PendingSpec(props: SpecProps) {
 
 const legendBase: NodeMark[] = ["ready", "blocked", "running"]
 const legendMore: NodeMark[] = ["queued", "pr", "attn"]
+// The colors of the pull request mark. A conflict shows red, as a failed
+// check does: both need a new push.
+const legendPull: [ApiPullChecks, string][] = [
+  ["running", "Checks running"],
+  ["failed", "Check failed or conflicts"],
+  ["ready", "Ready to merge"],
+]
+
 const legendWord: Record<NodeMark, string> = {
   ready: "Ready",
   blocked: "Blocked",
@@ -1195,16 +1222,24 @@ export function TicketsSection({ className }: { className?: string }) {
         {nodes.length > 0 && (
           <p className="mt-6 flex flex-wrap gap-x-4 gap-y-1 pl-2 text-xs leading-4 text-muted-foreground">
             {[...legendBase, ...legendMore.filter((m) => marks.has(m))].map(
-              (mark) => (
-                <span key={mark} className="inline-flex items-center gap-1.5">
-                  {/* The legend holds still: the dot of a run pulses only on its node. */}
-                  <Dot
-                    kind={mark === "running" ? "live" : markDot[mark].kind}
-                    className={cn(mark === "running" && "animate-none")}
-                  />
-                  {legendWord[mark]}
-                </span>
-              ),
+              (mark) =>
+                // A pull request mark has one entry for each color.
+                mark === "pr" ? (
+                  legendPull.map(([checks, word]) => (
+                    <span
+                      key={checks}
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <PullMark checks={checks} />
+                      {word}
+                    </span>
+                  ))
+                ) : (
+                  <span key={mark} className="inline-flex items-center gap-1.5">
+                    <TicketMark kind={markRing[mark]} />
+                    {legendWord[mark]}
+                  </span>
+                ),
             )}
           </p>
         )}

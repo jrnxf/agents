@@ -98,7 +98,7 @@ export function TicketsSkeleton({ className }: { className?: string }) {
               className="rounded-lg border bg-card px-3.5 pt-3 pb-3.25"
             >
               <div className="flex h-4 items-center gap-2">
-                <Skeleton className="size-1.5" />
+                <Skeleton className="size-3 flex-none rounded-full" />
                 <Skeleton className="h-3 w-8" />
                 <Skeleton className="ml-auto h-3 w-14" />
               </div>

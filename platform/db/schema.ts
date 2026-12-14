@@ -489,6 +489,7 @@ export const ticketClaims = pgTable(
     attempt: integer("attempt").default(1).notNull(),
     reason: text("reason"),
     prUrl: text("pr_url"),
+    prChecks: text("pr_checks"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .defaultNow()
       .notNull(),

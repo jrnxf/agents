@@ -2,6 +2,8 @@
 // end of its run, and at a tick that reads its pull request. These are pure
 // rules. The writes are in ../db/tickets.ts and the dispatcher.
 
+import type { PullChecks } from "./pull-checks"
+
 /**
  * The branch of a ticket run (spec 5.3, criterion 80). A retry gets a new
  * attempt, so a branch of an earlier attempt never blocks it.
@@ -103,6 +105,8 @@ export type PullRequestRead = {
   /** When it closed, also by a merge. Null while it is open. */
   closedAt: Date | null
   headRefName: string
+  /** The checks of the head commit and the merge state, for the home screen. */
+  checks: PullChecks
 }
 
 /**

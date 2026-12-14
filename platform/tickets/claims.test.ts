@@ -166,6 +166,18 @@ test("a ticket claim moves through its run end, its pull request, and the owner'
   // merge needs the owner, with one push.
   github.pulls[7] = { state: "OPEN", headRefName: "agent/coder/issue-2-1" }
   expect((await tick(github, pushes)).moved).toEqual([])
+  // Bug: "a pull request whose check failed shows as ready on the home
+  // screen". Each tick stores the check state of the open pull request.
+  github.pulls[7] = {
+    state: "OPEN",
+    headRefName: "agent/coder/issue-2-1",
+    rollup: "FAILURE",
+  }
+  await tick(github, pushes)
+  expect((await getTicketClaim(db, "acme/shop", 2))?.prChecks).toBe("failed")
+  github.pulls[7] = { ...github.pulls[7], rollup: "SUCCESS" }
+  await tick(github, pushes)
+  expect((await getTicketClaim(db, "acme/shop", 2))?.prChecks).toBe("ready")
   github.pulls[7] = { state: "CLOSED", headRefName: "agent/coder/issue-2-1" }
   const closed = await tick(github, pushes)
   expect(closed.moved).toMatchObject([

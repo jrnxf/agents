@@ -9,6 +9,12 @@
 // narrow token). Issues: read covers the issues and their links. Pull
 // requests: read covers the pull request that closed a blocker (spec 5.4).
 
+import {
+  pullChecks,
+  type MergeableState,
+  type RollupState,
+} from "./pull-checks"
+
 import type { GitHubClient, GitHubGraphQL, GraphQLError } from "../github/app"
 import type { PullRequestRead } from "./claim-moves"
 
@@ -40,6 +46,14 @@ export const ticketReadPermissions = {
   contents: "read",
   issues: "read",
   pull_requests: "read",
+} as const
+
+// The read of a tick that names pull requests also reads the checks of their
+// head commits (`statusCheckRollup`). The rollup holds the check runs of the
+// commit, and a token reads check runs with Checks (read).
+export const tickPullReadPermissions = {
+  ...ticketReadPermissions,
+  checks: "read",
 } as const
 
 /** How the last close of a blocker happened. */
@@ -283,6 +297,12 @@ function toShape(raw: NonNullable<RawShape>): ShapeRead {
   }
 }
 
+// The fields of a pull request of a tick: its state, when it merged or
+// closed, its branch, the rollup of the checks of its head commit, and
+// whether GitHub can merge it.
+const pullRequestFields =
+  "number state merged mergedAt closedAt headRefName mergeable commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"
+
 // Each alias `iN` reads the issue of `$nN`, and each `pN` the pull request of
 // `$pN`.
 function tickQuery(issues: number, pullRequests: number): string {
@@ -297,8 +317,7 @@ function tickQuery(issues: number, pullRequests: number): string {
     ),
     ...Array.from(
       { length: pullRequests },
-      (_, i) =>
-        `p${i}: pullRequest(number: $p${i}) { number state merged mergedAt closedAt headRefName }`,
+      (_, i) => `p${i}: pullRequest(number: $p${i}) { ${pullRequestFields} }`,
     ),
   ]
   return `query Tickets($owner: String!, $name: String!, ${variables.join(", ")}) {
@@ -327,6 +346,12 @@ type RawPullRequest = {
   mergedAt: string | null
   closedAt: string | null
   headRefName: string
+  mergeable?: MergeableState
+  commits?: {
+    nodes?: ({
+      commit?: { statusCheckRollup?: { state: RollupState } | null } | null
+    } | null)[]
+  }
 } | null
 
 /** A GitHub time, or null for none. */
@@ -492,7 +517,7 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
     }
     const { data, errors } = await graphql.query(
       repository,
-      ticketReadPermissions,
+      pullRequests.length > 0 ? tickPullReadPermissions : ticketReadPermissions,
       tickQuery(issues.length, pullRequests.length),
       variables,
     )
@@ -571,6 +596,11 @@ export function createGitHubTicketReader(graphql: GitHubGraphQL): TicketReader {
                 mergedAt: timeOf(pr.mergedAt),
                 closedAt: timeOf(pr.closedAt),
                 headRefName: pr.headRefName,
+                checks: pullChecks(
+                  pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ??
+                    null,
+                  pr.mergeable ?? "UNKNOWN",
+                ),
               }
             : null,
         )
