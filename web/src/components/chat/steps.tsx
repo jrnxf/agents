@@ -83,10 +83,14 @@ export function kindIcon(kind: CallKind, step: StreamStep) {
   }
 }
 
-/** The clock of a step that runs now, in whole seconds. */
-export function LiveDuration({ startedAt }: { startedAt: number | null }) {
+/**
+ * The clock of a call row that runs now, from its first whole second, so a
+ * fast call never shows "0s" and then no time.
+ */
+export function LiveTimer({ startedAt }: { startedAt: number | null }) {
   const secs = useElapsedSecs(startedAt)
-  return secs === null ? null : formatDuration(secs)
+  if (secs === null || secs < 1) return null
+  return <span className="text-live">{formatDuration(secs)}</span>
 }
 
 /* ------------------------------------------------------------------

@@ -53,9 +53,10 @@ export type StreamStep = {
   /** The input of a tool call. Null until `tool.input` arrives. */
   input: ApiJsonObject | null
   /**
-   * The command of a Bash call so far, while the model writes it: the
-   * `command.delta` frames joined. Null before the first one. `input` holds
-   * the whole command once it comes.
+   * The argument of a call so far, while the model writes it: the
+   * `command.delta` frames joined. That is the command of a Bash call as it
+   * grows, or the whole path of a file call. Null before the first one.
+   * `input` holds the whole value once it comes.
    */
   partialCommand: string | null
   /**

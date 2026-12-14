@@ -135,9 +135,10 @@ type Step = {
   /** The Agent call of a step of a subagent. */
   parentToolUseId?: string
   /**
-   * The reader of the command of a Bash call while the model writes it, and
-   * how many characters of it went out as `command.delta`. Unset on other
-   * steps, and after the input of the call is complete.
+   * The reader of the argument of a call while the model writes it (the
+   * command of a Bash call, the path of a file call), and how many
+   * characters of it went out as `command.delta`. Unset on other steps, and
+   * after the input of the call is complete.
    */
   command?: CommandStream
 }
@@ -322,9 +323,8 @@ export function createEventMapper(options: {
           block = openStep(content.type)
         } else if (content.type === "tool_use") {
           block = openStep("tool", content.name, content.id)
-          if (content.name === "Bash") {
-            block.command = { read: fieldReader("command"), sent: 0 }
-          }
+          const read = argumentReader(content.name)
+          if (read !== null) block.command = { read, sent: 0 }
         }
         return
       }
@@ -939,6 +939,28 @@ function resultText(content: ToolResultContent): string {
     .join("\n")
 }
 
+// The file calls, by the field that holds their path.
+const PATH_FIELDS: Record<string, string> = {
+  Read: "file_path",
+  Edit: "file_path",
+  MultiEdit: "file_path",
+  Write: "file_path",
+  NotebookEdit: "notebook_path",
+}
+
+/**
+ * The reader of the argument that the live row of a call shows while the
+ * model writes its input, or null for a call with none. A Bash call streams
+ * its command as it grows. A file call sends its path once the path is
+ * complete, often long before the rest of the input: a part of a path
+ * would change its words when the folder of the work comes off its front.
+ */
+function argumentReader(tool: string): ((chunk: string) => string) | null {
+  if (tool === "Bash") return fieldReader("command")
+  const key = PATH_FIELDS[tool]
+  return key === undefined ? null : fieldReader(key, { whole: true })
+}
+
 /**
  * Reads the string value of a top-level field of a JSON object while the
  * object is being written. Each call takes the next chunk of the JSON and
@@ -947,9 +969,13 @@ function resultText(content: ToolResultContent): string {
  * `@streamparser/json` emits the value so far after each chunk. It decodes
  * each character once, and it holds back an escape or a high surrogate that
  * is not complete yet, so the text that went out never changes. A value
- * that is no string, or JSON that is not valid, gives nothing more.
+ * that is no string, or JSON that is not valid, gives nothing more. With
+ * `whole`, the value goes out in one piece once it is complete.
  */
-export function fieldReader(key: string): (chunk: string) => string {
+export function fieldReader(
+  key: string,
+  { whole = false }: { whole?: boolean } = {},
+): (chunk: string) => string {
   const parser = new JSONParser({
     paths: [`$.${key}`],
     keepStack: false,
@@ -957,11 +983,17 @@ export function fieldReader(key: string): (chunk: string) => string {
     emitPartialValues: true,
   })
   let value = ""
+  // The value is complete.
+  let complete = false
+  // No more text comes: the value is complete, or the JSON is not valid.
   let done = false
   parser.onValue = (info) => {
     if (typeof info.value !== "string") return
     value = info.value
-    if (info.partial !== true) done = true
+    if (info.partial !== true) {
+      complete = true
+      done = true
+    }
   }
   parser.onError = () => {
     done = true
@@ -970,6 +1002,8 @@ export function fieldReader(key: string): (chunk: string) => string {
   return (chunk) => {
     if (done) return ""
     parser.write(chunk)
+    // With `whole`, the value goes out in one piece once it is complete.
+    if (whole && !complete) return ""
     const text = value.slice(sent)
     sent = value.length
     return text

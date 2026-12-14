@@ -564,10 +564,11 @@ export type ToolOutputEvent = {
 }
 
 /**
- * The command of a Bash call while the model writes it: the next characters
- * of its `command` field, decoded from the partial JSON of the input. The
- * texts of one step join into a prefix of the final command, so the live
- * row can show it before tool.input holds the whole input.
+ * The argument of a call while the model writes it: the next characters of
+ * the `command` field of a Bash call, or the whole path of a file call
+ * (Read, Edit, Write), decoded from the partial JSON of the input. The
+ * texts of one step join into a prefix of the final value, so the live row
+ * can show it before tool.input holds the whole input.
  */
 export type CommandDeltaEvent = {
   type: "command.delta"
