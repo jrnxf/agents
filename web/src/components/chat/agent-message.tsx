@@ -242,10 +242,52 @@ function ReplyText({
   )
 }
 
+/**
+ * The work time of the reply: the sum of its turns, waits for the owner left
+ * out. A live turn counts to now. The live count and the final one are this
+ * one sum, so the count never goes down at the end: the Claude Code timer
+ * leaves out the time at a permission prompt too (spec 2.3, research.md).
+ */
+function workedMs(turns: readonly ReplyTurn[]): number {
+  return turns.reduce((sum, t) => sum + (t.turn.durationMs ?? 0), 0)
+}
+
 /** "Worked for 1m 12s": the sum of the turns, waits left out. */
 function workedFor(turns: readonly ReplyTurn[]): string {
-  const ms = turns.reduce((sum, t) => sum + (t.turn.durationMs ?? 0), 0)
+  const ms = workedMs(turns)
   return ms > 0 ? `Worked for ${formatStepDuration(ms)}` : "Worked"
+}
+
+/**
+ * The replies that this tab showed while their run was live, by `replyKey`.
+ * The work of such a reply stays open when its run ends, so nothing moves
+ * under the eyes of the owner (owner decision 2026-12-14). A page that opens
+ * on a run that ended shows its work closed. The set lives as long as the
+ * tab, as a follow-up mounts the run page again.
+ */
+const watchedLive = new Set<string>()
+
+/**
+ * The first step of the reply and when it opened, for `watchedLive`. Not the
+ * turn id: the page of a follow-up gives the turns of an earlier run ids of
+ * their own, and each run of a thread counts its steps from 1.
+ */
+function replyKey(turns: readonly ReplyTurn[]): string | null {
+  const step = turns[0]?.turn.steps[0]
+  if (step === undefined) return null
+  return `${step.step}@${step.openedAt ?? step.startedAt ?? ""}`
+}
+
+/** True when this tab showed the reply while its run was live. */
+function useWatchedLive(
+  turns: readonly ReplyTurn[],
+  running: boolean,
+): boolean {
+  const key = replyKey(turns)
+  React.useEffect(() => {
+    if (running && key !== null) watchedLive.add(key)
+  }, [running, key])
+  return running || (key !== null && watchedLive.has(key))
 }
 
 function count(n: number, one: string, many: string): string {
@@ -277,8 +319,10 @@ function startOf(
  * The reply of the agent to one message, in one order at all times: the
  * work, the cards that wait for the owner or say why the run stopped, then
  * the answer. While the run is live, the work is open under a status line
- * that says what the agent does now. Once it ends, the work closes to one
- * line, unless the run failed. The owner can open or close it.
+ * that says what the agent does now. When it ends, the work stays open if
+ * this tab watched it live, so nothing moves. A page that opens on an ended
+ * reply shows the work closed to one line, unless the run failed. The owner
+ * can open or close it.
  */
 export function AgentMessage({
   turns,
@@ -353,19 +397,28 @@ export function AgentMessage({
   const asks = calls.filter((c) => cards.has(c.step.step))
   const waiting = asks.filter((c) => cards.get(c.step.step) === "open").length
   const failedCall = calls.find((c) => isFailed(c, context))
+  const watched = useWatchedLive(turns, running)
   const [toggled, setToggled] = React.useState<boolean>()
-  const open = toggled ?? (running || failedStep !== undefined)
+  const open = toggled ?? (watched || failedStep !== undefined)
   const ended = reply !== null && !running
   const start = startOf(turns, thinkingSince)
   // The status line shows for the whole of a live reply, from its first
-  // frame, so it never blinks out and back between two turns.
+  // frame, so it never blinks out and back between two turns. A reply with
+  // no work that the owner watched keeps it at the end, so the answer under
+  // it does not move up.
   const head: WorkHead | null =
     waiting > 0
       ? { kind: "waits", count: waiting }
       : running
         ? {
             kind: "live",
-            ms: start === null ? 0 : now - start,
+            // Before its first turn, the reply counts from the thought.
+            ms:
+              turns.length > 0
+                ? workedMs(turns)
+                : start === null
+                  ? 0
+                  : now - start,
             now: nowText(slot.live, outline.folder),
           }
         : rows.length > 0
@@ -383,7 +436,9 @@ export function AgentMessage({
                 .filter(Boolean)
                 .join(" · "),
             }
-          : null
+          : watched
+            ? { kind: "ended", text: workedFor(turns) }
+            : null
   const clamp = ended && (receipt != null || outline.chapters !== null)
   const replyText =
     reply === null
@@ -395,7 +450,7 @@ export function AgentMessage({
     <Message from="assistant" data-slot="agent-message" className="group/turn">
       {head !== null && (
         <ChainOfThought open={open} onOpenChange={setToggled}>
-          <WorkHeader head={head} />
+          <WorkHeader head={head} opens={rows.length > 0} />
           {rows.length > 0 && (
             <ChainOfThoughtContent className="pt-2 pb-0">
               <div
@@ -508,7 +563,14 @@ function nowText(
  * that need an answer. Ended: "Worked for 11s · 5 steps". It opens and
  * closes the work.
  */
-function WorkHeader({ head }: { head: WorkHead }) {
+function WorkHeader({
+  head,
+  opens,
+}: {
+  head: WorkHead
+  /** The work has rows to show. With none, the line has no chevron. */
+  opens: boolean
+}) {
   return (
     <CollapsibleTrigger
       data-slot="chain-of-thought-header"
@@ -562,10 +624,12 @@ function WorkHeader({ head }: { head: WorkHead }) {
       {head.kind === "ended" && (
         <span className="min-w-0 truncate num">{head.text}</span>
       )}
-      <ChevronRightIcon
-        aria-hidden
-        className="size-3.5 shrink-0 opacity-70 transition-transform duration-200 group-data-[panel-open]/cot:rotate-90"
-      />
+      {opens && (
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3.5 shrink-0 opacity-70 transition-transform duration-200 group-data-[panel-open]/cot:rotate-90"
+        />
+      )}
     </CollapsibleTrigger>
   )
 }
