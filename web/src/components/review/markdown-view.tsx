@@ -1,10 +1,10 @@
 import * as React from "react"
 
-import { MarkdownText, markdownProse } from "@/components/ai/markdown"
+import { MarkdownText } from "@/components/ai/markdown"
 import { cn } from "@/lib/utils"
 
 // The few fields of a HTML syntax tree node that the marks read. The types
-// of the tree come with react-markdown, but not as a dependency of the app.
+// of the tree come with streamdown, but not as a dependency of the app.
 type Position = { start: { line: number }; end: { line: number } }
 type Node = {
   type: string
@@ -49,7 +49,7 @@ function markChanges(added: ReadonlySet<number>) {
 }
 
 const changeMarks = cn(
-  "text-sm leading-6 [&_a]:text-link",
+  "[&_a]:text-link",
   // The marks of the change: a green bar at a changed block, and a green
   // row in a table.
   "[&>[data-changed]]:-ml-3 [&>[data-changed]]:border-l-3 [&>[data-changed]]:border-pass-fill [&>[data-changed]]:pl-2.25",
@@ -77,9 +77,14 @@ export function MarkdownView({
   return (
     <div
       data-slot="markdown-view"
-      className={cn(markdownProse, changeMarks, className)}
+      className={cn("text-sm leading-6 text-foreground", className)}
     >
-      <MarkdownText text={text} rehypePlugins={rehypePlugins} />
+      <MarkdownText
+        static
+        text={text}
+        rehypePlugins={rehypePlugins}
+        className={changeMarks}
+      />
     </div>
   )
 }
