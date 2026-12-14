@@ -1,5 +1,6 @@
 import {
   approvalCards,
+  awaitsStoredApproval,
   effectLines,
   formatDuration,
   type ApprovalCardState,
@@ -495,10 +496,13 @@ export function PhoneApproval({ runId }: { runId: string }) {
   const state = runStateOf(row, view)
   const cards = state === "waiting" ? approvalCards(view.steps) : NO_CARDS
   // The calls with no answer, in their order. The owner answers the first.
-  const open = view.steps
-    .filter((s) => cards.get(s.step) === "open")
-    .map((s) => s.approval)
-    .filter((a) => a != null && !(a.id !== null && answered.has(a.id)))
+  // approvalCards opens a card only for a stored approval, which has the id.
+  const open = view.steps.flatMap((s) => {
+    const { approval } = s
+    if (cards.get(s.step) !== "open" || approval?.id == null) return []
+    if (answered.has(approval.id)) return []
+    return [{ ...approval, id: approval.id }]
+  })
   const current = open[0]
   const error = answer.isError ? answer.error.message : null
   // The approval of the last answer, for an error that shows at a later call.
@@ -528,19 +532,12 @@ export function PhoneApproval({ runId }: { runId: string }) {
     if (row.state === "waiting" && view.state !== "waiting") return <Loading />
     // The stored approval comes a moment after the call, and only it opens
     // a card.
-    if (
-      state === "waiting" &&
-      view.steps.some(
-        (s) => s.approval?.state === "pending" && s.approval.id === null,
-      )
-    ) {
+    if (state === "waiting" && awaitsStoredApproval(view.steps)) {
       return <Loading />
     }
     return <NothingWaits run={row} stream={view} error={null} />
   }
-  // approvalCards opens a card only for a stored approval, which has the id.
   const { id } = current
-  if (id === null) return <Loading />
 
   return (
     <ReviewProvider>
@@ -549,7 +546,7 @@ export function PhoneApproval({ runId }: { runId: string }) {
         key={id}
         run={row}
         stream={view}
-        approval={{ ...current, id }}
+        approval={current}
         position={cards.size - open.length + 1}
         total={cards.size}
         busy={answer.isPending ? answer.variables.decision : null}

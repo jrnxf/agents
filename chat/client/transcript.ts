@@ -56,6 +56,21 @@ function isStoredAsk(approval: StreamStep["approval"]): boolean {
 }
 
 /**
+ * True while a call that waits has only its approval.request: its stored
+ * approval, and with it its card, comes a moment later. A call that the
+ * service approved by itself keeps its request, but it ran, so it does not
+ * count.
+ */
+export function awaitsStoredApproval(steps: readonly StreamStep[]): boolean {
+  return steps.some(
+    (s) =>
+      s.status === "running" &&
+      s.approval?.state === "pending" &&
+      s.approval.id === null,
+  )
+}
+
+/**
  * The effect of a call as lines, for the list of the phone approval screen:
  * one line for each sentence. A sentence ends at a line break, or at a full
  * stop with a capital letter after it.

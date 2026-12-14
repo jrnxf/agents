@@ -59,6 +59,11 @@ function holdAfterRequest(): void {
           buffer = buffer.slice(cut + 2)
           controller.enqueue(encoder.encode(message))
           if (message.includes('"approval.request"')) {
+            Reflect.set(
+              window,
+              "holds",
+              Number(Reflect.get(window, "holds") ?? 0) + 1,
+            )
             await new Promise((resolve) => setTimeout(resolve, 50))
           }
           cut = buffer.indexOf("\n\n")
@@ -109,6 +114,9 @@ test("an approval card shows its question from its first frame", async ({
     "succeeded",
   )
 
+  // Without the hold the two events can come in one chunk, and the guard
+  // proves nothing.
+  expect(await page.evaluate(() => Reflect.get(window, "holds"))).toBe(1)
   const frames = (
     await page.evaluate(() => Reflect.get(window, "liveFrames") as Frame[])
   ).filter((frame) => frame.at < clickedAt)

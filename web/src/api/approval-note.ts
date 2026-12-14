@@ -6,11 +6,17 @@ import type { StreamStep } from "@jrnxf/agents/chat/client"
 /** The draft at the time that the pending approval began. */
 export type NoteBaseline = { key: string | null; draft: string }
 
-/** The first approval that waits for an answer, by its step. Null when none waits. */
+/**
+ * The first stored approval that waits for an answer, by its step. Null when
+ * none waits. A call that the service approved by itself keeps its
+ * approval.request with no id, and it waits for no one.
+ */
 export function pendingApprovalKey(
   steps: readonly StreamStep[],
 ): string | null {
-  const step = steps.find((s) => s.approval?.state === "pending")
+  const step = steps.find(
+    (s) => s.approval?.state === "pending" && s.approval.id !== null,
+  )
   return step === undefined ? null : `step-${step.step}`
 }
 
