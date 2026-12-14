@@ -8,6 +8,11 @@
 // moves to `needs_human` sends the push of the ticket in place of the push of
 // the run, so the owner gets one push (ticket loop criterion 82).
 //
+// A passed run that reported findings sends its push only when one of them
+// is new or came back after a fix (findings spec 5.5). A run that saw only
+// repeats stays in the feed and wakes no phone. The platform holds this
+// rule, so a model that sets `notify: true` on a repeat cannot break it.
+//
 // A channel failure goes to the log. It never reaches the run: the executor
 // guards its listeners, and the send here is never awaited by the run.
 
@@ -16,12 +21,61 @@ import { needsHumanNotice } from "../tickets/notices"
 import { createBudgetPusher } from "./budget-push"
 import { approvalUrl, runUrl } from "./urls"
 
+import type { FindingOutcome } from "../db/findings"
+import type { RunRecord } from "../db/runs"
 import type { ExecutorNotice } from "../runs/executor"
 import type { NotificationChannel } from "./channel"
 
 export { approvalUrl, runUrl }
 
 export type Notifier = { stop(): void }
+
+/** The handoff button that a passed run offers: its text and its agent. */
+export type PushHandoff = { label: string; agentId: string }
+
+/**
+ * What the findings of a passed run that asks do to its push (findings spec
+ * 5.5): `skip` when it has one or more and each one is a repeat, `reopened`
+ * when one came back after a fix, else `plain`. A run with none is `plain`.
+ */
+export function findingsPush(
+  outcomes: readonly FindingOutcome[],
+): "skip" | "reopened" | "plain" {
+  if (outcomes.includes("reopened")) return "reopened"
+  if (outcomes.length > 0 && outcomes.every((one) => one === "repeat")) {
+    return "skip"
+  }
+  return "plain"
+}
+
+/**
+ * The push of a passed run that asks (M2 spec 5.5). With a handoff offer,
+ * the body gets a second line, and a tap opens the handoff form on the run
+ * page (findings spec 5.9). A run with a reopened finding starts its body
+ * with "Back after a fix: " (findings spec 5.5). The prefix goes on the
+ * sentence, so the handoff stays a line of its own.
+ */
+export function passedRunPush(
+  run: Pick<RunRecord, "id" | "title" | "resultSentence">,
+  handoff: PushHandoff | null,
+  reopened = false,
+): { title: string; body: string; url: string } {
+  const plain = run.resultSentence ?? ""
+  const sentence = !reopened
+    ? plain
+    : plain === ""
+      ? "Back after a fix."
+      : `Back after a fix: ${plain}`
+  if (handoff === null) {
+    return { title: run.title, body: sentence, url: runUrl(run.id) }
+  }
+  const line = `${handoff.label}: tap to hand it to ${handoff.agentId}.`
+  return {
+    title: run.title,
+    body: sentence === "" ? line : `${sentence}\n${line}`,
+    url: `${runUrl(run.id)}?handoff=open`,
+  }
+}
 
 type Source = {
   subscribeAll(listener: (notice: ExecutorNotice) => void): () => void
@@ -33,6 +87,11 @@ export function startNotifier(options: {
   log?: (line: string) => void
   /** How long a queued budget hold waits for the others of its group. */
   budgetGroupMs?: number
+  /**
+   * The handoff that a passed run offers, or null. The registry knows the
+   * button of each agent. With none, a push names no handoff.
+   */
+  handoffOf?: (run: RunRecord) => PushHandoff | null
 }): Notifier {
   const { source, channel } = options
   const log = options.log ?? ((line: string) => console.warn(line))
@@ -170,7 +229,15 @@ export function startNotifier(options: {
           ticket?.state !== "needs_human" &&
           claimEnd(run.id)
         ) {
-          deliver(run.title, run.resultSentence ?? "", runUrl(run.id), run.id)
+          const rule = findingsPush(notice.findings ?? [])
+          if (rule !== "skip") {
+            const push = passedRunPush(
+              run,
+              options.handoffOf?.(run) ?? null,
+              rule === "reopened",
+            )
+            deliver(push.title, push.body, push.url, run.id)
+          }
         }
         if (isTerminalState(run.state)) {
           sent.delete(run.id)

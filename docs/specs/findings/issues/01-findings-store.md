@@ -30,3 +30,11 @@ The tools, the push rule, the trigger and the screen all need the row, the sight
 ## Dependencies
 
 None.
+
+## Changes to the plan
+
+1. The migration is `0070_findings.sql`. `main` already had 0067 to 0069. If another branch takes 0070 first, this one moves to the next number.
+2. The check lives in `platform/findings/check.ts` and throws `FindingError`, as `platform/reminders/check.ts` throws `ReminderError`. The tools task turns it into a `ToolError`. The same file checks a change (`state`, `note`, `link`), so the tool and the API refuse the same things there too.
+3. `reportFinding` returns `{ finding, sighting, replayed }`. The tools task makes the result of spec 5.3 from it.
+4. The store does not queue the trigger jobs of spec 5.3 step 5. The finding trigger task adds them to the same transaction.
+5. A sighting is deleted with its run (`ON DELETE CASCADE` on `run_id`), as `model_requests` and `workspaces` are. The count of the finding stays.

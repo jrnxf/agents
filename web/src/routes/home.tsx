@@ -13,6 +13,7 @@ import { TicketsSkeleton, ticketsShown } from "@/app/skeletons"
 import { Activity } from "@/components/home/activity"
 import { Fleet, Today } from "@/components/home/fleet"
 import { TicketsSection } from "@/components/home/tickets"
+import { WaitingForYou } from "@/components/home/waiting"
 import { Mono, PageHeader, SectionLabel } from "@/components/page"
 import { TicketsBoundary } from "@/components/tickets-card"
 import { useHashTarget } from "@/hooks/use-hash-target"
@@ -126,6 +127,7 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
       <div className={homeBody}>
         <div className={cn(homePanes, homeGutter)}>
           <div data-pane="main" className="grid min-w-0 gap-y-10">
+            <WaitingForYou />
             <TicketsBoundary>
               <Suspense
                 // No place for a section that the last read did not show.

@@ -30,6 +30,7 @@ import echo from "@/tests/fixtures/agents/echo/agent"
 import type { Registry } from "../registry"
 import type {
   ApiAgent,
+  HandoffsResponse,
   MachineResponse,
   RunDetailResponse,
   RunListResponse,
@@ -179,6 +180,27 @@ async function passedRun(urls: unknown[]): Promise<string> {
   return run.id
 }
 
+/** A passed triage run that offers "Fix it" to the builder agent. */
+async function triaged(repository: string): Promise<string> {
+  const run = await createRun(db, {
+    agentId: "triage",
+    trigger: { kind: "manual" },
+    title: "Triage",
+    pool: "plan",
+  })
+  await moveRun(db, run.id, "running")
+  await storeRunResult(db, run.id, {
+    structuredOutput: {
+      sentence: "The lint step failed.",
+      handoff: { task: "  Fix the lint error in web/src.  ", repository },
+    },
+    text: null,
+    schema: triage.result,
+  })
+  await moveRun(db, run.id, "succeeded")
+  return run.id
+}
+
 async function failedRun(): Promise<string> {
   const run = await createRun(db, {
     agentId: "coder",
@@ -270,25 +292,6 @@ test("a run gives the link of its last result, and only an https one", async () 
 // builder agent on its own repository, or the task of the triage run does not
 // reach the start form.
 test("a passed run offers the start form of its handoff agent only for that agent's repository", async () => {
-  const triaged = async (repository: string) => {
-    const run = await createRun(db, {
-      agentId: "triage",
-      trigger: { kind: "manual" },
-      title: "Triage",
-      pool: "plan",
-    })
-    await moveRun(db, run.id, "running")
-    await storeRunResult(db, run.id, {
-      structuredOutput: {
-        sentence: "The lint step failed.",
-        handoff: { task: "  Fix the lint error in web/src.  ", repository },
-      },
-      text: null,
-      schema: triage.result,
-    })
-    await moveRun(db, run.id, "succeeded")
-    return run.id
-  }
   const same = await triaged("Example/Harbor")
   const other = await triaged("example/other")
   const detail = await get<RunDetailResponse>(`/api/runs/${same}`)
@@ -297,11 +300,54 @@ test("a passed run offers the start form of its handoff agent only for that agen
     label: "Fix it",
     repository: "example/harbor",
     task: "Fix the lint error in web/src.",
+    state: "open",
+    takenBy: null,
   })
   const list = await get<RunListResponse>("/api/agents/triage/runs")
   const offers = new Map(list.runs.map((run) => [run.id, run.handoff]))
   expect(offers.get(same)?.agentId).toBe("builder")
   expect(offers.get(other)).toBeNull()
+})
+
+// Findings spec 5.9: Home lists each open handoff offer under "Waiting for
+// you". The bug: an offer that the owner took or dismissed stays there.
+test("a taken handoff still asks for the owner on Home", async () => {
+  const waiting = async () =>
+    (await get<HandoffsResponse>("/api/handoffs")).runs.map((run) => run.id)
+  const dismiss = (id: string) =>
+    fetch(`${base}/api/runs/${id}/handoff/dismiss`, {
+      method: "POST",
+      headers: { origin: config.publicOrigin },
+    })
+  const taken = await triaged("example/harbor")
+  const dismissed = await triaged("example/harbor")
+  const open = await triaged("example/harbor")
+  expect(await waiting()).toEqual(
+    expect.arrayContaining([taken, dismissed, open]),
+  )
+
+  const take = await createRun(db, {
+    agentId: "builder",
+    trigger: { kind: "manual" },
+    title: "Build",
+    pool: "plan",
+    handoffFrom: taken,
+  })
+  expect((await dismiss(dismissed)).status).toBe(200)
+
+  const now = await waiting()
+  expect(now).toContain(open)
+  expect(now).not.toContain(taken)
+  expect(now).not.toContain(dismissed)
+  // The source run names the run that took it, in place of its button.
+  const source = await get<RunDetailResponse>(`/api/runs/${taken}`)
+  expect(source.run.handoff?.state).toBe("taken")
+  expect(source.run.handoff?.takenBy).toEqual({
+    runId: take.id,
+    number: take.number,
+  })
+  // A run with no offer has nothing to dismiss.
+  expect((await dismiss(await passedRun([]))).status).toBe(409)
 })
 
 // The bug: the web offers "Retry from step" for a run whose volume is gone

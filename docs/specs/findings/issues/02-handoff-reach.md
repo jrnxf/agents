@@ -33,3 +33,10 @@ The Home logic goes in `web/src/api/home-view.ts` with a unit test. No browser t
 ## Dependencies
 
 None. It touches `platform/notify/notifier.ts`, as the repeat push rule does. Expect a small conflict.
+
+## Changes to the plan
+
+- Home reads its offers from a new route, `GET /api/handoffs`: the open offers of the last 7d, 50 at most. The recent runs of Home hold only 20 runs per agent, so they can miss an offer that is days old.
+- A waiting row shows the title of the run, not the question. The live run list holds no question text.
+- The age of an offer counts from the end of its run.
+- When the target agent can no longer take the offer, the run shows no handoff, so it shows no "Handed off as run #N" line either.

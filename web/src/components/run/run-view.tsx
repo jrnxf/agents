@@ -48,6 +48,7 @@ import {
 } from "@/api/transcript"
 import { type ResultLink, resultLink, runStatusOf } from "@/api/view"
 import {
+  offerOfRun,
   useOptionalHandoffDialog,
   type HandoffOffer,
 } from "@/app/handoff-dialog-state"
@@ -58,7 +59,7 @@ import {
 import { idleSince } from "@/components/ai/thinking"
 import { CallSheetProvider } from "@/components/chat/call-sheet"
 import { type Outgoing } from "@/components/chat/transcript"
-import { HandoffButton } from "@/components/handoff-dialog"
+import { HandedOff, HandoffButton } from "@/components/handoff-dialog"
 import { SidebarButton } from "@/components/page"
 import { ChangesReviewDialog } from "@/components/review/changes-review"
 import { ReviewProvider, useReview } from "@/components/review/review-state"
@@ -111,11 +112,7 @@ export type RunViewProps = {
 
 /** The hand-off that a passed run offers, or null (M4 6.14). */
 function handoffOffer(run: ApiRun, state: ApiRunState): HandoffOffer | null {
-  if (state !== "succeeded" || run.handoff === null) return null
-  return {
-    from: { runId: run.id, agentId: run.agentId, number: run.number },
-    handoff: run.handoff,
-  }
+  return offerOfRun({ ...run, state })
 }
 
 /** The pull request of the chat: the last one that a run opened. */
@@ -170,6 +167,10 @@ function RunHeader({
     !view.ended && (live || state === "queued"),
   )
   const offer = handoffOffer(run, state)
+  const takenBy =
+    state === "succeeded" && run.handoff?.state === "taken"
+      ? run.handoff.takenBy
+      : null
   return (
     <header
       data-slot="run-header"
@@ -225,6 +226,9 @@ function RunHeader({
                 offer={offer}
                 className={cn("h-6 px-2 text-xs", docked && "max-md:hidden")}
               />
+            )}
+            {takenBy !== null && (
+              <HandedOff takenBy={takenBy} className="h-6 px-1" />
             )}
             {link !== null && prLink === null && (
               // A narrow header keeps the icon alone, so a phone keeps the

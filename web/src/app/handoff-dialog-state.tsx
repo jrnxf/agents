@@ -1,11 +1,26 @@
 import * as React from "react"
 
-import type { ApiRunHandoff } from "@platform/http/api-types"
+import type { ApiRun, ApiRunHandoff } from "@platform/http/api-types"
 
 /** The start form that a passed run offers, and the run that offers it. */
 export type HandoffOffer = {
   from: { runId: string; agentId: string; number: number }
   handoff: ApiRunHandoff
+}
+
+/**
+ * The hand-off that a passed run offers, or null (M4 6.14). A taken offer
+ * has none: the page names the run that took it (findings spec 5.9).
+ */
+export function offerOfRun(
+  run: Pick<ApiRun, "id" | "agentId" | "number" | "state" | "handoff">,
+): HandoffOffer | null {
+  if (run.state !== "succeeded" || run.handoff === null) return null
+  if (run.handoff.state === "taken") return null
+  return {
+    from: { runId: run.id, agentId: run.agentId, number: run.number },
+    handoff: run.handoff,
+  }
 }
 
 export type HandoffDialogApi = {

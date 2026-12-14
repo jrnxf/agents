@@ -8,10 +8,12 @@ import pLimit from "p-limit"
 
 import { overDiskLimit } from "../../controls/retry"
 import { firstMessageAttachments } from "../../db/attachments"
+import { handoffTakers, type HandoffTaker } from "../../db/handoffs"
 import { getModelPicks, type StoredModelPick } from "../../db/model-picks"
 import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { remember } from "../../remember"
+import { handoffOfferState } from "../../runs/handoff-offer"
 import { isTerminalState } from "../../runs/lifecycle"
 import { MEASURE_LIMIT_MS, SandboxError, type Sandbox } from "../../sandbox"
 import { toApiAttachment } from "./attachments"
@@ -75,6 +77,9 @@ export type RunExtrasDeps = {
 export function handoffOf(
   run: RunRecord,
   registry: Pick<Registry, "getAgent" | "missingEnv">,
+  // The first run that took the offer, and the time of the read. With
+  // neither, the offer reads as open.
+  taken?: { taker: HandoffTaker | undefined; nowMs: number },
 ): ApiRunHandoff | null {
   if (run.state !== "succeeded" || run.handoff === null) return null
   const offer = registry.getAgent(run.agentId)?.handoff
@@ -97,11 +102,17 @@ export function handoffOf(
     }
     repository = fixed ?? named
   }
+  const taker = taken?.taker
   return {
     agentId: target.id,
     label: offer.label,
     repository,
     task: run.handoff.task,
+    state:
+      taken === undefined
+        ? "open"
+        : handoffOfferState(run, taker !== undefined, taken.nowMs),
+    takenBy: taker ?? null,
   }
 }
 
@@ -190,6 +201,14 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
     )
     // The container of a run goes at its end, so only a live workspace has
     // one to show.
+    // The runs that took an offer of this list (findings spec 5.9).
+    const takers = await handoffTakers(
+      db,
+      runs.flatMap((run) =>
+        run.state === "succeeded" && run.handoff !== null ? [run.id] : [],
+      ),
+    )
+    const nowMs = Date.now()
     const containers = await lastSandboxStates(
       db,
       [...rows.values()]
@@ -207,7 +226,10 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         const row = rows.get(run.id)
         return {
           ...toApiRun(run),
-          handoff: handoffOf(run, registry),
+          handoff: handoffOf(run, registry, {
+            taker: takers.get(run.id),
+            nowMs,
+          }),
           modelPick: runPick(run, picks),
           attachments: (attached.get(run.id) ?? []).map(toApiAttachment),
           // A resume waits for sandbox memory in the state waiting.
