@@ -44,6 +44,7 @@ function claim(
       },
     ],
     stepUp: null,
+    failed: null,
     ...over,
   }
 }

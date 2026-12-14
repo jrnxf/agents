@@ -1484,6 +1484,35 @@ export type ApiTicketClaim = {
   // At `needs_human`: the model and the effort that the retry button
   // preselects, one step up from the last attempt (model pick spec 7).
   stepUp: { model: string; effort: Effort } | null
+  // At `needs_human`: the facts of the last attempt that the retry row of
+  // the card shows (retry from a workspace spec 5). Null at another state,
+  // or when its run is gone.
+  failed: ApiFailedAttempt | null
+}
+
+// Why a continue of the last attempt cannot run (retry from a workspace spec
+// 4.1). A fresh retry still can.
+export type ApiContinueRefusal = "not_failed" | "no_session" | "workspace_gone"
+
+// The last attempt of a claim at `needs_human` (retry from a workspace spec 5).
+export type ApiFailedAttempt = {
+  costUsd: number
+  // The spend cap of the run: its own, else the one of its agent. Null: none.
+  maxUsd: number | null
+  // The bounds of the spend cap of a retry: the cap of the agent now, to 4
+  // times it (spec 3.4). Null: the agent has none, so a retry cannot set one.
+  retryCap: { min: number; max: number } | null
+  // The class of the failure: it picks the cause line and the first message
+  // of a continue (spec 4.3).
+  cause: "memory" | "run_spend" | "platform" | "other"
+  // The memory limit of the sandbox in MB, after a memory kill. Null when
+  // no record or setting names it.
+  memoryMb: number | null
+  // When the sweeper may remove the kept workspace. Null: the workspace is
+  // gone, or it has no keep time yet.
+  keepUntil: string | null
+  // Why a continue cannot run. Null: it can.
+  noContinue: ApiContinueRefusal | null
 }
 
 export type ApiTicket = {
@@ -1627,6 +1656,10 @@ export type TicketClaimRequest = {
   // a workspace spec 4.1). A continue that cannot run is a 409 with the code
   // `not_failed`, `no_session` or `workspace_gone`: retry it fresh then.
   from?: "continue" | "fresh"
+  // Retry only: the spend cap of the new run in USD, from the cap of the
+  // agent to 4 times it (retry from a workspace spec 3.4). A value out of
+  // bounds is a 400.
+  maxUsd?: number
 }
 export type TicketClaimResponse = { claim: ApiTicketClaim }
 

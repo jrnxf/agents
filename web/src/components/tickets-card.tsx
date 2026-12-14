@@ -5,7 +5,11 @@ import {
   ArrowUpRightIcon,
   ChevronDownIcon,
   CircleAlertIcon,
+  CpuIcon,
   GitBranchIcon,
+  ServerCrashIcon,
+  WalletIcon,
+  type LucideIcon,
 } from "lucide-react"
 // The parts of the Tickets section of the home screen where the owner acts
 // (ticket loop spec 5.1, 5.3, 5.4): the rows of a pending list in the pulse
@@ -18,8 +22,6 @@ import {
   changedPicks,
   pickCountLine,
   retryChoices,
-  samePick,
-  shortModel,
   type ModelEffort,
 } from "@/api/model-pick-view"
 import {
@@ -33,11 +35,11 @@ import {
 import { modelLabel } from "@/api/run-pick"
 import {
   approveLabel,
-  attemptNote,
   causeOf,
   leftOutNote,
   leftOutOf,
   issueUrl,
+  keepLeft,
   listNames,
   openLinks,
   pullMarkLabel,
@@ -47,6 +49,7 @@ import {
   type Question,
   type TreeNode,
 } from "@/api/tickets-view"
+import { formatCost } from "@/api/view"
 import { PullMark } from "@/components/home/parts"
 import { InlinePick } from "@/components/model-pick"
 import { ScreenError, SectionLabel } from "@/components/page"
@@ -76,14 +79,29 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Input } from "@/components/ui/input"
+import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
+import { useMinute } from "@/hooks/use-minute"
 import { cn } from "@/lib/utils"
 
 import type {
+  ApiContinueRefusal,
+  ApiFailedAttempt,
   ApiTicket,
-  ApiTicketAttempt,
   Effort,
 } from "@platform/http/api-types"
+
+type RetryFrom = "continue" | "fresh"
+
+/** "$10", or "$10.50" for a cap with cents. */
+const wholeUsd = (usd: number) =>
+  Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`
 
 type Width = "phone" | "desktop"
 
@@ -1053,66 +1071,329 @@ export function ApproveBar({
   )
 }
 
-/** The old branches of a ticket. Long names scroll sideways with a fade. */
-export function OldBranches({
+/** The branch of the last attempt. A long name scrolls sideways with a fade. */
+export function AttemptBranch({
   t,
   className,
 }: {
   t: ApiTicket
   className?: string
 }) {
-  const { phone } = useCard()
-  const claim = t.claim
-  if (!claim || claim.attempts.length === 0) return null
+  const branch = t.claim?.attempts.at(-1)?.branch
+  if (branch === undefined) return null
   return (
-    <ul className={cn("grid", phone ? "gap-1.5" : "gap-1", className)}>
-      {claim.attempts.map((a) => (
-        <li
-          key={a.branch}
-          className={cn(
-            "min-w-0 text-[0.8125rem] leading-5",
-            phone
-              ? "grid grid-cols-[0.875rem_minmax(0,1fr)] items-center gap-x-2"
-              : "flex items-center gap-2",
-          )}
-        >
-          <GitBranchIcon
-            aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-          <span className="no-scrollbar min-w-0 shrink scroll-fade-x overflow-x-auto font-mono text-xs whitespace-nowrap">
-            {a.branch}
-          </span>
-          <span
-            className={cn(
-              "text-xs text-muted-foreground",
-              phone ? "col-start-2" : "shrink-0",
-            )}
-          >
-            {attemptLine(
-              a,
-              attemptNote(a, a.attempt === claim.attempt ? claim.prUrl : null),
-            )}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <p
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground",
+        className,
+      )}
+    >
+      <GitBranchIcon aria-hidden className="size-3.5 shrink-0" />
+      <span className="no-scrollbar min-w-0 scroll-fade-x overflow-x-auto font-mono whitespace-nowrap">
+        {branch}
+      </span>
+    </p>
   )
 }
 
-/** "Opus 5.5 · medium · Run #212 failed": the model and effort of an attempt first. */
-function attemptLine(a: ApiTicketAttempt, note: string): string {
-  const { model, effort } = a.run
-  if (model === null) return note
-  const pick =
-    effort === null ? modelLabel(model) : `${modelLabel(model)} · ${effort}`
-  return `${pick} · ${note.charAt(0).toLowerCase()}${note.slice(1)}`
+const causeIcon: Record<ApiFailedAttempt["cause"], LucideIcon> = {
+  memory: CpuIcon,
+  run_spend: WalletIcon,
+  platform: ServerCrashIcon,
+  other: CircleAlertIcon,
+}
+
+/** The cause of the failure and its fix, in words the owner acts on. */
+function causeText(
+  facts: ApiFailedAttempt | null,
+  reason: string | null,
+): React.ReactNode {
+  switch (facts?.cause) {
+    case "memory":
+      return (
+        <>
+          The sandbox ran out of memory
+          {facts.memoryMb === null ? "" : ` at ${facts.memoryMb} MB`}. Raise{" "}
+          <code className="font-mono">memoryMb</code> in the agent file, then
+          continue.
+        </>
+      )
+    case "run_spend":
+      return facts.maxUsd === null
+        ? "The run hit its spend cap. Raise the cap, then continue."
+        : `The run hit its ${wholeUsd(facts.maxUsd)} spend cap. Raise the cap, then continue.`
+    case "platform":
+      return "A platform failure stopped the run, not the work."
+    default:
+      return reason ?? "The last attempt failed."
+  }
+}
+
+/** A box of one fact: a small label over its value. */
+function Tile({
+  label,
+  children,
+}: {
+  label: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="min-w-0 rounded-lg border bg-muted/40 px-2.5 py-2">
+      <p className="text-xs leading-4 text-muted-foreground">{label}</p>
+      {children}
+    </div>
+  )
+}
+
+/** The value of a tile, with a small muted note that wraps under it when narrow. */
+function TileValue({
+  note,
+  muted,
+  children,
+}: {
+  note?: string | null
+  muted?: boolean
+  children: React.ReactNode
+}) {
+  return (
+    <p
+      className={cn(
+        "mt-1 flex flex-wrap items-baseline gap-x-1.5 text-sm leading-5 font-medium num",
+        muted && "text-muted-foreground",
+      )}
+    >
+      <span className="min-w-0 truncate">{children}</span>
+      {note && (
+        <span className="min-w-0 truncate text-xs font-normal text-muted-foreground">
+          {note}
+        </span>
+      )}
+    </p>
+  )
+}
+
+/** A thin meter of the spend. Red once the spend reaches its cap. */
+function Meter({ value, of }: { value: number; of: number }) {
+  const pct = of > 0 ? Math.min(100, (value / of) * 100) : 100
+  return (
+    <span className="relative mt-1.5 block h-1 w-full overflow-hidden rounded-full bg-track">
+      <span
+        className={cn(
+          "absolute inset-y-0 left-0 rounded-full",
+          pct >= 100 ? "bg-destructive" : "bg-foreground/60",
+        )}
+        style={{ width: `${pct}%` }}
+      />
+    </span>
+  )
 }
 
 /**
- * Retry and Release of a ticket that needs a human. Retry is a split button:
- * the main part retries on the step-up, and its menu lists each allowed model
- * and effort from the weakest to the strongest (model pick spec 7).
+ * The facts of the last attempt of a ticket that needs the owner (retry from
+ * a workspace spec 5): its model, its spend and its workspace in three tiles,
+ * then the cause of the failure with its fix.
+ */
+export function FailedFacts({
+  t,
+  className,
+}: {
+  t: ApiTicket
+  className?: string
+}) {
+  const nowMs = useMinute()
+  const claim = t.claim
+  if (!claim) return null
+  const facts = claim.failed
+  const run = claim.attempts.at(-1)?.run
+  const Icon = causeIcon[facts?.cause ?? "other"]
+  const atCap = facts?.cause === "run_spend" && facts.maxUsd !== null
+  const keep =
+    facts === null || facts.noContinue === "workspace_gone"
+      ? null
+      : keepLeft(facts.keepUntil, nowMs)
+  return (
+    <div className={cn("grid gap-2", className)}>
+      {facts !== null && (
+        <div className="grid grid-cols-3 gap-2">
+          <Tile label="Model">
+            <TileValue note={run?.effort}>
+              {run?.model ? modelLabel(run.model) : "Default"}
+            </TileValue>
+          </Tile>
+          <Tile label="Spent">
+            <TileValue
+              note={
+                atCap && facts.maxUsd !== null
+                  ? `of ${formatCost(facts.maxUsd)}`
+                  : null
+              }
+            >
+              {formatCost(facts.costUsd)}
+            </TileValue>
+            {atCap && facts.maxUsd !== null && (
+              <Meter value={facts.costUsd} of={facts.maxUsd} />
+            )}
+          </Tile>
+          <Tile label="Workspace">
+            {keep === null ? (
+              <TileValue muted>Gone</TileValue>
+            ) : (
+              <TileValue note={keep.until}>{keep.left}</TileValue>
+            )}
+          </Tile>
+        </div>
+      )}
+      <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-4">
+        <Icon
+          aria-hidden
+          className="mt-px size-3.5 flex-none text-destructive"
+        />
+        <p className="min-w-0">{causeText(facts, claim.reason)}</p>
+      </div>
+    </div>
+  )
+}
+
+/** A button label that keeps its size while a spinner stands in for it. */
+function PendingLabel({
+  pending,
+  children,
+}: {
+  pending: boolean
+  children: React.ReactNode
+}) {
+  return (
+    <span className="grid min-w-0 place-items-center">
+      <span
+        className={cn(
+          "col-start-1 row-start-1 min-w-0 truncate",
+          pending && "invisible",
+        )}
+      >
+        {children}
+      </span>
+      {pending && (
+        <Spinner
+          role="presentation"
+          aria-hidden
+          className="col-start-1 row-start-1"
+        />
+      )}
+    </span>
+  )
+}
+
+/** Why a continue cannot run, in the tooltip of its disabled button. */
+const continueRefusal: Record<ApiContinueRefusal, string> = {
+  workspace_gone: "The workspace is gone",
+  no_session: "The last attempt has no session to go on from",
+  not_failed: "The last attempt did not fail",
+}
+
+/** The draft cap as dollars, or null when it is out of the range. */
+function capOf(
+  text: string,
+  range: { min: number; max: number },
+): number | null {
+  const usd = Number(text)
+  return text.trim() !== "" &&
+    Number.isFinite(usd) &&
+    usd >= range.min &&
+    usd <= range.max
+    ? usd
+    : null
+}
+
+/**
+ * The spend cap of the next attempt. It opens under the buttons and applies
+ * to a continue and to a fresh retry. The cap is from the cap of the agent
+ * to 4 times it (retry from a workspace spec 3.4). The owner holds the draft,
+ * so a retry sends the cap in the field even before Done.
+ */
+function CapField({
+  open,
+  range,
+  text,
+  next,
+  onText,
+  onDone,
+}: {
+  open: boolean
+  range: { min: number; max: number }
+  text: string
+  next: number
+  onText: (text: string) => void
+  onDone: () => void
+}) {
+  const id = React.useId()
+  const hintId = React.useId()
+  const valid = capOf(text, range) !== null
+  return (
+    <div
+      className={cn(
+        "grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]",
+        open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+      )}
+      inert={!open}
+    >
+      <div className="overflow-hidden">
+        <form
+          className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-2.5 py-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (valid) onDone()
+          }}
+        >
+          <label htmlFor={id} className="text-xs text-muted-foreground">
+            Spend cap of attempt {next}
+          </label>
+          <div className="relative">
+            <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-sm text-muted-foreground">
+              $
+            </span>
+            <Input
+              id={id}
+              name="maxUsd"
+              inputMode="decimal"
+              autoComplete="off"
+              aria-invalid={!valid}
+              aria-describedby={hintId}
+              value={text}
+              onChange={(e) => onText(e.target.value)}
+              className="h-7 w-24 pl-5 num"
+            />
+          </div>
+          <span
+            id={hintId}
+            className={cn(
+              "text-xs num",
+              valid ? "text-muted-foreground" : "text-destructive",
+            )}
+          >
+            {wholeUsd(range.min)} to {wholeUsd(range.max)}
+          </span>
+          <Button
+            type="submit"
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            disabled={!valid}
+          >
+            Done
+          </Button>
+        </form>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Drop and the retries of a ticket that needs the owner (retry from a
+ * workspace spec 5). "Continue attempt N" goes on in the same workspace and
+ * session. When it cannot run, it is disabled with the reason in its tooltip,
+ * and "Retry fresh" becomes the main button. The menu of Retry fresh lists
+ * each allowed model and effort from the weakest to the strongest (model pick
+ * spec 7). After a spend cap, "Cap" opens the spend cap of the next attempt.
  */
 export function HumanActions({
   t,
@@ -1125,10 +1406,14 @@ export function HumanActions({
   const agent = useListAgent(model)
   const retry = useTicketClaimAnswer("retry")
   const release = useTicketClaimAnswer("release")
-  const claim = t.claim
-  const [chosen, setChosen] = React.useState<ModelEffort | null>(null)
-  // Release has no undo, so the owner confirms it first.
+  // Drop has no undo, so the owner confirms it first.
   const [confirming, setConfirming] = React.useState(false)
+  // The retry that the owner sent, for its spinner.
+  const [sent, setSent] = React.useState<RetryFrom | null>(null)
+  // The draft spend cap of the next attempt. Null: the cap of the agent.
+  const [capText, setCapText] = React.useState<string | null>(null)
+  const [capOpen, setCapOpen] = React.useState(false)
+  const claim = t.claim
   if (!claim) return null
   const key = {
     repository: model.list.repository,
@@ -1137,96 +1422,191 @@ export function HumanActions({
   }
   const busy = retry.isPending || release.isPending
   const error = retry.error ?? release.error
-  const next = claim.attempt + 1
+  const facts = claim.failed
+  const canContinue = facts !== null && facts.noContinue === null
   const last = claim.attempts.at(-1)?.run
   const failed =
     last === undefined || last.model === null
       ? null
       : { model: last.model, effort: last.effort ?? "medium" }
-  const stepUp = claim.stepUp
-  const target = chosen ?? stepUp
   const choices =
-    agent === undefined || stepUp === null
+    agent === undefined
       ? []
-      : retryChoices(agent.modelsByStrength, agent.efforts, failed, stepUp)
+      : retryChoices(
+          agent.modelsByStrength,
+          agent.efforts,
+          failed,
+          claim.stepUp,
+        )
+  const range = facts?.cause === "run_spend" ? facts.retryCap : null
+  const cap = range === null || capText === null ? null : capOf(capText, range)
+  // A cap out of range holds the retries until the owner fixes it.
+  const held = busy || (range !== null && capText !== null && cap === null)
+  const send = (from: RetryFrom, pick?: ModelEffort) => {
+    release.reset()
+    setSent(from)
+    retry.mutate({
+      ...key,
+      from,
+      ...pick,
+      ...(cap !== null && { maxUsd: cap }),
+    })
+  }
+  const size = phone ? "default" : "sm"
+  // On a phone the main button takes the first row.
+  const first = phone && "order-first basis-full"
+  const fresh = (
+    <ButtonGroup
+      className={cn(
+        "min-w-0",
+        !canContinue && first,
+        !canContinue && phone && "w-full",
+      )}
+    >
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              size={size}
+              variant={canContinue ? "outline" : "default"}
+              className="min-w-0 flex-1"
+              disabled={held}
+              aria-busy={busy && sent === "fresh"}
+              onClick={() => send("fresh")}
+            />
+          }
+        >
+          <PendingLabel pending={retry.isPending && sent === "fresh"}>
+            Retry fresh
+          </PendingLabel>
+        </TooltipTrigger>
+        <TooltipContent>Start again from main on a new branch</TooltipContent>
+      </Tooltip>
+      {choices.length > 0 && (
+        <DropdownMenu>
+          {!canContinue && <ButtonGroupSeparator />}
+          <DropdownMenuTrigger
+            disabled={held}
+            render={
+              <Button
+                size={phone ? "icon" : "icon-sm"}
+                variant={canContinue ? "outline" : "default"}
+                aria-label="Retry fresh on another model"
+              />
+            }
+          >
+            <ChevronDownIcon />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-60">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Retry fresh on</DropdownMenuLabel>
+              {choices.map((c) => (
+                <DropdownMenuItem
+                  key={`${c.model}|${c.effort}`}
+                  onClick={() =>
+                    send("fresh", { model: c.model, effort: c.effort })
+                  }
+                >
+                  {modelLabel(c.model)} · {c.effort}
+                  {c.note !== null && (
+                    <span className="ml-auto pl-3 text-xs text-muted-foreground">
+                      {c.note === "as attempt"
+                        ? `as attempt ${claim.attempt}`
+                        : c.note}
+                    </span>
+                  )}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </ButtonGroup>
+  )
+  const continueLabel = (
+    <PendingLabel pending={retry.isPending && sent === "continue"}>
+      Continue attempt {claim.attempt}
+    </PendingLabel>
+  )
+  const goOn = canContinue ? (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size={size}
+            className={cn("min-w-0", first)}
+            disabled={held}
+            aria-busy={busy && sent === "continue"}
+            onClick={() => send("continue")}
+          />
+        }
+      >
+        {continueLabel}
+      </TooltipTrigger>
+      <TooltipContent>Go on in the same workspace and session</TooltipContent>
+    </Tooltip>
+  ) : (
+    // The disabled button stays focusable, so its tooltip gives the reason.
+    <Tooltip>
+      <TooltipTrigger
+        render={<Button size={size} disabled focusableWhenDisabled />}
+      >
+        {continueLabel}
+      </TooltipTrigger>
+      <TooltipContent>
+        {continueRefusal[facts?.noContinue ?? "not_failed"]}
+      </TooltipContent>
+    </Tooltip>
+  )
   return (
     <div className={className}>
-      <div
-        className={cn(
-          "flex flex-wrap items-center gap-2",
-          // On a phone the label of the retry needs the whole width.
-          phone && "grid grid-cols-1",
-        )}
-      >
-        <ButtonGroup className={cn("min-w-0", phone ? "w-full" : "w-auto")}>
-          <Button
-            size={phone ? "default" : "sm"}
-            className="min-w-0 flex-1"
-            disabled={busy}
-            onClick={() => {
-              release.reset()
-              retry.mutate(target === null ? key : { ...key, ...target })
-            }}
-          >
-            <span className="truncate">
-              {target === null
-                ? `Retry as attempt ${next}`
-                : `Retry on ${phone ? shortModel(target.model) : modelLabel(target.model)} · ${target.effort}`}
-            </span>
-          </Button>
-          {choices.length > 0 && (
-            <DropdownMenu>
-              <ButtonGroupSeparator />
-              <DropdownMenuTrigger
+      <div className={cn("flex items-center gap-2", phone && "flex-wrap")}>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                size={size}
+                variant="outline"
                 disabled={busy}
-                render={
-                  <Button
-                    size={phone ? "icon" : "icon-sm"}
-                    aria-label="Retry on another model"
-                  />
-                }
-              >
-                <ChevronDownIcon />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-60">
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>Retry on</DropdownMenuLabel>
-                  {choices.map((c) => (
-                    <DropdownMenuItem
-                      key={`${c.model}|${c.effort}`}
-                      onClick={() =>
-                        setChosen({ model: c.model, effort: c.effort })
-                      }
-                    >
-                      {modelLabel(c.model)} · {c.effort}
-                      {c.note !== null && (
-                        <span className="ml-auto pl-3 text-xs text-muted-foreground">
-                          {c.note === "as attempt"
-                            ? `as attempt ${claim.attempt}`
-                            : c.note}
-                        </span>
-                      )}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-        </ButtonGroup>
-        <Button
-          size={phone ? "default" : "sm"}
-          variant="outline"
-          className="bg-background"
-          disabled={busy}
-          onClick={() => setConfirming(true)}
-        >
-          Release
-        </Button>
+                onClick={() => setConfirming(true)}
+              />
+            }
+          >
+            Drop
+          </TooltipTrigger>
+          <TooltipContent>Drop ends the ticket for good.</TooltipContent>
+        </Tooltip>
+        <span aria-hidden className="flex-1" />
+        {range !== null && (
+          <Button
+            size={size}
+            variant="ghost"
+            className="text-muted-foreground"
+            aria-expanded={capOpen}
+            disabled={busy}
+            onClick={() => setCapOpen((v) => !v)}
+          >
+            <WalletIcon data-icon="inline-start" />
+            Cap {wholeUsd(cap ?? range.min)}
+          </Button>
+        )}
+        {fresh}
+        {goOn}
       </div>
+      {range !== null && (
+        <CapField
+          open={capOpen}
+          range={range}
+          text={capText ?? String(range.min)}
+          next={claim.attempt + 1}
+          onText={setCapText}
+          onDone={() => setCapOpen(false)}
+        />
+      )}
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent data-slot="ticket-release-confirm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Release #{t.number}?</AlertDialogTitle>
+            <AlertDialogTitle>Drop #{t.number}?</AlertDialogTitle>
             <AlertDialogDescription>
               The ticket ends for good and never runs again. You cannot undo
               this. Tickets that wait on it stay blocked until its issue closes.
@@ -1242,7 +1622,7 @@ export function HumanActions({
                 release.mutate(key)
               }}
             >
-              Release ticket
+              Drop ticket
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1252,15 +1632,6 @@ export function HumanActions({
           {error.message}
         </p>
       )}
-      <p className="mt-2 text-xs leading-5 text-muted-foreground">
-        {target !== null &&
-        stepUp !== null &&
-        samePick(target, stepUp) &&
-        (failed === null || !samePick(stepUp, failed))
-          ? `Attempt ${next} starts on a new branch, one step stronger than attempt ${claim.attempt}.`
-          : `Attempt ${next} starts on a new branch.`}{" "}
-        Release ends the ticket for good.
-      </p>
     </div>
   )
 }

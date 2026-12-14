@@ -7,6 +7,7 @@
 import { z } from "zod"
 
 import { getModelPicks, type StoredModelPick } from "../../db/model-picks"
+import { listRunsById, type RunRecord } from "../../db/runs"
 import {
   answerTicketCard,
   answerTicketList,
@@ -26,14 +27,18 @@ import {
   type TicketKey,
   type TicketRun,
 } from "../../db/tickets"
+import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { efforts, runModels, type Agent, type Effort } from "../../define"
 import { opensPullRequestWithoutCard } from "../../define/triggers"
 import { stepUp } from "../../model-pick/step-up"
 import { ticketAgentOf, type Registry } from "../../registry"
+import { continueCause } from "../../runs/continue"
 import { ticketBranch } from "../../tickets/claim-moves"
 import { cardAnswerNotice, listAnswerNotice } from "../../tickets/notices"
 import { proposeTicketList, TicketReadError } from "../../tickets/propose"
 import {
+  continueRefusalOf,
+  MAX_RETRY_CAP_FACTOR,
   releaseTicket,
   retryTicket,
   RetryReadError,
@@ -52,8 +57,10 @@ import type { Db } from "../../db/pool"
 import type { PickModel } from "../../model-pick/router"
 import type { Notification, NotificationChannel } from "../../notify/channel"
 import type { Executor } from "../../runs/executor"
+import type { LimitName } from "../../runs/failure-cause"
 import type { TicketReader } from "../../tickets/github"
 import type {
+  ApiFailedAttempt,
   AnswerTicketCardResponse,
   AnswerTicketListResponse,
   ApiTicket,
@@ -189,6 +196,7 @@ export function toApiTicketClaim(
   claim: TicketClaim,
   runs: readonly TicketRun[] = [],
   agent?: Agent,
+  last?: LastRun,
 ): ApiTicketClaim {
   const attempts = runs.slice(-claim.attempt)
   const first = claim.attempt - attempts.length + 1
@@ -217,7 +225,81 @@ export function toApiTicketClaim(
       },
     })),
     stepUp: claimStepUp(claim, attempts.at(-1), agent),
+    failed:
+      claim.state === "needs_human" && last?.run.id === claim.runId
+        ? failedAttempt(claim, last, agent)
+        : null,
   }
+}
+
+/** The run of the current attempt of a claim, with its workspace row. */
+type LastRun = { run: RunRecord; workspace: RunWorkspace | null }
+
+const memoryLimits: readonly LimitName[] = [
+  "run_memory",
+  "sandbox_memory",
+  "host_memory",
+  "pool_memory",
+]
+
+const mib = 1024 * 1024
+
+// The facts of the last attempt for the retry row of the card (retry from a
+// workspace spec 5). The numbers come from the limit record of the failure
+// first, then the run and the workspace rows, then the agent file.
+function failedAttempt(
+  claim: TicketClaim,
+  { run, workspace }: LastRun,
+  agent: Agent | undefined,
+): ApiFailedAttempt {
+  const cause = continueCause(run, workspace?.memory ?? null)
+  const held = run.failureCause?.limits.find((limit) => limit.held)
+  const heldOf = (names: readonly LimitName[]) =>
+    held !== undefined && names.includes(held.limit) ? held.max : null
+  const agentUsd = agent?.limits.maxUsd
+  const limitBytes = workspace?.memory?.limitBytes ?? null
+  const refusal = continueRefusalOf(run, workspace, claim.repository)
+  return {
+    costUsd: run.costUsd,
+    maxUsd: heldOf(["run_spend"]) ?? run.maxUsd ?? agentUsd ?? null,
+    retryCap:
+      agentUsd === undefined
+        ? null
+        : { min: agentUsd, max: agentUsd * MAX_RETRY_CAP_FACTOR },
+    cause,
+    memoryMb:
+      cause !== "memory"
+        ? null
+        : (heldOf(memoryLimits) ??
+          (limitBytes === null ? null : Math.round(limitBytes / mib)) ??
+          agent?.workspace?.limits.memoryMb ??
+          null),
+    keepUntil:
+      refusal === "workspace_gone"
+        ? null
+        : (workspace?.keepUntil?.toISOString() ?? null),
+    noContinue: refusal,
+  }
+}
+
+/** The run and the workspace row of each claim at `needs_human`, by run id. */
+async function lastRuns(
+  db: Db,
+  claims: readonly TicketClaim[],
+): Promise<Map<string, LastRun>> {
+  const ids = claims
+    .filter((claim) => claim.state === "needs_human")
+    .map((claim) => claim.runId)
+  const [runs, workspaces] = await Promise.all([
+    listRunsById(db, ids),
+    getWorkspaces(db, ids),
+  ])
+  return new Map(
+    runs.map((run) => [
+      run.id,
+      { run, workspace: workspaces.get(run.id) ?? null },
+    ]),
+  )
 }
 
 // The step-up that the retry button preselects (model pick spec 7), at
@@ -290,6 +372,7 @@ async function withClaims(
   const byKey = new Map(
     claims.map((claim) => [`${claim.repository}#${claim.issueNumber}`, claim]),
   )
+  const last = await lastRuns(db, claims)
   return lists.map((list) =>
     toApiTicketList(
       list,
@@ -298,6 +381,7 @@ async function withClaims(
       released.get(list.id),
       ticketAgentOf(registry, list.repository)?.agent,
       picks,
+      last,
     ),
   )
 }
@@ -310,12 +394,16 @@ async function claimAnswer(
 ): Promise<Response> {
   if (outcome.applied) {
     const { repository, issueNumber } = outcome.claim
-    const runs = await runsByTicket(db, [{ repository, issueNumber }])
+    const [runs, last] = await Promise.all([
+      runsByTicket(db, [{ repository, issueNumber }]),
+      lastRuns(db, [outcome.claim]),
+    ])
     const body: TicketClaimResponse = {
       claim: toApiTicketClaim(
         outcome.claim,
         runs.get(runKey(repository, issueNumber)),
         ticketAgentOf(registry, repository)?.agent,
+        last.get(outcome.claim.runId),
       ),
     }
     return json(body)
@@ -359,6 +447,7 @@ export function toApiTicketList(
   released: ReadonlySet<string> = new Set(),
   agent?: Agent,
   picks: ReadonlyMap<string, StoredModelPick> = new Map(),
+  last: ReadonlyMap<string, LastRun> = new Map(),
 ): ApiTicketList {
   return {
     id: list.id,
@@ -399,7 +488,12 @@ export function toApiTicketList(
       claim: (() => {
         const claim = claimOf(item.issueNumber)
         return claim
-          ? toApiTicketClaim(claim, runsOf(item.issueNumber), agent)
+          ? toApiTicketClaim(
+              claim,
+              runsOf(item.issueNumber),
+              agent,
+              last.get(claim.runId),
+            )
           : null
       })(),
       pick: itemPick(item, picks),
