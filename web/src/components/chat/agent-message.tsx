@@ -31,6 +31,7 @@ import { ApprovalCard, AnswerError } from "./approval-card"
 import { opensInSheet } from "./call-sheet"
 import { ChatTool } from "./chat-tool"
 import { CopyAction } from "./copy-action"
+import { nextEdge, pickSlot, rowWindow, type SlotPick } from "./live-slot"
 import { LiveDuration } from "./steps"
 import {
   ChainOfThought,
@@ -82,6 +83,11 @@ type Context = {
   /** The longest call of the work, for the time bars. */
   longestMs: number
   folder: string | null
+  /**
+   * A running call outside the live slot pins: it revealed (spec 4.3). Once
+   * the run ended, a call shows while it runs, with no delay.
+   */
+  shows(call: OutlineCall): boolean
 }
 
 /* ------------------------------------------------------------------
@@ -271,12 +277,21 @@ export function AgentMessage({
   const [toggled, setToggled] = React.useState<boolean>()
   const open = toggled ?? (active || live || holdsCard || failed)
   const ended = reply !== null && !live && !active
+  const rows = useLiveRows({
+    outline,
+    cards,
+    between: thinking,
+    since: thinkingSince,
+    live: live || active,
+    serviceNow: now,
+  })
   const context: Context = {
     cards,
     failure,
     registerAnchor,
     longestMs: outline.longestMs,
     folder: outline.folder,
+    shows: rows.shows,
   }
   const replyPart = reply !== null && (
     <>
@@ -326,16 +341,7 @@ export function AgentMessage({
             )}
           </ChainOfThoughtHeader>
           <ChainOfThoughtContent className="pt-3">
-            <Timeline
-              outline={outline}
-              live={liveActivity(
-                outline,
-                context,
-                thinking ? { kind: "thinking", since: thinkingSince } : null,
-                thinkingSince,
-              )}
-              context={context}
-            />
+            <Timeline outline={outline} live={rows.live} context={context} />
           </ChainOfThoughtContent>
         </ChainOfThought>
       )}
@@ -385,7 +391,7 @@ function Timeline({
   context: Context
 }) {
   const ids = scrollIds(outline.sections)
-  const newest = outline.sections.at(-1)
+  const newest = slotSection(outline)
   const sections = (list: readonly OutlineSection[]) =>
     list.map((section) => (
       <Section
@@ -588,8 +594,9 @@ function isFailed(call: OutlineCall, context: Context): boolean {
 }
 
 /**
- * The calls that stay outside the fold: long, live, waiting or failed. The
- * call that the live slot shows is not one of them.
+ * The calls that stay outside the fold: long, waiting or failed, and a live
+ * call whose row is in sight. The call that the live slot shows is not one
+ * of them.
  */
 function pinnedCalls(
   section: OutlineSection,
@@ -599,11 +606,14 @@ function pinnedCalls(
   return section.entries.flatMap((entry) => {
     if (entry.kind !== "call") return []
     const { call } = entry
-    if (live?.kind === "call" && live.call === call) return []
-    const running = call.step.status === "running"
+    if (live?.kind === "call" && live.call.step.step === call.step.step) {
+      return []
+    }
     const long = section.long.includes(call)
     const card = context.cards.has(call.step.step)
-    return running || long || card || isFailed(call, context) ? [call] : []
+    return context.shows(call) || long || card || isFailed(call, context)
+      ? [call]
+      : []
   })
 }
 
@@ -669,6 +679,7 @@ function Section({
     (e) => e.kind === "thinking" && e.step.status !== "running",
   )
   const pinned = pinnedCalls(section, context, live)
+  const folded = foldedCalls(section, context)
   const failedTurn = section.entries.find(
     (e) => e.kind === "call" && isFailed(e.call, context),
   )
@@ -693,8 +704,8 @@ function Section({
         ) : (
           <SectionLine first={first} />
         )}
-        {(section.calls.length > 0 || thoughts) && (
-          <Fold section={section} context={context} />
+        {(folded.length > 0 || thoughts) && (
+          <Fold section={section} calls={folded} context={context} />
         )}
         {pinned.length > 0 && (
           <div className="flex flex-col gap-0.5 pt-0.5">
@@ -725,34 +736,122 @@ type LiveActivity =
   | { kind: "call"; call: OutlineCall }
 
 /**
- * The live activity of the run, from the newest section. A thought or a
- * call that runs there comes first, the newest one. A call with a card is
- * not live work: it waits for the owner, pinned with its card. With none,
- * the run shows `between`: the model thinks between two steps, or nothing.
- * `since` is the start of the thought of the run (`idleSince`). A thinking
- * step keeps it, so the count does not start again when the wait between
- * steps turns into a thinking step.
+ * What the live slot and the pinned calls show now (spec 4.3). A call row
+ * waits `REVEAL_MS` before it shows and stays `MIN_DISPLAY_MS` once shown;
+ * the slot holds `FLIP_BACK_HOLD_MS` before it changes from a call back to
+ * thinking. The states come from the times of the steps on the service
+ * clock, so a reload does not start them again. A run that is not live
+ * skips them: it draws the final states at once.
+ *
+ * A row lingers only in the slot. Once another call or a new section takes
+ * the slot, the ended call folds, so the row never jumps to a pinned place.
+ *
+ * A call with a card is not live work: it waits for the owner, pinned with
+ * its card. `between` is true while the model thinks between two steps.
+ * `since` is the start of the thought of the run (`idleSince`). A thinking step
+ * keeps it, so the count does not start again when the wait between steps
+ * turns into a thinking step.
+ * `serviceNow` is the ticking clock of the outline.
  */
-function liveActivity(
-  outline: Outline,
-  context: Pick<Context, "cards">,
-  between: LiveActivity | null,
-  since: number | null,
-): LiveActivity | null {
-  const entries = outline.sections.at(-1)?.entries ?? []
-  for (const entry of entries.toReversed()) {
-    if (entry.kind === "thinking") {
-      if (entry.step.status === "running") {
-        return { kind: "thinking", since: since ?? entry.step.openedAt }
-      }
-      continue
-    }
-    const { call } = entry
-    if (call.step.status === "running" && !context.cards.has(call.step.step)) {
-      return { kind: "call", call }
-    }
+function useLiveRows({
+  outline,
+  cards,
+  between,
+  since,
+  live,
+  serviceNow,
+}: {
+  outline: Outline
+  cards: Context["cards"]
+  between: boolean
+  since: number | null
+  live: boolean
+  serviceNow: number
+}): { live: LiveActivity | null; shows: (call: OutlineCall) => boolean } {
+  const offset = React.use(ClockOffsetContext)
+  // The browser clock of the last state change. A timer moves it at the
+  // next edge of a state, so the page draws each state when it starts.
+  const [clock, setClock] = React.useState(() => Date.now())
+  const [prev, setPrev] = React.useState<SlotPick>(null)
+  const now = Math.max(clock + offset, serviceNow)
+  const newest = slotSection(outline)
+  const calls = (newest?.entries ?? []).flatMap((e) =>
+    e.kind === "call" && !cards.has(e.call.step.step) ? [e.call] : [],
+  )
+  const thought = (newest?.entries ?? []).findLast(
+    (e) => e.kind === "thinking" && e.step.status === "running",
+  )
+  const thinking =
+    thought?.kind === "thinking"
+      ? { since: since ?? thought.step.openedAt }
+      : between
+        ? { since }
+        : null
+  const slot = live ? pickSlot({ calls, thinking, prev, now }) : null
+  const pick = slot?.pick ?? null
+  if (!samePick(pick, prev)) setPrev(pick)
+  // When each running call reveals: the only edge outside the slot.
+  const reveals = new Map(
+    live
+      ? outline.sections.flatMap((s) =>
+          s.entries.flatMap((e) =>
+            e.kind === "call" && callPhase(e.call.step) !== "finished"
+              ? [[e.call.step.step, rowWindow(e.call).from] as const]
+              : [],
+          ),
+        )
+      : [],
+  )
+  const edges = [...reveals.values(), slot?.wakeAt ?? Infinity]
+  const wakeAt = live ? nextEdge(edges, now) : null
+  React.useEffect(() => {
+    if (wakeAt === null) return
+    // One millisecond late, so the clock is past the edge when it draws,
+    // even when the timer fires early or the wall clock steps back.
+    const timer = setTimeout(
+      () => setClock(Math.max(Date.now(), wakeAt - offset + 1)),
+      Math.max(0, wakeAt - offset - Date.now() + 1),
+    )
+    return () => clearTimeout(timer)
+  }, [wakeAt, offset])
+  const call =
+    pick?.kind === "call"
+      ? calls.find((c) => c.step.step === pick.step)
+      : undefined
+  return {
+    live:
+      pick?.kind === "thinking"
+        ? pick
+        : call === undefined
+          ? null
+          : { kind: "call", call },
+    // A running call outside the slot pins once it revealed.
+    shows: (c) =>
+      live
+        ? (reveals.get(c.step.step) ?? Infinity) <= now
+        : callPhase(c.step) !== "finished",
   }
-  return between
+}
+
+/**
+ * The section that holds the live slot: the newest one, unless it is only a
+ * line of the model with no text yet. Such a line comes one event before
+ * its text, and the reply then takes it out of the work. The slot does not
+ * leave its row for that one event.
+ */
+function slotSection(outline: Outline): OutlineSection | undefined {
+  const newest = outline.sections.at(-1)
+  const empty =
+    newest !== undefined &&
+    newest.entries.length === 0 &&
+    newest.text?.step.text === ""
+  return empty ? (outline.sections.at(-2) ?? newest) : newest
+}
+
+function samePick(a: SlotPick, b: SlotPick): boolean {
+  if (a === null || b === null) return a === b
+  if (a.kind === "call") return b.kind === "call" && a.step === b.step
+  return b.kind === "thinking" && a.since === b.since
 }
 
 /**
@@ -820,6 +919,17 @@ function RetryPart({ call, context }: { call: OutlineCall; context: Context }) {
    The folded line
 ------------------------------------------------------------------ */
 
+/**
+ * The calls that the folded line names: the calls that ended, or before the
+ * first one ends, the live calls with no card. So the line is there from the
+ * first call of a section, and a fast call that never draws a row changes
+ * only its count, in the frame it ends.
+ */
+function foldedCalls(section: OutlineSection, context: Context): OutlineCall[] {
+  if (section.calls.length > 0) return section.calls
+  return section.running.filter((c) => !context.cards.has(c.step.step))
+}
+
 function FoldText({ parts }: { parts: FoldPart[] }) {
   return parts.map((part, index) => (
     <React.Fragment key={index}>
@@ -847,13 +957,16 @@ function FoldText({ parts }: { parts: FoldPart[] }) {
  */
 function Fold({
   section,
+  calls: named,
   context,
 }: {
   section: OutlineSection
+  /** The calls that the line names: `foldedCalls`. */
+  calls: readonly OutlineCall[]
   context: Context
 }) {
   const mode = section.active ? "names" : "counts"
-  const parts = foldLine(section.calls, mode)
+  const parts = foldLine(named, mode)
   const calls = section.calls.length
   const meta = [
     calls > 0 ? count(calls, "call", "calls") : null,
@@ -861,15 +974,20 @@ function Fold({
   ]
     .filter((part) => part !== null)
     .join(" · ")
+  // Before the first call ends, the line names the running calls, but the
+  // panel has no row to open yet.
+  const empty = section.entries.every(
+    (e) => (e.kind === "call" ? e.call.step : e.step).status === "running",
+  )
   return (
-    <Collapsible render={<div data-slot="fold" />}>
+    <Collapsible disabled={empty} render={<div data-slot="fold" />}>
       <CollapsibleTrigger
         render={
           // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
           <button
             type="button"
             data-slot="fold-header"
-            className="group/fold -ml-1.5 flex w-fit max-w-[calc(100%+0.375rem)] items-center gap-2 rounded-md px-1.5 text-left text-xs leading-6 text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="group/fold -ml-1.5 flex w-fit max-w-[calc(100%+0.375rem)] items-center gap-2 rounded-md px-1.5 text-left text-xs leading-6 text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-[disabled]:pointer-events-none"
           />
         }
       >
