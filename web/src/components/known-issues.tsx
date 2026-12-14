@@ -94,7 +94,7 @@ function Meta({ row }: { row: FindingRow }) {
           <span aria-hidden className="mx-1.5">
             ·
           </span>
-          {part}
+          <span className="whitespace-nowrap">{part}</span>
         </React.Fragment>
       ))}
     </span>
