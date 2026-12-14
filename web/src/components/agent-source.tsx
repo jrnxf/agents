@@ -31,6 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import {
   Tooltip,
   TooltipContent,
+  TooltipOverlay,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { loadHighlighter } from "@/lib/highlighter"
@@ -134,12 +135,21 @@ const SKELETON_ROWS = [
 // short strip above the code.
 const blockClass = "@container min-h-0 flex-1 rounded-xl bg-background"
 const layoutClass =
-  "grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] @2xl:grid-cols-[15rem_minmax(0,1fr)] @2xl:grid-rows-[minmax(0,1fr)]"
+  "grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] @2xl:grid-cols-[clamp(10rem,var(--tree-width,15rem),50%)_minmax(0,1fr)] @2xl:grid-rows-[minmax(0,1fr)]"
 const treeClass =
-  "grid max-h-40 min-h-0 content-start gap-px overflow-y-auto scrollbar-thin border-b p-2 @2xl:max-h-none @2xl:border-e @2xl:border-b-0"
-const paneClass = "flex min-h-0 min-w-0 flex-col"
+  "grid max-h-40 min-h-0 grid-cols-[minmax(0,1fr)] content-start gap-px overflow-y-auto scrollbar-thin border-b p-1.5 @2xl:col-start-1 @2xl:row-start-1 @2xl:max-h-none @2xl:border-e @2xl:border-b-0"
+const paneClass =
+  "flex min-h-0 min-w-0 flex-col @2xl:col-start-2 @2xl:row-start-1"
+// The drag handle sits on the edge of the tree, in the same grid cell, so it
+// needs no width math. A narrow block stacks the tree, so it has no handle.
+const handleClass =
+  "relative z-10 col-start-1 row-start-1 hidden w-2 translate-x-1/2 cursor-col-resize justify-self-end outline-none after:absolute after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 hover:after:bg-ring focus-visible:after:bg-ring data-dragging:after:bg-ring @2xl:block"
 const rowClass =
-  "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md ps-2 pe-2 text-start text-ui text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-current:bg-accent aria-current:text-foreground [&_svg]:size-3.5 [&_svg]:shrink-0"
+  "flex h-7 w-full min-w-0 items-center gap-1 rounded-md ps-1 pe-1.5 text-start text-ui text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-current:bg-accent aria-current:text-foreground [&_svg]:size-3.5 [&_svg]:shrink-0"
+// The overlay of a cut name copies the spacing of a row, so the name does not
+// move when it opens.
+const rowOverlayClass =
+  "flex items-center gap-1 ps-1 pe-1.5 text-ui [&_svg]:size-3.5 [&_svg]:shrink-0"
 const headerClass = "px-4 pt-3.5 pb-2.5"
 const titleClass =
   "min-w-0 text-[0.9375rem] font-normal [&_svg:not([class*='size-'])]:size-4.5 *:[svg]:me-2.5"
@@ -147,7 +157,7 @@ const actionsClass = "me-0 gap-0.5 [&_svg:not([class*='size-'])]:size-4"
 const codeClass = "px-4 pb-4 text-ui"
 
 // The rows of a folder sit one step in from the folder row.
-const nestedClass = "flex flex-col gap-px ps-3.5"
+const nestedClass = "flex flex-col gap-px ps-2"
 
 /** The block of the tab, for the folder and for its skeleton. */
 function SourceBlock(props: React.ComponentProps<typeof CodeBlock>) {
@@ -211,20 +221,150 @@ function HeaderSkeleton() {
   )
 }
 
+// Each viewer can drag the tree wider. The width stays in this browser only.
+const treeWidthKey = "agents.source.tree-width"
+const treeWidthMin = 160
+const treeWidthStep = 16
+
+function readTreeWidth(): number | undefined {
+  try {
+    const value = Number(localStorage.getItem(treeWidthKey))
+    return Number.isFinite(value) && value >= treeWidthMin ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function saveTreeWidth(width: number | undefined) {
+  try {
+    if (width === undefined) localStorage.removeItem(treeWidthKey)
+    else localStorage.setItem(treeWidthKey, String(Math.round(width)))
+  } catch {
+    // A blocked storage only loses the width at the next load.
+  }
+}
+
+// The value of --tree-width. With none, the grid falls back to 15rem.
+function treeWidthValue(width: number | undefined): string | undefined {
+  return width === undefined ? undefined : `${Math.round(width)}px`
+}
+
+// The width of the tree, and the most it can take. The tree is the first
+// child of the layout, and the grid clamps it to half the layout.
+function measureTree(handle: HTMLElement | null) {
+  const layout = handle?.parentElement
+  const tree = layout?.firstElementChild
+  return {
+    now: tree?.getBoundingClientRect().width ?? treeWidthMin,
+    max: (layout?.getBoundingClientRect().width ?? 0) / 2,
+  }
+}
+
+/**
+ * The line between the tree and the code. A drag or the arrow keys change
+ * the width of the tree, and a double-click sets it back to 15rem.
+ */
+function TreeHandle({
+  width,
+  onWidth,
+}: {
+  width: number | undefined
+  onWidth: (width: number | undefined) => void
+}) {
+  const [dragging, setDragging] = React.useState(false)
+  const handleRef = React.useRef<HTMLDivElement>(null)
+  const start = React.useRef({ x: 0, width: 0 })
+  const measure = () => measureTree(handleRef.current)
+  const clamp = (value: number, max: number) =>
+    Math.min(Math.max(value, treeWidthMin), Math.max(max, treeWidthMin))
+  // A screen reader reads the width and its limit, so both follow the real
+  // layout as the window or the drag changes it.
+  const [size, setSize] = React.useState({ now: 240, max: 480 })
+  React.useEffect(() => {
+    const layout = handleRef.current?.parentElement
+    const tree = layout?.firstElementChild
+    if (!layout || !tree) return
+    const handle = handleRef.current
+    const observer = new ResizeObserver(() => {
+      const next = measureTree(handle)
+      setSize({ now: Math.round(next.now), max: Math.round(next.max) })
+    })
+    observer.observe(layout)
+    observer.observe(tree)
+    return () => observer.disconnect()
+  }, [])
+  return (
+    <div
+      ref={handleRef}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Width of the file tree"
+      aria-valuemin={treeWidthMin}
+      aria-valuemax={Math.max(size.max, treeWidthMin)}
+      aria-valuenow={size.now}
+      tabIndex={0}
+      data-dragging={dragging ? "" : undefined}
+      className={handleClass}
+      onPointerDown={(event) => {
+        event.preventDefault()
+        event.currentTarget.setPointerCapture(event.pointerId)
+        start.current = { x: event.clientX, width: measure().now }
+        setDragging(true)
+      }}
+      onPointerMove={(event) => {
+        if (!dragging) return
+        const { x, width: from } = start.current
+        onWidth(clamp(from + event.clientX - x, measure().max))
+      }}
+      onPointerUp={() => {
+        setDragging(false)
+        saveTreeWidth(width)
+      }}
+      onDoubleClick={() => {
+        onWidth(undefined)
+        saveTreeWidth(undefined)
+      }}
+      onKeyDown={(event) => {
+        const step =
+          event.key === "ArrowLeft"
+            ? -treeWidthStep
+            : event.key === "ArrowRight"
+              ? treeWidthStep
+              : 0
+        if (step === 0) return
+        event.preventDefault()
+        const { now, max } = measure()
+        const next = clamp(now + step, max)
+        onWidth(next)
+        saveTreeWidth(next)
+      }}
+    />
+  )
+}
+
 /** The shape of the source block, for the Suspense boundary of the tab. */
 export function SourceSkeleton() {
   return (
     <SourceBlock data-slot="agent-source-skeleton" aria-busy>
-      <div className={layoutClass}>
+      <div
+        className={layoutClass}
+        style={
+          {
+            "--tree-width": treeWidthValue(readTreeWidth()),
+          } as React.CSSProperties
+        }
+      >
         <div className={treeClass}>
           {SKELETON_ROWS.map(([nested, width], index) => (
             <div
               key={index}
               className={cn(
-                "flex h-7 items-center gap-1.5 ps-2",
-                nested && "ms-3.5",
+                "flex h-7 items-center gap-1 ps-1",
+                nested && "ms-2",
               )}
             >
+              {/* The chevron gap of a real file row, so nothing shifts. */}
+              <span aria-hidden className="w-3 shrink-0" />
               <Skeleton className="size-3.5 rounded-sm" />
               <Skeleton className={cn("h-3", width)} />
             </div>
@@ -295,6 +435,73 @@ function FileGlyph({ file }: { file: ApiSourceFile }) {
   return <FileCode2Icon aria-hidden />
 }
 
+/**
+ * One file of the tree. A long name loses its end, as in the VS Code
+ * explorer. Only a cut name shows its full name, in an overlay on the row
+ * that grows over the code to its right.
+ */
+function FileRow({
+  file,
+  selected,
+  onSelect,
+}: {
+  file: ApiSourceFile
+  selected: boolean
+  onSelect: (path: string) => void
+}) {
+  const nameRef = React.useRef<HTMLSpanElement>(null)
+  const [open, setOpen] = React.useState(false)
+  const name = nameOf(file.path)
+  const inner = (
+    <>
+      {/* The width of a chevron, so a file lines up with a folder name. */}
+      <span aria-hidden className="w-3 shrink-0" />
+      <FileGlyph file={file} />
+    </>
+  )
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) => {
+        const element = nameRef.current
+        setOpen(
+          next && element !== null && element.scrollWidth > element.clientWidth,
+        )
+      }}
+    >
+      <TooltipTrigger
+        delay={0}
+        closeDelay={0}
+        render={
+          <button
+            type="button"
+            data-slot="agent-source-file"
+            data-path={file.path}
+            aria-label={name}
+            aria-current={selected ? "true" : undefined}
+            className={cn(rowClass, !file.viewable && "italic")}
+            onClick={() => onSelect(file.path)}
+          />
+        }
+      >
+        {inner}
+        <span ref={nameRef} className="truncate font-mono text-xs">
+          {name}
+        </span>
+      </TooltipTrigger>
+      <TooltipOverlay>
+        <span
+          aria-hidden
+          className={cn(rowOverlayClass, !file.viewable && "italic")}
+        >
+          {inner}
+          <span className="font-mono text-xs whitespace-nowrap">{name}</span>
+        </span>
+      </TooltipOverlay>
+    </Tooltip>
+  )
+}
+
 function TreeRows({
   node,
   selected,
@@ -307,22 +514,12 @@ function TreeRows({
   return (
     <>
       {node.files.map((file) => (
-        <button
+        <FileRow
           key={file.path}
-          type="button"
-          data-slot="agent-source-file"
-          data-path={file.path}
-          aria-current={file.path === selected ? "true" : undefined}
-          className={cn(rowClass, !file.viewable && "italic")}
-          onClick={() => onSelect(file.path)}
-        >
-          {/* The width of a chevron, so a file lines up with a folder name. */}
-          <span aria-hidden className="w-3.5 shrink-0" />
-          <FileGlyph file={file} />
-          <span className="truncate font-mono text-xs">
-            {nameOf(file.path)}
-          </span>
-        </button>
+          file={file}
+          selected={file.path === selected}
+          onSelect={onSelect}
+        />
       ))}
       {node.folders.map((folder) => (
         <Collapsible key={folder.name} defaultOpen>
@@ -338,7 +535,7 @@ function TreeRows({
           >
             <ChevronRightIcon
               aria-hidden
-              className="transition-transform group-data-panel-open:rotate-90"
+              className="size-3! transition-transform group-data-panel-open:rotate-90"
             />
             <span className="truncate font-mono text-xs">{folder.name}/</span>
           </CollapsibleTrigger>
@@ -460,6 +657,7 @@ export function AgentSource({
     setOwn(path)
     onFile?.(path)
   }
+  const [treeWidth, setTreeWidth] = React.useState(readTreeWidth)
   const tree = React.useMemo(
     () => buildTree(source.folder, source.files),
     [source],
@@ -477,10 +675,16 @@ export function AgentSource({
   }, [openPath])
   return (
     <SourceBlock data-slot="agent-source">
-      <div className={layoutClass}>
+      <div
+        className={layoutClass}
+        style={
+          { "--tree-width": treeWidthValue(treeWidth) } as React.CSSProperties
+        }
+      >
         <nav ref={nav} aria-label="Files of the agent" className={treeClass}>
           <TreeRows node={tree} selected={open?.path ?? ""} onSelect={select} />
         </nav>
+        <TreeHandle width={treeWidth} onWidth={setTreeWidth} />
         <div className={paneClass}>
           {open === undefined ? null : open.viewable ? (
             // A new boundary for each file, so its skeleton shows at once
