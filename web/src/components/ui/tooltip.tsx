@@ -63,4 +63,38 @@ function TooltipContent({
   )
 }
 
-export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider }
+/**
+ * A copy of the trigger that grows over what is to its right, to show text
+ * that the trigger cuts. It sits exactly on the trigger and lets the pointer
+ * through, so a click still reaches the trigger.
+ */
+function TooltipOverlay({ className, ...props }: TooltipPrimitive.Popup.Props) {
+  return (
+    <TooltipPrimitive.Portal>
+      <TooltipPrimitive.Positioner
+        side="right"
+        align="center"
+        sideOffset={({ anchor }) => -anchor.width}
+        collisionAvoidance={{ side: "none" }}
+        className="pointer-events-none isolate z-50"
+      >
+        <TooltipPrimitive.Popup
+          data-slot="tooltip-overlay"
+          className={cn(
+            "pointer-events-none flex h-(--anchor-height) min-w-(--anchor-width) items-center rounded-md bg-accent text-foreground shadow-md",
+            className,
+          )}
+          {...props}
+        />
+      </TooltipPrimitive.Positioner>
+    </TooltipPrimitive.Portal>
+  )
+}
+
+export {
+  Tooltip,
+  TooltipTrigger,
+  TooltipContent,
+  TooltipOverlay,
+  TooltipProvider,
+}
