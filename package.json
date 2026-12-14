@@ -129,6 +129,7 @@
     "p-limit": "7.3.3",
     "pg": "8.23.1",
     "react-markdown": "10.1.0",
+    "react-zoom-pan-pinch": "3.7.0",
     "remark-gfm": "4.0.1",
     "shiki": "4.6.0",
     "smtp-server": "3.21.7",
