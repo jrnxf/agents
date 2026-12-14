@@ -272,6 +272,19 @@ function onSegment(
   return { ...view, segments }
 }
 
+/**
+ * The view at the end of a replay. A replay that ends after the last
+ * answer of a wait, with no `run.start` after it, shows a resume that the
+ * service did not start: it waits in the queue, or a hold keeps it. The run
+ * still waits, as its row says, so the page shows that until the resume
+ * starts. A live answer keeps its `running`, so the page changes once.
+ */
+function settled(view: RunView): RunView {
+  return view.resumeAsked && view.state === "running"
+    ? { ...view, state: "waiting", resumeAsked: false }
+    : view
+}
+
 function runFrame(segment: SessionSegment, frame: RunStreamFrame) {
   const view = reduceRunView(segment.view, frame)
   return view === segment.view ? segment : { ...segment, view }
@@ -299,9 +312,13 @@ function reduceFrame(
           ? view
           : { ...view, live: true, replaying: false }
       // A host with one log marks its one segment.
-      return onSegment(next, frame.segment ?? "", (segment) =>
-        segment.replayed ? segment : { ...segment, replayed: true },
-      )
+      // A reconnect replays from its cursor and ends with a live frame too.
+      return onSegment(next, frame.segment ?? "", (segment) => {
+        const view = settled(segment.view)
+        return segment.replayed && view === segment.view
+          ? segment
+          : { ...segment, replayed: true, view }
+      })
     }
     case "session": {
       const { type: _, ...session } = frame

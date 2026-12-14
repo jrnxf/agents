@@ -3,12 +3,17 @@
 // plays recorded runs with the fake runner. No model runs and no real key is
 // used.
 //
-// Three fixture agents play their own recordings, for the controls, the
+// Some fixture agents play their own recordings, for the controls, the
 // steps of the run view and the chat:
 // - `ask-agent` asks before it saves a note. An approval plays the recorded
 //   run of an approval, and a denial plays the recorded run of a denial. With
 //   the input "two" it asks for two calls in one turn. With the input
-//   "gated" it starts only when a test opens its gate (gatePath).
+//   "gated" it starts only when a test opens its gate (gatePath). With the
+//   input "paced" it waits before each model message, as a real run does.
+// - `budget-agent` has a tiny budget. The first run in a new service asks
+//   for its call: the budget counts the cost of a request only after that
+//   request. Each later run asks the budget before its call. A deny cancels
+//   the run. Only this agent has a budget that the service checks.
 // - `failing-tool` runs its tool handler, so its run fails at step 4. A retry
 //   from that step plays echo-read with its recorded tool result, so it
 //   passes. A retry from the start plays the first run again and fails. With the input "no-result" it plays a run
@@ -26,9 +31,10 @@ import { loadConfig } from "../platform/config"
 import { listApprovals } from "../platform/db/approvals"
 import { migrate } from "../platform/db/migrate"
 import { createDb, type Db } from "../platform/db/pool"
+import { getRun } from "../platform/db/runs"
 import { listenTicketChanges } from "../platform/db/ticket-changes"
 import { startServer } from "../platform/http/server"
-import { loadRegistry } from "../platform/registry"
+import { loadRegistry, type Registry } from "../platform/registry"
 import { createExecutor } from "../platform/runs/executor"
 import {
   createFakeRunner,
@@ -43,6 +49,8 @@ import {
 import { startPostgres } from "../platform/testing/postgres"
 import { publishTicketChange } from "../platform/tickets/changes"
 import { startTriggers, type Triggers } from "../platform/triggers/queue"
+
+import type { AgentEntry } from "../platform/define"
 
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */
@@ -169,6 +177,15 @@ const liveRunInputDeltaMs = 40
 // fake reply starts 0.3s after a call ends, sooner than any real one.
 const liveRunRequestMs = 600
 
+// The same time before each model message of a run of ask-agent with the
+// input "paced", and of each run of budget-agent. The real defer-allow run
+// took 1.9s from its start to its defer (its duration_ms). With only
+// delayMs, the run showed "Running" for 67ms before "Waiting", a flash that
+// no real run has. The other ask runs stay fast, for the tests of the
+// controls.
+const askRequestMs = liveRunRequestMs
+const pacedInput = "paced"
+
 // The run of pr-agent: echo-read with its one call renamed to pr.open, which
 // returns an example pull request URL. The follow-up plays the text
 // recording under the same init, so the tools of the child match the agent.
@@ -277,8 +294,14 @@ function fixtureRunner(
     start: string,
     resumes: string[] = [],
     runTools = false,
+    requestDelayMs?: number,
   ): Runner =>
-    createFakeRunner({ ...base, recordings: { start, resumes }, runTools })
+    createFakeRunner({
+      ...base,
+      recordings: { start, resumes },
+      runTools,
+      ...(requestDelayMs === undefined ? {} : { requestDelayMs }),
+    })
   const fallback = play(recording)
   const liveRun = createFakeRunner({
     ...base,
@@ -298,8 +321,21 @@ function fixtureRunner(
   const askTwo = play("ask-two.start", [twoApproved])
   const askApproved = play("defer-allow.start", ["defer-allow.resume"])
   const askDenied = play("defer-allow.start", ["defer-deny.resume"])
-  // The runs that started with two calls in one turn.
+  const pacedApproved = play(
+    "defer-allow.start",
+    ["defer-allow.resume"],
+    false,
+    askRequestMs,
+  )
+  const pacedDenied = play(
+    "defer-allow.start",
+    ["defer-deny.resume"],
+    false,
+    askRequestMs,
+  )
+  // The runs that started with two calls in one turn, and the paced runs.
   const twoCalls = new Set<string>()
+  const paced = new Set<string>()
 
   return {
     start(input) {
@@ -311,6 +347,13 @@ function fixtureRunner(
       if (input.agent.id === "pr-agent") return prRun.start(input)
       if (input.agent.id === "echo" && input.context.input === liveRunInput) {
         return liveRun.start(input)
+      }
+      const ask =
+        input.agent.id === "budget-agent" ||
+        (input.agent.id === "ask-agent" && input.context.input === pacedInput)
+      if (ask) {
+        paced.add(input.run.id)
+        return pacedApproved.start(input)
       }
       if (input.agent.id !== "ask-agent") return fallback.start(input)
       if (input.context.input === gatedInput) {
@@ -326,7 +369,10 @@ function fixtureRunner(
     resume(input) {
       if (input.agent.id === "failing-tool") return failingRetry.resume(input)
       if (input.agent.id === "pr-agent") return prRun.resume(input)
-      if (input.agent.id !== "ask-agent") return fallback.resume(input)
+      const ask = paced.has(input.run.id)
+      if (input.agent.id !== "ask-agent" && !ask) {
+        return fallback.resume(input)
+      }
       if (twoCalls.has(input.run.id)) return askTwo.resume(input)
       const denied = listApprovals(db, input.run.id).then(
         (approvals) => approvals.some((a) => a.state === "denied"),
@@ -334,9 +380,12 @@ function fixtureRunner(
         // leaves no run open.
         () => false,
       )
+      const [yes, no] = ask
+        ? [pacedDenied, pacedApproved]
+        : [askDenied, askApproved]
       return lateHandle(
         input.run.id,
-        denied.then((yes) => (yes ? askDenied : askApproved).resume(input)),
+        denied.then((one) => (one ? yes : no).resume(input)),
       )
     },
   }
@@ -347,6 +396,39 @@ type App = {
   /** The bound port: the system picks it when the start asked for 0. */
   readonly port: number
   stop(): Promise<void>
+}
+
+// The agent whose budget the executor checks, for the guard of a budget
+// approval. The executor of the fake service sees no limit on any other
+// agent, so a test that plays many runs of echo never queues them.
+const budgetAgentId = "budget-agent"
+// A limit that no run reaches. A finite one, as a hold record stores its
+// limits as JSON.
+const noLimitUsd = 1_000_000_000
+
+function withNoLimit<A extends AgentEntry>(entry: A): A {
+  if (entry.kind !== "agent" || entry.id === budgetAgentId) return entry
+  const budget =
+    entry.pool === "plan"
+      ? { ...entry.budget, usdPerWeek: noLimitUsd }
+      : { ...entry.budget, usdPerMonth: noLimitUsd }
+  return { ...entry, budget }
+}
+
+function onlyBudgetOf(registry: Registry): Registry {
+  return {
+    ...registry,
+    list: () => registry.list().map(withNoLimit),
+    agents: () => registry.agents().map(withNoLimit),
+    get: (id) => {
+      const entry = registry.get(id)
+      return entry === undefined ? undefined : withNoLimit(entry)
+    },
+    getAgent: (id) => {
+      const agent = registry.getAgent(id)
+      return agent === undefined ? undefined : withNoLimit(agent)
+    },
+  }
 }
 
 // The part of the service that a restart stops and starts again: the pool,
@@ -378,7 +460,7 @@ async function startApp(
     db = createDb(config.databaseUrl)
     executor = createExecutor({
       db,
-      registry,
+      registry: onlyBudgetOf(registry),
       runner: fixtureRunner(
         db,
         {
@@ -389,14 +471,38 @@ async function startApp(
         options.recording,
       ),
       liveRunLimit: config.liveRunLimit,
+      // The budget of budget-agent only, as the service checks it. No pool
+      // cap or plan ceiling holds a run: the Usage screen reads the caps of
+      // the config, and the executor does not.
+      budget: {
+        planCeiling: noLimitUsd,
+        apiCreditMonthlyUsd: noLimitUsd,
+      },
     })
     // The server binds the port itself. A port that a probe found and closed
     // can go to another process before the bind, as to the Postgres of the
     // same start or to a parallel browser worker.
+    // The answer of a budget-agent card resumes after a wait, as a resume
+    // queued behind the live run limit does. The guard of a budget deny
+    // needs that gap to see the state the card leaves.
+    const live = executor
+    const store = db
+    const answered = {
+      ...live,
+      resume(runId: string) {
+        void getRun(store, runId).then(
+          (run) => {
+            if (run?.agentId !== "budget-agent") return live.resume(runId)
+            setTimeout(() => live.resume(runId), askRequestMs)
+          },
+          () => live.resume(runId),
+        )
+      },
+    }
     server = startServer({
       config,
       port,
-      deps: { registry, db, executor },
+      deps: { registry, db, executor: answered },
       staticDir: options.staticDir ?? join(import.meta.dir, "../web/dist"),
     })
     triggers = await startTriggers({

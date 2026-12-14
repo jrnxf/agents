@@ -85,6 +85,72 @@ describe("reduceSessionView", () => {
     expect(segmentOf(view, "")?.replayed).toBe(true)
   })
 
+  // Bug: a reload after the answer, while the resume waits in the queue,
+  // showed "Running" while the run still waited. A live answer keeps its
+  // "running", so the page changes once.
+  describe("the last answer of a wait", () => {
+    const asked: SessionAction[] = [
+      event("1", runStart),
+      event("2", {
+        seq: 2,
+        type: "step.start",
+        step: 1,
+        kind: "tool",
+        toolName: "mcp__demo__save_note",
+        toolUseId: "toolu_1",
+      }),
+      event("3", {
+        seq: 3,
+        type: "approval",
+        id: "approval-1",
+        step: 1,
+        toolName: "demo.save_note",
+        toolUseId: "toolu_1",
+        input: { title: "trip" },
+        reason: null,
+        question: 'Save the note "trip"?',
+        effect: "Writes a note.",
+        fields: [],
+        body: null,
+        calls: 1,
+        state: "pending",
+      }),
+    ]
+    const answer = event("4", {
+      seq: 4,
+      type: "approval.update",
+      id: "approval-1",
+      state: "approved",
+      note: null,
+    })
+    const stateOf = (view: SessionView) => segmentOf(view, "")?.view.state
+
+    test("in the replay, the run waits until the resume starts", () => {
+      const view = play([...asked, answer, frame({ type: "live" })])
+      expect(stateOf(view)).toBe("waiting")
+      const resumed = play(
+        [event("5", { ...runStart, seq: 5, resumed: true })],
+        view,
+      )
+      expect(stateOf(resumed)).toBe("running")
+    })
+
+    test("live, the run runs from the answer", () => {
+      const view = play([...asked, frame({ type: "live" }), answer])
+      expect(stateOf(view)).toBe("running")
+    })
+
+    test("a reconnect that replays the answer, the run waits", () => {
+      const view = play([
+        ...asked,
+        frame({ type: "live" }),
+        answer,
+        frame({ type: "live" }),
+      ])
+      expect(stateOf(view)).toBe("waiting")
+    })
+  })
+
   // Bug: a Bash call showed an empty bar while the model wrote its command
   // (live run stability, rule 1). The call shows from its first characters.
   test("a Bash call shows nothing until its command streams in", () => {

@@ -274,6 +274,108 @@ export type Outgoing = {
 }
 
 /**
+ * Holds the height of the messages when an approval card goes, until new
+ * content fills the space. A card at the end of a scrolled view made the
+ * view shorter when it went: the browser clamped the scroll, and every row
+ * above moved down in one frame.
+ *
+ * The floor follows the content while a card shows, so it already holds in
+ * the frame that the card goes. Then it goes only when:
+ * - the content is as tall again,
+ * - the owner scrolls so far up that the space under the messages is out
+ *   of view, or to the top: the browser then has no scroll to clamp.
+ * Content that gets shorter later (a row that ends, a call that closes its
+ * details) or a view that changes its size keeps the floor. To let it go
+ * then clamped the scroll as well: at phone width the rows jumped 79px down
+ * 1.4s after the card went.
+ */
+function useCardFloor(
+  content: React.RefObject<HTMLDivElement | null>,
+  viewport: React.RefObject<HTMLDivElement | null>,
+  card: boolean,
+): void {
+  const track = React.useRef(card)
+  React.useLayoutEffect(() => {
+    track.current = card
+  }, [card])
+  React.useLayoutEffect(() => {
+    const node = content.current
+    const view = viewport.current
+    if (node === null || view === null) return
+    // The padding under the last message, read once: it is a class.
+    const pad = Number.parseFloat(getComputedStyle(node).paddingBottom) || 0
+    let floor = 0
+    // The height of the messages with no floor.
+    let natural = 0
+    // The bottom of the messages and the height of the view, in the scroll
+    // space of the view. The scroll handler reads only these.
+    let bottom = 0
+    let viewHeight = view.clientHeight
+    const set = (px: number) => {
+      floor = px
+      node.style.minHeight = px === 0 ? "" : `max(100%, ${px}px)`
+    }
+    const measure = () => {
+      // The lowest edge of the messages. The scroller keeps a spacer after
+      // them, and gives it a height when it anchors a message to the top, so
+      // the last child is not always the last message.
+      const top = node.getBoundingClientRect().top
+      let end = top
+      for (const child of node.children) {
+        if (child.hasAttribute("data-message-scroller-spacer")) continue
+        end = Math.max(end, child.getBoundingClientRect().bottom)
+      }
+      natural = Math.ceil(end - top + pad)
+      bottom = top - view.getBoundingClientRect().top + view.scrollTop + natural
+    }
+    const check = () => {
+      viewHeight = view.clientHeight
+      // With no card and no floor, nothing reads the rows.
+      if (!track.current && floor === 0) return
+      measure()
+      if (track.current) {
+        if (natural !== floor) set(natural)
+        return
+      }
+      if (natural >= floor) set(0)
+    }
+    // Runs after layout and before paint, so a new floor holds from the
+    // frame in which the content changed.
+    const observer = new ResizeObserver(check)
+    const watch = (element: Element) => observer.observe(element)
+    watch(node)
+    watch(view)
+    for (const child of node.children) watch(child)
+    // A message that comes or goes. The floor holds the size of the
+    // content, so a message that goes resizes nothing: check it here.
+    const children = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const added of record.addedNodes) {
+          if (added instanceof Element) watch(added)
+        }
+        for (const removed of record.removedNodes) {
+          if (removed instanceof Element) observer.unobserve(removed)
+        }
+      }
+      check()
+    })
+    children.observe(node, { childList: true })
+    const onScroll = () => {
+      if (track.current || floor === 0) return
+      const inside = bottom >= view.scrollTop + viewHeight
+      if (inside || view.scrollTop === 0) set(0)
+    }
+    view.addEventListener("scroll", onScroll, { passive: true })
+    return () => {
+      observer.disconnect()
+      children.disconnect()
+      view.removeEventListener("scroll", onScroll)
+      set(0)
+    }
+  }, [content, viewport])
+}
+
+/**
  * AI Elements: Conversation, on Message Scroller. The scroller follows the
  * newest reply while the view is at the end, and stops when the owner
  * scrolls up.
@@ -331,6 +433,9 @@ export function Transcript<I extends ChatItem>({
   label?: string
   className?: string
 }) {
+  const content = React.useRef<HTMLDivElement>(null)
+  const viewport = React.useRef<HTMLDivElement>(null)
+  useCardFloor(content, viewport, cards.size > 0)
   const grouped = rowsOf(items)
   // The next turn joins the last reply of this run, even when the pull
   // request card of the run sits after it. A message of the owner after
@@ -357,7 +462,7 @@ export function Transcript<I extends ChatItem>({
       : undefined
   return (
     <Conversation className={cn("@container/tr", className)}>
-      <ConversationContent label={label}>
+      <ConversationContent ref={content} viewportRef={viewport} label={label}>
         {rows.map((row) => (
           <ConversationItem key={row.id} id={row.id}>
             {row.type === "item" ? (
