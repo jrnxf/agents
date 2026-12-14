@@ -10,8 +10,10 @@
 //   the input "two" it asks for two calls in one turn. With the input
 //   "gated" it starts only when a test opens its gate (gatePath). With the
 //   input "paced" it waits before each model message, as a real run does.
-// - `budget-agent` passes its tiny budget with its first request, so the
-//   budget asks before its first call. A deny cancels the run.
+// - `budget-agent` has a tiny budget. The first run in a new service asks
+//   for its call: the budget counts the cost of a request only after that
+//   request. Each later run asks the budget before its call. A deny cancels
+//   the run. Only this agent has a budget that the service checks.
 // - `failing-tool` runs its tool handler, so its run fails at step 4. A retry
 //   from that step plays echo-read. With the input "no-result" it plays a run
 //   that ends with no valid result.
@@ -31,7 +33,7 @@ import { createDb, type Db } from "../platform/db/pool"
 import { getRun } from "../platform/db/runs"
 import { listenTicketChanges } from "../platform/db/ticket-changes"
 import { startServer } from "../platform/http/server"
-import { loadRegistry } from "../platform/registry"
+import { loadRegistry, type Registry } from "../platform/registry"
 import { createExecutor } from "../platform/runs/executor"
 import {
   createFakeRunner,
@@ -46,6 +48,8 @@ import {
 import { startPostgres } from "../platform/testing/postgres"
 import { publishTicketChange } from "../platform/tickets/changes"
 import { startTriggers, type Triggers } from "../platform/triggers/queue"
+
+import type { AgentEntry } from "../platform/define"
 
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */
@@ -387,6 +391,39 @@ type App = {
   stop(): Promise<void>
 }
 
+// The agent whose budget the executor checks, for the guard of a budget
+// approval. The executor of the fake service sees no limit on any other
+// agent, so a test that plays many runs of echo never queues them.
+const budgetAgentId = "budget-agent"
+// A limit that no run reaches. A finite one, as a hold record stores its
+// limits as JSON.
+const noLimitUsd = 1_000_000_000
+
+function withNoLimit<A extends AgentEntry>(entry: A): A {
+  if (entry.kind !== "agent" || entry.id === budgetAgentId) return entry
+  const budget =
+    entry.pool === "plan"
+      ? { ...entry.budget, usdPerWeek: noLimitUsd }
+      : { ...entry.budget, usdPerMonth: noLimitUsd }
+  return { ...entry, budget }
+}
+
+function onlyBudgetOf(registry: Registry): Registry {
+  return {
+    ...registry,
+    list: () => registry.list().map(withNoLimit),
+    agents: () => registry.agents().map(withNoLimit),
+    get: (id) => {
+      const entry = registry.get(id)
+      return entry === undefined ? undefined : withNoLimit(entry)
+    },
+    getAgent: (id) => {
+      const agent = registry.getAgent(id)
+      return agent === undefined ? undefined : withNoLimit(agent)
+    },
+  }
+}
+
 // The part of the service that a restart stops and starts again: the pool,
 // the executor, the server and the queue. Postgres and the recordings stay.
 async function startApp(
@@ -416,7 +453,7 @@ async function startApp(
     db = createDb(config.databaseUrl)
     executor = createExecutor({
       db,
-      registry,
+      registry: onlyBudgetOf(registry),
       runner: fixtureRunner(
         db,
         {
@@ -427,12 +464,12 @@ async function startApp(
         options.recording,
       ),
       liveRunLimit: config.liveRunLimit,
-      // The budget of each agent, as the service checks it. budget-agent
-      // asks at its first call, for the guard of a budget approval.
+      // The budget of budget-agent only, as the service checks it. No pool
+      // cap or plan ceiling holds a run: the Usage screen reads the caps of
+      // the config, and the executor does not.
       budget: {
-        planCeiling: config.planCeiling,
-        agentPlanUsdPerWeek: config.agentPlanUsdPerWeek,
-        apiCreditMonthlyUsd: config.apiCreditMonthlyUsd,
+        planCeiling: noLimitUsd,
+        apiCreditMonthlyUsd: noLimitUsd,
       },
     })
     // The server binds the port itself. A port that a probe found and closed

@@ -2,13 +2,16 @@ import { defineAgent, manual } from "@jrnxf/agents/define"
 
 import { askTools } from "../ask-agent/agent"
 
-// An agent whose budget asks before its first call, for the guard of a
-// budget approval (e2e/waiting-state.spec.ts). Its budget is below the cost
-// of one model request, so the live check asks at the first call of each
-// run. It plays defer-allow, so it has the tools of ask-agent.
+// An agent whose budget asks before its call, for the guard of a budget
+// approval (e2e/waiting-state.spec.ts). Its budget is below the cost of one
+// model request. The live check counts that cost only after the call of the
+// request, so the first run in a new service asks for the call, and each
+// later run asks the budget. It plays defer-allow, so it has the tools of
+// ask-agent.
 export default defineAgent({
   id: "budget-agent",
-  description: "An agent for the budget tests. Its budget asks at once.",
+  description:
+    "An agent for the budget tests. Its budget asks before its call.",
   model: "claude-haiku-5-5",
   pool: "plan",
   budget: { usdPerWeek: 0.000001, atBudget: "ask" },
