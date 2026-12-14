@@ -1,8 +1,18 @@
 // The pieces that the parts of the home screen share: the look of a card
-// that is a link, the 6px dots, and the pull request mark.
+// that is a link, the 6px dots, the ticket marks and the pull request mark.
+import {
+  GitMergeConflict,
+  GitPullRequest,
+  GitPullRequestCheck,
+  GitPullRequestDraft,
+  GitX,
+} from "@keyline-icons/react"
+
 import { cn } from "@/lib/utils"
 
 import type { ApiPullChecks } from "@platform/http/api-types"
+
+type KeylineIcon = typeof GitPullRequest
 
 /**
  * A card that is a link: the border goes one step up on hover, the card
@@ -67,7 +77,7 @@ export function Dot({
 }
 
 const pullMarkClass: Record<ApiPullChecks | "none", string> = {
-  running: "text-attn-dot",
+  running: "text-live-dot",
   failed: "text-destructive",
   conflict: "text-destructive",
   ready: "text-pass",
@@ -75,12 +85,23 @@ const pullMarkClass: Record<ApiPullChecks | "none", string> = {
   none: "text-muted-foreground",
 }
 
+// One shape for each state, so the color is never the only cue: a dashed
+// pull request while checks run, a branch with an x when one failed, crossed
+// branches for a conflict, and a check when GitHub can merge it.
+const pullMarkIcon: Record<ApiPullChecks | "none", KeylineIcon> = {
+  running: GitPullRequestDraft,
+  failed: GitX,
+  conflict: GitMergeConflict,
+  ready: GitPullRequestCheck,
+  unknown: GitPullRequest,
+  none: GitPullRequest,
+}
+
 /**
- * The pull request mark of a ticket: the GitHub pull request octicon, colored
- * by its checks. Yellow while a check runs, red when a check failed or the
- * pull request conflicts, green when GitHub can merge it, and grey before the
- * checks are known. Its label names the state, so the color is never the only
- * cue.
+ * The pull request mark of a ticket, with its shape and color from its
+ * checks: blue while a check runs, red when a check failed or the pull
+ * request conflicts, green when GitHub can merge it, and grey before the
+ * checks are known. With a label it is an image for a screen reader.
  */
 export function PullMark({
   checks,
@@ -91,10 +112,11 @@ export function PullMark({
   label?: string
   className?: string
 }) {
+  const Icon = pullMarkIcon[checks ?? "none"]
   return (
-    <svg
-      viewBox="0 0 16 16"
-      fill="currentColor"
+    <Icon
+      // 2.4 on the 24 grid draws 1.2px at 12px, the stroke of a ticket ring.
+      strokeWidth={2.4}
       role={label ? "img" : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
@@ -103,9 +125,57 @@ export function PullMark({
         pullMarkClass[checks ?? "none"],
         className,
       )}
+    />
+  )
+}
+
+export type TicketMarkKind = "ready" | "blocked" | "queued" | "running" | "attn"
+
+const ticketMarkClass: Record<TicketMarkKind, string> = {
+  ready: "text-foreground",
+  blocked: "text-muted-foreground",
+  queued: "text-live-dot",
+  running: "text-live-dot",
+  attn: "text-attn-dot",
+}
+
+/**
+ * The mark of a ticket on the home screen, a 12px ring: empty when the agent
+ * can start it, dashed while it waits on another ticket, blue when it waits
+ * for a run slot, half full of blue while it runs, and full yellow when it
+ * needs the owner. With a label it is an image for a screen reader.
+ */
+export function TicketMark({
+  kind,
+  label,
+  className,
+}: {
+  kind: TicketMarkKind
+  label?: string
+  className?: string
+}) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      role={label ? "img" : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+      className={cn("size-3 flex-none", ticketMarkClass[kind], className)}
     >
       {label && <title>{label}</title>}
-      <path d="M1.5 3.25a2.25 2.25 0 1 1 3 2.122v5.256a2.251 2.251 0 1 1-1.5 0V5.372A2.25 2.25 0 0 1 1.5 3.25Zm5.677-.177L9.573.677A.25.25 0 0 1 10 .854V2.5h1A2.5 2.5 0 0 1 13.5 5v5.628a2.251 2.251 0 1 1-1.5 0V5a1 1 0 0 0-1-1h-1v1.646a.25.25 0 0 1-.427.177L7.177 3.427a.25.25 0 0 1 0-.354ZM3.75 2.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm0 9.5a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm8.25.75a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Z" />
+      <circle
+        cx="8"
+        cy="8"
+        r="5.5"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeDasharray={kind === "blocked" ? "2.2 2.1" : undefined}
+      />
+      {kind === "running" && (
+        <path d="M8 4.5a3.5 3.5 0 0 1 0 7z" fill="currentColor" />
+      )}
+      {kind === "attn" && <circle cx="8" cy="8" r="3.5" fill="currentColor" />}
     </svg>
   )
 }

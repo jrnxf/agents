@@ -29,9 +29,10 @@ import { liveDur } from "@/api/view"
 import {
   Dot,
   PullMark,
+  TicketMark,
   cardLink,
   sectionLabel,
-  type DotKind,
+  type TicketMarkKind,
 } from "@/components/home/parts"
 import { SectionLabel } from "@/components/page"
 import {
@@ -65,13 +66,14 @@ import type { ApiPullChecks } from "@platform/http/api-types"
 export const TICKETS_BOX = "home-tickets-box"
 export type TicketsBox = { width: number; height: number } | false
 
-const markDot: Record<NodeMark, { kind: DotKind; label: string }> = {
-  ready: { kind: "solid", label: "Ready" },
-  blocked: { kind: "ring", label: "Blocked" },
-  queued: { kind: "queued", label: "Queued" },
-  running: { kind: "live", label: "Running" },
-  pr: { kind: "grey", label: "Pull request open" },
-  attn: { kind: "warn", label: "Needs you" },
+// The ring of each mark. A ticket with an open pull request shows the pull
+// request mark instead, so "pr" has no ring of its own.
+const markRing: Record<Exclude<NodeMark, "pr">, TicketMarkKind> = {
+  ready: "ready",
+  blocked: "blocked",
+  queued: "queued",
+  running: "running",
+  attn: "attn",
 }
 
 /**
@@ -209,7 +211,6 @@ function NodeFace({
   quiet: boolean
   inDialog?: boolean
 }) {
-  const mark = markDot[node.mark]
   const running = node.mark === "running"
   const extra = decorate?.(node.n)
   const Title = inDialog ? DialogPrimitive.Title : "span"
@@ -223,14 +224,18 @@ function NodeFace({
       >
         {/* A 12px box for each mark, so the numbers of a column line up
             under the wider pull request mark. */}
-        <span className="grid size-3 flex-none place-items-center">
+        <span
+          className={cn(
+            "grid size-3 flex-none place-items-center rounded-full",
+            node.mark === "attn" && !quiet && "ping-dot",
+          )}
+        >
           {node.mark === "pr" ? (
             <PullMark checks={node.checks} label={pullMarkLabel(node.checks)} />
           ) : (
-            <Dot
-              kind={mark.kind}
-              label={mark.label}
-              className={cn(node.mark === "attn" && !quiet && "ping-dot")}
+            <TicketMark
+              kind={markRing[node.mark]}
+              label={legendWord[node.mark]}
             />
           )}
         </span>
@@ -1231,11 +1236,7 @@ export function TicketsSection({ className }: { className?: string }) {
                   ))
                 ) : (
                   <span key={mark} className="inline-flex items-center gap-1.5">
-                    {/* The legend holds still: the dot of a run pulses only on its node. */}
-                    <Dot
-                      kind={mark === "running" ? "live" : markDot[mark].kind}
-                      className={cn(mark === "running" && "animate-none")}
-                    />
+                    <TicketMark kind={markRing[mark]} />
                     {legendWord[mark]}
                   </span>
                 ),
