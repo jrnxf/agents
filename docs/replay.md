@@ -55,7 +55,7 @@ It writes two more things to the output folder:
 - `cast/c-NNNNNN.jpg`: one jpg for each painted frame.
 - `cast.tsv`: one line for each jpg, with its file name, a tab and the frame time `ts` in seconds since the epoch.
 
-To read a frame at a time `t` seconds of the video, take the frames of `cast.tsv` where this holds, with `zero` and `timeOrigin` from `frames.json`:
+To read the frames at a time `t` seconds of the video, work out the cast time of each line of `cast.tsv` and take the lines where it is close to `t * 1000`. Read `zero` and `timeOrigin` from `frames.json`:
 
 ```
 cast time (ms) = ts * 1000 - timeOrigin - zero
