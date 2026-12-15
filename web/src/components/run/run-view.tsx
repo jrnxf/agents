@@ -43,6 +43,7 @@ import { ApiRequestError } from "@/api/client"
 import { failureOf, failureView } from "@/api/failure"
 import {
   buildTranscript,
+  fromRowStart,
   headLine,
   runStateOf,
   runTurns,
@@ -321,7 +322,8 @@ function RunViewInner({
   chat,
   className,
 }: RunViewProps) {
-  const view = useRowHold(run, stream)
+  const held = useRowHold(run, stream)
+  const view = React.useMemo(() => fromRowStart(run, held), [run, held])
   // The times of the stream are times of the service. So is `now`.
   const tick = useNow() + view.clockOffsetMs
   const { scrollToMessage } = useMessageScroller()

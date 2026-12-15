@@ -204,30 +204,36 @@ function retryMarker(
 }
 
 /**
+ * The stream of a run, counted from the start of its row. The row starts
+ * when the service takes the run, and the stream when `claude` starts in its
+ * sandbox: about 4s later in a replay of a real run. A page that counts from
+ * the row before the stream comes, and from the stream after, drops back by
+ * that gap. So the header, "Working for" and the turns all count from the
+ * row, from the first frame of the page on.
+ */
+export function fromRowStart(run: ApiRun, view: RunView): RunView {
+  if (run.startedAt === null) return view
+  const row = Date.parse(run.startedAt)
+  if (view.startedAt !== null && view.startedAt <= row) return view
+  return { ...view, startedAt: row }
+}
+
+/**
  * The time that the run worked, waits for the owner left out, so it is the
- * sum of its turns. Null before the run started. `now` is on the clock of the
- * service, as the times of the view and the run row are.
+ * sum of its turns. It counts from the start of the row (`fromRowStart`), so
+ * a page opened before the stream comes shows the right time. Null before
+ * the run started. `now` is on the clock of the service, as the times of the
+ * view and the run row are.
  */
 export function workedMs(
   run: ApiRun,
   view: RunView,
   now: number,
 ): number | null {
+  const { startedAt } = fromRowStart(run, view)
+  if (startedAt === null) return null
   const ended = run.endedAt === null ? null : Date.parse(run.endedAt)
-  if (view.startedAt !== null) {
-    return activeMs(
-      view.startedAt,
-      view.endedAt ?? ended ?? now,
-      view.waits,
-      now,
-    )
-  }
-  if (run.startedAt === null) return null
-  // The turns count from the start of the stream, so "Working for" stays at
-  // 0s until then. A live run does too, so the header never counts ahead
-  // and then drops back to 0s as the stream starts.
-  if (ended === null) return 0
-  return Math.max(0, ended - Date.parse(run.startedAt))
+  return activeMs(startedAt, view.endedAt ?? ended ?? now, view.waits, now)
 }
 
 const TRIGGER_NAMES: Record<ApiRun["trigger"]["kind"], string> = {
