@@ -79,18 +79,30 @@ const lastPagesKey = "agents:sidebar-last-pages"
  */
 const firstPages: Record<SidebarView, string> = { threads: "/", dashboard: "/" }
 
+/** A path of this app, not a full URL or a path of another host. */
+function isPage(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.startsWith("/") &&
+    !value.startsWith("//")
+  )
+}
+
+/** The path has a view of its own, so a swap can open it again. */
+function hasView(pathname: string): boolean {
+  return viewOfPath(pathname, "threads") === viewOfPath(pathname, "dashboard")
+}
+
 function readLastPages(): Record<SidebarView, string> {
   try {
     const kept = JSON.parse(
       sessionStorage.getItem(lastPagesKey) ?? "{}",
     ) as Partial<Record<SidebarView, unknown>> | null
     return {
-      threads:
-        typeof kept?.threads === "string" ? kept.threads : firstPages.threads,
-      dashboard:
-        typeof kept?.dashboard === "string"
-          ? kept.dashboard
-          : firstPages.dashboard,
+      threads: isPage(kept?.threads) ? kept.threads : firstPages.threads,
+      dashboard: isPage(kept?.dashboard)
+        ? kept.dashboard
+        : firstPages.dashboard,
     }
   } catch {
     return firstPages
@@ -108,7 +120,7 @@ function useSidebarView(pathname: string, href: string) {
     /** The view that showed before, for the settings page. */
     kept: SidebarView
     /** The view of a swap, for the page it opened only. */
-    swap: { path: string; view: SidebarView } | null
+    swap: { href: string; view: SidebarView } | null
     lastPages: Record<SidebarView, string>
     /** The page that `kept` and `lastPages` saw last. */
     seen: string | null
@@ -118,7 +130,7 @@ function useSidebarView(pathname: string, href: string) {
     lastPages: readLastPages(),
     seen: null,
   }))
-  const swap = state.swap?.path === pathname ? state.swap : null
+  const swap = state.swap?.href === href ? state.swap : null
   const view = swap?.view ?? viewOfPath(pathname, state.kept)
   // A new page: keep its view, and keep it as the last page of that view.
   // The settings page is no page of a view.
@@ -127,7 +139,7 @@ function useSidebarView(pathname: string, href: string) {
       kept: view,
       swap,
       lastPages:
-        pathname === settingsScreen.to
+        pathname === settingsScreen.to || !hasView(pathname)
           ? state.lastPages
           : { ...state.lastPages, [view]: href },
       seen: href,
@@ -146,8 +158,7 @@ function useSidebarView(pathname: string, href: string) {
   const swapTo = React.useCallback(
     (to: SidebarView) => {
       const target = lastPages[to]
-      const path = new URL(target, window.location.origin).pathname
-      setState((s) => ({ ...s, kept: to, swap: { path, view: to } }))
+      setState((s) => ({ ...s, kept: to, swap: { href: target, view: to } }))
       void navigate({ href: target })
     },
     [lastPages, navigate],
@@ -187,7 +198,9 @@ function Sidebar({
       data-view={view}
       className={cn("flex min-h-0 flex-col bg-sidebar", className)}
       onClick={(event) => {
-        if ((event.target as Element).closest("a")) onNavigate?.()
+        // A swap stays in the sidebar, so the sheet stays open for it.
+        if ((event.target as Element).closest("a:not([data-slot=swap-row])"))
+          onNavigate?.()
       }}
     >
       <div className="flex h-14 shrink-0 items-center gap-2 pr-2 pl-4">
