@@ -126,9 +126,11 @@ Keep all values in one module of named constants, so issue 09 can tune them in o
 
 ### 4.2.1 The end of a run
 
-- The call that gives the result (`StructuredOutput`) counts as thinking, and does not reset the thinking time.
-- A success waits for the run row, as a failure does. Only the row holds the result sentence and the pull request. So "Thinking" leaves, and the reply, the pull request card, "Worked for" and the result sentence show, in one draw, and the transcript scrolls once. The wait is one row read after the end frame.
-- The header clock and "Working for" read one clock, so they change in the same draw.
+- With no reply text, the call that gives the result (`StructuredOutput`) counts as thinking: the result sentence of the run row is the reply then. After a reply text, "Thinking" never shows once the result call ran.
+- The page holds a success for the run row, for 1s at most. Only the row holds the result sentence and the pull request. So "Thinking" leaves, and the reply, the pull request card, "Worked for" and the result sentence show, in one draw, and the transcript scrolls once. The service writes the row before the end frame, so one read gets it (17ms in a replay of a real run). Past 1s the end of the stream shows alone.
+- The run stopped work at its result, so the header clock and "Working for" both stand still from then, also while the page holds the end.
+- The newest call keeps its row through a thought after it, so the last call of a run stays through the thought that ends the run (section 6, decision 6).
+- The header clock and "Working for" read one clock, which never stands before the start of the newest turn, so they change in the same draw.
 
 ### 4.3 A transient tool row
 

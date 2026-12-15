@@ -737,9 +737,10 @@ function isFailed(call: OutlineCall, context: Context): boolean {
 
 /**
  * The call that holds the last line of the work: the newest call that
- * shows, running or ended, with no thought after it. It keeps its line
- * until the next call shows or a thought comes, so the line never shows and
- * then goes away by itself (owner decision 2026-12-14). A line of the model
+ * shows, running or ended. It keeps its line until the next call shows, so
+ * the line never shows and then goes away by itself (owner decision
+ * 2026-12-14). A thought after it does not end it either, so the last call
+ * of a run stays through the thought that ends the run. A line of the model
  * does not end it: while the model writes, the line can still be the reply,
  * and it goes into the work only when the next call starts. A call that
  * runs and has not revealed yet does not take it.
@@ -751,10 +752,7 @@ function tailCall(
 ): OutlineCall | null {
   for (const section of sections.toReversed()) {
     for (const entry of section.entries.toReversed()) {
-      if (entry.kind === "thinking") {
-        if (entry.step.text.trim() !== "") return null
-        continue
-      }
+      if (entry.kind === "thinking") continue
       const { call } = entry
       if (
         writesUnseen(call.step) ||
@@ -788,12 +786,11 @@ function callsBeforeText(
 ): Set<OutlineCall> {
   const kept = new Set<OutlineCall>()
   for (const [index, section] of sections.entries()) {
-    let before: OutlineCall | null = null
-    for (const entry of section.entries) {
+    const next = sections[index + 1]
+    if (next?.text == null || next.text.step.text.trim() === "") continue
+    for (const entry of section.entries.toReversed()) {
       if (entry.kind === "thinking") {
-        if (entry.step.text.trim() === "") continue
-        if (before !== null) kept.add(before)
-        before = null
+        if (entry.step.text.trim() !== "") break
         continue
       }
       const { call } = entry
@@ -802,11 +799,9 @@ function callsBeforeText(
         context.cards.get(call.step.step) === "open"
       )
         continue
-      before = call
+      kept.add(call)
+      break
     }
-    const next = sections[index + 1]
-    if (next?.text == null || next.text.step.text.trim() === "") continue
-    if (before !== null) kept.add(before)
   }
   return kept
 }

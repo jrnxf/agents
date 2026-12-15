@@ -1,0 +1,87 @@
+import {
+  replyOf,
+  RESULT_TOOL,
+  writesUnseen,
+  type RunView as RunStream,
+  type Turn,
+} from "@jrnxf/agents/chat/client"
+import * as React from "react"
+
+import { rowEnded } from "@/api/transcript"
+import { idleSince } from "@/components/ai/thinking"
+
+import type { ApiRun, ApiRunState } from "@platform/http/api-types"
+
+/**
+ * How long the page holds the end of a run for the run row. The service
+ * writes the row before it sends the end frame, so one read gets it: 17ms in
+ * a replay of a real run. The first read again comes after 1s (`useRowEnd`),
+ * so a hold past that waits for a read that already failed. 1s is also the
+ * limit under which a wait does not break the flow of a person (Nielsen,
+ * "Usability Engineering", 1993).
+ */
+export const ROW_WAIT_MS = 1000
+
+/**
+ * The stream of a run, with its success held until the run row ends, for
+ * `ROW_WAIT_MS` at most. Only the row holds the result sentence and the
+ * pull request, so the reply, its card and "Worked for" then show in one
+ * draw. The held stream is the one of the moment before the end frame: the
+ * run stopped work at `endedAt`, so its clocks stand still. A failure
+ * already waits for the row (`runStateOf`).
+ */
+export function useRowHold(run: ApiRun, view: RunStream): RunStream {
+  const waits = view.ended && view.state === "succeeded" && !rowEnded(run.state)
+  // The run whose wait is over, so a new run of the page waits again.
+  const [over, setOver] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    if (!waits) return
+    const timer = setTimeout(() => setOver(run.id), ROW_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [waits, run.id])
+  if (!waits || over === run.id) return view
+  return { ...view, state: "running", ended: false }
+}
+
+/**
+ * Whether the model works on its next step of a live run, and since when.
+ * A Bash call whose command has no text to show yet still counts as
+ * thinking. With no reply text, so does the call that gives the result, up
+ * to the end (`useRowHold`): the result sentence of the row is the reply
+ * then. Once the result call ran, a reply text ends the thinking, so
+ * "Thinking" never shows beside a finished reply.
+ *
+ * The thought of the run starts when its work stops. A thinking step keeps
+ * that time, so the count does not start again when the step opens. Nor
+ * does a call whose command has no text yet.
+ */
+export function liveThinking(input: {
+  view: RunStream
+  turns: readonly Turn[]
+  state: ApiRunState
+}): { thinking: boolean; thinkingSince: number | null } {
+  const { view, turns, state } = input
+  const working = state === "running" && !view.ended
+  if (!working) return { thinking: false, thinkingSince: null }
+  const replied =
+    replyOf(
+      turns.map((turn) => ({ turn, failedStep: null })),
+      false,
+    ).reply !== null
+  const writing = view.steps.find(
+    (s) =>
+      s.step === view.openStep &&
+      (writesUnseen(s) || (s.toolName === RESULT_TOOL && !replied)),
+  )
+  const resulted = view.steps.some(
+    (s) => s.toolName === RESULT_TOOL && s.status !== "running",
+  )
+  return {
+    thinking:
+      view.openStep === null ? !(resulted && replied) : writing !== undefined,
+    thinkingSince: idleSince({
+      ...view,
+      steps: view.steps.filter((s) => s !== writing),
+    }),
+  }
+}

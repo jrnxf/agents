@@ -1,0 +1,109 @@
+import {
+  initialRunView,
+  RESULT_TOOL,
+  type RunView,
+  type StreamStep,
+} from "@jrnxf/agents/chat/client"
+import { describe, expect, test } from "bun:test"
+
+import { liveThinking } from "./end-hold"
+import { runTurns } from "@/api/transcript"
+
+import type { ApiRun } from "@platform/http/api-types"
+
+function step(n: number, over: Partial<StreamStep>): StreamStep {
+  return {
+    step: n,
+    kind: "tool",
+    status: "done",
+    toolName: null,
+    toolUseId: `toolu_${n}`,
+    parentToolUseId: null,
+    text: "",
+    input: null,
+    partialCommand: null,
+    commandShownAt: null,
+    output: null,
+    format: null,
+    liveOutput: null,
+    liveCut: false,
+    limitSec: null,
+    isError: false,
+    startedAt: null,
+    turn: null,
+    openedAt: null,
+    inputAt: null,
+    callStartedAt: null,
+    resultAt: null,
+    usageAt: null,
+    durationMs: null,
+    tokens: null,
+    costUsd: null,
+    approval: null,
+    approvalRequested: false,
+    reused: false,
+    ...over,
+  }
+}
+
+const run = { state: "running", resultSentence: null } as ApiRun
+
+/** "Thinking" at a moment of the run: `open` is the step that streams. */
+function thinkingAt(steps: StreamStep[], open: number | null): boolean {
+  const view: RunView = {
+    ...initialRunView(),
+    state: "running",
+    startedAt: 0,
+    steps,
+    openStep: open,
+  }
+  const turns = runTurns({ run, view, now: 20_000 })
+  return liveThinking({ view, turns, state: "running" }).thinking
+}
+
+const bash = step(1, {
+  toolName: "Bash",
+  turn: 1,
+  startedAt: 0,
+  openedAt: 0,
+  resultAt: 1_000,
+  durationMs: 1_000,
+})
+
+function result(status: StreamStep["status"], turn: number): StreamStep {
+  return step(3, {
+    toolName: RESULT_TOOL,
+    turn,
+    status,
+    startedAt: 3_000,
+    openedAt: 3_000,
+    resultAt: status === "running" ? null : 4_500,
+    durationMs: status === "running" ? null : 1_500,
+  })
+}
+
+describe("thinking at the end of a run", () => {
+  test("a text reply, then a slow result call, never shows Thinking", () => {
+    // Seen in a replay: "Thinking" showed for 750ms beside the finished
+    // reply while the result call ran.
+    const text = step(2, {
+      kind: "text",
+      toolName: null,
+      toolUseId: null,
+      turn: 2,
+      text: "Done: the change is in.",
+      startedAt: 2_000,
+      openedAt: 2_000,
+      durationMs: 500,
+    })
+    expect(thinkingAt([bash, text, result("running", 2)], 3)).toBe(false)
+    expect(thinkingAt([bash, text, result("done", 2)], null)).toBe(false)
+  })
+
+  test("with no reply text, the result call is thinking until the end", () => {
+    // The result sentence of the run row is the reply then, so "Thinking"
+    // leaves in the draw that the reply shows.
+    expect(thinkingAt([bash, result("running", 2)], 3)).toBe(true)
+    expect(thinkingAt([bash, result("done", 2)], null)).toBe(true)
+  })
+})
