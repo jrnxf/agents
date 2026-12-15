@@ -758,11 +758,45 @@ function tailCall(
 }
 
 /**
+ * The calls that a line of the model follows: in each section, the last call
+ * that shows with no thought after it, when the next section has text. They
+ * keep their lines for good (owner decision 2026-12-15), so the line under a
+ * call never moves up when the next call shows. Only the calls with no text
+ * after them fold.
+ */
+function callsBeforeText(
+  sections: readonly OutlineSection[],
+  context: Context,
+): Set<OutlineCall> {
+  const kept = new Set<OutlineCall>()
+  for (const [index, section] of sections.entries()) {
+    const next = sections[index + 1]
+    if (next?.text == null || next.text.step.text.trim() === "") continue
+    for (const entry of section.entries.toReversed()) {
+      if (entry.kind === "thinking") {
+        if (entry.step.text.trim() !== "") break
+        continue
+      }
+      const { call } = entry
+      if (
+        writesUnseen(call.step) ||
+        context.cards.get(call.step.step) === "open"
+      )
+        continue
+      kept.add(call)
+      break
+    }
+  }
+  return kept
+}
+
+/**
  * The work, in order, as T3 Code shows it: each line of the model and each
  * thought as text, and the calls between them folded into one line. A call
  * that runs shows on a line of its own once it revealed (spec 4.3), so a
  * fast call never draws a live line for a frame. The newest call of the run
- * keeps its line (`tailCall`), live and after the end. The call that failed
+ * keeps its line (`tailCall`), live and after the end, and so does a call
+ * that a line of the model follows (`callsBeforeText`). The call that failed
  * the run never folds.
  * A call that waits for the owner shows only as its card, under the work.
  */
@@ -783,6 +817,7 @@ function workGroups(
           context,
           live,
         )
+  const kept = callsBeforeText(outline.sections, context)
   const ofSection = (section: OutlineSection): WorkGroup[] => {
     // A line of the model with no text yet does not draw: it most often
     // turns into the reply.
@@ -840,6 +875,7 @@ function workGroups(
         (card !== undefined && !finished) ||
         now ||
         call === tail ||
+        kept.has(call) ||
         context.shows(call) ||
         isFailed(call, context)
       if (alone) {
@@ -931,10 +967,14 @@ function SectionView({
   )
 }
 
-/** A line of the model, as body text between the folds. */
+/**
+ * A line of the model, as body text between the folds. Its top gap is the
+ * gap of the message (8px), so a line that was the reply does not move when
+ * it goes into the work.
+ */
 function ModelText({ step }: { step: StreamStep }) {
   return (
-    <MessageContent className="my-1.5">
+    <MessageContent className="mt-2 mb-1.5">
       <MessageResponse
         data-slot="turn-text"
         data-step={step.step}
