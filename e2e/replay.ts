@@ -6,20 +6,28 @@
 //   sheet-NN.png    frame sheets of the transcript, a frame each 1/fps s,
 //                   with the video time on each frame
 //   frames.json     the frame log of support/live-frames.ts
+//   cast/, cast.tsv with --cast: every painted frame as a jpg, and its time
 //   report.md       the findings of the live run checks, at video times
 //   index.html      the video, the sheets and the findings on one page
 //
 //   bun run replay <tape> [--cap-gap 2] [--from <s>] [--to <s>] [--fps 2]
-//                  [--out <dir>] [--compare <git ref>] [--no-build]
+//                  [--out <dir>] [--compare <git ref>] [--no-build] [--cast]
 //
 // --cap-gap cuts each quiet gap of the tape to that many seconds (0 keeps
 // the real pace). --from and --to keep one part of the tape, in seconds of
 // the tape. --compare also plays the tape on the web build of a git ref,
 // and index.html shows both videos side by side. The service code is this
-// checkout's for both: --compare compares the UI.
+// checkout's for both: --compare compares the UI. --cast records each painted
+// frame (about 60 a second, as the video holds only 25) and costs about 1.4GB
+// of disk for a 327s run.
 //
 // It exits 1 when a check found something, so an agent can loop on it.
-import { chromium, type Browser } from "@playwright/test"
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test"
 import { $ } from "bun"
 import {
   mkdir,
@@ -62,6 +70,7 @@ type Options = {
   out: string
   staticDir: string
   label: string
+  cast: boolean
 }
 
 type Result = {
@@ -95,6 +104,7 @@ async function playOnce(options: Options): Promise<Result> {
       recordVideo: { dir: out, size: viewport },
     })
     const page = await context.newPage()
+    const cast = options.cast ? await startCast(context, page, out) : null
     await page.addInitScript(watchLiveStates)
     const origin = new URL(service.url).origin
     const response = await fetch(`${origin}/api/runs`, {
@@ -160,6 +170,8 @@ async function playOnce(options: Options): Promise<Result> {
             : { x: box.x, y: box.y, width: box.width, height: box.height },
       }
     })
+    // Stop the cast first: the video closes with the context.
+    await cast?.stop()
     const video = page.video()
     await context.close()
     const videoPath = join(out, "video.webm")
@@ -177,7 +189,12 @@ async function playOnce(options: Options): Promise<Result> {
     ]
     await writeFile(
       join(out, "frames.json"),
-      JSON.stringify({ zero, frames: seen.frames, shifts: seen.shifts }),
+      JSON.stringify({
+        zero,
+        timeOrigin: seen.timeOrigin,
+        frames: seen.frames,
+        shifts: seen.shifts,
+      }),
     )
     const sheets = await frameSheets(
       browser,
@@ -198,6 +215,44 @@ async function playOnce(options: Options): Promise<Result> {
   } finally {
     await browser.close()
     await service.stop()
+  }
+}
+
+// A CDP screencast of the page, each painted frame as a jpg in cast/. A line
+// of cast.tsv holds the file name and the frame time in seconds since the
+// epoch (CDP metadata.timestamp). The cast time of a frame in the video
+// clock is ts * 1000 - timeOrigin - zero (both in frames.json).
+async function startCast(
+  context: BrowserContext,
+  page: Page,
+  out: string,
+): Promise<{ stop: () => Promise<void> }> {
+  const dir = join(out, "cast")
+  await mkdir(dir, { recursive: true })
+  const session = await context.newCDPSession(page)
+  const lines: string[] = []
+  const writes: Promise<number>[] = []
+  session.on("Page.screencastFrame", (frame) => {
+    // Chromium sends no next frame before the ack, so ack first.
+    void session
+      .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
+      .catch(() => {})
+    const name = `c-${String(lines.length).padStart(6, "0")}.jpg`
+    lines.push(`${name}\t${frame.metadata.timestamp}`)
+    writes.push(Bun.write(join(dir, name), Buffer.from(frame.data, "base64")))
+  })
+  await session.send("Page.startScreencast", {
+    format: "jpeg",
+    quality: 85,
+    everyNthFrame: 1,
+  })
+  return {
+    stop: async () => {
+      await session.send("Page.stopScreencast").catch(() => {})
+      // The files and the list are complete only when each write is done.
+      await Promise.all(writes)
+      await writeFile(join(out, "cast.tsv"), `${lines.join("\n")}\n`)
+    },
   }
 }
 
@@ -374,13 +429,14 @@ async function main(): Promise<number> {
       out: { type: "string" },
       compare: { type: "string" },
       "no-build": { type: "boolean", default: false },
+      cast: { type: "boolean", default: false },
     },
     allowPositionals: true,
   })
   const [tapePath] = positionals
   if (tapePath === undefined) {
     console.error(
-      "Usage: bun run replay <tape> [--cap-gap 2] [--from <s>] [--to <s>] [--fps 2] [--out <dir>] [--compare <ref>] [--no-build]",
+      "Usage: bun run replay <tape> [--cap-gap 2] [--from <s>] [--to <s>] [--fps 2] [--out <dir>] [--compare <ref>] [--no-build] [--cast]",
     )
     return 2
   }
@@ -424,6 +480,7 @@ async function main(): Promise<number> {
         out: join(out, "before"),
         staticDir: baseDist,
         label: `Before (${values.compare})`,
+        cast: values.cast,
       }),
     )
     await rm(baseDist, { recursive: true, force: true })
@@ -435,6 +492,7 @@ async function main(): Promise<number> {
         out: join(out, "after"),
         staticDir: join(root, "web/dist"),
         label: "After (this checkout)",
+        cast: values.cast,
       }),
     )
   } else {
@@ -446,6 +504,7 @@ async function main(): Promise<number> {
         out,
         staticDir: join(root, "web/dist"),
         label: "This checkout",
+        cast: values.cast,
       }),
     )
   }
