@@ -720,30 +720,39 @@ function isFailed(call: OutlineCall, context: Context): boolean {
 }
 
 /**
- * The call that holds the last line of a live section: the newest call
- * that shows, running or ended, with no thought after it. It keeps its line
- * until the next call shows, or a thought or a line of the model comes, so
- * the line never shows and then goes away by itself (owner decision
- * 2026-12-14). A call that runs and has not revealed yet does not take it.
+ * The call that holds the last line of the work: the newest call that
+ * shows, running or ended, with no thought after it. It keeps its line
+ * until the next call shows or a thought comes, so the line never shows and
+ * then goes away by itself (owner decision 2026-12-14). A line of the model
+ * does not end it: while the model writes, the line can still be the reply,
+ * and it goes into the work only when the next call starts. A call that
+ * runs and has not revealed yet does not take it.
  */
 function tailCall(
-  section: OutlineSection,
+  sections: readonly OutlineSection[],
   context: Context,
   live: LiveActivity | null,
 ): OutlineCall | null {
-  for (const entry of section.entries.toReversed()) {
-    if (entry.kind === "thinking") {
-      if (entry.step.text.trim() !== "") return null
-      continue
+  for (const section of sections.toReversed()) {
+    for (const entry of section.entries.toReversed()) {
+      if (entry.kind === "thinking") {
+        if (entry.step.text.trim() !== "") return null
+        continue
+      }
+      const { call } = entry
+      if (
+        writesUnseen(call.step) ||
+        context.cards.get(call.step.step) === "open"
+      )
+        continue
+      // The call in the live slot shows too, so the call before it folds
+      // the moment the new one reveals, and two call lines never stand
+      // together.
+      const now =
+        live?.kind === "call" && live.call.step.step === call.step.step
+      if (callPhase(call.step) === "finished" || now || context.shows(call))
+        return call
     }
-    const { call } = entry
-    if (writesUnseen(call.step) || context.cards.get(call.step.step) === "open")
-      continue
-    // The call in the live slot shows too, so the call before it folds the
-    // moment the new one reveals, and two call lines never stand together.
-    const now = live?.kind === "call" && live.call.step.step === call.step.step
-    if (callPhase(call.step) === "finished" || now || context.shows(call))
-      return call
   }
   return null
 }
@@ -753,7 +762,8 @@ function tailCall(
  * thought as text, and the calls between them folded into one line. A call
  * that runs shows on a line of its own once it revealed (spec 4.3), so a
  * fast call never draws a live line for a frame. The newest call of the run
- * keeps its line (`tailCall`), live and after the end. The call that failed the run never folds.
+ * keeps its line (`tailCall`), live and after the end. The call that failed
+ * the run never folds.
  * A call that waits for the owner shows only as its card, under the work.
  */
 function workGroups(
@@ -763,13 +773,20 @@ function workGroups(
 ): WorkGroup[] {
   const newest = slotSection(outline)
   const last = outline.sections.at(-1)
+  // The tail stays after the end too, so the end moves nothing (spec 2.2)
+  // and a reload shows what the owner watched.
+  const tail =
+    newest === undefined
+      ? null
+      : tailCall(
+          outline.sections.slice(0, outline.sections.indexOf(newest) + 1),
+          context,
+          live,
+        )
   const ofSection = (section: OutlineSection): WorkGroup[] => {
     // A line of the model with no text yet does not draw: it most often
     // turns into the reply.
     if (section !== newest && section === last) return []
-    // The tail stays after the end too, so the end moves nothing (spec 2.2)
-    // and a reload shows what the owner watched.
-    const tail = section === newest ? tailCall(section, context, live) : null
     type Item =
       | { kind: "text"; step: StreamStep }
       | { kind: "thinking"; step: StreamStep }
