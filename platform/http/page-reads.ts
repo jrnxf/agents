@@ -12,7 +12,7 @@
 // (the feed display in localStorage) use the default, so a changed display
 // costs one unused read and no more.
 
-import { chainTip } from "../db/chains"
+import { chainTip, listChain } from "../db/chains"
 import { getRun } from "../db/runs"
 import { uuidPattern } from "./routes/runs"
 
@@ -110,6 +110,10 @@ async function readsOf(
 
 // The run and the agent of its composer. A thread page shows the tip of the
 // thread (threadRunOf in web/src/routes/run.tsx).
+//
+// A page that shows a follow-up run also reads the runs of the chain before
+// it (earlierRuns in web/src/api/chat.ts). That is a thread page opened at
+// a thread with a follow-up, or a run page opened at a follow-up run.
 async function runReads(
   deps: PageReadDeps,
   id: string,
@@ -118,8 +122,19 @@ async function runReads(
   if (!uuidPattern.test(id)) return [runPath(id)]
   const found = await getRun(deps.db, id)
   if (found === null) return [runPath(id)]
-  const shown = thread ? ((await chainTip(deps.db, found.chain)) ?? id) : id
-  return [runPath(id), runPath(shown), agentPath(found.agentId)]
+  const [tip, chain] = await Promise.all([
+    thread ? chainTip(deps.db, found.chain) : Promise.resolve(null),
+    listChain(deps.db, found.chain),
+  ])
+  const shown = tip ?? id
+  const at = chain.findIndex((entry) => entry.id === shown)
+  const earlier = at === -1 ? [] : chain.slice(0, at).map((entry) => entry.id)
+  return [
+    runPath(id),
+    runPath(shown),
+    ...earlier.map(runPath),
+    agentPath(found.agentId),
+  ]
 }
 
 /** The value of the Link header that names these reads. */
