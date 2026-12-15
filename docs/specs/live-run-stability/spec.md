@@ -126,11 +126,13 @@ Keep all values in one module of named constants, so issue 09 can tune them in o
 
 ### 4.2.1 The end of a run
 
-- With no reply text, the call that gives the result (`StructuredOutput`) counts as thinking: the result sentence of the run row is the reply then. After a reply text, "Thinking" never shows once the result call ran.
+- With no reply text, the call that gives the result (`StructuredOutput`) counts as thinking: the result sentence of the run row is the reply then. After a reply text, "Thinking" never shows: not in the wait before the result call, nor while it runs, nor after it. Only a successful result call ends the run. In a replay of a real run, the next step started 3ms to 14ms after each text, and a real thought comes as its own step.
 - The page holds a success for the run row, for 1s at most. Only the row holds the result sentence and the pull request. So "Thinking" leaves, and the reply, the pull request card, "Worked for" and the result sentence show, in one draw, and the transcript scrolls once. The service writes the row before the end frame, so one read gets it (17ms in a replay of a real run). Past 1s the end of the stream shows alone.
 - The run stopped work at its result, so the header clock and "Working for" both stand still from then, also while the page holds the end.
 - The newest call keeps its row through a thought after it, and a thought with text keeps it for good (4.3, item 4), so the last call of a run stays through the thought that ends the run (section 6, decision 6).
 - The header clock and "Working for" read one clock, which never stands before the start of the newest turn, so they change in the same draw.
+- Every clock of the run counts from the start of the run row, not from the start of the stream (about 4s later in a replay of a real run). So a page that opens before the stream comes shows the right time, and no clock drops back when the stream starts.
+- The transcript keeps the view at the end in the frame that a message grows, only while the scroller follows the end. A wheel, a touch or a scroll key of the owner, or a jump to a message, stops that, as it stops the scroller.
 
 ### 4.3 A transient tool row
 
