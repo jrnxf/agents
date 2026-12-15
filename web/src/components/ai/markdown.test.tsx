@@ -71,5 +71,6 @@ describe("MarkdownText", () => {
     expect(text(render("Run `a ``", true))).toContain("``")
     expect(text(render("```sh\nls `", true))).toContain("ls `")
     expect(text(render("Wait 960s (`", false))).toContain("`")
+    expect(text(render("Escape it with \\`", true))).toContain("`")
   })
 })
