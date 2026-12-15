@@ -256,6 +256,19 @@ export function SwapRow({
   running: number
   onSwap: (to: SidebarView) => void
 }) {
+  const row = React.useRef<HTMLDivElement>(null)
+  // A swap from the keyboard makes the focused label inert, so the focus
+  // moves to the label that takes its place.
+  const refocus = React.useRef(false)
+  React.useEffect(() => {
+    if (!refocus.current) return
+    refocus.current = false
+    row.current
+      ?.querySelector<HTMLElement>(
+        `[data-slot=swap-row]:not([data-to=${view}])`,
+      )
+      ?.focus()
+  }, [view])
   const label = (to: SidebarView, children: React.ReactNode) => (
     <a
       href={hrefs[to]}
@@ -273,6 +286,7 @@ export function SwapRow({
         )
           return
         event.preventDefault()
+        refocus.current = document.activeElement === event.currentTarget
         onSwap(to)
       }}
       className={cn(navRow, "absolute inset-0", view === to && "opacity-0")}
@@ -281,7 +295,7 @@ export function SwapRow({
     </a>
   )
   return (
-    <div className="relative h-8 shrink-0">
+    <div ref={row} className="relative h-8 shrink-0">
       {label(
         "dashboard",
         <>

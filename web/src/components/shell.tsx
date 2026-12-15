@@ -123,19 +123,20 @@ function useSidebarView(pathname: string, href: string) {
      * The view of a swap, for the page it opened only. A still swap shows
      * the view at once.
      */
-    swap: {
-      href: string
-      view: SidebarView
-      still: boolean
-      /** The page the swap left, until the swap's own page opens. */
-      from: string
-    } | null
+    swap: { href: string; view: SidebarView } | null
+    /**
+     * The view changes at once, with no motion. Only a swap by pointer turns
+     * it off, and only the next change of the view turns it on again, so a
+     * link during the motion does not cut it short.
+     */
+    still: boolean
     lastPages: Record<SidebarView, string>
     /** The page that `kept` and `lastPages` saw last. */
     seen: string | null
   }>(() => ({
     kept: "threads",
     swap: null,
+    still: true,
     lastPages: readLastPages(),
     seen: null,
   }))
@@ -147,6 +148,9 @@ function useSidebarView(pathname: string, href: string) {
     setState({
       kept: view,
       swap,
+      // A change of the view that no swap made (a first paint, a link, a
+      // browser back) shows at once.
+      still: view === state.kept ? state.still : true,
       lastPages:
         pathname === settingsScreen.to || !hasView(pathname)
           ? state.lastPages
@@ -174,21 +178,14 @@ function useSidebarView(pathname: string, href: string) {
       setState((s) => ({
         ...s,
         kept: to,
-        swap: { href: target, view: to, still, from: href },
+        swap: { href: target, view: to },
+        still,
       }))
       void navigate({ href: target })
     },
-    [href, lastPages, navigate],
+    [lastPages, navigate],
   )
-  // Only a swap moves, from its click until the page of the swap closes. The
-  // first paint, a reload and a link to a page of the other view change the
-  // view at once.
-  const moving =
-    state.swap !== null &&
-    !state.swap.still &&
-    (state.swap.href === href || state.swap.from === href)
-  const still = !moving
-  return { view, still, lastPages, swapTo }
+  return { view, still: state.still, lastPages, swapTo }
 }
 
 function Sidebar({
