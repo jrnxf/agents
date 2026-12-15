@@ -5,6 +5,7 @@
 - Browser tests: score a new one from 1 to 100 for its value before you add it. Under 60, do not add it.
 - UI text: write an abbreviated time with no space between the number and the unit (`12s`, `18m`, `2d`).
 - Database: write each query with Drizzle (`db.orm`, awaited through `run()`) in `platform/db/`. A raw `.query()` call fails the `agents/no-raw-sql` lint rule. Keep raw SQL only where Drizzle cannot write the query, with an `oxlint-disable-next-line agents/no-raw-sql -- <reason>` comment. Tests may use raw SQL.
+- Never give the owner a phone task (a manual phone or Safari pass). Run the check yourself, or say that no automated check exists.
 
 ## Pre-commit
 
