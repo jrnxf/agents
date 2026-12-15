@@ -22,6 +22,8 @@
 //   run plays a plain text answer.
 // - `echo` with the input "live-run" plays a coding run with the spend lines
 //   of its model proxy (tests/fixtures/sdk/live-run.jsonl).
+// - `echo` with the input "tape" plays the tape of the options, the events
+//   of a real run at their recorded times (platform/runtime/tape-runner.ts).
 // Every other agent plays the recording of the options.
 import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -46,6 +48,7 @@ import {
   type RunHandle,
   type Runner,
 } from "../platform/runtime/runner"
+import { createTapeRunner, type Tape } from "../platform/runtime/tape-runner"
 import { startPostgres } from "../platform/testing/postgres"
 import { publishTicketChange } from "../platform/tickets/changes"
 import { startTriggers, type Triggers } from "../platform/triggers/queue"
@@ -66,6 +69,8 @@ export type FakeServiceOptions = {
   deltaDelayMs?: number
   /** The built UI. The default is web/dist. */
   staticDir?: string
+  /** The tape that a run of `echo` with the input "tape" plays. */
+  tape?: Tape
 }
 
 export type FakeService = {
@@ -164,6 +169,9 @@ async function writeNoResult(dir: string): Promise<void> {
 // that fails at once, runs a slower one, and answers. Between two model
 // requests its spend drops, as the spend of the model proxy does.
 export const liveRunInput = "live-run"
+
+// The input of an echo run that plays the tape of the options.
+export const tapeInput = "tape"
 
 // The time before each input delta of live-run. A model writes the second
 // command in about 1s (spec "a live run page that does not flicker or jump",
@@ -289,6 +297,7 @@ function fixtureRunner(
   db: Db,
   base: Omit<FakeRunnerDeps, "recordings" | "runTools">,
   recording: string,
+  tape: Tape | undefined,
 ): Runner {
   const play = (
     start: string,
@@ -314,6 +323,7 @@ function fixtureRunner(
   // the recorded tool result, so the retry passes. The handler fails on
   // groceries for as long as this process runs, and a browser test cannot
   // reach failOn of the agent in this process.
+  const taped = tape === undefined ? null : createTapeRunner({ tape })
   const failing = play("notes-plan", [], true)
   const failingRetry = play("notes-plan", ["echo-read"])
   const failingNoResult = play(noResult)
@@ -347,6 +357,13 @@ function fixtureRunner(
       if (input.agent.id === "pr-agent") return prRun.start(input)
       if (input.agent.id === "echo" && input.context.input === liveRunInput) {
         return liveRun.start(input)
+      }
+      if (
+        taped !== null &&
+        input.agent.id === "echo" &&
+        input.context.input === tapeInput
+      ) {
+        return taped.start(input)
       }
       const ask =
         input.agent.id === "budget-agent" ||
@@ -469,6 +486,7 @@ async function startApp(
           deltaDelayMs: options.deltaDelayMs,
         },
         options.recording,
+        options.tape,
       ),
       liveRunLimit: config.liveRunLimit,
       // The budget of budget-agent only, as the service checks it. No pool

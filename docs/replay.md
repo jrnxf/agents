@@ -1,0 +1,49 @@
+# Replay a real run on a laptop
+
+The live run page has flaws that only a real run shows: a row that flashes, a label that swaps words, a timer that jumps back. A tape holds the events of one real run with their times. The replay plays the tape through the fake service, records the run page, and checks each painted frame. One loop takes about 1.5m, with no release and no deploy.
+
+## Take a tape
+
+`scripts/tape.ts` only reads from the service: `GET /api/runs` and the run streams. It needs `AGENTS_URL`, and `AGENTS_RUNS_TOKEN_FILE` when the service asks for the runs token (see `docs/host.md`).
+
+```sh
+bun run tape record <runId>       # one run, to tapes/<agent>-<id>.tape
+bun run tape watch --agent builder # each new run, until Ctrl-C
+```
+
+- The log does not keep the deltas (the text, the command and the output as they stream). A run that has ended gets its deltas rebuilt from its steps, spread over the time of each step. `watch` joins a run at its start and keeps the real deltas.
+- A tape holds the real text of the run: its commands, its files and its answers. `tapes/` is in `.gitignore`. Never commit a tape as it is.
+- `bun run tape scrub <in> <out>` writes a copy whose texts are filler of the same shape. Only a scrubbed tape may go into git.
+
+## Play it
+
+```sh
+bun run replay tapes/builder-1a2b3c4d.tape
+```
+
+The command builds the web app, starts the fake service, plays the tape at its pace, and opens the run page in Chromium. It writes to `replays/<tape>-<time>/`:
+
+- `video.webm`: the run page, the whole replay.
+- `sheet-NN.png`: frames of the transcript, 0.5s apart, each with its video time.
+- `report.md` and `index.html`: the findings, each with its video time.
+- `frames.json`: each painted frame, for a check that the report does not make.
+
+The command exits 1 when it finds a flaw, so an agent can loop on it: fix, replay, read the report and the frame at each time.
+
+The findings come from `e2e/support/live-checks.ts`, the checks of the flicker guard (`e2e/live-states.spec.ts`): a state that shows for less than one eye fixation, a live number that goes down, and a layout shift with no input.
+
+| Option | What it does |
+| --- | --- |
+| `--cap-gap <s>` | Cuts each quiet gap to this many seconds. The default is 2, so a 5m run plays in about 1.5m. |
+| `--from <s>`, `--to <s>` | Plays only this part of the tape, in seconds before the gap cap. The events outside it play at once at its edges, so its edges show a burst. |
+| `--fps <n>` | Frames per second on the sheets. The default is 2. |
+| `--compare <ref>` | Plays the web app of a git ref first, then this checkout, and writes a page with the two videos side by side. The service is this checkout for both. |
+| `--no-build` | Uses the web build that is there. |
+| `--out <dir>` | Writes to this folder. |
+
+## What a replay does not do
+
+- An approval of the tape is not asked again: the replay runs on as if each call was allowed.
+- A steer gets no answer.
+- The output of a running command is not in the log, so a rebuilt tape shows none until the call ends.
+- A thinking step of a real run has no text in the log, so its thoughts stay empty.

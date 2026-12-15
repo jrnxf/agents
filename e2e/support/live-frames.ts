@@ -46,6 +46,25 @@ export function watchLiveStates(): void {
   // inside it.
   // oxlint-disable-next-line unicorn/consistent-function-scoping -- see above
   const words = (text: string) => text.replaceAll(/\s+/g, " ").trim()
+  // The text of an element, with a space between the texts of two elements,
+  // so a command that ends in a number and the timer after it stay two
+  // words ("tail -40" "1s", not "-401s"). The text nodes of one element
+  // join as they are ("17" "s").
+  const text = (root: Element) => {
+    const parts: string[] = []
+    let parent: Element | null = null
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    for (
+      let node = walker.nextNode();
+      node !== null;
+      node = walker.nextNode()
+    ) {
+      if (parent !== null && node.parentElement !== parent) parts.push(" ")
+      parts.push(node.textContent ?? "")
+      parent = node.parentElement
+    }
+    return words(parts.join(""))
+  }
   // What a person can see: not hidden, and not in a panel that closes, which
   // counts as gone from the frame its close starts. The text that holds the
   // width of a number is in the page with visibility: hidden.
@@ -72,7 +91,7 @@ export function watchLiveStates(): void {
         row.dataset.slot === "step" ? `step ${row.dataset.step}` : "thinking"
       if (seen.has(key)) continue
       seen.add(key)
-      rows.push([key, words(row.textContent ?? "")])
+      rows.push([key, text(row)])
     }
     // Every other visible text node of the transcript, in page order.
     const other: string[] = []

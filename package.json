@@ -77,6 +77,8 @@
   },
   "scripts": {
     "dev": "vite --config web/vite.config.ts",
+    "tape": "bun scripts/tape.ts",
+    "replay": "bun e2e/replay.ts",
     "build": "vite build --config web/vite.config.ts",
     "db:migrate": "bun platform/cli.ts migrate",
     "db:reset": "bun platform/cli.ts reset",
