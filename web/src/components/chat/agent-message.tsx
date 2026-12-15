@@ -942,7 +942,7 @@ function SectionView({
       data-turn={group.turn}
       data-first-step={group.firstStep}
       data-last-step={group.lastStep}
-      className="flex flex-col"
+      className="group/section flex flex-col"
     >
       {group.parts.map((part) => {
         switch (part.kind) {
@@ -969,13 +969,14 @@ function SectionView({
 }
 
 /**
- * A line of the model, as body text between the folds. Its top gap is the
- * gap of the message (8px), so a line that was the reply does not move when
- * it goes into the work.
+ * A line of the model, as body text between the folds. A line that was the
+ * reply keeps its place to the pixel when it goes into the work: its top gap
+ * is the gap of the message (8px), and the first line of the work takes 4px,
+ * as the top padding of the work (4px) gives the rest.
  */
 function ModelText({ step }: { step: StreamStep }) {
   return (
-    <MessageContent className="mt-2 mb-1.5">
+    <MessageContent className="mt-2 mb-1.5 first:group-first/section:mt-1">
       <MessageResponse
         data-slot="turn-text"
         data-step={step.step}
