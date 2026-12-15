@@ -14,6 +14,7 @@ import {
   provenByRunsToken,
   provenByTicketToken,
 } from "./guards"
+import { pageReads, preloadHeader } from "./page-reads"
 import {
   errorResponse,
   HttpError,
@@ -323,6 +324,7 @@ async function serveStatic(
   root: string,
   pathname: string,
   acceptEncoding: string | null,
+  reads: (pathname: string) => Promise<string[]>,
 ): Promise<Response | null> {
   let decoded: string
   try {
@@ -347,6 +349,12 @@ async function serveStatic(
       ? "public, max-age=31536000, immutable"
       : "no-cache",
   })
+  // A page names the API reads that it makes on load, so the browser starts
+  // them with the script (platform/http/page-reads.ts).
+  if (!isFileRequest) {
+    const urls = await reads(pathname)
+    if (urls.length > 0) headers.set("Link", preloadHeader(urls))
+  }
   // The web build writes a .br and a .gz copy beside each file that
   // compresses well (web/precompress.ts).
   const encoding = pickEncoding(acceptEncoding)
@@ -383,6 +391,13 @@ export function startServer(options: ServerOptions): HttpServer {
   // The policy needs the bound port, which is known after `serve` returns.
   // `fetch` runs later, so it reads `policy` when a request arrives.
   let policy = guardPolicy(config, options.port ?? config.listenPort)
+  // A failed lookup must not fail the page: the app then makes its reads
+  // after the script, as it would with no header.
+  const readsOfPage = (pathname: string) =>
+    pageReads(deps, pathname).catch((error: unknown) => {
+      console.error("The reads of a page failed:", error)
+      return []
+    })
 
   async function handle(
     request: Request,
@@ -440,6 +455,7 @@ export function startServer(options: ServerOptions): HttpServer {
         staticRoot,
         url.pathname,
         request.headers.get("Accept-Encoding"),
+        readsOfPage,
       )) ?? errorResponse(notFound())
     )
   }
