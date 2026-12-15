@@ -312,16 +312,32 @@ export function scrubTape(tape: Tape): Tape {
   }
 }
 
-// The events that the replay leaves out: the approvals are not asked again,
-// and a result before the last one would end the stream of the run early.
-function playable(tape: Tape): TapeBody[] {
+// The events that the replay plays: the approvals are not asked again, and a
+// result before the last one would end the stream of the run early.
+//
+// The last result also gets its cost. A tape comes from a sandbox run, where
+// the model proxy holds the cost and the result of the stream has none
+// (`totalCostUsd` null). The replay has no model proxy, so the executor
+// takes the cost of the run from its result, and a null becomes $0.00 in the
+// run row, which the header reads at the end. The cost that the tape already
+// reported in its last `model.spend` line is the cost of the run.
+export function playableEvents(tape: Tape): TapeEvent[] {
   const bodies = tape.events.map(({ event }) => event)
   const lastResult = bodies.findLastIndex((event) => event.type === "result")
-  return bodies.filter(
-    (event, index) =>
-      !event.type.startsWith("approval") &&
-      (event.type !== "result" || index === lastResult),
-  )
+  const spent = bodies.findLast((event) => event.type === "model.spend")
+  return tape.events
+    .filter(
+      ({ event }, index) =>
+        !event.type.startsWith("approval") &&
+        (event.type !== "result" || index === lastResult),
+    )
+    .map(({ at, event }) =>
+      event.type === "result" &&
+      event.totalCostUsd === null &&
+      spent?.type === "model.spend"
+        ? { at, event: { ...event, totalCostUsd: spent.spentUsd ?? spent.usd } }
+        : { at, event },
+    )
 }
 
 export type TapeRunnerDeps = {
@@ -346,8 +362,7 @@ export function createTapeRunner(deps: TapeRunnerDeps): Runner {
 function playTape(deps: TapeRunnerDeps, input: StartRunInput): RunHandle {
   const channel = createEventChannel<PlatformEvent>()
   const speed = deps.speed ?? 1
-  const keep = new Set(playable(deps.tape))
-  const events = deps.tape.events.filter(({ event }) => keep.has(event))
+  const events = playableEvents(deps.tape)
   let nextSeq = input.firstSeq ?? 1
   let nextStep = 1
   let sessionId: string | null = null
