@@ -26,7 +26,7 @@ The command builds the web app, starts the fake service, plays the tape at its p
 - `video.webm`: the run page, the whole replay.
 - `sheet-NN.png`: frames of the transcript, 0.5s apart, each with its video time.
 - `report.md` and `index.html`: the findings, each with its video time.
-- `frames.json`: each painted frame, for a check that the report does not make.
+- `frames.json`: each painted frame, for a check that the report does not make. It also holds `zero` and `timeOrigin`, the page clock of the first video frame and of the page start.
 
 The command exits 1 when it finds a flaw, so an agent can loop on it: fix, replay, read the report and the frame at each time.
 
@@ -39,7 +39,31 @@ The findings come from `e2e/support/live-checks.ts`, the checks of the flicker g
 | `--fps <n>` | Frames per second on the sheets. The default is 2. |
 | `--compare <ref>` | Plays the web app of a git ref first, then this checkout, and writes a page with the two videos side by side. The service is this checkout for both. |
 | `--no-build` | Uses the web build that is there. |
+| `--cast` | Also records each painted frame. See below. Off by default. |
 | `--out <dir>` | Writes to this folder. |
+
+## Check each painted frame
+
+The video has 25 frames a second, so it misses a state that shows for 17ms. `--cast` adds a CDP screencast of the page, about 60 frames a second, which is each frame that Chromium paints. Use it with `--cap-gap 0`, so the replay keeps the real pace.
+
+```sh
+bun run replay tapes/builder-1a2b3c4d.tape --cap-gap 0 --cast
+```
+
+It writes two more things to the output folder:
+
+- `cast/c-NNNNNN.jpg`: one jpg for each painted frame.
+- `cast.tsv`: one line for each jpg, with its file name, a tab and the frame time `ts` in seconds since the epoch.
+
+To read the frames at a time `t` seconds of the video, work out the cast time of each line of `cast.tsv` and take the lines where it is close to `t * 1000`. Read `zero` and `timeOrigin` from `frames.json`:
+
+```
+cast time (ms) = ts * 1000 - timeOrigin - zero
+```
+
+The time of a frame in `frames.json` is `(at - zero) / 1000` seconds. The two clocks can differ by 1 or 2 frames.
+
+The cast costs about 1.4GB of disk for a 327s run, about 19,600 jpgs. It slows the page a little, and a replay that shares the CPU with another one drops frames, so run one at a time. Delete `cast/` when you have read the frames. `frames.json` and `report.md` are small.
 
 ## What a replay does not do
 
