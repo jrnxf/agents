@@ -6,7 +6,13 @@ import {
 } from "@jrnxf/agents/chat/client"
 import { describe, expect, test } from "bun:test"
 
-import { emptySlot, pickSlot, type SlotPick, type SlotState } from "./live-slot"
+import {
+  emptySlot,
+  pickSlot,
+  replySlot,
+  type SlotPick,
+  type SlotState,
+} from "./live-slot"
 import { FLIP_BACK_HOLD_MS, MIN_DISPLAY_MS } from "./live-timing"
 
 /**
@@ -168,6 +174,43 @@ describe("the live slot", () => {
     const frames = play([call], () => null, 3000)
     const first = frames.find((f) => showsCall(f.pick, 1))
     expect(first?.t).toBe(400)
+  })
+
+  test("a model line that turns out to be work does not drop Thinking for a frame", () => {
+    // A call ran. The model thinks, writes a 4ms line, which is the reply
+    // for that time, then starts a new call and thinks again. Before, the
+    // slot forgot what it showed, and "Thinking" left for one frame and came
+    // back.
+    const a = { step: 1, open: 0, end: 400 }
+    const b = { step: 2, open: 2010, end: 5000 }
+    const line = { from: 2000, to: 2004 }
+    let prev: SlotState = emptySlot
+    const picks: { t: number; pick: SlotPick }[] = []
+    for (let t = 0; t <= 4000; t += 4) {
+      if (t >= line.from && t < line.to) {
+        prev = replySlot(prev, t)
+      } else {
+        const section = sectionAt(t < b.open ? [a] : [a, b], t)
+        prev = pickSlot({
+          calls: (section?.entries ?? []).flatMap((e) =>
+            e.kind === "call" ? [e.call] : [],
+          ),
+          thinking: t < b.open + 300 ? { since: a.end } : null,
+          prev,
+          now: t,
+        }).state
+      }
+      picks.push({ t, pick: prev.pick })
+    }
+    expect(picks.find((p) => p.t === line.from - 4)?.pick?.kind).toBe(
+      "thinking",
+    )
+    // The empty slot of the line holds for the minimum display, then the
+    // slot goes on.
+    const empty = picks.filter((p) => p.pick?.kind === "reply")
+    expect(empty[0]?.t).toBe(line.from)
+    expect((empty.at(-1)?.t ?? 0) + 4 - line.from).toBe(MIN_DISPLAY_MS)
+    expect(picks.at(-1)?.pick).toMatchObject({ kind: "call", step: 2 })
   })
 
   test("a short thought between two calls does not flash Thinking", () => {

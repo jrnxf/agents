@@ -9,7 +9,12 @@ import {
 } from "@jrnxf/agents/chat/client"
 import * as React from "react"
 
-import { AgentMessage, replyEnded, type TurnFailure } from "./agent-message"
+import {
+  AgentMessage,
+  LiveNowContext,
+  replyEnded,
+  type TurnFailure,
+} from "./agent-message"
 import { CallSheetProvider } from "./call-sheet"
 import { MarkerRow } from "./markers"
 import { SkillChip } from "./skill-chip"
@@ -17,6 +22,8 @@ import {
   Conversation,
   ConversationContent,
   ConversationItem,
+  END_SLACK_PX,
+  useConversationFollow,
 } from "@/components/ai/conversation"
 import {
   Message,
@@ -376,6 +383,57 @@ function useCardFloor(
 }
 
 /**
+ * Keeps a view that is at the end at the end in the frame that the messages
+ * grow. The scroller follows a message that grows only in the frame after
+ * (its resize handler waits for an animation frame), so the new text drew
+ * one frame under the fold and then the view moved: the end of a run moved
+ * the view in three steps. A message that comes as a new child already
+ * scrolls in its frame. The scroller then finds the view at the end and
+ * moves nothing. It moves the view only while the scroller follows the end
+ * (`useConversationFollow`). A view that the owner scrolled with a wheel, a
+ * touch or a key, that jumped to a message, or that the scroller anchors to
+ * a message (its spacer has a height) stays where it is.
+ */
+function useEndInFrame(
+  content: React.RefObject<HTMLDivElement | null>,
+  viewport: React.RefObject<HTMLDivElement | null>,
+): void {
+  const followRef = useConversationFollow()
+  React.useLayoutEffect(() => {
+    const node = content.current
+    const view = viewport.current
+    if (node === null || view === null) return
+    let height = view.scrollHeight
+    const atEnd = () =>
+      height - view.scrollTop - view.clientHeight <= END_SLACK_PX
+    let end = atEnd()
+    const onScroll = () => {
+      height = view.scrollHeight
+      end = atEnd()
+    }
+    // Runs after layout and before paint.
+    const observer = new ResizeObserver(() => {
+      const was = end
+      height = view.scrollHeight
+      const spacer = node.querySelector<HTMLElement>(
+        ":scope > [data-message-scroller-spacer]",
+      )
+      const follows = followRef === null || followRef.current === "end"
+      if (was && follows && (spacer === null || spacer.hidden)) {
+        view.scrollTop = height - view.clientHeight
+      }
+      end = atEnd()
+    })
+    observer.observe(node)
+    view.addEventListener("scroll", onScroll, { passive: true })
+    return () => {
+      observer.disconnect()
+      view.removeEventListener("scroll", onScroll)
+    }
+  }, [content, viewport, followRef])
+}
+
+/**
  * AI Elements: Conversation, on Message Scroller. The scroller follows the
  * newest reply while the view is at the end, and stops when the owner
  * scrolls up.
@@ -390,6 +448,7 @@ export function Transcript<I extends ChatItem>({
   thinking,
   thinkingSince,
   active,
+  now = null,
   registerAnchor,
   receipt,
   actions,
@@ -411,10 +470,16 @@ export function Transcript<I extends ChatItem>({
   failure?: TurnFailure | null
   /** True while the model works on its next turn. */
   thinking: boolean
-  /** When the model began to work on its next turn, on the host clock. */
+  /** When the model began to work on its next turn, on the service clock. */
   thinkingSince: number | null
   /** The session is live: running, or waiting for an answer. */
   active: boolean
+  /**
+   * The ticking clock of the page, on the service clock, when the page shows a
+   * clock of its own. The live reply then reads it, so its time and the
+   * clock of the page change in the same draw. Unset: the reply ticks alone.
+   */
+  now?: number | null
   /** Receives the buttons of each item that has some, for a pinned bar. */
   registerAnchor?: RegisterAnchor
   /** What shows under an ended reply, from the items after it. */
@@ -436,6 +501,7 @@ export function Transcript<I extends ChatItem>({
   const content = React.useRef<HTMLDivElement>(null)
   const viewport = React.useRef<HTMLDivElement>(null)
   useCardFloor(content, viewport, cards.size > 0)
+  useEndInFrame(content, viewport)
   const grouped = rowsOf(items)
   // The next turn joins the last reply of this run, even when the pull
   // request card of the run sits after it. A message of the owner after
@@ -461,80 +527,82 @@ export function Transcript<I extends ChatItem>({
       ? receipt.render({ turns: row.turns, items: row.taken })
       : undefined
   return (
-    <Conversation className={cn("@container/tr", className)}>
-      <ConversationContent ref={content} viewportRef={viewport} label={label}>
-        {rows.map((row) => (
-          <ConversationItem key={row.id} id={row.id}>
-            {row.type === "item" ? (
-              <ItemPart
-                item={row.item}
-                renderers={renderers}
-                skills={skills}
-                files={files}
-                registerAnchor={registerAnchor}
-              />
-            ) : row.past ? (
-              // An earlier run of the chat: history. Its calls open in a
-              // sheet of their own, and the pinned bar never points at it.
-              <CallSheetProvider turns={row.turns.map((t) => t.turn)}>
+    <LiveNowContext value={now}>
+      <Conversation className={cn("@container/tr", className)}>
+        <ConversationContent ref={content} viewportRef={viewport} label={label}>
+          {rows.map((row) => (
+            <ConversationItem key={row.id} id={row.id}>
+              {row.type === "item" ? (
+                <ItemPart
+                  item={row.item}
+                  renderers={renderers}
+                  skills={skills}
+                  files={files}
+                  registerAnchor={registerAnchor}
+                />
+              ) : row.past ? (
+                // An earlier run of the chat: history. Its calls open in a
+                // sheet of their own, and the pinned bar never points at it.
+                <CallSheetProvider turns={row.turns.map((t) => t.turn)}>
+                  <AgentMessage
+                    turns={row.turns}
+                    cards={NO_CARDS}
+                    failure={null}
+                    thinking={false}
+                    active={false}
+                    registerAnchor={NO_ANCHOR}
+                    receipt={receiptOf(row)}
+                  />
+                </CallSheetProvider>
+              ) : (
                 <AgentMessage
                   turns={row.turns}
-                  cards={NO_CARDS}
-                  failure={null}
-                  thinking={false}
-                  active={false}
-                  registerAnchor={NO_ANCHOR}
+                  cards={cards}
+                  failure={failure}
+                  thinking={thinking && row.id === last?.id}
+                  thinkingSince={thinkingSince}
+                  active={active}
+                  registerAnchor={registerAnchor}
                   receipt={receiptOf(row)}
+                  actions={row.id === last?.id ? actions : undefined}
                 />
-              </CallSheetProvider>
-            ) : (
+              )}
+            </ConversationItem>
+          ))}
+          {tail && <ConversationItem id="tail">{tail}</ConversationItem>}
+          {outgoing?.map((message) => (
+            <ConversationItem key={message.id} id={`outgoing-${message.id}`}>
+              <UserMessage
+                text={message.text}
+                {...(message.files.length > 0 ? { files: message.files } : {})}
+                fileParts={files}
+                skills={
+                  message.skill === null
+                    ? skills
+                    : new Set([...skills, message.skill])
+                }
+                failure={message.failure}
+              />
+            </ConversationItem>
+          ))}
+          {thinkingAlone && (
+            // The reply before its first turn, in the shape it keeps when that
+            // turn comes, so "Thinking" stays in one place.
+            <ConversationItem id="thinking">
               <AgentMessage
-                turns={row.turns}
+                turns={[]}
                 cards={cards}
                 failure={failure}
-                thinking={thinking && row.id === last?.id}
+                thinking
                 thinkingSince={thinkingSince}
                 active={active}
                 registerAnchor={registerAnchor}
-                receipt={receiptOf(row)}
-                actions={row.id === last?.id ? actions : undefined}
               />
-            )}
-          </ConversationItem>
-        ))}
-        {tail && <ConversationItem id="tail">{tail}</ConversationItem>}
-        {outgoing?.map((message) => (
-          <ConversationItem key={message.id} id={`outgoing-${message.id}`}>
-            <UserMessage
-              text={message.text}
-              {...(message.files.length > 0 ? { files: message.files } : {})}
-              fileParts={files}
-              skills={
-                message.skill === null
-                  ? skills
-                  : new Set([...skills, message.skill])
-              }
-              failure={message.failure}
-            />
-          </ConversationItem>
-        ))}
-        {thinkingAlone && (
-          // The reply before its first turn, in the shape it keeps when that
-          // turn comes, so "Thinking" stays in one place.
-          <ConversationItem id="thinking">
-            <AgentMessage
-              turns={[]}
-              cards={cards}
-              failure={failure}
-              thinking
-              thinkingSince={thinkingSince}
-              active={active}
-              registerAnchor={registerAnchor}
-            />
-          </ConversationItem>
-        )}
-      </ConversationContent>
-    </Conversation>
+            </ConversationItem>
+          )}
+        </ConversationContent>
+      </Conversation>
+    </LiveNowContext>
   )
 }
 

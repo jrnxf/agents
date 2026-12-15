@@ -32,7 +32,13 @@ import { callDiff } from "./call-detail"
 import { opensInSheet } from "./call-sheet"
 import { STEP_ROW_GRID, StepClock, StepIcon, StepRow } from "./chat-tool"
 import { CopyAction } from "./copy-action"
-import { emptySlot, pickSlot, sameState, type SlotState } from "./live-slot"
+import {
+  emptySlot,
+  pickSlot,
+  replySlot,
+  sameState,
+  type SlotState,
+} from "./live-slot"
 import { FLIP_BACK_HOLD_MS } from "./live-timing"
 import { kindIcon } from "./steps"
 import { shownWorkMs, workedMs } from "./work-time"
@@ -90,18 +96,27 @@ type Context = {
 ------------------------------------------------------------------ */
 
 /**
+ * The ticking clock of the page that holds the transcript, on the service
+ * clock. A page that also shows a clock of its own, as the header of a run,
+ * gives its time here, so both read the same time in the same draw.
+ */
+export const LiveNowContext = React.createContext<number | null>(null)
+
+/**
  * The time now on the service clock. It ticks each second while the reply
- * is live, and stays still once it ended.
+ * is live, and stays still once it ended. It reads `LiveNowContext` while
+ * live, when the page gives it.
  */
 function useServiceNow(live: boolean): number {
   const offset = React.use(ClockOffsetContext)
+  const shared = React.use(LiveNowContext)
   const [now, setNow] = React.useState(() => Date.now())
   React.useEffect(() => {
-    if (!live) return
+    if (!live || shared !== null) return
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [live])
-  return now + offset
+  }, [live, shared])
+  return live && shared !== null ? shared : now + offset
 }
 
 /**
@@ -400,6 +415,7 @@ export function AgentMessage({
     since: thinkingSince,
     // The reply ends the slot: its text shows at once, under the work.
     live: running && reply === null,
+    replying: running && reply !== null,
     serviceNow: now,
   })
   const context: Context = {
@@ -721,9 +737,10 @@ function isFailed(call: OutlineCall, context: Context): boolean {
 
 /**
  * The call that holds the last line of the work: the newest call that
- * shows, running or ended, with no thought after it. It keeps its line
- * until the next call shows or a thought comes, so the line never shows and
- * then goes away by itself (owner decision 2026-12-14). A line of the model
+ * shows, running or ended. It keeps its line until the next call shows, so
+ * the line never shows and then goes away by itself (owner decision
+ * 2026-12-14). A thought after it does not end it either, so the last call
+ * of a run stays through the thought that ends the run. A line of the model
  * does not end it: while the model writes, the line can still be the reply,
  * and it goes into the work only when the next call starts. A call that
  * runs and has not revealed yet does not take it.
@@ -735,10 +752,7 @@ function tailCall(
 ): OutlineCall | null {
   for (const section of sections.toReversed()) {
     for (const entry of section.entries.toReversed()) {
-      if (entry.kind === "thinking") {
-        if (entry.step.text.trim() !== "") return null
-        continue
-      }
+      if (entry.kind === "thinking") continue
       const { call } = entry
       if (
         writesUnseen(call.step) ||
@@ -758,25 +772,30 @@ function tailCall(
 }
 
 /**
- * The calls that a line of the model follows: in each section, the last call
- * that is not still writing unseen and has no open card, once the next
- * section has text. A thought that starts the turn
- * of that text is in the next section, so it does not count. A thought with
- * text after the call in its own section does: then the call folds. The kept
- * calls keep their lines for good (owner decision 2026-12-15), so the line
- * under a call never moves up when the next call shows.
+ * The calls that a line of the model or a thought with text follows: the
+ * last call that shows before each of them, in any section. A call that
+ * still writes unseen or has an open card does not count. The kept calls keep their lines for good (owner
+ * decision 2026-12-15), so the line or the thought under a call never moves
+ * up when the next call shows.
  */
 function callsBeforeText(
   sections: readonly OutlineSection[],
   context: Context,
 ): Set<OutlineCall> {
   const kept = new Set<OutlineCall>()
-  for (const [index, section] of sections.entries()) {
-    const next = sections[index + 1]
-    if (next?.text == null || next.text.step.text.trim() === "") continue
-    for (const entry of section.entries.toReversed()) {
+  // The last call that shows so far with no text after it. A section starts
+  // with its line, so the line follows the calls of the sections before.
+  let before: OutlineCall | null = null
+  for (const section of sections) {
+    if (section.text !== null && section.text.step.text.trim() !== "") {
+      if (before !== null) kept.add(before)
+      before = null
+    }
+    for (const entry of section.entries) {
       if (entry.kind === "thinking") {
-        if (entry.step.text.trim() !== "") break
+        if (entry.step.text.trim() === "") continue
+        if (before !== null) kept.add(before)
+        before = null
         continue
       }
       const { call } = entry
@@ -785,8 +804,7 @@ function callsBeforeText(
         context.cards.get(call.step.step) === "open"
       )
         continue
-      kept.add(call)
-      break
+      before = call
     }
   }
   return kept
@@ -798,7 +816,8 @@ function callsBeforeText(
  * that runs shows on a line of its own once it revealed (spec 4.3), so a
  * fast call never draws a live line for a frame. The newest call of the run
  * keeps its line (`tailCall`), live and after the end, and so does a call
- * that a line of the model follows (`callsBeforeText`). The call that failed
+ * that a line of the model or a thought with text follows
+ * (`callsBeforeText`). The call that failed
  * the run never folds.
  * A call that waits for the owner shows only as its card, under the work.
  */
@@ -1134,13 +1153,21 @@ function ThoughtLine({ step }: { step: StreamStep }) {
     }
     measure()
     // The text inside grows as it streams, while the clamped box keeps its
-    // height, so the text is watched too.
+    // height, and the text can swap its elements as it ends, so the text is
+    // watched for each change. A resize watch on the first element missed
+    // the swap: the button came late, or never in a replay.
     const observer = new ResizeObserver(measure)
     observer.observe(element)
-    if (element.firstElementChild !== null) {
-      observer.observe(element.firstElementChild)
+    const text = new MutationObserver(measure)
+    text.observe(element, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    })
+    return () => {
+      observer.disconnect()
+      text.disconnect()
     }
-    return () => observer.disconnect()
   }, [])
   return (
     <div
@@ -1316,6 +1343,9 @@ type LiveActivity =
  * start of the thought of the run (`idleSince`). A thinking step keeps it,
  * so the count does not start again when the wait between steps turns into
  * a thinking step. `serviceNow` is the ticking clock of the outline.
+ * `replying` is true while a line of the model is the reply of a live run:
+ * the slot is empty then, and keeps its memory for when the line goes back
+ * into the work.
  */
 function useLiveRows({
   outline,
@@ -1323,6 +1353,7 @@ function useLiveRows({
   between,
   since,
   live,
+  replying,
   serviceNow,
 }: {
   outline: Outline
@@ -1330,6 +1361,7 @@ function useLiveRows({
   between: boolean
   since: number | null
   live: boolean
+  replying: boolean
   serviceNow: number
 }): { live: LiveActivity | null; shows: (call: OutlineCall) => boolean } {
   // A timer draws the page at the next edge of a state, so each state shows
@@ -1371,7 +1403,7 @@ function useLiveRows({
         ),
   )
   const slot = live ? pickSlot({ calls, others, thinking, prev, now }) : null
-  const state = slot?.state ?? emptySlot
+  const state = slot?.state ?? (replying ? replySlot(prev, now) : emptySlot)
   if (!sameState(state, prev)) setPrev(state)
   const { pick } = state
   useWakeAt(slot?.wakeAt ?? null, setClock)

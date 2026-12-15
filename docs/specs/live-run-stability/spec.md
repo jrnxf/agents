@@ -122,6 +122,17 @@ Keep all values in one module of named constants, so issue 09 can tune them in o
 - One component renders the live activity: "Thinking", a tool call that is being written, and a tool call that runs. It has one height, one indent and one icon column. Only the icon and the text change.
 - It is always the last item of the timeline, after the summary line and the pinned calls of the newest section.
 - Thinking that belongs to a section and thinking between steps both render in this slot. The `pl-17` row after the timeline and the row above the fold become one.
+- The reply empties the slot at once, so the reply text is never late. A line of the model that is the reply for a moment and then goes back into the work, as a call follows it, holds the empty slot for 600ms from its start, like any other state. So "Thinking" never leaves for one frame and comes back.
+
+### 4.2.1 The end of a run
+
+- With no reply text, the call that gives the result (`StructuredOutput`) counts as thinking: the result sentence of the run row is the reply then. After a reply text, "Thinking" never shows: not in the wait before the result call, nor while it runs, nor after it. Only a successful result call ends the run. In a replay of a real run, the next step started 3ms to 14ms after each text, and a real thought comes as its own step.
+- The page holds a success for the run row, for 1s at most. Only the row holds the result sentence and the pull request. So "Thinking" leaves, and the reply, the pull request card, "Worked for" and the result sentence show, in one draw, and the transcript scrolls once. The service writes the row before the end frame, so one read gets it (17ms in a replay of a real run). Past 1s the end of the stream shows alone.
+- The run stopped work at its result, so the header clock and "Working for" both stand still from then, also while the page holds the end.
+- The newest call keeps its row through a thought after it, and a thought with text keeps it for good (4.3, item 4), so the last call of a run stays through the thought that ends the run (section 6, decision 6).
+- The header clock and "Working for" read one clock, which never stands before the start of the newest turn, so they change in the same draw.
+- Every clock of the run counts from the start of the run row, not from the start of the stream (about 4s later in a replay of a real run). So a page that opens before the stream comes shows the right time, and no clock drops back when the stream starts.
+- The transcript keeps the view at the end in the frame that a message grows, only while the scroller follows the end. A wheel, a touch or a scroll key of the owner, or a jump to a message, stops that, as it stops the scroller.
 
 ### 4.3 A transient tool row
 
@@ -130,7 +141,7 @@ A tool row goes through the Codex states:
 1. **Hidden.** The call started less than 300ms ago. Nothing draws. The live slot keeps its current content.
 2. **Visible.** The row shows in the live slot.
 3. **Lingering.** The call finished. The row shows its final state (exit code, final duration) in the same element, in the same frame. It stays until it has been visible for 600ms.
-4. **Folded or kept.** A quiet success folds into the summary line. A failure that ends the run stays pinned, as today. The newest call keeps its own row, live and after the end (section 6, decision 6). A line of the model after it does not fold it: while the model writes, the line can still be the reply. A call row that a line of the model follows never folds (owner decision 2026-12-15), so the line never moves up when the next call shows. A thought that starts the turn of the line does not count once the line starts: the call before it keeps its row. Before the line starts, such a thought with text folds the call, and the row comes back with the line. Real runs store thoughts with no text, so they never show this. A thought with text between them that does not start that turn makes the call fold. The other calls fold, and the fold line counts only the calls in the fold. A line that goes from the reply into the work keeps its place to the pixel.
+4. **Folded or kept.** A quiet success folds into the summary line. A failure that ends the run stays pinned, as today. The newest call keeps its own row, live and after the end (section 6, decision 6). A line of the model after it does not fold it: while the model writes, the line can still be the reply. A call row that a line of the model or a thought with text follows never folds (owner decision 2026-12-15), so the line or the thought never moves up when the next call shows. This makes the page taller by one row for each such thought, and the owner picked that over a moving text. The other calls fold, and the fold line counts only the calls in the fold. A line that goes from the reply into the work keeps its place to the pixel.
 
 A call that ends while it is hidden never draws. Its count goes into the summary line at once (rule 3).
 

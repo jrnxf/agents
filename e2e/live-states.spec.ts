@@ -80,9 +80,9 @@ test("a live state shows for less than one fixation, or a live number goes down"
   })
   // The newest call keeps its line, and the call before it folds when the
   // next one shows (owner decision 2026-12-14), unless a line of the model
-  // follows it: that call keeps its line for good (owner decision
-  // 2026-12-15). So two call lines with no line of the model between them
-  // never show at once. The bug: the finished call kept its line next to the
+  // or a thought with text follows it: that call keeps its line for good
+  // (owner decision 2026-12-15). So two call lines with no line of the model
+  // and no thought with text between them never show at once. The bug: the finished call kept its line next to the
   // running one until that one ended, so lines came and went on each call.
   await test.step("two call lines show at once", () => {
     const pairs = frames.flatMap((frame) =>

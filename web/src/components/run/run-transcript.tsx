@@ -382,6 +382,8 @@ export function RunTranscript({
   thinking: boolean
   thinkingSince: number | null
   active: boolean
+  /** The clock of the run header, so the live reply reads the same time. */
+  now?: number
   registerAnchor: RegisterAnchor
   tail?: React.ReactNode
   /** The buttons of the run beside the copy button of its last reply. */

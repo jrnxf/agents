@@ -227,6 +227,14 @@ describe("headLine", () => {
     expect(line.worked).toBe("1m 22s")
   })
 
+  test("a live run counts from its row start, before and after its stream starts", () => {
+    // Seen in a review: a page opened before the stream read "0s", and in a
+    // replay the header dropped back as the stream started 4s after the row.
+    const run = apiRun({ startedAt: new Date(now - 6_000).toISOString() })
+    expect(head(run, view({ startedAt: null })).worked).toBe("6s")
+    expect(head(run, view({ startedAt: now - 2_000 })).worked).toBe("6s")
+  })
+
   test("the time of a run leaves out its waits for the owner", () => {
     const line = head(
       apiRun({ state: "succeeded", endedAt: new Date(now).toISOString() }),

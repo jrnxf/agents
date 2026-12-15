@@ -3,7 +3,6 @@ import {
   contextTokens,
   itemIdOfStep,
   toolArgument,
-  writesUnseen,
   type ApprovalCardState,
   type Connection,
   type RunView as RunStream,
@@ -18,6 +17,7 @@ import {
   useRunControls,
   type OutgoingFollowUp,
 } from "./controls"
+import { liveThinking, useRowHold } from "./end-hold"
 import { causeOf } from "./failure-view"
 import { HoldBlock } from "./hold-block"
 import {
@@ -43,6 +43,7 @@ import { ApiRequestError } from "@/api/client"
 import { failureOf, failureView } from "@/api/failure"
 import {
   buildTranscript,
+  fromRowStart,
   headLine,
   runStateOf,
   runTurns,
@@ -58,7 +59,10 @@ import {
   type StartDialogApi,
   useOptionalStartDialog,
 } from "@/app/start-dialog-state"
-import { idleSince } from "@/components/ai/thinking"
+import {
+  ConversationProvider,
+  useConversationScroller,
+} from "@/components/ai/conversation"
 import { CallSheetProvider } from "@/components/chat/call-sheet"
 import { type Outgoing } from "@/components/chat/transcript"
 import { HandedOff, HandoffButton } from "@/components/handoff-dialog"
@@ -67,10 +71,6 @@ import { ChangesReviewDialog } from "@/components/review/changes-review"
 import { ReviewProvider, useReview } from "@/components/review/review-state"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Collapsible } from "@/components/ui/collapsible"
-import {
-  MessageScrollerProvider,
-  useMessageScroller,
-} from "@/components/ui/message-scroller"
 import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
@@ -316,18 +316,24 @@ function RunViewInner({
   run,
   failedRequest = null,
   reminder = null,
-  view,
+  view: stream,
   agentModel,
   connection,
   chat,
   className,
 }: RunViewProps) {
+  const held = useRowHold(run, stream)
+  const view = React.useMemo(() => fromRowStart(run, held), [run, held])
   // The times of the stream are times of the service. So is `now`.
-  const now = useNow() + view.clockOffsetMs
-  const { scrollToMessage } = useMessageScroller()
+  const tick = useNow() + view.clockOffsetMs
+  const { scrollToMessage } = useConversationScroller()
   const state = runStateOf(run, view)
   const model = view.model ?? agentModel
-  const turns = runTurns({ run, view, now })
+  const turns = runTurns({ run, view, now: tick })
+  // The clock never stands before the start of the newest turn, so the
+  // header and "Working for" read the same time from a new turn on, not
+  // only from the next tick.
+  const now = Math.max(tick, turns.at(-1)?.startedAt ?? tick)
   const own = buildTranscript({ run, view, now, turns, reminder })
   const chain = chat?.chain ?? []
   const chatItems =
@@ -520,20 +526,8 @@ function RunViewInner({
     !goesOn &&
     state !== "queued" &&
     (start !== null || link !== null || offer !== null)
-  // The line that says the agent works, between two steps of a live run. A
-  // Bash call whose command has no text to show yet still counts as
-  // thinking.
-  const working = state === "running" && !view.ended
-  const writing = view.steps.find(
-    (s) => s.step === view.openStep && writesUnseen(s),
-  )
-  const thinking = working && (view.openStep === null || writing !== undefined)
-  // The thought of the run starts when its work stops. A thinking step keeps
-  // that time, so the count does not start again when the step opens. Nor
-  // does a call whose command has no text yet.
-  const thinkingSince = working
-    ? idleSince({ ...view, steps: view.steps.filter((s) => s !== writing) })
-    : null
+  // The line that says the agent works, between two steps of a live run.
+  const { thinking, thinkingSince } = liveThinking({ view, turns, state })
 
   // The review of the changed files of a call opens in a dialog over the
   // chat. The last review stays in place while the dialog fades out.
@@ -606,6 +600,8 @@ function RunViewInner({
               thinking={thinking}
               thinkingSince={thinkingSince}
               active={live}
+              // The work stopped at `endedAt`, as the header clock did.
+              now={Math.min(now, view.endedAt ?? Infinity)}
               registerAnchor={register}
               tail={
                 state === "queued" && run.hold !== null ? (
@@ -797,7 +793,7 @@ function belowAnchor(
 /** The run screen: the header, the transcript and the steer composer. */
 export function RunView(props: RunViewProps) {
   return (
-    <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+    <ConversationProvider autoScroll defaultScrollPosition="end">
       <RunControlsProvider
         runId={props.run.id}
         chain={props.run.chain}
@@ -809,6 +805,6 @@ export function RunView(props: RunViewProps) {
           </ReviewProvider>
         </ClockOffsetContext>
       </RunControlsProvider>
-    </MessageScrollerProvider>
+    </ConversationProvider>
   )
 }
