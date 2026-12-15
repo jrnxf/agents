@@ -27,8 +27,8 @@ export type Frame = {
   /** The top of each answer text in the scrolled content, in page order. */
   texts: number[]
   /**
-   * Each two visible call rows with no line of the model between them, in
-   * page order: "step 3, step 5".
+   * Each two visible call rows with no line of the model and no thought
+   * with text between them, in page order: "step 3, step 5".
    */
   pairs: string[]
 }
@@ -117,12 +117,14 @@ export function watchLiveStates(): void {
     rows.push(["transcript", words(other.join(" "))])
     const pairs: string[] = []
     let previous: string | null = null
+    // A thought shows as [data-slot=thinking] with its step. The live
+    // "Thinking" label has no step, and is not a line between two calls.
     for (const element of transcript?.querySelectorAll<HTMLElement>(
-      "[data-slot=step], [data-slot=turn-text]",
+      "[data-slot=step], [data-slot=turn-text], [data-slot=thinking][data-step]",
     ) ?? []) {
       if (!visible(element)) continue
-      if (element.dataset.slot === "turn-text") {
-        previous = null
+      if (element.dataset.slot !== "step") {
+        if (text(element) !== "") previous = null
         continue
       }
       const key = `step ${element.dataset.step}`
