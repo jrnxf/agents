@@ -130,7 +130,7 @@ A tool row goes through the Codex states:
 1. **Hidden.** The call started less than 300ms ago. Nothing draws. The live slot keeps its current content.
 2. **Visible.** The row shows in the live slot.
 3. **Lingering.** The call finished. The row shows its final state (exit code, final duration) in the same element, in the same frame. It stays until it has been visible for 600ms.
-4. **Folded or kept.** A quiet success folds into the summary line. A failure that ends the run stays pinned, as today. The newest call of the newest section keeps its own row, live and after the end (section 6, decision 6).
+4. **Folded or kept.** A quiet success folds into the summary line. A failure that ends the run stays pinned, as today. The newest call keeps its own row, live and after the end (section 6, decision 6). A line of the model after it does not fold it: while the model writes, the line can still be the reply, so the row folds only when a later call shows or a thought shows.
 
 A call that ends while it is hidden never draws. Its count goes into the summary line at once (rule 3).
 
