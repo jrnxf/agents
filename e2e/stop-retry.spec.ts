@@ -193,6 +193,18 @@ function watchPage(): void {
         hadRecentInput: boolean
         sources?: { node?: Node | null }[]
       }
+      // The threads of other tests join the sidebar list and move its rows.
+      // Those moves are not the run on this page.
+      const sources = shift.sources ?? []
+      if (
+        sources.length > 0 &&
+        sources.every(
+          (source) =>
+            source.node instanceof Element &&
+            source.node.closest("[data-slot=thread-panel]") !== null,
+        )
+      )
+        continue
       shifts.push({
         at: shift.startTime,
         value: shift.value,

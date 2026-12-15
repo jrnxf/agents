@@ -102,6 +102,9 @@ test("every run and every step is still in the UI after a restart", async ({
   }
   await page.goto(`${service.url}/agents/echo`)
   for (const id of runs) {
-    await expect(page.locator(`a[href="/threads/${id}"]`).first()).toBeVisible()
+    // The page lists the thread. The sidebar thread list is off on this page.
+    await expect(
+      page.locator("main").locator(`a[href="/threads/${id}"]`).first(),
+    ).toBeVisible()
   }
 })

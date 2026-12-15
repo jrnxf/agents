@@ -227,6 +227,19 @@ export function watchLiveStates(): void {
   )
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
+      // The threads of other tests join the sidebar list and move its rows.
+      // Those moves are not the run on this page.
+      const sources: { node?: Node | null }[] =
+        Reflect.get(entry, "sources") ?? []
+      if (
+        sources.length > 0 &&
+        sources.every(
+          (source) =>
+            source.node instanceof Element &&
+            source.node.closest("[data-slot=thread-panel]") !== null,
+        )
+      )
+        continue
       shifts.push({
         at: entry.startTime,
         value: Number(Reflect.get(entry, "value")),
