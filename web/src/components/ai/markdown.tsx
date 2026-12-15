@@ -104,6 +104,8 @@ function dropEmptyCodeSpan(text: string): string {
   const run = /`+$/.exec(text)
   if (run === null) return text
   const before = text.slice(0, run.index)
+  // An odd run of backslashes escapes the first backtick, so it is text.
+  if ((/\\*$/.exec(before)?.[0].length ?? 0) % 2 === 1) return text
   const lines = before.split("\n")
   // Inside a fenced code block, a backtick is code text.
   let fenced: string | null = null
