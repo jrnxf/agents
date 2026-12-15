@@ -59,6 +59,10 @@ import {
   type StartDialogApi,
   useOptionalStartDialog,
 } from "@/app/start-dialog-state"
+import {
+  ConversationProvider,
+  useConversationScroller,
+} from "@/components/ai/conversation"
 import { CallSheetProvider } from "@/components/chat/call-sheet"
 import { type Outgoing } from "@/components/chat/transcript"
 import { HandedOff, HandoffButton } from "@/components/handoff-dialog"
@@ -67,10 +71,6 @@ import { ChangesReviewDialog } from "@/components/review/changes-review"
 import { ReviewProvider, useReview } from "@/components/review/review-state"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Collapsible } from "@/components/ui/collapsible"
-import {
-  MessageScrollerProvider,
-  useMessageScroller,
-} from "@/components/ui/message-scroller"
 import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
@@ -326,7 +326,7 @@ function RunViewInner({
   const view = React.useMemo(() => fromRowStart(run, held), [run, held])
   // The times of the stream are times of the service. So is `now`.
   const tick = useNow() + view.clockOffsetMs
-  const { scrollToMessage } = useMessageScroller()
+  const { scrollToMessage } = useConversationScroller()
   const state = runStateOf(run, view)
   const model = view.model ?? agentModel
   const turns = runTurns({ run, view, now: tick })
@@ -793,7 +793,7 @@ function belowAnchor(
 /** The run screen: the header, the transcript and the steer composer. */
 export function RunView(props: RunViewProps) {
   return (
-    <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+    <ConversationProvider autoScroll defaultScrollPosition="end">
       <RunControlsProvider
         runId={props.run.id}
         chain={props.run.chain}
@@ -805,6 +805,6 @@ export function RunView(props: RunViewProps) {
           </ReviewProvider>
         </ClockOffsetContext>
       </RunControlsProvider>
-    </MessageScrollerProvider>
+    </ConversationProvider>
   )
 }

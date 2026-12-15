@@ -22,6 +22,8 @@ import {
   Conversation,
   ConversationContent,
   ConversationItem,
+  END_SLACK_PX,
+  useConversationFollow,
 } from "@/components/ai/conversation"
 import {
   Message,
@@ -381,25 +383,22 @@ function useCardFloor(
 }
 
 /**
- * How far from the end the view still counts as at the end, as the scroller
- * counts it (its `scrollEdgeThreshold` default).
- */
-const END_SLACK_PX = 8
-
-/**
  * Keeps a view that is at the end at the end in the frame that the messages
  * grow. The scroller follows a message that grows only in the frame after
  * (its resize handler waits for an animation frame), so the new text drew
  * one frame under the fold and then the view moved: the end of a run moved
  * the view in three steps. A message that comes as a new child already
  * scrolls in its frame. The scroller then finds the view at the end and
- * moves nothing. A view that the scroller anchors to a message (its spacer
- * has a height) or that the owner scrolled up stays where it is.
+ * moves nothing. It moves the view only while the scroller follows the end
+ * (`useConversationFollow`). A view that the owner scrolled with a wheel, a
+ * touch or a key, that jumped to a message, or that the scroller anchors to
+ * a message (its spacer has a height) stays where it is.
  */
 function useEndInFrame(
   content: React.RefObject<HTMLDivElement | null>,
   viewport: React.RefObject<HTMLDivElement | null>,
 ): void {
+  const followRef = useConversationFollow()
   React.useLayoutEffect(() => {
     const node = content.current
     const view = viewport.current
@@ -419,7 +418,8 @@ function useEndInFrame(
       const spacer = node.querySelector<HTMLElement>(
         ":scope > [data-message-scroller-spacer]",
       )
-      if (was && (spacer === null || spacer.hidden)) {
+      const follows = followRef === null || followRef.current === "end"
+      if (was && follows && (spacer === null || spacer.hidden)) {
         view.scrollTop = height - view.clientHeight
       }
       end = atEnd()
@@ -430,7 +430,7 @@ function useEndInFrame(
       observer.disconnect()
       view.removeEventListener("scroll", onScroll)
     }
-  }, [content, viewport])
+  }, [content, viewport, followRef])
 }
 
 /**

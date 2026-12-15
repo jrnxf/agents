@@ -7,11 +7,9 @@ import {
 import * as React from "react"
 
 import { useRunControls } from "./controls"
+import { useConversationScroller } from "@/components/ai/conversation"
 import { Button } from "@/components/ui/button"
-import {
-  useMessageScroller,
-  useMessageScrollerScrollable,
-} from "@/components/ui/message-scroller"
+import { useMessageScrollerScrollable } from "@/components/ui/message-scroller"
 import { cn } from "@/lib/utils"
 
 import type { RegisterAnchor } from "@/components/chat/anchors"
@@ -112,7 +110,7 @@ export function useLeftView(anchors: Anchors): boolean {
  * jumped to the end. `key` names the target, null for none.
  */
 export function useFollowToTarget(key: string | null): void {
-  const { scrollToEnd } = useMessageScroller()
+  const { scrollToEnd } = useConversationScroller()
   // The scroller says "end: false" while it follows the end, so this reads
   // as "the owner did not scroll up". The value of the frame before the new
   // target counts, so the effect reads it before the next one stores it.

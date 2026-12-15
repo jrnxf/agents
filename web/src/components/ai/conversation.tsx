@@ -6,9 +6,125 @@ import {
   MessageScrollerButton,
   MessageScrollerContent,
   MessageScrollerItem,
+  MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from "@/components/ui/message-scroller"
 import { cn } from "@/lib/utils"
+
+/**
+ * Whether the view follows the end, as the scroller decides it: "end" while
+ * it follows, "owner" after the owner scrolled, "jump" after a jump to a
+ * message. The scroller does not export its mode, so the conversation keeps
+ * this copy, from the same events.
+ */
+export type ConversationFollow = "end" | "owner" | "jump"
+
+/**
+ * What moves the view: a wheel, a touch or a scroll key of the owner
+ * ("owner"), a jump to a message ("jump"), a scroll to the end ("end"), and a
+ * scroll that lands at the end ("at-end").
+ */
+export type FollowEvent = "owner" | "jump" | "end" | "at-end"
+
+/**
+ * The next mode, as the scroller sets it. The owner stops the follow at
+ * once, before the view moves. A scroll that lands at the end starts it
+ * again, but not after a jump: the jump holds its message until the owner
+ * scrolls or something scrolls to the end.
+ */
+export function nextFollow(
+  mode: ConversationFollow,
+  event: FollowEvent,
+): ConversationFollow {
+  switch (event) {
+    case "owner":
+      return "owner"
+    case "jump":
+      return "jump"
+    case "end":
+      return "end"
+    case "at-end":
+      return mode === "owner" ? "end" : mode
+  }
+}
+
+/**
+ * How far from the end the view still counts as at the end, as the scroller
+ * counts it (its `scrollEdgeThreshold` default).
+ */
+export const END_SLACK_PX = 8
+
+// The keys that scroll the view, as the scroller counts them.
+const SCROLL_KEYS = new Set([
+  "ArrowDown",
+  "ArrowUp",
+  "End",
+  "Home",
+  "PageDown",
+  "PageUp",
+  " ",
+])
+
+const FollowContext =
+  React.createContext<React.RefObject<ConversationFollow> | null>(null)
+
+/**
+ * The scroller of a conversation, with the follow mode that
+ * `useConversationFollow` reads. Use it with `useConversationScroller`, so a
+ * jump to a message counts.
+ */
+export function ConversationProvider({
+  children,
+  ...props
+}: React.ComponentProps<typeof MessageScrollerProvider>) {
+  const follow = React.useRef<ConversationFollow>(
+    props.autoScroll === true ? "end" : "owner",
+  )
+  return (
+    <MessageScrollerProvider {...props}>
+      <FollowContext value={follow}>{children}</FollowContext>
+    </MessageScrollerProvider>
+  )
+}
+
+/** The scroll moves of the scroller, which also set the follow mode. */
+export function useConversationScroller(): ReturnType<
+  typeof useMessageScroller
+> {
+  const scroller = useMessageScroller()
+  const followRef = React.use(FollowContext)
+  return React.useMemo(() => {
+    const note = (event: FollowEvent) => {
+      if (followRef !== null) {
+        followRef.current = nextFollow(followRef.current, event)
+      }
+    }
+    return {
+      scrollToEnd: (options) => {
+        note("end")
+        return scroller.scrollToEnd(options)
+      },
+      scrollToStart: (options) => {
+        note("owner")
+        return scroller.scrollToStart(options)
+      },
+      scrollToMessage: (id, options) => {
+        const moved = scroller.scrollToMessage(id, options)
+        if (moved) note("jump")
+        return moved
+      },
+    }
+  }, [scroller, followRef])
+}
+
+/**
+ * The follow mode of the view, or null with no `ConversationProvider`. It
+ * is a ref, so a resize handler reads the mode of its own frame.
+ */
+export function useConversationFollow(): React.RefObject<ConversationFollow> | null {
+  return React.use(FollowContext)
+}
 
 /**
  * The scroll view of a chat. It follows the newest message while the view
@@ -46,10 +162,26 @@ export function ConversationContent({
   /** The element that scrolls. */
   viewportRef?: React.Ref<HTMLDivElement>
 }) {
+  const followRef = React.use(FollowContext)
+  const note = (event: FollowEvent) => {
+    if (followRef !== null) {
+      followRef.current = nextFollow(followRef.current, event)
+    }
+  }
   return (
     <MessageScrollerViewport
       ref={viewportRef}
       aria-label={label}
+      onWheel={() => note("owner")}
+      onTouchMove={() => note("owner")}
+      onKeyDown={(event) => {
+        if (SCROLL_KEYS.has(event.key)) note("owner")
+      }}
+      onScroll={(event) => {
+        const view = event.currentTarget
+        const gap = view.scrollHeight - view.scrollTop - view.clientHeight
+        if (gap <= END_SLACK_PX) note("at-end")
+      }}
       className="px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5"
     >
       <MessageScrollerContent
