@@ -51,4 +51,25 @@ describe("MarkdownText", () => {
     expect(render("\n\n", true).match(/data-slot="caret"/g)).toHaveLength(1)
     expect(render("Done.\n\n- one")).not.toContain("caret")
   })
+
+  // The bug: while a reply streams, a bare "`" shows for a frame or two
+  // before the text of its code span arrives.
+  test("a streaming reply shows no bare backtick before its code span forms", () => {
+    const text = (html: string) => html.replace(/<[^>]*>/g, "")
+    for (const partial of [
+      "Wait 960s (`",
+      "Call capText /`",
+      "Run ``",
+      "One `a` and `",
+      "Two lines\nand `",
+    ]) {
+      expect(text(render(partial, true))).not.toContain("`")
+    }
+    // A backtick that is text, code or a fence stays.
+    expect(render("Run `ls`", true)).toContain("<code>ls<")
+    expect(render("Run `ls", true)).toContain("<code>ls<")
+    expect(text(render("Run `a ``", true))).toContain("``")
+    expect(text(render("```sh\nls `", true))).toContain("ls `")
+    expect(text(render("Wait 960s (`", false))).toContain("`")
+  })
 })

@@ -90,6 +90,52 @@ function safeHref(href: string | undefined) {
 // The link above opens the page itself, so streamdown's link dialog is off.
 const noLinkDialog = { enabled: false }
 
+// A fence line opens or closes a fenced code block: up to 3 spaces, then
+// 3 or more backticks or tildes.
+const fence = /^ {0,3}(`{3,}|~{3,})/
+
+/**
+ * Drops the backticks at the end of streaming text when they open a code
+ * span that holds no text yet. Remend closes a code span only when text
+ * follows its backticks, so "960s (`" painted a bare "`" until the next
+ * chunk came. Runs after remend's own inline code handler.
+ */
+function dropEmptyCodeSpan(text: string): string {
+  const run = /`+$/.exec(text)
+  if (run === null) return text
+  const before = text.slice(0, run.index)
+  const lines = before.split("\n")
+  // Inside a fenced code block, a backtick is code text.
+  let fenced: string | null = null
+  for (const line of lines) {
+    const mark = fence.exec(line)?.[1]
+    if (mark === undefined) continue
+    if (fenced === null) fenced = mark
+    else if (mark[0] === fenced[0] && mark.length >= fenced.length) {
+      fenced = null
+    }
+  }
+  if (fenced !== null) return text
+  // Three or more backticks at the start of a line open a fence.
+  const line = lines.at(-1) ?? ""
+  if (run[0].length >= 3 && line.trim() === "") return text
+  // A code span ends at a blank line, so only the last paragraph counts.
+  const block = before.split(/\n[ \t]*\n/).at(-1) ?? ""
+  // Walk the code spans of the paragraph. A run of n backticks opens a span,
+  // and the next run of exactly n closes it.
+  let open = 0
+  for (const match of block.matchAll(/\\[\s\S]|`+/g)) {
+    const mark = match[0]
+    if (mark[0] === "\\") continue
+    if (open === 0) open = mark.length
+    else if (mark.length === open) open = 0
+  }
+  return open === 0 ? before : text
+}
+const remendOptions = {
+  handlers: [{ name: "dropEmptyCodeSpan", handle: dropEmptyCodeSpan }],
+}
+
 // The look of rendered Markdown. The caller sets the size and the color of
 // the text.
 const markdownProse = cn(
@@ -196,6 +242,7 @@ export function MarkdownText({
       <Streamdown
         mode={whole ? "static" : "streaming"}
         parseIncompleteMarkdown={streaming}
+        remend={remendOptions}
         rehypePlugins={
           streaming ? withCaret(rehypePlugins ?? none) : (rehypePlugins ?? none)
         }
