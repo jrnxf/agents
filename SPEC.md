@@ -288,6 +288,8 @@ A test reads the `tools` array of the `system:init` message and compares it with
 - A tap on an approval notification opens the approval screen of that run.
 - The text of an approval notification holds the agent, the question and the title of the call.
 - A reminder sends its own notifications (5.9): the push of a push reminder (its text, and the page of its URL), and a push when a wake ends as `missed` or `failed`. These hold the text of the reminder and never its note.
+- When the model API refuses the credential of a pool, the service sends one push that names the first refused run and the env key to replace (credential health spec 4.6). A run that failed on that refusal while the pool is paused sends no "Run failed" push.
+- When the pool works again, the service sends one push with the count of the runs that waited and how long the pool was stopped (credential health spec 4.6).
 - A notification holds no tool output. The one exception is the result sentence of a run with `notify: true`, 200 characters at most. That sentence can quote tool output.
 
 The callers send through one small channel interface: send a notification with a title, a body and a URL. A second channel (Pushover, or APNs later) joins behind that interface with no change to the callers.

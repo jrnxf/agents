@@ -3,7 +3,8 @@
 // runner and a real Postgres. A fake model API answers the resume check. The revoked
 // recording is text.jsonl with the result that `claude` 2.1.332 gives for a
 // 401 of the model API on the host: subtype success, is_error true, terminal
-// reason api_error and api_error_status 401.
+// reason api_error and api_error_status 401. The early agent plays it too,
+// and its runner reports no session, as a child that never gave one.
 
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
@@ -16,6 +17,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createRun, getRun, moveRun, setRunUsage } from "../db/runs"
 import { defineAgent, manual, type Agent } from "../define"
+import { startNotifier } from "../notify/notifier"
 import { createFakeRunner, defaultFixtureDir } from "../runtime/fake-runner"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -28,6 +30,7 @@ import {
 } from "./credential-health"
 import { createExecutor, type Executor, type ExecutorNotice } from "./executor"
 
+import type { Notification } from "../notify/channel"
 import type { Registry } from "../registry"
 import type { Runner } from "../runtime/runner"
 import type { FailureCause } from "./failure-cause"
@@ -102,7 +105,8 @@ function agent(id: string, pool: "plan" | "api"): Agent {
 const planAgent = agent("ci-triage", "plan")
 const otherPlanAgent = agent("event-watcher", "plan")
 const apiAgent = agent("api-agent", "api")
-const agents = [planAgent, otherPlanAgent, apiAgent]
+const earlyAgent = agent("coding-agent", "plan")
+const agents = [planAgent, otherPlanAgent, apiAgent, earlyAgent]
 
 const registry: Registry = {
   list: () => agents,
@@ -120,14 +124,22 @@ function runner(
   const inner = createFakeRunner({
     fixtureDir,
     recordings: (entry) =>
-      entry.id === planAgent.id
+      entry.id === planAgent.id || entry.id === earlyAgent.id
         ? { start: "revoked", resumes: ["text"] }
         : { start: "text", resumes: ["text"] },
   })
   return {
     start(input) {
       starts.push(input.run.id)
-      return inner.start(input)
+      const handle = inner.start(input)
+      if (input.agent.id !== earlyAgent.id) return handle
+      return {
+        ...handle,
+        outcome: handle.outcome.then((outcome) => ({
+          ...outcome,
+          sessionId: null,
+        })),
+      }
     },
     resume(input) {
       resumes.push({ runId: input.run.id, sessionId: input.sessionId })
@@ -161,7 +173,11 @@ function modelApi(answers: (number | "hang")[]) {
 }
 
 async function setup(
-  options: { budget?: boolean; checks?: (number | "hang")[] } = {},
+  options: {
+    budget?: boolean
+    checks?: (number | "hang")[]
+    now?: () => Date
+  } = {},
 ) {
   const url = await postgres.createDatabase()
   await migrate(url)
@@ -174,6 +190,7 @@ async function setup(
     fetch: api.fetch,
     timeoutMs: 50,
     log: () => undefined,
+    ...(options.now === undefined ? {} : { now: options.now }),
   })
   opened.healths.push(health)
   const starts: string[] = []
@@ -196,7 +213,19 @@ async function setup(
       notices.push(notice)
     }
   })
-  return { db, health, executor, starts, resumes, notices, api }
+  // The pushes of the notifier, as the service wires it.
+  const pushes: Notification[] = []
+  startNotifier({
+    source: executor,
+    channel: {
+      name: "fake",
+      send: async (notification) => {
+        pushes.push(notification)
+      },
+    },
+    credentialHealth: health,
+  })
+  return { db, health, executor, starts, resumes, notices, api, pushes }
 }
 
 async function waitFor(check: () => Promise<boolean>, what: string) {
@@ -444,5 +473,85 @@ test("a paused run stays waiting after the resume", async () => {
   ])
   expect(await listApprovals(db, run.id)).toEqual([
     expect.objectContaining({ state: "approved" }),
+  ])
+})
+
+// Credential health spec 1: one revoked token sent 10 "Run failed" pushes,
+// and none of them named the token.
+test("a dead token sends one push for each run", async () => {
+  // The check runs 14h after the pause.
+  const { db, health, executor, pushes } = await setup({
+    checks: [200],
+    now: () => new Date(Date.now() + 14 * 60 * 60_000),
+  })
+  const first = await executor.submit({
+    agentId: planAgent.id,
+    trigger: manualTrigger,
+  })
+  await waitForState(db, first.id, "waiting")
+  const held = [
+    await executor.submit({ agentId: planAgent.id, trigger: manualTrigger }),
+    await executor.submit({
+      agentId: otherPlanAgent.id,
+      trigger: manualTrigger,
+    }),
+  ]
+  await executor.idle()
+  await health.check("plan", "owner")
+  await waitForState(db, first.id, "succeeded")
+  // The held run of the revoked agent plays the revoked recording again,
+  // so it pauses the pool a second time.
+  await waitFor(
+    async () =>
+      (await Promise.all(held.map((run) => getRun(db, run.id)))).every(
+        (run) => run?.state !== "queued",
+      ),
+    "held runs start",
+  )
+  await waitFor(async () => pushes.length >= 3, "three pushes")
+  const runNumber = (await getRun(db, first.id))?.number
+  const second = (await getRun(db, held[0]?.id ?? ""))?.number
+  expect(pushes).toEqual([
+    {
+      title: "Plan token refused: plan agents stopped",
+      body: `The model API answered 401 to run ${runNumber} of ci-triage. New plan runs wait. Put a new CLAUDE_CODE_OAUTH_TOKEN in the deploy vault and deploy.`,
+      url: "/",
+    },
+    {
+      title: "Plan token works again",
+      body: "3 runs of 2 agents go on. The pool was stopped for 14h.",
+      url: "/",
+    },
+    {
+      title: "Plan token refused: plan agents stopped",
+      body: `The model API answered 401 to run ${second} of ci-triage. New plan runs wait. Put a new CLAUDE_CODE_OAUTH_TOKEN in the deploy vault and deploy.`,
+      url: "/",
+    },
+  ])
+})
+
+// Credential health decision 8: a run that fails before it has a session
+// cannot wait for the pool, and its "Run failed" push repeats the pause push.
+test("a run with no session sends a Run failed push on top of the pause push", async () => {
+  const { db, executor, pushes } = await setup()
+  const run = await executor.submit({
+    agentId: earlyAgent.id,
+    trigger: manualTrigger,
+  })
+  await waitForState(db, run.id, "failed")
+  expect((await getRun(db, run.id))?.failureCause).toMatchObject({
+    layer: "model_api",
+    status: 401,
+  })
+  // A second run of the pool is held, and sends nothing.
+  await executor.submit({ agentId: earlyAgent.id, trigger: manualTrigger })
+  await executor.idle()
+  await Bun.sleep(20)
+  expect(pushes).toEqual([
+    {
+      title: "Plan token refused: plan agents stopped",
+      body: "The model API answered 401 to run 1 of coding-agent. New plan runs wait. Put a new CLAUDE_CODE_OAUTH_TOKEN in the deploy vault and deploy.",
+      url: "/",
+    },
   ])
 })
