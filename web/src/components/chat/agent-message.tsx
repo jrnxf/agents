@@ -729,6 +729,7 @@ function isFailed(call: OutlineCall, context: Context): boolean {
 function tailCall(
   section: OutlineSection,
   context: Context,
+  live: LiveActivity | null,
 ): OutlineCall | null {
   for (const entry of section.entries.toReversed()) {
     if (entry.kind === "thinking") {
@@ -738,7 +739,11 @@ function tailCall(
     const { call } = entry
     if (writesUnseen(call.step) || context.cards.get(call.step.step) === "open")
       continue
-    if (callPhase(call.step) === "finished" || context.shows(call)) return call
+    // The call in the live slot shows too, so the call before it folds the
+    // moment the new one reveals, and two call lines never stand together.
+    const now = live?.kind === "call" && live.call.step.step === call.step.step
+    if (callPhase(call.step) === "finished" || now || context.shows(call))
+      return call
   }
   return null
 }
@@ -764,7 +769,7 @@ function workGroups(
     if (section !== newest && section === last) return []
     // The tail stays after the end too, so the end moves nothing (spec 2.2)
     // and a reload shows what the owner watched.
-    const tail = section === newest ? tailCall(section, context) : null
+    const tail = section === newest ? tailCall(section, context, live) : null
     type Item =
       | { kind: "text"; step: StreamStep }
       | { kind: "thinking"; step: StreamStep }
