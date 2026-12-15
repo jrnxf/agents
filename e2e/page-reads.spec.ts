@@ -1,0 +1,100 @@
+import { expect, test, type Page } from "@playwright/test"
+
+// The global setup publishes the address of the service (e2e/support).
+const baseURL = process.env.E2E_BASE_URL
+test.use({ baseURL })
+
+// The bug: a loader or a screen gets a new API read, and the list of
+// platform/http/page-reads.ts does not. The page then waits for that read
+// after the script on a slow network, and shows its skeleton again. A URL
+// that differs in one character also lands here: the browser fetches it a
+// second time.
+test("a cold load of each page reads only what its Link header names", async ({
+  browser,
+  request,
+}) => {
+  test.setTimeout(60_000)
+  const origin = new URL(baseURL ?? "").origin
+  // failing-tool ends in a second, so its run page makes no live reads.
+  const started = await request.post("/api/runs", {
+    data: { agentId: "failing-tool", input: "page reads" },
+    headers: { origin },
+  })
+  expect(started.status()).toBe(201)
+  const { run } = (await started.json()) as { run: { id: string } }
+  await expect
+    .poll(async () => {
+      const response = await request.get(`/api/runs/${run.id}`)
+      return ((await response.json()) as { run: { state: string } }).run.state
+    })
+    .toBe("failed")
+
+  const paths = [
+    "/",
+    "/runs",
+    `/runs/${run.id}`,
+    `/threads/${run.id}`,
+    "/agents/echo",
+    "/schedule",
+    "/usage",
+    "/machine",
+    "/known-issues",
+    "/settings",
+  ]
+  const unnamed: Record<string, string[]> = {}
+  for (const path of paths) {
+    // A new context has an empty cache, as a first load has.
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    const { reads, named } = await coldLoad(page, path)
+    const extra = [...new Set(reads)].filter((url) => !named.includes(url))
+    if (extra.length > 0) unnamed[path] = extra
+    await context.close()
+  }
+  // Each page with a read that its header does not name.
+  expect(unnamed).toEqual({})
+})
+
+// An API read. The event streams stay open and are no data of the first
+// paint.
+function isRead(url: URL, method: string): boolean {
+  return (
+    method === "GET" &&
+    url.pathname.startsWith("/api/") &&
+    !url.pathname.endsWith("/events")
+  )
+}
+
+// The API reads of one load, until the page shows no skeleton and no read is
+// open.
+async function coldLoad(
+  page: Page,
+  path: string,
+): Promise<{ reads: string[]; named: string[] }> {
+  const reads: string[] = []
+  let open = 0
+  page.on("request", (sent) => {
+    const url = new URL(sent.url())
+    if (!isRead(url, sent.method())) return
+    reads.push(`${url.pathname}${url.search}`)
+    open += 1
+  })
+  const close = (sent: { url(): string; method(): string }) => {
+    if (isRead(new URL(sent.url()), sent.method())) open -= 1
+  }
+  page.on("requestfinished", close)
+  page.on("requestfailed", close)
+
+  const response = await page.goto(path)
+  const link = response?.headers()["link"] ?? ""
+  const named = [...link.matchAll(/<([^>]+)>/g)].map((match) => match[1] ?? "")
+  await expect
+    .poll(
+      async () =>
+        open === 0 &&
+        (await page.locator("#root > *").count()) > 0 &&
+        (await page.locator("[aria-busy]").count()) === 0,
+    )
+    .toBe(true)
+  return { reads, named }
+}
