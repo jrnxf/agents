@@ -759,7 +759,8 @@ function tailCall(
 
 /**
  * The calls that a line of the model follows: in each section, the last call
- * that shows, when the next section has text. A thought that starts the turn
+ * that is not still writing unseen and has no open card, once the next
+ * section has text. A thought that starts the turn
  * of that text is in the next section, so it does not count. A thought with
  * text after the call in its own section does: then the call folds. The kept
  * calls keep their lines for good (owner decision 2026-12-15), so the line
