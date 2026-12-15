@@ -9,7 +9,12 @@ import {
 } from "@jrnxf/agents/chat/client"
 import * as React from "react"
 
-import { AgentMessage, replyEnded, type TurnFailure } from "./agent-message"
+import {
+  AgentMessage,
+  LiveNowContext,
+  replyEnded,
+  type TurnFailure,
+} from "./agent-message"
 import { CallSheetProvider } from "./call-sheet"
 import { MarkerRow } from "./markers"
 import { SkillChip } from "./skill-chip"
@@ -390,6 +395,7 @@ export function Transcript<I extends ChatItem>({
   thinking,
   thinkingSince,
   active,
+  now = null,
   registerAnchor,
   receipt,
   actions,
@@ -415,6 +421,12 @@ export function Transcript<I extends ChatItem>({
   thinkingSince: number | null
   /** The session is live: running, or waiting for an answer. */
   active: boolean
+  /**
+   * The ticking clock of the page, on the host clock, when the page shows a
+   * clock of its own. The live reply then reads it, so its time and the
+   * clock of the page change in the same draw. Unset: the reply ticks alone.
+   */
+  now?: number | null
   /** Receives the buttons of each item that has some, for a pinned bar. */
   registerAnchor?: RegisterAnchor
   /** What shows under an ended reply, from the items after it. */
@@ -461,80 +473,82 @@ export function Transcript<I extends ChatItem>({
       ? receipt.render({ turns: row.turns, items: row.taken })
       : undefined
   return (
-    <Conversation className={cn("@container/tr", className)}>
-      <ConversationContent ref={content} viewportRef={viewport} label={label}>
-        {rows.map((row) => (
-          <ConversationItem key={row.id} id={row.id}>
-            {row.type === "item" ? (
-              <ItemPart
-                item={row.item}
-                renderers={renderers}
-                skills={skills}
-                files={files}
-                registerAnchor={registerAnchor}
-              />
-            ) : row.past ? (
-              // An earlier run of the chat: history. Its calls open in a
-              // sheet of their own, and the pinned bar never points at it.
-              <CallSheetProvider turns={row.turns.map((t) => t.turn)}>
+    <LiveNowContext value={now}>
+      <Conversation className={cn("@container/tr", className)}>
+        <ConversationContent ref={content} viewportRef={viewport} label={label}>
+          {rows.map((row) => (
+            <ConversationItem key={row.id} id={row.id}>
+              {row.type === "item" ? (
+                <ItemPart
+                  item={row.item}
+                  renderers={renderers}
+                  skills={skills}
+                  files={files}
+                  registerAnchor={registerAnchor}
+                />
+              ) : row.past ? (
+                // An earlier run of the chat: history. Its calls open in a
+                // sheet of their own, and the pinned bar never points at it.
+                <CallSheetProvider turns={row.turns.map((t) => t.turn)}>
+                  <AgentMessage
+                    turns={row.turns}
+                    cards={NO_CARDS}
+                    failure={null}
+                    thinking={false}
+                    active={false}
+                    registerAnchor={NO_ANCHOR}
+                    receipt={receiptOf(row)}
+                  />
+                </CallSheetProvider>
+              ) : (
                 <AgentMessage
                   turns={row.turns}
-                  cards={NO_CARDS}
-                  failure={null}
-                  thinking={false}
-                  active={false}
-                  registerAnchor={NO_ANCHOR}
+                  cards={cards}
+                  failure={failure}
+                  thinking={thinking && row.id === last?.id}
+                  thinkingSince={thinkingSince}
+                  active={active}
+                  registerAnchor={registerAnchor}
                   receipt={receiptOf(row)}
+                  actions={row.id === last?.id ? actions : undefined}
                 />
-              </CallSheetProvider>
-            ) : (
+              )}
+            </ConversationItem>
+          ))}
+          {tail && <ConversationItem id="tail">{tail}</ConversationItem>}
+          {outgoing?.map((message) => (
+            <ConversationItem key={message.id} id={`outgoing-${message.id}`}>
+              <UserMessage
+                text={message.text}
+                {...(message.files.length > 0 ? { files: message.files } : {})}
+                fileParts={files}
+                skills={
+                  message.skill === null
+                    ? skills
+                    : new Set([...skills, message.skill])
+                }
+                failure={message.failure}
+              />
+            </ConversationItem>
+          ))}
+          {thinkingAlone && (
+            // The reply before its first turn, in the shape it keeps when that
+            // turn comes, so "Thinking" stays in one place.
+            <ConversationItem id="thinking">
               <AgentMessage
-                turns={row.turns}
+                turns={[]}
                 cards={cards}
                 failure={failure}
-                thinking={thinking && row.id === last?.id}
+                thinking
                 thinkingSince={thinkingSince}
                 active={active}
                 registerAnchor={registerAnchor}
-                receipt={receiptOf(row)}
-                actions={row.id === last?.id ? actions : undefined}
               />
-            )}
-          </ConversationItem>
-        ))}
-        {tail && <ConversationItem id="tail">{tail}</ConversationItem>}
-        {outgoing?.map((message) => (
-          <ConversationItem key={message.id} id={`outgoing-${message.id}`}>
-            <UserMessage
-              text={message.text}
-              {...(message.files.length > 0 ? { files: message.files } : {})}
-              fileParts={files}
-              skills={
-                message.skill === null
-                  ? skills
-                  : new Set([...skills, message.skill])
-              }
-              failure={message.failure}
-            />
-          </ConversationItem>
-        ))}
-        {thinkingAlone && (
-          // The reply before its first turn, in the shape it keeps when that
-          // turn comes, so "Thinking" stays in one place.
-          <ConversationItem id="thinking">
-            <AgentMessage
-              turns={[]}
-              cards={cards}
-              failure={failure}
-              thinking
-              thinkingSince={thinkingSince}
-              active={active}
-              registerAnchor={registerAnchor}
-            />
-          </ConversationItem>
-        )}
-      </ConversationContent>
-    </Conversation>
+            </ConversationItem>
+          )}
+        </ConversationContent>
+      </Conversation>
+    </LiveNowContext>
   )
 }
 

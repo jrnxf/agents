@@ -27,10 +27,15 @@ export function revealAt(call: OutlineCall): number {
   return opened === null ? -Infinity : Math.max(opened + REVEAL_MS, shown)
 }
 
-/** What the live slot shows: a call by its step, thinking, or nothing. */
+/**
+ * What the live slot shows: a call by its step, thinking, or nothing. A
+ * reply shows nothing in the slot: a line of the model that turns out to be
+ * work keeps the empty slot until it showed long enough.
+ */
 export type SlotPick =
   | { kind: "call"; step: number; at: number }
   | { kind: "thinking"; since: number | null; at: number }
+  | { kind: "reply"; at: number }
   | null
 
 /** What the slot showed, and since when each row shows. */
@@ -59,7 +64,19 @@ export const emptySlot: SlotState = {
 export function sameSlot(a: SlotPick, b: SlotPick): boolean {
   if (a === null || b === null) return a === b
   if (a.kind === "call") return b.kind === "call" && a.step === b.step
-  return b.kind === "thinking"
+  return a.kind === b.kind
+}
+
+/**
+ * The state of the slot while a line of the model is the reply: the slot
+ * is empty, and keeps the time the reply took it and the rows it showed.
+ * A line that turns out to be work, as a call comes after it, then holds
+ * the empty slot for `MIN_DISPLAY_MS` from its start, so "Thinking" does
+ * not leave for one frame and come back.
+ */
+export function replySlot(prev: SlotState, now: number): SlotState {
+  if (prev.pick?.kind === "reply") return prev
+  return { ...prev, pick: { kind: "reply", at: now } }
 }
 
 /** The same state: one pick from the same time, and the same rows shown. */
@@ -69,7 +86,7 @@ export function sameState(a: SlotState, b: SlotState): boolean {
       ? a.pick === b.pick
       : sameSlot(a.pick, b.pick) &&
         a.pick.at === b.pick.at &&
-        (a.pick.kind === "call" ||
+        (a.pick.kind !== "thinking" ||
           (b.pick.kind === "thinking" && a.pick.since === b.pick.since))
   return pick && sameTimes(a.shown, b.shown) && sameTimes(a.ended, b.ended)
 }
@@ -105,7 +122,9 @@ function sameTimes(
  *   call between two thoughts does not empty the slot for a frame.
  *
  * Only the slot can empty with no wait: the caller ends it when the reply
- * starts, so the reply text is never late and nothing above it jumps.
+ * starts (`replySlot`), so the reply text is never late and nothing above
+ * it jumps. When the reply goes back into the work, the empty slot holds
+ * like any other pick.
  *
  * `calls` are the calls of the newest section that the slot can show, in
  * order. `others` are the calls of the older sections: a running one shows

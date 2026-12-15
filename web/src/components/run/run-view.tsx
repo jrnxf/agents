@@ -2,6 +2,7 @@ import {
   approvalCards,
   contextTokens,
   itemIdOfStep,
+  RESULT_TOOL,
   toolArgument,
   writesUnseen,
   type ApprovalCardState,
@@ -166,7 +167,9 @@ function RunHeader({
   const sandbox = sandboxOf(
     run,
     view.container,
-    !view.ended && (live || state === "queued"),
+    // The state holds `running` until the row ends (runStateOf), so the
+    // chip changes in the draw that the reply shows.
+    live || state === "queued",
   )
   const offer = handoffOffer(run, state)
   const takenBy =
@@ -522,17 +525,25 @@ function RunViewInner({
     (start !== null || link !== null || offer !== null)
   // The line that says the agent works, between two steps of a live run. A
   // Bash call whose command has no text to show yet still counts as
-  // thinking.
-  const working = state === "running" && !view.ended
+  // thinking, and so does the call that gives the result. It stays until
+  // the run row ends (runStateOf), so it leaves in the draw the reply shows.
+  const working = state === "running"
   const writing = view.steps.find(
-    (s) => s.step === view.openStep && writesUnseen(s),
+    (s) =>
+      s.step === view.openStep &&
+      (writesUnseen(s) || s.toolName === RESULT_TOOL),
   )
   const thinking = working && (view.openStep === null || writing !== undefined)
   // The thought of the run starts when its work stops. A thinking step keeps
   // that time, so the count does not start again when the step opens. Nor
   // does a call whose command has no text yet.
   const thinkingSince = working
-    ? idleSince({ ...view, steps: view.steps.filter((s) => s !== writing) })
+    ? idleSince({
+        ...view,
+        steps: view.steps.filter(
+          (s) => s !== writing && s.toolName !== RESULT_TOOL,
+        ),
+      })
     : null
 
   // The review of the changed files of a call opens in a dialog over the
@@ -606,6 +617,7 @@ function RunViewInner({
               thinking={thinking}
               thinkingSince={thinkingSince}
               active={live}
+              now={now}
               registerAnchor={register}
               tail={
                 state === "queued" && run.hold !== null ? (

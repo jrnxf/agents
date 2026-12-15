@@ -43,11 +43,13 @@ export function rowEnded(state: ApiRunState): boolean {
  * while the run is live. A run row at its end wins, because the replay of a
  * finished run passes through `running` before its `end` frame. A failure
  * waits for the run row: only the row holds the failed step and the cause,
- * so the failed step, its retry and the open work show in one frame.
+ * so the failed step, its retry and the open work show in one frame. A
+ * success waits for it too: only the row holds the result sentence and the
+ * pull request, so the reply, its card and "Worked for" show in one frame.
  */
 export function runStateOf(run: ApiRun, view: RunView): ApiRunState {
   if (ENDED.includes(run.state)) return run.state
-  if (view.state === "failed") return run.state
+  if (view.state === "failed" || view.state === "succeeded") return run.state
   return view.state ?? run.state
 }
 

@@ -32,7 +32,13 @@ import { callDiff } from "./call-detail"
 import { opensInSheet } from "./call-sheet"
 import { STEP_ROW_GRID, StepClock, StepIcon, StepRow } from "./chat-tool"
 import { CopyAction } from "./copy-action"
-import { emptySlot, pickSlot, sameState, type SlotState } from "./live-slot"
+import {
+  emptySlot,
+  pickSlot,
+  replySlot,
+  sameState,
+  type SlotState,
+} from "./live-slot"
 import { FLIP_BACK_HOLD_MS } from "./live-timing"
 import { kindIcon } from "./steps"
 import { shownWorkMs, workedMs } from "./work-time"
@@ -90,18 +96,27 @@ type Context = {
 ------------------------------------------------------------------ */
 
 /**
+ * The ticking clock of the page that holds the transcript, on the service
+ * clock. A page that also shows a clock of its own, as the header of a run,
+ * gives its time here, so both read the same time in the same draw.
+ */
+export const LiveNowContext = React.createContext<number | null>(null)
+
+/**
  * The time now on the service clock. It ticks each second while the reply
- * is live, and stays still once it ended.
+ * is live, and stays still once it ended. It reads `LiveNowContext` while
+ * live, when the page gives it.
  */
 function useServiceNow(live: boolean): number {
   const offset = React.use(ClockOffsetContext)
+  const shared = React.use(LiveNowContext)
   const [now, setNow] = React.useState(() => Date.now())
   React.useEffect(() => {
-    if (!live) return
+    if (!live || shared !== null) return
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [live])
-  return now + offset
+  }, [live, shared])
+  return live && shared !== null ? shared : now + offset
 }
 
 /**
@@ -400,6 +415,7 @@ export function AgentMessage({
     since: thinkingSince,
     // The reply ends the slot: its text shows at once, under the work.
     live: running && reply === null,
+    replying: running && reply !== null,
     serviceNow: now,
   })
   const context: Context = {
@@ -772,11 +788,12 @@ function callsBeforeText(
 ): Set<OutlineCall> {
   const kept = new Set<OutlineCall>()
   for (const [index, section] of sections.entries()) {
-    const next = sections[index + 1]
-    if (next?.text == null || next.text.step.text.trim() === "") continue
-    for (const entry of section.entries.toReversed()) {
+    let before: OutlineCall | null = null
+    for (const entry of section.entries) {
       if (entry.kind === "thinking") {
-        if (entry.step.text.trim() !== "") break
+        if (entry.step.text.trim() === "") continue
+        if (before !== null) kept.add(before)
+        before = null
         continue
       }
       const { call } = entry
@@ -785,9 +802,11 @@ function callsBeforeText(
         context.cards.get(call.step.step) === "open"
       )
         continue
-      kept.add(call)
-      break
+      before = call
     }
+    const next = sections[index + 1]
+    if (next?.text == null || next.text.step.text.trim() === "") continue
+    if (before !== null) kept.add(before)
   }
   return kept
 }
@@ -1316,6 +1335,9 @@ type LiveActivity =
  * start of the thought of the run (`idleSince`). A thinking step keeps it,
  * so the count does not start again when the wait between steps turns into
  * a thinking step. `serviceNow` is the ticking clock of the outline.
+ * `replying` is true while a line of the model is the reply of a live run:
+ * the slot is empty then, and keeps its memory for when the line goes back
+ * into the work.
  */
 function useLiveRows({
   outline,
@@ -1323,6 +1345,7 @@ function useLiveRows({
   between,
   since,
   live,
+  replying,
   serviceNow,
 }: {
   outline: Outline
@@ -1330,6 +1353,7 @@ function useLiveRows({
   between: boolean
   since: number | null
   live: boolean
+  replying: boolean
   serviceNow: number
 }): { live: LiveActivity | null; shows: (call: OutlineCall) => boolean } {
   // A timer draws the page at the next edge of a state, so each state shows
@@ -1371,7 +1395,7 @@ function useLiveRows({
         ),
   )
   const slot = live ? pickSlot({ calls, others, thinking, prev, now }) : null
-  const state = slot?.state ?? emptySlot
+  const state = slot?.state ?? (replying ? replySlot(prev, now) : emptySlot)
   if (!sameState(state, prev)) setPrev(state)
   const { pick } = state
   useWakeAt(slot?.wakeAt ?? null, setClock)

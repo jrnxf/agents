@@ -555,16 +555,18 @@ describe("runStateOf", () => {
     expect(
       runStateOf(apiRun({ state: "running" }), view({ state: "waiting" })),
     ).toBe("waiting")
-    expect(
-      runStateOf(apiRun({ state: "running" }), view({ state: "succeeded" })),
-    ).toBe("succeeded")
   })
 
-  test("a failure shows once the run row has it", () => {
+  test("an end shows once the run row has it", () => {
     // Only the row names the failed step. Before it, the page showed a
     // failed run with its work closed and no retry for one frame.
     expect(
       runStateOf(apiRun({ state: "running" }), view({ state: "failed" })),
+    ).toBe("running")
+    // Only the row holds the result sentence and the pull request. Before
+    // it, "Worked for", the card and the reply came in three draws.
+    expect(
+      runStateOf(apiRun({ state: "running" }), view({ state: "succeeded" })),
     ).toBe("running")
   })
 

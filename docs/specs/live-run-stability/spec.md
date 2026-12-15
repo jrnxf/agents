@@ -122,6 +122,13 @@ Keep all values in one module of named constants, so issue 09 can tune them in o
 - One component renders the live activity: "Thinking", a tool call that is being written, and a tool call that runs. It has one height, one indent and one icon column. Only the icon and the text change.
 - It is always the last item of the timeline, after the summary line and the pinned calls of the newest section.
 - Thinking that belongs to a section and thinking between steps both render in this slot. The `pl-17` row after the timeline and the row above the fold become one.
+- The reply empties the slot at once, so the reply text is never late. A line of the model that is the reply for a moment and then goes back into the work, as a call follows it, holds the empty slot for 600ms from its start, like any other state. So "Thinking" never leaves for one frame and comes back.
+
+### 4.2.1 The end of a run
+
+- The call that gives the result (`StructuredOutput`) counts as thinking, and does not reset the thinking time.
+- A success waits for the run row, as a failure does. Only the row holds the result sentence and the pull request. So "Thinking" leaves, and the reply, the pull request card, "Worked for" and the result sentence show, in one draw, and the transcript scrolls once. The wait is one row read after the end frame.
+- The header clock and "Working for" read one clock, so they change in the same draw.
 
 ### 4.3 A transient tool row
 
