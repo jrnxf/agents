@@ -218,6 +218,15 @@ describe("headLine", () => {
     expect(line.cost).toBe("$0.18")
   })
 
+  test("the clock of a live run rounds down, like the work line", () => {
+    const startedAt = now - 82_700
+    const line = head(
+      apiRun({ startedAt: new Date(startedAt).toISOString() }),
+      view({ startedAt }),
+    )
+    expect(line.worked).toBe("1m 22s")
+  })
+
   test("the time of a run leaves out its waits for the owner", () => {
     const line = head(
       apiRun({ state: "succeeded", endedAt: new Date(now).toISOString() }),

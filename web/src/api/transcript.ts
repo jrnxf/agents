@@ -6,6 +6,7 @@
 import {
   activeMs,
   buildTurns,
+  formatLiveDuration,
   minutesLabel,
   modelName,
   placeSteps,
@@ -333,7 +334,15 @@ export function headLine(input: {
     lead: leadWords(state, view.cancelledAtStep),
     short: shortLead(state),
     live: state === "running" || state === "waiting" || state === "queued",
-    worked: ms === null ? null : minutesLabel(ms),
+    // A live clock rounds down, as the "Working for" line of the transcript
+    // does, so the two never differ by a second. `minutesLabel` rounds to
+    // the nearest second, and led by 1s in half of each second.
+    worked:
+      ms === null
+        ? null
+        : state === "running" || state === "waiting"
+          ? formatLiveDuration(ms)
+          : minutesLabel(ms),
     cost,
     costCeiling: heldUsd > 0 ? formatAmount(costUsd + heldUsd) : null,
     pool: POOL_WORDS[run.pool],
