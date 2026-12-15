@@ -306,6 +306,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         channel,
         log,
         handoffOf: (run) => handoffOf(run, registry),
+        credentialHealth,
       })
     }
     // The lock comes before the recovery: a second process must not resume

@@ -8,7 +8,7 @@ import type { Pool } from "../define"
 
 export const configDirVariable = "CLAUDE_CONFIG_DIR"
 
-const credentialVariables = {
+export const credentialVariables = {
   plan: "CLAUDE_CODE_OAUTH_TOKEN",
   api: "ANTHROPIC_API_KEY",
 } as const satisfies Record<Pool, string>

@@ -8,6 +8,7 @@ import {
   type BlockedReportKind,
   type BlockedReportRow,
 } from "../db/blocked-attempts"
+import { shortDuration } from "../duration"
 import { blockedKinds } from "./detect"
 
 import type { Db } from "../db/pool"
@@ -22,18 +23,13 @@ export const blockedUsage = `Usage: agents blocked [--days N] [--kind <kind>]
 Kinds: ${reportKinds.join(", ")}`
 
 const defaultDays = 30
-const minuteMs = 60 * 1000
-const dayMs = 24 * 60 * minuteMs
+const dayMs = 24 * 60 * 60 * 1000
 
 export type BlockedCommandResult = { output: string; code: 0 | 1 }
 
 /** The time since a moment, as `12s`, `18m`, `5h` or `2d`. */
 function ago(then: Date, now: Date): string {
-  const ms = Math.max(0, now.getTime() - then.getTime())
-  if (ms < minuteMs) return `${Math.floor(ms / 1000)}s`
-  if (ms < 60 * minuteMs) return `${Math.floor(ms / minuteMs)}m`
-  if (ms < dayMs) return `${Math.floor(ms / (60 * minuteMs))}h`
-  return `${Math.floor(ms / dayMs)}d`
+  return shortDuration(now.getTime() - then.getTime())
 }
 
 function line(cells: readonly string[], widths: readonly number[]): string {

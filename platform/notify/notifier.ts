@@ -15,14 +15,22 @@
 //
 // A channel failure goes to the log. It never reaches the run: the executor
 // guards its listeners, and the send here is never awaited by the run.
+//
+// A refused credential pauses its pool (credential health spec 4.6). The
+// pool sends one push at the pause and one at the resume. A run that failed
+// on that refusal while the pool is paused sends no "Run failed" push: the
+// pause push covers it.
 
+import { isCredentialRefusal } from "../runs/failure-cause"
 import { isTerminalState } from "../runs/lifecycle"
 import { needsHumanNotice } from "../tickets/notices"
 import { createBudgetPusher } from "./budget-push"
+import { pausePush, resumePush } from "./credential-push"
 import { approvalUrl, runUrl } from "./urls"
 
 import type { FindingOutcome } from "../db/findings"
 import type { RunRecord } from "../db/runs"
+import type { CredentialHealth } from "../runs/credential-health"
 import type { ExecutorNotice } from "../runs/executor"
 import type { NotificationChannel } from "./channel"
 
@@ -92,6 +100,8 @@ export function startNotifier(options: {
    * button of each agent. With none, a push names no handoff.
    */
   handoffOf?: (run: RunRecord) => PushHandoff | null
+  /** The open pauses of the pools. With none, no pool is paused. */
+  credentialHealth?: Pick<CredentialHealth, "paused">
 }): Notifier {
   const { source, channel } = options
   const log = options.log ?? ((line: string) => console.warn(line))
@@ -161,6 +171,15 @@ export function startNotifier(options: {
       })
   }
 
+  // The pause push names the run and the fix, so a run that failed on the
+  // refusal that paused its pool needs no push of its own (spec 4.6).
+  function coveredByPause(run: RunRecord): boolean {
+    const health = options.credentialHealth
+    if (health === undefined || health.paused(run.pool) === null) return false
+    const cause = run.failureCause ?? null
+    return cause !== null && isCredentialRefusal(cause)
+  }
+
   const budgetPusher = createBudgetPusher({
     deliver: (push) => deliver(push.title, push.body, push.url),
     ...(options.budgetGroupMs === undefined
@@ -213,7 +232,11 @@ export function startNotifier(options: {
             const ask = needsHumanNotice(ticket, runUrl(run.id))
             deliver(ask.title, ask.body, runUrl(run.id), run.id)
           }
-        } else if (run.state === "failed" && claimEnd(run.id)) {
+        } else if (
+          run.state === "failed" &&
+          claimEnd(run.id) &&
+          !coveredByPause(run)
+        ) {
           deliver(
             `Run failed: ${run.agentId}`,
             `Run ${run.number} of ${run.agentId} failed${
@@ -243,6 +266,16 @@ export function startNotifier(options: {
           sent.delete(run.id)
           budgetApproval.delete(run.id)
         }
+        return
+      }
+      case "credential": {
+        // The executor sends the pause notice only from the run that opened
+        // the pause, so a second 401 sends nothing.
+        const push =
+          notice.action === "paused"
+            ? pausePush(notice.pause, notice)
+            : resumePush(notice.pause, notice.at, notice.waiting)
+        deliver(push.title, push.body, push.url)
         return
       }
     }
