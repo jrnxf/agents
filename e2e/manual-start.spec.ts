@@ -14,10 +14,10 @@ test("a manual start opens the live run and it streams to Success", async ({
 }) => {
   test.setTimeout(45_000)
   await page.goto("/")
-  await page
-    .locator("aside")
-    .getByRole("button", { name: "Start a run" })
-    .click()
+  // Home shows the dashboard view. The "New thread" row is in the threads.
+  const sidebar = page.locator("aside")
+  await sidebar.getByRole("link", { name: "Threads" }).click()
+  await sidebar.getByRole("button", { name: "New thread" }).click()
 
   const dialog = page.locator("[data-slot=start-dialog]")
   await expect(dialog).toBeVisible()

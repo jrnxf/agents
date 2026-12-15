@@ -1,20 +1,34 @@
-import { Link, Outlet, useRouterState } from "@tanstack/react-router"
-import { BotIcon, PlusIcon, SearchIcon } from "lucide-react"
+import {
+  Link,
+  Outlet,
+  useNavigate,
+  useRouterState,
+} from "@tanstack/react-router"
+import { BotIcon, SearchIcon } from "lucide-react"
 import * as React from "react"
 
 import { useAgents, useRun } from "@/api/queries"
-import { runStatusOf, startableAgents, toViewAgent } from "@/api/view"
+import { startableAgents, toViewAgent } from "@/api/view"
 import { HandoffDialogProvider } from "@/app/handoff-dialog-state"
 import { LiveRunsProvider, useLive } from "@/app/live-runs"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
 import { CommandMenu } from "@/components/command-menu"
 import { HandoffDialog } from "@/components/handoff-dialog"
-import { menuChord, screens, settingsScreen } from "@/components/nav"
+import {
+  menuChord,
+  settingsScreen,
+  viewOfPath,
+  type SidebarView,
+} from "@/components/nav"
 import { usePushState } from "@/components/notifications-setting"
-import { SectionLabel, SidebarSheetContext } from "@/components/page"
-import { StatusIcon } from "@/components/run/status"
+import { SidebarSheetContext } from "@/components/page"
+import {
+  DashboardPanel,
+  navRow,
+  SwapRow,
+  ThreadPanel,
+} from "@/components/sidebar-panels"
 import { StartDialog } from "@/components/start-dialog"
-import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import {
   Sheet,
@@ -22,20 +36,15 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Toaster } from "@/components/ui/toast"
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
-import { UsageNavLink } from "@/components/usage-ring"
 import { isShortcut } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 import { appVersion } from "@/lib/version"
-
-const navRow =
-  "group/nav flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium"
 
 /**
  * False when the list has loaded and no agent can start by hand. The start
@@ -46,38 +55,136 @@ function useCanStart(): boolean {
   return agents === undefined || startableAgents(agents).length > 0
 }
 
-/** The agent of the open page: the agent page, or the page of one of its runs. */
-function useActiveAgent(pathname: string) {
+/**
+ * The agent and the thread of the open page: the agent page, the thread page,
+ * or the page of a run.
+ */
+function useOpenPage(pathname: string) {
   // The run page reads the same query, so this adds no request.
   const openRun = useRun(/^\/runs\/([^/]+)/.exec(pathname)?.[1])
-  return /^\/agents\/([^/]+)/.exec(pathname)?.[1] ?? openRun.data?.run.agentId
+  return {
+    agent:
+      /^\/agents\/([^/]+)/.exec(pathname)?.[1] ?? openRun.data?.run.agentId,
+    thread:
+      /^\/threads\/([^/]+)/.exec(pathname)?.[1] ?? openRun.data?.run.chain,
+  }
+}
+
+/** The key of the last page of each view in this browser tab. */
+const lastPagesKey = "agents:sidebar-last-pages"
+
+/**
+ * The page each swap label opens first. Home is at `/` until the new thread
+ * page takes it, so both views start there.
+ */
+const firstPages: Record<SidebarView, string> = { threads: "/", dashboard: "/" }
+
+function readLastPages(): Record<SidebarView, string> {
+  try {
+    const kept = JSON.parse(
+      sessionStorage.getItem(lastPagesKey) ?? "{}",
+    ) as Partial<Record<SidebarView, unknown>> | null
+    return {
+      threads:
+        typeof kept?.threads === "string" ? kept.threads : firstPages.threads,
+      dashboard:
+        typeof kept?.dashboard === "string"
+          ? kept.dashboard
+          : firstPages.dashboard,
+    }
+  } catch {
+    return firstPages
+  }
+}
+
+/**
+ * The view of the sidebar and the last page of each view (app shape spec 4.2
+ * and 6.3). The route gives the view. A swap shows the other view at once,
+ * on the page it opens, even when that page has no view of its own yet.
+ */
+function useSidebarView(pathname: string, href: string) {
+  const navigate = useNavigate()
+  const [state, setState] = React.useState<{
+    /** The view that showed before, for the settings page. */
+    kept: SidebarView
+    /** The view of a swap, for the page it opened only. */
+    swap: { path: string; view: SidebarView } | null
+    lastPages: Record<SidebarView, string>
+    /** The page that `kept` and `lastPages` saw last. */
+    seen: string | null
+  }>(() => ({
+    kept: "threads",
+    swap: null,
+    lastPages: readLastPages(),
+    seen: null,
+  }))
+  const swap = state.swap?.path === pathname ? state.swap : null
+  const view = swap?.view ?? viewOfPath(pathname, state.kept)
+  // A new page: keep its view, and keep it as the last page of that view.
+  // The settings page is no page of a view.
+  if (state.seen !== href) {
+    setState({
+      kept: view,
+      swap,
+      lastPages:
+        pathname === settingsScreen.to
+          ? state.lastPages
+          : { ...state.lastPages, [view]: href },
+      seen: href,
+    })
+  }
+
+  React.useEffect(() => {
+    try {
+      sessionStorage.setItem(lastPagesKey, JSON.stringify(state.lastPages))
+    } catch {
+      // No storage: the last pages last until a reload.
+    }
+  }, [state.lastPages])
+
+  const { lastPages } = state
+  const swapTo = React.useCallback(
+    (to: SidebarView) => {
+      const target = lastPages[to]
+      const path = new URL(target, window.location.origin).pathname
+      setState((s) => ({ ...s, kept: to, swap: { path, view: to } }))
+      void navigate({ href: target })
+    },
+    [lastPages, navigate],
+  )
+  return { view, lastPages, swapTo }
 }
 
 function Sidebar({
+  view,
+  lastPages,
+  onSwap,
   onSearch,
   onNavigate,
   className,
 }: {
+  view: SidebarView
+  lastPages: Record<SidebarView, string>
+  onSwap: (to: SidebarView) => void
   onSearch: () => void
-  /** Runs after a click on a link or on the plus button. */
+  /** Runs after a click on a link or on the "New thread" row. */
   onNavigate?: () => void
   className?: string
 }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const activeAgent = useActiveAgent(pathname)
+  const open = useOpenPage(pathname)
   const { openFor } = useStartDialog()
   const canStart = useCanStart()
   const live = useLive()
   const apiAgents = useAgents().data
-  const agents = React.useMemo(
-    () => (apiAgents ?? []).map(toViewAgent),
-    [apiAgents],
-  )
+  const agents = React.useMemo(() => apiAgents?.map(toViewAgent), [apiAgents])
   const waiting = live.filter((r) => r.state === "waiting").length
+  const running = live.filter((r) => r.state === "running").length
   return (
     // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- it hears the clicks of its links, which are the controls
     <div
       data-slot="sidebar"
+      data-view={view}
       className={cn("flex min-h-0 flex-col bg-sidebar", className)}
       onClick={(event) => {
         if ((event.target as Element).closest("a")) onNavigate?.()
@@ -88,34 +195,8 @@ function Sidebar({
           <BotIcon className="size-4" />
         </span>
         <span className="text-sm font-semibold tracking-tight">agents</span>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="outline"
-                size="icon-sm"
-                aria-label="Start a run"
-                aria-keyshortcuts="N"
-                data-slot="start-button"
-                disabled={!canStart}
-                className="ml-auto bg-background"
-                onClick={() => {
-                  onNavigate?.()
-                  // On the page of an agent, the dialog opens on that agent.
-                  openFor(activeAgent)
-                }}
-              />
-            }
-          >
-            <PlusIcon />
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="end">
-            Start a run
-            <Kbd>N</Kbd>
-          </TooltipContent>
-        </Tooltip>
       </div>
-      <nav aria-label="Screens" className="flex shrink-0 flex-col gap-0.5 px-2">
+      <div className="shrink-0 px-2">
         <button
           type="button"
           data-slot="search-row"
@@ -124,96 +205,62 @@ function Sidebar({
             onNavigate?.()
             onSearch()
           }}
-          className="mb-1.5 flex h-8 w-full items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-[0.8125rem] text-muted-foreground outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:border-input dark:bg-input/30 dark:hover:bg-input/50"
+          className="mb-1.5 flex h-8 w-full items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:border-input dark:bg-input/30 dark:hover:bg-input/50"
         >
           <SearchIcon className="size-4" />
           Search
           <Kbd className="ml-auto">{menuChord.label}</Kbd>
         </button>
-        {screens.map((screen) =>
-          screen.id === "usage" ? (
-            // The Usage row has its ring and its details on hover.
-            <UsageNavLink
-              key={screen.id}
-              className={navRow}
-              active={pathname === screen.to}
-            />
-          ) : (
-            <Link
-              key={screen.id}
-              to={screen.to}
-              data-nav={screen.id}
-              data-active={pathname === screen.to}
-              className={navRow}
-            >
-              <screen.icon className="size-4 text-muted-foreground" />
-              {screen.label}
-              {screen.id === "home" && waiting > 0 && (
-                <span
-                  data-slot="waiting-count"
-                  className="ml-auto inline-flex h-5 items-center gap-1 rounded-full bg-attn-soft px-1.5 text-[0.6875rem] font-medium text-attn num"
-                >
-                  {waiting} {waiting === 1 ? "waits" : "wait"}
-                </span>
-              )}
-            </Link>
-          ),
-        )}
-      </nav>
-      <SectionLabel className="mt-5 shrink-0 px-4">Agents</SectionLabel>
-      <nav
-        aria-label="Agents"
-        className="mt-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3"
+      </div>
+      {/* The two panels lie on top of each other. The one that is off is
+          inert, so the keyboard and a screen reader skip it. */}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          data-slot="thread-panel"
+          inert={view !== "threads"}
+          className={cn(
+            "absolute inset-0 flex flex-col",
+            view !== "threads" && "invisible",
+          )}
+        >
+          <ThreadPanel
+            activeThread={open.thread}
+            canStart={canStart}
+            onNewThread={() => {
+              onNavigate?.()
+              // On the page of an agent, the dialog opens on that agent.
+              openFor(open.agent)
+            }}
+          />
+        </div>
+        <div
+          data-slot="dashboard-panel"
+          inert={view !== "dashboard"}
+          className={cn(
+            "absolute inset-0 flex flex-col",
+            view !== "dashboard" && "invisible",
+          )}
+        >
+          <DashboardPanel
+            pathname={pathname}
+            activeAgent={open.agent}
+            agents={agents}
+            live={live}
+            waiting={waiting}
+          />
+        </div>
+      </div>
+      <div
+        data-slot="sidebar-foot"
+        className="flex shrink-0 flex-col gap-0.5 border-t p-2"
       >
-        {apiAgents === undefined &&
-          ["w-24", "w-28", "w-20", "w-26"].map((width) => (
-            <div key={width} aria-hidden className={navRow}>
-              <Skeleton className={cn("h-3", width)} />
-            </div>
-          ))}
-        {apiAgents?.length === 0 && (
-          <span className="px-2 py-1.5 text-[0.8125rem] text-muted-foreground">
-            None
-          </span>
-        )}
-        {agents.map((a) => {
-          const own = live.filter((r) => r.agentId === a.id)
-          // A run that waits for the owner shows before a run that works.
-          const shown =
-            own.find((r) => r.state === "waiting") ??
-            own.find((r) => r.state === "running") ??
-            own[0]
-          return (
-            <Link
-              key={a.id}
-              to="/agents/$agentId"
-              params={{ agentId: a.id }}
-              data-nav={a.id}
-              data-active={activeAgent === a.id}
-              data-live={shown?.state}
-              className={cn(navRow, !a.setup && "text-muted-foreground")}
-            >
-              <span className="truncate font-mono text-xs">{a.id}</span>
-              <span className="ml-auto flex shrink-0 items-center text-[0.6875rem] text-muted-foreground num">
-                {shown ? (
-                  <StatusIcon status={runStatusOf(shown.state)} />
-                ) : a.missingEnv.length > 0 ? (
-                  <span className="rounded-full border border-destructive/40 px-1.5 leading-4 text-destructive">
-                    broken
-                  </span>
-                ) : (
-                  !a.setup && (
-                    <span className="rounded-full border px-1.5 leading-4">
-                      not set up
-                    </span>
-                  )
-                )}
-              </span>
-            </Link>
-          )
-        })}
-      </nav>
-      <div data-slot="sidebar-foot" className="shrink-0 border-t p-2">
+        <SwapRow
+          view={view}
+          hrefs={lastPages}
+          waiting={waiting}
+          running={running}
+          onSwap={onSwap}
+        />
         <Link
           to={settingsScreen.to}
           data-nav={settingsScreen.id}
@@ -248,7 +295,9 @@ function ShellBody() {
   // the row of the service stays the one of this browser.
   usePushState()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const activeAgent = useActiveAgent(pathname)
+  const href = useRouterState({ select: (s) => s.location.href })
+  const activeAgent = useOpenPage(pathname).agent
+  const sidebar = useSidebarView(pathname, href)
   const { state: startDialog, openFor } = useStartDialog()
   const canStart = useCanStart()
   const [menuOpen, setMenuOpen] = React.useState(false)
@@ -289,7 +338,13 @@ function ShellBody() {
     <SidebarSheetContext.Provider value={openSheet}>
       <div className="flex h-full min-w-0">
         <aside className="hidden w-58 shrink-0 border-r md:flex">
-          <Sidebar onSearch={openMenu} className="w-full" />
+          <Sidebar
+            view={sidebar.view}
+            lastPages={sidebar.lastPages}
+            onSwap={sidebar.swapTo}
+            onSearch={openMenu}
+            className="w-full"
+          />
         </aside>
         <main className="min-w-0 flex-1">
           <Outlet />
@@ -304,9 +359,12 @@ function ShellBody() {
         >
           <SheetTitle className="sr-only">Menu</SheetTitle>
           <SheetDescription className="sr-only">
-            The screens and the agents.
+            The threads, or the screens and the agents.
           </SheetDescription>
           <Sidebar
+            view={sidebar.view}
+            lastPages={sidebar.lastPages}
+            onSwap={sidebar.swapTo}
             onSearch={openMenu}
             onNavigate={() => setSheetOpen(false)}
             className="h-full"
