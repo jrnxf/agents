@@ -759,10 +759,12 @@ function tailCall(
 
 /**
  * The calls that a line of the model follows: in each section, the last call
- * that shows with no thought after it, when the next section has text. They
- * keep their lines for good (owner decision 2026-12-15), so the line under a
- * call never moves up when the next call shows. Only the calls with no text
- * after them fold.
+ * that is not still writing unseen and has no open card, once the next
+ * section has text. A thought that starts the turn
+ * of that text is in the next section, so it does not count. A thought with
+ * text after the call in its own section does: then the call folds. The kept
+ * calls keep their lines for good (owner decision 2026-12-15), so the line
+ * under a call never moves up when the next call shows.
  */
 function callsBeforeText(
   sections: readonly OutlineSection[],
@@ -941,7 +943,7 @@ function SectionView({
       data-turn={group.turn}
       data-first-step={group.firstStep}
       data-last-step={group.lastStep}
-      className="flex flex-col"
+      className="group/section flex flex-col"
     >
       {group.parts.map((part) => {
         switch (part.kind) {
@@ -968,13 +970,14 @@ function SectionView({
 }
 
 /**
- * A line of the model, as body text between the folds. Its top gap is the
- * gap of the message (8px), so a line that was the reply does not move when
- * it goes into the work.
+ * A line of the model, as body text between the folds. A line that was the
+ * reply keeps its place to the pixel when it goes into the work: its top gap
+ * is the gap of the message (8px), and the first line of the work takes 4px,
+ * as the top padding of the work (4px) gives the rest.
  */
 function ModelText({ step }: { step: StreamStep }) {
   return (
-    <MessageContent className="mt-2 mb-1.5">
+    <MessageContent className="mt-2 mb-1.5 first:group-first/section:mt-1">
       <MessageResponse
         data-slot="turn-text"
         data-step={step.step}

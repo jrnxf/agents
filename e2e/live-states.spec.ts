@@ -79,16 +79,15 @@ test("a live state shows for less than one fixation, or a live number goes down"
     expect.soft(fallingNumbers(frames, lives)).toEqual([])
   })
   // The newest call keeps its line, and the call before it folds when the
-  // next one shows (owner decision 2026-12-14). The bug: the finished call
-  // kept its line next to the running one until that one ended, so lines
-  // came and went on each call.
+  // next one shows (owner decision 2026-12-14), unless a line of the model
+  // follows it: that call keeps its line for good (owner decision
+  // 2026-12-15). So two call lines with no line of the model between them
+  // never show at once. The bug: the finished call kept its line next to the
+  // running one until that one ended, so lines came and went on each call.
   await test.step("two call lines show at once", () => {
-    const pairs = frames.flatMap((frame) => {
-      const steps = frame.rows.filter(([key]) => key.startsWith("step"))
-      return frame.state === "running" && steps.length > 1
-        ? [steps.map(([key]) => key).join(", ")]
-        : []
-    })
+    const pairs = frames.flatMap((frame) =>
+      frame.state === "running" ? frame.pairs : [],
+    )
     expect.soft([...new Set(pairs)]).toEqual([])
   })
 })
