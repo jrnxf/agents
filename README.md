@@ -263,6 +263,8 @@ bun run test:live   # calls the real model and costs tokens
 
 This repository has no `agents/` folder. Run the service from a project such as `examples/starter`. To see the console during work on the app, run `bun run build`, then `bun platform/cli.ts dev`.
 
+To work on the console against a service that runs, such as your own, run `AGENTS_API=https://agents.example.com bun run dev` and open `http://agents.localhost:5173`. Vite reloads each UI edit, and `/api` goes to that service. Each click is real there: a run you start costs tokens. The service must trust the machine (see `TRUSTED_PEERS` in [docs/host.md](docs/host.md)). A UI change that needs a new route or field works only after that service runs it.
+
 The service is one Bun process next to Postgres. The Claude Agent SDK is the only agent loop, graphile-worker is the queue and the cron, and the UI is React with TanStack Router, TanStack Query and Base UI.
 
 *One wheel turning,

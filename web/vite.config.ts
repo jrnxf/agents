@@ -3,11 +3,31 @@ import react from "@vitejs/plugin-react"
 import { cn as cnTables } from "cn/vite"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { defineConfig } from "vite"
+import { defineConfig, type ProxyOptions } from "vite"
 
 // The service listens here by default. `/api` carries the JSON routes and the
 // SSE streams, so one proxy rule covers both.
-const service = `http://127.0.0.1:${process.env.LISTEN_PORT ?? "3000"}`
+const local = `http://127.0.0.1:${process.env.LISTEN_PORT ?? "3000"}`
+// AGENTS_API points the console at a service that runs elsewhere, such as
+// the real one, so a UI edit shows on real agents and runs at once. Each
+// click is real there. The service takes only its own Host, and a write only
+// with its own Origin, so the proxy sends both as the service's.
+const remote = process.env.AGENTS_API
+const service: ProxyOptions | string =
+  remote === undefined || remote === ""
+    ? local
+    : {
+        target: remote,
+        changeOrigin: true,
+        configure: (proxy) => {
+          const origin = new URL(remote).origin
+          proxy.on("proxyReq", (request) => {
+            if (request.getHeader("origin") !== undefined) {
+              request.setHeader("origin", origin)
+            }
+          })
+        },
+      }
 
 // The package ships web/dist with the service, so the version of the build is
 // the version that runs.
