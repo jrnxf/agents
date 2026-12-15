@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-router"
 import { BotIcon, SearchIcon } from "lucide-react"
 import * as React from "react"
+import { flushSync } from "react-dom"
 
 import { useAgents, useRun } from "@/api/queries"
 import { startableAgents, toViewAgent } from "@/api/view"
@@ -68,6 +69,14 @@ function useOpenPage(pathname: string) {
     thread:
       /^\/threads\/([^/]+)/.exec(pathname)?.[1] ?? openRun.data?.run.chain,
   }
+}
+
+/**
+ * An element that can run a view transition of its own subtree. The DOM
+ * types of TypeScript have only the one of the document.
+ */
+type ScopedTransitionRoot = HTMLElement & {
+  startViewTransition?: (update: () => Promise<void>) => ViewTransition
 }
 
 /** The key of the last page of each view in this browser tab. */
@@ -168,24 +177,75 @@ function useSidebarView(pathname: string, href: string) {
   }, [state.lastPages])
 
   const { lastPages } = state
+  /** The view transition of a swap, while it runs. */
+  const crossing = React.useRef<ViewTransition | null>(null)
   /**
-   * Shows the other view. A swap by pointer moves the panels (spec 4.3).
-   * `still` changes the view at once, as a swap by key does.
+   * Shows the other view. A swap by pointer moves the panels and cross-fades
+   * the main area (spec 4.3). `still` changes the view at once, as a swap by
+   * key does. `crossFade: false` keeps the panel motion but changes the page
+   * at once, for the sheet, which lies over the main area.
    */
   const swapTo = React.useCallback(
-    (to: SidebarView, { still = false }: { still?: boolean } = {}) => {
+    (
+      to: SidebarView,
+      {
+        still = false,
+        crossFade = true,
+      }: { still?: boolean; crossFade?: boolean } = {},
+    ) => {
       const target = lastPages[to]
-      setState((s) => ({
-        ...s,
-        kept: to,
-        swap: { href: target, view: to },
-        still,
-      }))
-      void navigate({ href: target })
+      const main =
+        document.querySelector<ScopedTransitionRoot>("[data-slot=main]")
+      const update = () => {
+        setState((s) => ({
+          ...s,
+          kept: to,
+          swap: { href: target, view: to },
+          still,
+        }))
+        return navigate({ href: target })
+      }
+      // A view transition scoped to the main area (index.css), so the
+      // sidebar stays live and takes clicks. A transition of the document
+      // takes every click for its 135ms. It starts in the click, so its
+      // capture frame comes before the panels move. A swap during a
+      // cross-fade changes the page under the fade that runs. A browser with
+      // no scoped view transitions changes the page at once.
+      if (
+        still ||
+        !crossFade ||
+        target === href ||
+        crossing.current !== null ||
+        !main ||
+        typeof main.startViewTransition !== "function"
+      ) {
+        void update()
+        return
+      }
+      const transition = main.startViewTransition(() => {
+        let done: Promise<void> = Promise.resolve()
+        flushSync(() => {
+          done = update()
+        })
+        return done
+      })
+      crossing.current = transition
+      const clear = () => {
+        if (crossing.current === transition) crossing.current = null
+      }
+      transition.finished.then(clear, clear)
     },
-    [lastPages, navigate],
+    [href, lastPages, navigate],
   )
-  return { view, still: state.still, lastPages, swapTo }
+  /**
+   * Ends the cross-fade at once. The main area takes no clicks while it
+   * fades, so a pointer that comes into it ends the fade, and its click
+   * lands on the page.
+   */
+  const settle = React.useCallback(() => {
+    crossing.current?.skipTransition()
+  }, [])
+  return { view, still: state.still, lastPages, swapTo, settle }
 }
 
 function Sidebar({
@@ -387,7 +447,12 @@ function ShellBody() {
             className="w-full"
           />
         </aside>
-        <main className="min-w-0 flex-1">
+        <main
+          data-slot="main"
+          className="min-w-0 flex-1"
+          onPointerMove={sidebar.settle}
+          onPointerDown={sidebar.settle}
+        >
           <Outlet />
         </main>
       </div>
@@ -406,7 +471,7 @@ function ShellBody() {
             view={sidebar.view}
             still={sidebar.still}
             lastPages={sidebar.lastPages}
-            onSwap={sidebar.swapTo}
+            onSwap={(to) => sidebar.swapTo(to, { crossFade: false })}
             onSearch={openMenu}
             onNavigate={() => setSheetOpen(false)}
             className="h-full"

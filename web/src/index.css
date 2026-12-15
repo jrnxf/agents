@@ -765,3 +765,35 @@
       visibility 0s var(--swap-out-duration);
   }
 }
+
+/* The main area cross-fades on a swap by pointer: the page that goes fades
+   out and blurs, the page that comes fades in. The view transition is scoped
+   to the main area (shell.tsx), so the sidebar stays live and clickable. */
+[data-slot="main"]::view-transition-group(root) {
+  animation: none;
+}
+[data-slot="main"]::view-transition-old(root) {
+  animation: swap-page-out var(--swap-fade-duration) var(--swap-fade-ease) both;
+}
+[data-slot="main"]::view-transition-new(root) {
+  animation: swap-page-in var(--swap-fade-duration) var(--swap-fade-ease) both;
+}
+@keyframes swap-page-out {
+  to {
+    opacity: 0;
+    filter: blur(var(--swap-blur));
+  }
+}
+@keyframes swap-page-in {
+  from {
+    opacity: 0;
+  }
+}
+/* Reduced motion: the pages fade with no blur. */
+@media (prefers-reduced-motion: reduce) {
+  @keyframes swap-page-out {
+    to {
+      opacity: 0;
+    }
+  }
+}
