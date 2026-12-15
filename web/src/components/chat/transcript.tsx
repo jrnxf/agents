@@ -381,6 +381,59 @@ function useCardFloor(
 }
 
 /**
+ * How far from the end the view still counts as at the end, as the scroller
+ * counts it (its `scrollEdgeThreshold` default).
+ */
+const END_SLACK_PX = 8
+
+/**
+ * Keeps a view that is at the end at the end in the frame that the messages
+ * grow. The scroller follows a message that grows only in the frame after
+ * (its resize handler waits for an animation frame), so the new text drew
+ * one frame under the fold and then the view moved: the end of a run moved
+ * the view in three steps. A message that comes as a new child already
+ * scrolls in its frame. The scroller then finds the view at the end and
+ * moves nothing. A view that the scroller anchors to a message (its spacer
+ * has a height) or that the owner scrolled up stays where it is.
+ */
+function useEndInFrame(
+  content: React.RefObject<HTMLDivElement | null>,
+  viewport: React.RefObject<HTMLDivElement | null>,
+): void {
+  React.useLayoutEffect(() => {
+    const node = content.current
+    const view = viewport.current
+    if (node === null || view === null) return
+    let height = view.scrollHeight
+    const atEnd = () =>
+      height - view.scrollTop - view.clientHeight <= END_SLACK_PX
+    let end = atEnd()
+    const onScroll = () => {
+      height = view.scrollHeight
+      end = atEnd()
+    }
+    // Runs after layout and before paint.
+    const observer = new ResizeObserver(() => {
+      const was = end
+      height = view.scrollHeight
+      const spacer = node.querySelector<HTMLElement>(
+        ":scope > [data-message-scroller-spacer]",
+      )
+      if (was && (spacer === null || spacer.hidden)) {
+        view.scrollTop = height - view.clientHeight
+      }
+      end = atEnd()
+    })
+    observer.observe(node)
+    view.addEventListener("scroll", onScroll, { passive: true })
+    return () => {
+      observer.disconnect()
+      view.removeEventListener("scroll", onScroll)
+    }
+  }, [content, viewport])
+}
+
+/**
  * AI Elements: Conversation, on Message Scroller. The scroller follows the
  * newest reply while the view is at the end, and stops when the owner
  * scrolls up.
@@ -448,6 +501,7 @@ export function Transcript<I extends ChatItem>({
   const content = React.useRef<HTMLDivElement>(null)
   const viewport = React.useRef<HTMLDivElement>(null)
   useCardFloor(content, viewport, cards.size > 0)
+  useEndInFrame(content, viewport)
   const grouped = rowsOf(items)
   // The next turn joins the last reply of this run, even when the pull
   // request card of the run sits after it. A message of the owner after

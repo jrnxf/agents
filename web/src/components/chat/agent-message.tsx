@@ -772,25 +772,30 @@ function tailCall(
 }
 
 /**
- * The calls that a line of the model follows: in each section, the last call
- * that is not still writing unseen and has no open card, once the next
- * section has text. A thought that starts the turn
- * of that text is in the next section, so it does not count. A thought with
- * text after the call in its own section does: then the call folds. The kept
- * calls keep their lines for good (owner decision 2026-12-15), so the line
- * under a call never moves up when the next call shows.
+ * The calls that a line of the model or a thought with text follows: the
+ * last call that shows before each of them, in any section. A call that
+ * still writes unseen or has an open card does not count. The kept calls keep their lines for good (owner
+ * decision 2026-12-15), so the line or the thought under a call never moves
+ * up when the next call shows.
  */
 function callsBeforeText(
   sections: readonly OutlineSection[],
   context: Context,
 ): Set<OutlineCall> {
   const kept = new Set<OutlineCall>()
-  for (const [index, section] of sections.entries()) {
-    const next = sections[index + 1]
-    if (next?.text == null || next.text.step.text.trim() === "") continue
-    for (const entry of section.entries.toReversed()) {
+  // The last call that shows so far with no text after it. A section starts
+  // with its line, so the line follows the calls of the sections before.
+  let before: OutlineCall | null = null
+  for (const section of sections) {
+    if (section.text !== null && section.text.step.text.trim() !== "") {
+      if (before !== null) kept.add(before)
+      before = null
+    }
+    for (const entry of section.entries) {
       if (entry.kind === "thinking") {
-        if (entry.step.text.trim() !== "") break
+        if (entry.step.text.trim() === "") continue
+        if (before !== null) kept.add(before)
+        before = null
         continue
       }
       const { call } = entry
@@ -799,8 +804,7 @@ function callsBeforeText(
         context.cards.get(call.step.step) === "open"
       )
         continue
-      kept.add(call)
-      break
+      before = call
     }
   }
   return kept
@@ -812,7 +816,8 @@ function callsBeforeText(
  * that runs shows on a line of its own once it revealed (spec 4.3), so a
  * fast call never draws a live line for a frame. The newest call of the run
  * keeps its line (`tailCall`), live and after the end, and so does a call
- * that a line of the model follows (`callsBeforeText`). The call that failed
+ * that a line of the model or a thought with text follows
+ * (`callsBeforeText`). The call that failed
  * the run never folds.
  * A call that waits for the owner shows only as its card, under the work.
  */

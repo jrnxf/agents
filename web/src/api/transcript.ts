@@ -223,7 +223,11 @@ export function workedMs(
     )
   }
   if (run.startedAt === null) return null
-  return Math.max(0, (ended ?? now) - Date.parse(run.startedAt))
+  // The turns count from the start of the stream, so "Working for" stays at
+  // 0s until then. A live run does too, so the header never counts ahead
+  // and then drops back to 0s as the stream starts.
+  if (ended === null) return 0
+  return Math.max(0, ended - Date.parse(run.startedAt))
 }
 
 const TRIGGER_NAMES: Record<ApiRun["trigger"]["kind"], string> = {
