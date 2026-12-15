@@ -11,3 +11,6 @@ blob-report/
 *.tsbuildinfo
 .DS_Store
 Thumbs.db
+# Tapes of real runs hold private text (scripts/tape.ts), and replay output
+tapes/
+replays/
