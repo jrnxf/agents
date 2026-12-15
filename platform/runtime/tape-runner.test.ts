@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 
-import { scrubTape, synthesizeDeltas, type Tape } from "./tape-runner"
+import {
+  playableEvents,
+  scrubTape,
+  synthesizeDeltas,
+  type Tape,
+} from "./tape-runner"
 
 // The bug: a tape scrubbed for git still holds a command, a path or an
 // answer of the private run it came from.
@@ -78,5 +83,44 @@ describe("scrubTape", () => {
     )?.event as { input: { command: string } } | undefined
     expect(deltas.length).toBeGreaterThan(1)
     expect(deltas.join("")).toBe(input?.input.command ?? "")
+  })
+})
+
+// The bug: the replay has no model proxy, so the executor wrote the null
+// cost of the tape result into the run row, and the header cost fell from
+// the spend of the run to $0.00 at the end.
+describe("playableEvents", () => {
+  test("gives the last result the cost of the last model.spend line", () => {
+    const result = {
+      type: "result",
+      status: "success",
+      subtype: "success",
+      totalCostUsd: null,
+    }
+    const tape = {
+      header: {
+        tape: 1,
+        runId: "r",
+        agentId: "a",
+        deltas: "synthesized",
+        scrubbed: false,
+      },
+      events: [
+        {
+          at: 0,
+          event: { type: "model.spend", usd: 0.4, spentUsd: 0.4, heldUsd: 0 },
+        },
+        { at: 10, event: { ...result, status: "deferred" } },
+        {
+          at: 20,
+          event: { type: "model.spend", usd: 0.9, spentUsd: 0.9, heldUsd: 0 },
+        },
+        { at: 30, event: result },
+      ],
+    } as unknown as Tape
+    const played = playableEvents(tape).map(({ event }) => event)
+    const results = played.filter((event) => event.type === "result")
+    expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject({ totalCostUsd: 0.9 })
   })
 })
