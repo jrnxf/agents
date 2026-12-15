@@ -759,10 +759,11 @@ function tailCall(
 
 /**
  * The calls that a line of the model follows: in each section, the last call
- * that shows with no thought after it, when the next section has text. They
- * keep their lines for good (owner decision 2026-12-15), so the line under a
- * call never moves up when the next call shows. Only the calls with no text
- * after them fold.
+ * that shows, when the next section has text. A thought that starts the turn
+ * of that text is in the next section, so it does not count. A thought with
+ * text after the call in its own section does: then the call folds. The kept
+ * calls keep their lines for good (owner decision 2026-12-15), so the line
+ * under a call never moves up when the next call shows.
  */
 function callsBeforeText(
   sections: readonly OutlineSection[],

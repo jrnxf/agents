@@ -26,6 +26,11 @@ export type Frame = {
   pr: number | null
   /** The top of each answer text in the scrolled content, in page order. */
   texts: number[]
+  /**
+   * Each two visible call rows with no line of the model between them, in
+   * page order: "step 3, step 5".
+   */
+  pairs: string[]
 }
 
 /** One layout shift entry of the page. */
@@ -110,6 +115,22 @@ export function watchLiveStates(): void {
       }
     }
     rows.push(["transcript", words(other.join(" "))])
+    const pairs: string[] = []
+    let previous: string | null = null
+    for (const element of transcript?.querySelectorAll<HTMLElement>(
+      "[data-slot=step], [data-slot=turn-text]",
+    ) ?? []) {
+      if (!visible(element)) continue
+      if (element.dataset.slot === "turn-text") {
+        previous = null
+        continue
+      }
+      const key = `step ${element.dataset.step}`
+      if (previous !== null && previous !== key) {
+        pairs.push(`${previous}, ${key}`)
+      }
+      previous = key
+    }
     if (facts !== null) rows.push(["header", words(facts.textContent ?? "")])
     const cards = [
       ...document.querySelectorAll<HTMLElement>("[data-slot=approval-card]"),
@@ -161,6 +182,7 @@ export function watchLiveStates(): void {
           ? null
           : Math.round(card.getBoundingClientRect().top - top),
       texts,
+      pairs,
     }
   }
   const tick = (at: number) => {
@@ -176,6 +198,7 @@ export function watchLiveStates(): void {
         frame.folds,
         frame.pr,
         frame.texts,
+        frame.pairs,
       ])
       if (key !== last) {
         last = key
