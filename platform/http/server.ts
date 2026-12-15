@@ -377,6 +377,8 @@ const defaultStaticDir = resolve(import.meta.dir, "../../web/dist")
 
 const notFound = () => new HttpError(404, "not_found", "Not found.")
 
+const pageReadsTimeoutMs = 250
+
 export function startServer(options: ServerOptions): HttpServer {
   const { config, deps } = options
   const staticRoot = resolve(options.staticDir ?? defaultStaticDir)
@@ -391,13 +393,23 @@ export function startServer(options: ServerOptions): HttpServer {
   // The policy needs the bound port, which is known after `serve` returns.
   // `fetch` runs later, so it reads `policy` when a request arrives.
   let policy = guardPolicy(config, options.port ?? config.listenPort)
-  // A failed lookup must not fail the page: the app then makes its reads
-  // after the script, as it would with no header.
-  const readsOfPage = (pathname: string) =>
-    pageReads(deps, pathname).catch((error: unknown) => {
+  // A failed or slow lookup must not fail the page: the app then makes its
+  // reads after the script, as it would with no header. A lookup that takes
+  // over 250ms costs only the preload.
+  const readsOfPage = async (pathname: string): Promise<string[]> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<string[]>((resolve) => {
+      timer = setTimeout(() => resolve([]), pageReadsTimeoutMs)
+    })
+    try {
+      return await Promise.race([pageReads(deps, pathname), timeout])
+    } catch (error) {
       console.error("The reads of a page failed:", error)
       return []
-    })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   async function handle(
     request: Request,
