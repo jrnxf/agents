@@ -1153,13 +1153,21 @@ function ThoughtLine({ step }: { step: StreamStep }) {
     }
     measure()
     // The text inside grows as it streams, while the clamped box keeps its
-    // height, so the text is watched too.
+    // height, and the text can swap its elements as it ends, so the text is
+    // watched for each change. A resize watch on the first element missed
+    // the swap: the button came late, or never in a replay.
     const observer = new ResizeObserver(measure)
     observer.observe(element)
-    if (element.firstElementChild !== null) {
-      observer.observe(element.firstElementChild)
+    const text = new MutationObserver(measure)
+    text.observe(element, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    })
+    return () => {
+      observer.disconnect()
+      text.disconnect()
     }
-    return () => observer.disconnect()
   }, [])
   return (
     <div
