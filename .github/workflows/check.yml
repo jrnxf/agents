@@ -1,11 +1,24 @@
 # Checks every pull request and every push to main. This repository holds the
 # app only. An installer deploys their own project, which depends on the app.
+#
+# A change that touches only docs skips the run: no check reads these files
+# (oxfmt ignores *.md, and no test, build or pack step loads them). A change
+# that also touches another file runs as usual. No ruleset requires this
+# check, so a skipped run does not block a merge.
 name: Check
 
 on:
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
 
 # No job gets a permission it does not name.
 permissions: {}
