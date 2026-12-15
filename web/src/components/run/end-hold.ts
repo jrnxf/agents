@@ -49,7 +49,9 @@ export function useRowHold(run: ApiRun, view: RunStream): RunStream {
  * thinking. With no reply text, so does the call that gives the result, up
  * to the end (`useRowHold`): the result sentence of the row is the reply
  * then. Once the result call ran, a reply text ends the thinking, so
- * "Thinking" never shows beside a finished reply.
+ * "Thinking" never shows beside a finished reply. Nor does a wait right
+ * after a reply text: the next step starts 3ms to 14ms after a text in a
+ * replay of a real run, and a real thought comes as its own thinking step.
  *
  * The thought of the run starts when its work stops. A thinking step keeps
  * that time, so the count does not start again when the step opens. Nor
@@ -74,11 +76,15 @@ export function liveThinking(input: {
       (writesUnseen(s) || (s.toolName === RESULT_TOOL && !replied)),
   )
   const resulted = view.steps.some(
-    (s) => s.toolName === RESULT_TOOL && s.status !== "running",
+    (s) => s.toolName === RESULT_TOOL && s.status === "done" && !s.isError,
   )
+  const newest = view.steps.findLast((s) => s.parentToolUseId === null)
+  const afterReply = replied && newest?.kind === "text"
   return {
     thinking:
-      view.openStep === null ? !(resulted && replied) : writing !== undefined,
+      view.openStep === null
+        ? !afterReply && !(resulted && replied)
+        : writing !== undefined,
     thinkingSince: idleSince({
       ...view,
       steps: view.steps.filter((s) => s !== writing),

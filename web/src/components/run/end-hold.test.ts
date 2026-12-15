@@ -96,8 +96,13 @@ describe("thinking at the end of a run", () => {
       openedAt: 2_000,
       durationMs: 500,
     })
+    // Seen in a replay too: 900ms between the text and the result call
+    // showed "Thinking" for 133ms beside the reply.
+    expect(thinkingAt([bash, text], null)).toBe(false)
     expect(thinkingAt([bash, text, result("running", 2)], 3)).toBe(false)
     expect(thinkingAt([bash, text, result("done", 2)], null)).toBe(false)
+    // A failed result call gave no result, so the model works on.
+    expect(thinkingAt([bash, text, result("error", 2)], null)).toBe(true)
   })
 
   test("with no reply text, the result call is thinking until the end", () => {
