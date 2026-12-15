@@ -7,6 +7,7 @@ import { remember } from "../remember"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 import { createPullStates, pullReaderOf } from "../runs/pull-states"
 import { createSkillLists, type SkillLists } from "../runs/skills"
+import { compressJson, encodedSuffix, pickEncoding } from "./compress"
 import {
   checkRequest,
   guardPolicy,
@@ -321,6 +322,7 @@ async function isFile(path: string): Promise<boolean> {
 async function serveStatic(
   root: string,
   pathname: string,
+  acceptEncoding: string | null,
 ): Promise<Response | null> {
   let decoded: string
   try {
@@ -339,14 +341,28 @@ async function serveStatic(
   if (!(await isFile(path))) return null
 
   const immutable = isFileRequest && decoded.startsWith("/assets/")
-  return new Response(Bun.file(path), {
-    headers: {
-      // Vite puts a content hash in each file name under /assets/.
-      "Cache-Control": immutable
-        ? "public, max-age=31536000, immutable"
-        : "no-cache",
-    },
+  const headers = new Headers({
+    // Vite puts a content hash in each file name under /assets/.
+    "Cache-Control": immutable
+      ? "public, max-age=31536000, immutable"
+      : "no-cache",
   })
+  // The web build writes a .br and a .gz copy beside each file that
+  // compresses well (web/precompress.ts).
+  const encoding = pickEncoding(acceptEncoding)
+  if (encoding !== null) {
+    const encodedPath = `${path}${encodedSuffix[encoding]}`
+    if (await isFile(encodedPath)) {
+      headers.set("Content-Type", Bun.file(path).type)
+      headers.set("Content-Encoding", encoding)
+      headers.set("Vary", "Accept-Encoding")
+      return new Response(Bun.file(encodedPath), { headers })
+    }
+  }
+  if (await isFile(`${path}${encodedSuffix.gzip}`)) {
+    headers.set("Vary", "Accept-Encoding")
+  }
+  return new Response(Bun.file(path), { headers })
 }
 
 const defaultStaticDir = resolve(import.meta.dir, "../../web/dist")
@@ -420,7 +436,11 @@ export function startServer(options: ServerOptions): HttpServer {
       return errorResponse(notFound())
     }
     return (
-      (await serveStatic(staticRoot, url.pathname)) ?? errorResponse(notFound())
+      (await serveStatic(
+        staticRoot,
+        url.pathname,
+        request.headers.get("Accept-Encoding"),
+      )) ?? errorResponse(notFound())
     )
   }
 
@@ -438,7 +458,9 @@ export function startServer(options: ServerOptions): HttpServer {
     idleTimeout: 60,
     async fetch(request, bunServer) {
       try {
-        return withSecurityHeaders(await handle(request, bunServer))
+        return withSecurityHeaders(
+          await compressJson(request, await handle(request, bunServer)),
+        )
       } catch (error) {
         if (error instanceof HttpError) {
           return withSecurityHeaders(errorResponse(error))

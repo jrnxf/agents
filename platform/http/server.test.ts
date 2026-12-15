@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { brotliCompressSync, brotliDecompressSync } from "node:zlib"
 
 import { createDb, type Db } from "../db/pool"
 import { createExecutor, type Executor } from "../runs/executor"
@@ -50,6 +51,10 @@ beforeAll(async () => {
   await mkdir(join(staticDir, "assets"), { recursive: true })
   await writeFile(join(staticDir, "index.html"), "<!doctype html><p>app</p>")
   await writeFile(join(staticDir, "assets", "app-abc.js"), "console.log(1)")
+  await writeFile(
+    join(staticDir, "assets", "app-abc.js.br"),
+    brotliCompressSync("console.log(1)"),
+  )
   await writeFile(join(root, "secret.txt"), "secret")
   registry = await loadRegistry(
     join(import.meta.dir, "../../tests/fixtures/agents"),
@@ -78,6 +83,12 @@ beforeAll(async () => {
         method: "POST",
         path: "/api/empty",
         handler: () => json({ ok: true }),
+      },
+      {
+        method: "GET",
+        path: "/api/big",
+        handler: () =>
+          json({ items: Array.from({ length: 1000 }, (_, i) => i) }),
       },
       {
         method: "GET",
@@ -395,6 +406,43 @@ describe("UI files", () => {
     expect(response.status).toBe(200)
     expect(await response.text()).toBe("console.log(1)")
     expect(response.headers.get("cache-control")).toContain("immutable")
+  })
+
+  test("a script goes out compressed with its own type, and plain to a client that takes no br", async () => {
+    const url = `${base}/assets/app-abc.js`
+    const br = await fetch(url, {
+      headers: { "accept-encoding": "gzip, br" },
+      decompress: false,
+    })
+    expect(br.headers.get("content-encoding")).toBe("br")
+    // With nosniff, a browser refuses a script of any other type.
+    expect(br.headers.get("content-type")).toContain("javascript")
+    expect(br.headers.get("cache-control")).toContain("immutable")
+    expect(
+      brotliDecompressSync(new Uint8Array(await br.arrayBuffer())).toString(),
+    ).toBe("console.log(1)")
+
+    const plain = await fetch(url, {
+      headers: { "accept-encoding": "identity" },
+      decompress: false,
+    })
+    expect(plain.headers.get("content-encoding")).toBeNull()
+    expect(await plain.text()).toBe("console.log(1)")
+  })
+
+  test("a large JSON reply goes out compressed and reads back whole", async () => {
+    const response = await fetch(`${base}/api/big`, {
+      headers: { "accept-encoding": "br" },
+      decompress: false,
+    })
+    expect(response.headers.get("content-encoding")).toBe("br")
+    expect(response.headers.get("cache-control")).toBe("no-store")
+    const body = brotliDecompressSync(
+      new Uint8Array(await response.arrayBuffer()),
+    )
+    expect(JSON.parse(body.toString())).toEqual({
+      items: Array.from({ length: 1000 }, (_, i) => i),
+    })
   })
 
   test("index.html is not cached", async () => {
