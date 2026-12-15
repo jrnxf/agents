@@ -32,6 +32,7 @@ import {
 import { UsageNavLink } from "@/components/usage-ring"
 import { isShortcut } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
+import { appVersion } from "@/lib/version"
 
 const navRow =
   "group/nav flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-[0.8125rem] outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium"
@@ -221,6 +222,21 @@ function Sidebar({
         >
           <settingsScreen.icon className="size-4 text-muted-foreground" />
           {settingsScreen.label}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  data-slot="app-version"
+                  className="ml-auto font-mono text-xs font-normal text-muted-foreground/70 num group-hover/nav:text-muted-foreground"
+                />
+              }
+            >
+              v{appVersion}
+            </TooltipTrigger>
+            <TooltipContent side="top" align="end">
+              Running agents {appVersion}
+            </TooltipContent>
+          </Tooltip>
         </Link>
       </div>
     </div>

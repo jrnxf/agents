@@ -1,6 +1,7 @@
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { cn as cnTables } from "cn/vite"
+import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { defineConfig } from "vite"
 
@@ -8,8 +9,15 @@ import { defineConfig } from "vite"
 // SSE streams, so one proxy rule covers both.
 const service = `http://127.0.0.1:${process.env.LISTEN_PORT ?? "3000"}`
 
+// The package ships web/dist with the service, so the version of the build is
+// the version that runs.
+const { version } = JSON.parse(
+  readFileSync(resolve(import.meta.dirname, "../package.json"), "utf8"),
+) as { version: string }
+
 export default defineConfig({
   root: import.meta.dirname,
+  define: { AGENTS_VERSION: JSON.stringify(version) },
   plugins: [
     // Writes the merge tables of cn from the theme. All class groups stay,
     // so the tables change only with the theme, not with the sources.
