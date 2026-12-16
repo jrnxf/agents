@@ -29,10 +29,11 @@ export const overviewGutter = "px-6"
 export const overviewBody = "min-h-0 flex-1 overflow-y-auto"
 
 /**
- * One column, as wide as two Fleet tiles need: the ticket questions, the
- * Fleet, the numbers of this day and the Known issues line.
+ * One column that fills the main area, as in the app shape mock: the ticket
+ * questions, the Fleet, the numbers of this day and the Known issues line.
+ * The cap of the old Home keeps a line readable on a very wide window.
  */
-export const overviewColumn = "grid max-w-[40rem] gap-y-8 pt-6 pb-10"
+export const overviewColumn = "grid max-w-[94rem] gap-y-8 pt-6 pb-10"
 
 /** The guide to an agent file, in the repository of the app. */
 export const agentsGuideUrl =
