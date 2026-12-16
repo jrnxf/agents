@@ -260,3 +260,31 @@ test("an earlier run that could not load shows a line in its place, and a remove
     "user: Also fix the checkout test",
   ])
 })
+
+// Bug: a follow-up made the reply of its run an earlier run of the chat, and
+// the work line of that reply went down ("Worked for 9s" to "Worked for 8s").
+// The run page counts the first turn from the start of the row, and the
+// earlier run counted it from the start of its stream, which comes later.
+test("an earlier run counts its work from the start of its row, as the run page does", () => {
+  const rowStart = Date.parse(first.startedAt ?? "")
+  const end = Date.parse(first.endedAt ?? "")
+  const view: RunView = {
+    ...ended([step(1, { openedAt: rowStart + 3_000 })]),
+    startedAt: rowStart + 3_000,
+    endedAt: end,
+  }
+  const retryView: RunView = { ...initialRunView(), state: "running" }
+  const parts = chatParts(
+    new Map([["run-4", { run: first, view }]]),
+    {
+      run: retry,
+      items: buildTranscript({ run: retry, view: retryView, now }),
+      steps: retryView.steps,
+    },
+    now,
+  )
+  const turn = parts.get("run-4")?.items.find((item) => item.type === "turn")
+  expect(turn?.type === "turn" ? turn.turn.durationMs : null).toBe(
+    end - rowStart,
+  )
+})
