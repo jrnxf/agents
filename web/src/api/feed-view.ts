@@ -23,10 +23,12 @@ import type {
   ApiThreadEntry,
   ApiThreadGroup,
   ApiThreadGroupBy,
+  ApiThreadNeed,
   ApiThreadOrder,
   ApiThreadPullRequest,
   ApiThreadStatus,
   ApiThreadView,
+  ApiThreadWhere,
 } from "@platform/http/api-types"
 
 export type ThreadItem = {
@@ -52,6 +54,10 @@ export type ThreadItem = {
   /** The time of the runs that ended, in ms. A live run adds its own time. */
   endedMs: number
   needsYou: boolean
+  /** Why the thread needs the owner, from the service. Null when it does not. */
+  need: ApiThreadNeed | null
+  /** The repository and branch of the thread, or its agent and trigger. */
+  where: ApiThreadWhere
   pullRequest: ApiThreadPullRequest | null
   /** Why the newest run waits in the queue. Null when it is not queued. */
   queuedReason: string | null
@@ -95,6 +101,8 @@ export function toThreadItem(
     cost: formatCost(thread.costUsd),
     endedMs: thread.endedMs,
     needsYou: thread.needsYou,
+    need: thread.need,
+    where: thread.where,
     pullRequest: thread.pullRequest,
     queuedReason: thread.queuedReason,
   }

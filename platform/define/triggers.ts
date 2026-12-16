@@ -40,7 +40,23 @@ export type GroupedInput = Readonly<{
    * it, from the issue of the event.
    */
   repository?: string
+  /** What the run is about, for the thread list. `withGroupKey` sets it. */
+  subject?: RunSubject
 }>
+
+/**
+ * What a webhook run is about: a repository, and its branch or pull request
+ * when the event names one. The thread list shows it in place of a
+ * workspace. It is a label only: the run gets no repository from it.
+ */
+export type RunSubject = Readonly<{
+  /** As `owner/name`. */
+  repository: string
+  branch?: string
+  pullRequest?: number
+}>
+
+const maxBranchLength = 255
 
 const maxGroupKeyLength = 500
 
@@ -48,11 +64,13 @@ const maxGroupKeyLength = 500
  * For `select`: the input of a run, with a group key. Two runs of one agent with
  * the same key never run at one time: the later one waits in the queue until the
  * earlier one ends. The key holds 1 to 500 characters, for example
- * `acme/shop:main`.
+ * `acme/shop:main`. The subject names the repository, and the branch or the
+ * pull request, of the event, so the thread list can show them.
  */
 export function withGroupKey(
   input: Exclude<Json, null>,
   groupKey: string,
+  options: { subject?: RunSubject } = {},
 ): GroupedInput {
   if (
     groupKey === "" ||
@@ -64,7 +82,40 @@ export function withGroupKey(
       `A group key must hold 1 to ${maxGroupKeyLength} characters and no NUL.`,
     )
   }
-  return Object.freeze({ [groupedMark]: true as const, input, groupKey })
+  const { subject } = options
+  if (subject !== undefined) checkSubject(subject)
+  return Object.freeze({
+    [groupedMark]: true as const,
+    input,
+    groupKey,
+    ...(subject === undefined
+      ? {}
+      : { subject: Object.freeze({ ...subject }) }),
+  })
+}
+
+function checkSubject(subject: RunSubject): void {
+  if (!repositoryPattern.test(subject.repository)) {
+    throw new Error("The repository of a subject must be owner/name.")
+  }
+  const { branch, pullRequest } = subject
+  if (
+    branch !== undefined &&
+    (branch === "" ||
+      branch.length > maxBranchLength ||
+      // A text column of Postgres takes no NUL.
+      branch.includes("\0"))
+  ) {
+    throw new Error(
+      `The branch of a subject must hold 1 to ${maxBranchLength} characters and no NUL.`,
+    )
+  }
+  if (
+    pullRequest !== undefined &&
+    (!Number.isSafeInteger(pullRequest) || pullRequest < 1)
+  ) {
+    throw new Error("The pull request of a subject must be a whole number.")
+  }
 }
 
 export function isGroupedInput(value: unknown): value is GroupedInput {

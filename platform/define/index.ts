@@ -96,6 +96,7 @@ export {
   type ManualTrigger,
   type ReminderOptions,
   type ReminderTrigger,
+  type RunSubject,
   type ScheduleOptions,
   type ScheduleTrigger,
   type TicketsOptions,

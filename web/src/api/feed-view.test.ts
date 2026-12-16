@@ -91,6 +91,8 @@ function thread(
     costUsd: 0.1,
     endedMs: 120_000,
     needsYou: false,
+    need: null,
+    where: { kind: "agent", agentId: "echo", trigger: "manual" },
     pullRequest: null,
     queuedReason: null,
     ...rest,

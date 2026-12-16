@@ -10,6 +10,7 @@ import {
   desc,
   eq,
   inArray,
+  min,
   notInArray,
   sql,
   sum,
@@ -19,7 +20,7 @@ import { alias } from "drizzle-orm/pg-core"
 
 import { HANDOFF_OFFER_DAYS } from "../runs/handoff-offer"
 import { run, type Db, type Orm } from "./pool"
-import { runs, threadViews, workspaces } from "./schema"
+import { approvals, runs, threadViews, workspaces } from "./schema"
 
 import type { RunState } from "../runs/lifecycle"
 import type { TriggerKind } from "./runs"
@@ -80,6 +81,37 @@ export type ThreadQuery = {
  */
 export type ThreadCursor = { group: string; ms: number; chain: string }
 
+/**
+ * Why a thread needs the owner. `answer`: its newest run waits. `failed`:
+ * its newest run failed after the owner last opened the thread. `offer`: a
+ * run of it has an open handoff offer. The first that holds wins, so the
+ * word follows the newest run: a failure after an offer reads "Failed".
+ */
+export type ThreadNeedKind = "answer" | "failed" | "offer"
+
+export type ThreadNeed = {
+  kind: ThreadNeedKind
+  /** When the need began: the first open question, the failure, the offer. */
+  since: Date
+  /** The run with the open offer, for an `offer` need. */
+  offer: { runId: string; agentId: string } | null
+}
+
+/**
+ * Where a thread works: the repository with its branch or pull request,
+ * from a workspace, the subject of a webhook run, or the repository that a
+ * run asked for. A thread with none names its agent and how its first run
+ * started.
+ */
+export type ThreadWhere =
+  | {
+      kind: "repository"
+      repository: string
+      branch: string | null
+      pullRequest: number | null
+    }
+  | { kind: "agent"; agentId: string; trigger: TriggerKind }
+
 export type ThreadRow = {
   /** The id of the first run, which names the thread. */
   chain: string
@@ -96,6 +128,9 @@ export type ThreadRow = {
   /** The time of each run that ended, from its start to its end. */
   endedMs: number
   needsYou: boolean
+  /** Null when the thread does not need the owner. */
+  need: ThreadNeed | null
+  where: ThreadWhere
   /** The newest pull request that a run of the thread opened. */
   pullRequest: { repository: string; number: number; branch: string } | null
 }
@@ -155,30 +190,44 @@ const taker = alias(runs, "taker")
 const offerDays = sql.raw(String(Math.trunc(HANDOFF_OFFER_DAYS)))
 
 /**
- * A run of the thread has an open handoff offer: it passed with an offer
- * that no run took, the owner did not dismiss it, and it is not old
- * (findings spec 5.9). The same rule as `listOfferRuns`.
+ * The run has an open handoff offer: it passed with an offer that no run
+ * took, the owner did not dismiss it, and it is not old (findings spec
+ * 5.9). The same rule as `listOfferRuns`.
  */
+function openOfferWhere(run: typeof runs | typeof offer): SQL<boolean> {
+  return sql<boolean>`(${run.state} = 'succeeded'
+      AND ${run.handoffTask} IS NOT NULL
+      AND ${run.handoffDismissedAt} IS NULL
+      AND ${run.endedAt} >= now() - make_interval(days => ${offerDays})
+      AND NOT EXISTS (
+        SELECT 1 FROM ${runs} AS ${taker} WHERE ${taker.handoffFrom} = ${run.id}
+      ))`
+}
+
+/** A run of the thread has an open handoff offer. */
 function hasOpenOfferOf(newest: Newest): SQL<boolean> {
   return sql<boolean>`EXISTS (
     SELECT 1 FROM ${runs} AS ${offer}
-    WHERE ${offer.chain} = ${newest.chain}
-      AND ${offer.state} = 'succeeded'
-      AND ${offer.handoffTask} IS NOT NULL
-      AND ${offer.handoffDismissedAt} IS NULL
-      AND ${offer.endedAt} >= now() - make_interval(days => ${offerDays})
-      AND NOT EXISTS (
-        SELECT 1 FROM ${runs} AS ${taker} WHERE ${taker.handoffFrom} = ${offer.id}
-      )
+    WHERE ${offer.chain} = ${newest.chain} AND ${openOfferWhere(offer)}
   )`
 }
 
 /**
- * The thread needs the owner: its newest run waits, or failed after the
- * owner last opened the thread, or a run of it has an open handoff offer.
+ * Why the thread needs the owner, or null (`ThreadNeedKind`). Every read
+ * of "needs you" goes through this one rule, so the rows, the word of each
+ * row and the counts agree.
  */
+function needKindOf(newest: Newest): SQL<ThreadNeedKind | null> {
+  return sql<ThreadNeedKind | null>`(CASE
+    WHEN ${newest.state} = 'waiting' THEN 'answer'
+    WHEN ${newest.state} = 'failed' AND (${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${newest.endedAt}) THEN 'failed'
+    WHEN ${hasOpenOfferOf(newest)} THEN 'offer'
+  END)`
+}
+
+/** The thread needs the owner. */
 function needsYouOf(newest: Newest): SQL<boolean> {
-  return sql<boolean>`(${newest.state} = 'waiting' OR (${newest.state} = 'failed' AND (${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${newest.endedAt})) OR ${hasOpenOfferOf(newest)})`
+  return sql<boolean>`(${needKindOf(newest)} IS NOT NULL)`
 }
 
 function hasPullRequestOf(newest: Newest): SQL<boolean> {
@@ -313,7 +362,10 @@ function threadsQuery(
         newest: newest.id,
         title: root.title,
         group: groupOf(newest, query),
-        needsYou: needsYouOf(newest).mapWith(Boolean),
+        need: needKindOf(newest),
+        newestEndedAt: newest.endedAt,
+        agentId: root.agentId,
+        trigger: root.triggerKind,
         ms: sql<number>`(extract(epoch FROM ${stampOf(newest)}) * 1000)::bigint`.mapWith(
           Number,
         ),
@@ -330,7 +382,10 @@ type PageRow = {
   newest: string
   title: string
   group: string
-  needsYou: boolean
+  need: ThreadNeedKind | null
+  newestEndedAt: Date | null
+  agentId: string
+  trigger: string
   ms: number
 }
 
@@ -376,9 +431,19 @@ async function withSums(db: Db, rows: readonly PageRow[]) {
   )
   const sumOf = new Map(sums.map((row) => [row.chain, row]))
   const pullOf = new Map(pulls.map((row) => [row.chain, row]))
+  const needOf = await needsOf(db, rows)
+  const whereOf = await wheresOf(db, chains)
   return rows.map((row): ThreadRow => {
     const found = sumOf.get(row.chain)
     const pull = pullOf.get(row.chain)
+    const pullRequest =
+      pull === undefined || pull.repository === null || pull.number === null
+        ? null
+        : {
+            repository: pull.repository,
+            number: pull.number,
+            branch: pull.branch,
+          }
     return {
       chain: row.chain,
       group: row.group,
@@ -388,17 +453,218 @@ async function withSums(db: Db, rows: readonly PageRow[]) {
       runs: found?.runs ?? 1,
       costUsd: found?.costUsd ?? 0,
       endedMs: Math.round(found?.endedMs ?? 0),
-      needsYou: row.needsYou,
-      pullRequest:
-        pull === undefined || pull.repository === null || pull.number === null
-          ? null
-          : {
-              repository: pull.repository,
-              number: pull.number,
-              branch: pull.branch,
-            },
+      needsYou: row.need !== null,
+      need: needOf.get(row.chain) ?? null,
+      where: whereOfThread(row, pullRequest, whereOf.get(row.chain)),
+      pullRequest,
     }
   })
+}
+
+/**
+ * The need of each row that has one: when it began and, for an offer, the
+ * run that offers it. A wait begins at its first open question.
+ */
+async function needsOf(
+  db: Db,
+  rows: readonly PageRow[],
+): Promise<Map<string, ThreadNeed>> {
+  const waiting = rows.flatMap((row) =>
+    row.need === "answer" ? [row.newest] : [],
+  )
+  const offering = rows.flatMap((row) =>
+    row.need === "offer" ? [row.chain] : [],
+  )
+  const asks =
+    waiting.length === 0
+      ? []
+      : await run(
+          db.orm
+            .select({ runId: approvals.runId, since: min(approvals.createdAt) })
+            .from(approvals)
+            .where(
+              and(
+                inArray(approvals.runId, waiting),
+                eq(approvals.state, "pending"),
+              ),
+            )
+            .groupBy(approvals.runId),
+        )
+  // The newest open offer of each thread.
+  const offers =
+    offering.length === 0
+      ? []
+      : await run(
+          db.orm
+            .selectDistinctOn([runs.chain], {
+              chain: runs.chain,
+              runId: runs.id,
+              agentId: runs.agentId,
+              endedAt: runs.endedAt,
+            })
+            .from(runs)
+            .where(and(inArray(runs.chain, offering), openOfferWhere(runs)))
+            .orderBy(runs.chain, desc(runs.endedAt), desc(runs.number)),
+        )
+  const askOf = new Map(asks.map((row) => [row.runId, row.since]))
+  const offerOf = new Map(offers.map((row) => [row.chain, row]))
+  const needs = new Map<string, ThreadNeed>()
+  for (const row of rows) {
+    const placed = new Date(row.ms)
+    switch (row.need) {
+      case null:
+        break
+      case "answer":
+        needs.set(row.chain, {
+          kind: "answer",
+          since: askOf.get(row.newest) ?? placed,
+          offer: null,
+        })
+        break
+      case "failed":
+        needs.set(row.chain, {
+          kind: "failed",
+          since: row.newestEndedAt ?? placed,
+          offer: null,
+        })
+        break
+      case "offer": {
+        const found = offerOf.get(row.chain)
+        needs.set(row.chain, {
+          kind: "offer",
+          since: found?.endedAt ?? placed,
+          offer:
+            found === undefined
+              ? null
+              : { runId: found.runId, agentId: found.agentId },
+        })
+        break
+      }
+    }
+  }
+  return needs
+}
+
+type FoundWhere = {
+  workspace?: { repository: string; branch: string }
+  run?: {
+    repository: string
+    branch: string | null
+    pullRequest: number | null
+  }
+}
+
+/**
+ * The newest repository that each thread names: of a workspace, and of a
+ * run (its webhook subject, the repository it asked for, or the one of its
+ * handoff offer).
+ */
+async function wheresOf(
+  db: Db,
+  chains: readonly string[],
+): Promise<Map<string, FoundWhere>> {
+  const spaces = await run(
+    db.orm
+      .selectDistinctOn([runs.chain], {
+        chain: runs.chain,
+        repository: workspaces.repository,
+        branch: workspaces.branch,
+      })
+      .from(workspaces)
+      .innerJoin(runs, eq(runs.id, workspaces.runId))
+      .where(
+        and(
+          inArray(runs.chain, [...chains]),
+          sql`${workspaces.repository} IS NOT NULL`,
+        ),
+      )
+      .orderBy(runs.chain, desc(runs.createdAt), desc(runs.number)),
+  )
+  const named = await run(
+    db.orm
+      .selectDistinctOn([runs.chain], {
+        chain: runs.chain,
+        subjectRepository: runs.subjectRepository,
+        subjectBranch: runs.subjectBranch,
+        subjectPullRequest: runs.subjectPullRequest,
+        repository: runs.repository,
+        handoffRepository: runs.handoffRepository,
+      })
+      .from(runs)
+      .where(
+        and(
+          inArray(runs.chain, [...chains]),
+          sql`coalesce(${runs.subjectRepository}, ${runs.repository}, ${runs.handoffRepository}) IS NOT NULL`,
+        ),
+      )
+      .orderBy(runs.chain, desc(runs.createdAt), desc(runs.number)),
+  )
+  const found = new Map<string, FoundWhere>()
+  for (const row of spaces) {
+    if (row.repository === null) continue
+    found.set(row.chain, {
+      workspace: { repository: row.repository, branch: row.branch },
+    })
+  }
+  for (const row of named) {
+    const subject =
+      row.subjectRepository === null
+        ? null
+        : {
+            repository: row.subjectRepository,
+            branch: row.subjectBranch,
+            pullRequest: row.subjectPullRequest,
+          }
+    const repository = row.repository ?? row.handoffRepository
+    const value =
+      subject ??
+      (repository === null
+        ? null
+        : { repository, branch: null, pullRequest: null })
+    if (value === null) continue
+    found.set(row.chain, { ...found.get(row.chain), run: value })
+  }
+  return found
+}
+
+/**
+ * Where the thread works. A pull request names its branch too, so it wins,
+ * and a pull request that a webhook select named comes next. A workspace
+ * comes next, as it holds the branch of the work. A run that names a
+ * repository with no workspace comes last.
+ */
+function whereOfThread(
+  row: PageRow,
+  pull: ThreadRow["pullRequest"],
+  found: FoundWhere | undefined,
+): ThreadWhere {
+  if (pull !== null) {
+    return {
+      kind: "repository",
+      repository: pull.repository,
+      branch: pull.branch,
+      pullRequest: pull.number,
+    }
+  }
+  // A pull request that a webhook select named wins over the workspace: the
+  // branch of the workspace is the work branch, not the one of that PR.
+  if (found?.run !== undefined && found.run.pullRequest !== null) {
+    return { kind: "repository", ...found.run }
+  }
+  if (found?.workspace !== undefined) {
+    return {
+      kind: "repository",
+      repository: found.workspace.repository,
+      branch: found.workspace.branch,
+      pullRequest: null,
+    }
+  }
+  if (found?.run !== undefined) return { kind: "repository", ...found.run }
+  return {
+    kind: "agent",
+    agentId: row.agentId,
+    trigger: row.trigger as TriggerKind,
+  }
 }
 
 function checkLimit(limit: number) {

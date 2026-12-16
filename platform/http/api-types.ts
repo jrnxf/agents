@@ -878,6 +878,34 @@ export type ApiThreadPullRequest = ApiPullRequest & {
   state: "open" | "closed" | "merged" | null
 }
 
+// Why a thread needs the owner. `answer`: its newest run waits. `failed`:
+// its newest run failed after the owner last opened the thread. `offer`: a
+// run of it has an open handoff offer. The first that holds wins. `since` is
+// when the need began. `offer` names the run that offers, and from the agent
+// of that run the label of its button and the agent that takes the handoff
+// (each null when the agent is gone).
+export type ApiThreadNeed = {
+  kind: "answer" | "failed" | "offer"
+  since: string
+  offer: {
+    runId: string
+    label: string | null
+    agentId: string | null
+  } | null
+}
+
+// Where a thread works: a repository, with its branch or pull request when
+// a run names one. A thread with no repository names the agent and the
+// trigger of its first run.
+export type ApiThreadWhere =
+  | {
+      kind: "repository"
+      repository: string
+      branch: string | null
+      pullRequest: number | null
+    }
+  | { kind: "agent"; agentId: string; trigger: ApiTriggerKind }
+
 export type ApiThread = {
   // The id of the first run. The thread page is /threads/<chain>.
   chain: string
@@ -894,6 +922,9 @@ export type ApiThread = {
   // adds the newest run while it has not ended.
   endedMs: number
   needsYou: boolean
+  // Null when the thread does not need the owner.
+  need: ApiThreadNeed | null
+  where: ApiThreadWhere
   pullRequest: ApiThreadPullRequest | null
   // Why the newest run waits in the queue. Null when it is not queued.
   queuedReason: string | null

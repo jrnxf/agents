@@ -324,6 +324,9 @@ export const runs = pgTable("runs", {
   failureFacts: jsonb("failure_facts"),
   modelPickId: uuid("model_pick_id"),
   maxUsd: numeric("max_usd", { precision: 14, scale: 6, mode: "number" }),
+  subjectRepository: text("subject_repository"),
+  subjectBranch: text("subject_branch"),
+  subjectPullRequest: integer("subject_pull_request"),
 })
 
 export const modelPicks = pgTable("model_picks", {
