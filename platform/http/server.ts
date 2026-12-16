@@ -7,12 +7,14 @@ import { remember } from "../remember"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 import { createPullStates, pullReaderOf } from "../runs/pull-states"
 import { createSkillLists, type SkillLists } from "../runs/skills"
+import { compressJson, encodedSuffix, pickEncoding } from "./compress"
 import {
   checkRequest,
   guardPolicy,
   provenByRunsToken,
   provenByTicketToken,
 } from "./guards"
+import { pageReads, preloadHeader } from "./page-reads"
 import {
   errorResponse,
   HttpError,
@@ -321,6 +323,8 @@ async function isFile(path: string): Promise<boolean> {
 async function serveStatic(
   root: string,
   pathname: string,
+  acceptEncoding: string | null,
+  reads: (pathname: string) => Promise<string[]>,
 ): Promise<Response | null> {
   let decoded: string
   try {
@@ -339,19 +343,41 @@ async function serveStatic(
   if (!(await isFile(path))) return null
 
   const immutable = isFileRequest && decoded.startsWith("/assets/")
-  return new Response(Bun.file(path), {
-    headers: {
-      // Vite puts a content hash in each file name under /assets/.
-      "Cache-Control": immutable
-        ? "public, max-age=31536000, immutable"
-        : "no-cache",
-    },
+  const headers = new Headers({
+    // Vite puts a content hash in each file name under /assets/.
+    "Cache-Control": immutable
+      ? "public, max-age=31536000, immutable"
+      : "no-cache",
   })
+  // A page names the API reads that it makes on load, so the browser starts
+  // them with the script (platform/http/page-reads.ts).
+  if (!isFileRequest) {
+    const urls = await reads(pathname)
+    if (urls.length > 0) headers.set("Link", preloadHeader(urls))
+  }
+  // The web build writes a .br and a .gz copy beside each file that
+  // compresses well (web/precompress.ts).
+  const encoding = pickEncoding(acceptEncoding)
+  if (encoding !== null) {
+    const encodedPath = `${path}${encodedSuffix[encoding]}`
+    if (await isFile(encodedPath)) {
+      headers.set("Content-Type", Bun.file(path).type)
+      headers.set("Content-Encoding", encoding)
+      headers.set("Vary", "Accept-Encoding")
+      return new Response(Bun.file(encodedPath), { headers })
+    }
+  }
+  if (await isFile(`${path}${encodedSuffix.gzip}`)) {
+    headers.set("Vary", "Accept-Encoding")
+  }
+  return new Response(Bun.file(path), { headers })
 }
 
 const defaultStaticDir = resolve(import.meta.dir, "../../web/dist")
 
 const notFound = () => new HttpError(404, "not_found", "Not found.")
+
+const pageReadsTimeoutMs = 250
 
 export function startServer(options: ServerOptions): HttpServer {
   const { config, deps } = options
@@ -367,6 +393,23 @@ export function startServer(options: ServerOptions): HttpServer {
   // The policy needs the bound port, which is known after `serve` returns.
   // `fetch` runs later, so it reads `policy` when a request arrives.
   let policy = guardPolicy(config, options.port ?? config.listenPort)
+  // A failed or slow lookup must not fail the page: the app then makes its
+  // reads after the script, as it would with no header. A lookup that takes
+  // over 250ms costs only the preload.
+  const readsOfPage = async (pathname: string): Promise<string[]> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<string[]>((resolve) => {
+      timer = setTimeout(() => resolve([]), pageReadsTimeoutMs)
+    })
+    try {
+      return await Promise.race([pageReads(deps, pathname), timeout])
+    } catch (error) {
+      console.error("The reads of a page failed:", error)
+      return []
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   async function handle(
     request: Request,
@@ -420,7 +463,12 @@ export function startServer(options: ServerOptions): HttpServer {
       return errorResponse(notFound())
     }
     return (
-      (await serveStatic(staticRoot, url.pathname)) ?? errorResponse(notFound())
+      (await serveStatic(
+        staticRoot,
+        url.pathname,
+        request.headers.get("Accept-Encoding"),
+        readsOfPage,
+      )) ?? errorResponse(notFound())
     )
   }
 
@@ -438,7 +486,9 @@ export function startServer(options: ServerOptions): HttpServer {
     idleTimeout: 60,
     async fetch(request, bunServer) {
       try {
-        return withSecurityHeaders(await handle(request, bunServer))
+        return withSecurityHeaders(
+          await compressJson(request, await handle(request, bunServer)),
+        )
       } catch (error) {
         if (error instanceof HttpError) {
           return withSecurityHeaders(errorResponse(error))

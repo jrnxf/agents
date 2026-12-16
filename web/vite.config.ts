@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { defineConfig, type ProxyOptions } from "vite"
 
+import { precompress } from "./precompress"
+
 // The service listens here by default. `/api` carries the JSON routes and the
 // SSE streams, so one proxy rule covers both.
 const local = `http://127.0.0.1:${process.env.LISTEN_PORT ?? "3000"}`
@@ -44,6 +46,7 @@ export default defineConfig({
     cnTables({ full: true, css: "src/index.css", out: "src/lib/cn-tables.ts" }),
     react(),
     tailwindcss(),
+    precompress(),
   ],
   resolve: {
     alias: {
