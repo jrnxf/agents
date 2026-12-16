@@ -210,8 +210,10 @@ function NeedsYouRow({
           )}
         >
           {reason.kind === "offer" ? (
+            // An offer waits for the owner, so its dot has the color of a
+            // wait, as the words beside it do.
             <span className="flex size-3 shrink-0 items-center justify-center">
-              <Dot kind="solid" className="size-2" />
+              <Dot kind="warn" className="size-2" />
             </span>
           ) : (
             <StatusIcon
@@ -219,7 +221,9 @@ function NeedsYouRow({
               className="size-3"
             />
           )}
-          <span className="shrink-0 font-medium">
+          {/* The words give way first, so the agent tag stays whole up to
+              its cap. */}
+          <span className="min-w-0 truncate font-medium">
             {offer === undefined
               ? reasonWords[reason.kind]
               : `Offers ${offer.offer.handoff.label}`}
@@ -227,7 +231,7 @@ function NeedsYouRow({
           <AgentTag
             agent={item.agent}
             hue={item.agentHue}
-            className="ml-auto font-normal"
+            className="ml-auto max-w-28 shrink-0 font-normal"
           />
         </span>
       </Link>
