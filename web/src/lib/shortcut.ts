@@ -1,5 +1,5 @@
 // The checks of a one-key shortcut, such as N for a new run and F for the
-// filter menu of the feed.
+// filter menu of the feed, and the two-key chord G then D.
 
 /** True when a key press belongs to a field, so it is text and not a command. */
 export function isTextTarget(target: EventTarget | null): boolean {
@@ -17,13 +17,39 @@ export const openLayer =
   "[role=dialog],[role=alertdialog],[role=menu],[role=listbox]"
 
 /**
- * True when a plain key press is a shortcut: no modifier, not from a field,
- * and no open layer takes the keys.
+ * The key of a plain key press that is a shortcut, in lower case: no
+ * modifier, not from a field, and no open layer takes the keys. Else null.
  */
+export function shortcutKey(event: KeyboardEvent): string | null {
+  if (event.defaultPrevented || event.repeat) return null
+  if (event.metaKey || event.ctrlKey || event.altKey) return null
+  if (isTextTarget(event.target)) return null
+  if (document.querySelector(openLayer) !== null) return null
+  return event.key.toLowerCase()
+}
+
+/** True when a plain key press is the shortcut `key`. */
 export function isShortcut(event: KeyboardEvent, key: string): boolean {
-  if (event.defaultPrevented || event.repeat) return false
-  if (event.key.toLowerCase() !== key) return false
-  if (event.metaKey || event.ctrlKey || event.altKey) return false
-  if (isTextTarget(event.target)) return false
-  return document.querySelector(openLayer) === null
+  return shortcutKey(event) === key
+}
+
+/** The time of the second key of a chord after the first (app shape spec 6.8). */
+export const chordMs = 1000
+
+/**
+ * Follows a two-key chord, such as G then D. Give it each key press, with the
+ * key from `shortcutKey` (null for a press that is no shortcut) and the time
+ * of the press in milliseconds. The first key alone does nothing. Any other
+ * press cancels the chord, and that key keeps its own meaning.
+ */
+export function chord(first: string, second: string, withinMs = chordMs) {
+  let since: number | null = null
+  return {
+    /** True when this press ends the chord. */
+    press(key: string | null, at: number): boolean {
+      const started = since
+      since = key === first ? at : null
+      return key === second && started !== null && at - started <= withinMs
+    },
+  }
 }

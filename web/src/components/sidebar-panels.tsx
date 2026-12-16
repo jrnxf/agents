@@ -480,7 +480,7 @@ export function SwapRow({
   questions: number
   /** The live runs in the state `running` (app shape spec 6.5). */
   running: number
-  onSwap: (to: SidebarView) => void
+  onSwap: (to: SidebarView, options: { still: boolean }) => void
 }) {
   const row = React.useRef<HTMLDivElement>(null)
   // A swap from the keyboard makes the focused label inert, so the focus
@@ -500,6 +500,7 @@ export function SwapRow({
       href={hrefs[to]}
       data-slot="swap-row"
       data-to={to}
+      aria-keyshortcuts="G D"
       inert={view === to}
       onClick={(event) => {
         // A modified or middle click opens a new tab, as a link does.
@@ -513,7 +514,9 @@ export function SwapRow({
           return
         event.preventDefault()
         refocus.current = document.activeElement === event.currentTarget
-        onSwap(to)
+        // A click from Enter has no detail. A key that the owner repeats has
+        // no motion, as G then D.
+        onSwap(to, { still: event.detail === 0 })
       }}
       className={cn(navRow, "absolute inset-0", view === to && "opacity-0")}
     >
