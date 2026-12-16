@@ -37,6 +37,8 @@ export type ThreadItem = {
   key: string
   title: string
   agent: string
+  /** The hue of the agent tag, from 0 to 359. */
+  agentHue: number
   /** Calendar day, YYYY-MM-DD, of the newest run, in the zone of the browser. */
   day: string
   /** The place of the thread in the feed: the creation of its newest run. */
@@ -84,6 +86,7 @@ export function toThreadItem(
     key: thread.chain,
     title: thread.title,
     agent: run.agentId,
+    agentHue: thread.agentHue,
     day: localDay(new Date(run.createdAt)),
     at: Date.parse(run.createdAt),
     lastAt: run.endedAt ?? run.startedAt ?? run.createdAt,

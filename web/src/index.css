@@ -296,6 +296,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The colored tag of an agent (app shape issue 08). The element sets
+   --agent-hue, from 0 to 359. Light and dark keep the same hue, at a
+   lightness that reads on the sidebar. */
+@utility agent-tag {
+  /* The 11px of the other meta text of the sidebar. */
+  font-size: 0.6875rem;
+  background: oklch(0.92 0.05 var(--agent-hue));
+  color: oklch(0.45 0.12 var(--agent-hue));
+  &:where(.dark, .dark *) {
+    background: oklch(0.32 0.06 var(--agent-hue));
+    color: oklch(0.82 0.1 var(--agent-hue));
+  }
+}
+
 /* Fades both scroll axes of one element. shadcn's scroll-fade-x and
    scroll-fade-y each set mask-image and animation, so on one element only
    one of them takes effect. This utility sets both gradients as two mask

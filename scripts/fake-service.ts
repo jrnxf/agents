@@ -20,6 +20,7 @@
 //   that ends with no valid result.
 // - `pr-agent` opens a pull request with its first run. A follow-up of that
 //   run plays a plain text answer.
+// - `handoff-agent` passes with a result that offers a handoff to pr-agent.
 // - `echo` with the input "live-run" plays a coding run with the spend lines
 //   of its model proxy (tests/fixtures/sdk/live-run.jsonl).
 // - `echo` with the input "tape" plays the tape of the options, the events
@@ -244,6 +245,20 @@ async function writePrAgent(dir: string): Promise<void> {
   )
 }
 
+// The run of handoff-agent: the structured-output recording, with a handoff
+// task in its result.
+const handoffOffer = "handoff-offer"
+
+async function writeHandoffOffer(dir: string): Promise<void> {
+  const text = await readFile(join(dir, "structured-output.jsonl"), "utf8")
+  const offered = swap(
+    text,
+    '"label":"Sea weather"}',
+    '"label":"Sea weather","handoff":{"task":"Open a pull request for the fix."}}',
+  )
+  await writeFile(join(dir, `${handoffOffer}.jsonl`), offered)
+}
+
 // The input of an ask-agent run that starts only when a test says so: when
 // the file at gatePath exists. So the page can follow the run stream before
 // the first event, and see each event live.
@@ -328,6 +343,7 @@ function fixtureRunner(
   const failingRetry = play("notes-plan", ["echo-read"])
   const failingNoResult = play(noResult)
   const prRun = play(prOpen, [prFollowUp], true)
+  const handoffRun = play(handoffOffer)
   const askTwo = play("ask-two.start", [twoApproved])
   const askApproved = play("defer-allow.start", ["defer-allow.resume"])
   const askDenied = play("defer-allow.start", ["defer-deny.resume"])
@@ -355,6 +371,7 @@ function fixtureRunner(
           : failing.start(input)
       }
       if (input.agent.id === "pr-agent") return prRun.start(input)
+      if (input.agent.id === "handoff-agent") return handoffRun.start(input)
       if (input.agent.id === "echo" && input.context.input === liveRunInput) {
         return liveRun.start(input)
       }
@@ -570,6 +587,7 @@ export async function startFakeService(
     await writeTwoApproved(fixtureDir)
     await writeNoResult(fixtureDir)
     await writePrAgent(fixtureDir)
+    await writeHandoffOffer(fixtureDir)
     app = await startApp(postgres.url, options.port ?? 0, fixtureDir, options)
   } catch (error) {
     await postgres.stop()

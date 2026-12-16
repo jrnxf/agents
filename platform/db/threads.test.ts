@@ -5,10 +5,12 @@ import {
   startPostgres,
   type TestPostgres,
 } from "../../platform/testing/postgres"
+import { dismissHandoff } from "./handoffs"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { createRun, type RunRecord } from "./runs"
 import {
+  facetThreads,
   groupThreads,
   listThreads,
   markThreadSeen,
@@ -149,6 +151,50 @@ describe("needs you", () => {
     // A follow-up fails after that open.
     await runAt(agentId, 10, "failed", thread)
     expect(await needsYou()).toEqual([thread.id])
+  })
+
+  test("an open handoff offer makes its thread need the owner", async () => {
+    const agentId = freshAgent()
+    const filters = { agent: { values: [agentId], not: false } }
+    const needsYou = async () =>
+      (await listThreads(db, { filters, view: "needs-you" })).threads.map(
+        (row) => row.chain,
+      )
+    // The offers end now, so they are not old. A thread whose offer the
+    // owner dismissed, and one whose offer a run took, need no one.
+    const offerIn = async (minute: number): Promise<RunRecord> => {
+      const thread = await runAt(agentId, minute, "succeeded")
+      await db.query(
+        `UPDATE runs SET handoff_task = 'Fix the flaky test', ended_at = now()
+         WHERE id = $1`,
+        [thread.id],
+      )
+      return thread
+    }
+    const open = await offerIn(0)
+    const dismissed = await offerIn(1)
+    await dismissHandoff(db, dismissed.id)
+    const taken = await offerIn(2)
+    await createRun(db, {
+      agentId: freshAgent(),
+      trigger: { kind: "manual" },
+      input: null,
+      title: "The handoff",
+      pool: "api",
+      handoffFrom: taken.id,
+    })
+    // An offer of an earlier run counts, so a follow-up keeps the need.
+    await runAt(agentId, 3, "succeeded", open)
+
+    expect(await needsYou()).toEqual([open.id])
+    // Bug: the facets group by the status, and a bound offer age failed the
+    // grouped query in Postgres.
+    const facets = await facetThreads(db, "needs-you")
+    expect(
+      facets.filter((row) => row.agentId === agentId).map((row) => row.status),
+    ).toEqual(["needs-you"])
+    await dismissHandoff(db, open.id)
+    expect(await needsYou()).toEqual([])
   })
 })
 

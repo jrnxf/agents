@@ -14,6 +14,8 @@ const readNote = defineTool({
 export default defineAgent({
   id: "echo",
   description: "An agent for the run tests. It reads one note.",
+  // The tag color of the thread list. The other fixture agents keep the hash.
+  color: 150,
   model: "claude-haiku-5-5",
   pool: "api",
   triggers: [manual({ input: { label: "Note name", required: true } })],
