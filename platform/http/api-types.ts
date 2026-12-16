@@ -1131,6 +1131,11 @@ export type {
 // - `workspace`: the workspace row of a run changed. The end of a run kept
 //   it (after the `run` frame of the end), a lease moved its keep time, or
 //   the sweeper or a follow-up removed it. The client reads the run again.
+// - `credentials`: the open pauses of the pools (credential health spec
+//   4.7), after the `snapshot`, and again on each pause, check and resume,
+//   and when the runs that wait for a paused pool change. Each frame holds
+//   all open pauses: an empty list means no pool is paused. A service with
+//   no credential health sends none.
 export type ApiLiveRun = {
   id: string
   agentId: string
@@ -1164,12 +1169,17 @@ export type ApiLiveWorkspace = {
   runId: string
   agentId: string
 }
+export type ApiLiveCredentials = {
+  type: "credentials"
+  pools: ApiCredentialPause[]
+}
 export type ApiLiveFrame =
   | ApiLiveSnapshot
   | ApiLiveRunChange
   | ApiLiveStep
   | ApiLiveTickets
   | ApiLiveWorkspace
+  | ApiLiveCredentials
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.
