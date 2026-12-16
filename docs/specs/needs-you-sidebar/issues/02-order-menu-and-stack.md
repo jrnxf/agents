@@ -1,0 +1,45 @@
+# The order menu and the stack
+
+Wave 2, beside issue 03. Spec: [the Needs you sidebar](../spec.md), 4.1 and 4.4.
+
+## What
+
+1. A pure view model, `web/src/api/sidebar-view.ts`, that takes the loaded rows and gives the rows to draw.
+2. The order: by what the owner does (Answer, then Offer, then Failed), by agent, by repository, or newest first. The default is by what the owner does.
+3. The stack: the rows of one repository, one branch and one state show as one row with a count. Rows with no repository stack in one "No repository" group when the order is by repository.
+4. The cap: six Needs you rows, then "Show N more".
+5. The order menu in the top row, in the place that issue 01 left. It hides in the Dashboard view.
+6. The choice stays in `localStorage`. Wrap each read and write in `try`, and fall back to the default.
+7. "Dismiss all N" on a stack, in its menu. It does the write of each row.
+
+## Why
+
+Repeats on one branch fill the list with the same line. The owner picks how to scan the list.
+
+## Files
+
+- `web/src/api/sidebar-view.ts` and its test.
+- `web/src/components/sidebar-panels.tsx`: the menu, the stack row and "Show N more".
+
+## Acceptance check
+
+On a local build with the fake service, with `chrome-devtools-axi`:
+
+1. Seed three failures on one branch and one on another. The first three show as one row with "3". The fourth shows alone.
+2. Seed eight Needs you threads. Six show, then "Show 2 more". A click shows the rest, with no jump of the rows above.
+3. Change the order, reload. The order stays.
+4. Open the Dashboard view. The order menu is gone, and the top row does not shift.
+5. Light and dark, desktop width and the narrow sheet.
+6. `bun preflight` passes.
+
+## Tests
+
+1. Unit, `web/src/api/sidebar-view.test.ts`: "two failures on different branches stack into one row".
+
+## Dependencies
+
+Issue 01, for the `need` and `where` fields and the top row.
+
+## Time
+
+About 1h.
