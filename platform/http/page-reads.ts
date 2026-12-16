@@ -24,12 +24,24 @@ export type PageReadDeps = {
   db: Db
 }
 
+// The ticket lists and the open questions: ticketsQuery of
+// web/src/api/queries.ts, for the Overview, the Tickets screen and the
+// question badge of the swap row.
+const ticketReads = [
+  "/api/ticket-lists?state=pending",
+  "/api/ticket-lists?state=approved",
+  "/api/ticket-lists?state=closed&recent=true",
+  "/api/ticket-cards?state=pending",
+]
+
 // The sidebar of each page under the shell: the agent list, the usage ring,
 // the push setting, the thread list and its "Needs you" group with the
-// handoff offers (sidebarFeed and needsYouFeed of
-// web/src/components/sidebar-panels.tsx). Both views of the sidebar stay in
-// the page, so each page reads the thread list.
+// handoff offers (sidebarFeed of web/src/components/sidebar-panels.tsx and
+// needsYouFeed of web/src/api/queries.ts), and the ticket questions of the
+// swap row badge. Both views of the sidebar stay in the page, so each page
+// reads the thread list and the tickets.
 const shellReads = [
+  ...ticketReads,
   "/api/agents",
   "/api/usage",
   "/api/push/key",
@@ -45,15 +57,6 @@ const feedReads = "/api/threads?limit=50&group=status"
 // The newest runs of each agent for the Overview: RECENT_LIMIT of
 // web/src/api/queries.ts.
 const recentLimit = 20
-
-// The ticket lists and the open questions: ticketsQuery of
-// web/src/api/queries.ts, for the Overview and the Tickets screen.
-const ticketReads = [
-  "/api/ticket-lists?state=pending",
-  "/api/ticket-lists?state=approved",
-  "/api/ticket-lists?state=closed&recent=true",
-  "/api/ticket-cards?state=pending",
-]
 
 const agentPath = (id: string) => `/api/agents/${encodeURIComponent(id)}`
 
@@ -89,7 +92,6 @@ async function readsOf(
   if (first === undefined) return []
   if (first === "overview" && second === undefined) {
     return [
-      ...ticketReads,
       "/api/schedule",
       "/api/handoffs",
       "/api/findings?limit=0",
@@ -101,7 +103,7 @@ async function readsOf(
   if (second === undefined) {
     const fixed: Record<string, string[]> = {
       runs: [feedReads],
-      tickets: ticketReads,
+      tickets: [],
       schedule: ["/api/schedule", "/api/reminders"],
       usage: [],
       machine: ["/api/machine"],

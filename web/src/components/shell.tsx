@@ -9,7 +9,12 @@ import { BotIcon, SearchIcon } from "lucide-react"
 import * as React from "react"
 import { flushSync } from "react-dom"
 
-import { useAgents, useRun } from "@/api/queries"
+import {
+  useAgents,
+  useNeedsYouCount,
+  useRun,
+  useTicketQuestionCount,
+} from "@/api/queries"
 import { toViewAgent } from "@/api/view"
 import { HandoffDialogProvider } from "@/app/handoff-dialog-state"
 import { LiveRunsProvider, useLive } from "@/app/live-runs"
@@ -293,6 +298,8 @@ function Sidebar({
   const agents = React.useMemo(() => apiAgents?.map(toViewAgent), [apiAgents])
   const waiting = live.filter((r) => r.state === "waiting").length
   const running = live.filter((r) => r.state === "running").length
+  const needsYou = useNeedsYouCount()
+  const questions = useTicketQuestionCount()
   return (
     // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- it hears the clicks of its links, which are the controls
     <div
@@ -370,7 +377,8 @@ function Sidebar({
         <SwapRow
           view={view}
           hrefs={lastPages}
-          waiting={waiting}
+          needsYou={needsYou}
+          questions={questions}
           running={running}
           onSwap={onSwap}
         />

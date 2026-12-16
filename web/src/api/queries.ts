@@ -3,6 +3,7 @@ import {
   QueryClient,
   infiniteQueryOptions,
   queryOptions,
+  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
@@ -18,6 +19,7 @@ import { keys } from "./keys"
 import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
 import { readEndedRun } from "./session-source"
+import { ticketQuestions } from "./tickets-view"
 import { rowEnded } from "./transcript"
 
 import type {
@@ -273,6 +275,23 @@ export const threadFeedQuery = (
     },
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   })
+
+/** The threads that need the owner, newest first (app shape spec 5.2). */
+export const needsYouFeed: FeedQuery = {
+  view: "needs-you",
+  filters: [],
+  groupBy: "none",
+  order: "newest",
+}
+
+/**
+ * The number of threads in the "Needs you" group: the threads of its first
+ * page, as the group shows them. Zero while the group loads or fails.
+ */
+export function useNeedsYouCount(): number {
+  const { data } = useInfiniteQuery(threadFeedQuery(needsYouFeed))
+  return (data?.pages[0]?.feed ?? []).filter((e) => e.kind === "thread").length
+}
 
 export const machineQuery = queryOptions({
   queryKey: keys.machine,
@@ -992,6 +1011,18 @@ export const ticketsQuery = queryOptions({
 
 export function useSuspenseTickets() {
   return useSuspenseQuery(ticketsQuery)
+}
+
+// Stable, so the select runs again only for new data.
+const questionCount = (data: TicketsData) =>
+  ticketQuestions(data, Date.now()).length
+
+/**
+ * The number of open ticket questions, as the Overview lists them. Zero
+ * while the tickets load or fail.
+ */
+export function useTicketQuestionCount(): number {
+  return useQuery({ ...ticketsQuery, select: questionCount }).data ?? 0
 }
 
 /** Approves or denies a pending list. */
