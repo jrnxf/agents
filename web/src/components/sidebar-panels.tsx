@@ -10,7 +10,7 @@ import {
   type ThreadItem,
 } from "@/api/feed-view"
 import { waitingRows, type WaitingRow } from "@/api/home-view"
-import { handoffsQuery, threadFeedQuery } from "@/api/queries"
+import { handoffsQuery, needsYouFeed, threadFeedQuery } from "@/api/queries"
 import { runStatusOf, type Agent } from "@/api/view"
 import { AgentTag } from "@/components/agent-tag"
 import {
@@ -72,13 +72,31 @@ function ThreadSkeletonRows({ widths }: { widths: [string, string][] }) {
   ))
 }
 
-/** "1 waits", "2 wait". */
-export function WaitingBadge({ count, slot }: { count: number; slot: string }) {
-  if (count === 0) return null
+/** A count in the attention badge, or nothing at zero. */
+function CountBadge({ slot, text }: { slot: string; text: string | null }) {
+  if (text === null) return null
   return (
     <span data-slot={slot} className={badge}>
-      {count} {count === 1 ? "waits" : "wait"}
+      {text}
     </span>
+  )
+}
+
+/** "1 needs you", "3 need you". */
+const needsYouText = (n: number) =>
+  n === 0 ? null : `${n} ${n === 1 ? "needs you" : "need you"}`
+
+/** "1 question", "2 questions". */
+const questionText = (n: number) =>
+  n === 0 ? null : `${n} ${n === 1 ? "question" : "questions"}`
+
+/** "1 waits", "2 wait". */
+export function WaitingBadge({ count, slot }: { count: number; slot: string }) {
+  return (
+    <CountBadge
+      slot={slot}
+      text={count === 0 ? null : `${count} ${count === 1 ? "waits" : "wait"}`}
+    />
   )
 }
 
@@ -89,9 +107,6 @@ const sidebarFeed: FeedQuery = {
   groupBy: "none",
   order: "newest",
 }
-
-/** The threads that need the owner, newest first (app shape spec 5.2). */
-const needsYouFeed: FeedQuery = { ...sidebarFeed, view: "needs-you" }
 
 type OfferRow = Extract<WaitingRow, { kind: "offer" }>
 
@@ -451,14 +466,19 @@ export function DashboardPanel({
 export function SwapRow({
   view,
   hrefs,
-  waiting,
+  needsYou,
+  questions,
   running,
   onSwap,
 }: {
   view: SidebarView
   /** The page each label opens. */
   hrefs: Record<SidebarView, string>
-  waiting: number
+  /** The threads of the "Needs you" group. */
+  needsYou: number
+  /** The open ticket questions. */
+  questions: number
+  /** The live runs in the state `running` (app shape spec 6.5). */
   running: number
   onSwap: (to: SidebarView) => void
 }) {
@@ -507,7 +527,7 @@ export function SwapRow({
         <>
           <LayoutDashboardIcon className="size-4 text-muted-foreground" />
           Dashboard
-          <WaitingBadge count={waiting} slot="swap-waiting" />
+          <CountBadge slot="swap-questions" text={questionText(questions)} />
         </>,
       )}
       {label(
@@ -515,7 +535,9 @@ export function SwapRow({
         <>
           <MessagesSquareIcon className="size-4 text-muted-foreground" />
           Threads
-          {running > 0 && (
+          <CountBadge slot="swap-needs-you" text={needsYouText(needsYou)} />
+          {/* The live count shows only when nothing needs the owner. */}
+          {needsYou === 0 && running > 0 && (
             <span
               data-slot="swap-live"
               className="ml-auto inline-flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground num"
