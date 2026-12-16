@@ -15,7 +15,7 @@ import {
 // (ticket loop spec 5.1, 5.3, 5.4): the rows of a pending list in the pulse
 // task-row style with its answers, Retry and Release of a ticket that needs
 // the owner, and the blocker question of a list. The graph and the strip
-// that shows these parts are in home/tickets.tsx.
+// that shows these parts are in ticket-graph.tsx.
 import * as React from "react"
 
 import {

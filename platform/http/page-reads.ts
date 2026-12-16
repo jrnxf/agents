@@ -43,6 +43,15 @@ const feedReads = "/api/threads?limit=50&group=status"
 // web/src/api/queries.ts.
 const recentLimit = 20
 
+// The ticket lists and the open questions: ticketsQuery of
+// web/src/api/queries.ts, for the Overview and the Tickets screen.
+const ticketReads = [
+  "/api/ticket-lists?state=pending",
+  "/api/ticket-lists?state=approved",
+  "/api/ticket-lists?state=closed&recent=true",
+  "/api/ticket-cards?state=pending",
+]
+
 const agentPath = (id: string) => `/api/agents/${encodeURIComponent(id)}`
 
 const runPath = (id: string) => `/api/runs/${encodeURIComponent(id)}`
@@ -77,10 +86,7 @@ async function readsOf(
   if (first === undefined) return []
   if (first === "overview" && second === undefined) {
     return [
-      "/api/ticket-lists?state=pending",
-      "/api/ticket-lists?state=approved",
-      "/api/ticket-lists?state=closed&recent=true",
-      "/api/ticket-cards?state=pending",
+      ...ticketReads,
       "/api/schedule",
       "/api/handoffs",
       "/api/findings?limit=0",
@@ -92,6 +98,7 @@ async function readsOf(
   if (second === undefined) {
     const fixed: Record<string, string[]> = {
       runs: [feedReads],
+      tickets: ticketReads,
       schedule: ["/api/schedule", "/api/reminders"],
       usage: [],
       machine: ["/api/machine"],

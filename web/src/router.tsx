@@ -5,6 +5,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  redirect,
   useRouter,
 } from "@tanstack/react-router"
 import * as React from "react"
@@ -39,6 +40,7 @@ import {
   RunSkeleton,
   RunsSkeleton,
   ScheduleSkeleton,
+  TicketsScreenSkeleton,
   UsageSkeleton,
 } from "@/app/skeletons"
 import { useOpenHandoffOnce } from "@/components/handoff-dialog"
@@ -60,6 +62,7 @@ import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
 import { SettingsScreen } from "@/routes/settings"
+import { TicketsScreen } from "@/routes/tickets"
 import { UsageScreen } from "@/routes/usage"
 
 const rootRoute = createRootRoute({ component: Outlet })
@@ -82,6 +85,13 @@ const newThreadRoute = createRoute({
     typeof search.agent === "string" && search.agent !== ""
       ? { agent: search.agent }
       : {},
+  // A ticket push sent before the Tickets screen links to `/#ticket-…`, the
+  // ticket graph of Home then. It goes to the graph.
+  beforeLoad: ({ location }) => {
+    if (location.hash.startsWith("ticket-")) {
+      throw redirect({ to: "/tickets", hash: location.hash, replace: true })
+    }
+  },
   loader: () => queryClient.ensureQueryData(agentsQuery),
   pendingComponent: NewThreadSkeleton,
   errorComponent: ({ error }) => (
@@ -396,6 +406,26 @@ const knownIssuesRoute = createRoute({
   },
 })
 
+// The Tickets screen (app shape spec 5.2 item 6): the ticket graph that was
+// on Home. A failed read shows in the page, with its Try again.
+const ticketsRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/tickets",
+  loader: () => queryClient.ensureQueryData(ticketsQuery),
+  pendingComponent: TicketsScreenSkeleton,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Tickets" />
+      <ScreenError
+        error={error}
+        what="the tickets"
+        missing="No tickets were found."
+      />
+    </div>
+  ),
+  component: TicketsScreen,
+})
+
 const scheduleRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/schedule",
@@ -460,6 +490,7 @@ const routeTree = rootRoute.addChildren([
     runsRoute,
     runRoute,
     threadRoute,
+    ticketsRoute,
     knownIssuesRoute,
     scheduleRoute,
     machineRoute,
