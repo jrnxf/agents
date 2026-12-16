@@ -30,6 +30,7 @@ import {
 } from "@/components/known-issues"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
+import { startFooter } from "@/components/start-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { recall } from "@/lib/remember"
 import { cn } from "@/lib/utils"
@@ -45,6 +46,7 @@ import {
   relayText,
   smallGrid,
 } from "@/routes/machine"
+import { newThreadCard } from "@/routes/new-thread"
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 
 import type { AgentListResponse } from "@platform/http/api-types"
@@ -159,7 +161,7 @@ export function HomeSkeleton() {
   return (
     <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
       <PageHeader
-        title="Home"
+        title="Overview"
         // oxlint-disable-next-line react/purity -- the skeleton shows the day of this render
         sub={nowLabel(new Date())}
       />
@@ -293,6 +295,57 @@ function Line({ bar, className }: { bar: string; className?: string }) {
     <span className={cn("flex h-5 items-center", className)}>
       <Skeleton className={bar} />
     </span>
+  )
+}
+
+/**
+ * The new thread page while the agents load: the card of the start form, with
+ * three agent rows, the input and the line of what the run pays with.
+ */
+export function NewThreadSkeleton() {
+  return (
+    <div
+      data-screen="new-thread"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader title="New thread" />
+      <div className="min-h-0 flex-1 overflow-hidden px-6 py-8">
+        <div className={newThreadCard}>
+          <div className="flex flex-col gap-4 px-5 pb-5">
+            <div className="grid gap-1.5">
+              {["w-16", "w-24", "w-20"].map((width) => (
+                <div
+                  key={width}
+                  className="flex h-13.5 items-center gap-3 rounded-lg border px-3"
+                >
+                  <div className="size-3.5 overflow-hidden rounded-full">
+                    <Skeleton className="size-full" />
+                  </div>
+                  <div className="grid flex-1 gap-1.5">
+                    <div className={width}>
+                      <Skeleton className="h-3" />
+                    </div>
+                    <Skeleton className="h-3 w-40" />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="h-26 overflow-hidden rounded-lg">
+              <Skeleton className="size-full" />
+            </div>
+            <div className="h-9 overflow-hidden rounded-lg">
+              <Skeleton className="size-full" />
+            </div>
+          </div>
+          <div className={startFooter}>
+            <div className="h-7 w-28 overflow-hidden rounded-md">
+              <Skeleton className="size-full" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   )
 }
 

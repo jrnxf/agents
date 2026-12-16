@@ -35,6 +35,7 @@ import {
   HomeSkeleton,
   KnownIssuesSkeleton,
   MachineSkeleton,
+  NewThreadSkeleton,
   RunSkeleton,
   RunsSkeleton,
   ScheduleSkeleton,
@@ -54,6 +55,7 @@ import { ApprovalPage } from "@/routes/approval"
 import { HomeScreen } from "@/routes/home"
 import { KnownIssuesScreen } from "@/routes/known-issues"
 import { MachineScreen } from "@/routes/machine"
+import { NewThreadScreen } from "@/routes/new-thread"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
@@ -70,9 +72,38 @@ const shellRoute = createRoute({
   component: Shell,
 })
 
-const homeRoute = createRoute({
+// The new thread page (app shape spec 6.2). The app opens on it. An agent in
+// the URL picks that agent in the form, so the N key on an agent page starts
+// a thread of that agent.
+const newThreadRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/",
+  validateSearch: (search: Record<string, unknown>): { agent?: string } =>
+    typeof search.agent === "string" && search.agent !== ""
+      ? { agent: search.agent }
+      : {},
+  loader: () => queryClient.ensureQueryData(agentsQuery),
+  pendingComponent: NewThreadSkeleton,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="New thread" />
+      <ScreenError
+        error={error}
+        what="the agents"
+        missing="No agents were found."
+      />
+    </div>
+  ),
+  component: function NewThreadRoute() {
+    const { agent } = newThreadRoute.useSearch()
+    return <NewThreadScreen agent={agent} />
+  },
+})
+
+// The Overview, which was Home at `/` (app shape spec 5.2).
+const overviewRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/overview",
   loader: async () => {
     // The tickets load beside the rest, and the loader does not wait on
     // them: a failed read shows in the Tickets section alone, and the
@@ -94,7 +125,7 @@ const homeRoute = createRoute({
   pendingComponent: HomeSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Home" />
+      <PageHeader title="Overview" />
       <ScreenError
         error={error}
         what="the agents"
@@ -423,7 +454,8 @@ const approveRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   shellRoute.addChildren([
-    homeRoute,
+    newThreadRoute,
+    overviewRoute,
     agentRoute,
     runsRoute,
     runRoute,
@@ -461,6 +493,14 @@ declare module "@tanstack/react-router" {
   // oxlint-disable-next-line typescript/consistent-type-definitions -- module augmentation needs an interface
   interface Register {
     router: typeof router
+  }
+}
+
+declare module "@tanstack/history" {
+  // oxlint-disable-next-line typescript/consistent-type-definitions -- module augmentation needs an interface
+  interface HistoryState {
+    /** The new thread page puts the focus in its form (routes/new-thread). */
+    startFocus?: boolean
   }
 }
 

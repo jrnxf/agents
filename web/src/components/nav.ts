@@ -6,6 +6,7 @@ import {
   ListIcon,
   ServerIcon,
   Settings2Icon,
+  SquarePenIcon,
   type LucideIcon,
 } from "lucide-react"
 
@@ -14,12 +15,18 @@ import {
  * of the command menu both read this list.
  */
 export const screens: {
-  id: "home" | "runs" | "known-issues" | "schedule" | "machine" | "usage"
-  to: "/" | "/runs" | "/known-issues" | "/schedule" | "/machine" | "/usage"
+  id: "overview" | "runs" | "known-issues" | "schedule" | "machine" | "usage"
+  to:
+    | "/overview"
+    | "/runs"
+    | "/known-issues"
+    | "/schedule"
+    | "/machine"
+    | "/usage"
   label: string
   icon: LucideIcon
 }[] = [
-  { id: "home", to: "/", label: "Home", icon: HouseIcon },
+  { id: "overview", to: "/overview", label: "Overview", icon: HouseIcon },
   { id: "runs", to: "/runs", label: "Runs", icon: ListIcon },
   {
     id: "known-issues",
@@ -31,6 +38,17 @@ export const screens: {
   { id: "machine", to: "/machine", label: "Machine", icon: ServerIcon },
   { id: "usage", to: "/usage", label: "Usage", icon: ChartNoAxesColumnIcon },
 ]
+
+/**
+ * The new thread page (app shape spec 6.2). The app opens on it, and it heads
+ * the thread panel of the sidebar, not the list of screens.
+ */
+export const newThreadPage = {
+  id: "new-thread",
+  to: "/",
+  label: "New thread",
+  icon: SquarePenIcon,
+} as const
 
 /**
  * The settings page. It sits at the foot of the sidebar and not in the list
@@ -64,11 +82,12 @@ export const menuChord = {
 export type SidebarView = "threads" | "dashboard"
 
 /**
- * The view of the sidebar on a path (app shape spec 4.2). A thread and a run
- * show the threads. The screens and an agent show the dashboard. The settings
+ * The view of the sidebar on a path (app shape spec 4.2). The new thread
+ * page, a thread and a run show the threads. The screens and an agent show the dashboard. The settings
  * page, and any path with no view, keep the view that showed before.
  */
 export function viewOfPath(pathname: string, before: SidebarView): SidebarView {
+  if (pathname === newThreadPage.to) return "threads"
   if (/^\/(threads|runs)\/[^/]+/.test(pathname)) return "threads"
   if (pathname.startsWith("/agents/")) return "dashboard"
   if (screens.some((screen) => screen.to === pathname)) return "dashboard"

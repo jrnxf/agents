@@ -24,15 +24,23 @@ export type PageReadDeps = {
   db: Db
 }
 
-// The sidebar of each page under the shell: the agent list, the usage ring
-// and the push setting.
-const shellReads = ["/api/agents", "/api/usage", "/api/push/key"]
+// The sidebar of each page under the shell: the agent list, the usage ring,
+// the push setting, and the thread list (sidebarFeed of
+// web/src/components/sidebar-panels.tsx). Both views of the sidebar stay in
+// the page, so each page reads the thread list.
+const shellReads = [
+  "/api/agents",
+  "/api/usage",
+  "/api/push/key",
+  "/api/threads?limit=50&group=none",
+]
 
 // The first page of the thread feed with the default display of
 // web/src/hooks/use-feed-display.ts.
 const feedReads = "/api/threads?limit=50&group=status"
 
-// The newest runs of each agent for Home: RECENT_LIMIT of web/src/api/queries.ts.
+// The newest runs of each agent for the Overview: RECENT_LIMIT of
+// web/src/api/queries.ts.
 const recentLimit = 20
 
 const agentPath = (id: string) => `/api/agents/${encodeURIComponent(id)}`
@@ -65,7 +73,9 @@ async function readsOf(
   extra: number,
 ): Promise<string[]> {
   if (extra > 0) return []
-  if (first === undefined) {
+  // The new thread page reads only the agents, which the shell reads too.
+  if (first === undefined) return []
+  if (first === "overview" && second === undefined) {
     return [
       "/api/ticket-lists?state=pending",
       "/api/ticket-lists?state=approved",

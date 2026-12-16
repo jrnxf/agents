@@ -95,7 +95,7 @@ function EmptyHome() {
   const { data: folder } = useSuspenseAgentsFolder()
   return (
     <div data-screen="home" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Home" sub={<Clock />} />
+      <PageHeader title="Overview" sub={<Clock />} />
       <div
         className={cn("min-h-0 flex-1 overflow-y-auto pt-5 pb-8", homeGutter)}
       >
@@ -124,7 +124,7 @@ function AgentsHome({ agents }: { agents: ApiAgentEntry[] }) {
   const stats = todayStats(runsByAgent, schedule.schedules, RECENT_LIMIT, now)
   return (
     <div data-screen="home" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Home" sub={<Clock />} />
+      <PageHeader title="Overview" sub={<Clock />} />
       <div className={homeBody}>
         <div className={cn(homePanes, homeGutter)}>
           <div data-pane="main" className="grid min-w-0 gap-y-10">
