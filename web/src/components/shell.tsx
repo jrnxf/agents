@@ -2,6 +2,7 @@ import {
   Link,
   Outlet,
   useNavigate,
+  useRouter,
   useRouterState,
 } from "@tanstack/react-router"
 import { BotIcon, SearchIcon } from "lucide-react"
@@ -130,6 +131,7 @@ function keptPage(value: unknown, view: SidebarView): string {
  */
 function useSidebarView(pathname: string, href: string) {
   const navigate = useNavigate()
+  const router = useRouter()
   const [state, setState] = React.useState<{
     /** The view that showed before, for the settings page. */
     kept: SidebarView
@@ -235,12 +237,23 @@ function useSidebarView(pathname: string, href: string) {
         return done
       })
       crossing.current = transition
+      // The update waits for the load of the page. Until then the main area
+      // shows its old snapshot and takes no clicks. A load that is slower
+      // than the pending time of the router ends the fade, so the page
+      // changes and shows its skeleton, as with no fade.
+      const slow = setTimeout(
+        () => transition.skipTransition(),
+        // 1000 is the default of the router.
+        router.options.defaultPendingMs ?? 1000,
+      )
+      const loaded = () => clearTimeout(slow)
+      transition.updateCallbackDone.then(loaded, loaded)
       const clear = () => {
         if (crossing.current === transition) crossing.current = null
       }
       transition.finished.then(clear, clear)
     },
-    [href, lastPages, navigate],
+    [href, lastPages, navigate, router],
   )
   /**
    * Ends the cross-fade at once. The main area takes no clicks while it
