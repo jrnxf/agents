@@ -30,6 +30,13 @@
 // One approved ticket list of an invented repository waits on a blocker that
 // closed with no merge, so the Overview, the Tickets screen and the Dashboard
 // badge have one ticket question to show (seedTicketQuestion).
+//
+// The pools have credential health with a fake model API. Two routes play a
+// refused credential, for the console banner (credential health spec 4.7):
+// - POST /api/fake/credentials/:pool/refuse?run=<id> pauses the pool, as a
+//   401 of that run does. Each check of the pool gets 401 from then on.
+// - POST /api/fake/credentials/:pool/fix makes the next check pass, as a new
+//   credential and a deploy do.
 import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -45,8 +52,13 @@ import {
   insertTicketList,
   syncBlockerCards,
 } from "../platform/db/tickets"
+import { HttpError, json, type Route } from "../platform/http/router"
 import { startServer } from "../platform/http/server"
 import { loadRegistry, type Registry } from "../platform/registry"
+import {
+  createCredentialHealth,
+  type CredentialHealth,
+} from "../platform/runs/credential-health"
 import { createExecutor } from "../platform/runs/executor"
 import {
   createFakeRunner,
@@ -63,7 +75,7 @@ import { startPostgres } from "../platform/testing/postgres"
 import { publishTicketChange } from "../platform/tickets/changes"
 import { startTriggers, type Triggers } from "../platform/triggers/queue"
 
-import type { AgentEntry } from "../platform/define"
+import type { AgentEntry, Pool } from "../platform/define"
 
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */
@@ -434,6 +446,71 @@ function fixtureRunner(
   }
 }
 
+// The answer of the fake model API to a check: 401 for a pool that a test
+// refused, 200 for any other. It answers after a short wait, as a real check
+// does, so the spinner of "Check now" shows.
+const checkDelayMs = 600
+
+function fakeCredentials(): {
+  refused: Set<Pool>
+  fetch: (request: Request) => Promise<Response>
+} {
+  const refused = new Set<Pool>()
+  return {
+    refused,
+    fetch: async (request) => {
+      const pool: Pool = request.headers.has("authorization") ? "plan" : "api"
+      await new Promise((resolve) => setTimeout(resolve, checkDelayMs))
+      return new Response(null, { status: refused.has(pool) ? 401 : 200 })
+    },
+  }
+}
+
+function poolOf(value: string | undefined): Pool {
+  if (value === "plan" || value === "api") return value
+  throw new HttpError(404, "not_found", "The pool is plan or api.")
+}
+
+function fakeCredentialRoutes(
+  health: CredentialHealth,
+  refused: Set<Pool>,
+): Route[] {
+  return [
+    {
+      method: "POST",
+      path: "/api/fake/credentials/:pool/refuse",
+      handler: async ({ params, url }) => {
+        const pool = poolOf(params.pool)
+        const runId = url.searchParams.get("run")
+        if (runId === null) {
+          throw new HttpError(400, "bad_request", "Name a run with ?run=.")
+        }
+        refused.add(pool)
+        const paused = await health.pause(pool, {
+          runId,
+          cause: {
+            layer: "model_api",
+            status: 401,
+            errorType: "authentication_error",
+            upstreamRequestId: null,
+            requestId: null,
+            limits: [],
+          },
+        })
+        return json({ paused })
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/fake/credentials/:pool/fix",
+      handler: ({ params }) => {
+        refused.delete(poolOf(params.pool))
+        return json({ fixed: true })
+      },
+    },
+  ]
+}
+
 type App = {
   readonly url: string
   /** The bound port: the system picks it when the start asked for 0. */
@@ -536,6 +613,7 @@ async function startApp(
   let executor: ReturnType<typeof createExecutor> | undefined
   let triggers: Triggers | undefined
   let ticketChanges: ReturnType<typeof listenTicketChanges> | undefined
+  let credentialHealth: CredentialHealth | undefined
   try {
     const config = loadConfig({
       DATABASE_URL: databaseUrl,
@@ -550,8 +628,16 @@ async function startApp(
       join(import.meta.dir, "../tests/fixtures/agents"),
     )
     db = createDb(config.databaseUrl)
+    const credentials = fakeCredentials()
+    credentialHealth = createCredentialHealth({
+      db,
+      credentials: { planToken: "fake-plan-token", apiKey: "fake-api-key" },
+      fetch: credentials.fetch,
+    })
+    await credentialHealth.recover()
     executor = createExecutor({
       db,
+      credentialHealth,
       registry: onlyBudgetOf(registry),
       runner: fixtureRunner(
         db,
@@ -595,7 +681,8 @@ async function startApp(
     server = startServer({
       config,
       port,
-      deps: { registry, db, executor: answered },
+      deps: { registry, db, executor: answered, credentialHealth },
+      routes: fakeCredentialRoutes(credentialHealth, credentials.refused),
       staticDir: options.staticDir ?? join(import.meta.dir, "../web/dist"),
     })
     triggers = await startTriggers({
@@ -610,10 +697,18 @@ async function startApp(
     await triggers?.stop()
     await server?.stop()
     await executor?.close()
+    credentialHealth?.close()
     await db?.close()
     throw error
   }
-  const running = { server, db, executor, triggers, ticketChanges }
+  const running = {
+    server,
+    db,
+    executor,
+    triggers,
+    ticketChanges,
+    credentialHealth,
+  }
   return {
     url: running.server.url,
     port: running.server.port,
@@ -623,6 +718,7 @@ async function startApp(
       // The live runs end first: they write to the pool. A new run gets 503
       // once the executor is closed. The pool closes after the server.
       await running.executor.close()
+      running.credentialHealth.close()
       await running.server.stop()
       await running.ticketChanges.stop()
       await running.db.close()

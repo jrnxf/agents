@@ -2,6 +2,8 @@
 
 Wave 3. Spec: [credential health](../spec.md), section 4.7.
 
+Status: done.
+
 ## What
 
 1. `GET /api/events` sends a `credentials` frame after the `snapshot`, and again on each pause, check and resume.
