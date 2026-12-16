@@ -16,7 +16,7 @@ import {
 } from "@/api/findings-view"
 import { findingQuery, useUpdateFinding } from "@/api/queries"
 import { HandoffButton } from "@/components/handoff-dialog"
-import { Dot, type DotKind } from "@/components/home/parts"
+import { Dot, type DotKind } from "@/components/overview/parts"
 import { Mono, SectionLabel } from "@/components/page"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {

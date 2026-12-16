@@ -34,7 +34,7 @@ import {
   cardLink,
   sectionLabel,
   type TicketMarkKind,
-} from "@/components/home/parts"
+} from "@/components/overview/parts"
 import { SectionLabel } from "@/components/page"
 import {
   ApproveBar,

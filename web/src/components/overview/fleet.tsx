@@ -1,21 +1,17 @@
-// The rail of the home screen: each agent as a tile, and the numbers of
-// this day.
+// The Fleet and Today sections of the Overview: each agent as a tile, and
+// the numbers of this day.
 import { Link } from "@tanstack/react-router"
 import { PlusIcon } from "lucide-react"
 import * as React from "react"
 
 import { type AgentTile, type TodayStats } from "@/api/home-view"
-import { Dot, cardLink, type DotKind } from "@/components/home/parts"
+import { Dot, cardLink, type DotKind } from "@/components/overview/parts"
 import { SectionLabel } from "@/components/page"
 import { remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
-/**
- * The label of a rail section. Beside the left pane it starts on the text
- * edge of the tiles. Under the left pane it starts where the labels of that
- * pane start.
- */
-export const railLabel = "px-2 @min-[1100px]/home:px-3"
+/** The label of a section starts on the text edge of the tiles. */
+export const overviewLabel = "px-3"
 
 /** Two tiles in a row. A tile keeps its own height. */
 export const tileGrid = "grid grid-cols-2 items-start gap-3"
@@ -26,7 +22,7 @@ export const tileBox =
  * Where the browser keeps the tiles of the last visit: true for an agent
  * that is set up. The skeleton of a first load draws the same tiles.
  */
-export const FLEET_TILES = "home-fleet-tiles"
+export const FLEET_TILES = "overview-fleet-tiles"
 
 /** The box of a tile of an agent that is not set up: its name, two lines, and the button. */
 export const setupTileRows = "grid-rows-[1rem_2rem_1.625rem]"
@@ -124,7 +120,7 @@ export function Fleet({ tiles }: { tiles: AgentTile[] }) {
   })
   return (
     <section data-section="fleet" className="min-w-0">
-      <SectionLabel className={railLabel}>
+      <SectionLabel className={overviewLabel}>
         Fleet <span className="font-normal num">{tiles.length}</span>
       </SectionLabel>
       <div className={cn(tileGrid, "mt-1")}>
@@ -150,8 +146,8 @@ export function Today({ stats }: { stats: TodayStats }) {
   ]
   return (
     <section data-section="today" className="min-w-0">
-      <SectionLabel className={railLabel}>Today</SectionLabel>
-      <dl className={cn(statList, railLabel)}>
+      <SectionLabel className={overviewLabel}>Today</SectionLabel>
+      <dl className={cn(statList, overviewLabel)}>
         {items.map((item) => (
           <div key={item.label}>
             <dt className={statLabel}>{item.label}</dt>

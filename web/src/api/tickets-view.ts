@@ -1,4 +1,4 @@
-// The view model of the Tickets section on the home screen (ticket loop spec
+// The view model of the Tickets screen (ticket loop spec
 // 5.1, 5.3, 5.4): each list as a tree, the state of each ticket in a few
 // words, and the blocker question. Every word comes from a stored field.
 // ticket-graph.ts turns an approved list into the graph that the section draws.
@@ -816,6 +816,15 @@ export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
     ...approved.toSorted((a, b) => rank(a) - rank(b)),
     ...closed,
   ]
+}
+
+/**
+ * The open ticket questions (app shape glossary): the blocker cards of the
+ * approved lists, in the order of the Tickets screen. The Overview shows one
+ * line for each.
+ */
+export function ticketQuestions(data: TicketsData, nowMs: number): Question[] {
+  return ticketsModel(data, nowMs).flatMap((model) => model.questions)
 }
 
 /**

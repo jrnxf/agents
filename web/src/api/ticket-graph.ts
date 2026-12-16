@@ -9,7 +9,6 @@ import {
   type Kind,
   type ListModel,
   type StatusLink,
-  type TicketsData,
 } from "./tickets-view"
 
 import type { ApiPullChecks } from "@platform/http/api-types"
@@ -307,19 +306,4 @@ export function columnCount(
   const columns = Math.min(want, fit(width))
   if (columns >= depth) return { columns, wrapped: false }
   return { columns: Math.min(want, fit(width - 2 * WRAP_PAD)), wrapped: true }
-}
-
-/**
- * The runs that work on a ticket now. Each one shows as the node of its
- * ticket, so the Activity list leaves it out.
- */
-export function ticketRunIds(data: TicketsData): Set<string> {
-  const ids = new Set<string>()
-  for (const list of data.approved) {
-    for (const t of list.tickets) {
-      const run = t.claim?.state === "running" ? t.claim.attempts.at(-1) : null
-      if (run) ids.add(run.run.id)
-    }
-  }
-  return ids
 }
