@@ -457,6 +457,8 @@ export type WaitingRow =
   | {
       kind: "offer"
       id: string
+      /** The thread of the run that offers the handoff. */
+      thread: string
       agent: string
       n: number
       /** The result sentence of the run. */
@@ -510,6 +512,7 @@ export function waitingRows(
     .map(({ run, handoff, endedAt }) => ({
       kind: "offer",
       id: run.id,
+      thread: run.chain,
       agent: run.agentId,
       n: run.number,
       text: run.resultSentence ?? run.title,

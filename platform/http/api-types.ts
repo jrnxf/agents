@@ -885,6 +885,9 @@ export type ApiThread = {
   title: string
   // The newest run, which gives the state of the thread.
   run: ApiRun
+  // The hue of the agent tag of the newest run, from 0 to 359: the `color`
+  // of the agent file, else a hash of the agent id.
+  agentHue: number
   runs: number
   costUsd: number
   // The time of each run that ended, from its start to its end. The client
