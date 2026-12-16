@@ -1,11 +1,19 @@
-import { useInfiniteQuery } from "@tanstack/react-query"
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { LayoutDashboardIcon, MessagesSquareIcon } from "lucide-react"
 import * as React from "react"
 
-import { sinceLast, toThreadItem, type FeedQuery } from "@/api/feed-view"
-import { threadFeedQuery } from "@/api/queries"
+import {
+  sinceLast,
+  toThreadItem,
+  type FeedQuery,
+  type ThreadItem,
+} from "@/api/feed-view"
+import { waitingRows, type WaitingRow } from "@/api/home-view"
+import { handoffsQuery, threadFeedQuery } from "@/api/queries"
 import { runStatusOf, type Agent } from "@/api/view"
+import { Dot } from "@/components/home/parts"
+import { OfferActions } from "@/components/home/waiting"
 import { newThreadPage, screens, type SidebarView } from "@/components/nav"
 import { SectionLabel } from "@/components/page"
 import { StatusIcon } from "@/components/run/status"
@@ -56,9 +64,132 @@ const sidebarFeed: FeedQuery = {
   order: "newest",
 }
 
+/** The threads that need the owner, newest first (app shape spec 5.2). */
+const needsYouFeed: FeedQuery = { ...sidebarFeed, view: "needs-you" }
+
+type OfferRow = Extract<WaitingRow, { kind: "offer" }>
+
+/** Why a thread needs the owner, as its row in the group says it. */
+type NeedsYouReason =
+  | { kind: "waits" }
+  | { kind: "failed" }
+  | { kind: "offer"; offer: OfferRow | undefined }
+
 /**
- * The thread panel: the "New thread" row, then the first page of the threads.
- * A live run change refreshes the feed, so a new thread comes to the top.
+ * A waiting run comes first, as the owner answers it in the thread. An open
+ * offer comes before a failure, as it has its own buttons. An offer that the
+ * offers list leaves out (its target cannot take it now) shows no buttons.
+ */
+function reasonOf(
+  item: ThreadItem,
+  offer: OfferRow | undefined,
+): NeedsYouReason {
+  if (item.run.status === "waiting") return { kind: "waits" }
+  if (offer !== undefined) return { kind: "offer", offer }
+  if (item.run.status === "failed") return { kind: "failed" }
+  return { kind: "offer", offer: undefined }
+}
+
+const reasonWords: Record<NeedsYouReason["kind"], string> = {
+  waits: "Waits",
+  failed: "Failed",
+  offer: "Offers a handoff",
+}
+
+function ThreadRow({
+  item,
+  active,
+  minute,
+}: {
+  item: ThreadItem
+  active: boolean
+  minute: number
+}) {
+  const { status } = item.run
+  return (
+    <Link
+      to="/threads/$threadId"
+      params={{ threadId: item.key }}
+      data-thread={item.key}
+      data-active={active}
+      className={navRow}
+    >
+      <span className="truncate">{item.title}</span>
+      <span className="ml-auto flex shrink-0 items-center text-[0.6875rem] text-muted-foreground num">
+        {status === "running" || status === "waiting" ? (
+          <StatusIcon status={status} />
+        ) : (
+          sinceLast(item, minute)
+        )}
+      </span>
+    </Link>
+  )
+}
+
+/**
+ * A row of the "Needs you" group. The words under the title say why. A
+ * handoff offer keeps the take and refuse buttons of Home.
+ */
+function NeedsYouRow({
+  item,
+  reason,
+  active,
+}: {
+  item: ThreadItem
+  reason: NeedsYouReason
+  active: boolean
+}) {
+  const offer = reason.kind === "offer" ? reason.offer : undefined
+  return (
+    <div
+      data-needs-you={reason.kind}
+      data-active={active}
+      className="rounded-md hover:bg-sidebar-accent has-[a:focus-visible]:bg-sidebar-accent data-[active=true]:bg-sidebar-accent"
+    >
+      <Link
+        to="/threads/$threadId"
+        params={{ threadId: item.key }}
+        data-thread={item.key}
+        data-active={active}
+        className="flex w-full flex-col rounded-md px-2 py-1.5 text-left text-ui outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:font-medium"
+      >
+        <span className="truncate leading-5">{item.title}</span>
+        <span
+          className={cn(
+            "flex items-center gap-1.5 text-xs leading-4",
+            reason.kind === "failed" ? "text-destructive" : "text-attn",
+          )}
+        >
+          {reason.kind === "offer" ? (
+            <span className="flex size-3 shrink-0 items-center justify-center">
+              <Dot kind="solid" className="size-2" />
+            </span>
+          ) : (
+            <StatusIcon
+              status={reason.kind === "waits" ? "waiting" : "failed"}
+              className="size-3"
+            />
+          )}
+          <span className="truncate font-medium">
+            {offer === undefined
+              ? reasonWords[reason.kind]
+              : `Offers ${offer.offer.handoff.label}`}
+          </span>
+        </span>
+      </Link>
+      {offer !== undefined && (
+        <OfferActions row={offer} className="justify-end px-1.5 pb-1.5" />
+      )}
+    </div>
+  )
+}
+
+/**
+ * The thread panel: the "New thread" row, the "Needs you" group, then the
+ * first page of every other thread. A live run change refreshes the feeds,
+ * so a new thread comes to the top and a thread that needs the owner joins
+ * the group. The list waits for the group and the offers, so neither moves
+ * the rows when it comes.
  */
 export function ThreadPanel({
   pathname,
@@ -72,14 +203,39 @@ export function ThreadPanel({
   activeAgent: string | undefined
 }) {
   const feed = useInfiniteQuery(threadFeedQuery(sidebarFeed))
+  const needsYou = useInfiniteQuery(threadFeedQuery(needsYouFeed))
+  const offers = useQuery(handoffsQuery)
   const minute = useMinute()
-  const threads = React.useMemo(
-    () =>
-      (feed.data?.pages[0]?.feed ?? []).flatMap((entry) =>
+  const toItems = React.useCallback(
+    (data: typeof feed.data) =>
+      (data?.pages[0]?.feed ?? []).flatMap((entry) =>
         entry.kind === "thread" ? [toThreadItem(entry.thread, minute)] : [],
       ),
-    [feed.data, minute],
+    [minute],
   )
+  const group = React.useMemo(() => {
+    // The newest open offer of each thread.
+    const offerOf = new Map<string, OfferRow>()
+    for (const row of waitingRows([], offers.data?.runs ?? [], minute, Infinity)
+      .rows) {
+      if (row.kind === "offer" && !offerOf.has(row.thread)) {
+        offerOf.set(row.thread, row)
+      }
+    }
+    return toItems(needsYou.data).map((item) => ({
+      item,
+      reason: reasonOf(item, offerOf.get(item.key)),
+    }))
+  }, [needsYou.data, offers.data, minute, toItems])
+  const threads = React.useMemo(() => {
+    const inGroup = new Set(group.map(({ item }) => item.key))
+    return toItems(feed.data).filter((item) => !inGroup.has(item.key))
+  }, [feed.data, group, toItems])
+  // A failed read of the group or the offers shows the list without them.
+  const pending =
+    feed.isPending ||
+    (needsYou.isPending && !needsYou.isError) ||
+    (offers.isPending && !offers.isError)
   return (
     <>
       <div className="flex shrink-0 flex-col px-2">
@@ -101,39 +257,48 @@ export function ThreadPanel({
         aria-label="Threads"
         className="mt-4 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3"
       >
-        {feed.isPending && (
+        {pending && (
           <SkeletonRows
             widths={["w-36", "w-28", "w-40", "w-24", "w-32", "w-20"]}
           />
         )}
+        {!pending && group.length > 0 && (
+          <section
+            aria-label="Needs you"
+            data-slot="needs-you"
+            className="mb-2 flex flex-col gap-0.5 border-b border-sidebar-border pb-2"
+          >
+            <SectionLabel count={group.length} className="px-2 pb-0.5">
+              Needs you
+            </SectionLabel>
+            {group.map(({ item, reason }) => (
+              <NeedsYouRow
+                key={item.key}
+                item={item}
+                reason={reason}
+                active={activeThread === item.key}
+              />
+            ))}
+          </section>
+        )}
         {feed.isError && feed.data === undefined && (
           <span className={emptyLine}>The threads did not load</span>
         )}
-        {feed.isSuccess && threads.length === 0 && (
-          <span className={emptyLine}>No threads yet</span>
-        )}
-        {threads.map((item) => {
-          const { status } = item.run
-          return (
-            <Link
+        {!pending &&
+          feed.isSuccess &&
+          threads.length === 0 &&
+          group.length === 0 && (
+            <span className={emptyLine}>No threads yet</span>
+          )}
+        {!pending &&
+          threads.map((item) => (
+            <ThreadRow
               key={item.key}
-              to="/threads/$threadId"
-              params={{ threadId: item.key }}
-              data-thread={item.key}
-              data-active={activeThread === item.key}
-              className={navRow}
-            >
-              <span className="truncate">{item.title}</span>
-              <span className="ml-auto flex shrink-0 items-center text-[0.6875rem] text-muted-foreground num">
-                {status === "running" || status === "waiting" ? (
-                  <StatusIcon status={status} />
-                ) : (
-                  sinceLast(item, minute)
-                )}
-              </span>
-            </Link>
-          )
-        })}
+              item={item}
+              active={activeThread === item.key}
+              minute={minute}
+            />
+          ))}
       </nav>
     </>
   )
