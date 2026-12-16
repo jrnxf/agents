@@ -217,12 +217,15 @@ function useSidebarView(pathname: string, href: string) {
         }))
         return navigate({ href: target })
       }
+      // A still swap during a cross-fade ends the fade, so a key shows no
+      // motion in the main area either.
+      if (still) crossing.current?.skipTransition()
       // A view transition scoped to the main area (index.css), so the
       // sidebar stays live and takes clicks. A transition of the document
       // takes every click for its 135ms. It starts in the click, so its
-      // capture frame comes before the panels move. A swap during a
-      // cross-fade changes the page under the fade that runs. A browser with
-      // no scoped view transitions changes the page at once.
+      // capture frame comes before the panels move. A swap by pointer during
+      // a cross-fade changes the page under the fade that runs. A browser
+      // with no scoped view transitions changes the page at once.
       if (
         still ||
         !crossFade ||
@@ -426,7 +429,7 @@ function ShellBody() {
   // G then D swaps the view. It lives across renders, so a render between
   // the two keys does not lose the G.
   const [goChord] = React.useState(() => chord("g", "d"))
-  const { view, swapTo } = sidebar
+  const { view, swapTo, settle } = sidebar
 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -448,6 +451,8 @@ function ShellBody() {
       }
       if (key !== "n") return
       event.preventDefault()
+      // A key has no motion, so it ends a cross-fade that a click started.
+      settle()
       // The new thread page, on the agent of an agent page, with the focus
       // in its form.
       void navigate({
@@ -458,7 +463,7 @@ function ShellBody() {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [activeAgent, goChord, navigate, startDialog.open, swapTo, view])
+  }, [activeAgent, goChord, navigate, settle, startDialog.open, swapTo, view])
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {
