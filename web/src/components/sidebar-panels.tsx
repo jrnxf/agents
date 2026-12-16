@@ -518,13 +518,22 @@ export function SwapRow({
         // no motion, as G then D.
         onSwap(to, { still: event.detail === 0 })
       }}
-      className={cn(navRow, "absolute inset-0", view === to && "opacity-0")}
+      className={cn(
+        navRow,
+        "absolute inset-0 hover:bg-transparent",
+        view === to && "opacity-0",
+      )}
     >
       {children}
     </a>
   )
   return (
-    <div ref={row} className="relative h-8 shrink-0">
+    // The row holds the hover background, not the labels: a label that
+    // fades in would fade it in too, so it would blink at each swap.
+    <div
+      ref={row}
+      className="relative h-8 shrink-0 rounded-md hover:bg-sidebar-accent"
+    >
       {label(
         "dashboard",
         <>
