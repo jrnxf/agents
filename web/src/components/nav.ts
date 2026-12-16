@@ -12,8 +12,8 @@ import {
 } from "lucide-react"
 
 /**
- * The screens, in the order of the sidebar. The sidebar and the "Go to" group
- * of the command menu both read this list.
+ * The screens, in the order of the sidebar. The "Go to" group of the command
+ * menu lists them all. The sidebar lists only `sidebarScreens`.
  */
 export const screens: {
   id:
@@ -34,6 +34,11 @@ export const screens: {
     | "/usage"
   label: string
   icon: LucideIcon
+  /**
+   * False for a screen that the sidebar does not list. Its route, its command
+   * menu entry and its Dashboard view stay.
+   */
+  inSidebar?: false
 }[] = [
   { id: "overview", to: "/overview", label: "Overview", icon: HouseIcon },
   { id: "runs", to: "/runs", label: "Runs", icon: ListIcon },
@@ -43,11 +48,18 @@ export const screens: {
     to: "/known-issues",
     label: "Known issues",
     icon: CircleAlertIcon,
+    // The Overview line and the command menu reach it (app shape spec 5.2).
+    inSidebar: false,
   },
   { id: "schedule", to: "/schedule", label: "Schedule", icon: CalendarIcon },
   { id: "machine", to: "/machine", label: "Machine", icon: ServerIcon },
   { id: "usage", to: "/usage", label: "Usage", icon: ChartNoAxesColumnIcon },
 ]
+
+/** The screens in the dashboard panel of the sidebar (app shape spec 4.1). */
+export const sidebarScreens = screens.filter(
+  (screen) => screen.inSidebar !== false,
+)
 
 /**
  * The new thread page (app shape spec 6.2). The app opens on it, and it heads

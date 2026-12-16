@@ -6,7 +6,11 @@ import * as React from "react"
 import { sinceLast, toThreadItem, type FeedQuery } from "@/api/feed-view"
 import { threadFeedQuery } from "@/api/queries"
 import { runStatusOf, type Agent } from "@/api/view"
-import { newThreadPage, screens, type SidebarView } from "@/components/nav"
+import {
+  newThreadPage,
+  sidebarScreens,
+  type SidebarView,
+} from "@/components/nav"
 import { SectionLabel } from "@/components/page"
 import { StatusIcon } from "@/components/run/status"
 import { Kbd } from "@/components/ui/kbd"
@@ -157,7 +161,7 @@ export function DashboardPanel({
   return (
     <>
       <nav aria-label="Screens" className="flex shrink-0 flex-col gap-0.5 px-2">
-        {screens.map((screen) =>
+        {sidebarScreens.map((screen) =>
           screen.id === "usage" ? (
             // The Usage row has its ring and its details on hover.
             <UsageNavLink
