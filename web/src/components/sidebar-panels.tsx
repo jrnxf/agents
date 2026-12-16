@@ -13,7 +13,11 @@ import { waitingRows, type WaitingRow } from "@/api/home-view"
 import { handoffsQuery, threadFeedQuery } from "@/api/queries"
 import { runStatusOf, type Agent } from "@/api/view"
 import { AgentTag } from "@/components/agent-tag"
-import { newThreadPage, screens, type SidebarView } from "@/components/nav"
+import {
+  newThreadPage,
+  sidebarScreens,
+  type SidebarView,
+} from "@/components/nav"
 import { OfferActions } from "@/components/offer-actions"
 import { Dot } from "@/components/overview/parts"
 import { SectionLabel } from "@/components/page"
@@ -364,7 +368,7 @@ export function DashboardPanel({
   return (
     <>
       <nav aria-label="Screens" className="flex shrink-0 flex-col gap-0.5 px-2">
-        {screens.map((screen) =>
+        {sidebarScreens.map((screen) =>
           screen.id === "usage" ? (
             // The Usage row has its ring and its details on hover.
             <UsageNavLink
