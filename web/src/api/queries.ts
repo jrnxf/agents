@@ -23,6 +23,7 @@ import { ticketQuestions } from "./tickets-view"
 import { rowEnded } from "./transcript"
 
 import type {
+  CredentialCheckResponse,
   ModelPickResponse,
   AgentListResponse,
   AgentSourceFileResponse,
@@ -823,6 +824,21 @@ export function useCancelRun(runId: string) {
     // names no agent, so the lists of every agent refresh.
     onSettled: (data) =>
       runChanged(client, { runId, agentId: data?.run.agentId }),
+  })
+}
+
+/**
+ * "Check now" of the console banner (credential health spec 4.7): the
+ * resume check of a paused pool, at once. The `credentials` frame of the
+ * live stream brings the same state, so the answer only covers a stream
+ * that is down.
+ */
+export function useCredentialCheck() {
+  return useMutation({
+    mutationFn: (pool: "plan" | "api") =>
+      api.post<CredentialCheckResponse>(
+        `/api/credentials/${encodeURIComponent(pool)}/check`,
+      ),
   })
 }
 

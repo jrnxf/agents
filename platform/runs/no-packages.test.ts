@@ -66,7 +66,12 @@ test("the client commands work from a copy with no node_modules, at AGENTS_URL",
         stderr: expect.stringContaining("The test service answered."),
       })
     }
-    expect(paths).toEqual(["/api/runs", "/api/reminders", "/api/ticket-lists"])
+    expect(paths).toEqual([
+      "/api/runs",
+      "/api/credentials",
+      "/api/reminders",
+      "/api/ticket-lists",
+    ])
 
     expect(await run(["migrate"], url)).toEqual({
       args: ["migrate"],
