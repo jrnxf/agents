@@ -65,8 +65,36 @@ function QuestionRow({
   )
 }
 
-function OfferRow({ row }: { row: Extract<WaitingRow, { kind: "offer" }> }) {
+type OfferWaitingRow = Extract<WaitingRow, { kind: "offer" }>
+
+/**
+ * The refuse and take buttons of a handoff offer. The "Needs you" group of
+ * the thread panel shows them too.
+ */
+export function OfferActions({
+  row,
+  className,
+}: {
+  row: OfferWaitingRow
+  className?: string
+}) {
   const dismiss = useDismissHandoff(row.id)
+  return (
+    <span className={cn("flex items-center gap-1", className)}>
+      <Button
+        variant="ghost"
+        size="xs"
+        disabled={dismiss.isPending}
+        onClick={() => dismiss.mutate()}
+      >
+        Dismiss
+      </Button>
+      <HandoffButton offer={row.offer} className="h-6 px-2 text-xs" />
+    </span>
+  )
+}
+
+function OfferRow({ row }: { row: OfferWaitingRow }) {
   return (
     <div data-run={row.id} data-offer className={waitingRow}>
       <span className="text-xs text-muted-foreground num">{row.time}</span>
@@ -78,17 +106,7 @@ function OfferRow({ row }: { row: Extract<WaitingRow, { kind: "offer" }> }) {
       >
         <RowText row={row} word={`Offers ${row.offer.handoff.label}`} />
       </Link>
-      <span className="flex items-center gap-1">
-        <Button
-          variant="ghost"
-          size="xs"
-          disabled={dismiss.isPending}
-          onClick={() => dismiss.mutate()}
-        >
-          Dismiss
-        </Button>
-        <HandoffButton offer={row.offer} className="h-6 px-2 text-xs" />
-      </span>
+      <OfferActions row={row} />
     </div>
   )
 }
