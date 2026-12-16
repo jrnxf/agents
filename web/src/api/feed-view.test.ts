@@ -86,6 +86,7 @@ function thread(
       endedAt: iso(at(day, hour, 2)),
       ...run,
     }),
+    agentHue: 0,
     runs: 1,
     costUsd: 0.1,
     endedMs: 120_000,
