@@ -5,6 +5,7 @@ import { MonitorIcon, MoonIcon, SunIcon } from "lucide-react"
 import { NotificationsSetting } from "@/components/notifications-setting"
 import { PageHeader, SectionLabel } from "@/components/page"
 import { SettingRow } from "@/components/settings-row"
+import { ThreadDefaultsSetting } from "@/components/thread-defaults-setting"
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -47,7 +48,7 @@ function ThemeSetting() {
   )
 }
 
-/** The settings of this browser: the theme and the notifications. */
+/** The settings of this browser: the theme, the new thread defaults and the notifications. */
 export function SettingsScreen() {
   return (
     <div data-screen="settings" className="flex h-full min-h-0 flex-col">
@@ -58,6 +59,12 @@ export function SettingsScreen() {
             <SectionLabel>Appearance</SectionLabel>
             <div className="mt-2 rounded-xl border bg-card">
               <ThemeSetting />
+            </div>
+          </section>
+          <section>
+            <SectionLabel>New threads</SectionLabel>
+            <div className="mt-2 rounded-xl border bg-card">
+              <ThreadDefaultsSetting />
             </div>
           </section>
           <section>

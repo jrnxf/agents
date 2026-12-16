@@ -20,7 +20,7 @@ import type { Db } from "../db/pool"
 import type { Registry } from "../registry"
 
 export type PageReadDeps = {
-  registry: Pick<Registry, "list">
+  registry: Pick<Registry, "list" | "missingEnv">
   db: Db
 }
 
@@ -88,8 +88,26 @@ async function readsOf(
   extra: number,
 ): Promise<string[]> {
   if (extra > 0) return []
-  // The new thread page reads only the agents, which the shell reads too.
-  if (first === undefined) return []
+  // The new thread page: the schedule and the newest runs of each agent of
+  // a chip (chipAgents of web/src/api/new-thread-view.ts), an agent that can
+  // start by hand with no text.
+  if (first === undefined) {
+    return [
+      "/api/schedule",
+      ...deps.registry
+        .list()
+        .filter(
+          (entry) =>
+            entry.kind === "agent" &&
+            (deps.registry.missingEnv?.(entry.id) ?? []).length === 0 &&
+            entry.triggers.some(
+              (trigger) =>
+                trigger.kind === "manual" && trigger.input?.required !== true,
+            ),
+        )
+        .map((entry) => `${agentPath(entry.id)}/runs?limit=${recentLimit}`),
+    ]
+  }
   if (first === "overview" && second === undefined) {
     return [
       "/api/schedule",

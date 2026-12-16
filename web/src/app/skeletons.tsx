@@ -27,7 +27,6 @@ import {
 } from "@/components/overview/questions"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
-import { startFooter } from "@/components/start-dialog"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
 import { recall } from "@/lib/remember"
@@ -43,7 +42,7 @@ import {
   relayText,
   smallGrid,
 } from "@/routes/machine"
-import { newThreadCard } from "@/routes/new-thread"
+import { NewThreadHero, newThreadColumn } from "@/routes/new-thread"
 import { overviewBody, overviewColumn, overviewGutter } from "@/routes/overview"
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 import { ticketsBody, ticketsWidth } from "@/routes/tickets"
@@ -285,8 +284,8 @@ function Line({ bar, className }: { bar: string; className?: string }) {
 }
 
 /**
- * The new thread page while the agents load: the card of the start form, with
- * three agent rows, the input and the line of what the run pays with.
+ * The new thread page while the agents load: the hero, the box of the
+ * composer with its foot, and one row of chips.
  */
 export function NewThreadSkeleton() {
   return (
@@ -296,38 +295,37 @@ export function NewThreadSkeleton() {
       className="flex h-full min-h-0 flex-col"
     >
       <PageHeader title="New thread" />
-      <div className="min-h-0 flex-1 overflow-hidden px-6 py-8">
-        <div className={newThreadCard}>
-          <div className="flex flex-col gap-4 px-5 pb-5">
-            <div className="grid gap-1.5">
-              {["w-16", "w-24", "w-20"].map((width) => (
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-hidden px-6 pt-6 pb-16">
+        <div className={newThreadColumn}>
+          <NewThreadHero />
+          <div className="flex min-h-27 flex-col justify-between rounded-xl border bg-card p-2.5">
+            <Line bar="h-3 w-48" className="px-1" />
+            <div className="flex items-center gap-2">
+              {["w-24", "w-28"].map((width) => (
                 <div
                   key={width}
-                  className="flex h-13.5 items-center gap-3 rounded-lg border px-3"
+                  className={cn("h-7 overflow-hidden rounded-md", width)}
                 >
-                  <div className="size-3.5 overflow-hidden rounded-full">
-                    <Skeleton className="size-full" />
-                  </div>
-                  <div className="grid flex-1 gap-1.5">
-                    <div className={width}>
-                      <Skeleton className="h-3" />
-                    </div>
-                    <Skeleton className="h-3 w-40" />
-                  </div>
+                  <Skeleton className="size-full" />
                 </div>
               ))}
-            </div>
-            <div className="h-26 overflow-hidden rounded-lg">
-              <Skeleton className="size-full" />
-            </div>
-            <div className="h-9 overflow-hidden rounded-lg">
-              <Skeleton className="size-full" />
+              <div className="ml-auto h-7 w-16 overflow-hidden rounded-md">
+                <Skeleton className="size-full" />
+              </div>
+              <div className="size-7 overflow-hidden rounded-full">
+                <Skeleton className="size-full" />
+              </div>
             </div>
           </div>
-          <div className={startFooter}>
-            <div className="h-7 w-28 overflow-hidden rounded-md">
-              <Skeleton className="size-full" />
-            </div>
+          <div className="flex justify-center gap-2">
+            {["w-28", "w-32", "w-24"].map((width) => (
+              <div
+                key={width}
+                className={cn("h-7 overflow-hidden rounded-full", width)}
+              >
+                <Skeleton className="size-full" />
+              </div>
+            ))}
           </div>
         </div>
       </div>

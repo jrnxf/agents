@@ -193,8 +193,10 @@ export function ComposerShell({
               }}
             />
           )}
+          {/* The foot keeps 32px with the 28px buttons alone, so a 32px menu
+              that shows later (the model of a run) moves nothing. */}
           <PromptInputFooter>
-            <PromptInputTools>
+            <PromptInputTools className="min-h-8">
               {files !== undefined && (
                 <input
                   ref={fileInput}
@@ -209,7 +211,10 @@ export function ComposerShell({
               )}
               {(files !== undefined || menuItems) && (
                 <PromptInputActionMenu>
-                  <PromptInputActionMenuTrigger aria-label="Add files and more" />
+                  <PromptInputActionMenuTrigger
+                    aria-label="Add files and more"
+                    size="icon-md"
+                  />
                   <PromptInputActionMenuContent>
                     {files !== undefined && (
                       <PromptInputActionMenuItem
@@ -229,11 +234,11 @@ export function ComposerShell({
               )}
               {tools}
             </PromptInputTools>
-            <PromptInputTools>
+            <PromptInputTools className="min-h-8">
               {options}
               <InputGroupButton
                 type={stop ? "button" : "submit"}
-                size="icon-sm"
+                size="icon-round"
                 variant="default"
                 // Not `disabled`: Input Group fades as a whole around a
                 // disabled control, and the field must stay clear to read.
@@ -251,14 +256,14 @@ export function ComposerShell({
                 }
                 aria-label={stop ? stopLabel : "Send"}
                 title={stop ? stopLabel : "Send"}
-                className="size-8 rounded-full aria-disabled:pointer-events-none aria-disabled:opacity-30"
+                className="ml-1 aria-disabled:pointer-events-none aria-disabled:opacity-30"
               >
                 {stop ? (
                   <SquareIcon className="size-3 fill-current" />
                 ) : send.pending ? (
-                  <Spinner className="size-4" />
+                  <Spinner />
                 ) : (
-                  <ArrowUpIcon className="size-4" />
+                  <ArrowUpIcon />
                 )}
               </InputGroupButton>
             </PromptInputTools>

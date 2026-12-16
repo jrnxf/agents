@@ -22,6 +22,7 @@ import {
 import { refresh } from "@/api/refresh"
 import { useChatSession } from "@/api/sse"
 import { RunSkeleton } from "@/app/skeletons"
+import { SendArrival } from "@/components/new-thread/send-motion"
 import { PageHeader } from "@/components/page"
 import { RunView as RunScreen } from "@/components/run/run-view"
 import { useWatchRun } from "@/hooks/use-watch-run"
@@ -65,10 +66,14 @@ export function RunPage({
 export function ThreadPage({ threadId }: { threadId: string }) {
   const first = useSuspenseRun(threadId)
   return (
-    <RunStage
-      chain={first.data.run.chain}
-      runId={threadRunOf(first.data, threadId)}
-    />
+    // The send of the new thread page plays its last part here.
+    <div className="relative h-full min-h-0">
+      <RunStage
+        chain={first.data.run.chain}
+        runId={threadRunOf(first.data, threadId)}
+      />
+      <SendArrival threadId={threadId} />
+    </div>
   )
 }
 

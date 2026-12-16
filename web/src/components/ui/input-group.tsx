@@ -75,6 +75,15 @@ const inputGroupButtonVariants = cva(
         "icon-xs":
           "size-6 rounded-[calc(var(--radius)-3px)] p-0 has-[>svg]:p-0",
         "icon-sm": "size-8 p-0 has-[>svg]:p-0",
+        // The pickers and the round buttons of a composer: 28px tall, with
+        // 12px text and a 16px icon. A picker with a choice of the owner
+        // (data-chosen) reads in the text colour, and one that waits for a
+        // choice (data-need) has a thin ring.
+        pick: "h-7 gap-1 rounded-md px-2 text-xs data-chosen:text-foreground data-need:text-foreground data-need:ring-1 data-need:ring-foreground/15 data-need:ring-inset data-popup-open:bg-muted data-popup-open:text-foreground [&>svg:not([class*='size-'])]:size-4",
+        "icon-md":
+          "size-7 rounded-lg p-0 has-[>svg]:p-0 [&>svg:not([class*='size-'])]:size-4",
+        "icon-round":
+          "size-7 rounded-full p-0 has-[>svg]:p-0 [&>svg:not([class*='size-'])]:size-4",
       },
     },
     defaultVariants: {

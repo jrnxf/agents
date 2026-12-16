@@ -13,18 +13,19 @@ test("a manual start opens the live run and it streams to Success", async ({
   page,
 }) => {
   test.setTimeout(45_000)
-  // The app opens on the new thread page, with the start form on it.
+  // The app opens on the new thread page, with its composer.
   await page.goto("/")
-  const form = page.locator("[data-slot=start-page-form]")
-  await expect(form).toBeVisible()
-  // The form opens on the first agent.
-  await expect(form.getByRole("radio").first()).toBeChecked()
-  await form.getByRole("radio", { name: /echo/ }).click()
-  // The agent says how its run pays.
-  await expect(form).toContainText("Pays with API credits")
-  const input = form.getByLabel("Note name")
-  await input.fill("calendar")
-  await form.getByRole("button", { name: /Start run/ }).click()
+  const composer = page.locator("[data-screen=new-thread] [data-slot=composer]")
+  await expect(composer).toBeVisible()
+  // "@" and a word in the box name the agent, and leave the text.
+  const field = composer.getByRole("textbox")
+  await field.pressSequentially("@ech")
+  await page.getByRole("option", { name: /echo/ }).waitFor()
+  await field.press("Enter")
+  await expect(composer.locator("[data-slot=agent-picker]")).toHaveText(/echo/)
+  await expect(field).toHaveValue("")
+  await field.fill("calendar")
+  await field.press("Enter")
 
   await expect(page).toHaveURL(runUrl)
   const view = page.locator("[data-slot=run-view]")
