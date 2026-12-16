@@ -6,13 +6,16 @@ import type { TicketCard, TicketClaim, TicketList } from "../db/tickets"
 import type { Notification } from "../notify/channel"
 
 /**
- * The Home links of the ticket pushes. The hash names an element of the
- * Tickets section, and Home scrolls to it and marks it. A link to a list or a
- * card that is gone opens Home as usual. The web app holds the same two
- * prefixes (`web/src/components/tickets-card.tsx`).
+ * The Tickets screen links of the ticket pushes. The hash names an element of
+ * the ticket graph, and the screen scrolls to it and marks it. A link to a
+ * list or a card that is gone opens the screen as usual. The web app holds
+ * the same two prefixes (`web/src/components/tickets-card.tsx`), and sends a
+ * link of an older push (`/#ticket-…`) to the Tickets screen too.
  */
-export const ticketListUrl = (listId: string) => `/#ticket-list-${listId}`
-export const ticketCardUrl = (cardId: string) => `/#ticket-card-${cardId}`
+export const ticketListUrl = (listId: string) =>
+  `/tickets#ticket-list-${listId}`
+export const ticketCardUrl = (cardId: string) =>
+  `/tickets#ticket-card-${cardId}`
 
 /**
  * The push of a ticket that moved to `needs_human` (criterion 82). `url` is

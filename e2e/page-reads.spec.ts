@@ -36,6 +36,7 @@ test("a cold load of each page reads only what its Link header names", async ({
     `/runs/${run.id}`,
     `/threads/${run.id}`,
     "/agents/echo",
+    "/tickets",
     "/schedule",
     "/usage",
     "/machine",

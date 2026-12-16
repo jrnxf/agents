@@ -1,4 +1,4 @@
-// The Tickets section of the home screen: each approved list as a graph of
+// The ticket graph, on the Tickets screen and the Overview: each approved list as a graph of
 // its open tickets, from left to right by dependency. The nodes share the
 // width of the pane, so the graph never scrolls sideways. A node that needs
 // the owner is a button: it grows into a dialog with the answers, and the
@@ -22,6 +22,7 @@ import {
   pullMarkLabel,
   showTickets,
   ticketsModel,
+  type ListModel,
   type SpecLine,
   type StatusLink,
 } from "@/api/tickets-view"
@@ -1108,13 +1109,44 @@ const legendWord: Record<NodeMark, string> = {
 }
 
 /**
- * The Tickets section of the home screen. It shows when a list waits for an
- * answer, a list runs, a blocker card asks, or a list ended lately or has a
- * spec close that is not settled. An ended list shows its progress and its
- * spec close, and no open ticket: the head counts the ended lists when no
- * other list shows.
+ * The head of the graph: the open tickets, or the ended lists when no other
+ * list shows. An ended list shows its progress and its spec close, and no
+ * open ticket.
  */
-export function TicketsSection({ className }: { className?: string }) {
+function countWords(models: ListModel[], open: number): string {
+  const ended = models.filter((model) => model.list.state === "closed").length
+  return ended === models.length
+    ? `${ended} ${ended === 1 ? "list" : "lists"} ended`
+    : `${open} open`
+}
+
+/** The head of the graph, for a page header: "3 open". Null with no list. */
+export function TicketsCount() {
+  const { data } = useSuspenseTickets()
+  const now = useMinute()
+  if (!showTickets(data)) return null
+  const models = ticketsModel(data, now)
+  if (models.length === 0) return null
+  const open = models.reduce(
+    (sum, model) => sum + ticketGraph(model).columns.flat().length,
+    0,
+  )
+  return <>{countWords(models, open)}</>
+}
+
+/**
+ * The ticket graph. It shows when a list waits for an answer, a list runs, a
+ * blocker card asks, or a list ended lately or has a spec close that is not
+ * settled. On the Tickets screen the page header holds its head, so the
+ * section has no label of its own (`labeled` false).
+ */
+export function TicketsSection({
+  className,
+  labeled = true,
+}: {
+  className?: string
+  labeled?: boolean
+}) {
   const { data } = useSuspenseTickets()
   const now = useMinute()
   const phone = useWidth() === "phone"
@@ -1209,25 +1241,25 @@ export function TicketsSection({ className }: { className?: string }) {
     return () => window.removeEventListener("hashchange", onHash)
   })
   if (models.length === 0) return null
-  const open = nodes.length
-  const ended = models.filter((model) => model.list.state === "closed").length
-  const count =
-    ended === models.length
-      ? `${ended} ${ended === 1 ? "list" : "lists"} ended`
-      : `${open} open`
+  const count = countWords(models, nodes.length)
   const marks = new Set(nodes.map((node) => node.mark))
   return (
     <OpenContext
       value={{ open: shown, moved: live?.moved ?? false, toggle, close, step }}
     >
       <section ref={section} data-section="tickets" className={className}>
-        <SectionLabel className={sectionLabel}>
-          Tickets <span className="font-normal num">{count}</span>
-        </SectionLabel>
+        {labeled && (
+          <SectionLabel className={sectionLabel}>
+            Tickets <span className="font-normal num">{count}</span>
+          </SectionLabel>
+        )}
         {/* 40px between two lists, with one hairline in the middle. */}
         <div
           ref={box}
-          className="mt-3 [&>*+*]:mt-5 [&>*+*]:border-t [&>*+*]:pt-5"
+          className={cn(
+            "[&>*+*]:mt-5 [&>*+*]:border-t [&>*+*]:pt-5",
+            labeled && "mt-3",
+          )}
         >
           {models.map((model) => {
             const graph = graphOf.get(model.list.id)

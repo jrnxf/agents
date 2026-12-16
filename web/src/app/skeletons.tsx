@@ -16,7 +16,6 @@ import {
   tileGrid,
 } from "@/components/home/fleet"
 import { sectionLabel } from "@/components/home/parts"
-import { TICKETS_BOX, type TicketsBox } from "@/components/home/tickets"
 import {
   WAITING_SHOWN,
   waitingGrid,
@@ -31,6 +30,7 @@ import {
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { startFooter } from "@/components/start-dialog"
+import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
 import { recall } from "@/lib/remember"
 import { cn } from "@/lib/utils"
@@ -48,6 +48,7 @@ import {
 } from "@/routes/machine"
 import { newThreadCard } from "@/routes/new-thread"
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
+import { ticketsBody, ticketsWidth } from "@/routes/tickets"
 
 import type { AgentListResponse } from "@platform/http/api-types"
 
@@ -94,11 +95,18 @@ function keepTicketsHeight(el: HTMLElement | null) {
  * The Tickets section: the head of one list, three nodes of its graph, and
  * the legend. A node has the box of a real one with a title of two lines.
  */
-export function TicketsSkeleton({ className }: { className?: string }) {
+export function TicketsSkeleton({
+  className,
+  labeled = true,
+}: {
+  className?: string
+  /** False on the Tickets screen, where the page header names the graph. */
+  labeled?: boolean
+}) {
   return (
     <section ref={keepTicketsHeight} aria-busy className={className}>
-      <SectionLabel className={sectionLabel}>Tickets</SectionLabel>
-      <div className="mt-3">
+      {labeled && <SectionLabel className={sectionLabel}>Tickets</SectionLabel>}
+      <div className={cn(labeled && "mt-3")}>
         <div className="mb-3 flex h-4 items-center gap-2.5 pl-2">
           <Skeleton className="h-3 w-24" />
           <Skeleton className="h-3 w-14" />
@@ -130,6 +138,22 @@ export function TicketsSkeleton({ className }: { className?: string }) {
         <Skeleton className="h-2.5 w-44" />
       </div>
     </section>
+  )
+}
+
+/** The Tickets screen: its header, and the graph of one list. */
+export function TicketsScreenSkeleton() {
+  return (
+    <div
+      data-screen="tickets"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader title="Tickets" />
+      <div className={cn(ticketsBody, "overflow-hidden")}>
+        <TicketsSkeleton labeled={false} className={ticketsWidth} />
+      </div>
+    </div>
   )
 }
 

@@ -31,8 +31,8 @@ const list = {
 } as unknown as TicketList
 
 test("each ticket push opens its list or card on Home", () => {
-  expect(ticketListUrl("list-1")).toBe("/#ticket-list-list-1")
+  expect(ticketListUrl("list-1")).toBe("/tickets#ticket-list-list-1")
   expect(blockerCardNotice(card, 2).url).toBe(ticketCardUrl("card-1"))
-  expect(cardAnswerNotice(card).url).toBe("/#ticket-card-card-1")
-  expect(listAnswerNotice(list).url).toBe("/#ticket-list-list-1")
+  expect(cardAnswerNotice(card).url).toBe("/tickets#ticket-card-card-1")
+  expect(listAnswerNotice(list).url).toBe("/tickets#ticket-list-list-1")
 })

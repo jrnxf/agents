@@ -7,6 +7,7 @@ import {
   ServerIcon,
   Settings2Icon,
   SquarePenIcon,
+  TicketIcon,
   type LucideIcon,
 } from "lucide-react"
 
@@ -15,10 +16,18 @@ import {
  * of the command menu both read this list.
  */
 export const screens: {
-  id: "overview" | "runs" | "known-issues" | "schedule" | "machine" | "usage"
+  id:
+    | "overview"
+    | "runs"
+    | "tickets"
+    | "known-issues"
+    | "schedule"
+    | "machine"
+    | "usage"
   to:
     | "/overview"
     | "/runs"
+    | "/tickets"
     | "/known-issues"
     | "/schedule"
     | "/machine"
@@ -28,6 +37,7 @@ export const screens: {
 }[] = [
   { id: "overview", to: "/overview", label: "Overview", icon: HouseIcon },
   { id: "runs", to: "/runs", label: "Runs", icon: ListIcon },
+  { id: "tickets", to: "/tickets", label: "Tickets", icon: TicketIcon },
   {
     id: "known-issues",
     to: "/known-issues",
