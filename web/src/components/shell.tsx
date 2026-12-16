@@ -15,6 +15,7 @@ import { HandoffDialogProvider } from "@/app/handoff-dialog-state"
 import { LiveRunsProvider, useLive } from "@/app/live-runs"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
 import { CommandMenu } from "@/components/command-menu"
+import { CredentialBanner } from "@/components/credential-banner"
 import { HandoffDialog } from "@/components/handoff-dialog"
 import {
   menuChord,
@@ -465,14 +466,19 @@ function ShellBody() {
             className="w-full"
           />
         </aside>
-        <main
-          data-slot="main"
-          className="min-w-0 flex-1"
+        {/* The banner of the paused pools stays out of the main area, so it
+            keeps still through the cross-fade of a swap. A pointer on it
+            ends the fade too, as on the page. */}
+        <div
+          className="flex min-w-0 flex-1 flex-col"
           onPointerMove={sidebar.settle}
           onPointerDown={sidebar.settle}
         >
-          <Outlet />
-        </main>
+          <CredentialBanner />
+          <main data-slot="main" className="min-h-0 min-w-0 flex-1">
+            <Outlet />
+          </main>
+        </div>
       </div>
       <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
         <SheetContent
