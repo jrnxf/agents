@@ -90,16 +90,6 @@ const needsYouText = (n: number) =>
 const questionText = (n: number) =>
   n === 0 ? null : `${n} ${n === 1 ? "question" : "questions"}`
 
-/** "1 waits", "2 wait". */
-export function WaitingBadge({ count, slot }: { count: number; slot: string }) {
-  return (
-    <CountBadge
-      slot={slot}
-      text={count === 0 ? null : `${count} ${count === 1 ? "waits" : "wait"}`}
-    />
-  )
-}
-
 /** All threads, newest first, with no groups (app shape spec 6.6). */
 const sidebarFeed: FeedQuery = {
   view: "all",
@@ -375,14 +365,12 @@ export function DashboardPanel({
   activeAgent,
   agents,
   live,
-  waiting,
 }: {
   pathname: string
   activeAgent: string | undefined
   /** Undefined while the list loads. */
   agents: Agent[] | undefined
   live: ApiLiveRun[]
-  waiting: number
 }) {
   return (
     <>
@@ -405,9 +393,6 @@ export function DashboardPanel({
             >
               <screen.icon className="size-4 text-muted-foreground" />
               {screen.label}
-              {screen.id === "overview" && (
-                <WaitingBadge count={waiting} slot="waiting-count" />
-              )}
             </Link>
           ),
         )}
