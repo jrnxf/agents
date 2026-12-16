@@ -17,12 +17,14 @@ import {
 import { useQueryClient, type QueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
+import { reduceCredentials, type CredentialAction } from "./credential-view"
 import { keys } from "./keys"
 import { refresh } from "./refresh"
 import { workspaceChanged } from "./run-changed"
 import { chainSource, oneRun, type ChainRuns } from "./session-source"
 
 import type {
+  ApiCredentialPause,
   ApiLiveFrame,
   ApiLiveRun,
   ApiRunState,
@@ -343,6 +345,9 @@ export function reduceLiveRuns(
     case "workspace":
       // An ended run, so it is not in the list. The hook reads it again.
       return runs
+    case "credentials":
+      // No run changed. The hook keeps the open pauses.
+      return runs
   }
 }
 
@@ -355,6 +360,7 @@ const liveFrames = {
   step: true,
   tickets: true,
   workspace: true,
+  credentials: true,
 } as const satisfies Record<ApiLiveFrame["type"], true>
 
 const liveEventNames = Object.keys(liveFrames) as ApiLiveFrame["type"][]
@@ -400,16 +406,23 @@ export function snapshotWatch(): (frame: ApiLiveFrame) => boolean {
  * `run` frame, so the caller can refresh its stored lists. A `workspace`
  * frame refreshes the caches that show the workspace. `onResync` runs for
  * each snapshot after the first: runs that ended while the stream was down
- * sent no `run` frame.
+ * sent no `run` frame. `credentials` holds the open pauses of the pools,
+ * and `dispatchCredentials` takes the answer of a check.
  */
 export function useLiveRuns(
   onRunChange?: (run: ApiLiveRun) => void,
   onResync?: () => void,
 ): {
   runs: ApiLiveRun[]
+  credentials: ApiCredentialPause[]
+  dispatchCredentials: React.Dispatch<CredentialAction>
   connection: Connection
 } {
   const [runs, dispatch] = React.useReducer(reduceLiveRuns, initialLiveRuns)
+  const [credentials, dispatchCredentials] = React.useReducer(
+    reduceCredentials,
+    noPauses,
+  )
   const [connection, setConnection] = React.useState<Connection>("connecting")
   const client = useQueryClient()
   const callback = React.useRef(onRunChange)
@@ -428,6 +441,7 @@ export function useLiveRuns(
         const frame = parseLiveFrame(name, event.data)
         if (frame === null) return "continue"
         dispatch(frame)
+        if (frame.type === "credentials") dispatchCredentials(frame)
         if (frame.type === "run") callback.current?.(frame.run)
         // The end kept the workspace after the `run` frame of the end, so
         // the run row has its keep time only now. Only the caches that show
@@ -447,5 +461,7 @@ export function useLiveRuns(
     })
   }, [client])
 
-  return { runs, connection }
+  return { runs, credentials, dispatchCredentials, connection }
 }
+
+const noPauses: ApiCredentialPause[] = []
