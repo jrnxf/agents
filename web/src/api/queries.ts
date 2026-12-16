@@ -80,6 +80,7 @@ import type {
   TicketClaimResponse,
   TicketListsResponse,
   ThreadFeedResponse,
+  ApiThreadNeed,
   ThreadSeenResponse,
 } from "@platform/http/api-types"
 
@@ -475,6 +476,39 @@ export function useMarkThreadSeen() {
         `/api/threads/${encodeURIComponent(chain)}/seen`,
       ),
     onSettled: () => refresh(client, keys.allFeeds),
+  })
+}
+
+/** A thread that needs the owner, as a dismiss needs it. */
+export type DismissNeed = {
+  chain: string
+  need: Pick<ApiThreadNeed, "kind" | "offer">
+}
+
+/**
+ * Dismisses threads that need the owner, each with the write that fits its
+ * need: a failure is seen, an offer is dismissed. An answer has no dismiss.
+ * The settle write of the thread states (spec 4.4) takes the place of both.
+ * The feeds load again once, after the last write.
+ */
+export function useDismissNeeds() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (threads: DismissNeed[]) =>
+      Promise.all(
+        threads.map(({ chain, need }) => {
+          if (need.kind === "failed")
+            return api.post<ThreadSeenResponse>(
+              `/api/threads/${encodeURIComponent(chain)}/seen`,
+            )
+          if (need.kind === "offer" && need.offer !== null)
+            return api.post<RunResponse>(
+              `/api/runs/${encodeURIComponent(need.offer.runId)}/handoff/dismiss`,
+            )
+          return Promise.resolve(null)
+        }),
+      ),
+    onSettled: () => runChanged(client, {}),
   })
 }
 
