@@ -10,7 +10,7 @@ import * as React from "react"
 import { flushSync } from "react-dom"
 
 import { useAgents, useRun } from "@/api/queries"
-import { startableAgents, toViewAgent } from "@/api/view"
+import { toViewAgent } from "@/api/view"
 import { HandoffDialogProvider } from "@/app/handoff-dialog-state"
 import { LiveRunsProvider, useLive } from "@/app/live-runs"
 import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
@@ -18,6 +18,8 @@ import { CommandMenu } from "@/components/command-menu"
 import { HandoffDialog } from "@/components/handoff-dialog"
 import {
   menuChord,
+  newThreadPage,
+  screens,
   settingsScreen,
   viewOfPath,
   type SidebarView,
@@ -49,15 +51,6 @@ import { cn } from "@/lib/utils"
 import { appVersion } from "@/lib/version"
 
 /**
- * False when the list has loaded and no agent can start by hand. The start
- * dialog would be empty then, so the controls that open it are off.
- */
-function useCanStart(): boolean {
-  const agents = useAgents().data
-  return agents === undefined || startableAgents(agents).length > 0
-}
-
-/**
  * The agent and the thread of the open page: the agent page, the thread page,
  * or the page of a run.
  */
@@ -84,10 +77,13 @@ type ScopedTransitionRoot = HTMLElement & {
 const lastPagesKey = "agents:sidebar-last-pages"
 
 /**
- * The page each swap label opens first. Home is at `/` until the new thread
- * page takes it, so both views start there.
+ * The page each swap label opens first: the new thread page and the Overview,
+ * the first row of each view.
  */
-const firstPages: Record<SidebarView, string> = { threads: "/", dashboard: "/" }
+const firstPages: Record<SidebarView, string> = {
+  threads: newThreadPage.to,
+  dashboard: screens[0]?.to ?? newThreadPage.to,
+}
 
 /** A path of this app, not a full URL or a path of another host. */
 function isPage(value: unknown): value is string {
@@ -109,14 +105,23 @@ function readLastPages(): Record<SidebarView, string> {
       sessionStorage.getItem(lastPagesKey) ?? "{}",
     ) as Partial<Record<SidebarView, unknown>> | null
     return {
-      threads: isPage(kept?.threads) ? kept.threads : firstPages.threads,
-      dashboard: isPage(kept?.dashboard)
-        ? kept.dashboard
-        : firstPages.dashboard,
+      threads: keptPage(kept?.threads, "threads"),
+      dashboard: keptPage(kept?.dashboard, "dashboard"),
     }
   } catch {
     return firstPages
   }
+}
+
+/**
+ * A kept page, when its path still shows that view. A tab that kept `/` for
+ * the dashboard, from when Home was at `/`, opens the Overview.
+ */
+function keptPage(value: unknown, view: SidebarView): string {
+  if (!isPage(value)) return firstPages[view]
+  const pathname = value.split(/[?#]/)[0] ?? value
+  const other = view === "threads" ? "dashboard" : "threads"
+  return viewOfPath(pathname, other) === view ? value : firstPages[view]
 }
 
 /**
@@ -276,14 +281,12 @@ function Sidebar({
   lastPages: Record<SidebarView, string>
   onSwap: (to: SidebarView) => void
   onSearch: () => void
-  /** Runs after a click on a link or on the "New thread" row. */
+  /** Runs after a click on a link. */
   onNavigate?: () => void
   className?: string
 }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const open = useOpenPage(pathname)
-  const { openFor } = useStartDialog()
-  const canStart = useCanStart()
   const live = useLive()
   const apiAgents = useAgents().data
   const agents = React.useMemo(() => apiAgents?.map(toViewAgent), [apiAgents])
@@ -336,13 +339,9 @@ function Sidebar({
           className="absolute inset-0 flex flex-col"
         >
           <ThreadPanel
+            pathname={pathname}
             activeThread={open.thread}
-            canStart={canStart}
-            onNewThread={() => {
-              onNavigate?.()
-              // On the page of an agent, the dialog opens on that agent.
-              openFor(open.agent)
-            }}
+            activeAgent={open.agent}
           />
         </div>
         {/* The sidebar background, so no thread shows through the
@@ -411,8 +410,8 @@ function ShellBody() {
   const href = useRouterState({ select: (s) => s.location.href })
   const activeAgent = useOpenPage(pathname).agent
   const sidebar = useSidebarView(pathname, href)
-  const { state: startDialog, openFor } = useStartDialog()
-  const canStart = useCanStart()
+  const { state: startDialog } = useStartDialog()
+  const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const openSheet = React.useCallback(() => setSheetOpen(true), [])
@@ -428,13 +427,19 @@ function ShellBody() {
         setMenuOpen((open) => !open)
         return
       }
-      if (!canStart || !isShortcut(event, "n")) return
+      if (!isShortcut(event, "n")) return
       event.preventDefault()
-      openFor(activeAgent)
+      // The new thread page, on the agent of an agent page, with the focus
+      // in its form.
+      void navigate({
+        to: newThreadPage.to,
+        search: activeAgent === undefined ? {} : { agent: activeAgent },
+        state: { startFocus: true },
+      })
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [activeAgent, canStart, openFor, startDialog.open])
+  }, [activeAgent, navigate, startDialog.open])
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {

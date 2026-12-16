@@ -69,11 +69,11 @@ function TopBar() {
         )}
       >
         <Link
-          to="/"
+          to="/overview"
           className="inline-flex items-center gap-0.5 justify-self-start rounded-md px-1.5 py-1 text-[0.9375rem] text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           <ChevronLeftIcon aria-hidden className="size-5" />
-          Home
+          Overview
         </Link>
         <span className="text-[0.9375rem] font-semibold">Approval</span>
         <span />

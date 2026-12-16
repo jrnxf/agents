@@ -122,8 +122,9 @@ test("the production build loads with no console error", async ({
   // A script error such as a use before initialization lands here.
   page.on("pageerror", (error) => problems.push(error.message))
 
+  // The app opens on the new thread page.
   await page.goto("/")
-  await expect(page.getByRole("link", { name: "Usage" })).toBeVisible()
+  await expect(page.locator("[data-slot=start-page-form]")).toBeVisible()
 
   const runId = await startRun(request)
   await page.goto(`/runs/${runId}`)

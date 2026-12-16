@@ -39,7 +39,8 @@ const shellReads = [
 // web/src/hooks/use-feed-display.ts.
 const feedReads = "/api/threads?limit=50&group=status"
 
-// The newest runs of each agent for Home: RECENT_LIMIT of web/src/api/queries.ts.
+// The newest runs of each agent for the Overview: RECENT_LIMIT of
+// web/src/api/queries.ts.
 const recentLimit = 20
 
 const agentPath = (id: string) => `/api/agents/${encodeURIComponent(id)}`
@@ -72,7 +73,9 @@ async function readsOf(
   extra: number,
 ): Promise<string[]> {
   if (extra > 0) return []
-  if (first === undefined) {
+  // The new thread page reads only the agents, which the shell reads too.
+  if (first === undefined) return []
+  if (first === "overview" && second === undefined) {
     return [
       "/api/ticket-lists?state=pending",
       "/api/ticket-lists?state=approved",

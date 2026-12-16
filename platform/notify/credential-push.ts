@@ -10,8 +10,8 @@ import type { Pool } from "../define"
 
 export type CredentialPush = { title: string; body: string; url: string }
 
-// The banner of the home page lists each run that waits.
-const homeUrl = "/"
+// The banner of the Overview lists each run that waits.
+const overviewUrl = "/overview"
 
 const names = {
   plan: { credential: "Plan token", runs: "plan" },
@@ -27,7 +27,7 @@ export function pausePush(
   return {
     title: `${name.credential} refused: ${name.runs} agents stopped`,
     body: `The model API answered ${pause.status} to run ${run.runNumber} of ${run.agentId}. New ${name.runs} runs wait. Put a new ${credentialVariables[pause.pool]} in the deploy vault and deploy.`,
-    url: homeUrl,
+    url: overviewUrl,
   }
 }
 
@@ -51,6 +51,6 @@ export function resumePush(
   return {
     title: `${names[pause.pool].credential} works again`,
     body: `${sentence} ${stopped}`,
-    url: homeUrl,
+    url: overviewUrl,
   }
 }

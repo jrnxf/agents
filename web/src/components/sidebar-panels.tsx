@@ -1,16 +1,12 @@
 import { useInfiniteQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import {
-  LayoutDashboardIcon,
-  MessagesSquareIcon,
-  SquarePenIcon,
-} from "lucide-react"
+import { LayoutDashboardIcon, MessagesSquareIcon } from "lucide-react"
 import * as React from "react"
 
 import { sinceLast, toThreadItem, type FeedQuery } from "@/api/feed-view"
 import { threadFeedQuery } from "@/api/queries"
 import { runStatusOf, type Agent } from "@/api/view"
-import { screens, type SidebarView } from "@/components/nav"
+import { newThreadPage, screens, type SidebarView } from "@/components/nav"
 import { SectionLabel } from "@/components/page"
 import { StatusIcon } from "@/components/run/status"
 import { Kbd } from "@/components/ui/kbd"
@@ -65,14 +61,15 @@ const sidebarFeed: FeedQuery = {
  * A live run change refreshes the feed, so a new thread comes to the top.
  */
 export function ThreadPanel({
+  pathname,
   activeThread,
-  canStart,
-  onNewThread,
+  activeAgent,
 }: {
+  pathname: string
   /** The chain of the open thread or run. */
   activeThread: string | undefined
-  canStart: boolean
-  onNewThread: () => void
+  /** On the page of an agent, a new thread starts on that agent. */
+  activeAgent: string | undefined
 }) {
   const feed = useInfiniteQuery(threadFeedQuery(sidebarFeed))
   const minute = useMinute()
@@ -86,21 +83,19 @@ export function ThreadPanel({
   return (
     <>
       <div className="flex shrink-0 flex-col px-2">
-        <button
-          type="button"
-          data-slot="start-button"
+        <Link
+          to={newThreadPage.to}
+          search={activeAgent === undefined ? {} : { agent: activeAgent }}
+          state={{ startFocus: true }}
+          data-slot="new-thread-row"
+          data-active={pathname === newThreadPage.to}
           aria-keyshortcuts="N"
-          disabled={!canStart}
-          onClick={onNewThread}
-          className={cn(
-            navRow,
-            "disabled:pointer-events-none disabled:opacity-50",
-          )}
+          className={navRow}
         >
-          <SquarePenIcon className="size-4 text-muted-foreground" />
-          New thread
+          <newThreadPage.icon className="size-4 text-muted-foreground" />
+          {newThreadPage.label}
           <Kbd className="ml-auto">N</Kbd>
-        </button>
+        </Link>
       </div>
       <nav
         aria-label="Threads"
@@ -180,7 +175,7 @@ export function DashboardPanel({
             >
               <screen.icon className="size-4 text-muted-foreground" />
               {screen.label}
-              {screen.id === "home" && (
+              {screen.id === "overview" && (
                 <WaitingBadge count={waiting} slot="waiting-count" />
               )}
             </Link>
