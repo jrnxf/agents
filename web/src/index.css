@@ -698,3 +698,70 @@
 [data-slot="agent-diagram"][data-tracing] path[data-edge][data-lit] {
   stroke: var(--dg-hi);
 }
+
+/* The motion of a swap of the sidebar views (app shape spec 4.3). One place
+   holds the values: the main area cross-fade and the chord read them too. */
+:root {
+  /* How far a panel that is off rests from its place. */
+  --swap-move: 16px;
+  /* The move, and the fade of the panel that comes. */
+  --swap-duration: 180ms;
+  /* The fade of the panel that goes, so two lists never show through. */
+  --swap-out-duration: 80ms;
+  --swap-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  /* The cross-fade of the swap row label and of the main area (180ms x 0.75). */
+  --swap-fade-duration: 135ms;
+  --swap-fade-ease: ease;
+  /* The blur of the main area page that goes. */
+  --swap-blur: 2px;
+}
+
+/* Both panels stay mounted. The one that is off rests 16px away at opacity 0:
+   the threads to the left, the dashboard to the right. Its visibility drops
+   at the end of its fade, so it paints nothing when it rests. Transitions,
+   not keyframes, so a second click turns the motion back from where it is. */
+[data-sidebar-panel] {
+  transition:
+    transform var(--swap-duration) var(--swap-ease),
+    opacity var(--swap-duration) var(--swap-ease),
+    visibility 0s;
+}
+[data-sidebar-panel][data-off] {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    transform var(--swap-duration) var(--swap-ease),
+    opacity var(--swap-out-duration) var(--swap-ease),
+    visibility 0s var(--swap-out-duration);
+}
+[data-sidebar-panel="threads"][data-off] {
+  transform: translateX(calc(var(--swap-move) * -1));
+}
+[data-sidebar-panel="dashboard"][data-off] {
+  transform: translateX(var(--swap-move));
+}
+[data-slot="swap-row"] {
+  transition: opacity var(--swap-fade-duration) var(--swap-fade-ease);
+}
+/* A swap by key, a link to a page of the other view and the first paint
+   change the view at once. */
+[data-slot="sidebar"][data-still]
+  :is([data-sidebar-panel], [data-slot="swap-row"]) {
+  transition: none;
+}
+/* Reduced motion: the panels fade in place, with no move. */
+@media (prefers-reduced-motion: reduce) {
+  [data-sidebar-panel][data-off] {
+    transform: none;
+  }
+  [data-sidebar-panel] {
+    transition:
+      opacity var(--swap-duration) var(--swap-ease),
+      visibility 0s;
+  }
+  [data-sidebar-panel][data-off] {
+    transition:
+      opacity var(--swap-out-duration) var(--swap-ease),
+      visibility 0s var(--swap-out-duration);
+  }
+}

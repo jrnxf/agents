@@ -119,14 +119,24 @@ function useSidebarView(pathname: string, href: string) {
   const [state, setState] = React.useState<{
     /** The view that showed before, for the settings page. */
     kept: SidebarView
-    /** The view of a swap, for the page it opened only. */
+    /**
+     * The view of a swap, for the page it opened only. A still swap shows
+     * the view at once.
+     */
     swap: { href: string; view: SidebarView } | null
+    /**
+     * The view changes at once, with no motion. Only a swap by pointer turns
+     * it off, and only the next change of the view turns it on again, so a
+     * link during the motion does not cut it short.
+     */
+    still: boolean
     lastPages: Record<SidebarView, string>
     /** The page that `kept` and `lastPages` saw last. */
     seen: string | null
   }>(() => ({
     kept: "threads",
     swap: null,
+    still: true,
     lastPages: readLastPages(),
     seen: null,
   }))
@@ -138,6 +148,9 @@ function useSidebarView(pathname: string, href: string) {
     setState({
       kept: view,
       swap,
+      // A change of the view that no swap made (a first paint, a link, a
+      // browser back) shows at once.
+      still: view === state.kept ? state.still : true,
       lastPages:
         pathname === settingsScreen.to || !hasView(pathname)
           ? state.lastPages
@@ -155,19 +168,29 @@ function useSidebarView(pathname: string, href: string) {
   }, [state.lastPages])
 
   const { lastPages } = state
+  /**
+   * Shows the other view. A swap by pointer moves the panels (spec 4.3).
+   * `still` changes the view at once, as a swap by key does.
+   */
   const swapTo = React.useCallback(
-    (to: SidebarView) => {
+    (to: SidebarView, { still = false }: { still?: boolean } = {}) => {
       const target = lastPages[to]
-      setState((s) => ({ ...s, kept: to, swap: { href: target, view: to } }))
+      setState((s) => ({
+        ...s,
+        kept: to,
+        swap: { href: target, view: to },
+        still,
+      }))
       void navigate({ href: target })
     },
     [lastPages, navigate],
   )
-  return { view, lastPages, swapTo }
+  return { view, still: state.still, lastPages, swapTo }
 }
 
 function Sidebar({
   view,
+  still,
   lastPages,
   onSwap,
   onSearch,
@@ -175,6 +198,8 @@ function Sidebar({
   className,
 }: {
   view: SidebarView
+  /** True when a change of the view shows at once, with no motion. */
+  still: boolean
   lastPages: Record<SidebarView, string>
   onSwap: (to: SidebarView) => void
   onSearch: () => void
@@ -196,6 +221,7 @@ function Sidebar({
     <div
       data-slot="sidebar"
       data-view={view}
+      data-still={still || undefined}
       className={cn("flex min-h-0 flex-col bg-sidebar", className)}
       onClick={(event) => {
         // A swap stays in the sidebar, so the sheet stays open for it.
@@ -225,16 +251,16 @@ function Sidebar({
           <Kbd className="ml-auto">{menuChord.label}</Kbd>
         </button>
       </div>
-      {/* The two panels lie on top of each other. The one that is off is
-          inert, so the keyboard and a screen reader skip it. */}
+      {/* The two panels lie on top of each other and stay mounted, so a
+          swap can move them (index.css). The one that is off is inert, so
+          the keyboard and a screen reader skip it. */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <div
           data-slot="thread-panel"
+          data-sidebar-panel="threads"
+          data-off={view !== "threads" || undefined}
           inert={view !== "threads"}
-          className={cn(
-            "absolute inset-0 flex flex-col",
-            view !== "threads" && "invisible",
-          )}
+          className="absolute inset-0 flex flex-col"
         >
           <ThreadPanel
             activeThread={open.thread}
@@ -246,13 +272,14 @@ function Sidebar({
             }}
           />
         </div>
+        {/* The sidebar background, so no thread shows through the
+            dashboard while the two cross. */}
         <div
           data-slot="dashboard-panel"
+          data-sidebar-panel="dashboard"
+          data-off={view !== "dashboard" || undefined}
           inert={view !== "dashboard"}
-          className={cn(
-            "absolute inset-0 flex flex-col",
-            view !== "dashboard" && "invisible",
-          )}
+          className="absolute inset-0 flex flex-col bg-sidebar"
         >
           <DashboardPanel
             pathname={pathname}
@@ -353,6 +380,7 @@ function ShellBody() {
         <aside className="hidden w-58 shrink-0 border-r md:flex">
           <Sidebar
             view={sidebar.view}
+            still={sidebar.still}
             lastPages={sidebar.lastPages}
             onSwap={sidebar.swapTo}
             onSearch={openMenu}
@@ -376,6 +404,7 @@ function ShellBody() {
           </SheetDescription>
           <Sidebar
             view={sidebar.view}
+            still={sidebar.still}
             lastPages={sidebar.lastPages}
             onSwap={sidebar.swapTo}
             onSearch={openMenu}
