@@ -1,0 +1,152 @@
+// The API reads that a page of the web app makes when it loads. The service
+// names them in a `Link: rel=preload` header on the page, so the browser
+// starts them with the script, not after it.
+//
+// Each URL must be the exact URL that the app fetches, or the browser fetches
+// it two times. The browser test e2e/page-reads.spec.ts loads each page cold
+// and fails on a read that this list does not name.
+//
+// The list lives here and not in the web app: some reads depend on data that
+// only the service has at the time of the page request (the agents of the
+// registry, the agent and the tip of a run). Reads that depend on the browser
+// (the feed display in localStorage) use the default, so a changed display
+// costs one unused read and no more.
+
+import { chainTip, listChain } from "../db/chains"
+import { getRun } from "../db/runs"
+import { uuidPattern } from "./routes/runs"
+
+import type { Db } from "../db/pool"
+import type { Registry } from "../registry"
+
+export type PageReadDeps = {
+  registry: Pick<Registry, "list">
+  db: Db
+}
+
+// The sidebar of each page under the shell: the agent list, the usage ring,
+// the push setting, and the thread list (sidebarFeed of
+// web/src/components/sidebar-panels.tsx). Both views of the sidebar stay in
+// the page, so each page reads the thread list.
+const shellReads = [
+  "/api/agents",
+  "/api/usage",
+  "/api/push/key",
+  "/api/threads?limit=50&group=none",
+]
+
+// The first page of the thread feed with the default display of
+// web/src/hooks/use-feed-display.ts.
+const feedReads = "/api/threads?limit=50&group=status"
+
+// The newest runs of each agent for Home: RECENT_LIMIT of web/src/api/queries.ts.
+const recentLimit = 20
+
+const agentPath = (id: string) => `/api/agents/${encodeURIComponent(id)}`
+
+const runPath = (id: string) => `/api/runs/${encodeURIComponent(id)}`
+
+/** The reads of the page at this path. An unknown path gets the shell reads. */
+export async function pageReads(
+  deps: PageReadDeps,
+  pathname: string,
+): Promise<string[]> {
+  const segments = pathname.split("/").filter((part) => part !== "")
+  const [first, second, ...rest] = segments.map((part) => {
+    try {
+      return decodeURIComponent(part)
+    } catch {
+      return part
+    }
+  })
+  // The phone approval page has no shell and loads its own data.
+  if (first === "approve") return []
+  const page = await readsOf(deps, first, second, rest.length)
+  return [...new Set([...page, ...shellReads])]
+}
+
+async function readsOf(
+  deps: PageReadDeps,
+  first: string | undefined,
+  second: string | undefined,
+  extra: number,
+): Promise<string[]> {
+  if (extra > 0) return []
+  if (first === undefined) {
+    return [
+      "/api/ticket-lists?state=pending",
+      "/api/ticket-lists?state=approved",
+      "/api/ticket-lists?state=closed&recent=true",
+      "/api/ticket-cards?state=pending",
+      "/api/schedule",
+      "/api/handoffs",
+      "/api/findings?limit=0",
+      ...deps.registry
+        .list()
+        .map((entry) => `${agentPath(entry.id)}/runs?limit=${recentLimit}`),
+    ]
+  }
+  if (second === undefined) {
+    const fixed: Record<string, string[]> = {
+      runs: [feedReads],
+      schedule: ["/api/schedule", "/api/reminders"],
+      usage: [],
+      machine: ["/api/machine"],
+      "known-issues": ["/api/findings?state=open,known,fixed&limit=500"],
+      settings: [],
+    }
+    return fixed[first] ?? []
+  }
+  if (first === "agents") {
+    // The page opens on the Runs tab and loads the other tabs early. A link
+    // to another tab makes the same reads.
+    return [
+      agentPath(second),
+      `${feedReads}&agent=${encodeURIComponent(second)}`,
+      `${agentPath(second)}/store`,
+      `${agentPath(second)}/source`,
+      `${agentPath(second)}/runs?limit=${recentLimit}`,
+      "/api/schedule",
+    ]
+  }
+  if (first === "runs" || first === "threads") {
+    return runReads(deps, second, first === "threads")
+  }
+  return []
+}
+
+// The run and the agent of its composer. A thread page shows the tip of the
+// thread (threadRunOf in web/src/routes/run.tsx).
+//
+// A page that shows a follow-up run also reads the runs of the chain before
+// it (earlierRuns in web/src/api/chat.ts). That is a thread page opened at
+// a thread with a follow-up, or a run page opened at a follow-up run.
+async function runReads(
+  deps: PageReadDeps,
+  id: string,
+  thread: boolean,
+): Promise<string[]> {
+  if (!uuidPattern.test(id)) return [runPath(id)]
+  const found = await getRun(deps.db, id)
+  if (found === null) return [runPath(id)]
+  const [tip, chain] = await Promise.all([
+    thread ? chainTip(deps.db, found.chain) : Promise.resolve(null),
+    listChain(deps.db, found.chain),
+  ])
+  const shown = tip ?? id
+  const at = chain.findIndex((entry) => entry.id === shown)
+  const earlier = at === -1 ? [] : chain.slice(0, at).map((entry) => entry.id)
+  return [
+    runPath(id),
+    runPath(shown),
+    ...earlier.map(runPath),
+    agentPath(found.agentId),
+  ]
+}
+
+/** The value of the Link header that names these reads. */
+export function preloadHeader(urls: readonly string[]): string {
+  return urls
+    .map((url) => `<${url}>; rel=preload; as=fetch; crossorigin`)
+    .join(", ")
+}
