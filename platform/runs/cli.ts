@@ -17,6 +17,7 @@
 import { parseArgs } from "node:util"
 
 import { efforts } from "../define/run-model"
+import { credentialFact } from "./credential-fact"
 import { feedFilters } from "./feed"
 import {
   createClient,
@@ -31,6 +32,8 @@ import {
 
 import type {
   AllRunsResponse,
+  ApiCredentialPause,
+  CredentialsResponse,
   RunDetailResponse,
   RunResponse,
   SteerRunResponse,
@@ -242,6 +245,17 @@ export async function runRunsCommand(
     return seconds
   }
 
+  // The paused pools (credential health spec 4.7). A service with no
+  // credential health, or an older one, lists the runs alone.
+  async function pausedPools(): Promise<ApiCredentialPause[]> {
+    try {
+      return (await client.get<CredentialsResponse>("/api/credentials")).pools
+    } catch (error) {
+      if (error instanceof ServiceError) return []
+      throw error
+    }
+  }
+
   const usage = (): 1 => {
     deps.err(runsUsage)
     return 1
@@ -277,13 +291,23 @@ export async function runRunsCommand(
         if (flags.agent !== undefined) query.set("agent", flags.agent)
         if (filter !== undefined) query.set("filter", filter)
         query.set("limit", flags.limit ?? "20")
-        const page = await client.get<AllRunsResponse>(`/api/runs?${query}`)
+        const [page, paused] = await Promise.all([
+          client.get<AllRunsResponse>(`/api/runs?${query}`),
+          pausedPools(),
+        ])
         const runs = page.feed.flatMap((entry) =>
           entry.kind === "missed" ? [] : [entry.run],
         )
+        const now = Date.now()
         print(
-          { runs, nextCursor: page.nextCursor },
-          runs.length === 0 ? "No runs." : runs.map(runLine).join("\n"),
+          { runs, nextCursor: page.nextCursor, paused },
+          [
+            ...paused.map(
+              (pause) =>
+                `${credentialFact(pause, now)} Put a new ${pause.variable} in the deploy vault and deploy.`,
+            ),
+            runs.length === 0 ? "No runs." : runs.map(runLine).join("\n"),
+          ].join("\n"),
         )
         return 0
       }
