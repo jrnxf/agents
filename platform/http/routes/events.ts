@@ -22,12 +22,14 @@ import {
 import { HttpError, type Route, type RouteContext } from "../router"
 import { runSession } from "../run-session"
 import { toolLimitSec, toolOutputFormat } from "../tool-output"
+import { openCredentialPauses } from "./credentials"
 import { uuidPattern } from "./runs"
 
 import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
 
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
+import type { CredentialHealth } from "../../runs/credential-health"
 import type { Executor, ExecutorNotice } from "../../runs/executor"
 import type { LiveBuffer } from "../../runs/live-buffer"
 import type {
@@ -43,6 +45,8 @@ export type EventRouteDeps = {
   liveBuffer: LiveBuffer
   registry: Registry
   keepaliveMs: number
+  // The paused pools. With none, the stream sends no credentials frame.
+  credentialHealth?: Pick<CredentialHealth, "paused" | "subscribe">
 }
 
 // The events of one read of the log.
@@ -217,6 +221,66 @@ function toolFields(
   }
 }
 
+/**
+ * The `credentials` frames of the live stream (credential health spec 4.7):
+ * one after the snapshot, one on each pause, check and resume, and one when
+ * a run changes its state while a pool is paused, as the count of the runs
+ * that wait can change then. One read at a time: a change during a read
+ * asks for one more read after it, so the last frame holds the newest
+ * state.
+ */
+function credentialFrames(
+  deps: EventRouteDeps,
+  send: (frame: Promise<ApiLiveFrame>) => void,
+): { start(): void; stop(): void } | null {
+  const health = deps.credentialHealth
+  if (health === undefined) return null
+  const source = { db: deps.db, credentialHealth: health }
+  let started = false
+  let reading = false
+  let again = false
+
+  function read(): void {
+    if (!started) return
+    if (reading) {
+      again = true
+      return
+    }
+    reading = true
+    const frame = openCredentialPauses(source).then((pools): ApiLiveFrame => ({
+      type: "credentials",
+      pools,
+    }))
+    // A failed read is logged by send, and the next change reads again.
+    send(frame)
+    void frame
+      .catch(() => undefined)
+      .finally(() => {
+        reading = false
+        if (!again) return
+        again = false
+        read()
+      })
+  }
+
+  const paused = () =>
+    health.paused("plan") !== null || health.paused("api") !== null
+  const stopHealth = health.subscribe(read)
+  const stopRuns = deps.executor.subscribeAll((notice) => {
+    if (notice.type === "state" && paused()) read()
+  })
+  return {
+    start() {
+      started = true
+      read()
+    },
+    stop() {
+      stopHealth()
+      stopRuns()
+    },
+  }
+}
+
 function streamLive(
   deps: EventRouteDeps,
   threadOf: ThreadOf,
@@ -276,6 +340,9 @@ function streamLive(
     }),
   )
 
+  const credentials = credentialFrames(deps, send)
+  if (credentials !== null) stream.onClose(credentials.stop)
+
   return (async () => {
     const runs = await listLiveRuns(db)
     send({
@@ -285,6 +352,7 @@ function streamLive(
       ),
     })
     following = true
+    credentials?.start()
     for (const notice of buffered.splice(0)) handle(notice)
     for (const change of ticketsBuffered) send({ type: "tickets", change })
     ticketsBuffered.clear()
