@@ -73,6 +73,11 @@ type Recorded = {
 // Runs in the page before its own scripts. The page gets only the source of
 // this function, so its helpers live inside it.
 function watchPage(): void {
+  // The threads of parallel tests join the sidebar list and move its rows.
+  // The guard hides that list, so each shift it sees is on this page.
+  const hideThreads = new CSSStyleSheet()
+  hideThreads.replaceSync('nav[aria-label="Threads"] { display: none }')
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, hideThreads]
   const frames: Frame[] = []
   const shifts: Shift[] = []
   const marks: Record<string, number> = {}

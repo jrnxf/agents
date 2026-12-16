@@ -24,9 +24,16 @@ export type PageReadDeps = {
   db: Db
 }
 
-// The sidebar of each page under the shell: the agent list, the usage ring
-// and the push setting.
-const shellReads = ["/api/agents", "/api/usage", "/api/push/key"]
+// The sidebar of each page under the shell: the agent list, the usage ring,
+// the push setting, and the thread list (sidebarFeed of
+// web/src/components/sidebar-panels.tsx). Both views of the sidebar stay in
+// the page, so each page reads the thread list.
+const shellReads = [
+  "/api/agents",
+  "/api/usage",
+  "/api/push/key",
+  "/api/threads?limit=50&group=none",
+]
 
 // The first page of the thread feed with the default display of
 // web/src/hooks/use-feed-display.ts.

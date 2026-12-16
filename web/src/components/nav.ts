@@ -59,3 +59,18 @@ export const menuChord = {
     !event.shiftKey &&
     (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey),
 }
+
+/** The two views of the sidebar (app shape spec 4.1). */
+export type SidebarView = "threads" | "dashboard"
+
+/**
+ * The view of the sidebar on a path (app shape spec 4.2). A thread and a run
+ * show the threads. The screens and an agent show the dashboard. The settings
+ * page, and any path with no view, keep the view that showed before.
+ */
+export function viewOfPath(pathname: string, before: SidebarView): SidebarView {
+  if (/^\/(threads|runs)\/[^/]+/.test(pathname)) return "threads"
+  if (pathname.startsWith("/agents/")) return "dashboard"
+  if (screens.some((screen) => screen.to === pathname)) return "dashboard"
+  return before
+}

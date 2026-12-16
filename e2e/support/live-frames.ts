@@ -41,6 +41,11 @@ export type Shift = { at: number; value: number }
 // is a frame that the browser painted. A state that React drew and took back
 // before a paint is not in the log, as a person cannot see it either.
 export function watchLiveStates(): void {
+  // The threads of parallel tests join the sidebar list and move its rows.
+  // The guard hides that list, so each shift it sees is on this page.
+  const hideThreads = new CSSStyleSheet()
+  hideThreads.replaceSync('nav[aria-label="Threads"] { display: none }')
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, hideThreads]
   const frames: Frame[] = []
   const shifts: Shift[] = []
   Reflect.set(window, "liveFrames", frames)
