@@ -2,6 +2,8 @@
 
 Wave 4. Spec: [credential health](../spec.md).
 
+Status: done. 0.1.0-pre.30 holds all five code tasks.
+
 ## What
 
 Bump the version in `package.json` in a pull request of its own. Follow `docs/release.md`.
