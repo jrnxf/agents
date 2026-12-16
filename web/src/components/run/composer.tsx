@@ -9,15 +9,7 @@ import * as React from "react"
 import { useRunControls } from "./controls"
 import { ModelMenu } from "./model-menu"
 import { SkillMenu, type SkillMenuHandle } from "./skill-menu"
-import {
-  UploadRefused,
-  attachmentKind,
-  limitProblem,
-  prepareUpload,
-  sizeLabel,
-  uploadAttachment,
-  type Sized,
-} from "@/api/attachments"
+import { sizeLabel, type Sized } from "@/api/attachments"
 import {
   useCancelRun,
   useRemoveSteer,
@@ -48,11 +40,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { useUploads } from "@/hooks/use-uploads"
 import { cn } from "@/lib/utils"
 
 import type { RunView as RunStream, RunSteer } from "@jrnxf/agents/chat/client"
 import type {
-  ApiAttachment,
   ApiRun,
   ApiSkill,
   SteerRunRequest,
@@ -65,20 +57,6 @@ import type {
  * message starts a new run in its session and a copy of its workspace.
  */
 export type ComposerMode = "steer" | "note" | "follow-up"
-
-/** One file of the message before the send. */
-type Upload = {
-  key: string
-  name: string
-  kind: "image" | "file"
-  bytes: number
-  /** A preview of an image, an object URL. */
-  url: string | null
-  /** From 0 to 1. */
-  progress: number
-  attachment: ApiAttachment | null
-  abort: AbortController
-}
 
 // The text before the caret ends with a slash word: "/", "/rev".
 const SLASH_WORD = /(?:^|\s)\/([\w:-]*)$/
@@ -134,19 +112,6 @@ export function Composer({
   // The slash word that the owner types, or null when the menu is closed.
   const [menu, setMenu] = React.useState<{ query: string } | null>(null)
   const [activeOption, setActiveOption] = React.useState<string>()
-  const [uploads, setUploads] = React.useState<Upload[]>([])
-  // The list as it is now. A paste or a drop that comes while another one
-  // shrinks its images checks the limits against this, not a stale render.
-  const current = React.useRef<Upload[]>([])
-  const changeUploads = React.useCallback(
-    (change: (all: Upload[]) => Upload[]) => {
-      current.current = change(current.current)
-      setUploads(current.current)
-    },
-    [],
-  )
-  // One batch of files at a time, in the order the owner added them.
-  const adding = React.useRef<Promise<void>>(Promise.resolve())
   // The text as it is now, for a send that ends after the owner typed more.
   const latestText = React.useRef(text)
   React.useEffect(() => {
@@ -156,29 +121,14 @@ export function Composer({
   // Null keeps the model and the effort of the run (spec 5.6).
   const [pick, setPick] = React.useState<RunPick | null>(null)
 
-  // The previews of the files live as long as the composer: a sent message
-  // shows its images from them until the service has it. An upload stops
-  // when the composer goes (a follow-up opens the new run).
-  const previews = React.useRef(new Set<string>())
-  React.useEffect(() => {
-    const urls = previews.current
-    const list = current
-    return () => {
-      for (const u of list.current) u.abort.abort()
-      for (const url of urls) URL.revokeObjectURL(url)
-      urls.clear()
-    }
-  }, [])
-  function dropPreview(url: string | null) {
-    if (url === null) return
-    URL.revokeObjectURL(url)
-    previews.current.delete(url)
-  }
-
   const live = mode !== "follow-up"
+  const files = useUploads({
+    chatFiles: () => chatFiles(run, view, live),
+    imagesOnly: run.workspace === null,
+    onRefusal: setRefusal,
+  })
+  const { uploads, uploading, ids } = files
   const queue = React.useMemo(() => steerQueue(view.steers), [view.steers])
-  const uploading = uploads.some((u) => u.attachment === null)
-  const ids = uploads.flatMap((u) => (u.attachment ? [u.attachment.id] : []))
   const empty = text.trim() === "" && skill === null && uploads.length === 0
   // A sent follow-up keeps the spinner until the page swaps to the new run.
   const pending = live ? steer.isPending : controls.followingUp
@@ -196,15 +146,12 @@ export function Composer({
   // answer), so the steer must not wait in the queue again.
   const steerLanded = steer.isSuccess && outgoing === null
   const { reset: resetSteer, variables: steerSent } = steer
+  const { release } = files
   React.useEffect(() => {
     if (!steerLanded) return
-    for (const file of steerSent?.files ?? []) {
-      if (file.preview === undefined) continue
-      URL.revokeObjectURL(file.preview)
-      previews.current.delete(file.preview)
-    }
+    for (const file of steerSent?.files ?? []) release(file.preview)
     resetSteer()
-  }, [steerLanded, steerSent, resetSteer])
+  }, [steerLanded, steerSent, resetSteer, release])
   // A steer that fails after the run ended has no queue to wait in, so it
   // goes back to the field, with the reason.
   const steerOrphan = !live && steer.isError ? steer.error.message : null
@@ -232,7 +179,6 @@ export function Composer({
     const sentText = text
     const sentSkill = skill
     const sent = uploads
-    const sentKeys = new Set(sent.map((u) => u.key))
     const message = {
       request: {
         text: messageText(skill, text),
@@ -257,16 +203,13 @@ export function Composer({
     setSkill(null)
     setMenu(null)
     setRefusal(null)
-    changeUploads((all) => all.filter((u) => !sentKeys.has(u.key)))
+    files.take(sent)
     const edit = () => {
       // What the owner typed since stays, after the message.
       const now = latestText.current
       setText(now.trim() === "" ? sentText : `${sentText}\n\n${now}`)
       setSkill((now) => now ?? sentSkill)
-      changeUploads((all) => [
-        ...sent.filter((u) => !all.some((a) => a.key === u.key)),
-        ...all,
-      ])
+      files.restore(sent)
       field.current?.focus()
     }
     if (live) {
@@ -306,99 +249,6 @@ export function Composer({
       ]),
     )
     steer.mutate(message)
-  }
-
-  function addFiles(files: File[]) {
-    if (files.length === 0) return
-    adding.current = adding.current
-      .then(() => addNow(files))
-      .catch(() => setRefusal("The files could not be added."))
-  }
-
-  async function addNow(files: File[]) {
-    setRefusal(null)
-    const chat = chatFiles(run, view, live)
-    for (const file of files) {
-      // What the message holds so far, the files on their way too.
-      const message: Sized[] = current.current.map((u) => ({
-        kind: u.kind,
-        bytes: u.bytes,
-      }))
-      if (run.workspace === null && attachmentKind(file.type) === "file") {
-        // The service has no /work for such an agent (spec 5.5).
-        setRefusal(
-          `${file.name}: this agent has no workspace, so it takes images only.`,
-        )
-        continue
-      }
-      const early = limitProblem(message, chat, {
-        kind: attachmentKind(file.type),
-        bytes: 0,
-      })
-      if (early !== null) {
-        setRefusal(early)
-        return
-      }
-      let prepared: Awaited<ReturnType<typeof prepareUpload>>
-      try {
-        prepared = await prepareUpload(file)
-      } catch (reason) {
-        setRefusal(
-          reason instanceof UploadRefused
-            ? reason.message
-            : `${file.name} could not be read.`,
-        )
-        continue
-      }
-      const sized = { kind: prepared.kind, bytes: prepared.blob.size }
-      const problem = limitProblem(message, chat, sized)
-      if (problem !== null) {
-        setRefusal(problem)
-        return
-      }
-      const url =
-        prepared.kind === "image" ? URL.createObjectURL(prepared.blob) : null
-      if (url !== null) previews.current.add(url)
-      const upload: Upload = {
-        key: crypto.randomUUID(),
-        name: prepared.name,
-        kind: prepared.kind,
-        bytes: prepared.blob.size,
-        url,
-        progress: 0,
-        attachment: null,
-        abort: new AbortController(),
-      }
-      changeUploads((all) => [...all, upload])
-      const patch = (change: Partial<Upload>) =>
-        changeUploads((all) =>
-          all.map((u) => (u.key === upload.key ? { ...u, ...change } : u)),
-        )
-      uploadAttachment(
-        prepared.blob,
-        prepared.name,
-        (progress) => patch({ progress }),
-        upload.abort.signal,
-      ).then(
-        (attachment) => patch({ attachment, progress: 1 }),
-        (reason: unknown) => {
-          if (upload.abort.signal.aborted) return
-          dropPreview(url)
-          changeUploads((all) => all.filter((u) => u.key !== upload.key))
-          setRefusal(
-            `${prepared.name}: ${reason instanceof Error ? reason.message : "the upload failed."}`,
-          )
-        },
-      )
-    }
-  }
-
-  function removeUpload(upload: Upload) {
-    // An upload that no send names goes after 24 hours (spec 5.5).
-    upload.abort.abort()
-    dropPreview(upload.url)
-    changeUploads((all) => all.filter((u) => u.key !== upload.key))
-    field.current?.focus()
   }
 
   function onTextChange(event: React.ChangeEvent<HTMLTextAreaElement>) {
@@ -489,7 +339,7 @@ export function Composer({
             },
           }
         : {})}
-      files={{ add: addFiles }}
+      files={{ add: files.add }}
       textarea={{
         ref: field,
         "aria-autocomplete": "list",
@@ -583,7 +433,10 @@ export function Composer({
                       : "to /work/attachments"}
                   </>
                 }
-                onRemove={() => removeUpload(u)}
+                onRemove={() => {
+                  files.remove(u)
+                  field.current?.focus()
+                }}
               />
             ))}
           </>

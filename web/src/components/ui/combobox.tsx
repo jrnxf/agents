@@ -1,7 +1,7 @@
 "use client"
 
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox"
-import { CheckIcon, ChevronsUpDownIcon } from "lucide-react"
+import { CheckIcon, ChevronsUpDownIcon, SearchIcon } from "lucide-react"
 
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -46,6 +46,32 @@ export function ComboboxInput({
         </ComboboxPrimitive.Trigger>
       )}
     </ComboboxPrimitive.InputGroup>
+  )
+}
+
+/** A button that opens the popup, for a search field inside the popup. */
+export const ComboboxTrigger: typeof ComboboxPrimitive.Trigger =
+  ComboboxPrimitive.Trigger
+
+/** The search field at the top of a popup that a button opens. */
+export function ComboboxSearch({
+  className,
+  ...props
+}: ComboboxPrimitive.Input.Props): React.ReactElement {
+  return (
+    <div
+      data-slot="combobox-search"
+      className="flex h-9 shrink-0 items-center gap-2 border-b px-3 text-muted-foreground"
+    >
+      <SearchIcon aria-hidden className="size-4 shrink-0" />
+      <ComboboxPrimitive.Input
+        className={cn(
+          "h-full min-w-0 flex-1 bg-transparent text-ui text-foreground outline-none placeholder:text-muted-foreground",
+          className,
+        )}
+        {...props}
+      />
+    </div>
   )
 }
 

@@ -136,7 +136,7 @@ export function PromptInputButton({
       size={size ?? (one ? "icon-sm" : "xs")}
       className={cn(
         one && !size && "rounded-lg",
-        !one && "h-8 gap-1.5 rounded-lg px-2.5 text-[0.8125rem]",
+        !one && !size && "h-8 gap-1.5 rounded-lg px-2.5 text-[0.8125rem]",
         "text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-[1.125rem]",
         className,
       )}
@@ -157,7 +157,7 @@ export function PromptInputActionMenuTrigger({
 }: React.ComponentProps<typeof PromptInputButton>) {
   return (
     <DropdownMenuTrigger render={<PromptInputButton {...props} />}>
-      {children ?? <PlusIcon className="size-[1.125rem]" />}
+      {children ?? <PlusIcon />}
     </DropdownMenuTrigger>
   )
 }

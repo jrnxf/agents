@@ -12,6 +12,7 @@ import * as React from "react"
 
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
+import { chipAgents } from "@/api/new-thread-view"
 import {
   agentQuery,
   agentsQuery,
@@ -91,7 +92,19 @@ const newThreadRoute = createRoute({
       throw redirect({ to: "/tickets", hash: location.hash, replace: true })
     }
   },
-  loader: () => queryClient.ensureQueryData(agentsQuery),
+  // The chips under the composer show the next scheduled run, and the one
+  // that ran last comes first. Both load here, so the chips do not move.
+  loader: async () => {
+    const [agents] = await Promise.all([
+      queryClient.ensureQueryData(agentsQuery),
+      queryClient.prefetchQuery(scheduleQuery),
+    ])
+    await Promise.all(
+      chipAgents(agents.agents).map((agent) =>
+        queryClient.prefetchQuery(recentQuery(agent.id)),
+      ),
+    )
+  },
   pendingComponent: NewThreadSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">

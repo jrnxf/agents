@@ -1,0 +1,422 @@
+// The pickers in the foot of the new thread composer: the agent, the
+// repository, the model and the effort. Each one is a small button that
+// opens a menu. The agent and the repository menus search.
+import {
+  BotIcon,
+  ChevronDownIcon,
+  FolderGit2Icon,
+  FolderXIcon,
+  LockIcon,
+  SparklesIcon,
+} from "lucide-react"
+import * as React from "react"
+
+import { modelLabel } from "@/api/run-pick"
+import { PromptInputButton } from "@/components/ai/prompt-input"
+import {
+  ListError,
+  NetworkLine,
+  type RepositoryPick,
+} from "@/components/repository-field"
+import {
+  Combobox,
+  ComboboxEmpty,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxSearch,
+  ComboboxTrigger,
+} from "@/components/ui/combobox"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { Skeleton } from "@/components/ui/skeleton"
+import { WorkflowLine } from "@/components/workflow-line"
+import { AUTO } from "@/lib/thread-defaults"
+
+import type {
+  ApiModelPick,
+  ApiNetworkLevel,
+  ApiRepository,
+  Effort,
+} from "@platform/http/api-types"
+
+import type { RepositoryMode, StartAgent } from "@/api/new-thread-view"
+
+function Chevron() {
+  return <ChevronDownIcon aria-hidden className="size-3.5 opacity-60" />
+}
+
+/** A value in the foot that the owner cannot change, as a picker reads. */
+const fixedLabel =
+  "inline-flex h-7 min-w-0 items-center gap-1 px-2 text-xs text-muted-foreground [&>svg]:size-4 [&>svg]:shrink-0"
+
+/** The mono name of an agent or a repository in a picker. */
+// oxlint-disable-next-line shadcn/no-arbitrary-values -- the mono face at 11px reads as large as the 12px sans of the foot
+const monoName = "truncate font-mono text-[0.6875rem]"
+
+export function AgentPicker({
+  agents,
+  agent,
+  onPick,
+}: {
+  /** The agents that take a text. */
+  agents: readonly StartAgent[]
+  agent: StartAgent
+  onPick: (agent: StartAgent) => void
+}) {
+  return (
+    <Combobox<StartAgent>
+      items={agents}
+      value={agent}
+      onValueChange={(next) => {
+        if (next !== null) onPick(next)
+      }}
+      itemToStringLabel={(a) => a.id}
+      isItemEqualToValue={(a, b) => a.id === b.id}
+      autoHighlight
+    >
+      <ComboboxTrigger
+        data-slot="agent-picker"
+        render={<PromptInputButton size="pick" data-chosen="" />}
+      >
+        <BotIcon aria-hidden />
+        <span className={monoName}>{agent.id}</span>
+        <Chevron />
+      </ComboboxTrigger>
+      <ComboboxPopup
+        side="bottom"
+        align="start"
+        sideOffset={8}
+        className="w-80"
+      >
+        <ComboboxSearch
+          placeholder="Search agents"
+          aria-label="Search agents"
+        />
+        <ComboboxEmpty>No agent has this name.</ComboboxEmpty>
+        <ComboboxList>
+          {(a: StartAgent) => (
+            <ComboboxItem key={a.id} value={a} className="items-start">
+              <span className="flex min-w-0 flex-col py-0.5">
+                <span className="truncate font-mono text-xs">{a.id}</span>
+                {a.description !== "" && (
+                  <span className="truncate text-xs text-muted-foreground">
+                    {a.description}
+                  </span>
+                )}
+              </span>
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+        <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+          Or type @ in the box to name an agent.
+        </p>
+      </ComboboxPopup>
+    </Combobox>
+  )
+}
+
+/**
+ * The repository of the start. An agent that takes any repository gets a
+ * menu, and the start waits for a pick. An agent with a fixed repository,
+ * or with none, shows a plain label.
+ */
+export function RepositoryPicker({
+  mode,
+  pick,
+  cap,
+  open,
+  onOpenChange,
+  asked,
+  onPick,
+  trigger,
+}: {
+  mode: RepositoryMode
+  pick: RepositoryPick
+  /** The highest network level that the agent allows. */
+  cap: ApiNetworkLevel
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /**
+   * The menu opened for a start with no repository. Its header says so,
+   * and a pick starts the thread.
+   */
+  asked: string | null
+  onPick: (name: string) => void
+  /** A trigger in place of the picker, as a chip. */
+  trigger?: React.ReactElement
+}) {
+  if (mode.kind === "none") {
+    return (
+      <span data-slot="repository-picker" className={fixedLabel}>
+        <FolderXIcon aria-hidden />
+        No repository
+      </span>
+    )
+  }
+  if (mode.kind === "fixed") {
+    return (
+      <span
+        data-slot="repository-picker"
+        title="Set by the agent"
+        className={fixedLabel}
+      >
+        <FolderGit2Icon aria-hidden />
+        <span className={monoName}>{mode.name}</span>
+      </span>
+    )
+  }
+  const repositories = pick.list.data
+  const picked = repositories?.find((r) => r.name === pick.value) ?? null
+  return (
+    <Combobox<ApiRepository>
+      items={repositories ?? []}
+      value={picked}
+      open={open}
+      onOpenChange={onOpenChange}
+      onValueChange={(repository) => {
+        if (repository !== null) onPick(repository.name)
+      }}
+      itemToStringLabel={(repository) => repository.name}
+      isItemEqualToValue={(a, b) => a.name === b.name}
+      autoHighlight
+    >
+      <ComboboxTrigger
+        data-slot="repository-picker"
+        render={
+          trigger ?? (
+            <PromptInputButton
+              size="pick"
+              data-need={picked === null ? "" : undefined}
+              data-chosen={picked === null ? undefined : ""}
+            />
+          )
+        }
+      >
+        {trigger === undefined && (
+          <>
+            <FolderGit2Icon aria-hidden />
+            {picked === null ? (
+              <span>Select repository</span>
+            ) : (
+              <span className={monoName}>{picked.name}</span>
+            )}
+            <Chevron />
+          </>
+        )}
+      </ComboboxTrigger>
+      <ComboboxPopup
+        side="bottom"
+        align="start"
+        sideOffset={8}
+        className="w-80"
+      >
+        {asked !== null && (
+          <p className="border-b px-3 py-2 text-xs font-medium">{asked}</p>
+        )}
+        <ComboboxSearch
+          placeholder="Search repositories"
+          aria-label="Search repositories"
+        />
+        {pick.pending ? (
+          <div aria-hidden className="flex flex-col gap-1 p-1">
+            <div className="flex h-8 items-center px-2">
+              <Skeleton className="h-3 w-36" />
+            </div>
+            <div className="flex h-8 items-center px-2">
+              <Skeleton className="h-3 w-44" />
+            </div>
+            <div className="flex h-8 items-center px-2">
+              <Skeleton className="h-3 w-28" />
+            </div>
+          </div>
+        ) : pick.list.isError || repositories === undefined ? (
+          <div className="p-2">
+            <ListError list={pick.list} />
+          </div>
+        ) : (
+          <>
+            <ComboboxEmpty>
+              {repositories.length === 0
+                ? "The GitHub App reaches no repository."
+                : "No repository has this name."}
+            </ComboboxEmpty>
+            <ComboboxList>
+              {(repository: ApiRepository) => (
+                <ComboboxItem key={repository.name} value={repository}>
+                  <span className="truncate font-mono text-xs">
+                    {repository.name}
+                  </span>
+                  {repository.private && (
+                    <>
+                      <LockIcon
+                        aria-hidden
+                        className="size-3 shrink-0 text-muted-foreground"
+                      />
+                      <span className="sr-only">, private</span>
+                    </>
+                  )}
+                </ComboboxItem>
+              )}
+            </ComboboxList>
+          </>
+        )}
+        <div className="border-t px-3 py-1">
+          <NetworkLine repository={picked} cap={cap} />
+          {picked !== null && <WorkflowLine repository={picked.name} />}
+        </div>
+      </ComboboxPopup>
+    </Combobox>
+  )
+}
+
+const effortName = (effort: Effort) =>
+  `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`
+
+/**
+ * The model of the start. "Auto" lets the router pick the model and the
+ * effort (model pick spec 6). With Auto, the button shows the pick of the
+ * router with a spark once it answers.
+ */
+export function ModelPicker({
+  agent,
+  value,
+  routed,
+  routing,
+  onChange,
+}: {
+  agent: StartAgent
+  /** A model id, or AUTO. */
+  value: string
+  /** The pick of the router for the text now, with Auto. */
+  routed: ApiModelPick | null
+  routing: boolean
+  onChange: (model: string) => void
+}) {
+  const auto = value === AUTO
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        data-slot="model-picker"
+        render={
+          <PromptInputButton
+            size="pick"
+            aria-label="Model"
+            title={auto && routed !== null ? routed.reason : undefined}
+          />
+        }
+      >
+        {auto ? (
+          routing ? (
+            <>
+              <SparklesIcon aria-hidden className="size-3.5" />
+              <Skeleton className="h-3 w-12" />
+            </>
+          ) : routed !== null && !routed.fallback ? (
+            <>
+              <SparklesIcon aria-hidden className="size-3.5" />
+              {modelLabel(routed.model)}
+            </>
+          ) : (
+            "Auto"
+          )
+        ) : (
+          modelLabel(value)
+        )}
+        <Chevron />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="bottom" align="end" className="w-56">
+        <DropdownMenuRadioGroup
+          value={value}
+          onValueChange={(next: string) => onChange(next)}
+        >
+          {agent.modelPick && (
+            <>
+              <DropdownMenuRadioItem value={AUTO} className="items-start">
+                <span className="flex flex-col">
+                  Auto
+                  <span className="text-xs text-muted-foreground">
+                    The router picks for each task
+                  </span>
+                </span>
+              </DropdownMenuRadioItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          {agent.models.map((model) => (
+            <DropdownMenuRadioItem key={model} value={model} title={model}>
+              {modelLabel(model)}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
+ * The effort of the start. With Auto, the router picks it too, so the
+ * button shows the pick of the router and does not open.
+ */
+export function EffortPicker({
+  agent,
+  value,
+  auto,
+  routed,
+  onChange,
+}: {
+  agent: StartAgent
+  value: Effort | null
+  auto: boolean
+  routed: ApiModelPick | null
+  onChange: (effort: Effort) => void
+}) {
+  if (agent.efforts.length === 0) return null
+  if (auto) {
+    return (
+      <span
+        data-slot="effort-picker"
+        title="The router picks the effort too"
+        className={fixedLabel}
+      >
+        {routed !== null && !routed.fallback
+          ? effortName(routed.effort)
+          : "Auto"}
+      </span>
+    )
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        data-slot="effort-picker"
+        render={<PromptInputButton size="pick" aria-label="Effort" />}
+      >
+        {value === null ? "Default" : effortName(value)}
+        <Chevron />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="bottom" align="end" className="w-44">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Effort</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={value ?? ""}
+            onValueChange={(next: Effort) => onChange(next)}
+          >
+            {agent.efforts.map((level) => (
+              <DropdownMenuRadioItem key={level} value={level}>
+                {effortName(level)}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}

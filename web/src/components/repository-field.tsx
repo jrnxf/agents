@@ -96,7 +96,7 @@ export function useRepositoryPick(
  * in lower case, and GitHub names do not count case, so case does not count
  * here. The caller takes the name of the list.
  */
-function findRepository(
+export function findRepository(
   repositories: readonly ApiRepository[] | undefined,
   name: string | null,
 ): ApiRepository | undefined {
@@ -273,7 +273,11 @@ function FieldSkeleton({ workflows }: { workflows: boolean }) {
   )
 }
 
-function ListError({ list }: { list: ReturnType<typeof useRepositories> }) {
+export function ListError({
+  list,
+}: {
+  list: ReturnType<typeof useRepositories>
+}) {
   return (
     <div
       role="alert"
@@ -330,7 +334,7 @@ function RepositoryRow({
  * One line under the picker: the level that the run gets and what it
  * reaches. "Change" sets the level of the repository. Full asks once more.
  */
-function NetworkLine({
+export function NetworkLine({
   repository,
   cap,
 }: {

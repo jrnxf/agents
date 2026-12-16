@@ -124,7 +124,9 @@ test("the production build loads with no console error", async ({
 
   // The app opens on the new thread page.
   await page.goto("/")
-  await expect(page.locator("[data-slot=start-page-form]")).toBeVisible()
+  await expect(
+    page.locator("[data-screen=new-thread] [data-slot=composer]"),
+  ).toBeVisible()
 
   const runId = await startRun(request)
   await page.goto(`/runs/${runId}`)
