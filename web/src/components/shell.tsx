@@ -51,7 +51,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
-import { isShortcut } from "@/lib/shortcut"
+import { chord, shortcutKey } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 import { appVersion } from "@/lib/version"
 
@@ -194,7 +194,7 @@ function useSidebarView(pathname: string, href: string) {
   /**
    * Shows the other view. A swap by pointer moves the panels and cross-fades
    * the main area (spec 4.3). `still` changes the view at once, as a swap by
-   * key does. `crossFade: false` keeps the panel motion but changes the page
+   * key does (G then D, or Enter on the swap row). `crossFade: false` keeps the panel motion but changes the page
    * at once, for the sheet, which lies over the main area.
    */
   const swapTo = React.useCallback(
@@ -284,7 +284,7 @@ function Sidebar({
   /** True when a change of the view shows at once, with no motion. */
   still: boolean
   lastPages: Record<SidebarView, string>
-  onSwap: (to: SidebarView) => void
+  onSwap: (to: SidebarView, options: { still: boolean }) => void
   onSearch: () => void
   /** Runs after a click on a link. */
   onNavigate?: () => void
@@ -423,6 +423,10 @@ function ShellBody() {
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const openSheet = React.useCallback(() => setSheetOpen(true), [])
+  // G then D swaps the view. It lives across renders, so a render between
+  // the two keys does not lose the G.
+  const [goChord] = React.useState(() => chord("g", "d"))
+  const { view, swapTo } = sidebar
 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -435,7 +439,14 @@ function ShellBody() {
         setMenuOpen((open) => !open)
         return
       }
-      if (!isShortcut(event, "n")) return
+      const key = shortcutKey(event)
+      // The owner may press it many times a day, so it has no motion.
+      if (goChord.press(key, event.timeStamp)) {
+        event.preventDefault()
+        swapTo(view === "threads" ? "dashboard" : "threads", { still: true })
+        return
+      }
+      if (key !== "n") return
       event.preventDefault()
       // The new thread page, on the agent of an agent page, with the focus
       // in its form.
@@ -447,7 +458,7 @@ function ShellBody() {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [activeAgent, navigate, startDialog.open])
+  }, [activeAgent, goChord, navigate, startDialog.open, swapTo, view])
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {
@@ -497,7 +508,9 @@ function ShellBody() {
             view={sidebar.view}
             still={sidebar.still}
             lastPages={sidebar.lastPages}
-            onSwap={(to) => sidebar.swapTo(to, { crossFade: false })}
+            onSwap={(to, { still }) =>
+              sidebar.swapTo(to, { still, crossFade: false })
+            }
             onSearch={openMenu}
             onNavigate={() => setSheetOpen(false)}
             className="h-full"
