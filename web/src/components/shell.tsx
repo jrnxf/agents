@@ -298,7 +298,6 @@ function Sidebar({
   const live = useLive()
   const apiAgents = useAgents().data
   const agents = React.useMemo(() => apiAgents?.map(toViewAgent), [apiAgents])
-  const waiting = live.filter((r) => r.state === "waiting").length
   const running = live.filter((r) => r.state === "running").length
   const needsYou = useNeedsYouCount()
   const questions = useTicketQuestionCount()
@@ -368,7 +367,6 @@ function Sidebar({
             activeAgent={open.agent}
             agents={agents}
             live={live}
-            waiting={waiting}
           />
         </div>
       </div>

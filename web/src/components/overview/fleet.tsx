@@ -13,8 +13,12 @@ import { cn } from "@/lib/utils"
 /** The label of a section starts on the text edge of the tiles. */
 export const overviewLabel = "px-3"
 
-/** Two tiles in a row. A tile keeps its own height. */
-export const tileGrid = "grid grid-cols-2 items-start gap-3"
+/**
+ * As many tiles in a row as the width takes, each at least 16rem, so the
+ * Fleet fills the column. A tile keeps its own height.
+ */
+export const tileGrid =
+  "grid grid-cols-[repeat(auto-fill,minmax(min(16rem,100%),1fr))] items-start gap-3"
 export const tileBox =
   "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-y-1.5 px-3 pt-2.5 pb-3"
 

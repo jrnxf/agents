@@ -297,6 +297,13 @@ export type HeadLine = {
   live: boolean
   /** The time that the run worked, or null before it started. */
   worked: string | null
+  /**
+   * The time beside the state word of the header: the time of the open
+   * wait while the run waits for the owner ("Waiting 7m"), else `worked`.
+   * The worked time leaves the waits out, so it read "Waiting 0s" for a
+   * run that asked at once.
+   */
+  clock: string | null
   /** The settled spend: "$0.18", or "$0.00" before the first result. */
   cost: string
   /**
@@ -328,6 +335,7 @@ export function headLine(input: {
   const state = runStateOf(run, view)
   const live = state === "running" || state === "waiting" || state === "queued"
   const ms = workedMs(run, view, now)
+  const open = view.waits.findLast((wait) => wait.to === null)
   const { costUsd, heldUsd } = liveTotals(run, view)
   // The settled spend, from the first frame: "$0.00" before the first
   // result. A cost that showed only later moved the facts after it.
@@ -341,15 +349,20 @@ export function headLine(input: {
       start += `, started late at ${pad(at.getHours())}:${pad(at.getMinutes())}`
     }
   }
+  // A live clock rounds down, as the "Working for" line of the transcript
+  // does, so the two never differ by a second. `minutesLabel` rounds to the
+  // nearest second, and led by 1s in half of each second.
+  const worked =
+    ms === null ? null : live ? formatLiveDuration(ms) : minutesLabel(ms)
   return {
     lead: leadWords(state, view.cancelledAtStep),
     short: shortLead(state),
     live,
-    // A live clock rounds down, as the "Working for" line of the transcript
-    // does, so the two never differ by a second. `minutesLabel` rounds to
-    // the nearest second, and led by 1s in half of each second.
-    worked:
-      ms === null ? null : live ? formatLiveDuration(ms) : minutesLabel(ms),
+    worked,
+    clock:
+      state === "waiting" && open !== undefined
+        ? formatLiveDuration(Math.max(0, now - open.from))
+        : worked,
     cost,
     costCeiling: heldUsd > 0 ? formatAmount(costUsd + heldUsd) : null,
     pool: POOL_WORDS[run.pool],
