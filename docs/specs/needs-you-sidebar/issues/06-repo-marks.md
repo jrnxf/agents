@@ -49,3 +49,13 @@ Issue 01, for the mark component. Decision 7 is made.
 ## Time
 
 About 1h45m.
+
+## What the build changed
+
+1. The marks have their own read, `GET /api/repository-marks`, and their own live frame, `marks`. Each write ends with that frame, not a thread frame. Reason: the thread payload and the thread frame stay out of this slice, so it does not edit `threads.ts` beside issues 03 to 05. The read is in `page-reads.ts`.
+2. The lookup is a sweep each minute, not a hook in the executor. It reads each repository that a thread names with no row, and each file row older than one day. So "when a thread first names a repository" means within about one minute. A failed read waits one hour, in memory. A removal of an upload reads the files at once.
+3. A lookup that finds no file stores a row with no bytes, so that repository is read once a day, not each minute.
+4. The table has one more column, `version`: a hash of the bytes. The app asks for `mark?v=<version>`, and that URL is cached as immutable.
+5. The image route sends `default-src 'none'; style-src 'unsafe-inline'; sandbox` with `nosniff`. Inline styles stay, so an SVG that sets its colors in a style element still draws. No script runs.
+6. A file of a repository must hold `<svg` in its first 4KB and be at most 256KB.
+7. Settings lists each repository that a thread names, plus each one with a mark.
