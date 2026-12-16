@@ -2,7 +2,7 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
 import "./index.css"
-import { AppRouter } from "./router"
+import { AppRouter, router } from "./router"
 
 const root = document.getElementById("root")
 if (!root) throw new Error("The page has no #root element")
@@ -13,8 +13,19 @@ if ("serviceWorker" in navigator) {
   void navigator.serviceWorker.register("/sw.js").catch(() => undefined)
 }
 
-createRoot(root).render(
-  <StrictMode>
-    <AppRouter />
-  </StrictMode>,
-)
+// The first paint waits for the loader of the page, so a load whose data
+// comes with the script (the Link header of the page) shows the page at once
+// and not a skeleton for one frame. A slow read shows the skeleton after
+// firstPaintWaitMs: the router keeps the load that started here.
+const firstPaintWaitMs = 1000
+
+void Promise.race([
+  router.load().catch(() => undefined),
+  new Promise((done) => setTimeout(done, firstPaintWaitMs)),
+]).then(() => {
+  createRoot(root).render(
+    <StrictMode>
+      <AppRouter />
+    </StrictMode>,
+  )
+})
