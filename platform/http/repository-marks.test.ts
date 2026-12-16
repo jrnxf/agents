@@ -1,0 +1,140 @@
+import { afterAll, beforeAll, expect, test } from "bun:test"
+
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createMarkLookup } from "../repo/marks"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { startServer, type HttpServer } from "./server"
+import { loadConfig } from "@/platform/config"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+
+import type { RepositoryMarksResponse } from "./api-types"
+import type { GitHubClient } from "@/platform/github/app"
+import type { Registry } from "@/platform/registry"
+
+const origin = "https://agents.example.com"
+const config = loadConfig({
+  DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
+  PUBLIC_ORIGIN: origin,
+})
+
+const registry: Registry = {
+  list: () => [],
+  agents: () => [],
+  get: () => undefined,
+  getAgent: () => undefined,
+  source: () => undefined,
+}
+
+// An icon file with a script in it, as a repository can hold.
+const svg = new TextEncoder().encode(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><script>parent.alert(document.cookie)</script><rect width="16" height="16"/></svg>',
+)
+
+// The contents API of GitHub: each repository has a favicon.svg only.
+const github: Pick<GitHubClient, "request"> = {
+  request: async (_repo, path) =>
+    path === "contents/favicon.svg"
+      ? Response.json({
+          type: "file",
+          encoding: "base64",
+          size: svg.byteLength,
+          content: Buffer.from(svg).toString("base64"),
+        })
+      : new Response("{}", { status: 404 }),
+}
+
+let postgres: TestPostgres
+let db: Db
+let executor: Executor
+let server: HttpServer
+let base: string
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  executor = createExecutor({
+    db,
+    registry,
+    liveRunLimit: 1,
+    log: () => undefined,
+    runner: createFakeRunner({ recordings: () => ({ start: "text" }) }),
+  })
+  server = startServer({
+    config,
+    deps: { registry, db, executor },
+    staticDir: "/nonexistent",
+    port: 0,
+    hostname: "127.0.0.1",
+  })
+  base = `http://127.0.0.1:${server.port}`
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await server?.stop()
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
+})
+
+/** A PNG that the sniff reads. */
+function png(): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(64)
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const view = new DataView(bytes.buffer)
+  view.setUint32(8, 13)
+  bytes.set(new TextEncoder().encode("IHDR"), 12)
+  view.setUint32(16, 16)
+  view.setUint32(20, 16)
+  return bytes
+}
+
+// The bug: an SVG from a repository runs a script in the app. A page that
+// opens the image URL must get a document that runs no script and is never
+// read as HTML.
+test("an SVG from a repository runs a script in the app", async () => {
+  await createMarkLookup({ db, github }).check("example-org/site")
+
+  const response = await fetch(`${base}/api/repositories/example-org/site/mark`)
+  expect(response.status).toBe(200)
+  expect(response.headers.get("content-type")).toBe("image/svg+xml")
+  expect(response.headers.get("x-content-type-options")).toBe("nosniff")
+  const policy = (response.headers.get("content-security-policy") ?? "")
+    .split(";")
+    .map((part) => part.trim())
+  expect(policy).toContain("sandbox")
+  expect(policy).toContain("default-src 'none'")
+  expect(policy.some((part) => part.startsWith("script-src"))).toBe(false)
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(svg)
+})
+
+// The bug: an icon file in the repository wins over an upload. The owner
+// uploads an image, the daily lookup finds a favicon.svg, and the sidebar
+// shows the file of the repository in place of the upload.
+test("an icon file in the repository wins over an upload", async () => {
+  const image = png()
+  const put = await fetch(`${base}/api/repositories/example-org/shop/mark`, {
+    method: "PUT",
+    headers: { origin, "content-type": "image/png" },
+    body: image,
+  })
+  expect(put.status).toBe(200)
+
+  await createMarkLookup({ db, github }).check("Example-Org/Shop")
+
+  const read = await fetch(`${base}/api/repositories/example-org/shop/mark`)
+  expect(read.headers.get("content-type")).toBe("image/png")
+  expect(new Uint8Array(await read.arrayBuffer())).toEqual(image)
+  const list = (await (
+    await fetch(`${base}/api/repository-marks`)
+  ).json()) as RepositoryMarksResponse
+  expect(
+    list.marks.find((mark) => mark.repository === "example-org/shop")?.source,
+  ).toBe("upload")
+})

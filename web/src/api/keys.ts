@@ -37,6 +37,9 @@ export const keys = {
   runSkills: (id: string) => ["skills", "run", id] as const,
   // The repositories that the GitHub App reaches, with their network levels.
   repositories: ["repositories"] as const,
+  // The marks of the repositories that threads name (needs-you sidebar,
+  // issue 06). A `marks` frame of the live stream reads it again.
+  repositoryMarks: ["repository-marks"] as const,
   // The workflow warning of one repository (M4 6.15, S12).
   repositoryWorkflows: (name: string) =>
     ["repository-workflows", name] as const,

@@ -314,7 +314,11 @@
 
 /* The two-letter mark of a repository in the sidebar (needs-you sidebar
    issue 01). The element sets --mark-hue, from 0 to 359, from a hash of the
-   name. A fixed 16px box, so an image can take its place later. */
+   name. A fixed 16px box, so an image can take its place (issue 06):
+   repo-mark-box keeps the corners of the box for the image. */
+@utility repo-mark-box {
+  border-radius: 4px;
+}
 @utility repo-mark {
   border-radius: 4px;
   font-size: 7.5px;

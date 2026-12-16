@@ -20,7 +20,7 @@ import * as React from "react"
 
 import { sinceLast, toThreadItem, type ThreadItem } from "@/api/feed-view"
 import { keys } from "@/api/keys"
-import { settledQuery, sidebarQuery } from "@/api/queries"
+import { repositoryMarksQuery, settledQuery, sidebarQuery } from "@/api/queries"
 import { refresh } from "@/api/refresh"
 import {
   defaultNeedsYouDisplay,
@@ -176,12 +176,25 @@ function RowLink({
   )
 }
 
+/**
+ * The mark of a row: the repository with its own image when it has one,
+ * else the agent in letters.
+ */
+function WhereMark({ where }: { where: ApiThreadWhere }) {
+  const line = whereLine(where)
+  return line.repository === null ? (
+    <RepoMark name={line.mark} />
+  ) : (
+    <RepoMark name={line.mark} repository={line.repository} />
+  )
+}
+
 /** The first line of a two-line row: the mark and the place in grey. */
 function WhereLine({ where }: { where: ApiThreadWhere }) {
   const line = whereLine(where)
   return (
     <span className="flex h-4 min-w-0 flex-1 items-center gap-1.5 text-xs leading-4 font-normal">
-      <RepoMark name={line.mark} />
+      <WhereMark where={where} />
       <span
         data-slot="row-where"
         className="min-w-0 truncate text-muted-foreground"
@@ -362,9 +375,6 @@ const oneLineRename = "top-1 right-1 left-7"
 const oneRow =
   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:font-medium"
 
-/** The mark of a one-line row: the repository, else the agent. */
-const markOf = (where: ApiThreadWhere) => whereLine(where).mark
-
 /** A Snoozed row: the mark, the title, and the time left of the snooze. */
 function SnoozedRow({
   item,
@@ -387,7 +397,7 @@ function SnoozedRow({
       data-active={active}
     >
       <RowCardLink chain={item.key} active={active} className={oneRow}>
-        <RepoMark name={markOf(item.where)} />
+        <WhereMark where={item.where} />
         <RowTitle item={item} className="flex-1" />
         {until !== null && (
           <span
@@ -428,7 +438,7 @@ function SettledRow({
       data-active={active}
     >
       <RowCardLink chain={item.key} active={active} className={oneRow}>
-        <RepoMark name={markOf(item.where)} />
+        <WhereMark where={item.where} />
         <RowTitle item={item} className="flex-1 text-sidebar-foreground/75" />
         <span
           className={cn(
@@ -876,6 +886,10 @@ export function ThreadPanel({
   onNavigate?: () => void
 }) {
   const sidebar = useQuery(sidebarQuery)
+  // Every page preloads the marks (page-reads.ts), and a preload that no
+  // fetch uses gives a console warning. A row with no repository reads no
+  // marks, so the list reads them for its rows here.
+  useQuery(repositoryMarksQuery)
   const settledPages = useInfiniteQuery({ ...settledQuery, enabled: false })
   const minute = useMinute()
   const data = sidebar.data

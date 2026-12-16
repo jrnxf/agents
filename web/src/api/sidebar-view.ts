@@ -34,6 +34,8 @@ const triggerWords: Record<ApiTriggerKind, string> = {
 export type WhereLine = {
   /** The name that the mark draws: the repository name, else the agent. */
   mark: string
+  /** The repository, `owner/name`, for the image of the mark. */
+  repository: string | null
   /** The first words: the repository name, else the agent id. */
   name: string
   /** The pull request, the branch, or how the run started. Null with none. */
@@ -49,6 +51,7 @@ export function whereLine(where: ApiThreadWhere): WhereLine {
   if (where.kind === "agent") {
     return {
       mark: where.agentId,
+      repository: null,
       name: where.agentId,
       at: triggerWords[where.trigger],
     }
@@ -56,6 +59,7 @@ export function whereLine(where: ApiThreadWhere): WhereLine {
   const name = where.repository.split("/").at(-1) ?? where.repository
   return {
     mark: name,
+    repository: where.repository,
     name,
     at: where.pullRequest === null ? where.branch : `#${where.pullRequest}`,
   }

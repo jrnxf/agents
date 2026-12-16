@@ -265,6 +265,24 @@ export type ApiRepository = {
 }
 // Newest push first. No archived repository.
 export type RepositoriesResponse = { repositories: ApiRepository[] }
+
+// The mark of one repository in the sidebar (needs-you sidebar, issue 06):
+// each repository that a thread names, and each one with a mark. The image
+// is at /api/repositories/<owner>/<name>/mark?v=<version>.
+export type ApiRepositoryMark = {
+  repository: string
+  // `upload` for an image of the owner, `repo` for a file of the repository.
+  // Null when no lookup has run yet.
+  source: "upload" | "repo" | null
+  // The file of the repository that the lookup found, as `public/favicon.svg`.
+  path: string | null
+  // A hash of the bytes. Null when the repository has no image, so the app
+  // draws two letters.
+  version: string | null
+}
+
+// GET /api/repository-marks
+export type RepositoryMarksResponse = { marks: ApiRepositoryMark[] }
 // GET /api/repositories/:owner/:name/workflows: the workflow warning of the
 // start form (M4 6.15, S12). `secretWorkflows` names the files of
 // `.github/workflows/` on the default branch that run on pull_request,
@@ -1263,6 +1281,9 @@ export type ApiLiveTickets = {
 // A write of a thread: a snooze, its end or a settle. Each open tab reads
 // the sidebar again.
 export type ApiLiveThread = { type: "thread"; chain: string }
+// A mark of a repository changed: an upload, a removal, or a lookup that
+// found a new file. The app reads the marks again.
+export type ApiLiveMarks = { type: "marks" }
 export type ApiLiveWorkspace = {
   type: "workspace"
   runId: string
@@ -1280,6 +1301,7 @@ export type ApiLiveFrame =
   | ApiLiveThread
   | ApiLiveWorkspace
   | ApiLiveCredentials
+  | ApiLiveMarks
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.

@@ -37,15 +37,17 @@ const ticketReads = [
 // The sidebar of each page under the shell: the agent list, the usage ring,
 // the push setting, the thread sections with their totals (sidebarQuery of
 // web/src/api/queries.ts, which the thread panel and the count of the swap
-// row share), and the ticket questions of the swap row badge. Both views of
-// the sidebar stay in the page, so each page reads the threads and the
-// tickets.
+// row share), the repository marks of its rows, and the ticket questions of
+// the swap row badge. Both views of the sidebar stay in the page, so each
+// page reads the threads and the tickets.
 const shellReads = [
   ...ticketReads,
   "/api/agents",
   "/api/usage",
   "/api/push/key",
   "/api/threads/sidebar",
+  // The marks of the repositories: repositoryMarksQuery.
+  "/api/repository-marks",
 ]
 
 // The first page of the thread feed with the default display of
