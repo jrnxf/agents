@@ -249,6 +249,23 @@ describe("headLine", () => {
     expect(line.worked).toBe("30s")
   })
 
+  test("a run that asked at once shows how long it has waited", () => {
+    const line = head(
+      apiRun({
+        state: "waiting",
+        startedAt: new Date(now - 7 * 60_000).toISOString(),
+      }),
+      view({
+        state: "waiting",
+        startedAt: now - 7 * 60_000,
+        waits: [{ from: now - 7 * 60_000 + 500, to: null }],
+      }),
+    )
+    expect(line.short).toBe("Waiting")
+    expect(line.clock).toBe("6m 59s")
+    expect(line.worked).toBe("0s")
+  })
+
   test("a run that passed with a tiny cost does not show zero", () => {
     const line = head(
       apiRun({

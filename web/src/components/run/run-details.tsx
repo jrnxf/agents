@@ -155,7 +155,7 @@ export function RunFactsTrigger({
           <span data-slot="run-state" className="font-medium text-foreground">
             {head.short}
           </span>
-          {head.worked !== null && <span className="num">{head.worked}</span>}
+          {head.clock !== null && <span className="num">{head.clock}</span>}
         </Fact>
         {model !== null && (
           <Fact>

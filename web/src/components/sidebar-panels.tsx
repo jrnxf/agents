@@ -90,16 +90,6 @@ const needsYouText = (n: number) =>
 const questionText = (n: number) =>
   n === 0 ? null : `${n} ${n === 1 ? "question" : "questions"}`
 
-/** "1 waits", "2 wait". */
-export function WaitingBadge({ count, slot }: { count: number; slot: string }) {
-  return (
-    <CountBadge
-      slot={slot}
-      text={count === 0 ? null : `${count} ${count === 1 ? "waits" : "wait"}`}
-    />
-  )
-}
-
 /** All threads, newest first, with no groups (app shape spec 6.6). */
 const sidebarFeed: FeedQuery = {
   view: "all",
@@ -210,8 +200,10 @@ function NeedsYouRow({
           )}
         >
           {reason.kind === "offer" ? (
+            // An offer waits for the owner, so its dot has the color of a
+            // wait, as the words beside it do.
             <span className="flex size-3 shrink-0 items-center justify-center">
-              <Dot kind="solid" className="size-2" />
+              <Dot kind="warn" className="size-2" />
             </span>
           ) : (
             <StatusIcon
@@ -219,7 +211,9 @@ function NeedsYouRow({
               className="size-3"
             />
           )}
-          <span className="shrink-0 font-medium">
+          {/* The words give way first, so the agent tag stays whole up to
+              its cap. */}
+          <span className="min-w-0 truncate font-medium">
             {offer === undefined
               ? reasonWords[reason.kind]
               : `Offers ${offer.offer.handoff.label}`}
@@ -227,7 +221,7 @@ function NeedsYouRow({
           <AgentTag
             agent={item.agent}
             hue={item.agentHue}
-            className="ml-auto font-normal"
+            className="ml-auto max-w-28 shrink-0 font-normal"
           />
         </span>
       </Link>
@@ -236,6 +230,42 @@ function NeedsYouRow({
       )}
     </div>
   )
+}
+
+type GroupEntry = { item: ThreadItem; reason: NeedsYouReason }
+
+/**
+ * The group as it shows. Opening a failed thread marks it seen, so it leaves
+ * the group (app shape spec 5.2 item 4). It leaves when the owner leaves the
+ * thread, not while it is open: the rows under it would move up under the
+ * pointer that just opened it.
+ */
+function useKeptFailedRow(
+  group: GroupEntry[],
+  activeThread: string | undefined,
+): GroupEntry[] {
+  const [kept, setKept] = React.useState<{
+    index: number
+    entry: GroupEntry
+  } | null>(null)
+  const index = group.findIndex(({ item }) => item.key === activeThread)
+  const open = index === -1 ? undefined : group[index]
+  if (
+    open !== undefined &&
+    open.reason.kind === "failed" &&
+    (kept?.entry !== open || kept.index !== index)
+  ) {
+    setKept({ index, entry: open })
+  }
+  return React.useMemo(() => {
+    if (
+      kept === null ||
+      kept.entry.item.key !== activeThread ||
+      group.some(({ item }) => item.key === activeThread)
+    )
+      return group
+    return group.toSpliced(Math.min(kept.index, group.length), 0, kept.entry)
+  }, [group, kept, activeThread])
 }
 
 /**
@@ -281,10 +311,11 @@ export function ThreadPanel({
       reason: reasonOf(item, offerOf.get(item.key)),
     }))
   }, [needsYou.data, offers.data, minute, toItems])
+  const shown = useKeptFailedRow(group, activeThread)
   const threads = React.useMemo(() => {
-    const inGroup = new Set(group.map(({ item }) => item.key))
+    const inGroup = new Set(shown.map(({ item }) => item.key))
     return toItems(feed.data).filter((item) => !inGroup.has(item.key))
-  }, [feed.data, group, toItems])
+  }, [feed.data, shown, toItems])
   // A failed read of the group or the offers shows the list without them.
   const pending =
     feed.isPending ||
@@ -323,16 +354,16 @@ export function ThreadPanel({
             ]}
           />
         )}
-        {!pending && group.length > 0 && (
+        {!pending && shown.length > 0 && (
           <section
             aria-label="Needs you"
             data-slot="needs-you"
             className="mb-2 flex flex-col gap-0.5 border-b border-sidebar-border pb-2"
           >
-            <SectionLabel count={group.length} className="px-2 pb-0.5">
+            <SectionLabel count={shown.length} className="px-2 pb-0.5">
               Needs you
             </SectionLabel>
-            {group.map(({ item, reason }) => (
+            {shown.map(({ item, reason }) => (
               <NeedsYouRow
                 key={item.key}
                 item={item}
@@ -348,7 +379,7 @@ export function ThreadPanel({
         {!pending &&
           feed.isSuccess &&
           threads.length === 0 &&
-          group.length === 0 && (
+          shown.length === 0 && (
             <span className={emptyLine}>No threads yet</span>
           )}
         {!pending &&
@@ -371,14 +402,12 @@ export function DashboardPanel({
   activeAgent,
   agents,
   live,
-  waiting,
 }: {
   pathname: string
   activeAgent: string | undefined
   /** Undefined while the list loads. */
   agents: Agent[] | undefined
   live: ApiLiveRun[]
-  waiting: number
 }) {
   return (
     <>
@@ -401,9 +430,6 @@ export function DashboardPanel({
             >
               <screen.icon className="size-4 text-muted-foreground" />
               {screen.label}
-              {screen.id === "overview" && (
-                <WaitingBadge count={waiting} slot="waiting-count" />
-              )}
             </Link>
           ),
         )}
