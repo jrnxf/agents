@@ -44,3 +44,17 @@ Issue 03, for the values and the "no motion" switch. Issue 02 if the swap row op
 ## Time
 
 About 40m. The fallback adds about 20m.
+
+## Finding (step 4 of What)
+
+Measured in headless Chromium 159 on a local build with the fake service.
+
+- **The router's `viewTransition` option blocks clicks.** It runs a document view transition. For its 135ms, `document.elementFromPoint` returns `<html>` everywhere, so a click on a dashboard screen in the sidebar is lost. `pointer-events: none` on the transition pseudo-elements does not change this.
+- **It also stalls the sidebar.** The router starts the transition after its load, about 2 frames after the click. Its capture frame then falls inside the panel slide: 8 of 12 swaps dropped one sidebar frame (33ms gap), against 1 of 12 with no view transition.
+- **A view transition scoped to the main area has neither flaw.** `Element.startViewTransition` on the main area, started in the click, leaves the sidebar out of the transition. A click on the sidebar during the 135ms lands. No frame drops during the motion. The page fade starts 0 to 2 frames after the panels.
+- **What the scoped transition still costs:**
+  - The main area takes no clicks while it fades. A pointer move or a press in the main area ends the fade at once, so the click that follows lands.
+  - A second swap halfway through changes the page under the running fade. The page that came, at about 50%, goes in one frame. A true reversal would hold the route change until the fade turns back (up to 135ms) and change the view state of issue 03.
+  - Only Chrome and Edge 147 and later have scoped view transitions. Safari and Firefox swap with no fade.
+
+The pull request ships the scoped transition. The owner decides between it and the fallback of step 4.
