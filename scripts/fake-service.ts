@@ -27,6 +27,10 @@
 //   of a real run at their recorded times (platform/runtime/tape-runner.ts).
 // Every other agent plays the recording of the options.
 //
+// One approved ticket list of an invented repository waits on a blocker that
+// closed with no merge, so the Overview, the Tickets screen and the Dashboard
+// badge have one ticket question to show (seedTicketQuestion).
+//
 // The pools have credential health with a fake model API. Two routes play a
 // refused credential, for the console banner (credential health spec 4.7):
 // - POST /api/fake/credentials/:pool/refuse?run=<id> pauses the pool, as a
@@ -43,6 +47,11 @@ import { migrate } from "../platform/db/migrate"
 import { createDb, type Db } from "../platform/db/pool"
 import { getRun } from "../platform/db/runs"
 import { listenTicketChanges } from "../platform/db/ticket-changes"
+import {
+  answerTicketList,
+  insertTicketList,
+  syncBlockerCards,
+} from "../platform/db/tickets"
 import { HttpError, json, type Route } from "../platform/http/router"
 import { startServer } from "../platform/http/server"
 import { loadRegistry, type Registry } from "../platform/registry"
@@ -542,6 +551,55 @@ function onlyBudgetOf(registry: Registry): Registry {
   }
 }
 
+/** The invented repository of the seeded ticket list. */
+export const seedRepository = "example-org/widgets"
+
+/**
+ * Stores one approved ticket list whose outside blocker closed as not
+ * planned, so its card asks the owner: one ticket question. Two tickets wait
+ * on the blocker, one directly and one through the first.
+ */
+async function seedTicketQuestion(db: Db): Promise<void> {
+  const blocker = {
+    nodeId: "I_widgets_19",
+    repository: seedRepository,
+    number: 19,
+  }
+  const list = await insertTicketList(db, {
+    repository: seedRepository,
+    specIssue: 20,
+    items: [
+      {
+        issueNumber: 21,
+        nodeId: "I_widgets_21",
+        title: "Add a size field to the widget",
+        body: "Store the size of each widget.",
+        blockedBy: [blocker],
+      },
+      {
+        issueNumber: 22,
+        nodeId: "I_widgets_22",
+        title: "Show the widget size in the list",
+        body: "Show the stored size in the widget list.",
+        blockedBy: [
+          { nodeId: "I_widgets_21", repository: seedRepository, number: 21 },
+        ],
+      },
+    ],
+  })
+  const approved = await answerTicketList(db, {
+    listId: list.id,
+    answer: "approve",
+    version: list.version,
+  })
+  if (!approved.answered) {
+    throw new Error(
+      `The seeded ticket list was not approved: ${approved.reason}`,
+    )
+  }
+  await syncBlockerCards(db, list.id, [{ ...blocker, closed: "not_planned" }])
+}
+
 // The part of the service that a restart stops and starts again: the pool,
 // the executor, the server and the queue. Postgres and the recordings stay.
 async function startApp(
@@ -689,6 +747,18 @@ export async function startFakeService(
     await postgres.stop()
     await rm(fixtureDir, { recursive: true, force: true })
     throw error
+  }
+  // Once, on the first start: a restart keeps the database.
+  const seedDb = createDb(postgres.url)
+  try {
+    await seedTicketQuestion(seedDb)
+  } catch (error) {
+    await app.stop()
+    await postgres.stop()
+    await rm(fixtureDir, { recursive: true, force: true })
+    throw error
+  } finally {
+    await seedDb.close()
   }
   return {
     url: app.url,

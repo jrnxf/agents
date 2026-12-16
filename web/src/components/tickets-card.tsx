@@ -50,8 +50,8 @@ import {
   type TreeNode,
 } from "@/api/tickets-view"
 import { formatCost } from "@/api/view"
-import { PullMark } from "@/components/home/parts"
 import { InlinePick } from "@/components/model-pick"
+import { PullMark } from "@/components/overview/parts"
 import { ScreenError, SectionLabel } from "@/components/page"
 import {
   AlertDialog,

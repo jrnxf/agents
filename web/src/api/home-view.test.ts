@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
 import {
-  activityRows,
   agentTile,
   averageSeconds,
   homeAgentRow,
@@ -362,29 +361,6 @@ describe("agentTile", () => {
       state: "Broken",
       stateNote: "Not set: GITHUB_TOKEN",
     })
-  })
-})
-
-describe("activityRows", () => {
-  test("the run of a ticket node does not show a second time", () => {
-    const runs = [
-      apiRun({ id: "ticket-run", number: 3, state: "running", endedAt: null }),
-      apiRun({ id: "ended", number: 2, startedAt: iso(at(27, 13)) }),
-    ]
-    const rows = activityRows(runs, new Set(["ticket-run"]), 5, now)
-    expect(rows.map((r) => r.id)).toEqual(["ended"])
-  })
-
-  test("a run that has not ended opens its thread, and an ended one its run", () => {
-    const runs = [
-      apiRun({ id: "live", number: 3, state: "waiting", endedAt: null }),
-      apiRun({ id: "failed", number: 2, state: "failed" }),
-    ]
-    const rows = activityRows(runs, new Set(), 5, now)
-    expect(rows.map((r) => [r.thread, r.mark, r.word])).toEqual([
-      ["chain-1", "attn", "Needs you"],
-      [null, "fail", "Failed"],
-    ])
   })
 })
 

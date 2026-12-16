@@ -17,7 +17,6 @@ import {
   agentsQuery,
   findingCountsQuery,
   findingsQuery,
-  handoffsQuery,
   threadFeedQuery,
   machineQuery,
   queryClient,
@@ -33,7 +32,7 @@ import {
 } from "@/api/queries"
 import { offerOfRun } from "@/app/handoff-dialog-state"
 import {
-  HomeSkeleton,
+  OverviewSkeleton,
   KnownIssuesSkeleton,
   MachineSkeleton,
   NewThreadSkeleton,
@@ -54,10 +53,10 @@ import {
   type AgentTab,
 } from "@/routes/agent"
 import { ApprovalPage } from "@/routes/approval"
-import { HomeScreen } from "@/routes/home"
 import { KnownIssuesScreen } from "@/routes/known-issues"
 import { MachineScreen } from "@/routes/machine"
 import { NewThreadScreen } from "@/routes/new-thread"
+import { OverviewScreen } from "@/routes/overview"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
@@ -115,15 +114,13 @@ const overviewRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/overview",
   loader: async () => {
-    // The tickets load beside the rest, and the loader does not wait on
-    // them: a failed read shows in the Tickets section alone, and the
-    // section shows its skeleton until they come.
-    void queryClient.prefetchQuery(ticketsQuery)
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
       queryClient.ensureQueryData(scheduleQuery),
-      // "Waiting for you" comes first on the page, so the page waits for it.
-      queryClient.ensureQueryData(handoffsQuery),
+      // The ticket questions come first on the page, so the page waits for
+      // them, and the sections under them do not move. A failed read shows
+      // in that section alone: its boundary catches the error of the query.
+      queryClient.prefetchQuery(ticketsQuery),
       queryClient.ensureQueryData(findingCountsQuery),
     ])
     await Promise.all(
@@ -132,7 +129,7 @@ const overviewRoute = createRoute({
       ),
     )
   },
-  pendingComponent: HomeSkeleton,
+  pendingComponent: OverviewSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Overview" />
@@ -143,7 +140,7 @@ const overviewRoute = createRoute({
       />
     </div>
   ),
-  component: HomeScreen,
+  component: OverviewScreen,
 })
 
 const agentRoute = createRoute({

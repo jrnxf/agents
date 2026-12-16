@@ -1,6 +1,6 @@
 import { formatDuration } from "@jrnxf/agents/chat/client"
 
-// What the Home screen shows, from GET /api/agents, GET /api/schedule, the
+// What the Overview shows, from GET /api/agents, GET /api/schedule, the
 // newest runs of each agent and the live runs of GET /api/events.
 import { ago } from "./tickets-view"
 import {
@@ -31,7 +31,7 @@ import type {
 
 const FINISHED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
-/** The clock line of the Home header, in the zone of the browser. */
+/** The clock line of the Overview header, in the zone of the browser. */
 export function nowLabel(d: Date): string {
   const day = localDay(d)
   return `${weekday(day)} ${dayMonth(day)}, ${localTime(d)}`
@@ -325,7 +325,7 @@ export type AgentTile = {
   barsNote: string
 }
 
-/** One agent as a tile of the Home rail. */
+/** One agent as a tile of the Fleet of the Overview. */
 export function agentTile(
   entry: ApiAgentEntry,
   input: {
@@ -399,86 +399,6 @@ export function agentTile(
           ],
     barsNote: row.stripNote,
   }
-}
-
-export type ActivityRow = {
-  id: string
-  /** The thread of a run that has not ended. Null for an ended run. */
-  thread: string | null
-  time: string
-  /**
-   * The dot: the result of an ended run (a pass with a warn or an alert
-   * level shows that level), or the state of a run that has not ended.
-   */
-  mark: "pass" | "warn" | "fail" | "cancel" | "live" | "attn" | "queued"
-  /** A state that needs a word. A pass has none. */
-  word: string | null
-  agent: string
-  n: number
-  summary: string
-  dur: string
-  /** The start of a run that works now, so its duration counts up. */
-  since: number | null
-  cost: string
-}
-
-const activityMark = (run: Run): ActivityRow["mark"] => {
-  if (run.status === "succeeded") {
-    return run.level === "alert"
-      ? "fail"
-      : run.level === "warn"
-        ? "warn"
-        : "pass"
-  }
-  const marks = {
-    failed: "fail",
-    cancelled: "cancel",
-    running: "live",
-    waiting: "attn",
-    scheduled: "queued",
-  } as const
-  return marks[run.status]
-}
-
-const activityWord: Partial<Record<Run["status"], string>> = {
-  failed: "Failed",
-  cancelled: "Cancelled",
-  waiting: "Needs you",
-  scheduled: "Queued",
-}
-
-/**
- * The newest runs of all agents, newest first. `skip` holds the runs that
- * show elsewhere on the screen: the run of a ticket shows as its node.
- */
-export function activityRows(
-  runs: ApiRun[],
-  skip: ReadonlySet<string>,
-  count: number,
-  nowMs: number,
-): ActivityRow[] {
-  const chains = new Map(runs.map((r) => [r.id, r.chain]))
-  return newestRuns(
-    runs.filter((r) => !skip.has(r.id)),
-    count,
-    "all",
-    nowMs,
-  ).map((run) => {
-    const ended = FINISHED.some((state) => state === run.status)
-    return {
-      id: run.id,
-      thread: ended ? null : (chains.get(run.id) ?? null),
-      time: run.started,
-      mark: activityMark(run),
-      word: activityWord[run.status] ?? null,
-      agent: run.agent,
-      n: run.n,
-      summary: run.summary,
-      dur: run.dur,
-      since: run.status === "running" ? run.liveSince : null,
-      cost: run.cost,
-    }
-  })
 }
 
 export type TodayStats = {

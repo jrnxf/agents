@@ -5,28 +5,26 @@
 import { nowLabel } from "@/api/home-view"
 import { keys } from "@/api/keys"
 import { queryClient, useAgents } from "@/api/queries"
-import { showTickets, type TicketsData } from "@/api/tickets-view"
-import { activityGrid, activityRow } from "@/components/home/activity"
-import {
-  FLEET_TILES,
-  railLabel,
-  setupTileRows,
-  statList,
-  tileBox,
-  tileGrid,
-} from "@/components/home/fleet"
-import { sectionLabel } from "@/components/home/parts"
-import {
-  WAITING_SHOWN,
-  waitingGrid,
-  waitingRow,
-} from "@/components/home/waiting"
 import {
   FINDING_GROUPS,
   findingButtons,
   findingGrid,
   findingList,
 } from "@/components/known-issues"
+import {
+  FLEET_TILES,
+  overviewLabel,
+  setupTileRows,
+  statList,
+  tileBox,
+  tileGrid,
+} from "@/components/overview/fleet"
+import { sectionLabel } from "@/components/overview/parts"
+import {
+  QUESTIONS_SHOWN,
+  lineInset,
+  questionLine,
+} from "@/components/overview/questions"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { startFooter } from "@/components/start-dialog"
@@ -34,7 +32,6 @@ import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
 import { recall } from "@/lib/remember"
 import { cn } from "@/lib/utils"
-import { homeBody, homeGutter, homePanes, homeRail } from "@/routes/home"
 import { FindingViews, issuesBody } from "@/routes/known-issues"
 import {
   heroGrid,
@@ -47,6 +44,7 @@ import {
   smallGrid,
 } from "@/routes/machine"
 import { newThreadCard } from "@/routes/new-thread"
+import { overviewBody, overviewColumn, overviewGutter } from "@/routes/overview"
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 import { ticketsBody, ticketsWidth } from "@/routes/tickets"
 
@@ -60,17 +58,6 @@ function TwoLines({ top, bottom }: { top: string; bottom: string }) {
       <Skeleton className={cn("h-3", bottom)} />
     </span>
   )
-}
-
-/**
- * The home screen keeps a place for the Tickets section only when the last
- * read showed it, so the section is not a box that comes and goes. A first
- * load has no read yet, and asks what the last visit showed.
- */
-export function ticketsShown(): boolean {
-  const data = queryClient.getQueryData<TicketsData>(keys.tickets)
-  if (data) return showTickets(data)
-  return Boolean(recall<TicketsBox>(TICKETS_BOX))
 }
 
 /**
@@ -158,22 +145,21 @@ export function TicketsScreenSkeleton() {
 }
 
 /**
- * "Waiting for you" with the rows of the last visit, or nothing when it had
- * none, so the sections under it do not move when the page comes.
+ * The ticket questions with the lines of the last visit, or nothing when it
+ * had none, so the sections under it do not move when the page comes.
  */
-function WaitingSkeleton() {
-  const shown = recall<number>(WAITING_SHOWN) ?? 0
+function QuestionsSkeleton() {
+  const shown = recall<number>(QUESTIONS_SHOWN) ?? 0
   if (shown <= 0) return null
   return (
-    <section aria-busy>
-      <SectionLabel className={sectionLabel}>Waiting for you</SectionLabel>
-      <div className={cn(waitingGrid, "mt-1")}>
-        {Array.from({ length: Math.min(shown, 5) }, (_, row) => (
-          <div key={row} className={waitingRow}>
-            <Skeleton className="h-3 w-9" />
+    <section aria-busy className="min-w-0">
+      <SectionLabel className={lineInset}>Ticket questions</SectionLabel>
+      <div className="mt-1 grid">
+        {Array.from({ length: Math.min(shown, 5) }, (_, line) => (
+          <div key={line} className={cn(questionLine, lineInset)}>
             <Skeleton className="size-1.5" />
-            <Skeleton className="h-3.5 w-3/5" />
-            <Skeleton className="h-6 w-28" />
+            <Skeleton className="h-3.5 w-44" />
+            <Skeleton className="h-3 w-40" />
           </div>
         ))}
       </div>
@@ -181,101 +167,77 @@ function WaitingSkeleton() {
   )
 }
 
-export function HomeSkeleton() {
+export function OverviewSkeleton() {
   return (
-    <div data-screen="home" aria-busy className="flex h-full min-h-0 flex-col">
+    <div
+      data-screen="overview"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
       <PageHeader
         title="Overview"
         // oxlint-disable-next-line react/purity -- the skeleton shows the day of this render
         sub={nowLabel(new Date())}
       />
-      <div className={cn(homeBody, "overflow-hidden")}>
-        <div className={cn(homePanes, homeGutter)}>
-          <div className="grid min-w-0 gap-y-10">
-            <WaitingSkeleton />
-            {ticketsShown() && <TicketsSkeleton />}
-            <section>
-              <SectionLabel className={sectionLabel}>Activity</SectionLabel>
-              <div className={cn(activityGrid, "mt-1")}>
-                {["w-3/5", "w-4/5", "w-2/3", "w-1/2", "w-1/3"].map((width) => (
-                  <div key={width} className={cn(activityRow, "h-8")}>
-                    <Skeleton className="h-3 w-9" />
-                    <Skeleton className="size-1.5" />
-                    <div className={width}>
-                      <Skeleton className="h-3.5" />
-                    </div>
-                    <Skeleton className="ml-auto h-3 w-10" />
-                    <Skeleton className="ml-auto h-3 w-9" />
-                  </div>
-                ))}
-              </div>
-              <div className="mt-1 flex h-7 items-center px-2">
-                <Skeleton className="h-3 w-24" />
-              </div>
-            </section>
-          </div>
-          <div className={homeRail}>
-            <section className="min-w-0">
-              <SectionLabel className={railLabel}>Fleet</SectionLabel>
-              <div className={cn(tileGrid, "mt-1")}>
-                {tileShapes().map((setup, tile) =>
-                  setup ? (
-                    <div
-                      key={tile}
-                      className={cn("rounded-lg border bg-card", tileBox)}
-                    >
-                      <div className="flex h-4 items-center">
-                        <Skeleton className="h-3 w-24" />
-                      </div>
-                      <div className="flex h-4 items-center">
-                        <Skeleton className="h-3 w-8" />
-                      </div>
-                      <div className="col-span-full flex h-4 items-center gap-1.5">
-                        <Skeleton className="size-1.5" />
-                        <Skeleton className="h-3 w-20" />
-                      </div>
-                      <Skeleton className="col-span-full h-5 w-29.5" />
-                    </div>
-                  ) : (
-                    <div
-                      key={tile}
-                      className={cn(
-                        "rounded-lg border",
-                        tileBox,
-                        setupTileRows,
-                      )}
-                    >
-                      <div className="col-span-full flex items-center">
-                        <Skeleton className="h-3 w-24" />
-                      </div>
-                      <div className="col-span-full grid content-center gap-1.5">
-                        <Skeleton className="h-3 w-full" />
-                        <Skeleton className="h-3 w-2/3" />
-                      </div>
-                      <div className="col-span-full flex items-end">
-                        <Skeleton className="h-6 w-16" />
-                      </div>
-                    </div>
-                  ),
-                )}
-              </div>
-            </section>
-            <section className="min-w-0">
-              <SectionLabel className={railLabel}>Today</SectionLabel>
-              <div className={cn(statList, railLabel)}>
-                {["w-6", "w-12", "w-4", "w-16"].map((width) => (
-                  <div key={width}>
+      <div className={cn(overviewBody, "overflow-hidden")}>
+        <div className={cn(overviewColumn, overviewGutter)}>
+          <QuestionsSkeleton />
+          <section className="min-w-0">
+            <SectionLabel className={overviewLabel}>Fleet</SectionLabel>
+            <div className={cn(tileGrid, "mt-1")}>
+              {tileShapes().map((setup, tile) =>
+                setup ? (
+                  <div
+                    key={tile}
+                    className={cn("rounded-lg border bg-card", tileBox)}
+                  >
                     <div className="flex h-4 items-center">
-                      <Skeleton className="h-3 w-14" />
+                      <Skeleton className="h-3 w-24" />
                     </div>
-                    <div className={cn("mt-0.5 flex h-6 items-center", width)}>
-                      <Skeleton className="h-4 w-full" />
+                    <div className="flex h-4 items-center">
+                      <Skeleton className="h-3 w-8" />
+                    </div>
+                    <div className="col-span-full flex h-4 items-center gap-1.5">
+                      <Skeleton className="size-1.5" />
+                      <Skeleton className="h-3 w-20" />
+                    </div>
+                    <Skeleton className="col-span-full h-5 w-29.5" />
+                  </div>
+                ) : (
+                  <div
+                    key={tile}
+                    className={cn("rounded-lg border", tileBox, setupTileRows)}
+                  >
+                    <div className="col-span-full flex items-center">
+                      <Skeleton className="h-3 w-24" />
+                    </div>
+                    <div className="col-span-full grid content-center gap-1.5">
+                      <Skeleton className="h-3 w-full" />
+                      <Skeleton className="h-3 w-2/3" />
+                    </div>
+                    <div className="col-span-full flex items-end">
+                      <Skeleton className="h-6 w-16" />
                     </div>
                   </div>
-                ))}
-              </div>
-            </section>
-          </div>
+                ),
+              )}
+            </div>
+          </section>
+          <section className="min-w-0">
+            <SectionLabel className={overviewLabel}>Today</SectionLabel>
+            <div className={cn(statList, overviewLabel)}>
+              {["w-6", "w-12", "w-4", "w-16"].map((width) => (
+                <div key={width}>
+                  <div className="flex h-4 items-center">
+                    <Skeleton className="h-3 w-14" />
+                  </div>
+                  <div className={cn("mt-0.5 flex h-6 items-center", width)}>
+                    <Skeleton className="h-4 w-full" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
         </div>
       </div>
     </div>
