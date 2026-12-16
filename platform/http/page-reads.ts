@@ -25,7 +25,8 @@ export type PageReadDeps = {
 }
 
 // The sidebar of each page under the shell: the agent list, the usage ring,
-// the push setting, and the thread list (sidebarFeed of
+// the push setting, the thread list and its "Needs you" group with the
+// handoff offers (sidebarFeed and needsYouFeed of
 // web/src/components/sidebar-panels.tsx). Both views of the sidebar stay in
 // the page, so each page reads the thread list.
 const shellReads = [
@@ -33,6 +34,8 @@ const shellReads = [
   "/api/usage",
   "/api/push/key",
   "/api/threads?limit=50&group=none",
+  "/api/threads?limit=50&view=needs-you&group=none",
+  "/api/handoffs",
 ]
 
 // The first page of the thread feed with the default display of

@@ -17,6 +17,7 @@ import {
 } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 
+import { HANDOFF_OFFER_DAYS } from "../runs/handoff-offer"
 import { run, type Db, type Orm } from "./pool"
 import { runs, threadViews, workspaces } from "./schema"
 
@@ -25,8 +26,9 @@ import type { TriggerKind } from "./runs"
 
 /**
  * A preset of the feed. `needs-you`: the newest run waits for the owner, or
- * it failed after the owner last opened the thread. `failed`: the newest run
- * failed. `pull-request`: a run of the thread opened a pull request.
+ * it failed after the owner last opened the thread, or a run of the thread
+ * has an open handoff offer. `failed`: the newest run failed.
+ * `pull-request`: a run of the thread opened a pull request.
  */
 export type ThreadView = "all" | "needs-you" | "failed" | "pull-request"
 
@@ -143,8 +145,40 @@ type Newest = ReturnType<typeof newestOf>
 // The first run of a thread. It holds the title, the agent and the trigger.
 const root = alias(runs, "root")
 
+// A run of the thread that offers a handoff, and a run that took it.
+const offer = alias(runs, "offer")
+const taker = alias(runs, "taker")
+
+// A literal, not a parameter: the status groups and the facets group by
+// this expression, and Postgres does not match two parameters of one value
+// as one expression (error 42803).
+const offerDays = sql.raw(String(Math.trunc(HANDOFF_OFFER_DAYS)))
+
+/**
+ * A run of the thread has an open handoff offer: it passed with an offer
+ * that no run took, the owner did not dismiss it, and it is not old
+ * (findings spec 5.9). The same rule as `listOfferRuns`.
+ */
+function hasOpenOfferOf(newest: Newest): SQL<boolean> {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${runs} AS ${offer}
+    WHERE ${offer.chain} = ${newest.chain}
+      AND ${offer.state} = 'succeeded'
+      AND ${offer.handoffTask} IS NOT NULL
+      AND ${offer.handoffDismissedAt} IS NULL
+      AND ${offer.endedAt} >= now() - make_interval(days => ${offerDays})
+      AND NOT EXISTS (
+        SELECT 1 FROM ${runs} AS ${taker} WHERE ${taker.handoffFrom} = ${offer.id}
+      )
+  )`
+}
+
+/**
+ * The thread needs the owner: its newest run waits, or failed after the
+ * owner last opened the thread, or a run of it has an open handoff offer.
+ */
 function needsYouOf(newest: Newest): SQL<boolean> {
-  return sql<boolean>`(${newest.state} = 'waiting' OR (${newest.state} = 'failed' AND (${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${newest.endedAt})))`
+  return sql<boolean>`(${newest.state} = 'waiting' OR (${newest.state} = 'failed' AND (${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${newest.endedAt})) OR ${hasOpenOfferOf(newest)})`
 }
 
 function hasPullRequestOf(newest: Newest): SQL<boolean> {
