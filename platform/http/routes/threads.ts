@@ -21,6 +21,7 @@ import {
   type ThreadView,
 } from "../../db/threads"
 import { listAllMissedSlots } from "../../db/triggers"
+import { agentHue } from "../../define/agent"
 import { missedReason, queuedReason } from "../../runs/feed"
 import { pullKey, type PullStates } from "../../runs/pull-states"
 import {
@@ -195,6 +196,10 @@ export function threadRoutes(deps: {
         chain: row.chain,
         title: row.title,
         run,
+        // An agent that left the registry keeps the hash of its id.
+        agentHue: agentHue(
+          deps.registry.getAgent(run.agentId) ?? { id: run.agentId },
+        ),
         runs: row.runs,
         costUsd: row.costUsd,
         endedMs: row.endedMs,

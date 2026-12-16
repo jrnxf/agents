@@ -12,6 +12,7 @@ import {
 import { waitingRows, type WaitingRow } from "@/api/home-view"
 import { handoffsQuery, threadFeedQuery } from "@/api/queries"
 import { runStatusOf, type Agent } from "@/api/view"
+import { AgentTag } from "@/components/agent-tag"
 import { Dot } from "@/components/home/parts"
 import { OfferActions } from "@/components/home/waiting"
 import { newThreadPage, screens, type SidebarView } from "@/components/nav"
@@ -42,6 +43,27 @@ function SkeletonRows({ widths }: { widths: string[] }) {
   return widths.map((width) => (
     <div key={width} aria-hidden className={navRow}>
       <Skeleton className={cn("h-3", width)} />
+    </div>
+  ))
+}
+
+/**
+ * A thread row: the title with its status or age, then the agent tag. Two
+ * lines of 20px and 16px in 12px of padding, so each row is 48px high.
+ */
+const threadRow =
+  "flex w-full flex-col rounded-md px-2 py-1.5 text-left text-ui outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+
+/** Skeleton rows of the two-line thread row, so the list does not shift. */
+function ThreadSkeletonRows({ widths }: { widths: [string, string][] }) {
+  return widths.map(([title, tag]) => (
+    <div key={title} aria-hidden className={threadRow}>
+      <span className={cn("flex h-5 items-center", title)}>
+        <Skeleton className="h-3 w-full" />
+      </span>
+      <span className={cn("flex h-4 items-center", tag)}>
+        <Skeleton className="h-3 w-full" />
+      </span>
     </div>
   ))
 }
@@ -112,15 +134,23 @@ function ThreadRow({
       params={{ threadId: item.key }}
       data-thread={item.key}
       data-active={active}
-      className={navRow}
+      className={cn(
+        threadRow,
+        "hover:bg-sidebar-accent data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium",
+      )}
     >
-      <span className="truncate">{item.title}</span>
-      <span className="ml-auto flex shrink-0 items-center text-[0.6875rem] text-muted-foreground num">
-        {status === "running" || status === "waiting" ? (
-          <StatusIcon status={status} />
-        ) : (
-          sinceLast(item, minute)
-        )}
+      <span className="flex h-5 items-center gap-2">
+        <span className="truncate">{item.title}</span>
+        <span className="ml-auto flex shrink-0 items-center text-[0.6875rem] font-normal text-muted-foreground num">
+          {status === "running" || status === "waiting" ? (
+            <StatusIcon status={status} />
+          ) : (
+            sinceLast(item, minute)
+          )}
+        </span>
+      </span>
+      <span className="flex h-4 items-center">
+        <AgentTag agent={item.agent} hue={item.agentHue} />
       </span>
     </Link>
   )
@@ -151,12 +181,12 @@ function NeedsYouRow({
         params={{ threadId: item.key }}
         data-thread={item.key}
         data-active={active}
-        className="flex w-full flex-col rounded-md px-2 py-1.5 text-left text-ui outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:font-medium"
+        className={cn(threadRow, "data-[active=true]:font-medium")}
       >
         <span className="truncate leading-5">{item.title}</span>
         <span
           className={cn(
-            "flex items-center gap-1.5 text-xs leading-4",
+            "flex h-4 items-center gap-1.5 text-xs leading-4",
             reason.kind === "failed" ? "text-destructive" : "text-attn",
           )}
         >
@@ -170,11 +200,16 @@ function NeedsYouRow({
               className="size-3"
             />
           )}
-          <span className="truncate font-medium">
+          <span className="shrink-0 font-medium">
             {offer === undefined
               ? reasonWords[reason.kind]
               : `Offers ${offer.offer.handoff.label}`}
           </span>
+          <AgentTag
+            agent={item.agent}
+            hue={item.agentHue}
+            className="ml-auto font-normal"
+          />
         </span>
       </Link>
       {offer !== undefined && (
@@ -258,8 +293,15 @@ export function ThreadPanel({
         className="mt-4 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3"
       >
         {pending && (
-          <SkeletonRows
-            widths={["w-36", "w-28", "w-40", "w-24", "w-32", "w-20"]}
+          <ThreadSkeletonRows
+            widths={[
+              ["w-36", "w-16"],
+              ["w-28", "w-20"],
+              ["w-40", "w-14"],
+              ["w-24", "w-16"],
+              ["w-32", "w-12"],
+              ["w-20", "w-20"],
+            ]}
           />
         )}
         {!pending && group.length > 0 && (

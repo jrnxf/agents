@@ -203,6 +203,11 @@ type AgentShape = {
   result?: z.ZodType<AgentResult>
   handoff?: HandoffDefinition
   modelPick?: ModelPickDefinition
+  /**
+   * The hue of the agent tag in the thread list, a whole number from 0 to
+   * 359. Without it, the hue is a hash of the id (`agentHue`).
+   */
+  color?: number
 }
 
 export type AgentDefinition = AgentShape &
@@ -551,6 +556,15 @@ export function defineAgent(definition: AgentDefinition): Agent {
   }
   assertCatchUp(id, definition.triggers)
   assertBudget(definition)
+  const color: unknown = definition.color
+  if (
+    color !== undefined &&
+    (!Number.isInteger(color) ||
+      (color as number) < 0 ||
+      (color as number) > 359)
+  ) {
+    fail(id, "color", "it must be a whole number from 0 to 359")
+  }
   const maxTurns: unknown = definition.limits?.maxTurns
   if (!Number.isInteger(maxTurns) || (maxTurns as number) < 1) {
     fail(id, "limits.maxTurns", "it must be a whole number of 1 or more")
@@ -819,4 +833,19 @@ export function effectiveInputSchema(agent: Agent, tool: AnyTool): z.ZodType {
   const schema = tool.input.extend({ reason: reasonField })
   effectiveSchemas.set(tool, schema)
   return schema
+}
+
+/**
+ * The hue of the tag of an agent: its `color`, else an FNV-1a hash of its
+ * id, mod 360. A hash alone put 3 of 9 live agents within 6 degrees of hue,
+ * so an agent file can set its own (app shape spec 5.2).
+ */
+export function agentHue(agent: { id: string; color?: number }): number {
+  if (agent.color !== undefined) return agent.color
+  let hash = 0x811c9dc5
+  for (let i = 0; i < agent.id.length; i++) {
+    hash ^= agent.id.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash % 360
 }
