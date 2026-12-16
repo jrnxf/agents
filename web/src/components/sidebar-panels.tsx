@@ -555,7 +555,10 @@ export function DashboardPanel({
 }) {
   return (
     <>
-      <nav aria-label="Screens" className="flex shrink-0 flex-col gap-0.5 px-2">
+      <nav
+        aria-label="Screens"
+        className="mt-3 flex shrink-0 flex-col gap-0.5 px-2"
+      >
         {sidebarScreens.map((screen) =>
           screen.id === "usage" ? (
             // The Usage row has its ring and its details on hover.
