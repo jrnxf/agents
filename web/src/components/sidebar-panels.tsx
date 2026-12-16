@@ -232,6 +232,42 @@ function NeedsYouRow({
   )
 }
 
+type GroupEntry = { item: ThreadItem; reason: NeedsYouReason }
+
+/**
+ * The group as it shows. Opening a failed thread marks it seen, so it leaves
+ * the group (app shape spec 5.2 item 4). It leaves when the owner leaves the
+ * thread, not while it is open: the rows under it would move up under the
+ * pointer that just opened it.
+ */
+function useKeptFailedRow(
+  group: GroupEntry[],
+  activeThread: string | undefined,
+): GroupEntry[] {
+  const [kept, setKept] = React.useState<{
+    index: number
+    entry: GroupEntry
+  } | null>(null)
+  const index = group.findIndex(({ item }) => item.key === activeThread)
+  const open = index === -1 ? undefined : group[index]
+  if (
+    open !== undefined &&
+    open.reason.kind === "failed" &&
+    (kept?.entry !== open || kept.index !== index)
+  ) {
+    setKept({ index, entry: open })
+  }
+  return React.useMemo(() => {
+    if (
+      kept === null ||
+      kept.entry.item.key !== activeThread ||
+      group.some(({ item }) => item.key === activeThread)
+    )
+      return group
+    return group.toSpliced(Math.min(kept.index, group.length), 0, kept.entry)
+  }, [group, kept, activeThread])
+}
+
 /**
  * The thread panel: the "New thread" row, the "Needs you" group, then the
  * first page of every other thread. A live run change refreshes the feeds,
@@ -275,10 +311,11 @@ export function ThreadPanel({
       reason: reasonOf(item, offerOf.get(item.key)),
     }))
   }, [needsYou.data, offers.data, minute, toItems])
+  const shown = useKeptFailedRow(group, activeThread)
   const threads = React.useMemo(() => {
-    const inGroup = new Set(group.map(({ item }) => item.key))
+    const inGroup = new Set(shown.map(({ item }) => item.key))
     return toItems(feed.data).filter((item) => !inGroup.has(item.key))
-  }, [feed.data, group, toItems])
+  }, [feed.data, shown, toItems])
   // A failed read of the group or the offers shows the list without them.
   const pending =
     feed.isPending ||
@@ -317,16 +354,16 @@ export function ThreadPanel({
             ]}
           />
         )}
-        {!pending && group.length > 0 && (
+        {!pending && shown.length > 0 && (
           <section
             aria-label="Needs you"
             data-slot="needs-you"
             className="mb-2 flex flex-col gap-0.5 border-b border-sidebar-border pb-2"
           >
-            <SectionLabel count={group.length} className="px-2 pb-0.5">
+            <SectionLabel count={shown.length} className="px-2 pb-0.5">
               Needs you
             </SectionLabel>
-            {group.map(({ item, reason }) => (
+            {shown.map(({ item, reason }) => (
               <NeedsYouRow
                 key={item.key}
                 item={item}
@@ -342,7 +379,7 @@ export function ThreadPanel({
         {!pending &&
           feed.isSuccess &&
           threads.length === 0 &&
-          group.length === 0 && (
+          shown.length === 0 && (
             <span className={emptyLine}>No threads yet</span>
           )}
         {!pending &&
