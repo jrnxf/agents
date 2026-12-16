@@ -99,8 +99,8 @@ export type ServerDeps = {
   // form route answers 503, and a proposed list pins no picks.
   pickModel?: PickModel
   // The paused pools (credential health spec 4.7). With none, the
-  // credential routes are off.
-  credentialHealth?: Pick<CredentialHealth, "paused" | "check">
+  // credential routes are off, and /api/events sends no credentials frame.
+  credentialHealth?: Pick<CredentialHealth, "paused" | "check" | "subscribe">
 }
 
 export type ServerOptions = {
