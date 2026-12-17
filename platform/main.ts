@@ -26,7 +26,7 @@ import { loadConfig, type Env } from "./config"
 import { createCanceller } from "./controls/cancel"
 import { migrate } from "./db/migrate"
 import { createDb, ping, type Db } from "./db/pool"
-import { listCurrentProfileHashes } from "./db/profile-images"
+import { listProfileHashesInUse } from "./db/profile-images"
 import {
   listenTicketChanges,
   type TicketChangeListener,
@@ -412,10 +412,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       onWorkspaceChange: (runId) => executor?.workspaceChanged(runId),
       profileImages: {
         images: profileImages,
-        // The current profiles only, until the workspace row keeps its
-        // profile hash (run profile task 4). A resume of a kept workspace
-        // with an older profile builds its image again at its start.
-        hashesInUse: () => listCurrentProfileHashes(db),
+        // The current profiles and the profiles of the live and kept
+        // workspaces, so a resume finds its image.
+        hashesInUse: () => listProfileHashesInUse(db),
       },
     })
     // After the recovery too: a recovered run may still read its files.
