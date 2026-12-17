@@ -254,6 +254,7 @@ export function threadRoutes(deps: {
             : {
                 kind: row.need.kind,
                 since: row.need.since.toISOString(),
+                words: row.need.words,
                 offer:
                   row.need.offer === null
                     ? null

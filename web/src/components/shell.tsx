@@ -283,6 +283,7 @@ function Sidebar({
   onSwap,
   onSearch,
   onNavigate,
+  card = false,
   className,
 }: {
   view: SidebarView
@@ -293,6 +294,8 @@ function Sidebar({
   onSearch: () => void
   /** Runs after a click on a link. */
   onNavigate?: () => void
+  /** The hover card of the thread rows. The narrow sheet has none. */
+  card?: boolean
   className?: string
 }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
@@ -369,7 +372,11 @@ function Sidebar({
           inert={view !== "threads"}
           className="absolute inset-0 flex flex-col"
         >
-          <ThreadPanel activeThread={open.thread} />
+          <ThreadPanel
+            activeThread={open.thread}
+            card={card}
+            onNavigate={onNavigate}
+          />
         </div>
         {/* The sidebar background, so no thread shows through the
             dashboard while the two cross. */}
@@ -502,6 +509,7 @@ function ShellBody() {
             lastPages={sidebar.lastPages}
             onSwap={sidebar.swapTo}
             onSearch={openMenu}
+            card
             className="w-full"
           />
         </aside>
