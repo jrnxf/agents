@@ -29,7 +29,8 @@ async function newestMtime(path: string): Promise<number> {
 }
 
 // The tests serve the build as it is. A missing or older build is built
-// again once, so a test never runs against an old UI.
+// again once, so a test never runs against an old UI. The web build bundles
+// the shared chat code and parts of platform/ too, so a change there counts.
 async function ensureBuild(): Promise<void> {
   const built = await stat(join(dist, "index.html")).then(
     (info) => info.mtimeMs,
@@ -40,6 +41,8 @@ async function ensureBuild(): Promise<void> {
     newestMtime(join(root, "web/index.html")),
     newestMtime(join(root, "web/vite.config.ts")),
     newestMtime(join(root, "web/public")),
+    newestMtime(join(root, "chat")),
+    newestMtime(join(root, "platform")),
   ])
   if (built >= Math.max(...sources)) return
   const build = Bun.spawn(["bun", "run", "build"], {
