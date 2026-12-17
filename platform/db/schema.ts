@@ -181,9 +181,8 @@ export const repositoryMarks = pgTable("repository_marks", {
   bytes: bytea("bytes"),
   path: text("path"),
   version: text("version"),
-  checkedAt: timestamp("checked_at", { withTimezone: true, mode: "date" })
-    .defaultNow()
-    .notNull(),
+  checkedAt: timestamp("checked_at", { withTimezone: true, mode: "date" }),
+  failedAt: timestamp("failed_at", { withTimezone: true, mode: "date" }),
 })
 
 // The last open of each thread at its newest run (migration 0053).

@@ -120,7 +120,8 @@ export function repositoryMarkRoutes(deps: {
         }
         publishMarkChange()
         // The file of the repository shows again once the lookup has read
-        // it. The lookup sends its own frame.
+        // it. The answer does not wait for GitHub: the lookup sends its own
+        // frame, and its stop waits for the read.
         if (lookup !== undefined) {
           void lookup.check(repository).catch((error: unknown) => {
             const text = error instanceof Error ? error.message : String(error)

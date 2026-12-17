@@ -4,8 +4,7 @@
 // A lookup never replaces an upload: the write of a lookup skips an upload
 // row in the same statement.
 
-import { and, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm"
-import { union } from "drizzle-orm/pg-core"
+import { and, eq, isNull, lt, or, sql, type SQLWrapper } from "drizzle-orm"
 import { createHash } from "node:crypto"
 
 import { run, type Db } from "./pool"
@@ -36,39 +35,46 @@ const keyOf = (repository: string) => repository.toLowerCase()
 export const markVersion = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex").slice(0, 16)
 
+/** One loose scan of a column: its names in order, one index probe each. */
+const looseScan = (alias: string, table: SQLWrapper, column: SQLWrapper) =>
+  sql`
+    ${sql.raw(alias)} AS (
+      SELECT min(${column}) AS name FROM ${table}
+      UNION ALL
+      SELECT (SELECT min(${column}) FROM ${table} WHERE ${column} > ${sql.raw(alias)}.name)
+      FROM ${sql.raw(alias)} WHERE ${sql.raw(alias)}.name IS NOT NULL
+    )`
+
 /**
  * Each repository that a thread names, once by its lowercase key: of a
  * workspace, the repository that a run asked for, the subject of a webhook
  * run, or the repository of a handoff. It keeps one spelling of each name.
+ *
+ * A loose scan reads each column on its partial index (migration 0075): one
+ * probe for each name, so the cost follows the number of repositories, not
+ * the number of runs. Drizzle has no recursive CTE for the loose scan.
  */
 function namedRepositories(db: Db) {
-  const named = union(
-    db.orm
-      .select({ name: sql<string>`${workspaces.repository}`.as("name") })
-      .from(workspaces)
-      .where(isNotNull(workspaces.repository)),
-    db.orm
-      .select({ name: sql<string>`${runs.repository}`.as("name") })
-      .from(runs)
-      .where(isNotNull(runs.repository)),
-    db.orm
-      .select({ name: sql<string>`${runs.subjectRepository}`.as("name") })
-      .from(runs)
-      .where(isNotNull(runs.subjectRepository)),
-    db.orm
-      .select({ name: sql<string>`${runs.handoffRepository}`.as("name") })
-      .from(runs)
-      .where(isNotNull(runs.handoffRepository)),
-  ).as("named")
-  // oxlint-disable-next-line agents/drizzle-run -- a subquery: the reads below run it
+  // oxlint-disable-next-line agents/drizzle-run -- a CTE: the reads below run it
   return db.orm
-    .select({
-      key: sql<string>`lower(${named.name})`.as("key"),
-      name: sql<string>`max(${named.name})`.as("name"),
+    .$with("repository_names", {
+      key: sql<string>`key`.as("key"),
+      name: sql<string>`name`.as("name"),
     })
-    .from(named)
-    .groupBy(sql`1`)
-    .as("repository_names")
+    .as(
+      sql`WITH RECURSIVE
+        ${looseScan("w", workspaces, workspaces.repository)},
+        ${looseScan("r", runs, runs.repository)},
+        ${looseScan("s", runs, runs.subjectRepository)},
+        ${looseScan("h", runs, runs.handoffRepository)}
+      SELECT lower(name) AS key, max(name) AS name
+      FROM (
+        SELECT name FROM w UNION ALL SELECT name FROM r
+        UNION ALL SELECT name FROM s UNION ALL SELECT name FROM h
+      ) AS named
+      WHERE name IS NOT NULL
+      GROUP BY 1`,
+    )
 }
 
 /**
@@ -79,12 +85,14 @@ export async function listRepositoryMarks(db: Db): Promise<MarkSummary[]> {
   const names = namedRepositories(db)
   const rows = await run(
     db.orm
+      .with(names)
       .select({
         name: names.name,
         repository: repositoryMarks.repository,
         source: repositoryMarks.source,
         path: repositoryMarks.path,
         version: repositoryMarks.version,
+        checkedAt: repositoryMarks.checkedAt,
       })
       .from(names)
       .fullJoin(repositoryMarks, eq(repositoryMarks.repository, names.key)),
@@ -92,12 +100,50 @@ export async function listRepositoryMarks(db: Db): Promise<MarkSummary[]> {
   return rows
     .map((row): MarkSummary => ({
       repository: row.name ?? row.repository ?? "",
-      source: isMarkSource(row.source) ? row.source : null,
-      path: row.version === null ? null : row.path,
-      version: row.version,
+      ...summaryOf(row),
     }))
     .filter((mark) => mark.repository !== "")
     .toSorted((a, b) => keyOf(a.repository).localeCompare(keyOf(b.repository)))
+}
+
+/**
+ * What the list says of the mark of one repository, with no name. A row of
+ * a lookup whose every read failed says no more than no row.
+ */
+function summaryOf(row: {
+  source: string | null
+  path: string | null
+  version: string | null
+  checkedAt: Date | null
+}): Omit<MarkSummary, "repository"> {
+  const source = isMarkSource(row.source) ? row.source : null
+  return {
+    source: source === "repo" && row.checkedAt === null ? null : source,
+    path: row.version === null ? null : row.path,
+    version: row.version,
+  }
+}
+
+/**
+ * The mark of one repository as the list shows it, with no bytes, or null
+ * when it has no row: the lookup compares it with what it read.
+ */
+export async function getMarkSummary(
+  db: Db,
+  repository: string,
+): Promise<Omit<MarkSummary, "repository"> | null> {
+  const [row] = await run(
+    db.orm
+      .select({
+        source: repositoryMarks.source,
+        path: repositoryMarks.path,
+        version: repositoryMarks.version,
+        checkedAt: repositoryMarks.checkedAt,
+      })
+      .from(repositoryMarks)
+      .where(eq(repositoryMarks.repository, keyOf(repository))),
+  )
+  return row === undefined ? null : summaryOf(row)
 }
 
 /** The image of a repository, or null when it has none. */
@@ -139,6 +185,7 @@ export async function setUploadedMark(
     path: null,
     version: markVersion(image.bytes),
     checkedAt: new Date(),
+    failedAt: null,
   }
   await run(
     db.orm
@@ -188,6 +235,7 @@ export async function storeLookedUpMark(
     path: found?.path ?? null,
     version: found === null ? null : markVersion(found.bytes),
     checkedAt: now,
+    failedAt: null,
   }
   const written = await run(
     db.orm
@@ -204,18 +252,64 @@ export async function storeLookedUpMark(
 }
 
 /**
- * The repositories that a lookup must read: each one that a thread names
- * with no mark yet, and each file of a repository checked before `before`.
- * Never one with an upload.
+ * Records a read of a repository that found the same file as before: only
+ * the time changes, and no bytes move. It skips an upload.
+ */
+export async function touchLookedUpMark(
+  db: Db,
+  repository: string,
+  now: Date,
+): Promise<void> {
+  await run(
+    db.orm
+      .update(repositoryMarks)
+      .set({ checkedAt: now, failedAt: null })
+      .where(
+        and(
+          eq(repositoryMarks.repository, keyOf(repository)),
+          eq(repositoryMarks.source, "repo"),
+        ),
+      ),
+  )
+}
+
+/**
+ * Records a read of a repository that failed. A repository with no row
+ * gets one with no bytes and no check time, so the list still shows no
+ * mark. The mark of an earlier read stays. It skips an upload.
+ */
+export async function markLookupFailed(
+  db: Db,
+  repository: string,
+  now: Date,
+): Promise<void> {
+  await run(
+    db.orm
+      .insert(repositoryMarks)
+      .values({ repository: keyOf(repository), source: "repo", failedAt: now })
+      .onConflictDoUpdate({
+        target: repositoryMarks.repository,
+        set: { failedAt: now },
+        setWhere: eq(repositoryMarks.source, "repo"),
+      }),
+  )
+}
+
+/**
+ * The repositories that a lookup must read, the oldest read first: each one
+ * that a thread names with no mark yet, and each file of a repository read
+ * before `staleBefore`. A read that failed after `retryBefore` waits. Never
+ * one with an upload.
  */
 export async function repositoriesToCheck(
   db: Db,
-  before: Date,
+  due: { staleBefore: Date; retryBefore: Date },
   limit: number,
 ): Promise<string[]> {
   const names = namedRepositories(db)
   const rows = await run(
     db.orm
+      .with(names)
       .select({ name: names.name })
       .from(names)
       .leftJoin(repositoryMarks, eq(repositoryMarks.repository, names.key))
@@ -224,11 +318,18 @@ export async function repositoriesToCheck(
           isNull(repositoryMarks.repository),
           and(
             eq(repositoryMarks.source, "repo"),
-            lt(repositoryMarks.checkedAt, before),
+            or(
+              isNull(repositoryMarks.checkedAt),
+              lt(repositoryMarks.checkedAt, due.staleBefore),
+            ),
+            or(
+              isNull(repositoryMarks.failedAt),
+              lt(repositoryMarks.failedAt, due.retryBefore),
+            ),
           ),
         ),
       )
-      .orderBy(names.key)
+      .orderBy(sql`${repositoryMarks.checkedAt} ASC NULLS FIRST`, names.key)
       .limit(limit),
   )
   return rows.map((row) => row.name)

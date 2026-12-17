@@ -8,10 +8,12 @@
 // sandbox CSP and nosniff, and the app shows it only in an img tag.
 
 import {
-  getRepositoryMark,
+  getMarkSummary,
+  markLookupFailed,
   markVersion,
   repositoriesToCheck,
   storeLookedUpMark,
+  touchLookedUpMark,
 } from "../db/repository-marks"
 
 import type { Db } from "../db/pool"
@@ -30,7 +32,8 @@ export const MARK_MAX_BYTES = 256 * 1024
 const DAY_MS = 24 * 60 * 60 * 1000
 // A read that failed (no installation, a 5xx, the time limit) waits this
 // long, so a repository that the App does not reach costs one token call an
-// hour, not one a sweep. No data supports 1h.
+// hour, not one a sweep. The row keeps the time, so the sweep reads the next
+// repositories meanwhile. No data supports 1h.
 const RETRY_MS = 60 * 60 * 1000
 // The repositories of one sweep. Each costs up to three reads.
 const SWEEP_LIMIT = 20
@@ -62,12 +65,16 @@ export function subscribeMarkChanges(listener: Listener): () => void {
 }
 
 export type MarkLookup = {
-  /** Reads the files of one repository now, unless it has an upload. */
+  /**
+   * Reads the files of one repository now, unless it has an upload, and
+   * sends a `marks` frame when the mark changed.
+   */
   check(repository: string): Promise<void>
-  /** Reads each repository that is due. */
+  /** Reads each repository that is due. One frame stands for every change. */
   sweep(): Promise<void>
   /** Sweeps now, then every `everyMs`, until `stop`. */
   start(): void
+  /** Ends the sweeps, and waits for the sweep and each check in flight. */
   stop(): Promise<void>
 }
 
@@ -80,7 +87,8 @@ export function createMarkLookup(deps: {
 }): MarkLookup {
   const { db, github } = deps
   const now = deps.now ?? (() => new Date())
-  const failedAt = new Map<string, number>()
+  // The checks that a removal of an upload started: stop waits for them.
+  const inFlight = new Set<Promise<void>>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let running: Promise<void> = Promise.resolve()
   let stopped = false
@@ -102,36 +110,62 @@ export function createMarkLookup(deps: {
     return null
   }
 
-  async function check(repository: string): Promise<void> {
-    const key = repository.toLowerCase()
+  /** Reads one repository. True when the list of the marks changed. */
+  async function lookUp(repository: string): Promise<boolean> {
     let found: Awaited<ReturnType<typeof read>>
     try {
       found = await read(repository)
     } catch (error) {
-      failedAt.set(key, now().getTime())
+      await markLookupFailed(db, repository, now())
       const text = error instanceof Error ? error.message : String(error)
       console.warn(`The mark lookup of ${repository} failed: ${text}`)
-      return
+      return false
     }
-    failedAt.delete(key)
-    const before = (await getRepositoryMark(db, repository))?.version ?? null
-    const wrote = await storeLookedUpMark(db, repository, found, now())
-    const after = found === null ? null : markVersion(found.bytes)
-    if (wrote && before !== after) publishMarkChange()
+    const before = await getMarkSummary(db, repository)
+    const version = found === null ? null : markVersion(found.bytes)
+    const path = found?.path ?? null
+    // The daily read of the same file: only the time changes.
+    if (
+      before?.source === "repo" &&
+      before.version === version &&
+      before.path === path
+    ) {
+      await touchLookedUpMark(db, repository, now())
+      return false
+    }
+    return storeLookedUpMark(db, repository, found, now())
+  }
+
+  function check(repository: string): Promise<void> {
+    if (stopped) return Promise.resolve()
+    const checking = lookUp(repository).then((changed) => {
+      if (changed) publishMarkChange()
+    })
+    inFlight.add(checking)
+    void checking
+      .catch(() => undefined)
+      .finally(() => inFlight.delete(checking))
+    return checking
   }
 
   async function sweep(): Promise<void> {
     const at = now().getTime()
     const due = await repositoriesToCheck(
       db,
-      new Date(at - DAY_MS),
+      {
+        staleBefore: new Date(at - DAY_MS),
+        retryBefore: new Date(at - RETRY_MS),
+      },
       SWEEP_LIMIT,
     )
-    for (const repository of due) {
-      if (stopped) return
-      const failed = failedAt.get(repository.toLowerCase())
-      if (failed !== undefined && at - failed < RETRY_MS) continue
-      await check(repository)
+    let changed = false
+    try {
+      for (const repository of due) {
+        if (stopped) return
+        if (await lookUp(repository)) changed = true
+      }
+    } finally {
+      if (changed) publishMarkChange()
     }
   }
 
@@ -161,7 +195,7 @@ export function createMarkLookup(deps: {
     async stop() {
       stopped = true
       clearTimeout(timer)
-      await running
+      await Promise.allSettled([running, ...inFlight])
     },
   }
 }
@@ -179,6 +213,8 @@ function svgBytes(body: unknown): Uint8Array | null {
   if (typeof file.size !== "number" || file.size > MARK_MAX_BYTES) return null
   const bytes = new Uint8Array(Buffer.from(file.content, "base64"))
   if (bytes.byteLength === 0 || bytes.byteLength > MARK_MAX_BYTES) return null
-  const text = new TextDecoder().decode(bytes.subarray(0, 4096))
+  // A long comment or doctype can come before the svg element, so the scan
+  // reads the whole file: at most MARK_MAX_BYTES.
+  const text = new TextDecoder().decode(bytes)
   return /<svg[\s>]/i.test(text) ? bytes : null
 }

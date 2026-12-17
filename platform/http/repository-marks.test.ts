@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -137,4 +137,44 @@ test("an icon file in the repository wins over an upload", async () => {
   expect(
     list.marks.find((mark) => mark.repository === "example-org/shop")?.source,
   ).toBe("upload")
+})
+
+// The bug: twenty repositories that the GitHub App does not reach hold the
+// sweep window, so no other repository ever gets its mark.
+test("twenty unreachable repositories keep every other mark from loading", async () => {
+  // Twenty names that sort before the one that works.
+  const names = [
+    ...Array.from({ length: 20 }, (_, i) => `example-org/gone-${i}`),
+    "example-org/later",
+  ]
+  for (const [index, name] of names.entries()) {
+    await db.query(
+      `WITH id AS (SELECT gen_random_uuid() AS u)
+       INSERT INTO runs (id, chain, agent_id, number, trigger_kind, title, pool, repository)
+       SELECT u, u, 'seed', $2, 'manual', 'A seeded run', 'plan', $1 FROM id`,
+      [name, index + 1],
+    )
+  }
+  const reaches: Pick<GitHubClient, "request"> = {
+    request: async (repo, path) =>
+      repo.includes("/gone-")
+        ? new Response("{}", { status: 502 })
+        : github.request(repo, path),
+  }
+  const lookup = createMarkLookup({ db, github: reaches })
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined)
+  try {
+    await lookup.sweep()
+    await lookup.sweep()
+  } finally {
+    warn.mockRestore()
+  }
+
+  const list = (await (
+    await fetch(`${base}/api/repository-marks`)
+  ).json()) as RepositoryMarksResponse
+  const later = list.marks.find(
+    (mark) => mark.repository === "example-org/later",
+  )
+  expect(later?.version ?? null).not.toBeNull()
 })
