@@ -352,6 +352,9 @@ export function reduceLiveRuns(
     case "credentials":
       // No run changed. The hook keeps the open pauses.
       return runs
+    case "marks":
+      // No run changed. The hook reads the marks again.
+      return runs
   }
 }
 
@@ -366,6 +369,7 @@ const liveFrames = {
   thread: true,
   workspace: true,
   credentials: true,
+  marks: true,
 } as const satisfies Record<ApiLiveFrame["type"], true>
 
 const liveEventNames = Object.keys(liveFrames) as ApiLiveFrame["type"][]
@@ -466,6 +470,9 @@ export function useLiveRuns(
           void refresh(client, keys.allRuns)
           void refresh(client, keys.allAgentRuns)
         }
+        // An upload, a removal or a new file of a repository: the marks of
+        // the sidebar and of Settings load again.
+        if (frame.type === "marks") void refresh(client, keys.repositoryMarks)
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"
       },

@@ -15,6 +15,7 @@ import {
   type RunRecord,
 } from "../../db/runs"
 import { threadOfRun } from "../../db/threads"
+import { subscribeMarkChanges } from "../../repo/marks"
 import { subscribeThreadChanges } from "../../threads/changes"
 import {
   subscribeTicketChanges,
@@ -356,6 +357,16 @@ function streamLive(
     }),
   )
 
+  // A mark changed: the app reads the marks again. One frame stands for
+  // any number of changes before the snapshot.
+  let marksBuffered = false
+  stream.onClose(
+    subscribeMarkChanges(() => {
+      if (following) send({ type: "marks" })
+      else marksBuffered = true
+    }),
+  )
+
   const credentials = credentialFrames(deps, send)
   if (credentials !== null) stream.onClose(credentials.stop)
 
@@ -374,6 +385,7 @@ function streamLive(
     ticketsBuffered.clear()
     for (const chain of threadsBuffered) send({ type: "thread", chain })
     threadsBuffered.clear()
+    if (marksBuffered) send({ type: "marks" })
   })()
 }
 

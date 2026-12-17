@@ -119,7 +119,9 @@ export function repositoryRoutes(deps: {
   ]
 }
 
-function repositoryParam(params: Record<string, string | undefined>): string {
+export function repositoryParam(
+  params: Record<string, string | undefined>,
+): string {
   const repository = `${params.owner ?? ""}/${params.name ?? ""}`
   if (!repositoryPattern.test(repository)) {
     throw new HttpError(

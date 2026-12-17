@@ -49,3 +49,14 @@ Issue 01, for the mark component. Decision 7 is made.
 ## Time
 
 About 1h45m.
+
+## What the build changed
+
+1. The marks have their own read, `GET /api/repository-marks`, and their own live frame, `marks`. Each write ends with that frame, not a thread frame. Reason: the thread payload and the thread frame stay out of this slice, so it does not edit `threads.ts` beside issues 03 to 05. The read is in `page-reads.ts`.
+2. The lookup is a sweep each minute, not a hook in the executor. It reads each repository that a thread names with no row, and each file row older than one day. So "when a thread first names a repository" means within about one minute. A failed read waits one hour: the row keeps the time in `failed_at`, and the sweep filters it in SQL, so failed repositories never hold the sweep window of 20. One sweep sends one `marks` frame for all its changes. A removal of an upload reads the files at once, and the stop of the service waits for that read.
+3. A lookup that finds no file stores a row with no bytes, so that repository is read once a day, not each minute. The daily read of the same file updates only `checked_at`.
+4. The table has one more column, `version`: a hash of the bytes. The app asks for `mark?v=<version>`, and that URL is cached as immutable.
+5. The image route sends `default-src 'none'; style-src 'unsafe-inline'; sandbox` with `nosniff`. Inline styles stay, so an SVG that sets its colors in a style element still draws. No script runs.
+6. A file of a repository must hold `<svg` and be at most 256KB. The check reads the whole file.
+7. Settings lists each repository that a thread names, plus each one with a mark. The names come from a loose scan over partial indexes on the four repository columns (migration 0077): one index probe for each name, not a read of every run.
+8. The sidebar thread list reads the marks on every page, also with no repository row, so the preload of `page-reads.ts` is always used.

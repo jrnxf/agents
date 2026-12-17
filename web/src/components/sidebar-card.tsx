@@ -420,7 +420,7 @@ function CardBody({ row, nowMs }: { row: CardRow; nowMs: number }) {
         {where.kind === "repository" ? (
           <>
             <span>
-              <RepoMark name={line.mark} />
+              <RepoMark name={line.mark} repository={where.repository} />
               <span className="truncate">{where.repository}</span>
             </span>
             {where.branch !== null && (

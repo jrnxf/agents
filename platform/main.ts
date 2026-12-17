@@ -41,6 +41,7 @@ import { startNotifier, type Notifier } from "./notify/notifier"
 import { createRunWatchers } from "./notify/watchers"
 import { createWebPushChannel } from "./notify/web-push"
 import { loadRegistry } from "./registry"
+import { createMarkLookup, type MarkLookup } from "./repo/marks"
 import { createMirrors } from "./repo/mirror"
 import {
   createCredentialHealth,
@@ -146,6 +147,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let relay: RelayPuller | undefined
   let sweeper: Sweeper | undefined
   let attachmentSweeper: AttachmentSweeper | undefined
+  let markLookup: MarkLookup | undefined
   let ticketChanges: TicketChangeListener | undefined
   let modelProxy: ModelProxy | undefined
   let titles: Titler | undefined
@@ -427,6 +429,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       version,
       log,
     })
+    // The icon files of the repositories that threads name (needs-you
+    // sidebar, issue 06). It needs the GitHub App.
+    if (github !== undefined) {
+      markLookup = createMarkLookup({ db, github })
+      markLookup.start()
+    }
     server = startServer({
       config,
       deps: {
@@ -447,6 +455,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         skills,
         credentialHealth,
         ...(github === undefined ? {} : { github }),
+        ...(markLookup === undefined ? {} : { markLookup }),
       },
       staticDir: options.staticDir,
     })
@@ -467,6 +476,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       relay,
       sweeper,
       attachmentSweeper,
+      markLookup,
       ticketChanges,
       modelProxy,
       credentialHealth,
@@ -480,6 +490,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     credentialHealth?.close()
     await sweeper?.stop().catch(() => undefined)
     await attachmentSweeper?.stop().catch(() => undefined)
+    await markLookup?.stop().catch(() => undefined)
     await sampler?.stop().catch(() => undefined)
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
@@ -521,6 +532,7 @@ export function serviceOf(parts: {
   relay?: RelayPuller
   sweeper?: Pick<Sweeper, "stop">
   attachmentSweeper?: Pick<AttachmentSweeper, "stop">
+  markLookup?: Pick<MarkLookup, "stop">
   ticketChanges?: Pick<TicketChangeListener, "stop">
   modelProxy?: Pick<ModelProxy, "flush">
   credentialHealth?: Pick<CredentialHealth, "close">
@@ -537,6 +549,7 @@ export function serviceOf(parts: {
     relay,
     sweeper,
     attachmentSweeper,
+    markLookup,
     ticketChanges,
     modelProxy,
   } = parts
@@ -578,6 +591,7 @@ export function serviceOf(parts: {
         await attempt(async () => attachmentSweeper?.stop())
         // An open title call writes to the pool.
         await attempt(async () => parts.titles?.close())
+        await attempt(async () => markLookup?.stop())
         // The cost records that wait in memory get one last write.
         await attempt(async () => modelProxy?.flush())
         await attempt(() => db.close())

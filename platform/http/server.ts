@@ -35,6 +35,7 @@ import { outcomeRoutes } from "./routes/outcomes"
 import { pushRoutes } from "./routes/push"
 import { reminderRoutes } from "./routes/reminders"
 import { repositoryRoutes } from "./routes/repositories"
+import { repositoryMarkRoutes } from "./routes/repository-marks"
 import { createRunExtras } from "./routes/run-extras"
 import { runRoutes } from "./routes/runs"
 import { scheduleRoutes } from "./routes/schedule"
@@ -51,6 +52,7 @@ import type { PickModel } from "../model-pick/router"
 import type { NotificationChannel } from "../notify/channel"
 import type { RunWatchers } from "../notify/watchers"
 import type { Registry } from "../registry"
+import type { MarkLookup } from "../repo/marks"
 import type { CredentialHealth } from "../runs/credential-health"
 import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
@@ -96,6 +98,9 @@ export type ServerDeps = {
   // The repository list and the workflow warning of the start form (M4
   // 6.15). With none, the GitHub App is not set up, and both get 503.
   github?: Pick<GitHubClient, "repositories" | "request">
+  // The lookup of the repository marks (needs-you sidebar, issue 06). With
+  // none, the removal of an upload reads no file of the repository.
+  markLookup?: Pick<MarkLookup, "check">
   // The router of the model pick (model pick spec 5). With none, the start
   // form route answers 503, and a proposed list pins no picks.
   pickModel?: PickModel
@@ -206,6 +211,10 @@ export function defaultRoutes(
     ...findingRoutes(deps),
     ...outcomeRoutes(deps),
     ...repositoryRoutes(deps),
+    ...repositoryMarkRoutes({
+      db: deps.db,
+      ...(deps.markLookup === undefined ? {} : { lookup: deps.markLookup }),
+    }),
     ...pushRoutes({
       db: deps.db,
       push: config.push,

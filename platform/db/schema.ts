@@ -38,6 +38,12 @@ const jsonb = customType<{ data: unknown; driverData: string }>({
   dataType: () => "jsonb",
   toDriver: (value) => JSON.stringify(value),
 })
+// The `pg` driver gives a bytea as a Buffer and takes one.
+const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
+  dataType: () => "bytea",
+  toDriver: (value) => Buffer.from(value),
+  fromDriver: (value) => new Uint8Array(value),
+})
 
 export const sessionEntries = pgTable("session_entries", {
   id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
@@ -164,6 +170,19 @@ export const repositoryNetworks = pgTable("repository_networks", {
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
     .defaultNow()
     .notNull(),
+})
+
+// The mark of each repository in the sidebar (migration 0077). An upload of
+// the owner, or the icon file that the lookup read from the repository.
+export const repositoryMarks = pgTable("repository_marks", {
+  repository: text("repository").primaryKey(),
+  source: text("source").notNull(),
+  mediaType: text("media_type"),
+  bytes: bytea("bytes"),
+  path: text("path"),
+  version: text("version"),
+  checkedAt: timestamp("checked_at", { withTimezone: true, mode: "date" }),
+  failedAt: timestamp("failed_at", { withTimezone: true, mode: "date" }),
 })
 
 // The last open of each thread at its newest run (migration 0053).

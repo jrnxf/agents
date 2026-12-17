@@ -31,6 +31,10 @@
 // closed with no merge, so the Overview, the Tickets screen and the Dashboard
 // badge have one ticket question to show (seedTicketQuestion).
 //
+// The repository marks have a fake GitHub read: the seeded repository has a
+// public/favicon.svg, and every other repository has no icon file. The
+// lookup sweeps every 2s, so a new repository shows its mark soon.
+//
 // The pools have credential health with a fake model API. Two routes play a
 // refused credential, for the console banner (credential health spec 4.7):
 // - POST /api/fake/credentials/:pool/refuse?run=<id> pauses the pool, as a
@@ -55,6 +59,7 @@ import {
 import { HttpError, json, type Route } from "../platform/http/router"
 import { startServer } from "../platform/http/server"
 import { loadRegistry, type Registry } from "../platform/registry"
+import { createMarkLookup, type MarkLookup } from "../platform/repo/marks"
 import {
   createCredentialHealth,
   type CredentialHealth,
@@ -76,6 +81,7 @@ import { publishTicketChange } from "../platform/tickets/changes"
 import { startTriggers, type Triggers } from "../platform/triggers/queue"
 
 import type { AgentEntry, Pool } from "../platform/define"
+import type { GitHubClient } from "../platform/github/app"
 
 export type FakeServiceOptions = {
   /** The port to listen on. 0 asks the system for a free one. */
@@ -551,6 +557,25 @@ function onlyBudgetOf(registry: Registry): Registry {
   }
 }
 
+// An invented icon: a rounded square with a ring.
+const fakeIcon = new TextEncoder().encode(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0f766e"/><circle cx="16" cy="16" r="8" fill="none" stroke="#ccfbf1" stroke-width="4"/></svg>',
+)
+
+/** The contents API of GitHub, for the lookup of the repository marks. */
+const fakeIcons: Pick<GitHubClient, "request"> = {
+  request: async (repo, path) =>
+    repo.toLowerCase() === seedRepository &&
+    path === "contents/public/favicon.svg"
+      ? Response.json({
+          type: "file",
+          encoding: "base64",
+          size: fakeIcon.byteLength,
+          content: Buffer.from(fakeIcon).toString("base64"),
+        })
+      : Response.json({ message: "Not Found" }, { status: 404 }),
+}
+
 /** The invented repository of the seeded ticket list. */
 export const seedRepository = "example-org/widgets"
 
@@ -614,6 +639,7 @@ async function startApp(
   let triggers: Triggers | undefined
   let ticketChanges: ReturnType<typeof listenTicketChanges> | undefined
   let credentialHealth: CredentialHealth | undefined
+  let markLookup: MarkLookup | undefined
   try {
     const config = loadConfig({
       DATABASE_URL: databaseUrl,
@@ -678,10 +704,18 @@ async function startApp(
         )
       },
     }
+    markLookup = createMarkLookup({ db, github: fakeIcons, everyMs: 2000 })
+    markLookup.start()
     server = startServer({
       config,
       port,
-      deps: { registry, db, executor: answered, credentialHealth },
+      deps: {
+        registry,
+        db,
+        executor: answered,
+        credentialHealth,
+        markLookup,
+      },
       routes: fakeCredentialRoutes(credentialHealth, credentials.refused),
       staticDir: options.staticDir ?? join(import.meta.dir, "../web/dist"),
     })
@@ -695,6 +729,7 @@ async function startApp(
   } catch (error) {
     await ticketChanges?.stop()
     await triggers?.stop()
+    await markLookup?.stop()
     await server?.stop()
     await executor?.close()
     credentialHealth?.close()
@@ -708,6 +743,7 @@ async function startApp(
     triggers,
     ticketChanges,
     credentialHealth,
+    markLookup,
   }
   return {
     url: running.server.url,
@@ -715,6 +751,7 @@ async function startApp(
     async stop() {
       // The queue stops first, so no slot starts a run during the stop.
       await running.triggers.stop()
+      await running.markLookup.stop()
       // The live runs end first: they write to the pool. A new run gets 503
       // once the executor is closed. The pool closes after the server.
       await running.executor.close()
