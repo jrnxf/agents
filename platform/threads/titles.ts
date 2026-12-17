@@ -129,6 +129,12 @@ export type Titler = {
   /** True while a call works on a thread with no generated title yet. */
   pending(chain: string): boolean
   /**
+   * The owner named the thread: its row shows the name now, not a
+   * skeleton. A call that works on it still ends, and its write skips the
+   * name.
+   */
+  named(chain: string): void
+  /**
    * Runs the call now and writes over an owner title. Resolves with the
    * new title. Throws TitleCallError when the call fails, and a null when
    * no thread has the chain or it has no text.
@@ -180,6 +186,7 @@ export function createTitler(deps: TitlerDeps): Titler {
   }
 
   function markPending(chain: string, on: boolean): void {
+    // A rename drops the count, so an end after it stays at zero.
     const count = (pendingChains.get(chain) ?? 0) + (on ? 1 : -1)
     if (count > 0) pendingChains.set(chain, count)
     else pendingChains.delete(chain)
@@ -390,6 +397,9 @@ export function createTitler(deps: TitlerDeps): Titler {
 
   return {
     pending: (chain) => pendingChains.has(chain),
+    named: (chain) => {
+      pendingChains.delete(chain)
+    },
     generate: (chain) =>
       track(
         (async () => {

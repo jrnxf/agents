@@ -531,6 +531,7 @@ export function threadRoutes(deps: {
         if (!uuidPattern.test(chain)) throw notFound(chain)
         const { title } = parseBody(titleBody, await readBody(request))
         if (!(await renameThread(deps.db, chain, title))) throw notFound(chain)
+        deps.titles?.named(chain)
         publishThreadChange(chain)
         const body: ThreadTitleResponse = { chain, title }
         return json(body)

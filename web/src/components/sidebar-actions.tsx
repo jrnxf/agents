@@ -456,8 +456,11 @@ export function RowTitle({
   className?: string
 }) {
   const panel = usePanelActions()
-  const title = panel.named.get(item.key) ?? item.title
-  const pending = item.titlePending || panel.generating.has(item.key)
+  const named = panel.named.get(item.key)
+  const title = named ?? item.title
+  // A name that the owner just saved shows at once, over a skeleton too.
+  const pending =
+    named === undefined && (item.titlePending || panel.generating.has(item.key))
   // The title fades in only when it follows a skeleton.
   const [shown, setShown] = React.useState({ pending, fade: false })
   if (shown.pending !== pending) setShown({ pending, fade: !pending })
