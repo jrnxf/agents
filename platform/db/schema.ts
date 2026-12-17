@@ -172,6 +172,33 @@ export const repositoryNetworks = pgTable("repository_networks", {
     .notNull(),
 })
 
+// The approved run profiles (migration 0078): one row for each approved
+// content of a repository, never changed.
+export const profiles = pgTable(
+  "profiles",
+  {
+    repository: text("repository").notNull(),
+    hash: text("hash").notNull(),
+    fileName: text("file_name").notNull(),
+    profile: text("profile").notNull(),
+    containerfile: text("containerfile"),
+    approvedBy: text("approved_by").notNull(),
+    approvedAt: timestamp("approved_at", { withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.repository, table.hash] })],
+)
+
+// The current approved profile of each repository (migration 0078).
+export const repositoryProfiles = pgTable("repository_profiles", {
+  repository: text("repository").primaryKey(),
+  hash: text("hash").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
+
 // The mark of each repository in the sidebar (migration 0077). An upload of
 // the owner, or the icon file that the lookup read from the repository.
 export const repositoryMarks = pgTable("repository_marks", {

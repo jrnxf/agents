@@ -21,6 +21,7 @@
     "dist/types/",
     "web/dist/",
     "sandbox/",
+    "schemas/",
     "scripts/fake-service.ts",
     "tests/fixtures/agents/*/agent.ts",
     "tests/fixtures/sdk/*.jsonl"
@@ -87,6 +88,7 @@
     "prepack": "bun run types:build && bun run build",
     "pack:check": "bun scripts/pack-check.ts",
     "registry:build": "shadcn build -o dist/registry",
+    "schema:profile": "bun scripts/profile-schema.ts",
     "lint": "oxlint --max-warnings 628 --report-unused-disable-directives-severity=error --disable-nested-config",
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
