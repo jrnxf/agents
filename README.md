@@ -7,7 +7,7 @@
 <p align="center">agents is a small, self-hosted app that runs your own Claude agents. Anyone can install it, and each install serves one user. You write an agent in one TypeScript file. It runs on a schedule, on a webhook or when you start it, and you watch, steer and approve each run from a browser or your phone.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Bun-1.4.3%2B-171717" alt="Bun 1.4.3 or later">
+  <img src="https://img.shields.io/badge/Bun-1.4.5%2B-171717" alt="Bun 1.4.5 or later">
   <img src="https://img.shields.io/badge/PostgreSQL-17-171717" alt="PostgreSQL 17">
   <img src="https://img.shields.io/badge/Claude_Agent_SDK-0.3-171717" alt="Claude Agent SDK 0.3">
   <img src="https://img.shields.io/badge/runs_on-one_machine-171717" alt="Runs on one machine">
@@ -80,7 +80,7 @@ Install "agents" for me. It is a self-hosted app that runs my own Claude agents:
 Read the README of that repository first, then follow its "Install" section step by step. Take every command from the README. Do not guess one.
 
 Rules:
-- Use Bun 1.4.3 or later and PostgreSQL 17. Check what I have first.
+- Use Bun 1.4.5 or later and PostgreSQL 17. Check what I have first.
 - Ask me before you install a system package (Bun, PostgreSQL) or run `sudo`.
 - Install the app with `bun add --exact @jrnxf/agents@next`.
 - Start my project from `examples/starter`. Ask me where to put it.
@@ -105,7 +105,7 @@ Then tell me to open `PUBLIC_ORIGIN` in a browser, open `hello`, give a name and
 
 | Item | Requirement |
 |---|---|
-| Bun | 1.4.3 or later |
+| Bun | 1.4.5 or later |
 | PostgreSQL | 17, with a database and a role for the app |
 | A Claude credential | `ANTHROPIC_API_KEY` for agents in the `api` pool, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` of the Claude Code CLI for the `plan` pool. See [Two payment pools](#two-payment-pools) |
 | Rootless Podman | Linux only, and only for agents with a workspace, which run their commands in a sandbox. See [The sandbox](docs/host.md#the-sandbox) |

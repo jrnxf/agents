@@ -20,8 +20,9 @@
 # forward to take security updates, then fix the versions that changed.
 ARG DEBIAN_SNAPSHOT=20261130T000000Z
 
-# debian:13.8-slim
-FROM docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base
+# The tag names the image for Dependabot, and the digest pins it. With no tag,
+# Dependabot would move the digest to debian:latest, which is not slim.
+FROM docker.io/library/debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base
 ARG DEBIAN_SNAPSHOT
 # apt cannot change to its own user in a rootless build, so each call keeps it
 # root (APT::Sandbox::User). The index of a snapshot goes past its valid-until
@@ -43,8 +44,8 @@ RUN set -eu; \
 # Downloads Bun, Node and agent-browser from their release pages and checks
 # each file. Nothing of this stage but /out reaches the image.
 FROM base AS download
-ARG BUN_VERSION=1.4.3
-ARG BUN_SHA256=3e730528d89775f03f87f05c06787c4df4099d0a37f3f252e7b829cb23816e18
+ARG BUN_VERSION=1.4.5
+ARG BUN_SHA256=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
 ARG NODE_VERSION=26.13.1
 ARG NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
 # The binary for Linux x64 with glibc. The npm package
@@ -95,7 +96,7 @@ ARG RIPGREP_VERSION=14.1.1-1+b4
 # not in the label.
 ARG SOCAT_VERSION=1.8.0.3-1+deb13u1
 # The same values as in the download stage, for the label.
-ARG BUN_VERSION=1.4.3
+ARG BUN_VERSION=1.4.5
 ARG NODE_VERSION=26.13.1
 ARG AGENT_BROWSER_VERSION=0.45.0
 RUN apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
