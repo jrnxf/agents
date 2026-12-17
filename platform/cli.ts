@@ -28,7 +28,9 @@ Commands:
   model-picks [--days N] Show the router's picks per model, of the last 30 days by default
   blocked [--days N]     Show what the sandbox or the policy blocked most, of the last 30 days by default
   reset [--all] [--yes]  Delete the run history, or every table with --all
-  sandbox ensure         Build the sandbox image and pull the proxy image when they are stale
+  sandbox ensure [--profiles]
+                         Build the sandbox image and pull the proxy image when they are stale.
+                         --profiles also builds the image of each approved run profile
   sandbox build [flags]  Build the sandbox image agents-sandbox:2. Flags go to podman build
   dev                    Play recorded runs with the fake service. No key is needed
 
@@ -230,7 +232,7 @@ async function sandboxBuild(flags: readonly string[]): Promise<number> {
   return buildSandboxImage(flags)
 }
 
-async function sandboxEnsure(): Promise<number> {
+async function sandboxEnsure(withProfiles: boolean): Promise<number> {
   const { ensureSandbox, podmanEnsureDeps } =
     await import("./sandbox/podman-ensure")
   const { loadRegistry } = await import("./registry")
@@ -254,7 +256,48 @@ async function sandboxEnsure(): Promise<number> {
       ? []
       : [agent.workspace.image],
   )
-  return ensureSandbox(podmanEnsureDeps(), { customImages })
+  const code = await ensureSandbox(podmanEnsureDeps(), { customImages })
+  if (code !== 0 || !withProfiles) return code
+  return ensureProfileImages()
+}
+
+// Builds the image of each approved run profile that has none on the new
+// base, so the next run of each repository starts with no build (run profile
+// 3.6).
+async function ensureProfileImages(): Promise<number> {
+  const { loadConfig } = await import("./config")
+  const { createDb } = await import("./db/pool")
+  const { listCurrentProfiles } = await import("./db/profile-images")
+  const { createProfileImages } = await import("./profile/image")
+  const { podmanProfileImageDeps } =
+    await import("./sandbox/podman-profile-image")
+  const { databaseUrl } = loadConfig(process.env)
+  const db = createDb(databaseUrl)
+  let current
+  try {
+    current = await listCurrentProfiles(db)
+  } finally {
+    await db.close()
+  }
+  const images = createProfileImages(
+    podmanProfileImageDeps({
+      onOutput: (text) => process.stderr.write(text),
+    }),
+  )
+  let failed = 0
+  for (const profile of current) {
+    const result = await images.ensure(profile)
+    if (!result.ok) {
+      console.error(result.reason)
+      failed++
+    } else if (result.how === "built") {
+      console.log(`Built ${result.image} for ${profile.repository}.`)
+    } else if (result.how === "present") {
+      console.log(`${result.image} for ${profile.repository} is up to date.`)
+    }
+  }
+  if (current.length === 0) console.log("No approved run profiles.")
+  return failed === 0 ? 0 : 1
 }
 
 // The fake service of the UI work. Optional variables change what a run of
@@ -344,7 +387,15 @@ function hostCommand(
   if (name === "blocked") return () => blocked(tail)
   if (name === "reset") return () => reset(tail)
   if (name === "sandbox" && tail[0] === "ensure" && tail.length === 1) {
-    return sandboxEnsure
+    return () => sandboxEnsure(false)
+  }
+  if (
+    name === "sandbox" &&
+    tail[0] === "ensure" &&
+    tail[1] === "--profiles" &&
+    tail.length === 2
+  ) {
+    return () => sandboxEnsure(true)
   }
   if (name === "sandbox" && tail[0] === "build") {
     return () => sandboxBuild(tail.slice(1))
