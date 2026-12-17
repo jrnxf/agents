@@ -280,9 +280,13 @@ export function sectionOf(newest: Newest): SQL<ThreadSection> {
   END)`
 }
 
-/** The thread needs the owner. */
+/**
+ * The thread needs the owner: it is in the Needs you section. The threads
+ * page, its count and each row read this, so they agree with the sidebar
+ * about a snoozed or a working thread.
+ */
 function needsYouOf(newest: Newest): SQL<boolean> {
-  return sql<boolean>`(${needKindOf(newest)} IS NOT NULL)`
+  return sql<boolean>`(${sectionOf(newest)} = 'needs-you')`
 }
 
 function hasPullRequestOf(newest: Newest): SQL<boolean> {
@@ -301,7 +305,9 @@ function stampOf(newest: Newest): SQL {
 }
 
 function statusOf(newest: Newest): SQL<ThreadStatus> {
-  return sql<ThreadStatus>`(CASE WHEN ${needsYouOf(newest)} THEN 'needs-you' ELSE ${newest.state} END)`
+  // A status is of the newest run, so a snoozed question still groups under
+  // "needs-you": "waiting" is no status of a thread.
+  return sql<ThreadStatus>`(CASE WHEN ${needKindOf(newest)} IS NOT NULL THEN 'needs-you' ELSE ${newest.state} END)`
 }
 
 /** The place of a status group: its index in `threadStatuses`. */
@@ -522,7 +528,7 @@ async function withSums(db: Db, rows: readonly PageRow[], words: boolean) {
       runs: found?.runs ?? 1,
       costUsd: found?.costUsd ?? 0,
       endedMs: Math.round(found?.endedMs ?? 0),
-      needsYou: row.need !== null,
+      needsYou: row.section === "needs-you",
       need: needOf.get(row.chain) ?? null,
       section: row.section,
       snoozedUntil: row.section === "snoozed" ? row.snoozedUntil : null,
@@ -972,6 +978,7 @@ export async function facetThreads(
       .from(newest)
       .innerJoin(root, eq(root.id, newest.chain))
       .leftJoin(threadViews, eq(threadViews.chain, newest.chain))
+      .leftJoin(threads, eq(threads.chain, newest.chain))
       .where(viewWhere(newest, view))
       .groupBy(status, root.agentId, root.triggerKind),
   )
