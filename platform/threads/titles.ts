@@ -47,15 +47,36 @@ export const titleSchema: Record<string, unknown> = {
   },
 }
 
+// The fields of an input that hold the task, in order. A start form, a
+// follow-up and a ticket name it with one of these.
+const taskFields = ["task", "text", "prompt", "message", "title", "body"]
+
 /**
- * The text of a run input for a title: a string as it is, else each string
- * in the input on its own line. Empty for no input.
+ * The text of a run input for a title: a string as it is, else the first
+ * task field that holds text, else each string in the input on its own
+ * line, up to the limit. Empty for no input. A large webhook payload stops
+ * at the limit and is not walked to its end.
  */
 export function inputText(input: unknown): string {
+  if (typeof input === "string") return input.trim().slice(0, textLimit)
+  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
+    const fields = input as Record<string, unknown>
+    for (const field of taskFields) {
+      const value = fields[field]
+      if (typeof value === "string" && value.trim() !== "") {
+        return value.trim().slice(0, textLimit)
+      }
+    }
+  }
   const parts: string[] = []
+  let length = 0
   const walk = (value: unknown): void => {
+    if (length >= textLimit) return
     if (typeof value === "string") {
-      if (value.trim() !== "") parts.push(value.trim())
+      const part = value.trim()
+      if (part === "") return
+      parts.push(part)
+      length += part.length + 1
     } else if (Array.isArray(value)) {
       for (const item of value) walk(item)
     } else if (typeof value === "object" && value !== null) {
