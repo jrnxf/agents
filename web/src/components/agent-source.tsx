@@ -302,6 +302,7 @@ function TreeHandle({
       aria-valuemin={treeWidthMin}
       aria-valuemax={Math.max(size.max, treeWidthMin)}
       aria-valuenow={size.now}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a focusable separator with a value is the ARIA window splitter, and the arrow keys move it
       tabIndex={0}
       data-dragging={dragging ? "" : undefined}
       className={handleClass}
