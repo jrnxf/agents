@@ -16,7 +16,6 @@ export default defineAgent({
   workspace: {
     repository: "example/coding",
     egress: ["registry.npmjs.org"],
-    limits: { commandSec: 120 },
   },
   tools: [prOpen],
   budget: { usdPerWeek: 5, atBudget: "ask" },

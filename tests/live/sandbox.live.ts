@@ -59,6 +59,7 @@ import {
   type RunRecord,
 } from "@/platform/db/runs"
 import { getWorkspace } from "@/platform/db/workspaces"
+import { defaultLimits } from "@/platform/profile/limits"
 import { CLAUDE_CONFIG_DIR, CLAUDE_HOME } from "@/platform/runtime/sandboxed"
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -434,7 +435,9 @@ const hasBabel =
         run.id,
         workspace.image,
       )
-      const { memoryMb, cpus, pids, diskGb } = workspace.limits
+      // The suite of babel takes longer than the default time of a command.
+      const limits = { ...defaultLimits, commandSec: 600 }
+      const { memoryMb, cpus, pids, diskGb } = limits
       await harness.sandbox.create(run.id, {
         image: workspace.image,
         limits: { memoryMb, cpus, pids, diskMb: diskGb * 1024 },
@@ -461,6 +464,7 @@ const hasBabel =
           branch: "main",
           repository: "example/project",
           network: "limited",
+          limits,
         },
       })
       let text = ""

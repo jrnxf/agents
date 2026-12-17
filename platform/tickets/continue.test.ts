@@ -31,6 +31,7 @@ import { dispatchTickets } from "./dispatch"
 import { fakeGraphQL } from "./fake-github"
 import { createGitHubTicketReader } from "./github"
 import { retryTicket } from "./retry"
+import { approveLimits } from "@/platform/testing/profile"
 import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool/agent"
 import { fakeMirrors } from "@/tests/support/mirrors"
 
@@ -43,6 +44,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  await approveLimits(db, "acme/shop", { diskGb: 1 })
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -73,7 +75,6 @@ const coder: Agent = {
     workspace: {
       repository: "acme/shop",
       image: "agents-sandbox:2",
-      limits: { diskGb: 1 },
     },
   }),
   triggers: [

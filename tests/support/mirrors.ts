@@ -12,6 +12,8 @@ export function fakeMirrors(
     cloning?: (signal: AbortSignal | undefined) => Promise<void>
     /** The skill names of the repository at every commit. Default: none. */
     skills?: string[]
+    /** The text of each file of the repository at every commit, by path. */
+    files?: Record<string, string>
   } = {},
 ) {
   const prepared: CloneRun[] = []
@@ -44,6 +46,11 @@ export function fakeMirrors(
     changes: async () => [],
     extra: () => Promise.reject(new Error("The fake mirror fetches no ref.")),
     blob: () => Promise.reject(new Error("The fake mirror has no blob.")),
+    // Default: the repository holds no file, so it has no run profile.
+    file: async (_repository, _commit, path) => {
+      const text = options.files?.[path]
+      return text === undefined ? null : new TextEncoder().encode(text)
+    },
     forget: async () => 0,
     head: async () => "f".repeat(40),
     skills: async () =>

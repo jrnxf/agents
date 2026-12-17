@@ -141,6 +141,7 @@ import {
   type ModelProxy,
   type ModelProxyEnd,
 } from "../model-proxy"
+import { runProfileOf, type RunProfile } from "../profile/run"
 import { reminderNoteOf } from "../reminders/note"
 import { createRunReminders } from "../reminders/run-reminders"
 import { createLedger } from "../runtime/ledger"
@@ -152,7 +153,11 @@ import {
   type RunContainer,
 } from "../runtime/sandboxed"
 import { sandboxDefaults } from "../sandbox/defaults"
-import { createAdmission, type AdmissionAnswer } from "./admission"
+import {
+  createAdmission,
+  type AdmissionAnswer,
+  type RoomNeed,
+} from "./admission"
 import { placeAgentSkills } from "./agent-skills"
 import {
   answeredPrompt,
@@ -973,6 +978,10 @@ export function createExecutor(deps: ExecutorDeps): Executor {
   // The held ids of runs whose pool is paused for its credential, with the
   // pool (credential health spec 4.3).
   const credentialHeld = new Map<string, Pool>()
+  // The run profile of each claimed run with a workspace (run profile spec
+  // 3.4). Admission reserves its memory, and the open of the workspace and
+  // the limits of the run use the same one.
+  const runProfiles = new Map<string, RunProfile>()
   const ledger = createLedger(db)
   // Resumes asked for while the run still held its slot: the answer came
   // after the new wait was stored and before the stream let go.
@@ -1332,6 +1341,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             resuming.delete(id)
             recovering.delete(id)
             credentialHeld.delete(id)
+            runProfiles.delete(id)
             // A claim that failed can have taken room.
             admission.release(id)
             if (resumeAfter.delete(id) && !closed) {
@@ -2056,7 +2066,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
               : null
         // A kill by the kernel at the memory limit says only "exited with
         // code 137". The control group of the sandbox names the cause.
-        const memoryMb = agent.workspace?.limits.memoryMb
+        const memoryMb = runProfiles.get(run.id)?.limits.memoryMb
         if (
           failure.kind === "process" &&
           failure.exitCode === KILLED_EXIT_CODE &&
@@ -2357,7 +2367,19 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       admission.release(runId)
       return "go"
     }
-    const answer = await admission.admit(runId, agent, {
+    let need: RoomNeed | undefined
+    if (agent.workspace !== undefined) {
+      // A resume and a recovery keep the profile of their workspace row. A
+      // new run takes the current approved one of its repository.
+      const repository = agent.workspace.repository ?? run?.repository ?? null
+      const profile = await runProfileOf(db, { id: runId, repository })
+      runProfiles.set(runId, profile)
+      need = {
+        memoryMb: profile.limits.memoryMb,
+        profileOf: profile.hash === null ? null : repository,
+      }
+    }
+    const answer = await admission.admit(runId, need, {
       newStart: expected === "queued",
     })
     if (answer === "disk") {
@@ -2674,10 +2696,13 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         // workspace (M4 6.5), and a follow-up on a copy of the workspace of
         // the run that it continues (interactive session 5.2).
         const copyFrom = copySourceOf(run)
+        const reserved = runProfiles.get(runId)
         const opened = await workspaces.open({ ...run, model }, entry, {
           ...(copyFrom === null ? {} : { copyFrom }),
+          ...(reserved === undefined ? {} : { profile: reserved }),
           signal: AbortSignal.any([cancel.signal, suspended.signal]),
         })
+        if (opened !== undefined) runProfiles.set(runId, opened.profile)
         // The copy and its pins are done, so a retry from the step lets the
         // workspace of the failed run go at its own keep time.
         if (copyFrom !== null && isStepRetry(run)) {
@@ -2768,7 +2793,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         Math.max(0, limitMs - usedMs - (performance.now() - began)),
       )
       timeLimit.unref?.()
-      const diskGb = entry.workspace?.limits.diskGb
+      const diskGb = runProfiles.get(runId)?.limits.diskGb
       if (diskGb !== undefined && deps.sandbox !== undefined) {
         disk = watchDisk({
           sandbox: deps.sandbox,

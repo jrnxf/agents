@@ -246,7 +246,7 @@ const mib = 1024 * 1024
 
 // The facts of the last attempt for the retry row of the card (retry from a
 // workspace spec 5). The numbers come from the limit record of the failure
-// first, then the run and the workspace rows, then the agent file.
+// first, then the run and the workspace rows.
 function failedAttempt(
   claim: TicketClaim,
   { run, workspace }: LastRun,
@@ -271,9 +271,7 @@ function failedAttempt(
       cause !== "memory"
         ? null
         : (heldOf(memoryLimits) ??
-          (limitBytes === null ? null : Math.round(limitBytes / mib)) ??
-          agent?.workspace?.limits.memoryMb ??
-          null),
+          (limitBytes === null ? null : Math.round(limitBytes / mib))),
     keepUntil:
       refusal === "workspace_gone"
         ? null

@@ -18,8 +18,9 @@ import { listApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { setRepositoryNetwork } from "../db/repository-networks"
-import { getRun } from "../db/runs"
+import { getRun, readEventLog } from "../db/runs"
 import { getWorkspace } from "../db/workspaces"
+import { defaultLimits } from "../profile/limits"
 import { createFakeRunner, defaultFixtureDir } from "../runtime/fake-runner"
 import {
   createFakeSandbox,
@@ -28,6 +29,7 @@ import {
   type EgressNetwork,
   type FakeScript,
   type Sandbox,
+  type SandboxSpec,
 } from "../sandbox"
 import { LIMITED_HOSTS } from "../sandbox/network"
 import { createExecutor, type Executor } from "./executor"
@@ -43,6 +45,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { approveLimits } from "@/platform/testing/profile"
 import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
 
 import type { PickModel } from "../model-pick/router"
@@ -57,6 +60,8 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  await approveLimits(db, "example/repo", { commandSec: 90 })
+  await approveLimits(db, "example/disk", { commandSec: 90, diskGb: 1 })
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -67,7 +72,6 @@ afterAll(async () => {
 const workspace = {
   repository: "example/repo",
   egress: ["registry.npmjs.org"],
-  limits: { commandSec: 90 },
 } as const
 
 const base = {
@@ -142,7 +146,8 @@ const failer = defineAgent({
 const disker = defineAgent({
   ...base,
   id: "ws-disker",
-  workspace: { ...workspace, limits: { ...workspace.limits, diskGb: 1 } },
+  // Its own repository, whose run profile has a small disk.
+  workspace: { ...workspace, repository: "example/disk" },
   tools: demoTools,
   limits: { maxTurns: 6 },
 })
@@ -189,7 +194,25 @@ const picker = defineAgent({
   limits: { maxTurns: 6 },
 })
 
+// Agents whose repository has an approved run profile, and none.
+const profiled = defineAgent({
+  ...base,
+  id: "ws-profiled",
+  workspace: { ...workspace, repository: "example/profiled" },
+  tools: [readNote],
+  limits: { maxTurns: 4 },
+})
+const bare = defineAgent({
+  ...base,
+  id: "ws-bare",
+  workspace: { ...workspace, repository: "example/bare" },
+  tools: [readNote],
+  limits: { maxTurns: 4 },
+})
+
 const agents: Agent[] = [
+  profiled,
+  bare,
   picker,
   reader,
   asker,
@@ -212,6 +235,8 @@ const recordings = (agent: Agent) => {
   switch (agent.id) {
     case "ws-reader":
     case "ws-opener":
+    case "ws-profiled":
+    case "ws-bare":
       return { start: "echo-read" }
     case "ws-linker":
       return { start: "forged-link" }
@@ -521,6 +546,128 @@ async function approveToEnd(executor: Executor, runId: string) {
   )
   await executor.idle()
 }
+
+describe("the run profile of a run", () => {
+  // The sandbox spec and the time limit of each command of a run.
+  function spySpecs() {
+    const specs = new Map<string, SandboxSpec>()
+    const commands: number[] = []
+    const fake = createFakeSandbox({
+      script: ({ limits }) => {
+        commands.push(limits.timeoutSeconds)
+        return { exitCode: 0, output: "milk" }
+      },
+    })
+    const sandbox: Sandbox = {
+      ...fake,
+      create: (runId, spec) => {
+        specs.set(runId, spec)
+        return fake.create(runId, spec)
+      },
+    }
+    return { sandbox, specs, commands }
+  }
+
+  const profileLines = async (runId: string) =>
+    (await readEventLog(db, runId))
+      .map((row) => row.event)
+      .flatMap((event) =>
+        event.type === "sandbox.profile" ? [event.notice] : [],
+      )
+
+  // Bug: a run gets other limits than the profile that the owner approved,
+  // or its workspace row does not keep the hash, so a resume gets others.
+  test("a run of a repository with an approved profile gets its limits", async () => {
+    const hash = await approveLimits(db, "example/profiled", {
+      memoryMb: 3072,
+      cpus: 4,
+      diskGb: 2,
+      commandSec: 300,
+    })
+    const spy = spySpecs()
+    const head = JSON.stringify({
+      version: 1,
+      limits: { memoryMb: 3072, cpus: 4, diskGb: 2, commandSec: 300 },
+    })
+    const { executor } = setup({
+      sandbox: spy.sandbox,
+      mirrors: fakeMirrors({ files: { ".agents/profile.jsonc": head } })
+        .mirrors,
+    })
+
+    const run = await finished(executor, "ws-profiled")
+
+    expect(run.state).toBe("succeeded")
+    expect(spy.specs.get(run.id)?.limits).toEqual({
+      memoryMb: 3072,
+      cpus: 4,
+      pids: 512,
+      diskMb: 2048,
+    })
+    expect(spy.commands).toEqual([300])
+    expect((await getWorkspace(db, run.id))?.profileHash).toBe(hash)
+    // The default branch holds the approved profile: no line.
+    expect(await profileLines(run.id)).toEqual([])
+  })
+
+  // Bug: a run of a repository with no profile does not start, or starts
+  // with no limit, and the transcript does not say why it has the defaults.
+  test("a run with no profile gets the platform defaults and says so", async () => {
+    const spy = spySpecs()
+    const { executor } = setup({ sandbox: spy.sandbox })
+
+    const run = await finished(executor, "ws-bare")
+
+    expect(run.state).toBe("succeeded")
+    expect(spy.specs.get(run.id)?.limits).toEqual({
+      memoryMb: defaultLimits.memoryMb,
+      cpus: defaultLimits.cpus,
+      pids: defaultLimits.pids,
+      diskMb: defaultLimits.diskGb * 1024,
+    })
+    expect(spy.commands).toEqual([defaultLimits.commandSec])
+    expect((await getWorkspace(db, run.id))?.profileHash).toBeNull()
+    expect(await profileLines(run.id)).toEqual(["none"])
+
+    // A profile on the default branch that the owner has not approved
+    // yet: the run still gets the defaults.
+    const waiting = setup({
+      sandbox: spySpecs().sandbox,
+      mirrors: fakeMirrors({
+        files: { ".agents/profile.jsonc": '{ "version": 1 }' },
+      }).mirrors,
+    })
+    const next = await finished(waiting.executor, "ws-bare")
+    expect((await getWorkspace(db, next.id))?.profileHash).toBeNull()
+    expect(await profileLines(next.id)).toEqual(["waiting"])
+  })
+
+  // Bug: a delete of an approved profile leaves a workspace whose resume
+  // cannot find its limits.
+  test("the database refuses a delete of a profile that a workspace names", async () => {
+    const used = await approveLimits(db, "example/pinned", { cpus: 3 })
+    const { executor } = setup()
+    const run = await executor.submit({
+      agentId: "ws-bare",
+      trigger,
+    })
+    await executor.idle()
+    // A workspace row of that repository with that profile.
+    await db.query(
+      "UPDATE workspaces SET repository = $1, profile_hash = $2 WHERE run_id = $3",
+      ["example/pinned", used, run.id],
+    )
+    // A later approval, so only the workspace still names the first one.
+    await approveLimits(db, "example/pinned", { cpus: 4 })
+
+    await expect(
+      db.query("DELETE FROM profiles WHERE repository = $1 AND hash = $2", [
+        "example/pinned",
+        used,
+      ]),
+    ).rejects.toThrow(/workspaces_profile_fkey/)
+  })
+})
 
 describe("the model pick of a run", () => {
   // Bug: "a resumed run changes its model mid-task" (model pick spec 13): the

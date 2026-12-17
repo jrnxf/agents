@@ -14,6 +14,7 @@ import { getModelPicks, type StoredModelPick } from "../../db/model-picks"
 import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { threadTitles } from "../../db/thread-titles"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
+import { copyRunProfile } from "../../profile/run"
 import { remember } from "../../remember"
 import { handoffOfferState } from "../../runs/handoff-offer"
 import { isTerminalState } from "../../runs/lifecycle"
@@ -186,8 +187,18 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
     }
     const { bytes } = answer
     if (bytes === "gone") return "gone"
-    const diskGb = registry.getAgent(run.agentId)?.workspace?.limits.diskGb
-    if (bytes === null || diskGb === undefined) return "ok"
+    const workspace = registry.getAgent(run.agentId)?.workspace
+    if (bytes === null || workspace === undefined) return "ok"
+    // The copy goes to a new run, with the current approved profile of the
+    // repository (run profile spec 3.3).
+    const { diskGb } = (
+      await copyRunProfile(
+        db,
+        row.repository,
+        workspace.repository,
+        run.repository,
+      )
+    ).limits
     return overDiskLimit(bytes, diskGb) ? "over_limit" : "ok"
   }
 

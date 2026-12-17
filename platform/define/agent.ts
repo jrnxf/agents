@@ -20,7 +20,6 @@ import {
   type Trigger,
 } from "./triggers"
 
-import type { SandboxLimits } from "../sandbox/types"
 import type { AnyTool } from "./tool"
 
 export type Pool = "plan" | "api"
@@ -86,12 +85,6 @@ export type PromptContext = TitleContext & { runNumber: number }
 export type PlanBudget = { usdPerWeek: number; atBudget: AtBudget }
 export type ApiBudget = { usdPerMonth: number; atBudget: AtBudget }
 
-export type WorkspaceLimits = Omit<SandboxLimits, "diskMb"> & {
-  diskGb: number
-  /** The longest time one command may take. */
-  commandSec: number
-}
-
 // What the sandbox of each run of an agent holds (M4 7).
 export type WorkspaceDefinition = {
   /**
@@ -111,7 +104,6 @@ export type WorkspaceDefinition = {
    * the lower of this and the level of its repository. Default: `limited`.
    */
   maxNetwork?: NetworkLevel
-  limits?: Partial<WorkspaceLimits>
   /**
    * More models that the model proxy allows beside the model of the agent,
    * for the subagents of the repository (M4 7). The owner can also pick one
@@ -132,7 +124,6 @@ export type Workspace = Readonly<{
   image: string
   egress: readonly string[]
   maxNetwork: NetworkLevel
-  limits: Readonly<WorkspaceLimits>
   /** The model ids of `models`, with each alias resolved. */
   models: readonly string[]
   /** The names of the skills of the agent project that each run loads. */
@@ -142,23 +133,12 @@ export type Workspace = Readonly<{
 // The image that `agents sandbox build` and `agents sandbox ensure` make.
 export const defaultImage = "agents-sandbox:2"
 
-export type Bound = { default: number; max: number }
+type Bound = { default: number; max: number }
 
-// The platform default and maximum of each limit. The defaults are those of
-// M4 6.9. M4 states one maximum, for the time of a command. The others come
-// from the host of M4 3.1, with 4 live sandboxes. The run profile of a
-// repository (platform/profile/schema.ts) has the same maximums.
-export const workspaceBounds: Record<keyof WorkspaceLimits, Bound> = {
-  // The default of the memory total of all sandboxes. A larger one never fits.
-  memoryMb: { default: 2048, max: 8192 },
-  // The processors of the host.
-  cpus: { default: 2, max: 9 },
-  // 4 sandboxes at this value take the 2048 processes the host allowed.
-  pids: { default: 512, max: 512 },
-  // 4 workspaces at this value fit the 39 GiB of disk that are free for them.
-  diskGb: { default: 4, max: 9 },
-  commandSec: { default: 120, max: 600 },
-}
+// The limits of the sandbox left the agent file: they come from the run
+// profile of the repository (docs/specs/run-profile/spec.md 3.4).
+const LIMITS_MOVED =
+  "Move the limits to the profile of the repository (.agents/profile.jsonc)"
 
 // The model spend cap of one run with a workspace, in USD at API prices (M4
 // 6.9, 6.11). No data supports 5: the tool bench cost about 0.07 USD for a
@@ -307,6 +287,7 @@ function resolveWorkspace(
     skills = [],
     maxNetwork = DEFAULT_NETWORK,
   } = workspace
+  if ("limits" in workspace) fail(id, "workspace.limits", LIMITS_MOVED)
   if (repository !== undefined && !repositoryPattern.test(repository)) {
     fail(id, "workspace.repository", 'it must be "owner/name"')
   }
@@ -330,17 +311,6 @@ function resolveWorkspace(
       )
     }
   }
-  const limits = Object.fromEntries(
-    Object.entries(workspaceBounds).map(([name, bound]) => [
-      name,
-      resolveLimit(
-        id,
-        `workspace.limits.${name}`,
-        workspace.limits?.[name as keyof WorkspaceLimits],
-        bound,
-      ),
-    ]),
-  ) as WorkspaceLimits
   for (const model of models) assertPricedModel(id, "workspace.models", model)
   assertSkillNames(id, skills)
   return Object.freeze({
@@ -348,7 +318,6 @@ function resolveWorkspace(
     image,
     egress: Object.freeze([...egress]),
     maxNetwork,
-    limits: Object.freeze(limits),
     models: Object.freeze([...new Set(models.map(resolveModel))]),
     skills: Object.freeze([...skills]),
   })

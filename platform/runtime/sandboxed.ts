@@ -7,6 +7,7 @@ import { egressNetwork, type NetworkLevel } from "../sandbox/network"
 import { ownerAskName } from "../tools/owner"
 
 import type { Agent } from "../define"
+import type { WorkspaceLimits } from "../profile/limits"
 import type { SkillPlugin } from "../runs/agent-skills"
 import type { AttachedProcess, AttachOptions } from "../sandbox/types"
 
@@ -87,6 +88,8 @@ export type RunContainer = {
   repository: string
   /** The network level of this start of the sandbox, for the prompt. */
   network: NetworkLevel
+  /** The limits of the sandbox, from the run profile of the run. */
+  limits: Readonly<WorkspaceLimits>
   /**
    * The pull request of the chat from the workspace row at the start of the
    * stream, for the prompt (interactive session 7). Null with none.
@@ -185,7 +188,7 @@ export function sandboxPromptLines(
   agent: Agent,
   container: Pick<
     RunContainer,
-    "branch" | "repository" | "network" | "pullRequest"
+    "branch" | "repository" | "network" | "pullRequest" | "limits"
   >,
   interactive = false,
   source?: HandoffSource | null,
@@ -231,7 +234,7 @@ export function sandboxPromptLines(
         ]
       : []),
     hosts,
-    `All the processes of the sandbox share ${workspace.limits.memoryMb} MB of memory. At that limit the kernel kills a command, and the command exits with code 137. Then run the heavy commands one at a time, not in parallel.`,
+    `All the processes of the sandbox share ${container.limits.memoryMb} MB of memory. At that limit the kernel kills a command, and the command exits with code 137. Then run the heavy commands one at a time, not in parallel.`,
     ...githubReadLines(agent),
     ...handoffLines(agent, source),
     interactive

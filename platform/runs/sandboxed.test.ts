@@ -30,6 +30,7 @@ import {
   createFakeModelProxy,
   type FakeModelProxy as ModelProxy,
 } from "../model-proxy/fake"
+import { defaultLimits } from "../profile/limits"
 import { bundledCliVersion } from "../runtime/child-detail"
 import { createFakeRunner } from "../runtime/fake-runner"
 import {
@@ -136,7 +137,6 @@ const coderDefinition = {
     repository: "example/repo",
     // The test has no egress proxy.
     maxNetwork: "none",
-    limits: { commandSec: 90 },
   },
   tools: [
     demoTool("demo.add_event", "write"),
@@ -661,7 +661,8 @@ describe("a run whose claude runs in its sandbox", () => {
     peakBytes: 900 * 1024 * 1024,
     limitBytes: 1024 * 1024 * 1024,
   })
-  const memoryMb = coder.workspace?.limits.memoryMb
+  // example/repo has no run profile, so the sandbox has the default memory.
+  const memoryMb = defaultLimits.memoryMb
 
   // Bug: a run whose claude the kernel kills at the memory limit says only
   // "exited with code 137", so the owner cannot tell that memory is the fix.
@@ -701,7 +702,7 @@ describe("a run whose claude runs in its sandbox", () => {
   })
 
   // Bug: a kill for want of memory of the host, with the sandbox under its
-  // own limit, tells the owner to raise workspace.limits.memoryMb. That
+  // own limit, tells the owner to raise limits.memoryMb in the profile. That
   // takes more of the host and fails the same way.
   test("a host memory kill tells the owner to lower the sandbox total", async () => {
     const { executor, killed } = memoryKills()

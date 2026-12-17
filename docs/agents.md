@@ -91,7 +91,6 @@ workspace: {
   repository: "example/project",
   maxNetwork: "limited",
   egress: ["pkg.example.com"],
-  limits: { memoryMb: 4096, commandSec: 300 },
   models: ["claude-haiku-5-5"],
   skills: ["tdd"],
 }
@@ -105,9 +104,10 @@ With a `workspace`, each run gets its own rootless Podman sandbox with a clone o
 | `image` | no | The sandbox image. The default is `agents-sandbox:2`, which `./node_modules/.bin/agents sandbox ensure` makes. Build a custom image from that image. |
 | `maxNetwork` | no | The highest [network level](#the-network-level) of a run: `"none"`, `"limited"` or `"full"`. The default is `"limited"`. |
 | `egress` | no | More host names that a run at the level `limited` can reach, on port 443, beside the platform list. Each entry is a plain host name, with no IP address, pattern or port. The default is an empty list. The model API host, `api.anthropic.com`, is refused: an agent file that lists it fails to load, because model requests pass the model proxy, which holds the spend cap of the run. |
-| `limits` | no | The limits of the sandbox, in the table below. |
 | `models` | no | More models that the model proxy allows beside `model`, for the subagents of the repository. Ids or aliases. |
 | `skills` | no | The skills of the project that each run loads, by the name of their folder in `skills/`. Each name is 1 to 64 of `a-z`, `0-9` and `-`. The default is an empty list. See [Skills of the project](#skills-of-the-project). |
+
+The limits of the sandbox come from the run profile of the repository, in `.agents/profile.jsonc`, not from the agent file (`docs/specs/run-profile/spec.md` 3.4). The owner approves the profile, and a run takes the approved profile at its start. A resume keeps the profile of its run. A repository with no approved profile gets the defaults below, and the transcript of the run says so. An agent file that still has `workspace.limits` fails to load.
 
 | Limit | Default | Maximum | What it limits |
 |---|---|---|---|
@@ -117,7 +117,7 @@ With a `workspace`, each run gets its own rootless Podman sandbox with a clone o
 | `diskGb` | 4 | 9 | The disk of the volume, in GB |
 | `commandSec` | 120 | 600 | The time of one command, in seconds |
 
-Each limit is a whole number from 1 to its maximum. `defineAgent` rejects another value.
+Each limit is a whole number from 1 to its maximum. The check of the profile rejects another value.
 
 The model of the agent and each entry of `models` must have a price in the platform. The credential of the pool stays on the host. `claude` sends each model request to a model proxy in the service, and the proxy adds the credential. `limits.maxUsd` is the spend cap of one run (default 5 USD). At the cap, the proxy refuses each new request, and the run fails with that reason. `limits.maxMinutes` limits the time of a run, as for each agent.
 

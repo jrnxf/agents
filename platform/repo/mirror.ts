@@ -240,6 +240,18 @@ export type Mirrors = {
     commit: string,
     signal?: AbortSignal,
   ): Promise<Skill[]>
+  /**
+   * The bytes of one file of a repository at a commit of its mirror, by its
+   * path from the root, or null when the commit has no plain file there. The
+   * run profile is read with it (run profile spec 3.2). Throws for a file
+   * over `maxFileBytes` and when the mirror has no such commit.
+   */
+  file(
+    repository: string,
+    commit: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array | null>
 }
 
 export type MirrorOptions = {
@@ -1369,6 +1381,40 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     return found
   }
 
+  async function file(
+    repository: string,
+    commit: string,
+    path: string,
+    signal: AbortSignal | undefined,
+  ): Promise<Uint8Array | null> {
+    signal?.throwIfAborted()
+    if (!/^[0-9a-f]{40}$/.test(commit)) {
+      throw new Error(`"${commit}" is not a commit id.`)
+    }
+    const mirror = mirrorPath(dir, repository)
+    const git = (args: string[]) =>
+      runGit([`--git-dir=${mirror}`, "--literal-pathspecs", ...args], {
+        timeoutMs,
+        signal,
+      })
+    const [entry] = treeEntries(
+      await git(["ls-tree", "-z", "-l", commit, "--", path]),
+    )
+    // A link or a folder is not a file of the repository.
+    if (
+      entry?.name !== path ||
+      (entry.mode !== "100644" && entry.mode !== "100755")
+    ) {
+      return null
+    }
+    if (!(entry.size !== null && entry.size <= maxFileBytes)) {
+      throw new Error(
+        `${path} of ${repository} has ${entry.size} bytes, over ${maxFileBytes}.`,
+      )
+    }
+    return git(["cat-file", "blob", entry.oid])
+  }
+
   // The refs of a run, by kind. The run id is the third part of each name.
   const runRefs = ["refs/runs/", "refs/calls/", "refs/imports/", "refs/extra/"]
 
@@ -1526,6 +1572,13 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       untilAborted(
         inTurn(mirrorPath(dir, repository), () =>
           skills(repository, commit, signal),
+        ),
+        signal,
+      ),
+    file: (repository, commit, path, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, repository), () =>
+          file(repository, commit, path, signal),
         ),
         signal,
       ),

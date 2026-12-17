@@ -14,6 +14,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
+import { defaultLimits } from "../profile/limits"
 import { MissingCredentialError } from "./env"
 import { memoryLedger } from "./ledger"
 import {
@@ -414,6 +415,7 @@ describe("buildSandboxQueryOptions", () => {
         branch: "agents/sandbox-coder/1",
         repository: "example/project",
         network: "limited",
+        limits: defaultLimits,
       },
     })
     const server = options.mcpServers?.pr
@@ -454,6 +456,7 @@ describe("buildSandboxQueryOptions with skills", () => {
       branch: "agents/sandbox-coder/1",
       repository: "example/project",
       network: "limited" as const,
+      limits: defaultLimits,
     }
     const options = (plugin?: SkillPlugin) =>
       buildSandboxQueryOptions({

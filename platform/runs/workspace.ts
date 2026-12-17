@@ -81,6 +81,13 @@ import {
 import { ToolError } from "../define"
 import { defaultImage } from "../define/agent"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
+import { readProfile } from "../profile/load"
+import {
+  currentRunProfile,
+  pinnedRunProfile,
+  profileNotice,
+  type RunProfile,
+} from "../profile/run"
 import { hasClone, type Mirrors } from "../repo/mirror"
 import {
   createRunRepository,
@@ -273,6 +280,8 @@ export type OpenWorkspace = {
    * proxy, where `claude` runs on the host.
    */
   container?: RunContainer
+  /** The run profile of the run, with the limits of its sandbox. */
+  profile: RunProfile
   /**
    * The session of `claude` in the volume, from the workspace row (M4 6.5).
    * Null before the first system:init, when the row holds no UUID, or when
@@ -314,6 +323,11 @@ export type Workspaces = {
       copyFrom?: string
       /** Stops the fetch and the clone of the repository. */
       signal?: AbortSignal
+      /**
+       * The run profile that admission reserved the memory of. With none,
+       * open reads it: of the row, or the current one of the repository.
+       */
+      profile?: RunProfile
     },
   ): Promise<OpenWorkspace | undefined>
   /** Stops the container and the proxy of a run that waits. Never throws. */
@@ -518,6 +532,29 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     )
   }
 
+  // The line of run profile spec 3.7, read from the mirror, never from the
+  // workspace. A failed read changes nothing for the run.
+  async function writeProfileNotice(
+    run: RunRef,
+    repository: string,
+    commit: string,
+    profile: RunProfile,
+  ) {
+    const files = mirrors
+    if (files === undefined) return
+    await quietly(`The run profile line of the run ${run.id}`, async () => {
+      const head = await readProfile((path) =>
+        files.file(repository, commit, path),
+      )
+      const notice = profileNotice(profile.hash, head)
+      if (notice === null) return
+      const events = await appendServiceEvents(db, run.id, [
+        { type: "sandbox.profile", notice },
+      ])
+      for (const event of events) deps.onEvent?.(run, event)
+    })
+  }
+
   async function closeModel(runId: string) {
     if (modelProxy === undefined) return
     await quietly(
@@ -659,6 +696,15 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           ? await levelBefore(run, repository)
           : rowLevel(known, repository)
       const network = cap === null ? level : lowerNetwork(level, cap)
+      // A new run, a retry and a follow-up take the current approved profile
+      // of the repository. A resume keeps the one of its row (run profile
+      // spec 3.3).
+      const profile =
+        options.profile ??
+        (known === null
+          ? await currentRunProfile(db, repository)
+          : await pinnedRunProfile(db, repository, known.profileHash))
+      const { limits } = profile
       if (egress === undefined && network !== "none") {
         throw new Error(
           `The service has no egress proxy, so a run at network level ${network} cannot run.`,
@@ -726,6 +772,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           // With the row, so a stop before the next write cannot lose the
           // cap of the next resume.
           network,
+          profileHash: profile.hash,
         })
       }
       if (row.network !== network) {
@@ -775,7 +822,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // A new volume holds no session of `claude` (M4 6.5). A new clone in
       // a volume that was there keeps it.
       let newVolume = fresh
-      const { memoryMb, cpus, pids, diskGb } = workspace.limits
+      const { memoryMb, cpus, pids, diskGb } = limits
       const spec: SandboxSpec = {
         image: workspace.image,
         limits: { memoryMb, cpus, pids, diskMb: diskGb * 1024 },
@@ -823,7 +870,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         if (started) await sandbox.kill(run.id)
         await checkClaude(sandbox, run.id, workspace.image)
       }
-      const bound = bindSandbox(sandbox, run.id, workspace.limits.commandSec)
+      const bound = bindSandbox(sandbox, run.id, limits.commandSec)
       bound.network = network
       let baseCommit = row.baseCommit
       // No repository: the first stream, a new volume, or a clone that a stop
@@ -851,6 +898,17 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // Also in a container that was there: a stop cut its clone off, so
         // the workspace is new.
         if (await checkout.clone(bound, signal)) fresh = true
+        // The first start of a new run says when its profile is not the one
+        // of the default branch (run profile spec 3.7). The base of a new
+        // run is the head of the default branch.
+        if (known === null && copyFrom === undefined) {
+          await writeProfileNotice(
+            { id: run.id, agentId: agent.id },
+            repository,
+            checkout.baseCommit,
+            profile,
+          )
+        }
       }
       if (github !== undefined && baseCommit !== null) {
         bound.repository = createRunRepository({
@@ -913,7 +971,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // `claude` runs on the host, and the container is ready for the
         // tools.
         await writeState({ id: run.id, agentId: agent.id }, "running")
-        return { sandbox: bound, fresh }
+        return { sandbox: bound, fresh, profile }
       }
       // The first attach of an open is `claude`. A later one follows the
       // output of a command of `claude` (live-output.ts).
@@ -935,6 +993,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         branch: row.branch,
         repository,
         network,
+        limits,
         pullRequest: row.pullRequest,
         onSession: (sessionId) => setWorkspaceSession(db, run.id, sessionId),
       }
@@ -942,6 +1001,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       return {
         sandbox: bound,
         fresh,
+        profile,
         container,
         sessionId:
           !newVolume && isSessionId(current?.sessionId)

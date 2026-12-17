@@ -173,10 +173,6 @@ function toApiWorkspace(
     egress: [...workspace.egress],
     maxNetwork: workspace.maxNetwork,
     limits: {
-      memoryMb: workspace.limits.memoryMb,
-      cpus: workspace.limits.cpus,
-      diskGb: workspace.limits.diskGb,
-      commandSec: workspace.limits.commandSec,
       maxUsd: agent.limits.maxUsd ?? defaultMaxUsd,
     },
     keepDays: facts?.keepDays ?? sandboxDefaults.keepDays,

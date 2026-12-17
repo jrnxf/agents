@@ -481,6 +481,19 @@ export type SandboxNetworkEvent = {
 }
 
 /**
+ * What a new run says about the run profile of its repository (run profile
+ * spec 3.7), at its first start. `none`: the default branch has no profile,
+ * so the run gets the platform defaults. `waiting`: the default branch has a
+ * profile with no approval, so the run gets the defaults. `changed`: the
+ * default branch holds other content than the approved profile, which the
+ * run gets. The service writes it from the host, as `sandbox`.
+ */
+export type SandboxProfileEvent = {
+  type: "sandbox.profile"
+  notice: "none" | "waiting" | "changed"
+}
+
+/**
  * The agent showed a file of its sandbox to the owner with chat.show. The
  * service stored the bytes as an attachment, and writes this from the host,
  * as `sandbox`. It keeps the reference, never the bytes. The transcript
@@ -528,6 +541,7 @@ export type StoredEventBody =
   | ModelSpendEvent
   | SandboxEvent
   | SandboxNetworkEvent
+  | SandboxProfileEvent
   | ChatShowEvent
 
 /** An event for the event log, with its sequence number in the run. */

@@ -47,6 +47,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { approveLimits } from "@/platform/testing/profile"
 import failingTool, {
   failOn,
   readNote,
@@ -86,7 +87,6 @@ const workspaceAgent = defineAgent({
     repository: "example/repo",
     image: "agents-sandbox:2",
     egress: ["registry.npmjs.org"],
-    limits: { diskGb: 1 },
   },
 })
 
@@ -106,6 +106,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  await approveLimits(db, "example/repo", { diskGb: 1 })
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {

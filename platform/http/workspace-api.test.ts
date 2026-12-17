@@ -25,6 +25,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { approveLimits } from "@/platform/testing/profile"
 import echo from "@/tests/fixtures/agents/echo/agent"
 
 import type { Registry } from "../registry"
@@ -58,7 +59,6 @@ const coder = defineAgent({
     repository: "example/harbor",
     image: "sandbox-with-tools:1",
     egress: ["registry.npmjs.org"],
-    limits: { memoryMb: 2048, diskGb: 1 },
   },
   result: z.object({
     sentence: z.string(),
@@ -82,7 +82,6 @@ const builder = defineAgent({
   workspace: {
     repository: "example/harbor",
     image: "sandbox-with-tools:1",
-    limits: { memoryMb: 2048, diskGb: 1 },
   },
   title: () => "Build",
   prompt: () => "Build.",
@@ -131,6 +130,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  await approveLimits(db, "example/harbor", { diskGb: 1 })
   executor = createExecutor({
     db,
     registry,
@@ -237,7 +237,7 @@ test("GET /api/agents/:id returns the workspace, and the tools of the image load
     pullRequest: null,
     egress: ["registry.npmjs.org"],
     maxNetwork: "limited",
-    limits: { memoryMb: 2048, cpus: 2, diskGb: 1, commandSec: 120, maxUsd: 5 },
+    limits: { maxUsd: 5 },
     keepDays: 3,
   })
   expect(

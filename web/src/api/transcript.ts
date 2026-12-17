@@ -33,6 +33,13 @@ import type {
 
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
+// The lines of run profile spec 3.7.
+const profileNoticeText = {
+  none: "No run profile: platform defaults",
+  waiting: "The profile waits for approval",
+  changed: "The profile changed and waits for approval",
+} as const
+
 /** The run row has its end. */
 export function rowEnded(state: ApiRunState): boolean {
   return ENDED.includes(state)
@@ -526,6 +533,18 @@ export function buildTranscript(
       },
     }),
   )
+  // The run profile of the repository at the first start (run profile spec
+  // 3.7).
+  const profiles = view.profileNotices.map(
+    (p, index): PlacedItem<TranscriptItem> => ({
+      afterStep: p.afterStep,
+      item: {
+        type: "marker",
+        id: `profile-${index}`,
+        text: profileNoticeText[p.notice],
+      },
+    }),
+  )
 
   // A file that the agent showed sits after the step of its call.
   const shown = view.shown.map((s, index): PlacedItem<TranscriptItem> => ({
@@ -552,7 +571,7 @@ export function buildTranscript(
     turns: input.turns ?? runTurns(input),
     failedStep,
     item: () => null,
-    extra: [...steers, ...refusals, ...networks, ...shown],
+    extra: [...steers, ...refusals, ...networks, ...profiles, ...shown],
   })
   items.push(...placed)
   const sawFailed = placed.some(

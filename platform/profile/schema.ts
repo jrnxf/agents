@@ -7,7 +7,7 @@
 
 import { z } from "zod"
 
-import { workspaceBounds, type WorkspaceLimits } from "../define/agent"
+import { workspaceBounds, type WorkspaceLimits } from "./limits"
 
 /** The version of the profile file that this service reads. */
 export const PROFILE_VERSION = 1

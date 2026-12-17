@@ -85,6 +85,11 @@ export type RunWorkspace = {
    * the first read.
    */
   memory: WorkspaceMemory | null
+  /**
+   * The hash of the approved run profile that the run uses (run profile
+   * spec 3.3). Null: the platform defaults, or a row from before 0079.
+   */
+  profileHash: string | null
 }
 
 /** What the record of a run keeps of the memory of its sandbox. */
@@ -126,6 +131,7 @@ export function toWorkspace(row: WorkspaceRow): RunWorkspace {
             limitBytes: row.memoryLimitBytes,
             kills: row.memoryKills,
           },
+    profileHash: row.profileHash,
   }
 }
 
@@ -147,6 +153,8 @@ export async function insertWorkspace(
     github?: Pick<RunWorkspace, "pullRequest" | "branchHead" | "pushedCommit">
     /** The network level of the first start (M4 6.15). */
     network?: NetworkLevel
+    /** The approved run profile of the run. Null or absent: defaults. */
+    profileHash?: string | null
   },
 ): Promise<RunWorkspace> {
   const rows = await run(
@@ -164,6 +172,7 @@ export async function insertWorkspace(
         branchHead: workspace.github?.branchHead ?? null,
         pushedCommit: workspace.github?.pushedCommit ?? null,
         network: workspace.network ?? null,
+        profileHash: workspace.profileHash ?? null,
       })
       .returning(),
   )
