@@ -60,6 +60,20 @@ Info only. No button, no field and no link in it.
 
 Move the plain Snooze item of issue 03 into the action list.
 
+## What the build changed
+
+- The files are `sidebar-card.tsx` (the card, its rules and the row link) and `sidebar-actions.tsx` (the action list, both menus and the row frame). `sidebar-panels.tsx` keeps the rows and the panel.
+- The last words come only with the sidebar read (a `words` option of `listThreads`), inside its one snapshot. The feed does not carry them. They are the text of the last step of the main model, else the failure message, else the result sentence. A run that ends in a structured result has no text step, so an offer shows its result sentence.
+- Every thread row has the card and both menus. Snoozed rows have Wake now (`W`), Copy link and Open pull request. Working and Settled rows have Copy link and Open pull request.
+- The menu has one Snooze item, "Snooze until tomorrow" (9:00), as in the demo. The "For 1h" and "Until Monday" choices of issue 03 are gone from the menu. The route still takes any time up to 31d, so they can come back.
+- Generate a new title and Rename are left out, not disabled, until issue 05. A disabled item with a dead key is noise, and issue 05 adds both with their routes.
+- A failed row has no main action, so its menu starts at Snooze.
+- A pointer on a group header or a gap stops the wait of the card. In the demo a rest there opened the row above.
+- A menu that closes with the pointer off the list lets the marked rows go at once. The demo waited for the next pointer leave.
+- The ⋯ button hides with opacity, not `display: none`. With `display: none`, Tab from the row link lost focus to the page, because the row had no focus for a moment and the button hid.
+- The ⋯ menu is not modal, as in the demo, so the page under it stays live.
+- The snooze and dismiss writes live at the panel, so their error handler still runs after the menu closes. A failed write puts the row back and shows a toast.
+
 ## Why
 
 The card shows what the row cannot hold, and nothing in it can be clicked by chance. The actions live in one place, with keys for speed. A list that stays still under the pointer opens no card by chance.

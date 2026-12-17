@@ -23,10 +23,13 @@ import type {
   ApiThreadEntry,
   ApiThreadGroup,
   ApiThreadGroupBy,
+  ApiThreadNeed,
   ApiThreadOrder,
   ApiThreadPullRequest,
+  ApiThreadSection,
   ApiThreadStatus,
   ApiThreadView,
+  ApiThreadWhere,
 } from "@platform/http/api-types"
 
 export type ThreadItem = {
@@ -36,6 +39,8 @@ export type ThreadItem = {
   /** The chain: the id of the first run. The thread page is /threads/<key>. */
   key: string
   title: string
+  /** A title call works on a thread with no title of its own yet. */
+  titlePending: boolean
   agent: string
   /** The hue of the agent tag, from 0 to 359. */
   agentHue: number
@@ -52,6 +57,14 @@ export type ThreadItem = {
   /** The time of the runs that ended, in ms. A live run adds its own time. */
   endedMs: number
   needsYou: boolean
+  /** Why the thread needs the owner, from the service. Null when it does not. */
+  need: ApiThreadNeed | null
+  /** The section of the sidebar, from the service. */
+  section: ApiThreadSection
+  /** The end of the snooze, while the thread is snoozed. */
+  snoozedUntil: string | null
+  /** The repository and branch of the thread, or its agent and trigger. */
+  where: ApiThreadWhere
   pullRequest: ApiThreadPullRequest | null
   /** Why the newest run waits in the queue. Null when it is not queued. */
   queuedReason: string | null
@@ -85,6 +98,7 @@ export function toThreadItem(
     group,
     key: thread.chain,
     title: thread.title,
+    titlePending: thread.titlePending,
     agent: run.agentId,
     agentHue: thread.agentHue,
     day: localDay(new Date(run.createdAt)),
@@ -95,6 +109,10 @@ export function toThreadItem(
     cost: formatCost(thread.costUsd),
     endedMs: thread.endedMs,
     needsYou: thread.needsYou,
+    need: thread.need,
+    section: thread.section,
+    snoozedUntil: thread.snoozedUntil,
+    where: thread.where,
     pullRequest: thread.pullRequest,
     queuedReason: thread.queuedReason,
   }

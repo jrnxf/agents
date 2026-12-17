@@ -3,7 +3,6 @@ import {
   QueryClient,
   infiniteQueryOptions,
   queryOptions,
-  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
@@ -14,7 +13,7 @@ import {
 } from "@tanstack/react-query"
 import * as React from "react"
 
-import { ApiRequestError, api } from "./client"
+import { ApiRequestError, api, toError } from "./client"
 import { keys } from "./keys"
 import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
@@ -23,6 +22,7 @@ import { ticketQuestions } from "./tickets-view"
 import { rowEnded } from "./transcript"
 
 import type {
+  RepositoryMarksResponse,
   CredentialCheckResponse,
   ModelPickResponse,
   AgentListResponse,
@@ -80,7 +80,14 @@ import type {
   TicketClaimResponse,
   TicketListsResponse,
   ThreadFeedResponse,
+  ThreadSectionResponse,
   ThreadSeenResponse,
+  ThreadSettleResponse,
+  ThreadSidebarResponse,
+  ThreadSnoozeRequest,
+  ThreadTitleRequest,
+  ThreadTitleResponse,
+  ThreadSnoozeResponse,
 } from "@platform/http/api-types"
 
 import type { FeedQuery } from "./feed-view"
@@ -276,21 +283,41 @@ export const threadFeedQuery = (
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   })
 
-/** The threads that need the owner, newest first (app shape spec 5.2). */
-export const needsYouFeed: FeedQuery = {
-  view: "needs-you",
-  filters: [],
-  groupBy: "none",
-  order: "newest",
-}
+/**
+ * The sections of the sidebar: every thread that needs the owner, every
+ * working and snoozed thread, the first settled threads and the total of
+ * each section (needs-you sidebar, spec 4.4). One rule in the service puts
+ * each thread in one section.
+ */
+export const sidebarQuery = queryOptions({
+  queryKey: keys.sidebar,
+  queryFn: ({ signal }) =>
+    api.get<ThreadSidebarResponse>("/api/threads/sidebar", signal),
+})
+
+/** The settled threads, newest first, a page at a time. */
+export const settledQuery = infiniteQueryOptions({
+  queryKey: keys.section("settled"),
+  initialPageParam: null as string | null,
+  queryFn: ({ pageParam, signal }) => {
+    const params = new URLSearchParams({
+      section: "settled",
+      limit: String(FEED_PAGE),
+    })
+    if (pageParam !== null) params.set("before", pageParam)
+    return api.get<ThreadSectionResponse>(`/api/threads?${params}`, signal)
+  },
+  getNextPageParam: (last) => last.nextCursor ?? undefined,
+})
 
 /**
- * The number of threads in the "Needs you" group: the threads of its first
- * page, as the group shows them. Zero while the group loads or fails.
+ * The number of threads that need the owner, from the same read as the
+ * rows, so a snoozed thread is in neither (decision 9). Zero while it
+ * loads or fails.
  */
 export function useNeedsYouCount(): number {
-  const { data } = useInfiniteQuery(threadFeedQuery(needsYouFeed))
-  return (data?.pages[0]?.feed ?? []).filter((e) => e.kind === "thread").length
+  const { data } = useQuery(sidebarQuery)
+  return data?.totals["needs-you"] ?? 0
 }
 
 export const machineQuery = queryOptions({
@@ -475,6 +502,110 @@ export function useMarkThreadSeen() {
         `/api/threads/${encodeURIComponent(chain)}/seen`,
       ),
     onSettled: () => refresh(client, keys.allFeeds),
+  })
+}
+
+/** Some writes of a stack failed. The others saved. */
+export class StackWriteError extends Error {
+  constructor(readonly failed: string[]) {
+    super(`${failed.length} of the writes did not save`)
+  }
+}
+
+/**
+ * One write for each thread of a stack. Each write ends before the answer,
+ * and a failure names only the threads whose write failed, so the marks of
+ * the others stay.
+ */
+async function writeEach<T>(
+  chains: string[],
+  write: (chain: string) => Promise<T>,
+): Promise<T[]> {
+  const results = await Promise.allSettled(chains.map(write))
+  const failed = chains.filter(
+    (_, index) => results[index]?.status === "rejected",
+  )
+  if (failed.length > 0) throw new StackWriteError(failed)
+  return results.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : [],
+  )
+}
+
+/** The threads whose write failed: all of them, unless the error names some. */
+export function failedChains(error: unknown, chains: string[]): string[] {
+  return error instanceof StackWriteError ? error.failed : chains
+}
+
+/**
+ * Dismisses threads that need the owner. The service does the write that
+ * fits each one: a failure is seen, an offer is dismissed (decision 1). An
+ * answer has no dismiss. The lists load again once, after the last write.
+ */
+export function useDismissNeeds() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (chains: string[]) =>
+      writeEach(chains, (chain) =>
+        api.post<ThreadSettleResponse>(
+          `/api/threads/${encodeURIComponent(chain)}/settle`,
+        ),
+      ),
+    onSettled: () => runChanged(client, {}),
+  })
+}
+
+/**
+ * Snoozes threads until a time, or with `until` null ends their snooze now.
+ * The thread lists load again once, after the last write.
+ */
+export function useSnoozeThreads() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      chains,
+      until,
+    }: {
+      chains: string[]
+      until: string | null
+    }) =>
+      writeEach(chains, (chain) => {
+        const path = `/api/threads/${encodeURIComponent(chain)}/snooze`
+        return until === null
+          ? api.delete<ThreadSnoozeResponse>(path)
+          : api.post<ThreadSnoozeResponse>(path, {
+              until,
+            } satisfies ThreadSnoozeRequest)
+      }),
+    onSettled: () => refresh(client, keys.allFeeds),
+  })
+}
+
+/**
+ * Rename: the owner names a thread, and the title is locked (needs-you
+ * sidebar, issue 05). The thread frame of the write reads the lists again
+ * in every tab.
+ */
+export function useRenameThread() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ chain, title }: { chain: string; title: string }) =>
+      api.put<ThreadTitleResponse>(
+        `/api/threads/${encodeURIComponent(chain)}/title`,
+        { title } satisfies ThreadTitleRequest,
+      ),
+    onSettled: () => refresh(client, keys.allRuns),
+  })
+}
+
+/** Generate a new title: a title call now, which removes the lock. */
+export function useGenerateTitle() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (chain: string) =>
+      api.post<ThreadTitleResponse>(
+        `/api/threads/${encodeURIComponent(chain)}/title/generate`,
+      ),
+    onSettled: () => refresh(client, keys.allRuns),
   })
 }
 
@@ -693,6 +824,71 @@ export const repositoriesQuery = queryOptions({
   select: (data) => data.repositories,
   staleTime: 60_000,
 })
+
+/**
+ * The mark of each repository that a thread names (needs-you sidebar, issue
+ * 06): an upload, a file of the repository, or none. Every page reads it for
+ * the sidebar, and a `marks` frame reads it again.
+ */
+export const repositoryMarksQuery = queryOptions({
+  queryKey: keys.repositoryMarks,
+  queryFn: ({ signal }) =>
+    api.get<RepositoryMarksResponse>("/api/repository-marks", signal),
+  select: (data) => data.marks,
+  staleTime: 60_000,
+})
+
+/** The path of the mark of a repository, `owner/name`. */
+export function markPath(repository: string): string {
+  const [owner = "", name = ""] = repository.split("/")
+  return `/api/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/mark`
+}
+
+/**
+ * The upload of a mark from Settings: the bytes of the file as the body.
+ * The service checks the format and the size again.
+ */
+export function useUploadRepositoryMark() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: async ({
+      repository,
+      file,
+    }: {
+      repository: string
+      file: Blob
+    }) => {
+      let response: Response
+      try {
+        response = await fetch(markPath(repository), {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: { "Content-Type": file.type || "application/octet-stream" },
+          body: file,
+        })
+      } catch {
+        throw new ApiRequestError(
+          "network",
+          "The service did not answer. Check the connection.",
+          0,
+        )
+      }
+      if (!response.ok) throw await toError(response)
+      return (await response.json()) as RepositoryMarksResponse
+    },
+    onSuccess: (data) => client.setQueryData(keys.repositoryMarks, data),
+  })
+}
+
+/** Removes the upload of a mark. The file of the repository shows again. */
+export function useDeleteRepositoryMark() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (repository: string) =>
+      api.delete<RepositoryMarksResponse>(markPath(repository)),
+    onSuccess: (data) => client.setQueryData(keys.repositoryMarks, data),
+  })
+}
 
 /**
  * The repositories for the picker of the start form (M4 6.15). It loads only

@@ -146,7 +146,9 @@ function MenuBody({
           (run): Item => ({
             kind: "run",
             value: `run:${run.id}`,
-            text: `${run.agent} #${run.n} ${run.summary}`,
+            // The title is the thread title for a first run, so a search
+            // for the name that the owner gave finds it.
+            text: `${run.agent} #${run.n} ${run.title} ${run.summary}`,
             run,
             act: () =>
               void navigate({ to: "/runs/$runId", params: { runId: run.id } }),

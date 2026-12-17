@@ -79,6 +79,7 @@ function thread(
   return {
     chain,
     title: `Thread ${chain}`,
+    titlePending: false,
     run: apiRun({
       chain,
       createdAt: iso(at(day, hour)),
@@ -91,6 +92,10 @@ function thread(
     costUsd: 0.1,
     endedMs: 120_000,
     needsYou: false,
+    need: null,
+    section: "settled",
+    snoozedUntil: null,
+    where: { kind: "agent", agentId: "echo", trigger: "manual" },
     pullRequest: null,
     queuedReason: null,
     ...rest,

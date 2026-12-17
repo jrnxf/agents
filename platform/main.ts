@@ -21,6 +21,7 @@ import {
   startAttachmentSweeper,
   type AttachmentSweeper,
 } from "./attachments/sweep"
+import { isOverBudget } from "./budget/enforce"
 import { loadConfig, type Env } from "./config"
 import { createCanceller } from "./controls/cancel"
 import { migrate } from "./db/migrate"
@@ -41,6 +42,7 @@ import { startNotifier, type Notifier } from "./notify/notifier"
 import { createRunWatchers } from "./notify/watchers"
 import { createWebPushChannel } from "./notify/web-push"
 import { loadRegistry } from "./registry"
+import { createMarkLookup, type MarkLookup } from "./repo/marks"
 import { createMirrors } from "./repo/mirror"
 import {
   createCredentialHealth,
@@ -59,6 +61,7 @@ import { createEgress, createPodmanSandbox } from "./sandbox"
 import { sandboxStartProblems } from "./sandbox/image-fit"
 import { killOrderProblem } from "./sandbox/kill-order"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
+import { createTitler, type Titler } from "./threads/titles"
 import { publishTicketChange } from "./tickets/changes"
 import {
   createGitHubSpecClient,
@@ -145,8 +148,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let relay: RelayPuller | undefined
   let sweeper: Sweeper | undefined
   let attachmentSweeper: AttachmentSweeper | undefined
+  let markLookup: MarkLookup | undefined
   let ticketChanges: TicketChangeListener | undefined
   let modelProxy: ModelProxy | undefined
+  let titles: Titler | undefined
   try {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // and skill folders must outlive a reboot, so they sit in the data dir.
@@ -227,19 +232,32 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     const skills = createSkillLists({ db, registry, mirrors, log })
     // The router of the model pick (model pick spec 5): one model call on
     // the host with the credential of the agent's pool.
-    const pickModel = createModelPicker({
+    const hostCall = createSdkRouterCall({
+      dataDir: resolve(config.dataDir),
+      credentials: { planToken: config.planToken, apiKey: config.apiKey },
+      sourceEnv: options.env,
+      ...(options.query === undefined ? {} : { query: options.query }),
+      ...(options.executable === undefined
+        ? {}
+        : { executable: options.executable }),
+    })
+    const pickModel = createModelPicker({ db, log, call: hostCall })
+    // The title calls of the threads (needs-you sidebar, issue 05): the same
+    // one-shot call on the host, off the path of each run.
+    const titler = createTitler({
       db,
       log,
-      call: createSdkRouterCall({
-        dataDir: resolve(config.dataDir),
-        credentials: { planToken: config.planToken, apiKey: config.apiKey },
-        sourceEnv: options.env,
-        ...(options.query === undefined ? {} : { query: options.query }),
-        ...(options.executable === undefined
-          ? {}
-          : { executable: options.executable }),
-      }),
+      call: hostCall,
+      // No title call while the budget holds the run or the agent spent
+      // its budget: a title spends from the same budget.
+      mayCall: async (agentId, runId) => {
+        if (runId !== undefined && executor?.hold(runId)?.layer === "budget")
+          return false
+        const agent = registry.getAgent(agentId)
+        return agent === undefined || !(await isOverBudget(db, agent))
+      },
     })
+    titles = titler
     // The paused pools of the credential health spec. The recovery reads
     // the open pauses before a run can start.
     credentialHealth = createCredentialHealth({
@@ -284,6 +302,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         executable: options.executable,
       }),
     })
+    // The title job hears each run before the triggers and the recovery
+    // start a run.
+    titler.listen(executor)
     // The notifications of spec 5.12. The notifier listens before the
     // triggers and the recovery start, so a recovered run that fails or asks
     // an approval at once sends its push. With no VAPID keys push is off.
@@ -421,6 +442,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       version,
       log,
     })
+    // The icon files of the repositories that threads name (needs-you
+    // sidebar, issue 06). It needs the GitHub App.
+    if (github !== undefined) {
+      markLookup = createMarkLookup({ db, github })
+      markLookup.start()
+    }
     server = startServer({
       config,
       deps: {
@@ -434,12 +461,14 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         ticketReader,
         closesSpecs: tickets?.specs !== undefined,
         pickModel,
+        titles,
         channel,
         watchers,
         attachments,
         skills,
         credentialHealth,
         ...(github === undefined ? {} : { github }),
+        ...(markLookup === undefined ? {} : { markLookup }),
       },
       staticDir: options.staticDir,
     })
@@ -460,9 +489,11 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       relay,
       sweeper,
       attachmentSweeper,
+      markLookup,
       ticketChanges,
       modelProxy,
       credentialHealth,
+      titles,
       recovered: report.recovered,
     })
   } catch (error) {
@@ -472,10 +503,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     credentialHealth?.close()
     await sweeper?.stop().catch(() => undefined)
     await attachmentSweeper?.stop().catch(() => undefined)
+    await markLookup?.stop().catch(() => undefined)
     await sampler?.stop().catch(() => undefined)
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
     await server?.stop().catch(() => undefined)
+    await titles?.close().catch(() => undefined)
     // The cost records that wait go to the database before it closes.
     await modelProxy?.flush().catch(() => undefined)
     await db.close().catch(() => undefined)
@@ -512,9 +545,11 @@ export function serviceOf(parts: {
   relay?: RelayPuller
   sweeper?: Pick<Sweeper, "stop">
   attachmentSweeper?: Pick<AttachmentSweeper, "stop">
+  markLookup?: Pick<MarkLookup, "stop">
   ticketChanges?: Pick<TicketChangeListener, "stop">
   modelProxy?: Pick<ModelProxy, "flush">
   credentialHealth?: Pick<CredentialHealth, "close">
+  titles?: Pick<Titler, "close">
   recovered: string[]
 }): Service {
   const {
@@ -527,6 +562,7 @@ export function serviceOf(parts: {
     relay,
     sweeper,
     attachmentSweeper,
+    markLookup,
     ticketChanges,
     modelProxy,
   } = parts
@@ -566,6 +602,9 @@ export function serviceOf(parts: {
         // it. The live runs let go first.
         await attempt(async () => sweeper?.stop())
         await attempt(async () => attachmentSweeper?.stop())
+        // An open title call writes to the pool.
+        await attempt(async () => parts.titles?.close())
+        await attempt(async () => markLookup?.stop())
         // The cost records that wait in memory get one last write.
         await attempt(async () => modelProxy?.flush())
         await attempt(() => db.close())

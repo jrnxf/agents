@@ -31,7 +31,7 @@ import {
 import type { Json } from "@jrnxf/agents/chat/protocol"
 
 import type { Db } from "../db/pool"
-import type { Agent, WebhookTrigger } from "../define"
+import type { Agent, RunSubject, WebhookTrigger } from "../define"
 import type { Executor } from "../runs/executor"
 
 const prefix = "sha256="
@@ -182,6 +182,8 @@ export async function deliver(deps: {
   issue?: number
   /** The repository of the run, from the issue of the event (M4 6.15). */
   repository?: string
+  /** What the run is about, from the select of the agent. */
+  subject?: RunSubject
   log?: (message: string) => void
 }): Promise<DeliveryResult> {
   const { db, executor, agentId, deliveryId } = deps
@@ -204,6 +206,7 @@ export async function deliver(deps: {
       groupKey: deps.groupKey,
       ...(deps.issue === undefined ? {} : { issue: deps.issue }),
       ...(deps.repository === undefined ? {} : { repository: deps.repository }),
+      ...(deps.subject === undefined ? {} : { subject: deps.subject }),
     })
   } catch (error) {
     // No run started, so the sender may send the same delivery again.
@@ -420,6 +423,7 @@ async function agentSteps(
   let groupKey: string | undefined
   let issue: number | undefined
   let repository: string | undefined
+  let subject: RunSubject | undefined
   // The label of a spec starts no run here: it schedules the propose of the
   // spec (spec 5.1.1, 5.2.1). `select` below then ignores the event.
   if (trigger.issueLabel !== undefined) {
@@ -442,6 +446,7 @@ async function agentSteps(
       if (isGroupedInput(selected)) {
         input = selected.input
         groupKey = selected.groupKey
+        subject = selected.subject
         // Only the issue label trigger may name the issue that the pull
         // request closes, and the repository of the run (M4 6.15). A custom
         // select cannot close an issue or pick a repository.
@@ -492,6 +497,7 @@ async function agentSteps(
     groupKey,
     issue,
     repository,
+    subject,
     log,
   })
 }

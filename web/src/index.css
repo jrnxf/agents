@@ -312,6 +312,35 @@
   }
 }
 
+/* The two-letter mark of a repository in the sidebar (needs-you sidebar
+   issue 01). The element sets --mark-hue, from 0 to 359, from a hash of the
+   name. A fixed 16px box, so an image can take its place (issue 06):
+   repo-mark-box keeps the corners of the box for the image. */
+@utility repo-mark-box {
+  border-radius: 4px;
+}
+@utility repo-mark {
+  border-radius: 4px;
+  font-size: 7.5px;
+  background: oklch(0.93 0.04 var(--mark-hue));
+  color: oklch(0.42 0.12 var(--mark-hue));
+  &:where(.dark, .dark *) {
+    background: oklch(0.33 0.06 var(--mark-hue));
+    color: oklch(0.86 0.08 var(--mark-hue));
+  }
+}
+
+/* The 11px of the meta text of the sidebar: the state word and its age. */
+@utility meta-size {
+  font-size: 0.6875rem;
+}
+
+/* The slow turn of the dashed ring of a Working row in the sidebar: one
+   turn in 4s, so a list of live threads does not buzz. */
+@utility animate-spin-slow {
+  animation: spin 4s linear infinite;
+}
+
 /* Fades both scroll axes of one element. shadcn's scroll-fade-x and
    scroll-fade-y each set mask-image and animation, so on one element only
    one of them takes effect. This utility sets both gradients as two mask

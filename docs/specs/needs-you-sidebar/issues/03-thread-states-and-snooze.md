@@ -19,6 +19,19 @@ Wave 2. Migration. Spec: [the Needs you sidebar](../spec.md), 4.2, 4.4, decision
 11. The count on the Dashboard swap row reads the same data, and leaves out snoozed threads (decision 9).
 12. A plain Snooze item in a ⋯ menu, until issue 04 gives it its final home.
 
+## What the build changed
+
+- The migration is `0075_threads.sql`.
+- `sidebarThreads()` in `platform/db/threads.ts` is the sidebar read. It takes up to 200 open threads (Needs you, Working and Snoozed) and the first 5 Settled threads, in two lists and one count. The route and the tests call it.
+- The three reads of `sidebarThreads()` share one read-only snapshot. On separate connections, a run that ended between them showed under Needs you in the rows and under Working in the totals.
+- A retry starts its own chain, so `createRunIn` ends the snooze of the thread it retries, as well as the snooze of the chain of a follow-up.
+- The shell held no handoff read, so the sidebar read replaces only the two thread reads.
+- Settle answers 409 for a thread that waits on an answer. For a failure it marks the thread seen, and it dismisses every open offer of the thread, so the thread reaches Settled.
+- The longest snooze is 31d. The ⋯ menu offers "For 1h", "Until tomorrow" (9:00) and "Until Monday" (9:00). A snoozed row has a "Wake now" item.
+- The Runs screen keeps its own status and its needs-you view. They ignore the snooze, because spec 11 puts that screen out of scope.
+- The Overview has no needs-you read today, so nothing there imports `sectionOf()`.
+- Thread changes publish in the service process, not with a Postgres NOTIFY, because only the service writes them.
+
 ## Why
 
 The owner sees every thread in one place it belongs, and can put a thread away until later. One rule means the list, the counts and the pages never disagree.

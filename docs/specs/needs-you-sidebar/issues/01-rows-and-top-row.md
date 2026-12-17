@@ -27,6 +27,16 @@ The rows are the core of the mock. The service names the need once, so the brows
 - The subject rides on `withGroupKey` as an optional third value, next to the group key. The issue label trigger already sets a repository there, so the two share one path. Reversible: no agent has to use it.
 - The subject is three nullable columns on `runs`, not a new table. A run has at most one subject.
 
+## What the build changed
+
+- The newest run gives the state word: Answer, then Failed, then Offer. One rule in `platform/db/threads.ts` names the need, and the needs-you view uses the same rule.
+- A pull request that a webhook `select` named wins over the branch of the workspace. The place reads, in order: the pull request of the thread, a pull request in the subject, the workspace, then the subject or the repository of the run, then the agent.
+- The subject comes from any grouped `select`, not only the issue label trigger. It is a label for the row only. It gives the run no repository to work in.
+- The offer buttons leave the row. They move to the row menu of issue 04. The Overview and the run page keep them.
+- The need of an offer names its run, its button label and its target agent. The label and the agent come from the registry, so each is null when the agent is gone.
+- An age under one minute reads "now", as the sidebar clock ticks once a minute.
+- New Thread shows its name and key in a `title`, as the mock does, not in a tooltip.
+
 ## Files
 
 - `web/src/components/shell.tsx`, `web/src/components/sidebar-panels.tsx`: the top row and the rows.

@@ -15,6 +15,8 @@ import {
   type RunRecord,
 } from "../../db/runs"
 import { threadOfRun } from "../../db/threads"
+import { subscribeMarkChanges } from "../../repo/marks"
+import { subscribeThreadChanges } from "../../threads/changes"
 import {
   subscribeTicketChanges,
   type TicketChangeKind,
@@ -74,23 +76,29 @@ type ThreadOf = (
   run: RunRecord,
 ) => Promise<{ chain: string; title: string; runs: number }>
 
-// The most follow-ups that the cache of the thread of a run holds.
+// The most runs that the cache of the thread of a run holds.
 const threadCacheSize = 500
 
 /**
- * The thread of a run, for the live stream. A first run names its own
- * thread. A follow-up reads the title of its first run and its place once:
- * neither changes, so all streams share the answer.
+ * The thread of a run, for the live stream: its title and the place of the
+ * run. All streams share the answer. A title call or a rename changes the
+ * title, so a thread write drops the answers of its chain.
  */
 function createThreadOf(db: Db): ThreadOf {
   const cache = new Map<
     string,
     Promise<{ chain: string; title: string; runs: number }>
   >()
-  return (run) => {
-    if (run.id === run.chain) {
-      return Promise.resolve({ chain: run.chain, title: run.title, runs: 1 })
+  subscribeThreadChanges((chain) => {
+    for (const [runId, found] of cache) {
+      void found.then((thread) => {
+        if (thread.chain === chain && cache.get(runId) === found) {
+          cache.delete(runId)
+        }
+      })
     }
+  })
+  return (run) => {
     const kept = cache.get(run.id)
     if (kept !== undefined) return kept
     // A failed or empty read shows the run as its own thread, and the next
@@ -340,6 +348,25 @@ function streamLive(
     }),
   )
 
+  // A thread write after the snapshot. One frame per chain is enough.
+  const threadsBuffered = new Set<string>()
+  stream.onClose(
+    subscribeThreadChanges((chain) => {
+      if (following) send({ type: "thread", chain })
+      else threadsBuffered.add(chain)
+    }),
+  )
+
+  // A mark changed: the app reads the marks again. One frame stands for
+  // any number of changes before the snapshot.
+  let marksBuffered = false
+  stream.onClose(
+    subscribeMarkChanges(() => {
+      if (following) send({ type: "marks" })
+      else marksBuffered = true
+    }),
+  )
+
   const credentials = credentialFrames(deps, send)
   if (credentials !== null) stream.onClose(credentials.stop)
 
@@ -356,6 +383,9 @@ function streamLive(
     for (const notice of buffered.splice(0)) handle(notice)
     for (const change of ticketsBuffered) send({ type: "tickets", change })
     ticketsBuffered.clear()
+    for (const chain of threadsBuffered) send({ type: "thread", chain })
+    threadsBuffered.clear()
+    if (marksBuffered) send({ type: "marks" })
   })()
 }
 

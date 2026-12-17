@@ -265,6 +265,24 @@ export type ApiRepository = {
 }
 // Newest push first. No archived repository.
 export type RepositoriesResponse = { repositories: ApiRepository[] }
+
+// The mark of one repository in the sidebar (needs-you sidebar, issue 06):
+// each repository that a thread names, and each one with a mark. The image
+// is at /api/repositories/<owner>/<name>/mark?v=<version>.
+export type ApiRepositoryMark = {
+  repository: string
+  // `upload` for an image of the owner, `repo` for a file of the repository.
+  // Null when no lookup has run yet.
+  source: "upload" | "repo" | null
+  // The file of the repository that the lookup found, as `public/favicon.svg`.
+  path: string | null
+  // A hash of the bytes. Null when the repository has no image, so the app
+  // draws two letters.
+  version: string | null
+}
+
+// GET /api/repository-marks
+export type RepositoryMarksResponse = { marks: ApiRepositoryMark[] }
 // GET /api/repositories/:owner/:name/workflows: the workflow warning of the
 // start form (M4 6.15, S12). `secretWorkflows` names the files of
 // `.github/workflows/` on the default branch that run on pull_request,
@@ -341,6 +359,8 @@ export type ApiRun = {
   // The first run of the chat. The first run names itself.
   chain: string
   input: ApiJson | null
+  // The title of the run. A first run shows the title of its thread, which
+  // a title call or the owner can change.
   title: string
   pool: "plan" | "api"
   resultSentence: string | null
@@ -878,11 +898,46 @@ export type ApiThreadPullRequest = ApiPullRequest & {
   state: "open" | "closed" | "merged" | null
 }
 
+// Why a thread needs the owner. `answer`: its newest run waits. `failed`:
+// its newest run failed after the owner last opened the thread. `offer`: a
+// run of it has an open handoff offer. The first that holds wins. `since` is
+// when the need began. `offer` names the run that offers, and from the agent
+// of that run the label of its button and the agent that takes the handoff
+// (each null when the agent is gone).
+export type ApiThreadNeed = {
+  kind: "answer" | "failed" | "offer"
+  since: string
+  offer: {
+    runId: string
+    label: string | null
+    agentId: string | null
+  } | null
+  // What the agent said, for the hover card of the sidebar: the open
+  // question of an answer, else the last message of the run that failed or
+  // that offers. Only GET /api/threads/sidebar fills it. Else null.
+  words: string | null
+}
+
+// Where a thread works: a repository, with its branch or pull request when
+// a run names one. A thread with no repository names the agent and the
+// trigger of its first run.
+export type ApiThreadWhere =
+  | {
+      kind: "repository"
+      repository: string
+      branch: string | null
+      pullRequest: number | null
+    }
+  | { kind: "agent"; agentId: string; trigger: ApiTriggerKind }
+
 export type ApiThread = {
   // The id of the first run. The thread page is /threads/<chain>.
   chain: string
-  // The title of the first run.
+  // The title of the thread: its own, else the title of the first run.
   title: string
+  // True while a title call works on a thread with no generated title yet.
+  // The row shows a skeleton line.
+  titlePending: boolean
   // The newest run, which gives the state of the thread.
   run: ApiRun
   // The hue of the agent tag of the newest run, from 0 to 359: the `color`
@@ -894,6 +949,13 @@ export type ApiThread = {
   // adds the newest run while it has not ended.
   endedMs: number
   needsYou: boolean
+  // Null when the thread does not need the owner.
+  need: ApiThreadNeed | null
+  // The section of the sidebar (needs-you sidebar, spec 4.2).
+  section: ApiThreadSection
+  // The end of the snooze, while the thread is snoozed. Else null.
+  snoozedUntil: string | null
+  where: ApiThreadWhere
   pullRequest: ApiThreadPullRequest | null
   // Why the newest run waits in the queue. Null when it is not queued.
   queuedReason: string | null
@@ -941,6 +1003,55 @@ export type ThreadFeedResponse = {
   facets: ApiThreadFacets
   nextCursor: string | null
 }
+
+// The section of the sidebar that a thread sits in. Each thread is in
+// exactly one: Working when its newest run runs or is queued, else Snoozed
+// while its snooze has not ended, else Needs you when it has a need, else
+// Settled (needs-you sidebar, spec 4.2).
+export type ApiThreadSection = "needs-you" | "working" | "snoozed" | "settled"
+
+// GET /api/threads/sidebar. Every thread that needs the owner, every
+// working and every snoozed thread (up to 200 of each kind together), the
+// 5 newest settled threads, and the total of each section. Each list is
+// newest first. `settledCursor` pages the rest of Settled with
+// GET /api/threads?section=settled&before=<cursor>.
+export type ThreadSidebarResponse = {
+  needsYou: ApiThread[]
+  working: ApiThread[]
+  snoozed: ApiThread[]
+  settled: ApiThread[]
+  totals: Record<ApiThreadSection, number>
+  settledCursor: string | null
+}
+
+// GET /api/threads?section=<section>: the threads of one section, newest
+// first. `limit` and `before` page it, as in the feed.
+export type ThreadSectionResponse = {
+  threads: ApiThread[]
+  nextCursor: string | null
+}
+
+// POST /api/threads/:chain/snooze with `{ until }` (ISO 8601, in the future)
+// snoozes the thread. DELETE ends the snooze now. A new run of the thread
+// ends it too.
+export type ThreadSnoozeRequest = { until: string }
+export type ThreadSnoozeResponse = {
+  chain: string
+  snoozedUntil: string | null
+}
+
+// PUT /api/threads/:chain/title with `{ title }`: the owner names the thread
+// (1 to 60 characters). The title is locked: a title call skips it.
+export type ThreadTitleRequest = { title: string }
+// POST /api/threads/:chain/title/generate: a title call now, from the task
+// and the newest result. It removes the lock. A call that fails answers 502
+// and keeps the title.
+export type ThreadTitleResponse = { chain: string; title: string }
+
+// POST /api/threads/:chain/settle: the owner dismissed the thread. A failure
+// is seen and each open offer is dismissed, so the thread moves to Settled.
+// A thread that waits for an answer answers 409.
+export type ThreadSettleResponse = { chain: string }
 
 // POST /api/threads/:chain/seen. The owner opened the thread, so a failed
 // thread leaves "Needs you" until a newer run fails.
@@ -1167,6 +1278,12 @@ export type ApiLiveTickets = {
   type: "tickets"
   change: "list" | "claim" | "card"
 }
+// A write of a thread: a snooze, its end or a settle. Each open tab reads
+// the sidebar again.
+export type ApiLiveThread = { type: "thread"; chain: string }
+// A mark of a repository changed: an upload, a removal, or a lookup that
+// found a new file. The app reads the marks again.
+export type ApiLiveMarks = { type: "marks" }
 export type ApiLiveWorkspace = {
   type: "workspace"
   runId: string
@@ -1181,8 +1298,10 @@ export type ApiLiveFrame =
   | ApiLiveRunChange
   | ApiLiveStep
   | ApiLiveTickets
+  | ApiLiveThread
   | ApiLiveWorkspace
   | ApiLiveCredentials
+  | ApiLiveMarks
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.

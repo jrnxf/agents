@@ -16,6 +16,15 @@ Wave 2, beside issue 03. Spec: [the Needs you sidebar](../spec.md), 4.1 and 4.4.
 
 Repeats on one branch fill the list with the same line. The owner picks how to scan the list.
 
+## What the build changed
+
+- The order menu also holds "Stack repeats", on by default, as the mock has it. The order and the stack choice share one stored value.
+- A thread with no repository stacks on its agent and how its run started, so a nightly agent that fails each night shows one row.
+- When the order is by repository, the rows with no repository sit together after every repository.
+- The cap counts rows, so a stack of three takes one of the six places. "Show fewer" folds the list again.
+- The menu of a stack has one item, "Dismiss all N". It shows on a stack of offers or failures, not on answers. It does the writes that exist now: `POST /api/threads/:chain/seen` for a failure and `POST /api/runs/:id/handoff/dismiss` for an offer. Issue 03 adds `POST /api/threads/:chain/settle`: swap the body of `useDismissNeeds` in `web/src/api/queries.ts` to it. Issue 04 moves the item to the row menu of every row.
+- In the Dashboard view the order menu keeps its place, hidden, so Search does not change width at a swap.
+
 ## Files
 
 - `web/src/api/sidebar-view.ts` and its test.

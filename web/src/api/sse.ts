@@ -342,11 +342,18 @@ export function reduceLiveRuns(
     case "tickets":
       // No run changed. The hook refreshes the tickets.
       return runs
+    case "thread":
+      // A snooze, a settle or a title. No run changed. The hook reads the
+      // sidebar.
+      return runs
     case "workspace":
       // An ended run, so it is not in the list. The hook reads it again.
       return runs
     case "credentials":
       // No run changed. The hook keeps the open pauses.
+      return runs
+    case "marks":
+      // No run changed. The hook reads the marks again.
       return runs
   }
 }
@@ -359,8 +366,10 @@ const liveFrames = {
   run: true,
   step: true,
   tickets: true,
+  thread: true,
   workspace: true,
   credentials: true,
+  marks: true,
 } as const satisfies Record<ApiLiveFrame["type"], true>
 
 const liveEventNames = Object.keys(liveFrames) as ApiLiveFrame["type"][]
@@ -454,6 +463,11 @@ export function useLiveRuns(
         }
         // A write of the ticket loop: the Tickets card reads its lists again.
         if (frame.type === "tickets") void refresh(client, keys.tickets)
+        // A snooze, a settle or a new title in any tab.
+        if (frame.type === "thread") threadChanged(client, frame.chain)
+        // An upload, a removal or a new file of a repository: the marks of
+        // the sidebar and of Settings load again.
+        if (frame.type === "marks") void refresh(client, keys.repositoryMarks)
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"
       },
@@ -462,6 +476,28 @@ export function useLiveRuns(
   }, [client])
 
   return { runs, credentials, dispatchCredentials, connection }
+}
+
+/**
+ * A thread write: a snooze, a settle, a seen failure or a title. The thread
+ * lists and the open pages of runs of that thread read again. The recent
+ * runs of the command menu name a thread by its title, so they read again
+ * the next time the menu opens. No other run changed.
+ */
+export function threadChanged(client: QueryClient, chain: string): void {
+  void refresh(client, keys.allFeeds)
+  for (const query of client.getQueryCache().findAll({
+    queryKey: keys.allRuns,
+  })) {
+    const data = query.state.data
+    if (isRunDetail(data) && data.run.chain === chain) {
+      void refresh(client, query.queryKey)
+    }
+  }
+  void client.invalidateQueries({
+    queryKey: keys.allAgentRuns,
+    refetchType: "none",
+  })
 }
 
 const noPauses: ApiCredentialPause[] = []

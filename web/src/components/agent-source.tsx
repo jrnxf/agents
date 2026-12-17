@@ -41,19 +41,28 @@ import type { ApiSourceFile } from "@platform/http/api-types"
 
 /** Colored lines for the text, or null until the highlighter is ready. */
 function useHighlighted(text: string | undefined, language: string | null) {
-  const [lines, setLines] = React.useState<React.ReactNode[][] | null>(null)
+  const [result, setResult] = React.useState<{
+    text: string
+    language: string
+    lines: React.ReactNode[][]
+  } | null>(null)
   React.useEffect(() => {
-    setLines(null)
     if (text === undefined || language === null) return
     let live = true
     void loadHighlighter(language).then((highlighter) => {
-      if (live && highlighter) setLines(highlighter.highlight(text).lines)
+      if (live && highlighter) {
+        setResult({ text, language, lines: highlighter.highlight(text).lines })
+      }
     })
     return () => {
       live = false
     }
   }, [text, language])
-  return lines
+  // Lines of an earlier text or language never show.
+  if (result === null) return null
+  return result.text === text && result.language === language
+    ? result.lines
+    : null
 }
 
 function download(path: string, text: string) {
@@ -302,6 +311,7 @@ function TreeHandle({
       aria-valuemin={treeWidthMin}
       aria-valuemax={Math.max(size.max, treeWidthMin)}
       aria-valuenow={size.now}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a focusable separator with a value is the ARIA window splitter, and the arrow keys move it
       tabIndex={0}
       data-dragging={dragging ? "" : undefined}
       className={handleClass}

@@ -40,7 +40,7 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
-async function toError(response: Response): Promise<ApiRequestError> {
+export async function toError(response: Response): Promise<ApiRequestError> {
   const body = await readJson(response)
   if (isApiError(body)) {
     return new ApiRequestError(

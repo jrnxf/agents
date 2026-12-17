@@ -26,6 +26,10 @@ export const keys = {
   // time zone of the day groups.
   threads: (scope: string, query: FeedQuery, timeZone: string) =>
     ["runs", "feed", "threads", scope, query, timeZone] as const,
+  // The sections of the sidebar, and the pages of one section past its
+  // first rows. Under the feed prefix, so a changed run refreshes them.
+  sidebar: ["runs", "feed", "sidebar"] as const,
+  section: (section: string) => ["runs", "feed", "section", section] as const,
   // The skills of a repository (interactive session spec 5.4). Apart from
   // the run keys, so a refresh of a run does not read its list again: the
   // list of a run is fixed at the base commit of its chat.
@@ -33,6 +37,9 @@ export const keys = {
   runSkills: (id: string) => ["skills", "run", id] as const,
   // The repositories that the GitHub App reaches, with their network levels.
   repositories: ["repositories"] as const,
+  // The marks of the repositories that threads name (needs-you sidebar,
+  // issue 06). A `marks` frame of the live stream reads it again.
+  repositoryMarks: ["repository-marks"] as const,
   // The workflow warning of one repository (M4 6.15, S12).
   repositoryWorkflows: (name: string) =>
     ["repository-workflows", name] as const,

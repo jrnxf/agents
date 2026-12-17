@@ -45,7 +45,7 @@ import {
 } from "../runs/lifecycle"
 import { run, type Db, type Orm } from "./pool"
 import * as schema from "./schema"
-import { agentRunCounters, runEvents, runs, runSteps } from "./schema"
+import { agentRunCounters, runEvents, runs, runSteps, threads } from "./schema"
 
 import type {
   ApprovalEvent,
@@ -67,6 +67,7 @@ import type { PoolClient } from "pg"
 import type { z } from "zod"
 
 import type { AgentResult, Effort, ResultLevel } from "../define"
+import type { RunSubject } from "../define/triggers"
 
 export type TriggerKind =
   | "schedule"
@@ -124,6 +125,8 @@ export type NewRun = {
    * the start route sets it, after its check, and a retry keeps it.
    */
   handoffFrom?: string
+  /** What a webhook run is about, from the select of its agent. */
+  subject?: RunSubject
 }
 
 /**
@@ -482,10 +485,36 @@ export async function createRunIn(
         effort: newRun.effort ?? null,
         modelPickId: newRun.modelPickId ?? null,
         maxUsd: newRun.maxUsd ?? null,
+        subjectRepository: newRun.subject?.repository ?? null,
+        subjectBranch: newRun.subject?.branch ?? null,
+        subjectPullRequest: newRun.subject?.pullRequest ?? null,
       })
       .returning(),
   )
   if (!row) throw new Error("The insert of the run returned no row.")
+  // A new run of a thread is new information, so it ends a snooze
+  // (needs-you sidebar, decision 5). A follow-up joins the chain. A retry
+  // starts its own chain, so it ends the snooze of the thread it retries.
+  if (newRun.chain !== undefined) {
+    await run(
+      tx
+        .update(threads)
+        .set({ snoozedUntil: null })
+        .where(eq(threads.chain, newRun.chain)),
+    )
+  }
+  if (newRun.retryOf !== undefined) {
+    const retried = tx
+      .select({ chain: runs.chain })
+      .from(runs)
+      .where(eq(runs.id, newRun.retryOf))
+    await run(
+      tx
+        .update(threads)
+        .set({ snoozedUntil: null })
+        .where(inArray(threads.chain, retried)),
+    )
+  }
   if (newRun.fork !== undefined) {
     await appendEventsWith(tx, row.id, newRun.fork.events)
     for (const step of newRun.fork.steps) {
@@ -651,6 +680,16 @@ export async function moveRunIn(
       .returning(),
   )
   if (!updated) throw new RunNotFoundError(runId)
+  // A run that resumes after the owner answered is new work on the thread, so
+  // it ends a snooze, as a new run does (needs-you sidebar, decision 5).
+  if (next.state === "running" && from !== "running") {
+    await run(
+      tx
+        .update(threads)
+        .set({ snoozedUntil: null })
+        .where(eq(threads.chain, updated.chain)),
+    )
+  }
   return toRun(updated)
 }
 

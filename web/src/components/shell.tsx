@@ -5,7 +5,7 @@ import {
   useRouter,
   useRouterState,
 } from "@tanstack/react-router"
-import { BotIcon, SearchIcon } from "lucide-react"
+import { SearchIcon } from "lucide-react"
 import * as React from "react"
 import { flushSync } from "react-dom"
 
@@ -35,6 +35,7 @@ import { SidebarSheetContext } from "@/components/page"
 import {
   DashboardPanel,
   navRow,
+  OrderMenu,
   SwapRow,
   ThreadPanel,
 } from "@/components/sidebar-panels"
@@ -282,6 +283,7 @@ function Sidebar({
   onSwap,
   onSearch,
   onNavigate,
+  card = false,
   className,
 }: {
   view: SidebarView
@@ -292,6 +294,8 @@ function Sidebar({
   onSearch: () => void
   /** Runs after a click on a link. */
   onNavigate?: () => void
+  /** The hover card of the thread rows. The narrow sheet has none. */
+  card?: boolean
   className?: string
 }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
@@ -315,13 +319,12 @@ function Sidebar({
           onNavigate?.()
       }}
     >
-      <div className="flex h-14 shrink-0 items-center gap-2 pr-2 pl-4">
-        <span className="flex size-6 items-center justify-center rounded-md bg-primary text-primary-foreground">
-          <BotIcon className="size-4" />
-        </span>
-        <span className="text-sm font-semibold tracking-tight">agents</span>
-      </div>
-      <div className="shrink-0 px-2">
+      {/* One top row: Search, the order menu of the threads, and New
+          thread. No brand row. */}
+      <div
+        data-slot="sidebar-top"
+        className="flex shrink-0 items-center gap-1 px-2 pt-2"
+      >
         <button
           type="button"
           data-slot="search-row"
@@ -330,12 +333,33 @@ function Sidebar({
             onNavigate?.()
             onSearch()
           }}
-          className="mb-1.5 flex h-8 w-full items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:border-input dark:bg-input/30 dark:hover:bg-input/50"
+          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:bg-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:border-input dark:bg-input/30 dark:hover:bg-input/50"
         >
           <SearchIcon className="size-4" />
           Search
           <Kbd className="ml-auto">{menuChord.label}</Kbd>
         </button>
+        {/* The order menu of the threads hides in the Dashboard view. It
+            keeps its place, so Search does not change width at a swap. */}
+        <span
+          className={cn("contents", view !== "threads" && "*:invisible")}
+          inert={view !== "threads"}
+        >
+          <OrderMenu />
+        </span>
+        <Link
+          to={newThreadPage.to}
+          search={open.agent === undefined ? {} : { agent: open.agent }}
+          state={{ startFocus: true }}
+          data-slot="new-thread-row"
+          data-active={pathname === newThreadPage.to}
+          aria-label={newThreadPage.label}
+          aria-keyshortcuts="N"
+          title={`${newThreadPage.label} (N)`}
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-sidebar-accent data-[active=true]:text-foreground dark:hover:bg-muted/50 [&_svg]:size-4"
+        >
+          <newThreadPage.icon />
+        </Link>
       </div>
       {/* The two panels lie on top of each other and stay mounted, so a
           swap can move them (index.css). The one that is off is inert, so
@@ -349,9 +373,9 @@ function Sidebar({
           className="absolute inset-0 flex flex-col"
         >
           <ThreadPanel
-            pathname={pathname}
             activeThread={open.thread}
-            activeAgent={open.agent}
+            card={card}
+            onNavigate={onNavigate}
           />
         </div>
         {/* The sidebar background, so no thread shows through the
@@ -485,6 +509,7 @@ function ShellBody() {
             lastPages={sidebar.lastPages}
             onSwap={sidebar.swapTo}
             onSearch={openMenu}
+            card
             className="w-full"
           />
         </aside>
