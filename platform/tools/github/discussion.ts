@@ -9,6 +9,7 @@
 import { z } from "zod"
 
 import { GitHubError } from "../../github/error"
+import { fitDiff } from "./content"
 import { cutToFit, resultChars, startOf, type GitHubReader } from "./shared"
 
 import type { ReadPermission } from "../../github/app"
@@ -18,7 +19,7 @@ export const discussionLimits = {
   bodyChars: 10_000,
   /** The characters of one comment. */
   commentChars: 3_000,
-  /** The comments that one read asks GitHub for. */
+  /** The comments of one list that a result reads, the newest ones. */
   commentsPerRead: 100,
   /** The pull requests of a list, when the input gives no limit. */
   defaultPullRequests: 20,
@@ -28,6 +29,8 @@ export const discussionLimits = {
   filesPerPage: 100,
   /** The most pages of the files of a pull request that one read asks for. */
   maxFilePages: 30,
+  /** The files that GitHub lists for one pull request. */
+  githubFiles: 3_000,
 } as const
 
 const notSetUp =
@@ -38,7 +41,7 @@ const jsonSize = (value: unknown) => JSON.stringify(value).length
 // One GET, as parsed JSON. The error says the status only. No text of an error
 // answer goes on. `missing` says what a 404 can mean here, as a number can
 // belong to an issue or to a pull request.
-async function getJson<T>(
+async function getPage<T>(
   client: GitHubReader | undefined,
   repo: string,
   path: string,
@@ -46,7 +49,7 @@ async function getJson<T>(
   what: string,
   schema: z.ZodType<T>,
   missing?: string,
-): Promise<T> {
+): Promise<{ data: T; lastPage: number }> {
   if (!client) throw new Error(notSetUp)
   const response = await client.request(repo, path, { permission })
   if (!response.ok) {
@@ -64,13 +67,89 @@ async function getJson<T>(
   if (!answer.success) {
     throw new Error(`GitHub gave an answer that the tool cannot read: ${what}.`)
   }
-  return answer.data
+  return { data: answer.data, lastPage: lastPageOf(response.headers) }
+}
+
+// The number of the last page, from the Link header of GitHub. One page when
+// there is no such header.
+function lastPageOf(headers: Headers): number {
+  const last = /<([^>]*)>\s*;\s*rel="last"/.exec(headers.get("link") ?? "")
+  const page = last?.[1] ? /[?&]page=(\d+)/.exec(last[1])?.[1] : undefined
+  return page === undefined ? 1 : Math.max(1, Number(page))
+}
+
+async function getJson<T>(
+  client: GitHubReader | undefined,
+  repo: string,
+  path: string,
+  permission: ReadPermission,
+  what: string,
+  schema: z.ZodType<T>,
+  missing?: string,
+): Promise<T> {
+  const page = await getPage(
+    client,
+    repo,
+    path,
+    permission,
+    what,
+    schema,
+    missing,
+  )
+  return page.data
+}
+
+/**
+ * The newest comments of a list, oldest first: `commentsPerRead` at most, and
+ * how many the list holds. GitHub lists the oldest comment first, so the first
+ * page says where the last page is. `path` has no query.
+ */
+async function newestComments<T>(
+  client: GitHubReader | undefined,
+  repo: string,
+  path: string,
+  permission: ReadPermission,
+  what: string,
+  schema: z.ZodType<T[]>,
+  missing?: string,
+): Promise<{ items: T[]; total: number }> {
+  const perRead = discussionLimits.commentsPerRead
+  const pageOf = (page: number) =>
+    getPage(
+      client,
+      repo,
+      `${path}?per_page=${perRead}&page=${page}`,
+      permission,
+      what,
+      schema,
+      missing,
+    )
+  const first = await pageOf(1)
+  if (first.lastPage <= 1) {
+    return { items: first.data, total: first.data.length }
+  }
+  const last = await pageOf(first.lastPage)
+  let items = last.data
+  // A short last page holds fewer than the newest comments that a read gives.
+  if (items.length < perRead) {
+    const before =
+      first.lastPage === 2
+        ? first.data
+        : (await pageOf(first.lastPage - 1)).data
+    items = [...before, ...items]
+  }
+  return {
+    items: items.slice(-perRead),
+    total: (first.lastPage - 1) * perRead + last.data.length,
+  }
 }
 
 const person = z.object({ login: z.string() }).nullish()
 
 const commentAnswer = z.object({
   user: person,
+  // How the author relates to the repository: OWNER, MEMBER, CONTRIBUTOR, NONE.
+  author_association: z.string().nullish(),
   body: z.string().nullish(),
   created_at: z.string().nullish(),
 })
@@ -100,6 +179,7 @@ const reviewCommentAnswer = commentAnswer.extend({
 
 type Comment = {
   author: string | null
+  authorAssociation: string | null
   createdAt: string | null
   body: string
   [more: string]: unknown
@@ -114,6 +194,7 @@ function commentOf(
   const short = body.length > discussionLimits.commentChars
   return {
     author: answer.user?.login ?? null,
+    authorAssociation: answer.author_association ?? null,
     createdAt: answer.created_at ?? null,
     ...more,
     body: short ? `${startOf(body, discussionLimits.commentChars - 1)}…` : body,
@@ -147,8 +228,19 @@ const noteOf = (parts: (string | false | undefined)[]) => {
   return note === "" ? undefined : note
 }
 
+// The short result for a number that belongs to a pull request.
+const pullRequestNote = (number: number, title: string) =>
+  JSON.stringify({
+    number,
+    isPullRequest: true,
+    title,
+    note: `Number ${number} is a pull request, not an issue. Read it with repo.pull_request, repo.pull_request_comments and repo.pull_request_diff.`,
+  })
+
+const pullTitleAnswer = z.object({ title: z.string() })
+
 /**
- * One issue with its first comments, oldest first. A number that belongs to a
+ * One issue with its newest comments, oldest first. A number that belongs to a
  * pull request gives a short result that names the pull request tools.
  */
 export async function readIssue(
@@ -157,32 +249,42 @@ export async function readIssue(
   number: number,
 ): Promise<string> {
   const what = `issue ${number} of ${repo}`
-  const issue = await getJson(
+  const found = await getJson(
     client,
     repo,
     `issues/${number}`,
     "issues",
     what,
     issueAnswer,
-  )
-  if (issue.pull_request !== undefined) {
-    return JSON.stringify({
-      number: issue.number,
-      isPullRequest: true,
-      title: issue.title,
-      note: `Number ${number} is a pull request, not an issue. Read it with repo.pull_request, repo.pull_request_comments and repo.pull_request_diff.`,
-    })
+  ).catch(async (error: unknown) => {
+    // The token of the Issues read may get a 404 for a pull request. Try the
+    // pull request once, so the model learns what the number is.
+    if (!(error instanceof GitHubError) || error.status !== 404) throw error
+    const pull = await getJson(
+      client,
+      repo,
+      `pulls/${number}`,
+      "pull_requests",
+      `pull request ${number} of ${repo}`,
+      pullTitleAnswer,
+    ).catch(() => undefined)
+    if (!pull) throw error
+    return pull
+  })
+  if (!("state" in found) || found.pull_request !== undefined) {
+    return pullRequestNote(number, found.title)
   }
-  const answered = await getJson(
+  const issue = found
+  const { items: answered, total: counted } = await newestComments(
     client,
     repo,
-    `issues/${number}/comments?per_page=${discussionLimits.commentsPerRead}`,
+    `issues/${number}/comments`,
     "issues",
     `the comments of ${what}`,
     z.array(commentAnswer),
   )
   const comments = answered.map((comment) => commentOf(comment))
-  const total = Math.max(issue.comments ?? 0, comments.length)
+  const total = Math.max(issue.comments ?? 0, counted)
   const commentsCut = answered.some(
     (comment) => (comment.body ?? "").length > discussionLimits.commentChars,
   )
@@ -211,10 +313,8 @@ export async function readIssue(
       note: noteOf([
         bodyCut &&
           `The body is cut after ${body.length} of ${fullBody.length} characters.`,
-        leftOut > 0 &&
-          `The ${leftOut} oldest comments are left out, so the result fits ${resultChars} characters.`,
-        total > comments.length &&
-          `GitHub gave the first ${comments.length} of ${total} comments.`,
+        total > kept.length &&
+          `The issue has ${total} comments. The ${total - kept.length} oldest are left out${leftOut > 0 ? `, so the result fits ${resultChars} characters` : ""}.`,
         commentsCut &&
           `A comment over ${discussionLimits.commentChars} characters is cut.`,
       ]),
@@ -231,9 +331,15 @@ export async function readIssue(
   )
 }
 
+// The note on a list that has older comments than the result shows.
+const leftOf = (label: string, total: number, shown: { kept: Comment[] }) =>
+  total > shown.kept.length &&
+  `The ${label} list has ${total} comments. The ${total - shown.kept.length} oldest are left out.`
+
 /**
- * The conversation comments and the review comments of one pull request, each
- * list oldest first. A number that belongs to an issue gives a clear error.
+ * The newest conversation comments and review comments of one pull request,
+ * each list oldest first. A number that belongs to an issue gives a clear
+ * error.
  */
 export async function readPullRequestComments(
   client: GitHubReader | undefined,
@@ -241,27 +347,28 @@ export async function readPullRequestComments(
   number: number,
 ): Promise<string> {
   const what = `pull request ${number} of ${repo}`
-  const perRead = discussionLimits.commentsPerRead
   // The review comments first: GitHub answers 404 here to an issue number.
-  const review = await getJson(
+  const review = await newestComments(
     client,
     repo,
-    `pulls/${number}/comments?per_page=${perRead}`,
+    `pulls/${number}/comments`,
     "pull_requests",
     `the review comments of ${what}`,
     z.array(reviewCommentAnswer),
     `Number ${number} may be an issue: read it with repo.issue.`,
   )
-  const conversation = await getJson(
+  const conversation = await newestComments(
     client,
     repo,
-    `issues/${number}/comments?per_page=${perRead}`,
+    `issues/${number}/comments`,
     "pull_requests",
     `the comments of ${what}`,
     z.array(commentAnswer),
   )
-  const conversationComments = conversation.map((comment) => commentOf(comment))
-  const reviewComments = review.map((comment) =>
+  const conversationComments = conversation.items.map((comment) =>
+    commentOf(comment),
+  )
+  const reviewComments = review.items.map((comment) =>
     commentOf(comment, {
       path: comment.path ?? null,
       line: comment.line ?? comment.original_line ?? null,
@@ -269,33 +376,35 @@ export async function readPullRequestComments(
     }),
   )
 
-  const shortened = [...conversation, ...review].some(
+  const shortened = [...conversation.items, ...review.items].some(
     (comment) => (comment.body ?? "").length > discussionLimits.commentChars,
   )
   // Half of the room for each list, and what the shorter list leaves goes to
   // the longer one.
-  const half = Math.floor((resultChars - 800) / 2)
+  const half = Math.floor((resultChars - 1_200) / 2)
   const conversationRoom = Math.max(
     half,
-    resultChars - 800 - sizeOf(reviewComments),
+    resultChars - 1_200 - sizeOf(reviewComments),
   )
   const reviewRoom = Math.max(
     half,
-    resultChars - 800 - sizeOf(conversationComments),
+    resultChars - 1_200 - sizeOf(conversationComments),
   )
   const shownConversation = newestThatFit(
     conversationComments,
     conversationRoom,
   )
   const shownReview = newestThatFit(reviewComments, reviewRoom)
-  const leftOut = shownConversation.leftOut + shownReview.leftOut
+  const anyLeft =
+    conversation.total > shownConversation.kept.length ||
+    review.total > shownReview.kept.length
   return JSON.stringify({
     number,
     note: noteOf([
-      leftOut > 0 &&
-        `The ${leftOut} oldest comments are left out, so the result fits ${resultChars} characters.`,
-      (conversation.length >= perRead || review.length >= perRead) &&
-        `GitHub gave the first ${perRead} comments of a list, so a list can be longer.`,
+      leftOf("conversation", conversation.total, shownConversation),
+      leftOf("review", review.total, shownReview),
+      anyLeft &&
+        `A read gives the newest ${discussionLimits.commentsPerRead} comments of a list, and the result fits ${resultChars} characters.`,
       shortened &&
         `A comment over ${discussionLimits.commentChars} characters is cut.`,
     ]),
@@ -361,7 +470,9 @@ export async function listPullRequests(
         shown < all.length &&
           `The list is cut after the ${shown} newest of ${all.length} pull requests, so the result fits ${resultChars} characters.`,
         all.length === count &&
-          `The list holds ${count} pull requests, the newest first. There may be more: give a larger limit, up to ${discussionLimits.maxPullRequests}.`,
+          (count < discussionLimits.maxPullRequests
+            ? `The list holds ${count} pull requests, the newest first. There may be more: give a larger limit, up to ${discussionLimits.maxPullRequests}.`
+            : `The list holds the ${count} newest pull requests, the most that one read gives. There may be older ones: read one by its number with repo.pull_request.`),
       ]),
       pullRequests: all.slice(0, shown),
     })
@@ -381,26 +492,14 @@ const fileAnswer = z.object({
   patch: z.string().nullish(),
 })
 
-// One file of the diff, in the form of `git diff`.
-function fileDiff(file: z.output<typeof fileAnswer>): string {
-  const before = file.previous_filename ?? file.filename
-  const from = file.status === "added" ? "/dev/null" : `a/${before}`
-  const to = file.status === "removed" ? "/dev/null" : `b/${file.filename}`
-  const head = `diff --git a/${before} b/${file.filename}\n--- ${from}\n+++ ${to}\n`
-  return (
-    head +
-    (file.patch == null
-      ? "[no patch: the file is binary, or GitHub finds its patch too large]\n"
-      : `${file.patch}\n`)
-  )
-}
-
-const diffMark = "\n[diff cut]\n"
+const changedFilesAnswer = z.object({ changed_files: z.int().nullish() })
 
 /**
- * The diff of one pull request as text, from the patches of its files. It is
- * cut to `resultChars`, and the note and the mark `[diff cut]` say so. A number
- * that belongs to an issue gives a clear error.
+ * The diff of one pull request: the name of each changed file, and the patches
+ * in the room that is left, each file with a fair share of it. So one large
+ * file, such as a lockfile, cannot hide the others. The note says how many files
+ * changed and what the cut left out. A number that belongs to an issue gives a
+ * clear error.
  */
 export async function readPullRequestDiff(
   client: GitHubReader | undefined,
@@ -408,37 +507,52 @@ export async function readPullRequestDiff(
   number: number,
 ): Promise<string> {
   const what = `pull request ${number} of ${repo}`
-  const parts: string[] = []
-  let length = 0
-  let more = false
+  const missing = `Number ${number} may be an issue: read it with repo.issue.`
+  const { changed_files: changed } = await getJson(
+    client,
+    repo,
+    `pulls/${number}`,
+    "pull_requests",
+    what,
+    changedFilesAnswer,
+    missing,
+  )
+  const files: z.output<typeof fileAnswer>[] = []
+  let names = 0
   for (let page = 1; page <= discussionLimits.maxFilePages; page++) {
-    const files = await getJson(
+    const answered = await getJson(
       client,
       repo,
       `pulls/${number}/files?per_page=${discussionLimits.filesPerPage}&page=${page}`,
       "pull_requests",
       `the files of ${what}`,
       z.array(fileAnswer),
-      `Number ${number} may be an issue: read it with repo.issue.`,
+      missing,
     )
-    for (const file of files) {
-      const part = fileDiff(file)
-      parts.push(part)
-      length += part.length
-    }
-    more = files.length === discussionLimits.filesPerPage
-    // The next page cannot show more than this result holds.
-    if (!more || length > resultChars) break
-  }
-  const diff = parts.join("")
-  const make = (part: string) => {
-    const cut = part !== diff || more
-    return {
-      note: cut
-        ? `The diff is cut after ${part.length} characters${more ? "" : ` of ${diff.length}`}, so the result fits ${resultChars} characters.`
-        : undefined,
-      diff: cut ? part + diffMark : part,
+    files.push(...answered)
+    names += answered.reduce((sum, file) => sum + file.filename.length + 60, 0)
+    // The next page cannot add a name that fits in this result.
+    if (
+      answered.length < discussionLimits.filesPerPage ||
+      names > resultChars
+    ) {
+      break
     }
   }
-  return JSON.stringify(cutToFit(diff, { keep: startOf, make, size: jsonSize }))
+  const { note, files: shown } = fitDiff(
+    [],
+    0,
+    files,
+    discussionLimits.githubFiles,
+  )
+  const total = Math.max(changed ?? 0, files.length)
+  return JSON.stringify({
+    note: noteOf([
+      total > shown.length &&
+        `The pull request changes ${total} files. The result lists ${shown.length}.`,
+      note,
+    ]),
+    changedFiles: total,
+    files: shown,
+  })
 }

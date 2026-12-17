@@ -381,7 +381,12 @@ const startThatFits = (text: string, room: number) =>
 // first in the room, then the name of each file, then the patches. Each patch
 // gets an equal share, and what a small patch leaves goes to the larger ones, so
 // one large patch cannot hide the others.
-function fitDiff(allCommits: Commit[], total: number, allFiles: File[]) {
+export function fitDiff(
+  allCommits: Commit[],
+  total: number,
+  allFiles: File[],
+  fileLimit: number = githubFileLimit,
+) {
   const { messageChars, commitsChars } = contentLimits
   // The room of the note and of the names of the result.
   let room = resultChars - 600
@@ -457,8 +462,8 @@ function fitDiff(allCommits: Commit[], total: number, allFiles: File[]) {
     cuts.length > 0 && `Not all is in this result (${cuts.join(", ")}).`,
     total > allCommits.length &&
       `GitHub gave ${allCommits.length} of the ${total} commits. The newest commit is one of them.`,
-    allFiles.length >= githubFileLimit &&
-      `GitHub lists ${githubFileLimit} files at most here, so files can be missing.`,
+    allFiles.length >= fileLimit &&
+      `GitHub lists ${fileLimit} files at most here, so files can be missing.`,
   ].filter(Boolean)
   return {
     note: notes.length > 0 ? notes.join(" ") : undefined,

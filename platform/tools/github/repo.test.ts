@@ -217,16 +217,19 @@ test("repo.fetch_ref refuses the head of a pull request from a fork, and fetches
   expect(fetched).toEqual([])
 })
 
-// Bug: a pull request with a large diff makes a result that the model gets as
-// nothing, or a cut with no note, so the model reads half a diff as the whole.
-test("repo.pull_request_diff cuts a large diff to the result cap and says so", async () => {
-  const patch = `@@ -1 +1 @@\n${'-"quoted"\\\n+line\n'.repeat(3_000)}`
+// Bug: one large first file (a lockfile) takes the whole result, so the model
+// reads a diff of one file and does not see that the others exist.
+test("repo.pull_request_diff lists every file, and a large patch cannot hide the others", async () => {
+  const lockfile = `@@ -1 +1 @@\n${'-"quoted"\\\n+line\n'.repeat(5_000)}`
+  const small = "@@ -1 +1 @@\n-old\n+new"
+  github.route("pulls/:number", () => Response.json({ changed_files: 3 }))
   github.route("pulls/:number/files", ({ query }) =>
     Response.json(
       query.get("page") === "1"
         ? [
-            { filename: "src/big.ts", status: "modified", patch },
-            { filename: "src/more.ts", status: "modified", patch },
+            { filename: "bun.lock", status: "modified", patch: lockfile },
+            { filename: "src/cart.ts", status: "modified", patch: small },
+            { filename: "src/logo.png", status: "added" },
           ]
         : [],
     ),
@@ -238,24 +241,87 @@ test("repo.pull_request_diff cuts a large diff to the result cap and says so", a
     { number: 7 },
   )
 
-  const result = JSON.parse(text) as { note?: string; diff: string }
+  const result = JSON.parse(text) as {
+    note?: string
+    changedFiles: number
+    files: { path: string; patch?: string }[]
+  }
   expect(isError).toBe(false)
   expect(text.length).toBeLessThanOrEqual(resultChars)
-  expect(result.note).toContain("cut")
-  expect(result.diff).toContain("[diff cut]")
-  expect(result.diff).toContain("diff --git a/src/big.ts b/src/big.ts")
+  expect(result.changedFiles).toBe(3)
+  expect(result.files.map((file) => file.path)).toEqual([
+    "bun.lock",
+    "src/cart.ts",
+    "src/logo.png",
+  ])
+  expect(result.files[0]?.patch).toEndWith("[patch cut]")
+  expect(result.files[1]?.patch).toBe(small)
+  expect(result.note).toContain("patches cut: 1")
+})
+
+// Bug: a long thread shows its oldest comments and never the newest, so the
+// model answers a question that the thread already settled.
+test("repo.issue reads the newest comments of a long thread and says how many are left out", async () => {
+  const page = (number: number, size: number) =>
+    Array.from({ length: size }, (_, index) => ({
+      user: { login: "someone" },
+      author_association: number === 3 ? "OWNER" : "NONE",
+      body: `comment ${(number - 1) * 100 + index + 1}`,
+    }))
+  github.route("issues/:number", ({ params }) =>
+    Response.json({
+      number: Number(params.number),
+      title: "Long thread",
+      state: "open",
+      comments: 250,
+    }),
+  )
+  github.route("issues/:number/comments", ({ query }) => {
+    const number = Number(query.get("page") ?? "1")
+    return Response.json(page(number, number === 3 ? 50 : 100), {
+      headers: {
+        link: '<https://api.example.com/repositories/1/issues/7/comments?per_page=100&page=2>; rel="next", <https://api.example.com/repositories/1/issues/7/comments?per_page=100&page=3>; rel="last"',
+      },
+    })
+  })
+  const client = createGitHubClient(app, { apiUrl: github.url })
+
+  const { text, isError } = await call(
+    createRepoIssueTool({ client: () => client }),
+    { number: 7 },
+  )
+
+  const result = JSON.parse(text) as {
+    note?: string
+    comments: { body: string; authorAssociation: string | null }[]
+  }
+  expect(isError).toBe(false)
+  expect(result.comments.at(-1)?.body).toBe("comment 250")
+  expect(result.comments.at(-1)?.authorAssociation).toBe("OWNER")
+  expect(result.comments).toHaveLength(100)
+  expect(result.comments[0]?.body).toBe("comment 151")
+  expect(result.note).toContain("250 comments")
+  expect(result.note).toContain("150 oldest")
 })
 
 // Bug: a model that reads an issue number as a pull request, or the reverse,
 // gets a crash or an empty answer, and tells the owner that the thread is empty.
 test("an issue number that is a pull request, and a pull request number that is an issue, give a clear answer", async () => {
   github.route("issues/:number", ({ params }) =>
-    Response.json({
-      number: Number(params.number),
-      title: "Add a cart",
-      state: "open",
-      ...(params.number === "7" ? { pull_request: { url: "x" } } : {}),
-    }),
+    params.number === "8"
+      ? // The token of the Issues read gets a 404 for a pull request.
+        new Response(null, { status: 404 })
+      : Response.json({
+          number: Number(params.number),
+          title: "Add a cart",
+          state: "open",
+          ...(params.number === "7" ? { pull_request: { url: "x" } } : {}),
+        }),
+  )
+  github.route("pulls/:number", ({ params }) =>
+    params.number === "8"
+      ? Response.json({ number: 8, title: "Add a cart too" })
+      : new Response(null, { status: 404 }),
   )
   github.route("issues/:number/comments", () => Response.json([]))
   github.route(
@@ -267,6 +333,9 @@ test("an issue number that is a pull request, and a pull request number that is 
   const issue = await call(createRepoIssueTool({ client: () => client }), {
     number: 7,
   })
+  const hidden = await call(createRepoIssueTool({ client: () => client }), {
+    number: 8,
+  })
   const comments = await call(
     createRepoPullRequestCommentsTool({ client: () => client }),
     { number: 9 },
@@ -275,6 +344,8 @@ test("an issue number that is a pull request, and a pull request number that is 
   expect(issue.isError).toBe(false)
   expect(issue.text).toContain("is a pull request")
   expect(issue.text).toContain("repo.pull_request_comments")
+  expect(hidden.isError).toBe(false)
+  expect(hidden.text).toContain("is a pull request")
   expect(comments.isError).toBe(true)
   expect(comments.text).toContain("repo.issue")
 })

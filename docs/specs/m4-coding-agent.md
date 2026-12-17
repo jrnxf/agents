@@ -960,10 +960,10 @@ The sandbox holds no GitHub credential (G3), and it must keep none. A task such 
 | `repo.checks` | A pull request number or a commit SHA | The check runs of that head commit, the failed ones first, with the failed jobs of GitHub Actions and their ids. It builds on the code of `github.suite`, which takes a suite id | Checks: read, Actions: read |
 | `repo.job_log` | A job id | The log of one CI job, as `github.job_log` gives it | Actions: read |
 | `repo.fetch_ref` | A branch name or a pull request number | The commit of that ref, which is now in the clone as `origin/<branch>` or `origin/pr/<number>` | Contents: read for the fetch. Pull requests: read for the fork check |
-| `repo.issue` | A number | The issue with its title, state, labels, body and its first 100 comments. A number of a pull request gives a note that names the pull request tools | Issues: read |
-| `repo.pull_request_comments` | A number | The conversation comments and the review comments (with file and line) of a pull request, 100 of each list at most. A number of an issue gives an error that names `repo.issue` | Pull requests: read |
+| `repo.issue` | A number | The issue with its title, state, labels, body and its newest 100 comments, each with its author association. A number of a pull request gives a note that names the pull request tools | Issues: read |
+| `repo.pull_request_comments` | A number | The conversation comments and the review comments (with file and line) of a pull request, the newest 100 of each list at most, each with its author association. The note says how many older comments are left out. A number of an issue gives an error that names `repo.issue` | Pull requests: read |
 | `repo.pull_requests` | `state` (`open` default, `closed` or `all`), `limit` (default 20, at most 50) | The newest pull requests: number, title, state, author, branches, labels | Pull requests: read |
-| `repo.pull_request_diff` | A number | The patches of the files of a pull request as text in the form of `git diff`, cut to the size of one result, with a note and the mark `[diff cut]`. A binary file or a file that GitHub finds too large has no patch | Pull requests: read |
+| `repo.pull_request_diff` | A number | The name, status and patch of each changed file of a pull request, with the number of changed files. The patches are cut to the size of one result, each file with a fair share, so one large file cannot hide the others. The note says what the cut left out. A binary file or a file that GitHub finds too large has no patch | Pull requests: read |
 
 The rules:
 
