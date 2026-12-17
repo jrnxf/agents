@@ -167,17 +167,57 @@ export function createTitler(deps: TitlerDeps): Titler {
 
   /**
    * One call and its write. Throws TitleCallError for a failed call. Null
-   * when no thread has the chain or there is no text.
+   * when no thread has the chain or there is no text. With `premarked`, the
+   * caller marked the chain pending before its first await, so the row
+   * never shows the template first. The mark ends with the call, or at once
+   * when no call runs.
    */
   async function title(
     chain: string,
     source: CallSource,
     result: { text: string; followUp: string },
+    options: {
+      force: boolean
+      pending: boolean
+      premarked?: boolean
+      runId?: string
+    },
+  ): Promise<string | null> {
+    let marked = options.premarked === true
+    const unmark = () => {
+      if (!marked) return
+      marked = false
+      markPending(chain, false)
+    }
+    try {
+      return await call(chain, source, result, options, {
+        mark: () => {
+          if (marked) return
+          marked = true
+          markPending(chain, true)
+        },
+        unmark,
+        marked: () => marked,
+      })
+    } finally {
+      unmark()
+    }
+  }
+
+  async function call(
+    chain: string,
+    source: CallSource,
+    result: { text: string; followUp: string },
     options: { force: boolean; pending: boolean; runId?: string },
+    mark: { mark: () => void; unmark: () => void; marked: () => boolean },
   ): Promise<string | null> {
     const subject = await readTitleSubject(deps.db, chain)
     if (subject === null) return null
     if (subject.source === "owner" && !options.force) return null
+    // A start title shows a skeleton only over a template title.
+    const pending =
+      options.pending && (options.force || subject.source === "template")
+    if (!pending) mark.unmark()
     // A title spends from the agent's budget, so it waits as its runs do.
     if (
       deps.mayCall !== undefined &&
@@ -188,9 +228,6 @@ export function createTitler(deps: TitlerDeps): Titler {
       }
       return null
     }
-    // A start title shows a skeleton only over a template title.
-    const pending =
-      options.pending && (options.force || subject.source === "template")
     const task = [inputText(subject.input), result.followUp]
       .filter((part) => part !== "")
       .join("\n")
@@ -210,9 +247,9 @@ export function createTitler(deps: TitlerDeps): Titler {
     })
     let usd = 0
     let ok = false
-    if (pending) markPending(chain, true)
+    if (pending) mark.mark()
     const prompt = titlePrompt(task, result.text.slice(0, textLimit))
-    const call = deps.call({
+    const reply = deps.call({
       model,
       pool: subject.pool,
       prompt,
@@ -220,25 +257,27 @@ export function createTitler(deps: TitlerDeps): Titler {
       signal: controller.signal,
     })
     try {
-      const reply = await Promise.race([call, timeout])
-      usd = reply.usd
-      const text = checkTitle(reply.output)
+      const answer = await Promise.race([reply, timeout])
+      usd = answer.usd
+      const text = checkTitle(answer.output)
       ok = true
-      await writeCallTitle(deps.db, {
+      const written = await writeCallTitle(deps.db, {
         chain,
         title: text,
         source,
         startedAt,
         force: options.force,
       })
-      return text
+      if (written) return text
+      // A rename that started later won. Answer with the title that stays.
+      return (await readTitleSubject(deps.db, chain))?.title ?? text
     } catch (error) {
       if (error instanceof TitleCallError) throw error
       const message = error instanceof Error ? error.message : String(error)
       throw new TitleCallError(message.split("\n")[0] ?? "unknown error")
     } finally {
       clearTimeout(timer)
-      if (pending) markPending(chain, false)
+      if (mark.marked()) mark.unmark()
       else publishThreadChange(chain)
       const store = async (cost: number) =>
         insertTitleCall(deps.db, {
@@ -256,7 +295,7 @@ export function createTitler(deps: TitlerDeps): Titler {
         })
       // A call past the limit still spent. Its cost comes from its late
       // reply, else from an estimate, off the path of the answer.
-      if (timedOut) void track(lateCost(call, prompt).then(store))
+      if (timedOut) void track(lateCost(reply, prompt).then(store))
       else await store(usd)
     }
   }
@@ -299,10 +338,14 @@ export function createTitler(deps: TitlerDeps): Titler {
     pending: boolean,
   ): void {
     const chain = run.chain
+    // The mark comes before the first await, so the first read of the new
+    // thread already shows the skeleton.
+    if (pending) markPending(chain, true)
     void track(
       title(chain, source, result, {
         force: false,
         pending,
+        premarked: pending,
         runId: run.id,
       }).catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error)
