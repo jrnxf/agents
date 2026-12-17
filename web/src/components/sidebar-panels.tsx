@@ -1,10 +1,14 @@
 import { useInfiniteQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
+  ChevronDownIcon,
+  ChevronUpIcon,
   CircleAlertIcon,
   CircleHelpIcon,
   CornerUpRightIcon,
+  EllipsisIcon,
   LayoutDashboardIcon,
+  ListFilterIcon,
   MessagesSquareIcon,
 } from "lucide-react"
 import * as React from "react"
@@ -15,12 +19,19 @@ import {
   type FeedQuery,
   type ThreadItem,
 } from "@/api/feed-view"
-import { needsYouFeed, threadFeedQuery } from "@/api/queries"
+import { needsYouFeed, threadFeedQuery, useDismissNeeds } from "@/api/queries"
 import {
+  defaultNeedsYouDisplay,
   needAge,
+  needsYouOrders,
+  needsYouView,
   needWords,
+  toNeedsYouDisplay,
   whereLine,
   type NeedKind,
+  type NeedsYouDisplay,
+  type NeedsYouOrder,
+  type NeedsYouStack,
 } from "@/api/sidebar-view"
 import { runStatusOf, type Agent } from "@/api/view"
 import { AgentTag } from "@/components/agent-tag"
@@ -28,9 +39,22 @@ import { sidebarScreens, type SidebarView } from "@/components/nav"
 import { SectionLabel } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { StatusIcon } from "@/components/run/status"
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { UsageNavLink } from "@/components/usage-ring"
 import { useMinute } from "@/hooks/use-minute"
+import { recall, remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
 import type { ApiLiveRun, ApiThreadNeed } from "@platform/http/api-types"
@@ -158,25 +182,32 @@ const needTones: Record<NeedKind, string> = {
  * A row of a thread that needs the owner, in two quiet lines. The first
  * says where: the mark, the repository and its pull request or branch in
  * grey, then the state word with its icon and its age. The second is the
- * title. Six rows of 50px each.
+ * title, with the count of a stack. Six rows of 50px each.
+ *
+ * A stack is the repeats of one place and state. It opens its newest
+ * thread, and its menu dismisses every thread of it.
  */
 function NeedsYouRow({
-  item,
-  need,
-  active,
+  stack,
+  activeThread,
   minute,
 }: {
-  item: ThreadItem
-  need: ApiThreadNeed
-  active: boolean
+  stack: NeedsYouStack<GroupEntry>
+  activeThread: string | undefined
   minute: number
 }) {
+  const { item, need } = stack.lead
+  const count = stack.entries.length
+  const active = stack.entries.some((entry) => entry.key === activeThread)
   const where = whereLine(item.where)
+  // An answer is never dismissed: the owner answers it on its page.
+  const menu = count > 1 && need.kind !== "answer"
   return (
     <div
       data-needs-you={need.kind}
+      data-count={count}
       data-active={active}
-      className="rounded-md hover:bg-sidebar-accent has-[a:focus-visible]:bg-sidebar-accent data-[active=true]:bg-sidebar-accent"
+      className="group/row relative rounded-md hover:bg-sidebar-accent has-[:focus-visible]:bg-sidebar-accent has-[[data-popup-open]]:bg-sidebar-accent data-[active=true]:bg-sidebar-accent"
     >
       <Link
         to="/threads/$threadId"
@@ -200,21 +231,152 @@ function NeedsYouRow({
             className={cn(
               "ml-auto flex shrink-0 items-center gap-1 meta-size num [&_svg]:size-3",
               needTones[need.kind],
+              // The menu button takes the place of the state. A touch screen
+              // has no hover, so there the state makes room for the button.
+              menu &&
+                "[@media(hover:hover)]:group-hover/row:invisible [@media(hover:hover)]:group-has-[:focus-visible]/row:invisible [@media(hover:hover)]:group-has-[[data-popup-open]]/row:invisible [@media(hover:none)]:mr-7",
             )}
           >
             {needIcons[need.kind]}
             {needWords[need.kind]} {needAge(need.since, minute)}
           </span>
         </span>
-        <span className="flex h-5 min-w-0 items-center">
-          <span className="min-w-0 flex-1 truncate">{item.title}</span>
+        <span className="flex h-5 min-w-0 items-center gap-1.5">
+          <span className="min-w-0 truncate">{item.title}</span>
+          {count > 1 && (
+            <span
+              data-slot="needs-you-count"
+              title={`${count} threads`}
+              className="inline-flex h-4 shrink-0 items-center rounded-sm bg-foreground/7 px-1 meta-size font-normal text-muted-foreground num"
+            >
+              {count}
+            </span>
+          )}
         </span>
       </Link>
+      {menu && <StackMenu stack={stack} />}
     </div>
   )
 }
 
-type GroupEntry = { item: ThreadItem; need: ApiThreadNeed }
+/**
+ * The menu of a stack: "Dismiss all N" does the write of each thread. The
+ * row menu of every row (spec 4.5) takes this place later.
+ */
+function StackMenu({ stack }: { stack: NeedsYouStack<GroupEntry> }) {
+  const dismiss = useDismissNeeds()
+  const count = stack.entries.length
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            aria-label="Thread actions"
+            className="absolute top-0.5 right-1.5 hidden size-6 items-center justify-center rounded-md text-muted-foreground outline-none group-hover/row:inline-flex group-has-[:focus-visible]/row:inline-flex hover:bg-foreground/7 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:inline-flex data-popup-open:bg-foreground/7 data-popup-open:text-foreground [&_svg]:size-4 [@media(hover:none)]:inline-flex"
+          />
+        }
+      >
+        <EllipsisIcon />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto min-w-40">
+        <DropdownMenuItem
+          disabled={dismiss.isPending}
+          onClick={() =>
+            dismiss.mutate(
+              stack.entries.map(({ item, need }) => ({
+                chain: item.key,
+                need,
+              })),
+            )
+          }
+        >
+          Dismiss all {count}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+const displayKey = "agents.needs-you.display"
+
+let display = toNeedsYouDisplay(recall(displayKey) ?? defaultNeedsYouDisplay)
+const displayListeners = new Set<() => void>()
+
+/**
+ * How the owner orders and stacks the needs-you rows. One value for the
+ * page, so the desktop sidebar and the sheet agree, kept in the browser.
+ */
+export function useNeedsYouDisplay(): [
+  NeedsYouDisplay,
+  (change: Partial<NeedsYouDisplay>) => void,
+] {
+  const value = React.useSyncExternalStore(
+    (listener) => {
+      displayListeners.add(listener)
+      return () => displayListeners.delete(listener)
+    },
+    () => display,
+  )
+  const set = React.useCallback((change: Partial<NeedsYouDisplay>) => {
+    display = { ...display, ...change }
+    remember(displayKey, display)
+    for (const listener of displayListeners) listener()
+  }, [])
+  return [value, set]
+}
+
+/** The order menu of the needs-you rows, in the top row of the sidebar. */
+export function OrderMenu() {
+  const [shown, set] = useNeedsYouDisplay()
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            data-slot="order-menu"
+            aria-label="Order the threads"
+            title="Order the threads"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-muted data-popup-open:text-foreground dark:hover:bg-muted/50 dark:data-popup-open:bg-muted/50 [&_svg]:size-4"
+          />
+        }
+      >
+        <ListFilterIcon />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto min-w-44">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Order by</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={shown.order}
+            onValueChange={(order: NeedsYouOrder) => set({ order })}
+          >
+            {needsYouOrders.map((option) => (
+              <DropdownMenuRadioItem key={option.value} value={option.value}>
+                {option.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuCheckboxItem
+          checked={shown.stack}
+          onCheckedChange={(stack) => set({ stack })}
+        >
+          Stack repeats
+        </DropdownMenuCheckboxItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+type GroupEntry = {
+  key: string
+  agent: string
+  where: ThreadItem["where"]
+  item: ThreadItem
+  need: ApiThreadNeed
+}
 
 /**
  * The group as it shows. Opening a failed thread marks it seen, so it leaves
@@ -276,11 +438,27 @@ export function ThreadPanel({
   const group = React.useMemo(
     () =>
       toItems(needsYou.data).flatMap((item) =>
-        item.need === null ? [] : [{ item, need: item.need }],
+        item.need === null
+          ? []
+          : [
+              {
+                key: item.key,
+                agent: item.agent,
+                where: item.where,
+                item,
+                need: item.need,
+              },
+            ],
       ),
     [needsYou.data, toItems],
   )
   const shown = useKeptFailedRow(group, activeThread)
+  const [display] = useNeedsYouDisplay()
+  const [open, setOpen] = React.useState(false)
+  const view = React.useMemo(
+    () => needsYouView(shown, display, open),
+    [shown, display, open],
+  )
   const threads = React.useMemo(() => {
     const inGroup = new Set(shown.map(({ item }) => item.key))
     return toItems(feed.data).filter((item) => !inGroup.has(item.key))
@@ -313,15 +491,30 @@ export function ThreadPanel({
             data-slot="needs-you"
             className="mb-2 flex shrink-0 flex-col gap-0.5"
           >
-            {shown.map(({ item, need }) => (
+            {view.shown.map((stack) => (
               <NeedsYouRow
-                key={item.key}
-                item={item}
-                need={need}
-                active={activeThread === item.key}
+                key={stack.key}
+                stack={stack}
+                activeThread={activeThread}
                 minute={minute}
               />
             ))}
+            {view.more > 0 && (
+              <button
+                type="button"
+                data-slot="needs-you-more"
+                aria-expanded={open}
+                onClick={() => setOpen((was) => !was)}
+                className={cn(navRow, "h-7 text-muted-foreground")}
+              >
+                {open ? (
+                  <ChevronUpIcon className="size-4" />
+                ) : (
+                  <ChevronDownIcon className="size-4" />
+                )}
+                {open ? "Show fewer" : `Show ${view.more} more`}
+              </button>
+            )}
           </section>
         )}
         {feed.isError && feed.data === undefined && (
@@ -362,7 +555,10 @@ export function DashboardPanel({
 }) {
   return (
     <>
-      <nav aria-label="Screens" className="flex shrink-0 flex-col gap-0.5 px-2">
+      <nav
+        aria-label="Screens"
+        className="mt-3 flex shrink-0 flex-col gap-0.5 px-2"
+      >
         {sidebarScreens.map((screen) =>
           screen.id === "usage" ? (
             // The Usage row has its ring and its details on hover.

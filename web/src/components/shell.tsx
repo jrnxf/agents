@@ -35,6 +35,7 @@ import { SidebarSheetContext } from "@/components/page"
 import {
   DashboardPanel,
   navRow,
+  OrderMenu,
   SwapRow,
   ThreadPanel,
 } from "@/components/sidebar-panels"
@@ -315,8 +316,8 @@ function Sidebar({
           onNavigate?.()
       }}
     >
-      {/* One top row: Search, the place of the order menu of the threads,
-          and New thread. No brand row. */}
+      {/* One top row: Search, the order menu of the threads, and New
+          thread. No brand row. */}
       <div
         data-slot="sidebar-top"
         className="flex shrink-0 items-center gap-1 px-2 pt-2"
@@ -335,8 +336,14 @@ function Sidebar({
           Search
           <Kbd className="ml-auto">{menuChord.label}</Kbd>
         </button>
-        {/* The order menu of the threads goes here, before New thread. It
-            hides in the Dashboard view. */}
+        {/* The order menu of the threads hides in the Dashboard view. It
+            keeps its place, so Search does not change width at a swap. */}
+        <span
+          className={cn("contents", view !== "threads" && "*:invisible")}
+          inert={view !== "threads"}
+        >
+          <OrderMenu />
+        </span>
         <Link
           to={newThreadPage.to}
           search={open.agent === undefined ? {} : { agent: open.agent }}
