@@ -402,7 +402,11 @@ function reminderMarker(reminder: ApiRunReminder): TranscriptItem {
 
 /** The turns of the run, with the steps that stay a line of their own. */
 export function runTurns(input: TranscriptInput): Turn[] {
-  const { run, view, now } = input
+  const { run, now } = input
+  // The first turn starts where the run does. Count it from the row, as the
+  // header does, so a reply keeps its work time when the page shows its run
+  // as an earlier run of a chat (`chatParts`), not as the run of the screen.
+  const view = fromRowStart(run, input.view)
   const state = runStateOf(run, view)
   const failedStep = state === "failed" ? run.failedStep : null
   // The turns are the model calls of the main model. A step of a subagent
