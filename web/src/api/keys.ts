@@ -26,6 +26,10 @@ export const keys = {
   // time zone of the day groups.
   threads: (scope: string, query: FeedQuery, timeZone: string) =>
     ["runs", "feed", "threads", scope, query, timeZone] as const,
+  // The sections of the sidebar, and the pages of one section past its
+  // first rows. Under the feed prefix, so a changed run refreshes them.
+  sidebar: ["runs", "feed", "sidebar"] as const,
+  section: (section: string) => ["runs", "feed", "section", section] as const,
   // The skills of a repository (interactive session spec 5.4). Apart from
   // the run keys, so a refresh of a run does not read its list again: the
   // list of a run is fixed at the base commit of its chat.

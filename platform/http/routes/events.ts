@@ -15,6 +15,7 @@ import {
   type RunRecord,
 } from "../../db/runs"
 import { threadOfRun } from "../../db/threads"
+import { subscribeThreadChanges } from "../../threads/changes"
 import {
   subscribeTicketChanges,
   type TicketChangeKind,
@@ -340,6 +341,15 @@ function streamLive(
     }),
   )
 
+  // A thread write after the snapshot. One frame per chain is enough.
+  const threadsBuffered = new Set<string>()
+  stream.onClose(
+    subscribeThreadChanges((chain) => {
+      if (following) send({ type: "thread", chain })
+      else threadsBuffered.add(chain)
+    }),
+  )
+
   const credentials = credentialFrames(deps, send)
   if (credentials !== null) stream.onClose(credentials.stop)
 
@@ -356,6 +366,8 @@ function streamLive(
     for (const notice of buffered.splice(0)) handle(notice)
     for (const change of ticketsBuffered) send({ type: "tickets", change })
     ticketsBuffered.clear()
+    for (const chain of threadsBuffered) send({ type: "thread", chain })
+    threadsBuffered.clear()
   })()
 }
 

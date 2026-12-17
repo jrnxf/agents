@@ -331,6 +331,12 @@
   font-size: 0.6875rem;
 }
 
+/* The slow turn of the dashed ring of a Working row in the sidebar: one
+   turn in 4s, so a list of live threads does not buzz. */
+@utility animate-spin-slow {
+  animation: spin 4s linear infinite;
+}
+
 /* Fades both scroll axes of one element. shadcn's scroll-fade-x and
    scroll-fade-y each set mask-image and animation, so on one element only
    one of them takes effect. This utility sets both gradients as two mask

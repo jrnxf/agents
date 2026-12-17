@@ -342,6 +342,9 @@ export function reduceLiveRuns(
     case "tickets":
       // No run changed. The hook refreshes the tickets.
       return runs
+    case "thread":
+      // A snooze or a settle. No run changed. The hook reads the sidebar.
+      return runs
     case "workspace":
       // An ended run, so it is not in the list. The hook reads it again.
       return runs
@@ -359,6 +362,7 @@ const liveFrames = {
   run: true,
   step: true,
   tickets: true,
+  thread: true,
   workspace: true,
   credentials: true,
 } as const satisfies Record<ApiLiveFrame["type"], true>
@@ -454,6 +458,8 @@ export function useLiveRuns(
         }
         // A write of the ticket loop: the Tickets card reads its lists again.
         if (frame.type === "tickets") void refresh(client, keys.tickets)
+        // A snooze or a settle in any tab: the thread lists read again.
+        if (frame.type === "thread") void refresh(client, keys.allFeeds)
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"
       },

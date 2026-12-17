@@ -172,6 +172,16 @@ export const threadViews = pgTable("thread_views", {
   seenAt: timestamp("seen_at", { withTimezone: true, mode: "date" }).notNull(),
 })
 
+// What the owner set on a thread: the end of a snooze (migration 0075). A
+// row exists only after the first write.
+export const threads = pgTable("threads", {
+  chain: uuid("chain").primaryKey(),
+  snoozedUntil: timestamp("snoozed_until", {
+    withTimezone: true,
+    mode: "date",
+  }),
+})
+
 // The state of each pull request that a thread names, from the last GitHub
 // read (migration 0053), and when it merged or closed (migration 0068).
 export const pullRequestStates = pgTable(

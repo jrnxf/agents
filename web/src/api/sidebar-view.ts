@@ -223,3 +223,59 @@ export function needsYouView<T extends NeedsYouEntry>(
     more: Math.max(0, stacks.length - needsYouCap),
   }
 }
+
+/** What a Working row says: "Working 1h" or "Queued 3m". */
+export type LiveLabel = { queued: boolean; text: string }
+
+/**
+ * The state of a Working row: a queued run counts from its creation, a
+ * running run from its start. Times are in ms.
+ */
+export function liveLabel(
+  run: { queued: boolean; createdMs: number; startedMs: number | null },
+  nowMs: number,
+): LiveLabel {
+  const since = run.queued ? run.createdMs : (run.startedMs ?? run.createdMs)
+  return {
+    queued: run.queued,
+    text: `${run.queued ? "Queued" : "Working"} ${needAge(new Date(since).toISOString(), nowMs)}`,
+  }
+}
+
+/**
+ * The time left of a snooze: "45m", "3h", "2d". It rounds up, so a snooze
+ * shows "1m" until it ends, never "0m".
+ */
+export function leftLabel(until: string, nowMs: number): string {
+  const minutes = Math.max(1, Math.ceil((Date.parse(until) - nowMs) / 60_000))
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h`
+  return `${Math.floor(hours / 24)}d`
+}
+
+/** One choice of the Snooze menu: its words and when the snooze ends. */
+export type SnoozeChoice = { label: string; until: Date }
+
+// The hour of the day that a snooze until a day ends at, in the zone of the
+// browser: the start of a work day.
+const morningHour = 9
+
+/**
+ * The Snooze menu: an hour, tomorrow morning and next Monday morning, in
+ * the zone of the browser. On a Monday, "Until Monday" is the next one.
+ */
+export function snoozeChoices(now: Date): SnoozeChoice[] {
+  const morning = (days: number) => {
+    const at = new Date(now)
+    at.setDate(at.getDate() + days)
+    at.setHours(morningHour, 0, 0, 0)
+    return at
+  }
+  const toMonday = (8 - now.getDay()) % 7 || 7
+  return [
+    { label: "For 1h", until: new Date(now.getTime() + 3_600_000) },
+    { label: "Until tomorrow", until: morning(1) },
+    { label: "Until Monday", until: morning(toMonday) },
+  ]
+}

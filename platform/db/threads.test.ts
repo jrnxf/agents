@@ -14,8 +14,15 @@ import {
   groupThreads,
   listThreads,
   markThreadSeen,
+  settleThread,
+  sidebarThreads,
+  snoozeThread,
+  threadSections,
+  wakeThread,
   type ThreadCursor,
+  type ThreadFilters,
   type ThreadQuery,
+  type ThreadSection,
 } from "./threads"
 
 let postgres: TestPostgres
@@ -338,5 +345,182 @@ describe("filters and groups", () => {
         ["succeeded", 2],
       ])
     }
+  })
+})
+
+describe("the sections of the sidebar", () => {
+  const inAnHour = () => new Date(Date.now() + 3_600_000)
+
+  /** The section of each thread, as each read of the sidebar gives it. */
+  async function sectionsOf(filters: ThreadFilters) {
+    const sidebar = await sidebarThreads(db, filters)
+    const rows = new Map<string, ThreadSection[]>()
+    const add = (chain: string, section: ThreadSection) =>
+      rows.set(chain, [...(rows.get(chain) ?? []), section])
+    for (const row of sidebar.open) add(row.chain, row.section)
+    // The settled pages, one row at a time, from the start.
+    let before: ThreadCursor | undefined
+    do {
+      const page = await listThreads(db, {
+        filters,
+        groupBy: "none",
+        sections: ["settled"],
+        limit: 1,
+        ...(before ? { before } : {}),
+      })
+      for (const row of page.threads) add(row.chain, row.section)
+      before = page.nextCursor ?? undefined
+    } while (before !== undefined)
+    return { rows, sidebar }
+  }
+
+  // Bug: a snoozed thread still shows under Needs you, and the count of the
+  // swap row still counts it.
+  test("a snoozed thread leaves Needs you and its count until the snooze ends, the owner wakes it, or a new run starts", async () => {
+    const agentId = freshAgent()
+    const filters = { agent: { values: [agentId], not: false } }
+    const needsYou = async () => {
+      const { open, totals } = await sidebarThreads(db, filters)
+      return {
+        rows: open
+          .filter((row) => row.section === "needs-you")
+          .map((row) => row.chain),
+        count: totals["needs-you"],
+        snoozed: totals.snoozed,
+      }
+    }
+    const thread = await runAt(agentId, 0, "waiting")
+    expect(await needsYou()).toEqual({
+      rows: [thread.chain],
+      count: 1,
+      snoozed: 0,
+    })
+
+    await snoozeThread(db, thread.chain, inAnHour())
+    expect(await needsYou()).toEqual({ rows: [], count: 0, snoozed: 1 })
+
+    // The snooze ends by itself.
+    await db.query(
+      `UPDATE threads SET snoozed_until = now() - interval '1 second' WHERE chain = $1`,
+      [thread.chain],
+    )
+    expect(await needsYou()).toEqual({
+      rows: [thread.chain],
+      count: 1,
+      snoozed: 0,
+    })
+
+    // The owner wakes it.
+    await snoozeThread(db, thread.chain, inAnHour())
+    await wakeThread(db, thread.chain)
+    expect((await needsYou()).count).toBe(1)
+
+    // A new run of the thread ends the snooze (decision 5): it fails, and
+    // the thread needs the owner at once.
+    await snoozeThread(db, thread.chain, inAnHour())
+    await db.query(`UPDATE runs SET state = 'succeeded' WHERE id = $1`, [
+      thread.id,
+    ])
+    await runAt(agentId, 1, "failed", thread)
+    expect(await needsYou()).toEqual({
+      rows: [thread.chain],
+      count: 1,
+      snoozed: 0,
+    })
+
+    // A retry starts its own thread, and it ends the snooze of the thread
+    // that it retries too.
+    await snoozeThread(db, thread.chain, inAnHour())
+    await createRun(db, {
+      agentId,
+      trigger: { kind: "retry" },
+      input: null,
+      title: "A retry",
+      pool: "api",
+      retryOf: thread.id,
+    })
+    expect((await sidebarThreads(db, filters)).totals.snoozed).toBe(0)
+  })
+
+  // Bug: a thread shows in two sections, or in none, or the sidebar and the
+  // count disagree. Each read must give each thread the section of the one
+  // rule, in each state of its newest run, with and without a snooze.
+  test("each thread is in exactly one section, and the rows, the pages and the totals agree", async () => {
+    const agentId = freshAgent()
+    const filters = { agent: { values: [agentId], not: false } }
+    const states = [
+      ["queued", "working", "working"],
+      ["running", "working", "working"],
+      ["waiting", "needs-you", "snoozed"],
+      ["failed", "needs-you", "snoozed"],
+      ["failed seen", "settled", "snoozed"],
+      ["offer", "needs-you", "snoozed"],
+      ["succeeded", "settled", "snoozed"],
+      ["cancelled", "settled", "snoozed"],
+    ] as const
+    const expected = new Map<string, ThreadSection>()
+    let minute = 0
+    for (const [state, plain, snoozed] of states) {
+      for (const snooze of [false, true]) {
+        minute += 1
+        const runState =
+          state === "failed seen"
+            ? "failed"
+            : state === "offer"
+              ? "succeeded"
+              : state
+        const thread = await runAt(agentId, minute, runState)
+        if (state === "offer") {
+          await db.query(
+            `UPDATE runs SET handoff_task = 'Fix it', ended_at = now() WHERE id = $1`,
+            [thread.id],
+          )
+        }
+        if (state === "failed" || state === "failed seen") {
+          await db.query(`UPDATE runs SET ended_at = now() WHERE id = $1`, [
+            thread.id,
+          ])
+        }
+        if (state === "failed seen") {
+          await markThreadSeen(db, thread.chain, new Date(Date.now() + 60_000))
+        }
+        if (snooze) await snoozeThread(db, thread.chain, inAnHour())
+        expected.set(thread.chain, snooze ? snoozed : plain)
+      }
+    }
+
+    const { rows, sidebar } = await sectionsOf(filters)
+    // One section for each thread, and the one of the rule.
+    expect(Object.fromEntries(rows)).toEqual(
+      Object.fromEntries(
+        [...expected].map(([chain, section]) => [chain, [section]]),
+      ),
+    )
+    // The totals count the same threads as the rows.
+    const counted = Object.fromEntries(
+      threadSections.map((section) => [
+        section,
+        [...expected.values()].filter((value) => value === section).length,
+      ]),
+    )
+    expect(sidebar.totals).toEqual(counted as typeof sidebar.totals)
+
+    // A settle moves a failure and an offer to Settled, and an answer stays.
+    for (const [chain, section] of expected) {
+      if (section !== "needs-you") continue
+      const result = await settleThread(db, chain)
+      const waiting = sidebar.open.find((row) => row.chain === chain)
+      expect(result).toBe(
+        waiting?.need?.kind === "answer" ? "answer" : "settled",
+      )
+      if (result === "settled") expected.set(chain, "settled")
+    }
+    const after = await sectionsOf(filters)
+    expect(Object.fromEntries(after.rows)).toEqual(
+      Object.fromEntries(
+        [...expected].map(([chain, section]) => [chain, [section]]),
+      ),
+    )
+    expect(after.sidebar.totals["needs-you"]).toBe(1)
   })
 })
