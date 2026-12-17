@@ -8,11 +8,19 @@ import {
   EllipsisIcon,
   GitPullRequestIcon,
   LinkIcon,
+  PencilIcon,
+  SparklesIcon,
   WrenchIcon,
 } from "lucide-react"
 import * as React from "react"
 
-import { runQuery, useDismissNeeds, useSnoozeThreads } from "@/api/queries"
+import {
+  runQuery,
+  useDismissNeeds,
+  useGenerateTitle,
+  useRenameThread,
+  useSnoozeThreads,
+} from "@/api/queries"
 import { snoozeChoices } from "@/api/sidebar-view"
 import {
   offerOfRun,
@@ -32,6 +40,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "@/components/ui/toast"
 import { cn } from "@/lib/utils"
 
@@ -68,6 +77,16 @@ type PanelActions = {
   dismiss: (chains: string[]) => void
   /** Runs after an action that opens a page, so the sheet can close. */
   onNavigate: (() => void) | undefined
+  /** The thread whose row shows the rename field, if one does. */
+  renaming: string | null
+  startRename: (chain: string) => void
+  stopRename: () => void
+  rename: (chain: string, title: string) => void
+  generate: (chain: string) => void
+  /** The names that the owner saved, until the list reads them. */
+  named: ReadonlyMap<string, string>
+  /** The threads whose "Generate a new title" call works. */
+  generating: ReadonlySet<string>
 }
 
 const PanelActionsContext = React.createContext<PanelActions | null>(null)
@@ -91,6 +110,15 @@ export function PanelActionsProvider({
 }) {
   const { mutate: snoozeWrite } = useSnoozeThreads()
   const { mutate: settleWrite } = useDismissNeeds()
+  const { mutate: renameWrite } = useRenameThread()
+  const { mutate: generateWrite } = useGenerateTitle()
+  const [renaming, setRenaming] = React.useState<string | null>(null)
+  const [named, setNamed] = React.useState<ReadonlyMap<string, string>>(
+    new Map(),
+  )
+  const [generating, setGenerating] = React.useState<ReadonlySet<string>>(
+    new Set(),
+  )
   const value = React.useMemo<PanelActions>(
     () => ({
       snooze: (chains) => {
@@ -120,8 +148,57 @@ export function PanelActionsProvider({
         })
       },
       onNavigate,
+      renaming,
+      startRename: setRenaming,
+      stopRename: () => setRenaming(null),
+      rename: (chain, title) => {
+        // The row shows the name at once. The mark goes after the list
+        // loads again, so the old title never flashes back.
+        setNamed((map) => new Map(map).set(chain, title))
+        renameWrite(
+          { chain, title },
+          {
+            onError: () => toast.add({ title: "The name did not save" }),
+            onSettled: () =>
+              setNamed((map) => {
+                const next = new Map(map)
+                next.delete(chain)
+                return next
+              }),
+          },
+        )
+      },
+      generate: (chain) => {
+        setGenerating((set) => new Set(set).add(chain))
+        generateWrite(chain, {
+          onError: (error) =>
+            toast.add({
+              title: "No new title",
+              description: error.message,
+            }),
+          onSettled: () =>
+            setGenerating((set) => {
+              const next = new Set(set)
+              next.delete(chain)
+              return next
+            }),
+        })
+      },
+      named,
+      generating,
     }),
-    [onLeave, onStay, onNavigate, snoozeWrite, settleWrite],
+    [
+      onLeave,
+      onStay,
+      onNavigate,
+      snoozeWrite,
+      settleWrite,
+      renameWrite,
+      generateWrite,
+      renaming,
+      named,
+      generating,
+    ],
   )
   return (
     <PanelActionsContext.Provider value={value}>
@@ -141,9 +218,8 @@ const forAll = (word: string, count: number, rest = "") =>
   `${word}${count > 1 ? ` all ${count}` : ""}${rest}`
 
 /**
- * The items of a row, in order: the main action and a separator, Snooze,
- * Copy link, Open pull request and Dismiss. The titles slice (issue 05)
- * adds Generate a new title (T) and Rename (R) after the main action.
+ * The items of a row, in order: the main action and a separator, Generate
+ * a new title, Rename, Snooze, Copy link, Open pull request and Dismiss.
  */
 function useRowActions(target: ActionTarget): RowAction[] {
   const { item, thread, chains, left } = target
@@ -201,6 +277,20 @@ function useRowActions(target: ActionTarget): RowAction[] {
       },
     })
   }
+  actions.push(
+    {
+      key: "T",
+      label: "Generate a new title",
+      icon: <SparklesIcon />,
+      run: () => panel.generate(item.key),
+    },
+    {
+      key: "R",
+      label: "Rename",
+      icon: <PencilIcon />,
+      run: () => panel.startRename(item.key),
+    },
+  )
   if (left === null && item.section === "needs-you") {
     actions.push({
       key: "S",
@@ -351,12 +441,121 @@ export const underMenu =
   "[@media(hover:hover)]:group-hover/row:invisible [@media(hover:hover)]:group-has-[:focus-visible]/row:invisible [@media(hover:hover)]:group-has-[[data-popup-open]]/row:invisible [@media(hover:hover)]:group-data-popup-open/row:invisible [@media(hover:none)]:mr-7"
 
 /**
+ * The title of a row. While a call writes the first title or a new one,
+ * a skeleton line takes its place in the same line box, and the new title
+ * then fades in. A name that the owner saved shows at once.
+ */
+export function RowTitle({
+  item,
+  className,
+}: {
+  item: ThreadItem
+  className?: string
+}) {
+  const panel = usePanelActions()
+  const title = panel.named.get(item.key) ?? item.title
+  const pending = item.titlePending || panel.generating.has(item.key)
+  // The title fades in only when it follows a skeleton.
+  const [shown, setShown] = React.useState({ pending, fade: false })
+  if (shown.pending !== pending) setShown({ pending, fade: !pending })
+  if (pending) {
+    return (
+      <span
+        data-slot="row-title"
+        data-pending
+        className={cn("flex min-w-0 items-center", className)}
+      >
+        <span className="sr-only">{title}</span>
+        <Skeleton tone="row" className="h-3 w-3/5 max-w-40 min-w-16" />
+      </span>
+    )
+  }
+  return (
+    <span
+      data-slot="row-title"
+      className={cn(
+        "min-w-0 truncate",
+        shown.fade &&
+          "animate-in duration-300 fade-in-0 motion-reduce:animate-none",
+        className,
+      )}
+    >
+      {title}
+    </span>
+  )
+}
+
+// The limit of the title route. A longer name gets a 400.
+const titleLimit = 60
+
+/**
+ * The rename field of a row, over its title line. A link cannot hold an
+ * input, so the field sits on top of the link. Enter saves and Escape
+ * cancels. A blur saves too, as a click away does in most apps. An empty
+ * or unchanged name saves nothing.
+ */
+function RenameField({
+  chain,
+  title,
+  inputRef,
+  className,
+}: {
+  chain: string
+  title: string
+  inputRef: React.RefObject<HTMLInputElement | null>
+  className: string
+}) {
+  const panel = usePanelActions()
+  const [value, setValue] = React.useState(title)
+  const done = React.useRef(false)
+  const finish = (save: boolean) => {
+    if (done.current) return
+    done.current = true
+    const name = value.replace(/\s+/g, " ").trim()
+    if (save && name !== "" && name !== title) panel.rename(chain, name)
+    panel.stopRename()
+  }
+  return (
+    <input
+      ref={inputRef}
+      data-slot="rename-field"
+      aria-label="Thread name"
+      maxLength={titleLimit}
+      spellCheck={false}
+      autoComplete="off"
+      value={value}
+      onChange={(event) => setValue(event.target.value)}
+      onFocus={(event) => event.currentTarget.select()}
+      onBlur={() => finish(true)}
+      onKeyDown={(event) => {
+        // The one-key shortcuts of the app stay quiet while the owner types.
+        event.stopPropagation()
+        if (event.key !== "Enter" && event.key !== "Escape") return
+        event.preventDefault()
+        finish(event.key === "Enter")
+        // The focus goes back to the link of the row, as a menu gives it
+        // back to its trigger.
+        event.currentTarget.parentElement
+          ?.querySelector<HTMLElement>("a[href]")
+          ?.focus()
+      }}
+      onContextMenu={(event) => event.stopPropagation()}
+      className={cn(
+        "absolute z-10 h-6 min-w-0 rounded-md border border-ring bg-sidebar px-0.75 text-ui font-normal text-sidebar-foreground ring-3 ring-ring/50 outline-none",
+        className,
+      )}
+    />
+  )
+}
+
+/**
  * A row with its two menus: the right-click menu on the whole row and the
  * ⋯ menu at its end. Both read one action list.
  */
 export function RowFrame({
   target,
   menuClassName,
+  renameClassName,
   className,
   children,
   ...data
@@ -364,11 +563,20 @@ export function RowFrame({
   target: ActionTarget
   /** Where the ⋯ button sits in the row. */
   menuClassName: string
+  /** Where the rename field sits: over the title line. */
+  renameClassName: string
   className?: string
   children: React.ReactNode
 } & Record<`data-${string}`, string | number | boolean | undefined>) {
   const onMenuChange = useMenuChange(target.item.key)
   const highlight = useFirstHighlight()
+  const panel = usePanelActions()
+  const renaming = panel.renaming === target.item.key
+  const field = React.useRef<HTMLInputElement | null>(null)
+  // A menu gives the focus back to its trigger when it closes. After
+  // Rename, the focus goes to the field instead. The field cannot take it
+  // earlier: while the menu closes, it keeps the focus inside itself.
+  const finalFocus = React.useCallback(() => field.current ?? true, [])
   return (
     <ContextMenu onOpenChange={onMenuChange}>
       <ContextMenuTrigger
@@ -376,12 +584,21 @@ export function RowFrame({
         render={<div className={cn(rowShell, className)} />}
       >
         {children}
+        {renaming && (
+          <RenameField
+            chain={target.item.key}
+            title={panel.named.get(target.item.key) ?? target.item.title}
+            inputRef={field}
+            className={renameClassName}
+          />
+        )}
         <DropdownMenu modal={false} onOpenChange={onMenuChange}>
           <RowMenuButton className={menuClassName} />
           <DropdownMenuContent
             ref={highlight}
             align="end"
             className={menuWidth}
+            finalFocus={finalFocus}
             onKeyDown={onMenuKey}
           >
             <RowActionItems target={target} />
@@ -391,6 +608,7 @@ export function RowFrame({
       <ContextMenuContent
         ref={highlight}
         className={menuWidth}
+        finalFocus={finalFocus}
         onKeyDown={onMenuKey}
       >
         <RowActionItems target={target} />

@@ -39,6 +39,8 @@ export type ThreadItem = {
   /** The chain: the id of the first run. The thread page is /threads/<key>. */
   key: string
   title: string
+  /** A title call works on a thread with no title of its own yet. */
+  titlePending: boolean
   agent: string
   /** The hue of the agent tag, from 0 to 359. */
   agentHue: number
@@ -96,6 +98,7 @@ export function toThreadItem(
     group,
     key: thread.chain,
     title: thread.title,
+    titlePending: thread.titlePending,
     agent: run.agentId,
     agentHue: thread.agentHue,
     day: localDay(new Date(run.createdAt)),

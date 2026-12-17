@@ -45,6 +45,7 @@ import { StatusIcon } from "@/components/run/status"
 import {
   PanelActionsProvider,
   RowFrame,
+  RowTitle,
   underMenu,
 } from "@/components/sidebar-actions"
 import {
@@ -234,6 +235,7 @@ function NeedsYouRow({
         left,
       }}
       menuClassName="top-0.5"
+      renameClassName={twoLineRename}
       data-needs-you={need.kind}
       data-count={count}
       data-active={active}
@@ -269,7 +271,7 @@ function NeedsYouRow({
             left !== null && "text-sidebar-foreground/60",
           )}
         >
-          <span className="min-w-0 truncate">{item.title}</span>
+          <RowTitle item={item} />
           {count > 1 && (
             <span
               data-slot="needs-you-count"
@@ -312,6 +314,7 @@ function WorkingRow({
     <RowFrame
       target={{ item, thread, chains: [item.key], left: null }}
       menuClassName="top-0.5"
+      renameClassName={twoLineRename}
       data-section="working"
       data-active={active}
     >
@@ -339,12 +342,21 @@ function WorkingRow({
           </span>
         </span>
         <span className="flex h-5 min-w-0 items-center">
-          <span className="min-w-0 truncate">{item.title}</span>
+          <RowTitle item={item} />
         </span>
       </RowLink>
     </RowFrame>
   )
 }
+
+/**
+ * The rename field of a two-line row, over its title line. Its text starts
+ * where the title starts: 4px in, then a 1px border and 3px of padding.
+ */
+const twoLineRename = "inset-x-1 bottom-1"
+
+/** The rename field of a one-line row, after the mark. */
+const oneLineRename = "top-1 right-1 left-7"
 
 /** A one-line row of 32px: the mark, the title and a quiet end. */
 const oneRow =
@@ -370,12 +382,13 @@ function SnoozedRow({
     <RowFrame
       target={{ item, thread, chains: [item.key], left: null }}
       menuClassName="top-1"
+      renameClassName={oneLineRename}
       data-section="snoozed"
       data-active={active}
     >
       <RowCardLink chain={item.key} active={active} className={oneRow}>
         <RepoMark name={markOf(item.where)} />
-        <span className="min-w-0 flex-1 truncate">{item.title}</span>
+        <RowTitle item={item} className="flex-1" />
         {until !== null && (
           <span
             data-slot="snoozed-left"
@@ -410,14 +423,13 @@ function SettledRow({
     <RowFrame
       target={{ item, thread, chains: [item.key], left: null }}
       menuClassName="top-1"
+      renameClassName={oneLineRename}
       data-section="settled"
       data-active={active}
     >
       <RowCardLink chain={item.key} active={active} className={oneRow}>
         <RepoMark name={markOf(item.where)} />
-        <span className="min-w-0 flex-1 truncate text-sidebar-foreground/75">
-          {item.title}
-        </span>
+        <RowTitle item={item} className="flex-1 text-sidebar-foreground/75" />
         <span
           className={cn(
             "shrink-0 meta-size font-normal text-muted-foreground num",
