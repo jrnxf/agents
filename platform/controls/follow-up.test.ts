@@ -783,9 +783,10 @@ describe("the follow-up route", () => {
       repository = "example/other"
       expect(await refusalOf(moved.id)).toBe("repository_changed")
       repository = "example/repo"
-      // A row from before the service recorded its repository.
+      // A row from before the service recorded its repository, and so
+      // from before the run profile.
       await db.query(
-        "UPDATE workspaces SET repository = NULL WHERE run_id = $1",
+        "UPDATE workspaces SET repository = NULL, profile_hash = NULL WHERE run_id = $1",
         [moved.id],
       )
       expect(await refusalOf(moved.id)).toBe("repository_changed")

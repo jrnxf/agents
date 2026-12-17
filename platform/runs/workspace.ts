@@ -83,9 +83,9 @@ import { defaultImage } from "../define/agent"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
 import { readProfile } from "../profile/load"
 import {
-  currentRunProfile,
-  pinnedRunProfile,
   profileNotice,
+  profileOfRow,
+  runWorkspaceRows,
   type RunProfile,
 } from "../profile/run"
 import { hasClone, type Mirrors } from "../repo/mirror"
@@ -664,20 +664,16 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
           "The service has no repository mirror, so an agent with a workspace cannot run.",
         )
       }
-      const known = await getWorkspace(db, run.id)
       const { copyFrom, signal } = options
-      const source =
-        known === null && copyFrom !== undefined
-          ? await getWorkspace(db, copyFrom)
-          : null
-      // The repository of the chat (M4 6.15): of the row, of the row that
-      // this run copies, of the agent file, or of the start. A fixed
-      // repository wins over the start, as at the submit, so a run that
-      // queued before the agent file changed clones the new one. A row from
-      // before its record has none.
-      const repository =
-        (known ?? source)?.repository ?? workspace.repository ?? run.repository
-      if (repository == null) {
+      // The repository of the chat (M4 6.15), in the order that admission
+      // reads the run profile with.
+      const { known, source, repository } = await runWorkspaceRows(
+        db,
+        run,
+        workspace.repository,
+        copyFrom,
+      )
+      if (repository === null) {
         throw new Error(
           `The run ${run.id} has no repository. Start it again and pick one.`,
         )
@@ -700,10 +696,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // of the repository. A resume keeps the one of its row (run profile
       // spec 3.3).
       const profile =
-        options.profile ??
-        (known === null
-          ? await currentRunProfile(db, repository)
-          : await pinnedRunProfile(db, repository, known.profileHash))
+        options.profile ?? (await profileOfRow(db, known, repository))
       const { limits } = profile
       if (egress === undefined && network !== "none") {
         throw new Error(
@@ -873,6 +866,8 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       const bound = bindSandbox(sandbox, run.id, limits.commandSec)
       bound.network = network
       let baseCommit = row.baseCommit
+      // The line of run profile spec 3.7. It never throws.
+      let notice: Promise<void> | undefined
       // No repository: the first stream, a new volume, or a clone that a stop
       // or a crash cut off.
       if (!(await hasClone(bound))) {
@@ -898,11 +893,13 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // Also in a container that was there: a stop cut its clone off, so
         // the workspace is new.
         if (await checkout.clone(bound, signal)) fresh = true
-        // The first start of a new run says when its profile is not the one
-        // of the default branch (run profile spec 3.7). The base of a new
-        // run is the head of the default branch.
-        if (known === null && copyFrom === undefined) {
-          await writeProfileNotice(
+        // The first start of a run says when its profile is not the one of
+        // the default branch (run profile spec 3.7). The line is a help, so
+        // the rest of the open does not wait for its read of the mirror. The
+        // open waits for it at its end: the stream takes the next seq after
+        // the events of the open.
+        if (known === null) {
+          notice = writeProfileNotice(
             { id: run.id, agentId: agent.id },
             repository,
             checkout.baseCommit,
@@ -971,6 +968,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // `claude` runs on the host, and the container is ready for the
         // tools.
         await writeState({ id: run.id, agentId: agent.id }, "running")
+        await notice
         return { sandbox: bound, fresh, profile }
       }
       // The first attach of an open is `claude`. A later one follows the
@@ -998,6 +996,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         onSession: (sessionId) => setWorkspaceSession(db, run.id, sessionId),
       }
       const current = await getWorkspace(db, run.id)
+      await notice
       return {
         sandbox: bound,
         fresh,

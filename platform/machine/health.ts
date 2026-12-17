@@ -101,6 +101,7 @@ export type SandboxDeps = {
   /**
    * The memory limit that a new sandbox can have, in MB: of each approved run
    * profile, and the platform default. None with no agent with a workspace.
+   * A failed read of the profiles gives the default alone. It never throws.
    */
   runMemoryMb: () => Promise<number[]>
   /** The sandboxes that run now. */

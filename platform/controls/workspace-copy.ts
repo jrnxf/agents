@@ -107,12 +107,7 @@ export function createCopyCheck(
     // The copy goes to a new run, which takes the current approved profile
     // of the repository (run profile spec 3.3).
     const { diskGb } = (
-      await copyRunProfile(
-        db,
-        row.repository,
-        workspace.repository,
-        run.repository,
-      )
+      await copyRunProfile(db, row, workspace.repository, run)
     ).limits
     const bytes = await podman(() =>
       from.volumeBytes(run.id, { timeLimitMs: limits.measureMs }),

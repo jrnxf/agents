@@ -20,6 +20,7 @@ import {
   type Trigger,
 } from "./triggers"
 
+import type { Bound } from "../profile/limits"
 import type { AnyTool } from "./tool"
 
 export type Pool = "plan" | "api"
@@ -132,8 +133,6 @@ export type Workspace = Readonly<{
 
 // The image that `agents sandbox build` and `agents sandbox ensure` make.
 export const defaultImage = "agents-sandbox:2"
-
-type Bound = { default: number; max: number }
 
 // The limits of the sandbox left the agent file: they come from the run
 // profile of the repository (docs/specs/run-profile/spec.md 3.4).

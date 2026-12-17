@@ -419,6 +419,9 @@ export async function markWorkspaceRemoved(
       .set({
         state: "removed",
         ...(reason === undefined ? {} : { removedReason: reason }),
+        // A removed workspace never starts again, so it no longer keeps its
+        // run profile (migration 0079).
+        profileHash: null,
       })
       .where(eq(workspaces.runId, runId)),
   )
@@ -442,7 +445,7 @@ export async function claimKeptRemoval(
   const rows = await run(
     db.orm
       .update(workspaces)
-      .set({ state: "removed", removedReason: reason })
+      .set({ state: "removed", removedReason: reason, profileHash: null })
       .where(
         and(
           eq(workspaces.runId, runId),

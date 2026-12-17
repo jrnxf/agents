@@ -14,6 +14,7 @@ import { z } from "zod"
 
 import { createApprovals } from "../controls/approvals"
 import { createCanceller } from "../controls/cancel"
+import { createFollowUps } from "../controls/follow-up"
 import { listApprovals } from "../db/approvals"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -210,7 +211,18 @@ const bare = defineAgent({
   limits: { maxTurns: 4 },
 })
 
+// An agent that waits for an approval, on a repository whose profile a test
+// approves again while the run waits.
+const pinner = defineAgent({
+  ...base,
+  id: "ws-pinner",
+  workspace: { ...workspace, repository: "example/pinning" },
+  tools: demoTools,
+  limits: { maxTurns: 6 },
+})
+
 const agents: Agent[] = [
+  pinner,
   profiled,
   bare,
   picker,
@@ -640,6 +652,40 @@ describe("the run profile of a run", () => {
     const next = await finished(waiting.executor, "ws-bare")
     expect((await getWorkspace(db, next.id))?.profileHash).toBeNull()
     expect(await profileLines(next.id)).toEqual(["waiting"])
+  })
+
+  // Bug (spec 3.3): a new approval while a run waits changes the limits of
+  // its resume, or a follow-up keeps the old limits that the owner replaced.
+  test("a resume keeps the profile of its run, and a follow-up takes the current one", async () => {
+    const first = await approveLimits(db, "example/pinning", { memoryMb: 3000 })
+    const spy = spySpecs()
+    const { executor } = setup({ sandbox: spy.sandbox })
+    const run = await executor.submit({ agentId: "ws-pinner", trigger })
+    await executor.idle()
+    expect((await getRun(db, run.id))?.state).toBe("waiting")
+
+    const second = await approveLimits(db, "example/pinning", {
+      memoryMb: 3500,
+    })
+    // A restart of the host removes the stopped container, so the resume
+    // makes a new one, with the limits of its run.
+    await spy.sandbox.removeContainer(run.id)
+    spy.specs.delete(run.id)
+    await approveToEnd(executor, run.id)
+
+    expect(spy.specs.get(run.id)?.limits.memoryMb).toBe(3000)
+    expect((await getWorkspace(db, run.id))?.profileHash).toBe(first)
+
+    const next = await createFollowUps({
+      db,
+      executor,
+      registry,
+      sandbox: spy.sandbox,
+    }).followUp(run.id, "Go on.")
+    await executor.idle()
+
+    expect(spy.specs.get(next.id)?.limits.memoryMb).toBe(3500)
+    expect((await getWorkspace(db, next.id))?.profileHash).toBe(second)
   })
 
   // Bug: a delete of an approved profile leaves a workspace whose resume

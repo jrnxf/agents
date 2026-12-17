@@ -141,7 +141,7 @@ import {
   type ModelProxy,
   type ModelProxyEnd,
 } from "../model-proxy"
-import { runProfileOf, type RunProfile } from "../profile/run"
+import { RunProfileError, runProfileOf, type RunProfile } from "../profile/run"
 import { reminderNoteOf } from "../reminders/note"
 import { createRunReminders } from "../reminders/run-reminders"
 import { createLedger } from "../runtime/ledger"
@@ -2368,11 +2368,41 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       return "go"
     }
     let need: RoomNeed | undefined
-    if (agent.workspace !== undefined) {
+    if (agent.workspace !== undefined && run !== null) {
       // A resume and a recovery keep the profile of their workspace row. A
-      // new run takes the current approved one of its repository.
-      const repository = agent.workspace.repository ?? run?.repository ?? null
-      const profile = await runProfileOf(db, { id: runId, repository })
+      // new run takes the current approved one of its repository, in the
+      // order of repositories that the open of the workspace reads.
+      let read: Awaited<ReturnType<typeof runProfileOf>>
+      try {
+        read = await runProfileOf(
+          db,
+          run,
+          agent.workspace.repository,
+          copySourceOf(run),
+        )
+      } catch (error) {
+        runProfiles.delete(runId)
+        // An approved profile that fails its check fails the run. It would
+        // fail the same way at each try.
+        if (error instanceof RunProfileError) {
+          admission.release(runId)
+          return {
+            fail: error.message,
+            facts: { layer: "platform", status: "refused" },
+          }
+        }
+        // A database error must not lose the run: the claim would leave it
+        // queued with nothing that picks it up. Hold it and check it again.
+        log(
+          `The run profile of the run ${runId} could not be read: ${describeError(error)}`,
+        )
+        admission.release(runId)
+        scheduleRecheck(
+          new Date(clock().getTime() + (deps.budget?.retryMs ?? 5000)),
+        )
+        return "held"
+      }
+      const { profile, repository } = read
       runProfiles.set(runId, profile)
       need = {
         memoryMb: profile.limits.memoryMb,
