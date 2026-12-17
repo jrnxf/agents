@@ -10,7 +10,6 @@ import {
   desc,
   eq,
   inArray,
-  min,
   notInArray,
   sql,
   sum,
@@ -21,7 +20,15 @@ import { alias } from "drizzle-orm/pg-core"
 import { HANDOFF_OFFER_DAYS } from "../runs/handoff-offer"
 import { run, type Db, type Orm } from "./pool"
 import { inSnapshot } from "./runs"
-import { approvals, runs, threads, threadViews, workspaces } from "./schema"
+import {
+  approvals,
+  runEvents,
+  runs,
+  runSteps,
+  threads,
+  threadViews,
+  workspaces,
+} from "./schema"
 
 import type { RunState } from "../runs/lifecycle"
 import type { TriggerKind } from "./runs"
@@ -90,6 +97,8 @@ export type ThreadQuery = {
   order?: ThreadOrder
   /** The IANA zone of the days. UTC by default. */
   timeZone?: string
+  /** Read what the agent said for each need (`ThreadNeed.words`). */
+  words?: boolean
 }
 
 /**
@@ -112,6 +121,12 @@ export type ThreadNeed = {
   since: Date
   /** The run with the open offer, for an `offer` need. */
   offer: { runId: string; agentId: string } | null
+  /**
+   * What the agent said, for the hover card of the sidebar: the open
+   * question of an answer, the last message of the run that failed or that
+   * offers. Only the sidebar read fills it. Else null.
+   */
+  words: string | null
 }
 
 /**
@@ -443,7 +458,7 @@ type PageRow = {
 }
 
 /** The run count, the cost, the time and the pull request of each thread. */
-async function withSums(db: Db, rows: readonly PageRow[]) {
+async function withSums(db: Db, rows: readonly PageRow[], words: boolean) {
   const chains = rows.map((row) => row.chain)
   if (chains.length === 0) return []
   const sums = await run(
@@ -484,7 +499,7 @@ async function withSums(db: Db, rows: readonly PageRow[]) {
   )
   const sumOf = new Map(sums.map((row) => [row.chain, row]))
   const pullOf = new Map(pulls.map((row) => [row.chain, row]))
-  const needOf = await needsOf(db, rows)
+  const needOf = await needsOf(db, rows, words)
   const whereOf = await wheresOf(db, chains)
   return rows.map((row): ThreadRow => {
     const found = sumOf.get(row.chain)
@@ -523,6 +538,7 @@ async function withSums(db: Db, rows: readonly PageRow[]) {
 async function needsOf(
   db: Db,
   rows: readonly PageRow[],
+  words: boolean,
 ): Promise<Map<string, ThreadNeed>> {
   const waiting = rows.flatMap((row) =>
     row.need === "answer" ? [row.newest] : [],
@@ -530,12 +546,17 @@ async function needsOf(
   const offering = rows.flatMap((row) =>
     row.need === "offer" ? [row.chain] : [],
   )
+  // The first open question of each waiting run.
   const asks =
     waiting.length === 0
       ? []
       : await run(
           db.orm
-            .select({ runId: approvals.runId, since: min(approvals.createdAt) })
+            .selectDistinctOn([approvals.runId], {
+              runId: approvals.runId,
+              since: approvals.createdAt,
+              question: approvals.question,
+            })
             .from(approvals)
             .where(
               and(
@@ -543,7 +564,7 @@ async function needsOf(
                 eq(approvals.state, "pending"),
               ),
             )
-            .groupBy(approvals.runId),
+            .orderBy(approvals.runId, asc(approvals.createdAt)),
         )
   // The newest open offer of each thread.
   const offers =
@@ -561,8 +582,14 @@ async function needsOf(
             .where(and(inArray(runs.chain, offering), openOfferWhere(runs)))
             .orderBy(runs.chain, desc(runs.endedAt), desc(runs.number)),
         )
-  const askOf = new Map(asks.map((row) => [row.runId, row.since]))
+  const askOf = new Map(asks.map((row) => [row.runId, row]))
   const offerOf = new Map(offers.map((row) => [row.chain, row]))
+  const said = words
+    ? await lastWordsOf(db, [
+        ...rows.flatMap((row) => (row.need === "failed" ? [row.newest] : [])),
+        ...offers.map((row) => row.runId),
+      ])
+    : new Map<string, string>()
   const needs = new Map<string, ThreadNeed>()
   for (const row of rows) {
     const placed = new Date(row.ms)
@@ -572,8 +599,9 @@ async function needsOf(
       case "answer":
         needs.set(row.chain, {
           kind: "answer",
-          since: askOf.get(row.newest) ?? placed,
+          since: askOf.get(row.newest)?.since ?? placed,
           offer: null,
+          words: words ? (askOf.get(row.newest)?.question ?? null) : null,
         })
         break
       case "failed":
@@ -581,6 +609,7 @@ async function needsOf(
           kind: "failed",
           since: row.newestEndedAt ?? placed,
           offer: null,
+          words: said.get(row.newest) ?? null,
         })
         break
       case "offer": {
@@ -592,12 +621,71 @@ async function needsOf(
             found === undefined
               ? null
               : { runId: found.runId, agentId: found.agentId },
+          words: found === undefined ? null : (said.get(found.runId) ?? null),
         })
         break
       }
     }
   }
   return needs
+}
+
+/**
+ * The last words of each run: the text of its last step of the main model,
+ * else the message of its failure, else the sentence of its result. The
+ * text of a subagent is not what the agent said to the owner.
+ */
+async function lastWordsOf(
+  db: Db,
+  runIds: readonly string[],
+): Promise<Map<string, string>> {
+  if (runIds.length === 0) return new Map()
+  const texts = await run(
+    db.orm
+      .selectDistinctOn([runEvents.runId], {
+        runId: runEvents.runId,
+        text: sql<string | null>`${runEvents.event}->>'text'`,
+      })
+      .from(runEvents)
+      .innerJoin(
+        runSteps,
+        and(
+          eq(runSteps.runId, runEvents.runId),
+          eq(runSteps.step, sql`(${runEvents.event}->>'step')::int`),
+        ),
+      )
+      .where(
+        and(
+          inArray(runEvents.runId, [...runIds]),
+          eq(runEvents.type, "step.end"),
+          sql`${runEvents.event}->>'kind' = 'text'`,
+          sql`btrim(${runEvents.event}->>'text') <> ''`,
+          sql`${runSteps.parentToolUseId} IS NULL`,
+        ),
+      )
+      .orderBy(runEvents.runId, desc(runEvents.seq)),
+  )
+  // A run with no text step, such as one that ends in a structured result,
+  // falls back to its failure, else to the sentence of its result.
+  const ends = await run(
+    db.orm
+      .select({
+        runId: runs.id,
+        failure: runs.failureMessage,
+        result: runs.resultSentence,
+      })
+      .from(runs)
+      .where(inArray(runs.id, [...runIds])),
+  )
+  const words = new Map<string, string>()
+  for (const row of ends) {
+    const end = row.failure ?? row.result
+    if (end !== null && end.trim() !== "") words.set(row.runId, end.trim())
+  }
+  for (const row of texts) {
+    if (row.text !== null) words.set(row.runId, row.text.trim())
+  }
+  return words
 }
 
 type FoundWhere = {
@@ -763,7 +851,7 @@ export async function listThreads(
   const page = rows.slice(0, limit)
   const last = page.at(-1)
   return {
-    threads: await withSums(db, page),
+    threads: await withSums(db, page, options.words ?? false),
     nextCursor:
       rows.length > limit && last
         ? { group: last.group, ms: last.ms, chain: last.chain }
@@ -954,7 +1042,11 @@ export async function sidebarThreads(
   db: Db,
   filters?: ThreadFilters,
 ): Promise<SidebarThreads> {
-  const shape = { groupBy: "none", ...(filters ? { filters } : {}) } as const
+  const shape = {
+    groupBy: "none",
+    words: true,
+    ...(filters ? { filters } : {}),
+  } as const
   // One snapshot for the three reads: a run that ends between two of them
   // would else show in one section in the rows and in another in the totals.
   // The reads use only `orm`, so each gets the client of the snapshot.

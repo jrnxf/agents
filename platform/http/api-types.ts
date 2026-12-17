@@ -892,6 +892,10 @@ export type ApiThreadNeed = {
     label: string | null
     agentId: string | null
   } | null
+  // What the agent said, for the hover card of the sidebar: the open
+  // question of an answer, else the last message of the run that failed or
+  // that offers. Only GET /api/threads/sidebar fills it. Else null.
+  words: string | null
 }
 
 // Where a thread works: a repository, with its branch or pull request when
