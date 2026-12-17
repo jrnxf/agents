@@ -1,9 +1,10 @@
-import { CircleAlertIcon } from "lucide-react"
+import { CircleAlertIcon, RefreshCwIcon } from "lucide-react"
 import * as React from "react"
 
 import {
   fileViews,
   limitRows,
+  profileOnPage,
   statusWords,
   type FileView,
 } from "@/api/profile-view"
@@ -84,7 +85,14 @@ function statusNote(profile: RepositoryProfileResponse, minute: number) {
     : `${head}. Approved ${sinceLabel(profile.approved.approvedAt, minute)} ago.`
 }
 
-function ApproveButton({ profile }: { profile: RepositoryProfileResponse }) {
+function ApproveButton({
+  profile,
+  stale,
+}: {
+  profile: RepositoryProfileResponse
+  /** True when the head changed under the page: Approve waits for a read. */
+  stale: boolean
+}) {
   const approve = useApproveProfile(profile.repository)
   const hash = profile.head?.hash ?? null
   if (!profile.canApprove || hash === null) return null
@@ -93,7 +101,7 @@ function ApproveButton({ profile }: { profile: RepositoryProfileResponse }) {
       <Button
         data-slot="profile-approve"
         size="sm"
-        disabled={approve.isPending}
+        disabled={approve.isPending || stale}
         onClick={() => approve.mutate(hash)}
       >
         {approve.isPending && <Spinner />}
@@ -125,7 +133,11 @@ export function RepositoryProfileScreen({
 }: {
   repository: string
 }) {
-  const { data: profile } = useSuspenseProfile(repository)
+  const { data: latest } = useSuspenseProfile(repository)
+  // The read that the owner sees. A `profiles` frame reads the head again,
+  // and a new head must not replace the text under the owner's eyes.
+  const [kept, setKept] = React.useState(latest)
+  const { profile, newer } = profileOnPage(kept, latest)
   const minute = useMinute()
   const files = React.useMemo(() => fileViews(profile), [profile])
   const head = profile.head
@@ -155,8 +167,32 @@ export function RepositoryProfileScreen({
                     {statusNote(profile, minute)}
                   </p>
                 </div>
-                <ApproveButton profile={profile} />
+                <ApproveButton profile={profile} stale={newer !== null} />
               </div>
+              {newer !== null && (
+                <div
+                  role="status"
+                  data-slot="profile-stale"
+                  className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t px-3.5 py-3 text-xs"
+                >
+                  <div className="min-w-0 grow basis-48">
+                    <p className="font-medium text-attn">The profile changed</p>
+                    <p className="text-muted-foreground">
+                      The default branch has new content. Read it before you
+                      approve.
+                    </p>
+                  </div>
+                  <Button
+                    data-slot="profile-show-new"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setKept(newer)}
+                  >
+                    <RefreshCwIcon />
+                    Show the new content
+                  </Button>
+                </div>
+              )}
               {head !== null && head.problems.length > 0 && (
                 <ProblemList
                   slot="profile-problems"

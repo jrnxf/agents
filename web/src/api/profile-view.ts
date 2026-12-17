@@ -25,6 +25,37 @@ export function profilePath(repository: string): string {
   return `/api/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/profile`
 }
 
+// What Approve would approve: the hash of the head, or its files when they
+// have no hash.
+function headContent(profile: RepositoryProfileResponse): string {
+  const head = profile.head
+  if (head === null) return "none"
+  return head.hash ?? JSON.stringify(head.files)
+}
+
+/**
+ * What the page shows (run profile spec 3.2). A new read with the same head
+ * content replaces the shown one, so a new approval or status shows. A new
+ * read with other head content does not: the page keeps what the owner
+ * reads, and `newer` holds the new read until the owner asks for it.
+ * Approve sends the hash of the shown head, so it must wait for that.
+ */
+export function profileOnPage(
+  shown: RepositoryProfileResponse,
+  latest: RepositoryProfileResponse,
+): {
+  profile: RepositoryProfileResponse
+  newer: RepositoryProfileResponse | null
+} {
+  if (
+    shown.repository.toLowerCase() !== latest.repository.toLowerCase() ||
+    headContent(shown) === headContent(latest)
+  ) {
+    return { profile: latest, newer: null }
+  }
+  return { profile: shown, newer: latest }
+}
+
 export type LimitRow = {
   key: keyof ApiProfileLimits
   label: string

@@ -24,6 +24,7 @@ import { sinceLast, toThreadItem, type ThreadItem } from "@/api/feed-view"
 import { keys } from "@/api/keys"
 import { repositoryMarksQuery, settledQuery, sidebarQuery } from "@/api/queries"
 import { refresh } from "@/api/refresh"
+import { sinceLabel } from "@/api/repository-view"
 import {
   defaultNeedsYouDisplay,
   leftLabel,
@@ -207,7 +208,7 @@ function ProfileNeedRow({
           )}
         >
           {invalid ? <CircleAlertIcon /> : <ShieldCheckIcon />}
-          {invalid ? "Profile" : "Approve"} {needAge(profile.since, minute)}
+          {invalid ? "Problem" : "Waiting"} {sinceLabel(profile.since, minute)}
         </span>
       </span>
       <span className="flex h-5 min-w-0 items-center">
