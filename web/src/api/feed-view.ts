@@ -26,6 +26,7 @@ import type {
   ApiThreadNeed,
   ApiThreadOrder,
   ApiThreadPullRequest,
+  ApiThreadSection,
   ApiThreadStatus,
   ApiThreadView,
   ApiThreadWhere,
@@ -56,6 +57,10 @@ export type ThreadItem = {
   needsYou: boolean
   /** Why the thread needs the owner, from the service. Null when it does not. */
   need: ApiThreadNeed | null
+  /** The section of the sidebar, from the service. */
+  section: ApiThreadSection
+  /** The end of the snooze, while the thread is snoozed. */
+  snoozedUntil: string | null
   /** The repository and branch of the thread, or its agent and trigger. */
   where: ApiThreadWhere
   pullRequest: ApiThreadPullRequest | null
@@ -102,6 +107,8 @@ export function toThreadItem(
     endedMs: thread.endedMs,
     needsYou: thread.needsYou,
     need: thread.need,
+    section: thread.section,
+    snoozedUntil: thread.snoozedUntil,
     where: thread.where,
     pullRequest: thread.pullRequest,
     queuedReason: thread.queuedReason,

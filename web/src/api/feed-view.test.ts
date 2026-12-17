@@ -92,6 +92,8 @@ function thread(
     endedMs: 120_000,
     needsYou: false,
     need: null,
+    section: "settled",
+    snoozedUntil: null,
     where: { kind: "agent", agentId: "echo", trigger: "manual" },
     pullRequest: null,
     queuedReason: null,

@@ -3,7 +3,6 @@ import {
   QueryClient,
   infiniteQueryOptions,
   queryOptions,
-  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
@@ -80,8 +79,12 @@ import type {
   TicketClaimResponse,
   TicketListsResponse,
   ThreadFeedResponse,
-  ApiThreadNeed,
+  ThreadSectionResponse,
   ThreadSeenResponse,
+  ThreadSettleResponse,
+  ThreadSidebarResponse,
+  ThreadSnoozeRequest,
+  ThreadSnoozeResponse,
 } from "@platform/http/api-types"
 
 import type { FeedQuery } from "./feed-view"
@@ -277,21 +280,41 @@ export const threadFeedQuery = (
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   })
 
-/** The threads that need the owner, newest first (app shape spec 5.2). */
-export const needsYouFeed: FeedQuery = {
-  view: "needs-you",
-  filters: [],
-  groupBy: "none",
-  order: "newest",
-}
+/**
+ * The sections of the sidebar: every thread that needs the owner, every
+ * working and snoozed thread, the first settled threads and the total of
+ * each section (needs-you sidebar, spec 4.4). One rule in the service puts
+ * each thread in one section.
+ */
+export const sidebarQuery = queryOptions({
+  queryKey: keys.sidebar,
+  queryFn: ({ signal }) =>
+    api.get<ThreadSidebarResponse>("/api/threads/sidebar", signal),
+})
+
+/** The settled threads, newest first, a page at a time. */
+export const settledQuery = infiniteQueryOptions({
+  queryKey: keys.section("settled"),
+  initialPageParam: null as string | null,
+  queryFn: ({ pageParam, signal }) => {
+    const params = new URLSearchParams({
+      section: "settled",
+      limit: String(FEED_PAGE),
+    })
+    if (pageParam !== null) params.set("before", pageParam)
+    return api.get<ThreadSectionResponse>(`/api/threads?${params}`, signal)
+  },
+  getNextPageParam: (last) => last.nextCursor ?? undefined,
+})
 
 /**
- * The number of threads in the "Needs you" group: the threads of its first
- * page, as the group shows them. Zero while the group loads or fails.
+ * The number of threads that need the owner, from the same read as the
+ * rows, so a snoozed thread is in neither (decision 9). Zero while it
+ * loads or fails.
  */
 export function useNeedsYouCount(): number {
-  const { data } = useInfiniteQuery(threadFeedQuery(needsYouFeed))
-  return (data?.pages[0]?.feed ?? []).filter((e) => e.kind === "thread").length
+  const { data } = useQuery(sidebarQuery)
+  return data?.totals["needs-you"] ?? 0
 }
 
 export const machineQuery = queryOptions({
@@ -480,35 +503,51 @@ export function useMarkThreadSeen() {
 }
 
 /** A thread that needs the owner, as a dismiss needs it. */
-export type DismissNeed = {
-  chain: string
-  need: Pick<ApiThreadNeed, "kind" | "offer">
-}
-
 /**
- * Dismisses threads that need the owner, each with the write that fits its
- * need: a failure is seen, an offer is dismissed. An answer has no dismiss.
- * The settle write of the thread states (spec 4.4) takes the place of both.
- * The feeds load again once, after the last write.
+ * Dismisses threads that need the owner. The service does the write that
+ * fits each one: a failure is seen, an offer is dismissed (decision 1). An
+ * answer has no dismiss. The lists load again once, after the last write.
  */
 export function useDismissNeeds() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: (threads: DismissNeed[]) =>
+    mutationFn: (chains: string[]) =>
       Promise.all(
-        threads.map(({ chain, need }) => {
-          if (need.kind === "failed")
-            return api.post<ThreadSeenResponse>(
-              `/api/threads/${encodeURIComponent(chain)}/seen`,
-            )
-          if (need.kind === "offer" && need.offer !== null)
-            return api.post<RunResponse>(
-              `/api/runs/${encodeURIComponent(need.offer.runId)}/handoff/dismiss`,
-            )
-          return Promise.resolve(null)
-        }),
+        chains.map((chain) =>
+          api.post<ThreadSettleResponse>(
+            `/api/threads/${encodeURIComponent(chain)}/settle`,
+          ),
+        ),
       ),
     onSettled: () => runChanged(client, {}),
+  })
+}
+
+/**
+ * Snoozes threads until a time, or with `until` null ends their snooze now.
+ * The thread lists load again once, after the last write.
+ */
+export function useSnoozeThreads() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      chains,
+      until,
+    }: {
+      chains: string[]
+      until: string | null
+    }) =>
+      Promise.all(
+        chains.map((chain) => {
+          const path = `/api/threads/${encodeURIComponent(chain)}/snooze`
+          return until === null
+            ? api.delete<ThreadSnoozeResponse>(path)
+            : api.post<ThreadSnoozeResponse>(path, {
+                until,
+              } satisfies ThreadSnoozeRequest)
+        }),
+      ),
+    onSettled: () => refresh(client, keys.allFeeds),
   })
 }
 
