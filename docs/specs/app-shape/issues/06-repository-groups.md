@@ -1,6 +1,6 @@
 # The thread list groups by repository
 
-Wave 4. Spec: [threads and the dashboard](../spec.md), question 6.6.
+Later: waits for a pass on group by and sort by (spec 5.2 item 9). Do not build it in this build. Spec: [threads and the dashboard](../spec.md), question 6.6.
 
 ## What
 

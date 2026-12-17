@@ -1,7 +1,7 @@
 # Spec: threads and the dashboard, one app with two views
 
-Status: the shape and the motion are decided (section 5). Section 6 lists the questions that are still open. Nothing in it is built.
-Date: 2026-12-15.
+Status: decided. Section 5 holds the decisions of 2026-12-15 and 2026-12-16. Each question of section 6 has its answer. Issues 01, 03 and 04 are open as PRs.
+Date: 2026-12-15, updated 2026-12-16.
 
 Each task has its own file in [issues/](issues/). The layout is in [the issue tracker note](../../agents/issue-tracker.md).
 
@@ -51,11 +51,11 @@ From top to bottom, 232px wide as today:
 1. The logo. Fixed. It has no "Start a run" button: the "New thread" row replaces it.
 2. The Search field. Fixed. It is the row of today, with its chord.
 3. Two panels in one clipped area, one on top of the other. Only one is in use. The other is `inert`.
-   - The thread panel: a "New thread" row with its `N` key, then the thread list. A thread row shows the title, and at its right a status icon while the newest run runs or waits, else the age of the last activity.
-   - The dashboard panel: the six screens as today (Home keeps its badge, Usage keeps its ring), then the Agents list as today.
+   - The thread panel: a "New thread" row with its `N` key, then the "Needs you" group, then every other thread, newest first (5.2). A thread row has two lines: the title with, at its right, a status icon while the newest run runs or waits, else the age of the last activity; then the agent tag.
+   - The dashboard panel: Overview (was Home), Runs, Tickets, Schedule, Machine and Usage (Usage keeps its ring), then the Agents list as today. Known issues leaves the sidebar (5.2).
 4. The foot. Fixed. A swap row, then the Settings row as today.
-   - In the Threads view the swap row reads "Dashboard", with a badge for the runs that wait for the owner.
-   - In the Dashboard view it reads "Threads", with a live dot and a count of the live runs.
+   - In the Threads view the swap row reads "Dashboard", with a badge for the open ticket questions ("1 question").
+   - In the Dashboard view it reads "Threads", with the "Needs you" badge ("3 need you"), else a live dot and a count of the live runs ("2 live").
    - The two labels sit in one 32px row and cross-fade in place.
 
 ### 4.2 Which view shows
@@ -65,10 +65,10 @@ The route gives the view, so a reload and a link keep it.
 | Route | View |
 |---|---|
 | The new thread page, a thread, a run | Threads |
-| Home, Runs, Known issues, Schedule, Machine, Usage, an agent | Dashboard |
+| Overview, Runs, Tickets, Known issues, Schedule, Machine, Usage, an agent | Dashboard |
 | Settings | The view that showed before |
 
-Section 6 holds the URL of the new thread page and of Home.
+The new thread page is at `/`. The Overview is at `/overview`. The Tickets screen is at `/tickets`.
 
 ### 4.3 The motion of a swap by pointer
 
@@ -95,7 +95,22 @@ Decided in a mock review on 2026-12-15:
 3. The key `G` then `D` swaps the views with no motion.
 4. The app opens on a new thread with an empty composer.
 
-## 6. Open questions
+### 5.2 Decided in the grilling of 2026-12-16
+
+1. Home is renamed the **Overview**. The Dashboard view is the whole sidebar view. The words are in [the glossary](../../../GLOSSARY.md).
+2. The Overview is curated: Fleet, Today, the Known issues line, and one line for each ticket question. Activity is dropped, because it repeats the Runs screen. "Waiting for you" moves to the "Needs you" group.
+3. The thread list holds every thread, newest first, because every run belongs to a thread. Each row shows a colored agent tag. No "you" tag.
+4. A "Needs you" group pins to the top of the list. It holds each thread whose newest run waits for the owner, failed and the owner has not seen it since, or has an open handoff offer. A thread in the group does not show again below it.
+5. A ticket question is not a thread. It shows on the Overview, and the Dashboard badge counts it.
+6. A new Tickets screen holds the full ticket graph of today's Home.
+7. Known issues leaves the sidebar. The Overview line and the command menu reach it.
+8. The tag color comes from an optional `color` field in the agent file, else from a hash of the agent id. A hash alone put 3 of the 9 live agents within 6° of hue.
+9. Issue 06 (repository groups) waits for a later pass on group by and sort by.
+10. PRs 366 to 368 land as they are. The decisions above come as issues 07 to 12.
+
+## 6. Open questions (all answered)
+
+The answers: 6.1 (a). 6.2 `/` and `/overview`, not `/dashboard` (5.2). 6.3 (b). 6.4 the Dashboard badge counts ticket questions, and the Threads badge counts "Needs you" (5.2). 6.5 as recommended, shown only when nothing needs the owner. 6.6 a flat list of all threads (5.2), groups later. 6.7, 6.8 and 6.9 as recommended.
 
 Each one has a recommendation. An issue that waits for an answer names it.
 
@@ -118,7 +133,9 @@ Times are agent wall-clock estimates for the code, the checks and CI. They are n
 | 1 | 01 the two views | 50m |
 | 2 | 02 the new thread default, 03 the sidebar motion (in parallel, both touch `shell.tsx`) | 40m |
 | 3 | 04 the main cross-fade, then 05 the chord | 60m |
-| 4 | 06 the repository groups, after question 6 | 45m |
+| 4 | 07 the Needs you group, 08 the agent tags, 09 the swap row badges (one lane, in order) | 90m |
+| 4 | 11 the Tickets screen, 10 the Overview, 12 Known issues off the sidebar (a second lane, in order) | 90m |
+| Later | 06 the repository groups, with group by and sort by | - |
 
 ## 8. Done when
 
@@ -134,5 +151,5 @@ Times are agent wall-clock estimates for the code, the checks and CI. They are n
 
 - The icon rail and its peek tooltip.
 - The composer of the new thread page: the repository picker, the chips and the send animation.
-- A redesign of Home or of any dashboard screen.
+- A redesign of any dashboard screen other than the Overview (5.2).
 - A keyboard shortcuts menu.
