@@ -35,9 +35,9 @@ const ticketReads = [
 ]
 
 // The sidebar of each page under the shell: the agent list, the usage ring,
-// the push setting, the thread list and its "Needs you" group with the
-// handoff offers (sidebarFeed of web/src/components/sidebar-panels.tsx and
-// needsYouFeed of web/src/api/queries.ts), and the ticket questions of the
+// the push setting, the thread list and its "needs you" rows (sidebarFeed of
+// web/src/components/sidebar-panels.tsx and needsYouFeed of
+// web/src/api/queries.ts), and the ticket questions of the
 // swap row badge. Both views of the sidebar stay in the page, so each page
 // reads the thread list and the tickets.
 const shellReads = [
@@ -47,7 +47,6 @@ const shellReads = [
   "/api/push/key",
   "/api/threads?limit=50&group=none",
   "/api/threads?limit=50&view=needs-you&group=none",
-  "/api/handoffs",
 ]
 
 // The first page of the thread feed with the default display of

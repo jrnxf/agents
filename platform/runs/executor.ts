@@ -206,6 +206,7 @@ import type { PoolClient } from "pg"
 import type { Attachments } from "../attachments/service"
 import type { Db } from "../db/pool"
 import type { TicketClaim } from "../db/tickets"
+import type { RunSubject } from "../define/triggers"
 import type { GitHubClient } from "../github/app"
 import type { PickModel } from "../model-pick/router"
 import type { Registry } from "../registry"
@@ -408,6 +409,8 @@ export type SubmitInput = {
    * start route sets it after its check, and a retry keeps it.
    */
   handoffFrom?: string
+  /** What a webhook run is about, from the select of its agent. */
+  subject?: RunSubject
 }
 
 /**
@@ -3259,6 +3262,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             issue: input.issue,
             continues: input.continues,
             chain: input.chain,
+            ...(input.subject === undefined ? {} : { subject: input.subject }),
           }
           if (lock === undefined) return createRun(db, newRun)
           // The locks of the check come before the lock of the run counter.

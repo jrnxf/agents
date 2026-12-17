@@ -1,6 +1,12 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
+import { useInfiniteQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { LayoutDashboardIcon, MessagesSquareIcon } from "lucide-react"
+import {
+  CircleAlertIcon,
+  CircleHelpIcon,
+  CornerUpRightIcon,
+  LayoutDashboardIcon,
+  MessagesSquareIcon,
+} from "lucide-react"
 import * as React from "react"
 
 import {
@@ -9,26 +15,25 @@ import {
   type FeedQuery,
   type ThreadItem,
 } from "@/api/feed-view"
-import { waitingRows, type WaitingRow } from "@/api/home-view"
-import { handoffsQuery, needsYouFeed, threadFeedQuery } from "@/api/queries"
+import { needsYouFeed, threadFeedQuery } from "@/api/queries"
+import {
+  needAge,
+  needWords,
+  whereLine,
+  type NeedKind,
+} from "@/api/sidebar-view"
 import { runStatusOf, type Agent } from "@/api/view"
 import { AgentTag } from "@/components/agent-tag"
-import {
-  newThreadPage,
-  sidebarScreens,
-  type SidebarView,
-} from "@/components/nav"
-import { OfferActions } from "@/components/offer-actions"
-import { Dot } from "@/components/overview/parts"
+import { sidebarScreens, type SidebarView } from "@/components/nav"
 import { SectionLabel } from "@/components/page"
+import { RepoMark } from "@/components/repo-mark"
 import { StatusIcon } from "@/components/run/status"
-import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
 import { UsageNavLink } from "@/components/usage-ring"
 import { useMinute } from "@/hooks/use-minute"
 import { cn } from "@/lib/utils"
 
-import type { ApiLiveRun } from "@platform/http/api-types"
+import type { ApiLiveRun, ApiThreadNeed } from "@platform/http/api-types"
 
 export const navRow =
   "group/nav flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left text-ui outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium"
@@ -98,35 +103,6 @@ const sidebarFeed: FeedQuery = {
   order: "newest",
 }
 
-type OfferRow = Extract<WaitingRow, { kind: "offer" }>
-
-/** Why a thread needs the owner, as its row in the group says it. */
-type NeedsYouReason =
-  | { kind: "waits" }
-  | { kind: "failed" }
-  | { kind: "offer"; offer: OfferRow | undefined }
-
-/**
- * A waiting run comes first, as the owner answers it in the thread. An open
- * offer comes before a failure, as it has its own buttons. An offer that the
- * offers list leaves out (its target cannot take it now) shows no buttons.
- */
-function reasonOf(
-  item: ThreadItem,
-  offer: OfferRow | undefined,
-): NeedsYouReason {
-  if (item.run.status === "waiting") return { kind: "waits" }
-  if (offer !== undefined) return { kind: "offer", offer }
-  if (item.run.status === "failed") return { kind: "failed" }
-  return { kind: "offer", offer: undefined }
-}
-
-const reasonWords: Record<NeedsYouReason["kind"], string> = {
-  waits: "Waits",
-  failed: "Failed",
-  offer: "Offers a handoff",
-}
-
 function ThreadRow({
   item,
   active,
@@ -165,23 +141,40 @@ function ThreadRow({
   )
 }
 
+const needIcons: Record<NeedKind, React.ReactNode> = {
+  answer: <CircleHelpIcon />,
+  offer: <CornerUpRightIcon />,
+  failed: <CircleAlertIcon />,
+}
+
+/** Only the state words carry color: an answer and a failure. */
+const needTones: Record<NeedKind, string> = {
+  answer: "text-attn",
+  offer: "text-muted-foreground",
+  failed: "text-destructive",
+}
+
 /**
- * A row of the "Needs you" group. The words under the title say why. A
- * handoff offer keeps the take and refuse buttons of Home.
+ * A row of a thread that needs the owner, in two quiet lines. The first
+ * says where: the mark, the repository and its pull request or branch in
+ * grey, then the state word with its icon and its age. The second is the
+ * title. Six rows of 50px each.
  */
 function NeedsYouRow({
   item,
-  reason,
+  need,
   active,
+  minute,
 }: {
   item: ThreadItem
-  reason: NeedsYouReason
+  need: ApiThreadNeed
   active: boolean
+  minute: number
 }) {
-  const offer = reason.kind === "offer" ? reason.offer : undefined
+  const where = whereLine(item.where)
   return (
     <div
-      data-needs-you={reason.kind}
+      data-needs-you={need.kind}
       data-active={active}
       className="rounded-md hover:bg-sidebar-accent has-[a:focus-visible]:bg-sidebar-accent data-[active=true]:bg-sidebar-accent"
     >
@@ -190,49 +183,38 @@ function NeedsYouRow({
         params={{ threadId: item.key }}
         data-thread={item.key}
         data-active={active}
-        className={cn(threadRow, "data-[active=true]:font-medium")}
+        className={cn(threadRow, "gap-0.5 data-[active=true]:font-medium")}
       >
-        <span className="truncate leading-5">{item.title}</span>
-        <span
-          className={cn(
-            "flex h-4 items-center gap-1.5 text-xs leading-4",
-            reason.kind === "failed" ? "text-destructive" : "text-attn",
-          )}
-        >
-          {reason.kind === "offer" ? (
-            // An offer waits for the owner, so its dot has the color of a
-            // wait, as the words beside it do.
-            <span className="flex size-3 shrink-0 items-center justify-center">
-              <Dot kind="warn" className="size-2" />
+        <span className="flex h-4 items-center gap-2">
+          <span className="flex h-4 min-w-0 flex-1 items-center gap-1.5 text-xs leading-4">
+            <RepoMark name={where.mark} />
+            <span
+              data-slot="needs-you-where"
+              className="min-w-0 truncate text-muted-foreground"
+            >
+              {where.at === null ? where.name : `${where.name} ${where.at}`}
             </span>
-          ) : (
-            <StatusIcon
-              status={reason.kind === "waits" ? "waiting" : "failed"}
-              className="size-3"
-            />
-          )}
-          {/* The words give way first, so the agent tag stays whole up to
-              its cap. */}
-          <span className="min-w-0 truncate font-medium">
-            {offer === undefined
-              ? reasonWords[reason.kind]
-              : `Offers ${offer.offer.handoff.label}`}
           </span>
-          <AgentTag
-            agent={item.agent}
-            hue={item.agentHue}
-            className="ml-auto max-w-28 shrink-0 font-normal"
-          />
+          <span
+            data-slot="needs-you-state"
+            className={cn(
+              "ml-auto flex shrink-0 items-center gap-1 meta-size num [&_svg]:size-3",
+              needTones[need.kind],
+            )}
+          >
+            {needIcons[need.kind]}
+            {needWords[need.kind]} {needAge(need.since, minute)}
+          </span>
+        </span>
+        <span className="flex h-5 min-w-0 items-center">
+          <span className="min-w-0 flex-1 truncate">{item.title}</span>
         </span>
       </Link>
-      {offer !== undefined && (
-        <OfferActions row={offer} className="justify-end px-1.5 pb-1.5" />
-      )}
     </div>
   )
 }
 
-type GroupEntry = { item: ThreadItem; reason: NeedsYouReason }
+type GroupEntry = { item: ThreadItem; need: ApiThreadNeed }
 
 /**
  * The group as it shows. Opening a failed thread marks it seen, so it leaves
@@ -252,7 +234,7 @@ function useKeptFailedRow(
   const open = index === -1 ? undefined : group[index]
   if (
     open !== undefined &&
-    open.reason.kind === "failed" &&
+    open.need.kind === "failed" &&
     (kept?.entry !== open || kept.index !== index)
   ) {
     setKept({ index, entry: open })
@@ -269,26 +251,20 @@ function useKeptFailedRow(
 }
 
 /**
- * The thread panel: the "New thread" row, the "Needs you" group, then the
- * first page of every other thread. A live run change refreshes the feeds,
- * so a new thread comes to the top and a thread that needs the owner joins
- * the group. The list waits for the group and the offers, so neither moves
- * the rows when it comes.
+ * The thread panel: the rows that need the owner, then the first page of
+ * every other thread. A live run change refreshes the feeds, so a new
+ * thread comes to the top and a thread that needs the owner joins the
+ * rows. The list waits for both reads, so neither moves the rows when it
+ * comes.
  */
 export function ThreadPanel({
-  pathname,
   activeThread,
-  activeAgent,
 }: {
-  pathname: string
   /** The chain of the open thread or run. */
   activeThread: string | undefined
-  /** On the page of an agent, a new thread starts on that agent. */
-  activeAgent: string | undefined
 }) {
   const feed = useInfiniteQuery(threadFeedQuery(sidebarFeed))
   const needsYou = useInfiniteQuery(threadFeedQuery(needsYouFeed))
-  const offers = useQuery(handoffsQuery)
   const minute = useMinute()
   const toItems = React.useCallback(
     (data: typeof feed.data) =>
@@ -297,50 +273,25 @@ export function ThreadPanel({
       ),
     [minute],
   )
-  const group = React.useMemo(() => {
-    // The newest open offer of each thread.
-    const offerOf = new Map<string, OfferRow>()
-    for (const row of waitingRows([], offers.data?.runs ?? [], minute, Infinity)
-      .rows) {
-      if (row.kind === "offer" && !offerOf.has(row.thread)) {
-        offerOf.set(row.thread, row)
-      }
-    }
-    return toItems(needsYou.data).map((item) => ({
-      item,
-      reason: reasonOf(item, offerOf.get(item.key)),
-    }))
-  }, [needsYou.data, offers.data, minute, toItems])
+  const group = React.useMemo(
+    () =>
+      toItems(needsYou.data).flatMap((item) =>
+        item.need === null ? [] : [{ item, need: item.need }],
+      ),
+    [needsYou.data, toItems],
+  )
   const shown = useKeptFailedRow(group, activeThread)
   const threads = React.useMemo(() => {
     const inGroup = new Set(shown.map(({ item }) => item.key))
     return toItems(feed.data).filter((item) => !inGroup.has(item.key))
   }, [feed.data, shown, toItems])
-  // A failed read of the group or the offers shows the list without them.
-  const pending =
-    feed.isPending ||
-    (needsYou.isPending && !needsYou.isError) ||
-    (offers.isPending && !offers.isError)
+  // A failed read of the group shows the list without it.
+  const pending = feed.isPending || (needsYou.isPending && !needsYou.isError)
   return (
     <>
-      <div className="flex shrink-0 flex-col px-2">
-        <Link
-          to={newThreadPage.to}
-          search={activeAgent === undefined ? {} : { agent: activeAgent }}
-          state={{ startFocus: true }}
-          data-slot="new-thread-row"
-          data-active={pathname === newThreadPage.to}
-          aria-keyshortcuts="N"
-          className={navRow}
-        >
-          <newThreadPage.icon className="size-4 text-muted-foreground" />
-          {newThreadPage.label}
-          <Kbd className="ml-auto">N</Kbd>
-        </Link>
-      </div>
       <nav
         aria-label="Threads"
-        className="mt-4 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3"
+        className="mt-3 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3"
       >
         {pending && (
           <ThreadSkeletonRows
@@ -354,21 +305,21 @@ export function ThreadPanel({
             ]}
           />
         )}
+        {/* The rows that need the owner lead the list, with no header:
+            each row says its state. */}
         {!pending && shown.length > 0 && (
           <section
             aria-label="Needs you"
             data-slot="needs-you"
-            className="mb-2 flex flex-col gap-0.5 border-b border-sidebar-border pb-2"
+            className="mb-2 flex shrink-0 flex-col gap-0.5"
           >
-            <SectionLabel count={shown.length} className="px-2 pb-0.5">
-              Needs you
-            </SectionLabel>
-            {shown.map(({ item, reason }) => (
+            {shown.map(({ item, need }) => (
               <NeedsYouRow
                 key={item.key}
                 item={item}
-                reason={reason}
+                need={need}
                 active={activeThread === item.key}
+                minute={minute}
               />
             ))}
           </section>

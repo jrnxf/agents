@@ -198,6 +198,79 @@ describe("needs you", () => {
   })
 })
 
+describe("the need of a thread", () => {
+  // Bug: a thread with an open offer and a failed newer run shows the wrong
+  // state word. The sidebar put the offer first, so it read "Offer" while
+  // the newest run had failed.
+  test("the newest run gives the word: a failure after an offer reads Failed, then Offer once the owner opens it", async () => {
+    const agentId = freshAgent()
+    const filters = { agent: { values: [agentId], not: false } }
+    const needOf = async () => {
+      const { threads } = await listThreads(db, { filters, view: "needs-you" })
+      return threads.map((row) => ({
+        chain: row.chain,
+        kind: row.need?.kind,
+        offer: row.need?.offer?.runId,
+      }))
+    }
+    // The offer ends now, so it is not old. The follow-up fails after it.
+    const thread = await runAt(agentId, 0, "succeeded")
+    await db.query(
+      `UPDATE runs SET handoff_task = 'Fix the flaky test',
+         ended_at = now() - interval '2 minutes'
+       WHERE id = $1`,
+      [thread.id],
+    )
+    const failed = await runAt(agentId, 1, "failed", thread)
+    await db.query(`UPDATE runs SET ended_at = now() WHERE id = $1`, [
+      failed.id,
+    ])
+
+    expect(await needOf()).toEqual([
+      { chain: thread.chain, kind: "failed", offer: undefined },
+    ])
+
+    // The owner opens the thread: the failure clears and the offer stays.
+    await markThreadSeen(db, thread.chain, new Date(Date.now() + 60_000))
+    expect(await needOf()).toEqual([
+      { chain: thread.chain, kind: "offer", offer: thread.id },
+    ])
+  })
+})
+
+describe("the place of a thread", () => {
+  // Bug: a webhook run whose `select` named a pull request shows no branch
+  // in its row. The branch of its workspace won, so the row showed the work
+  // branch and lost the pull request that the select named.
+  test("a pull request that a webhook select named wins over the branch of the workspace", async () => {
+    const agentId = freshAgent()
+    const created = await createRun(db, {
+      agentId,
+      trigger: { kind: "webhook" },
+      input: null,
+      title: "A failed check",
+      pool: "api",
+      subject: { repository: "example-org/widgets", pullRequest: 7 },
+    })
+    await db.query(
+      `INSERT INTO workspaces (run_id, volume, branch, repository)
+       VALUES ($1, 'volume-1', 'agents/run-1', 'example-org/widgets')`,
+      [created.id],
+    )
+    const { threads } = await listThreads(db, {
+      filters: { agent: { values: [agentId], not: false } },
+    })
+    expect(threads.map((row) => row.where)).toEqual([
+      {
+        kind: "repository",
+        repository: "example-org/widgets",
+        branch: null,
+        pullRequest: 7,
+      },
+    ])
+  })
+})
+
 describe("filters and groups", () => {
   // Bug: with the status groups, "Load older runs" skipped or repeated a
   // thread at the edge of a page, or a group count did not match its rows.

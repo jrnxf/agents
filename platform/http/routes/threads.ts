@@ -39,6 +39,7 @@ import { positiveInteger, toApiMissed, triggerKinds, uuidPattern } from "./runs"
 
 import type { Db } from "../../db/pool"
 import type { TriggerKind } from "../../db/runs"
+import type { HandoffDefinition } from "../../define/agent"
 import type { Registry } from "../../registry"
 import type { Executor } from "../../runs/executor"
 import type {
@@ -47,6 +48,7 @@ import type {
   ApiThreadEntry,
   ApiThreadGroup,
   ApiThreadGroupBy,
+  ApiThreadNeed,
   ApiThreadOrder,
   ApiThreadStatus,
   ApiThreadView,
@@ -166,6 +168,19 @@ function withMissed(
   )
 }
 
+// The button of an offer and the agent that takes it, from the handoff of
+// the agent of the offering run.
+function offerOf(
+  runId: string,
+  handoff: HandoffDefinition | undefined,
+): NonNullable<ApiThreadNeed["offer"]> {
+  return {
+    runId,
+    label: handoff?.label ?? null,
+    agentId: handoff?.agent ?? null,
+  }
+}
+
 export function threadRoutes(deps: {
   db: Db
   registry: Registry
@@ -204,6 +219,21 @@ export function threadRoutes(deps: {
         costUsd: row.costUsd,
         endedMs: row.endedMs,
         needsYou: row.needsYou,
+        need:
+          row.need === null
+            ? null
+            : {
+                kind: row.need.kind,
+                since: row.need.since.toISOString(),
+                offer:
+                  row.need.offer === null
+                    ? null
+                    : offerOf(
+                        row.need.offer.runId,
+                        deps.registry.getAgent(row.need.offer.agentId)?.handoff,
+                      ),
+              },
+        where: row.where,
         pullRequest:
           pull === null
             ? null

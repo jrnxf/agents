@@ -67,6 +67,7 @@ import type { PoolClient } from "pg"
 import type { z } from "zod"
 
 import type { AgentResult, Effort, ResultLevel } from "../define"
+import type { RunSubject } from "../define/triggers"
 
 export type TriggerKind =
   | "schedule"
@@ -124,6 +125,8 @@ export type NewRun = {
    * the start route sets it, after its check, and a retry keeps it.
    */
   handoffFrom?: string
+  /** What a webhook run is about, from the select of its agent. */
+  subject?: RunSubject
 }
 
 /**
@@ -482,6 +485,9 @@ export async function createRunIn(
         effort: newRun.effort ?? null,
         modelPickId: newRun.modelPickId ?? null,
         maxUsd: newRun.maxUsd ?? null,
+        subjectRepository: newRun.subject?.repository ?? null,
+        subjectBranch: newRun.subject?.branch ?? null,
+        subjectPullRequest: newRun.subject?.pullRequest ?? null,
       })
       .returning(),
   )
