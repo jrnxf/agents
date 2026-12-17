@@ -481,6 +481,8 @@ export function threadRoutes(deps: {
         if (!found) {
           throw new HttpError(404, "not_found", `No thread with id "${chain}".`)
         }
+        // A seen failure leaves Needs you, so the other tabs read again.
+        publishThreadChange(chain)
         const body: ThreadSeenResponse = { chain }
         return json(body)
       },
