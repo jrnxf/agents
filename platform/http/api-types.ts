@@ -60,6 +60,11 @@ export type ApiErrorCode =
   // A continue of a ticket attempt whose run did not fail (retry from a
   // workspace spec 4.1). A 409.
   | "not_failed"
+  // The refusals of a run profile approval (run profile spec 3.2). Each is
+  // a 409: the default branch holds other content than the page showed, or
+  // content that fails a check.
+  | "profile_changed"
+  | "profile_refused"
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -295,6 +300,83 @@ export type RepositoryWorkflowsResponse = {
   // empty repository.
   commit: string
   secretWorkflows: string[]
+}
+
+// The run profile of a repository (docs/specs/run-profile/spec.md 3.2). The
+// text of its two files, as the profiles table keeps it.
+export type ApiProfileFiles = {
+  // `profile.jsonc` or `profile.json`, in `.agents/`.
+  fileName: "profile.jsonc" | "profile.json"
+  profile: string
+  // Null when the repository has no `.agents/Containerfile`.
+  containerfile: string | null
+}
+// The limits of a profile, with the platform default for each missing one.
+export type ApiProfileLimits = {
+  memoryMb: number
+  cpus: number
+  pids: number
+  diskGb: number
+  commandSec: number
+}
+// The profile at the head of the default branch.
+export type ApiHeadProfile = {
+  // Null when the files cannot be told apart (two profile files) or read.
+  files: ApiProfileFiles | null
+  // The hash that Approve sends. Null with no files.
+  hash: string | null
+  // Null for files that fail a check.
+  limits: ApiProfileLimits | null
+  // The names of the check steps, in order.
+  check: string[]
+  // Why the service refuses the profile: a check of the loader, or memory
+  // over the pool. Empty for a profile that the owner can approve.
+  problems: string[]
+}
+// The approved profile of the repository.
+export type ApiApprovedProfile = {
+  files: ApiProfileFiles
+  hash: string
+  approvedAt: string
+  limits: ApiProfileLimits | null
+  // True when its memory is over SANDBOX_MEMORY_TOTAL_MB now: its runs fail
+  // at their start (spec 3.4).
+  overPool: boolean
+}
+// `approved`: the head holds the approved content. `changed`: the head
+// holds other content than the approved one. `waits`: profile files and no
+// approval yet. `none`: no profile file on the default branch.
+export type ApiProfileStatus = "approved" | "changed" | "waits" | "none"
+// GET /api/repositories/:owner/:name/profile reads the head of the default
+// branch from the mirror of the service, never from a workspace.
+// POST /api/repositories/:owner/:name/profile/approve answers with it too.
+export type RepositoryProfileResponse = {
+  repository: string
+  // The head commit of the default branch that the service read.
+  commit: string
+  status: ApiProfileStatus
+  // Null with status `none`.
+  head: ApiHeadProfile | null
+  approved: ApiApprovedProfile | null
+  // True when the page shows Approve.
+  canApprove: boolean
+  // SANDBOX_MEMORY_TOTAL_MB: the memory of all sandboxes together.
+  poolMb: number
+}
+// POST /api/repositories/:owner/:name/profile/approve. `hash` is the hash
+// that the page showed. The service answers 409 `profile_changed` when the
+// default branch holds other content now, and 409 `profile_refused` when
+// the content fails a check.
+export type ApproveProfileRequest = { hash: string }
+// A run profile that waits for the owner: a row of Needs you.
+export type ApiProfileNeed = {
+  repository: string
+  // `invalid`: the files fail a check, so the page shows why.
+  state: "valid" | "invalid"
+  // True when the repository has an approved profile.
+  changed: boolean
+  // When the head took this content. ISO 8601.
+  since: string
 }
 // PUT /api/repositories/:owner/:name/network. Only the owner sets a level.
 export type SetRepositoryNetworkRequest = { level: ApiNetworkLevel }
@@ -1020,6 +1102,9 @@ export type ApiThreadSection = "needs-you" | "working" | "snoozed" | "settled"
 // GET /api/threads?section=settled&before=<cursor>.
 export type ThreadSidebarResponse = {
   needsYou: ApiThread[]
+  // The run profiles that wait for the owner, newest wait first. They lead
+  // Needs you, and are not in `totals`.
+  profiles: ApiProfileNeed[]
   working: ApiThread[]
   snoozed: ApiThread[]
   settled: ApiThread[]
@@ -1287,6 +1372,9 @@ export type ApiLiveThread = { type: "thread"; chain: string }
 // A mark of a repository changed: an upload, a removal, or a lookup that
 // found a new file. The app reads the marks again.
 export type ApiLiveMarks = { type: "marks" }
+// A run profile started or stopped waiting for the owner. The app reads the
+// sidebar again.
+export type ApiLiveProfiles = { type: "profiles" }
 export type ApiLiveWorkspace = {
   type: "workspace"
   runId: string
@@ -1305,6 +1393,7 @@ export type ApiLiveFrame =
   | ApiLiveWorkspace
   | ApiLiveCredentials
   | ApiLiveMarks
+  | ApiLiveProfiles
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.

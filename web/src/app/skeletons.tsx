@@ -44,6 +44,11 @@ import {
 } from "@/routes/machine"
 import { NewThreadHero, newThreadColumn } from "@/routes/new-thread"
 import { overviewBody, overviewColumn, overviewGutter } from "@/routes/overview"
+import {
+  profileCard,
+  profileColumn,
+  profilePane,
+} from "@/routes/repository-profile"
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 import { ticketsBody, ticketsWidth } from "@/routes/tickets"
 
@@ -780,6 +785,60 @@ export function KnownIssuesSkeleton() {
             </div>
           </section>
         ))}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The run profile page while the service reads the default branch: the
+ * state card, the five limits and one file block.
+ */
+export function RepositoryProfileSkeleton({
+  repository,
+}: {
+  repository: string
+}) {
+  return (
+    <div
+      data-screen="profile"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader title="Run profile" sub={repository} />
+      <div className={cn(profilePane, "overflow-hidden")}>
+        <div className={profileColumn}>
+          <section>
+            <SectionLabel>State</SectionLabel>
+            <div className={profileCard}>
+              <div className="flex items-start gap-4 px-3.5 py-3">
+                <span className="grid grow gap-1.5 py-0.5">
+                  <Skeleton className="h-3.5 w-48" />
+                  <Skeleton className="h-3 w-80 max-w-full" />
+                </span>
+                <Skeleton className="h-7 w-20" />
+              </div>
+            </div>
+          </section>
+          <section>
+            <SectionLabel>Limits</SectionLabel>
+            <div className={profileCard}>
+              {[0, 1, 2, 3, 4].map((row) => (
+                <div
+                  key={row}
+                  className="flex h-9 items-center gap-4 px-3.5 not-first:border-t"
+                >
+                  <Skeleton className="h-3.5 w-24" />
+                  <Skeleton className="ml-auto h-3.5 w-14" />
+                </div>
+              ))}
+            </div>
+          </section>
+          <section className="flex flex-col gap-2">
+            <SectionLabel>Files</SectionLabel>
+            <Skeleton className="h-64" />
+          </section>
+        </div>
       </div>
     </div>
   )

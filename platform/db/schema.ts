@@ -199,6 +199,22 @@ export const repositoryProfiles = pgTable("repository_profiles", {
     .notNull(),
 })
 
+// The run profile that the service last read at the head of the default
+// branch of each repository (migration 0080).
+export const profileHeads = pgTable("profile_heads", {
+  repository: text("repository").primaryKey(),
+  name: text("name").notNull(),
+  commit: text("commit").notNull(),
+  state: text("state").notNull(),
+  hash: text("hash"),
+  changedAt: timestamp("changed_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  readAt: timestamp("read_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
+
 // The mark of each repository in the sidebar (migration 0077). An upload of
 // the owner, or the icon file that the lookup read from the repository.
 export const repositoryMarks = pgTable("repository_marks", {

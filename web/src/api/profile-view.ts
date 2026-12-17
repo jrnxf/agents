@@ -1,0 +1,147 @@
+// The view of the run profile page (run profile spec 3.2): the status line,
+// the limits against the approved ones, and each file against its approved
+// text. Pure, so the page only draws.
+
+import { parseHunks, type DiffLine } from "@jrnxf/agents/chat/client"
+import { createTwoFilesPatch } from "diff"
+
+import type {
+  ApiProfileFiles,
+  ApiProfileLimits,
+  ApiProfileStatus,
+  RepositoryProfileResponse,
+} from "@platform/http/api-types"
+
+export const statusWords: Record<ApiProfileStatus, string> = {
+  approved: "Profile: approved",
+  changed: "Profile: changed, awaits approval",
+  waits: "Profile: awaits approval",
+  none: "No profile",
+}
+
+/** The path of the profile routes of a repository, `owner/name`. */
+export function profilePath(repository: string): string {
+  const [owner = "", name = ""] = repository.split("/")
+  return `/api/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/profile`
+}
+
+export type LimitRow = {
+  key: keyof ApiProfileLimits
+  label: string
+  value: string
+  /** The approved value when it differs, else null. */
+  was: string | null
+}
+
+const limitLabels: [keyof ApiProfileLimits, string, string][] = [
+  ["memoryMb", "Memory", "MB"],
+  ["cpus", "Processors", ""],
+  ["pids", "Processes", ""],
+  ["diskGb", "Disk", "GB"],
+  ["commandSec", "Time of one command", "s"],
+]
+
+const withUnit = (value: number, unit: string) =>
+  unit === "" ? String(value) : unit === "s" ? `${value}s` : `${value} ${unit}`
+
+/** The limits of the head, each with the approved value when it differs. */
+export function limitRows(
+  head: ApiProfileLimits,
+  approved: ApiProfileLimits | null,
+): LimitRow[] {
+  return limitLabels.map(([key, label, unit]) => ({
+    key,
+    label,
+    value: withUnit(head[key], unit),
+    was:
+      approved === null || approved[key] === head[key]
+        ? null
+        : withUnit(approved[key], unit),
+  }))
+}
+
+export type FileView = {
+  /** `.agents/profile.jsonc`. */
+  path: string
+  /**
+   * `new`: no approved text to compare. `same`: the approved text. `changed`:
+   * the lines differ. `removed`: the head has no such file, the approved
+   * profile had one.
+   */
+  state: "new" | "same" | "changed" | "removed"
+  /** The full text of the head file, or "" for a removed one. */
+  text: string
+  /** Every line, with the changed ones marked. Null for `new` and `same`. */
+  diff: { lines: DiffLine[]; added: number; removed: number } | null
+}
+
+// An end with no line end would add a note line to each side of a diff.
+const withLineEnd = (value: string) =>
+  value === "" || value.endsWith("\n") ? value : `${value}\n`
+
+/** One file of the head against its approved text, with every line shown. */
+export function fileView(
+  path: string,
+  head: string | null,
+  approved: string | null | undefined,
+): FileView | null {
+  if (head === null && (approved === null || approved === undefined))
+    return null
+  if (approved === undefined) {
+    return { path, state: "new", text: head ?? "", diff: null }
+  }
+  if (head === approved) {
+    return { path, state: "same", text: head ?? "", diff: null }
+  }
+  const before = withLineEnd(approved ?? "")
+  const after = withLineEnd(head ?? "")
+  const lines = Math.max(before.split("\n").length, after.split("\n").length)
+  const patch = createTwoFilesPatch(path, path, before, after, "", "", {
+    context: lines,
+  })
+  // The rows from the first hunk head on. jsdiff starts with a line of `=`
+  // and the two file names.
+  const rows = patch.replace(/\n$/, "").split("\n")
+  const hunks = parseHunks(
+    rows.slice(rows.findIndex((row) => row.startsWith("@@"))),
+  )
+  return {
+    path,
+    state: head === null ? "removed" : "changed",
+    text: head ?? "",
+    diff:
+      hunks === null
+        ? null
+        : { lines: hunks.lines, added: hunks.added, removed: hunks.removed },
+  }
+}
+
+/**
+ * The two files of the head against the approved ones. A profile file of
+ * another name compares with the approved one: a rename asks for a new
+ * approval, and its text may be the same.
+ */
+export function fileViews(profile: RepositoryProfileResponse): FileView[] {
+  const head: ApiProfileFiles | null = profile.head?.files ?? null
+  const approved = profile.approved?.files ?? null
+  // `undefined`: nothing approved to compare.
+  const before = (value: string | null | undefined) =>
+    approved === null ? undefined : value
+  const views = [
+    head === null
+      ? null
+      : fileView(
+          `.agents/${head.fileName}`,
+          head.profile,
+          before(approved?.profile),
+        ),
+    head === null
+      ? null
+      : fileView(
+          ".agents/Containerfile",
+          head.containerfile,
+          before(approved?.containerfile ?? null),
+        ),
+  ]
+  return views.filter((view): view is FileView => view !== null)
+}

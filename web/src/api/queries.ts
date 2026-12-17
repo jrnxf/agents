@@ -15,6 +15,7 @@ import * as React from "react"
 
 import { ApiRequestError, api, toError } from "./client"
 import { keys } from "./keys"
+import { profilePath } from "./profile-view"
 import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
 import { readEndedRun } from "./session-source"
@@ -89,6 +90,8 @@ import type {
   ThreadTitleRequest,
   ThreadTitleResponse,
   ThreadSnoozeResponse,
+  ApproveProfileRequest,
+  RepositoryProfileResponse,
 } from "@platform/http/api-types"
 
 import type { FeedQuery } from "./feed-view"
@@ -318,7 +321,8 @@ export const settledQuery = infiniteQueryOptions({
  */
 export function useNeedsYouCount(): number {
   const { data } = useQuery(sidebarQuery)
-  return data?.totals["needs-you"] ?? 0
+  // A run profile that waits for approval needs the owner too.
+  return (data?.totals["needs-you"] ?? 0) + (data?.profiles.length ?? 0)
 }
 
 /**
@@ -1289,5 +1293,41 @@ export function useTicketClaimAnswer(answer: "retry" | "release") {
     mutationFn: (request: TicketClaimRequest) =>
       api.post<TicketClaimResponse>(`/api/ticket-claims/${answer}`, request),
     onSettled: () => refresh(client, keys.tickets),
+  })
+}
+
+/**
+ * The run profile at the head of the default branch of a repository, with
+ * the approved one (run profile spec 3.2). The service reads the head again
+ * on each read, so the page shows what Approve would approve.
+ */
+export const profileQuery = (repository: string) =>
+  queryOptions({
+    queryKey: keys.profile(repository),
+    queryFn: ({ signal }) =>
+      api.get<RepositoryProfileResponse>(profilePath(repository), signal),
+  })
+
+export function useSuspenseProfile(repository: string) {
+  return useSuspenseQuery(profileQuery(repository))
+}
+
+/**
+ * Approves the profile content that the page showed, by its hash. The
+ * service refuses with `profile_changed` when the head holds other content.
+ * The sidebar reads again either way.
+ */
+export function useApproveProfile(repository: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (hash: string) =>
+      api.post<RepositoryProfileResponse>(
+        `${profilePath(repository)}/approve`,
+        { hash } satisfies ApproveProfileRequest,
+      ),
+    onSuccess: (data) => client.setQueryData(keys.profile(repository), data),
+    // A refusal can come from a new head: the page shows it.
+    onError: () => refresh(client, keys.profile(repository)),
+    onSettled: () => refresh(client, keys.sidebar),
   })
 }

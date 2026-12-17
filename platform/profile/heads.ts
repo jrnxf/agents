@@ -1,0 +1,282 @@
+// The run profile at the head of the default branch, and its approval by
+// the owner (docs/specs/run-profile/spec.md 3.2).
+//
+// The service reads the two profile files with git from its mirror, never
+// from a workspace. It reads them when the owner opens the profile page,
+// when the owner approves, and when a run fetches the head of the default
+// branch. Each read is kept in `profile_heads`, so the sidebar can list a
+// profile that waits.
+//
+// Only the owner approves, through the web app. No tool and no run reaches
+// these functions. Approve sends the hash that the page showed, and the
+// service reads the head again: when the head holds other content, it
+// refuses, so the owner approves only what they read.
+
+import { recordProfileHead, type ProfileHeadState } from "../db/profile-heads"
+import { approveProfile, getApprovedProfile } from "../db/profiles"
+import { MissingCommitError, UnreadableFileError } from "../repo/mirror"
+import { checkProfileFiles, readProfile, type ProfileRead } from "./load"
+import { profileLimits, type RunProfile } from "./schema"
+
+import type { Db } from "../db/pool"
+import type {
+  ApiProfileStatus,
+  RepositoryProfileResponse,
+} from "../http/api-types"
+import type { Mirrors } from "../repo/mirror"
+
+// The largest profile file and image file that the service reads. No data
+// supports 64 KiB: the first profile of the spec is under 2 KiB, and a page
+// must show the whole text.
+export const PROFILE_FILE_MAX_BYTES = 64 * 1024
+
+/** Why the service refused an approval. */
+export class ProfileApprovalError extends Error {
+  override name = "ProfileApprovalError"
+  constructor(
+    /** `changed`: the head holds other content than the page showed. */
+    readonly code: "changed" | "refused",
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+export type ProfileHeads = {
+  /** Reads the head of the default branch, for the profile page. */
+  view(
+    repository: string,
+    signal?: AbortSignal,
+  ): Promise<RepositoryProfileResponse>
+  /**
+   * Approves the content with this hash. Throws a ProfileApprovalError when
+   * the head holds other content, or content that fails a check.
+   */
+  approve(
+    repository: string,
+    hash: string,
+    signal?: AbortSignal,
+  ): Promise<RepositoryProfileResponse>
+  /**
+   * A run fetched this head commit. The service reads the profile at it in
+   * the background, so the sidebar shows a change. Never throws.
+   */
+  seen(repository: string, commit: string): void
+}
+
+/**
+ * The reasons why the pool refuses a profile (spec 3.4): its memory must
+ * fit in SANDBOX_MEMORY_TOTAL_MB, or its runs could never start.
+ */
+export function poolProblems(profile: RunProfile, poolMb: number): string[] {
+  const { memoryMb } = profileLimits(profile)
+  return memoryMb > poolMb
+    ? [
+        `limits.memoryMb: ${memoryMb} MB is over the memory of all sandboxes together, ${poolMb} MB (SANDBOX_MEMORY_TOTAL_MB). Lower it, or raise the setting of the host first`,
+      ]
+    : []
+}
+
+type Listener = () => void
+const listeners = new Set<Listener>()
+
+/**
+ * Tells each open tab that a profile started or stopped waiting: the live
+ * stream of /api/events sends a `profiles` frame.
+ */
+export function publishProfileChange(): void {
+  for (const listener of listeners) {
+    try {
+      listener()
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error)
+      console.error(`A profile change listener failed: ${text}`)
+    }
+  }
+}
+
+/** Listens to the profile changes until the returned function runs. */
+export function subscribeProfileChanges(listener: Listener): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+export function createProfileHeads(deps: {
+  db: Db
+  mirrors: Pick<Mirrors, "head" | "file">
+  /** SANDBOX_MEMORY_TOTAL_MB. */
+  poolMb: number
+  log?: (message: string) => void
+}): ProfileHeads {
+  const { db, mirrors, poolMb, log = () => undefined } = deps
+
+  // The profile at one commit, with the pool check. A file that the mirror
+  // does not read (a link, a folder, a file over the limit) makes the
+  // profile invalid. Any other failure, such as a lost mirror, throws.
+  async function readAt(
+    repository: string,
+    commit: string,
+    signal: AbortSignal | undefined,
+  ): Promise<ProfileRead> {
+    let read: ProfileRead
+    try {
+      read = await readProfile((path) =>
+        mirrors.file(repository, commit, path, {
+          maxBytes: PROFILE_FILE_MAX_BYTES,
+          ...(signal === undefined ? {} : { signal }),
+        }),
+      )
+    } catch (error) {
+      if (!(error instanceof UnreadableFileError)) throw error
+      return {
+        kind: "invalid",
+        reasons: [error.message],
+        files: null,
+        hash: null,
+      }
+    }
+    if (read.kind !== "valid") return read
+    const pool = poolProblems(read.profile, poolMb)
+    return pool.length === 0
+      ? read
+      : { kind: "invalid", reasons: pool, files: read.files, hash: read.hash }
+  }
+
+  async function record(
+    repository: string,
+    commit: string,
+    read: ProfileRead,
+  ): Promise<void> {
+    const state: ProfileHeadState = read.kind
+    const changed = await recordProfileHead(db, {
+      repository,
+      commit,
+      state,
+      hash: read.kind === "none" ? null : read.hash,
+    })
+    if (changed) publishProfileChange()
+  }
+
+  async function readHead(repository: string, signal: AbortSignal | undefined) {
+    const commit = await mirrors.head(repository, signal)
+    const read = await readAt(repository, commit, signal)
+    await record(repository, commit, read)
+    return { commit, read }
+  }
+
+  async function viewOf(
+    repository: string,
+    commit: string,
+    read: ProfileRead,
+  ): Promise<RepositoryProfileResponse> {
+    const approved = await getApprovedProfile(db, repository)
+    const approvedCheck =
+      approved === null
+        ? null
+        : checkProfileFiles({
+            fileName: approved.fileName,
+            profile: approved.profile,
+            containerfile: approved.containerfile,
+          })
+    const approvedLimits =
+      approvedCheck?.kind === "valid"
+        ? profileLimits(approvedCheck.profile)
+        : null
+    const status: ApiProfileStatus =
+      read.kind === "none"
+        ? "none"
+        : approved !== null && read.hash === approved.hash
+          ? "approved"
+          : approved !== null
+            ? "changed"
+            : "waits"
+    return {
+      repository,
+      commit,
+      status,
+      head:
+        read.kind === "none"
+          ? null
+          : read.kind === "valid"
+            ? {
+                files: read.files,
+                hash: read.hash,
+                limits: profileLimits(read.profile),
+                check: (read.profile.check ?? []).map((step) => step.name),
+                problems: [],
+              }
+            : {
+                files: read.files,
+                hash: read.hash,
+                limits: null,
+                check: [],
+                problems: read.reasons,
+              },
+      approved:
+        approved === null
+          ? null
+          : {
+              files: {
+                fileName: approved.fileName,
+                profile: approved.profile,
+                containerfile: approved.containerfile,
+              },
+              hash: approved.hash,
+              approvedAt: approved.approvedAt.toISOString(),
+              limits: approvedLimits,
+              overPool:
+                approvedLimits !== null && approvedLimits.memoryMb > poolMb,
+            },
+      canApprove:
+        read.kind === "valid" && (status === "changed" || status === "waits"),
+      poolMb,
+    }
+  }
+
+  return {
+    async view(repository, signal) {
+      const { commit, read } = await readHead(repository, signal)
+      return viewOf(repository, commit, read)
+    },
+
+    async approve(repository, hash, signal) {
+      const { commit, read } = await readHead(repository, signal)
+      if (read.kind === "none" || read.hash !== hash) {
+        throw new ProfileApprovalError(
+          "changed",
+          "The profile on the default branch changed after the page showed it. Read the new content, then approve it.",
+        )
+      }
+      if (read.kind !== "valid") {
+        throw new ProfileApprovalError(
+          "refused",
+          `The service refuses this profile: ${read.reasons.join(". ")}`,
+        )
+      }
+      await approveProfile(db, {
+        repository,
+        hash,
+        files: read.files,
+        approvedBy: "owner",
+      })
+      // The head is the same, but it no longer waits.
+      publishProfileChange()
+      log(`The owner approved the run profile ${hash} of ${repository}.`)
+      return viewOf(repository, commit, read)
+    },
+
+    seen(repository, commit) {
+      void readAt(repository, commit, undefined)
+        .then((read) => record(repository, commit, read))
+        .catch((error: unknown) => {
+          // The mirror can lose the commit to a newer fetch. The next run or
+          // page read looks again.
+          if (error instanceof MissingCommitError) return
+          const text = error instanceof Error ? error.message : String(error)
+          log(`The read of the run profile of ${repository} failed: ${text}`)
+        })
+    },
+  }
+}

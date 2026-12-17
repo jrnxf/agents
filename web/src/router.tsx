@@ -26,6 +26,7 @@ import {
   remindersQuery,
   scheduleQuery,
   ticketsQuery,
+  profileQuery,
   sourceQuery,
   storeQuery,
   usageQuery,
@@ -37,6 +38,7 @@ import {
   KnownIssuesSkeleton,
   MachineSkeleton,
   NewThreadSkeleton,
+  RepositoryProfileSkeleton,
   RunSkeleton,
   RunsSkeleton,
   ScheduleSkeleton,
@@ -58,6 +60,7 @@ import { KnownIssuesScreen } from "@/routes/known-issues"
 import { MachineScreen } from "@/routes/machine"
 import { NewThreadScreen } from "@/routes/new-thread"
 import { OverviewScreen } from "@/routes/overview"
+import { RepositoryProfileScreen } from "@/routes/repository-profile"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
@@ -483,6 +486,36 @@ const settingsRoute = createRoute({
   component: SettingsScreen,
 })
 
+// The run profile of a repository (run profile spec 3.2). Each load reads
+// the default branch again, so Approve approves what the page shows.
+const repositoryProfileRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/repositories/$owner/$name",
+  loader: ({ params }) =>
+    queryClient.ensureQueryData(profileQuery(`${params.owner}/${params.name}`)),
+  pendingComponent: function RepositoryProfilePending() {
+    const { owner, name } = repositoryProfileRoute.useParams()
+    return <RepositoryProfileSkeleton repository={`${owner}/${name}`} />
+  },
+  errorComponent: function RepositoryProfileError({ error }) {
+    const { owner, name } = repositoryProfileRoute.useParams()
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <PageHeader title="Run profile" sub={`${owner}/${name}`} />
+        <ScreenError
+          error={error}
+          what="the run profile"
+          missing="The service has no such repository."
+        />
+      </div>
+    )
+  },
+  component: function RepositoryProfileRoute() {
+    const { owner, name } = repositoryProfileRoute.useParams()
+    return <RepositoryProfileScreen repository={`${owner}/${name}`} />
+  },
+})
+
 const approveRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/approve/$runId",
@@ -506,6 +539,7 @@ const routeTree = rootRoute.addChildren([
     machineRoute,
     usageRoute,
     settingsRoute,
+    repositoryProfileRoute,
   ]),
   approveRoute,
 ])

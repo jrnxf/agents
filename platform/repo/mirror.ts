@@ -240,6 +240,19 @@ export type Mirrors = {
     commit: string,
     signal?: AbortSignal,
   ): Promise<Skill[]>
+  /**
+   * The bytes of one file of a repository at a commit of its mirror, by its
+   * path from the root, or null when the commit has no such file. The run
+   * profile is read with it (run profile spec 3.2), never from a workspace.
+   * Throws when the path is a link, a folder or a submodule, when the file
+   * is over `maxBytes`, and when the mirror has no such commit.
+   */
+  file(
+    repository: string,
+    commit: string,
+    path: string,
+    options: { maxBytes: number; signal?: AbortSignal },
+  ): Promise<Uint8Array | null>
 }
 
 export type MirrorOptions = {
@@ -270,6 +283,13 @@ export type MirrorOptions = {
   gitMemory?: string
   /** The largest file of the work of a run. A test gives a small one. */
   maxFileBytes?: number
+  /**
+   * Called after a prepare fetched the head of the default branch for a new
+   * run, with that commit. The service looks for a changed run profile
+   * there (run profile spec 3.2). It must not throw, and the prepare does
+   * not wait for its work.
+   */
+  onHead?: (repository: string, commit: string) => void
   log?: (message: string) => void
 }
 
@@ -316,6 +336,14 @@ function oneLine(text: string, secrets: string[] = []): string {
  * The mirror does not hold a commit, such as the base commit of an old run
  * after `forget` and git maintenance.
  */
+/**
+ * A file that `file` does not read: a link, a folder, a submodule, or a file
+ * over its size limit. The message names the path and the reason.
+ */
+export class UnreadableFileError extends Error {
+  override name = "UnreadableFileError"
+}
+
 export class MissingCommitError extends Error {
   constructor(repository: string, commit: string) {
     super(`The mirror of ${repository} has no commit ${commit}.`)
@@ -654,6 +682,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     gitScope = "none",
     gitMemory = bundleLimits.gitMemory,
     maxFileBytes = MAX_FILE_BYTES,
+    onHead,
     log = () => undefined,
   } = options
   const scope: GitScope | undefined =
@@ -779,6 +808,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       .decode(await inMirror(["rev-parse", "--verify", `${ref}^{commit}`]))
       .trim()
     const bundle = await inMirror(["bundle", "create", "--quiet", "-", ref])
+    if (run.baseCommit === null) onHead?.(run.repository, commit)
     return {
       baseCommit: commit,
       clone: (sandbox, stop) =>
@@ -1369,6 +1399,49 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     return found
   }
 
+  async function file(
+    repository: string,
+    commit: string,
+    path: string,
+    maxBytes: number,
+    signal: AbortSignal | undefined,
+  ): Promise<Uint8Array | null> {
+    signal?.throwIfAborted()
+    if (!/^[0-9a-f]{40}$/.test(commit)) {
+      throw new Error(`"${commit}" is not a commit id.`)
+    }
+    const mirror = mirrorPath(dir, repository)
+    // Literal paths: a file name is never a pattern.
+    const git = (args: string[], options: Partial<GitOptions> = {}) =>
+      runGit([`--git-dir=${mirror}`, "--literal-pathspecs", ...args], {
+        timeoutMs,
+        signal,
+        ...options,
+      })
+    // As in `skills`: a missing object ends with 1 and prints nothing.
+    await git(["cat-file", "-e", commit]).catch((error: unknown) => {
+      if (error instanceof GitError && error.silent) {
+        throw new MissingCommitError(repository, commit)
+      }
+      throw error
+    })
+    const [entry] = treeEntries(
+      await git(["ls-tree", "-z", "-l", commit, "--", path]),
+    ).filter((found) => found.name === path)
+    if (entry === undefined) return null
+    // A link would read as the text of its target, and the builder would
+    // not follow it the same way.
+    if (entry.mode !== "100644" && entry.mode !== "100755") {
+      throw new UnreadableFileError(`${path} is not a plain file.`)
+    }
+    if (entry.size === null || entry.size > maxBytes) {
+      throw new UnreadableFileError(
+        `${path} has ${entry.size ?? "?"} bytes. The service reads at most ${maxBytes}.`,
+      )
+    }
+    return git(["cat-file", "blob", entry.oid])
+  }
+
   // The refs of a run, by kind. The run id is the third part of each name.
   const runRefs = ["refs/runs/", "refs/calls/", "refs/imports/", "refs/extra/"]
 
@@ -1526,6 +1599,13 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       untilAborted(
         inTurn(mirrorPath(dir, repository), () =>
           skills(repository, commit, signal),
+        ),
+        signal,
+      ),
+    file: (repository, commit, path, { maxBytes, signal }) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, repository), () =>
+          file(repository, commit, path, maxBytes, signal),
         ),
         signal,
       ),

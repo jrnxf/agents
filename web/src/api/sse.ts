@@ -355,6 +355,9 @@ export function reduceLiveRuns(
     case "marks":
       // No run changed. The hook reads the marks again.
       return runs
+    case "profiles":
+      // No run changed. The hook reads the sidebar and the profiles again.
+      return runs
   }
 }
 
@@ -370,6 +373,7 @@ const liveFrames = {
   workspace: true,
   credentials: true,
   marks: true,
+  profiles: true,
 } as const satisfies Record<ApiLiveFrame["type"], true>
 
 const liveEventNames = Object.keys(liveFrames) as ApiLiveFrame["type"][]
@@ -468,6 +472,12 @@ export function useLiveRuns(
         // An upload, a removal or a new file of a repository: the marks of
         // the sidebar and of Settings load again.
         if (frame.type === "marks") void refresh(client, keys.repositoryMarks)
+        // A run profile started or stopped waiting: its row in Needs you
+        // and its page load again.
+        if (frame.type === "profiles") {
+          void refresh(client, keys.sidebar)
+          void refresh(client, keys.allProfiles)
+        }
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"
       },

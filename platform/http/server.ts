@@ -51,6 +51,7 @@ import type { GitHubClient } from "../github/app"
 import type { PickModel } from "../model-pick/router"
 import type { NotificationChannel } from "../notify/channel"
 import type { RunWatchers } from "../notify/watchers"
+import type { ProfileHeads } from "../profile/heads"
 import type { Registry } from "../registry"
 import type { MarkLookup } from "../repo/marks"
 import type { CredentialHealth } from "../runs/credential-health"
@@ -110,6 +111,9 @@ export type ServerDeps = {
   // The paused pools (credential health spec 4.7). With none, the
   // credential routes are off, and /api/events sends no credentials frame.
   credentialHealth?: Pick<CredentialHealth, "paused" | "check" | "subscribe">
+  // The run profiles of the repositories (run profile spec 3.2). With none,
+  // the profile routes answer 503.
+  profiles?: ProfileHeads
 }
 
 export type ServerOptions = {

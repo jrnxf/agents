@@ -41,6 +41,7 @@ import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { startNotifier, type Notifier } from "./notify/notifier"
 import { createRunWatchers } from "./notify/watchers"
 import { createWebPushChannel } from "./notify/web-push"
+import { createProfileHeads, type ProfileHeads } from "./profile/heads"
 import { loadRegistry } from "./registry"
 import { createMarkLookup, type MarkLookup } from "./repo/marks"
 import { createMirrors } from "./repo/mirror"
@@ -199,6 +200,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       github === undefined || config.commitAuthor === undefined
         ? undefined
         : { author: config.commitAuthor, committer: github.botUser }
+    // The run profiles of the repositories (run profile spec 3.2). A run
+    // that fetches the head of the default branch makes it look for a
+    // changed profile. It reads through the mirrors, so it is made after.
+    let profileHeads: ProfileHeads | undefined
     // One instance: the executor and the sweeper share its turn of each mirror.
     const mirrors = createMirrors({
       dir: join(resolve(config.dataDir), "mirrors"),
@@ -213,6 +218,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
             refused: (repository, token) =>
               github.forget(repository, { read: "contents" }, token),
           }),
+      onHead: (repository, commit) => profileHeads?.seen(repository, commit),
+      log,
+    })
+    profileHeads = createProfileHeads({
+      db,
+      mirrors,
+      poolMb: config.sandbox.memoryTotalMb,
       log,
     })
     // One store for the service, so its count of the bytes in flight sees
@@ -467,6 +479,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         attachments,
         skills,
         credentialHealth,
+        profiles: profileHeads,
         ...(github === undefined ? {} : { github }),
         ...(markLookup === undefined ? {} : { markLookup }),
       },

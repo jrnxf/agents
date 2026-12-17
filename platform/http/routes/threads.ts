@@ -5,6 +5,7 @@
 
 import { z } from "zod"
 
+import { waitingProfiles } from "../../db/profile-heads"
 import { listRunsById } from "../../db/runs"
 import { readTitleSubject, renameThread } from "../../db/thread-titles"
 import {
@@ -326,7 +327,10 @@ export function threadRoutes(deps: {
       method: "GET",
       path: "/api/threads/sidebar",
       handler: async () => {
-        const sidebar = await sidebarThreads(deps.db)
+        const [sidebar, profiles] = await Promise.all([
+          sidebarThreads(deps.db),
+          waitingProfiles(deps.db),
+        ])
         const [openThreads, settledThreads] = await Promise.all([
           toApi(sidebar.open),
           toApi(sidebar.settled),
@@ -335,6 +339,12 @@ export function threadRoutes(deps: {
           openThreads.filter((thread) => thread.section === section)
         const body: ThreadSidebarResponse = {
           needsYou: of("needs-you"),
+          profiles: profiles.map((profile) => ({
+            repository: profile.repository,
+            state: profile.state,
+            changed: profile.changed,
+            since: profile.since.toISOString(),
+          })),
           working: of("working"),
           snoozed: of("snoozed"),
           settled: settledThreads,
