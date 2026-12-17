@@ -62,10 +62,10 @@ export type RunControls = {
   setDraft(text: string): void
   /**
    * Sends the answer, with the draft as its note if it changed while the
-   * approval waited. A given note goes instead, and the draft stays. One
-   * answer is on its way at a time.
+   * approval waited. A given note goes instead, null sends no note, and with
+   * either the draft stays. One answer is on its way at a time.
    */
-  answer(approvalId: string, decision: Decision, note?: string): void
+  answer(approvalId: string, decision: Decision, note?: string | null): void
   answering: { approvalId: string; decision: Decision } | null
   /** Why the last answer did not count, for example a 409: an answer came first. */
   answerError: { approvalId: string; message: string } | null
@@ -182,7 +182,7 @@ export function RunControlsProvider({
     answer(approvalId, decision, given) {
       if (answerPending) return
       const fromDraft = given === undefined ? approvalNote(draft, next) : null
-      const note = given ?? fromDraft
+      const note = given === undefined ? fromDraft : given
       sendAnswer(
         { approvalId, decision, ...(note === null ? {} : { note }) },
         // The composer keeps its text when the answer fails, and when the
@@ -292,6 +292,10 @@ const HOST_CARDS: HostApprovalCard = {
       : OWNER_QUESTION_CARD
     return <host.Card {...props} />
   },
+  answeredLabel: (approval) =>
+    OWNER_QUESTION_CARD.shows(approval)
+      ? (OWNER_QUESTION_CARD.answeredLabel?.(approval) ?? null)
+      : null,
 }
 
 export function useRunControls(): RunControls {

@@ -15,8 +15,13 @@ import type { HostApprovalCard } from "@/components/chat/approval-card"
 // The tool of a question of the agent to the owner (platform/tools/owner.ts).
 const OWNER_ASK = "owner.ask"
 
+/** True for a question of the agent to the owner. */
+export function isOwnerQuestion(approval: Pick<StepApproval, "toolName">) {
+  return approval.toolName === OWNER_ASK
+}
+
 /** The choices of a question, from the input of its call. */
-function choicesOf(approval: StepApproval): string[] {
+export function choicesOf(approval: StepApproval): string[] {
   const choices = approval.input.choices
   if (!Array.isArray(choices)) return []
   return choices.filter(
@@ -100,7 +105,13 @@ function OwnerQuestionCard({
             value={text}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                // The Enter that ends a composition (an IME) only commits
+                // the text.
+                !event.nativeEvent.isComposing
+              ) {
                 event.preventDefault()
                 event.currentTarget.form?.requestSubmit()
               }
@@ -122,7 +133,8 @@ function OwnerQuestionCard({
               variant="ghost"
               className="shrink-0"
               disabled={busy}
-              onClick={() => controls.answer(id, "deny")}
+              // Skip sends no note, and the composer keeps its text.
+              onClick={() => controls.answer(id, "deny", null)}
             >
               Skip
             </Button>
@@ -168,7 +180,13 @@ function OwnerQuestionCard({
 
 /** The card for a question of the agent to the owner. */
 export const OWNER_QUESTION_CARD: HostApprovalCard = {
-  shows: (approval) => approval.toolName === OWNER_ASK,
+  shows: isOwnerQuestion,
+  answeredLabel: (approval) =>
+    approval.state === "approved"
+      ? "answered by you"
+      : approval.state === "denied"
+        ? "skipped by you"
+        : null,
   Card({ approval, anchorRef }) {
     return <OwnerQuestionCard approval={approval} anchorRef={anchorRef} />
   },

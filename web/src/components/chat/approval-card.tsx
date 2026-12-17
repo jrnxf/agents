@@ -22,8 +22,15 @@ export type ApprovalDecision = "approve" | "deny"
  * shows its question with no buttons, and says where to answer.
  */
 export type ApprovalControls = {
-  /** A note replaces the note of the session, as a typed answer does. */
-  answer?(approvalId: string, decision: ApprovalDecision, note?: string): void
+  /**
+   * A given note replaces the note of the session, as a typed answer does.
+   * Null sends no note. Either way the composer keeps its text.
+   */
+  answer?(
+    approvalId: string,
+    decision: ApprovalDecision,
+    note?: string | null,
+  ): void
   /** False while the session cannot take an answer now. */
   can?: boolean
   /** Where to answer when this page cannot. */
@@ -43,6 +50,11 @@ export type ApprovalControls = {
 export type HostApprovalCard = {
   shows(approval: StepApproval): boolean
   Card: React.ComponentType<{ approval: StepApproval; anchorRef?: AnchorRef }>
+  /**
+   * The words of a step row for an answered approval of this card, such as
+   * "answered by you". Null keeps the words of the default card.
+   */
+  answeredLabel?(approval: StepApproval): string | null
 }
 
 /** The answers of the session for the cards below it. Unset: no buttons. */

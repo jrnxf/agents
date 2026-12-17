@@ -8,12 +8,14 @@ import {
   formatStepDuration,
   toolResultLine,
   type CallGroup,
+  type StepApproval,
   type StreamStep,
   type SubagentEntry,
 } from "@jrnxf/agents/chat/client"
 import { LoaderCircleIcon } from "lucide-react"
 import * as React from "react"
 
+import { ApprovalControlsContext, type HostApprovalCard } from "./approval-card"
 import { CallDetail, callDiff, callTerminal, inTerminal } from "./call-detail"
 import { useOpenCall } from "./call-sheet"
 import { CodeSpans } from "./code-spans"
@@ -516,17 +518,40 @@ function rowArgument(step: StreamStep): string {
     : callArgument(step)
 }
 
+/** The words of a host card for an answered approval, or null. */
+function answeredWords(
+  approval: StepApproval | null,
+  host: HostApprovalCard | undefined,
+): string | null {
+  if (approval == null || host === undefined || !host.shows(approval)) {
+    return null
+  }
+  return host.answeredLabel?.(approval) ?? null
+}
+
+/** The words of an approved call, or null for a call with no approval. */
+function approvedWords(
+  approval: StepApproval | null,
+  host: HostApprovalCard | undefined,
+): string | null {
+  if (approval?.state !== "approved") return null
+  return answeredWords(approval, host) ?? "approved by you"
+}
+
 /** What a step row says at its right edge, before its time. */
 function rowResult(
   group: CallGroup,
   state: ToolState,
   tone: StepTone,
   recovered: boolean,
+  host: HostApprovalCard | undefined,
 ): React.ReactNode {
   const [only] = group.steps
   if (only === undefined) return null
   if (tone === "waits") return <span className="text-attn">waits for you</span>
-  if (state === "output-denied") return "denied by you"
+  if (state === "output-denied") {
+    return answeredWords(only.approval, host) ?? "denied by you"
+  }
   if (state === "output-cancelled") return "not run"
   if (tone === "failed") return <span className="text-destructive">failed</span>
   if (state === "output-error") {
@@ -534,8 +559,7 @@ function rowResult(
   }
   if (state === "output-stopped") return PILL[only.status]?.toLowerCase()
   const meta = metaOf(group, state)
-  const approved =
-    only.approval?.state === "approved" ? "approved by you" : null
+  const approved = approvedWords(only.approval, host)
   if (meta !== null) return joined([meta, approved])
   if (approved !== null) return approved
   if (
@@ -600,6 +624,7 @@ export function StepRow({
   const state = groupState(group)
   const phone = useIsPhone()
   const openSheet = useOpenCall()
+  const host = React.use(ApprovalControlsContext).card
   const [open, setOpen] = React.useState(false)
   if (only === undefined) return null
   const sheet = inSheet && !many && phone
@@ -612,10 +637,10 @@ export function StepRow({
   // An approved call that runs keeps "approved by you" beside its spinner,
   // so the words do not go for the frames between the answer and the result.
   const result = spinning
-    ? !many && only.approval?.state === "approved"
-      ? "approved by you"
-      : null
-    : rowResult(group, state, tone, recovered)
+    ? many
+      ? null
+      : approvedWords(only.approval, host)
+    : rowResult(group, state, tone, recovered, host)
   return (
     <Collapsible
       data-slot="step"
