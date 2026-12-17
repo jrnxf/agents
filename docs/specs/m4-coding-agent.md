@@ -11,7 +11,7 @@ The owner chose to write this spec before M2 and M3, because M4 carries the most
 
 This file lives in `docs/specs/`, because `SPEC.md` stays the V1 spec and `docs/` already holds the decision records. The check scripts of this build are kept outside this repository.
 
-History: the `agents/` folder was removed from this repository, and `agents/coding-agent.ts` is kept outside it. `.github/workflows/deploy.yml` was removed, and `.github/workflows/check.yml` now runs the check.
+History: the `agents/` folder was removed from this repository, and `agents/coding-agent.ts` is kept outside it. `.github/workflows/deploy.yml` was removed, and `.github/workflows/ci.yml` now runs the check.
 
 ## 1. Objective
 
@@ -186,7 +186,7 @@ Not found in any source: if a rootless container lives on when systemd stops the
 | K13 | The UI shows the input and the output of every tool call in one generic code block, 14 rem high at most | `web/src/components/chat/steps.tsx` |
 | K14 | The live run limit is 4 by default. The host plan is 16 GiB with 1 GiB for each agent process. Check C2 of V1 measured 312 to 335 MiB for one short run | `platform/config.ts:74`, `docs/host.md:13`, the V1 build plan |
 | K15 | The stop for a deploy kills the child at once, so the transcript stays as a crash leaves it | `platform/runtime/sdk-runner.ts:492` |
-| K16 | The workflow of this repository runs `bun run check` on every pull request, with `contents: read` and no secret | `.github/workflows/check.yml` (`deploy.yml` before it was removed) |
+| K16 | The workflow of this repository runs `bun run check` on every pull request, with `contents: read` and no secret | `.github/workflows/ci.yml` (`deploy.yml` before it was removed) |
 
 ## 4. Threat model
 
