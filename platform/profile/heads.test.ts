@@ -2,14 +2,17 @@
 // bugs: "the owner approves a profile that changed on the default branch
 // after the page showed it", "an approval leaves the profile in Needs you",
 // and "the owner approves a profile whose memory is over the pool, so its
-// runs never start".
+// runs never start", "an older read of the head replaces a newer one",
+// "a repository that the App lost stays in Needs you forever", and "an
+// approved profile that no longer fits the pool is not in Needs you".
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { waitingProfiles } from "../db/profile-heads"
+import { recordProfileHead, waitingProfiles } from "../db/profile-heads"
 import { getApprovedProfile } from "../db/profiles"
+import { LostRepositoryError } from "../repo/mirror"
 import { createProfileHeads, ProfileApprovalError } from "./heads"
 import { PROFILE_DIR } from "./load"
 import {
@@ -34,19 +37,35 @@ afterAll(async () => {
 
 /** A default branch whose files the test changes between two reads. */
 function branch() {
-  const state = { commit: "a".repeat(40), files: new Map<string, string>() }
+  const state = {
+    commit: "a".repeat(40),
+    files: new Map<string, string>(),
+    lost: false,
+  }
   const mirrors = {
-    head: async () => state.commit,
-    file: async (_repository: string, _commit: string, path: string) => {
-      const text = state.files.get(path)
-      return text === undefined ? null : new TextEncoder().encode(text)
+    head: async (repository: string) => {
+      if (state.lost) throw new LostRepositoryError(`Lost ${repository}.`)
+      return state.commit
     },
+    files: async (
+      _repository: string,
+      _commit: string,
+      paths: readonly string[],
+    ) =>
+      paths.map((path) => {
+        const text = state.files.get(path)
+        return text === undefined ? null : new TextEncoder().encode(text)
+      }),
   }
   function push(commit: string, profile: string) {
     state.commit = commit.repeat(40)
     state.files.set(`${PROFILE_DIR}/profile.jsonc`, profile)
   }
-  return { mirrors, push }
+  /** The GitHub App loses the repository. */
+  function lose() {
+    state.lost = true
+  }
+  return { mirrors, push, lose }
 }
 
 async function failureOf(work: Promise<unknown>): Promise<unknown> {
@@ -63,7 +82,7 @@ test("approve refuses content that is not the head, and keeps the head it showed
   const shown = await heads.view("example/app")
   expect(shown.status).toBe("waits")
   expect(shown.canApprove).toBe(true)
-  expect((await waitingProfiles(db)).map((row) => row.repository)).toContain(
+  expect((await heads.waiting()).map((row) => row.repository)).toContain(
     "example/app",
   )
 
@@ -85,7 +104,7 @@ test("approve refuses content that is not the head, and keeps the head it showed
   const row = await getApprovedProfile(db, "example/app")
   expect(row?.hash).toBe(again.head?.hash ?? "")
   expect(row?.profile).toContain("8192")
-  expect((await waitingProfiles(db)).map((r) => r.repository)).not.toContain(
+  expect((await heads.waiting()).map((r) => r.repository)).not.toContain(
     "example/app",
   )
 })
@@ -104,4 +123,62 @@ test("a profile over the memory of the pool has no Approve, and approve refuses 
   )
   expect((refused as ProfileApprovalError).code).toBe("refused")
   expect(await getApprovedProfile(db, "example/big")).toBeNull()
+})
+
+test("an approved profile that no longer fits the pool waits in Needs you", async () => {
+  const { mirrors, push } = branch()
+  const before = createProfileHeads({ db, mirrors, poolMb: 16_384 })
+  push("e", '{ "version": 1, "limits": { "memoryMb": 8192 } }')
+  const shown = await before.view("example/shrunk")
+  await before.approve("example/shrunk", shown.head?.hash ?? "")
+
+  // The host restarts with a lower SANDBOX_MEMORY_TOTAL_MB, before any read.
+  const after = createProfileHeads({ db, mirrors, poolMb: 4096 })
+
+  const row = (await after.waiting()).find(
+    (profile) => profile.repository === "example/shrunk",
+  )
+  expect(row?.state).toBe("invalid")
+})
+
+test("a repository that the App lost leaves Needs you", async () => {
+  const { mirrors, push, lose } = branch()
+  const heads = createProfileHeads({ db, mirrors, poolMb: 16_384 })
+  push("f", '{ "version": 1 }')
+  await heads.view("example/gone")
+  expect((await heads.waiting()).map((row) => row.repository)).toContain(
+    "example/gone",
+  )
+
+  lose()
+
+  expect(await failureOf(heads.view("example/gone"))).toBeInstanceOf(
+    LostRepositoryError,
+  )
+  expect((await heads.waiting()).map((row) => row.repository)).not.toContain(
+    "example/gone",
+  )
+})
+
+test("an older read of the head never replaces a newer one", async () => {
+  const read = {
+    repository: "example/race",
+    commit: "1".repeat(40),
+    hash: null,
+  }
+  // The newer read found no profile. The older read ends after it.
+  await recordProfileHead(db, {
+    ...read,
+    state: "none",
+    readAt: new Date(2_000_000),
+  })
+  await recordProfileHead(db, {
+    ...read,
+    state: "invalid",
+    readAt: new Date(1_000_000),
+  })
+
+  expect(
+    (await waitingProfiles(db)).map((row) => row.repository),
+  ).not.toContain("example/race")
 })

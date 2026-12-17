@@ -12,9 +12,24 @@
 // service reads the head again: when the head holds other content, it
 // refuses, so the owner approves only what they read.
 
-import { recordProfileHead, type ProfileHeadState } from "../db/profile-heads"
-import { approveProfile, getApprovedProfile } from "../db/profiles"
-import { MissingCommitError, UnreadableFileError } from "../repo/mirror"
+import {
+  forgetProfileHead,
+  profileHeadNames,
+  recordProfileHead,
+  waitingProfiles,
+  type ProfileHeadState,
+  type WaitingProfile,
+} from "../db/profile-heads"
+import {
+  approveProfile,
+  getApprovedProfile,
+  listApprovedProfiles,
+} from "../db/profiles"
+import {
+  LostRepositoryError,
+  MissingCommitError,
+  UnreadableFileError,
+} from "../repo/mirror"
 import { checkProfileFiles, readProfile, type ProfileRead } from "./load"
 import { profileLimits, type RunProfile } from "./schema"
 
@@ -62,6 +77,12 @@ export type ProfileHeads = {
    * the background, so the sidebar shows a change. Never throws.
    */
   seen(repository: string, commit: string): void
+  /**
+   * The profiles that wait for the owner, for Needs you: head profiles that
+   * are not approved or fail a check, and approved profiles that no longer
+   * fit the pool.
+   */
+  waiting(): Promise<WaitingProfile[]>
 }
 
 /**
@@ -105,7 +126,7 @@ export function subscribeProfileChanges(listener: Listener): () => void {
 
 export function createProfileHeads(deps: {
   db: Db
-  mirrors: Pick<Mirrors, "head" | "file">
+  mirrors: Pick<Mirrors, "head" | "files">
   /** SANDBOX_MEMORY_TOTAL_MB. */
   poolMb: number
   log?: (message: string) => void
@@ -122,8 +143,8 @@ export function createProfileHeads(deps: {
   ): Promise<ProfileRead> {
     let read: ProfileRead
     try {
-      read = await readProfile((path) =>
-        mirrors.file(repository, commit, path, {
+      read = await readProfile((paths) =>
+        mirrors.files(repository, commit, paths, {
           maxBytes: PROFILE_FILE_MAX_BYTES,
           ...(signal === undefined ? {} : { signal }),
         }),
@@ -148,6 +169,7 @@ export function createProfileHeads(deps: {
     repository: string,
     commit: string,
     read: ProfileRead,
+    readAt: Date,
   ): Promise<void> {
     const state: ProfileHeadState = read.kind
     const changed = await recordProfileHead(db, {
@@ -155,14 +177,28 @@ export function createProfileHeads(deps: {
       commit,
       state,
       hash: read.kind === "none" ? null : read.hash,
+      readAt,
     })
     if (changed) publishProfileChange()
   }
 
   async function readHead(repository: string, signal: AbortSignal | undefined) {
-    const commit = await mirrors.head(repository, signal)
+    const started = new Date()
+    const commit = await mirrors
+      .head(repository, signal)
+      .catch(async (error: unknown) => {
+        // The App lost the repository: its row leaves Needs you, as no
+        // read can end the wait any more.
+        if (
+          error instanceof LostRepositoryError &&
+          (await forgetProfileHead(db, repository))
+        ) {
+          publishProfileChange()
+        }
+        throw error
+      })
     const read = await readAt(repository, commit, signal)
-    await record(repository, commit, read)
+    await record(repository, commit, read, started)
     return { commit, read }
   }
 
@@ -268,8 +304,9 @@ export function createProfileHeads(deps: {
     },
 
     seen(repository, commit) {
+      const started = new Date()
       void readAt(repository, commit, undefined)
-        .then((read) => record(repository, commit, read))
+        .then((read) => record(repository, commit, read, started))
         .catch((error: unknown) => {
           // The mirror can lose the commit to a newer fetch. The next run or
           // page read looks again.
@@ -277,6 +314,34 @@ export function createProfileHeads(deps: {
           const text = error instanceof Error ? error.message : String(error)
           log(`The read of the run profile of ${repository} failed: ${text}`)
         })
+    },
+
+    async waiting() {
+      const [heads, approved, names] = await Promise.all([
+        waitingProfiles(db),
+        listApprovedProfiles(db),
+        profileHeadNames(db),
+      ])
+      const listed = new Set(heads.map((row) => row.repository.toLowerCase()))
+      // An approved profile that the pool refuses now, as after a lower
+      // SANDBOX_MEMORY_TOTAL_MB: its runs cannot start until the owner acts.
+      const overPool = approved.flatMap((profile): WaitingProfile[] => {
+        if (listed.has(profile.repository)) return []
+        const check = checkProfileFiles(profile)
+        if (check.kind !== "valid") return []
+        if (poolProblems(check.profile, poolMb).length === 0) return []
+        return [
+          {
+            repository: names.get(profile.repository) ?? profile.repository,
+            state: "invalid",
+            changed: true,
+            since: profile.currentSince,
+          },
+        ]
+      })
+      return [...heads, ...overPool].toSorted(
+        (a, b) => b.since.getTime() - a.since.getTime(),
+      )
     },
   }
 }

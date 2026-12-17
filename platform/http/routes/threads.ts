@@ -5,7 +5,6 @@
 
 import { z } from "zod"
 
-import { waitingProfiles } from "../../db/profile-heads"
 import { listRunsById } from "../../db/runs"
 import { readTitleSubject, renameThread } from "../../db/thread-titles"
 import {
@@ -59,6 +58,7 @@ import {
 import type { Db } from "../../db/pool"
 import type { TriggerKind } from "../../db/runs"
 import type { HandoffDefinition } from "../../define/agent"
+import type { ProfileHeads } from "../../profile/heads"
 import type { Registry } from "../../registry"
 import type { Executor } from "../../runs/executor"
 import type {
@@ -230,6 +230,8 @@ export function threadRoutes(deps: {
   pullStates: PullStates
   /** The title calls. With none, Generate a new title answers 503. */
   titles?: Titler
+  /** The run profiles. With none, Needs you lists no profile. */
+  profiles?: Pick<ProfileHeads, "waiting">
 }): Route[] {
   /** The API threads of the rows, with their newest runs and pull requests. */
   async function toApiThreads(
@@ -329,7 +331,7 @@ export function threadRoutes(deps: {
       handler: async () => {
         const [sidebar, profiles] = await Promise.all([
           sidebarThreads(deps.db),
-          waitingProfiles(deps.db),
+          deps.profiles?.waiting() ?? [],
         ])
         const [openThreads, settledThreads] = await Promise.all([
           toApi(sidebar.open),

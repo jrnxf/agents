@@ -117,6 +117,31 @@ export async function getProfile(
   return row === undefined ? null : approvedOf(row)
 }
 
+/**
+ * The current approved profile of each repository, with the time it became
+ * current. The sidebar checks each one against the pool.
+ */
+export async function listApprovedProfiles(
+  db: Db,
+): Promise<(ApprovedProfile & { currentSince: Date })[]> {
+  const rows = await run(
+    db.orm
+      .select({ profile: profiles, since: repositoryProfiles.updatedAt })
+      .from(repositoryProfiles)
+      .innerJoin(
+        profiles,
+        and(
+          eq(profiles.repository, repositoryProfiles.repository),
+          eq(profiles.hash, repositoryProfiles.hash),
+        ),
+      ),
+  )
+  return rows.map((row) => ({
+    ...approvedOf(row.profile),
+    currentSince: row.since,
+  }))
+}
+
 function approvedOf(row: typeof profiles.$inferSelect): ApprovedProfile {
   if (!isFileName(row.fileName)) {
     throw new Error(`An approved profile has the file name ${row.fileName}.`)

@@ -48,7 +48,7 @@ export function fakeMirrors(
     head: async () => "f".repeat(40),
     skills: async () =>
       (options.skills ?? []).map((name) => ({ name, description: "" })),
-    file: async () => null,
+    files: async (_repository, _commit, paths) => paths.map(() => null),
   }
   return { mirrors, prepared, pinned }
 }

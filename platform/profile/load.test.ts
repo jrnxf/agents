@@ -9,7 +9,7 @@ import {
   readProfile,
   TWO_PROFILE_FILES_ERROR,
   type ProfileRead,
-  type ReadRepositoryFile,
+  type ReadRepositoryFiles,
 } from "./load"
 import { profileLimits } from "./schema"
 
@@ -38,11 +38,12 @@ RUN apt-get -o APT::Sandbox::User=root update \\
 ENV PG_BIN=/usr/lib/postgresql/17/bin
 `
 
-function repo(files: Record<string, string>): ReadRepositoryFile {
-  return async (path) => {
-    const text = files[path]
-    return text === undefined ? null : new TextEncoder().encode(text)
-  }
+function repo(files: Record<string, string>): ReadRepositoryFiles {
+  return async (paths) =>
+    paths.map((path) => {
+      const text = files[path]
+      return text === undefined ? null : new TextEncoder().encode(text)
+    })
 }
 
 async function load(files: Record<string, string>): Promise<ProfileRead> {

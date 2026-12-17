@@ -900,7 +900,7 @@ describe("the skills of a repository", () => {
   })
 })
 
-describe("a file at a commit", () => {
+describe("files at a commit", () => {
   // Bug: "the run profile page shows the target of a link, or a huge file
   // stalls the service, in place of the profile file" (run profile spec 3.2).
   test("gives the bytes of a plain file, null for no file, and refuses a link or a large file", async () => {
@@ -913,14 +913,25 @@ describe("a file at a commit", () => {
     const commit = await remote.commit("the profile")
     const mirrors = localMirrors()
     expect(await mirrors.head(repository)).toBe(commit)
-    const read = (path: string) =>
-      mirrors.file(repository, commit, path, { maxBytes: 1024 })
+    const read = async (path: string) =>
+      (await mirrors.files(repository, commit, [path], { maxBytes: 1024 }))[0]
 
     const bytes = await read(".agents/profile.jsonc")
     expect(new TextDecoder().decode(bytes ?? undefined)).toBe(
       '{ "version": 1 }\n',
     )
     expect(await read(".agents/profile.json")).toBeNull()
+    // One read of many files keeps the order of the paths.
+    const both = await mirrors.files(
+      repository,
+      commit,
+      [".agents/profile.json", ".agents/profile.jsonc"],
+      { maxBytes: 1024 },
+    )
+    expect(both[0]).toBeNull()
+    expect(new TextDecoder().decode(both[1] ?? undefined)).toBe(
+      '{ "version": 1 }\n',
+    )
     // A path is never a pattern.
     expect(await read(".agents/*.jsonc")).toBeNull()
     await expect(read(".agents/link")).rejects.toBeInstanceOf(
@@ -930,7 +941,7 @@ describe("a file at a commit", () => {
       UnreadableFileError,
     )
     await expect(
-      mirrors.file(repository, "1".repeat(40), ".agents/profile.jsonc", {
+      mirrors.files(repository, "1".repeat(40), [".agents/profile.jsonc"], {
         maxBytes: 1024,
       }),
     ).rejects.toBeInstanceOf(MissingCommitError)

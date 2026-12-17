@@ -3,7 +3,7 @@
 // 0080). A head profile that differs from the approved one waits for the
 // owner, and the sidebar lists it under Needs you.
 
-import { and, desc, eq, isNull, ne, or } from "drizzle-orm"
+import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import { profileHeads, repositoryProfiles } from "./schema"
@@ -18,12 +18,16 @@ export type ProfileHeadRead = {
   state: ProfileHeadState
   /** Null for no profile, and for files that the loader cannot hash. */
   hash: string | null
+  /**
+   * When the read started. A read that started before the kept one is
+   * older, and is dropped: two reads can end in the other order.
+   */
+  readAt: Date
 }
 
 /** A head profile that the owner has not approved. */
 export type WaitingProfile = {
   repository: string
-  commit: string
   state: "valid" | "invalid"
   /** True when the repository has an approved profile: a change. */
   changed: boolean
@@ -35,9 +39,9 @@ export type WaitingProfile = {
 const keyOf = (repository: string) => repository.toLowerCase()
 
 /**
- * Keeps one read of the head. Returns true when the state or the hash
- * changed, so the sidebar must read again. The wait keeps its age while the
- * content stays.
+ * Keeps one read of the head, unless the kept read started later. Returns
+ * true when the state or the hash changed, so the sidebar must read again.
+ * The wait keeps its age while the content stays.
  */
 export async function recordProfileHead(
   db: Db,
@@ -46,43 +50,84 @@ export async function recordProfileHead(
   const repository = keyOf(read.repository)
   const [before] = await run(
     db.orm
-      .select({ state: profileHeads.state, hash: profileHeads.hash })
+      .select({
+        state: profileHeads.state,
+        hash: profileHeads.hash,
+        readAt: profileHeads.readAt,
+      })
       .from(profileHeads)
       .where(eq(profileHeads.repository, repository)),
   )
+  if (before !== undefined && before.readAt > read.readAt) return false
   const changed =
     before === undefined ||
     before.state !== read.state ||
     before.hash !== read.hash
-  const now = new Date()
   const values = {
     name: read.repository,
     commit: read.commit,
     state: read.state,
     hash: read.hash,
-    readAt: now,
-    ...(changed ? { changedAt: now } : {}),
+    readAt: read.readAt,
+    ...(changed ? { changedAt: read.readAt } : {}),
   }
-  await run(
+  const written = await run(
     db.orm
       .insert(profileHeads)
-      .values({ repository, ...values, changedAt: now })
-      .onConflictDoUpdate({ target: profileHeads.repository, set: values }),
+      .values({ repository, ...values, changedAt: read.readAt })
+      .onConflictDoUpdate({
+        target: profileHeads.repository,
+        set: values,
+        // A newer read that landed between the select and this write wins.
+        setWhere: sql`${profileHeads.readAt} <= excluded.read_at`,
+      })
+      .returning({ repository: profileHeads.repository }),
   )
-  return changed
+  return changed && written.length > 0
+}
+
+/**
+ * Removes the kept read of a repository that the service can no longer
+ * read (the GitHub App lost it), so it leaves Needs you. Returns true when
+ * a row went.
+ */
+export async function forgetProfileHead(
+  db: Db,
+  repository: string,
+): Promise<boolean> {
+  const gone = await run(
+    db.orm
+      .delete(profileHeads)
+      .where(eq(profileHeads.repository, keyOf(repository)))
+      .returning({ repository: profileHeads.repository }),
+  )
+  return gone.length > 0
+}
+
+/**
+ * The name of each repository with a kept read, as the service read it, by
+ * its lowercase key.
+ */
+export async function profileHeadNames(db: Db): Promise<Map<string, string>> {
+  const rows = await run(
+    db.orm
+      .select({ repository: profileHeads.repository, name: profileHeads.name })
+      .from(profileHeads),
+  )
+  return new Map(rows.map((row) => [row.repository, row.name]))
 }
 
 /**
  * The head profiles that wait for the owner, newest wait first: profile
  * files whose hash is not the approved hash of the repository, and files
- * that fail a check.
+ * that fail a check, the pool check too. An approved profile that the pool
+ * refuses only since the last read is not here: the caller checks those.
  */
 export async function waitingProfiles(db: Db): Promise<WaitingProfile[]> {
   const rows = await run(
     db.orm
       .select({
         name: profileHeads.name,
-        commit: profileHeads.commit,
         state: profileHeads.state,
         changedAt: profileHeads.changedAt,
         approved: repositoryProfiles.hash,
@@ -96,6 +141,7 @@ export async function waitingProfiles(db: Db): Promise<WaitingProfile[]> {
         and(
           ne(profileHeads.state, "none"),
           or(
+            eq(profileHeads.state, "invalid"),
             isNull(repositoryProfiles.hash),
             isNull(profileHeads.hash),
             ne(profileHeads.hash, repositoryProfiles.hash),
@@ -109,7 +155,6 @@ export async function waitingProfiles(db: Db): Promise<WaitingProfile[]> {
       ? [
           {
             repository: row.name,
-            commit: row.commit,
             state: row.state,
             changed: row.approved !== null,
             since: row.changedAt,
