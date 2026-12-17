@@ -214,6 +214,12 @@ export function sandboxPromptLines(
           "When the owner asks to see something, such as a screenshot, a chart or a log, save it as a file under /work and show it with chat.show.",
         ]
       : []),
+    // The line of owner.ask, only for an agent with that tool.
+    ...(agent.tools.some((tool) => tool.name === "owner.ask")
+      ? [
+          "When you cannot go on without a decision that only the owner can make, and no safe default exists, ask one question with owner.ask. The run waits for the answer, so first do all the work that does not need it. The result of owner.ask holds the words of the owner.",
+        ]
+      : []),
     hosts,
     `All the processes of the sandbox share ${workspace.limits.memoryMb} MB of memory, and the files in /tmp count in it. At that limit the kernel kills a command, and the command exits with code 137. Then run the heavy commands one at a time, not in parallel, and keep large files in /work.`,
     ...githubReadLines(agent),

@@ -8,6 +8,7 @@
 // recorded lines up to the repeat call, sends the call through the real
 // hook, and then plays the recorded tool result and the end of the run.
 
+import { defineAgent, manual as manualTrigger } from "@jrnxf/agents/define"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import {
   chmodSync,
@@ -28,6 +29,7 @@ import {
   openApprovals,
   type ApprovalRecord,
 } from "../db/approvals"
+import { getToolCall } from "../db/ledger"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
@@ -40,6 +42,7 @@ import {
 import { startServer, type HttpServer } from "../http/server"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createSdkRunner } from "../runtime/sdk-runner"
+import { ownerAnswerText, ownerAsk, ownerSkipText } from "../tools/owner"
 import { ApprovalError, createApprovals, type Approvals } from "./approvals"
 import { createCanceller } from "./cancel"
 import { createSteerer } from "./steer"
@@ -49,7 +52,10 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
-import askAgent, { toolRuns } from "@/tests/fixtures/agents/ask-agent/agent"
+import askAgent, {
+  askTools,
+  toolRuns,
+} from "@/tests/fixtures/agents/ask-agent/agent"
 
 import type { FileChange, StoredEvent } from "@jrnxf/agents/chat/protocol"
 
@@ -69,7 +75,25 @@ const config = loadConfig({
   PUBLIC_ORIGIN: origin,
 })
 
-const agents: Agent[] = [askAgent]
+// An agent that asks the owner a question with owner.ask. Its recordings
+// are defer-allow and defer-deny with the save_note call made a question.
+const ownerAgent = defineAgent({
+  id: "owner-agent",
+  description: "An agent for the owner.ask tests.",
+  model: "claude-haiku-5-5",
+  pool: "plan",
+  budget: { usdPerWeek: 5, atBudget: "ask" },
+  triggers: [manualTrigger()],
+  tools: [
+    ownerAsk,
+    ...askTools.filter((tool) => tool.name !== "demo.save_note"),
+  ],
+  limits: { maxTurns: 6 },
+  title: () => "Owner agent",
+  prompt: () => "Ask the owner which tent to pack.",
+})
+
+const agents: Agent[] = [askAgent, ownerAgent]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -1056,6 +1080,126 @@ describe("after a restart", () => {
     await settled(run.id, "succeeded")
     await after.executor.idle()
     expect(toolRuns.map((r) => r.toolUseId)).toEqual(["toolu_fixture_01"])
+  })
+})
+
+// A recording with its save_note call made an owner.ask question. The
+// first input delta takes the whole input, as in writeSameVariant.
+function writeQuestionVariant(from: string, to: string): void {
+  const question = {
+    question: "Which tent do I pack?",
+    choices: ["The small tent", "The big tent"],
+  }
+  for (const part of ["start", "resume"]) {
+    let streamed = false
+    writeVariant(
+      `${to}.${part}.jsonl`,
+      lines(`${from}.${part}.jsonl`).map((line) => {
+        const parsed = JSON.parse(
+          line
+            .replaceAll("mcp__demo__save_note", "mcp__owner__ask")
+            .replaceAll(
+              '"title":"trip","body":"pack the tent"',
+              JSON.stringify(question).slice(1, -1),
+            ),
+        ) as Line
+        const event = parsed.event as { delta?: { partial_json?: string } }
+        if (event?.delta?.partial_json !== undefined) {
+          event.delta.partial_json = streamed
+            ? ""
+            : JSON.stringify({ ...question, reason: "The owner picks." })
+          streamed = true
+        }
+        return JSON.stringify(parsed)
+      }),
+    )
+  }
+}
+
+describe("owner.ask", () => {
+  async function askWaiting(s: Setup): Promise<ApprovalRecord> {
+    const run = await s.executor.submit({
+      agentId: "owner-agent",
+      trigger: manual,
+    })
+    await settled(run.id, "waiting")
+    await s.executor.idle()
+    const [approval] = await listApprovals(db, run.id)
+    if (approval === undefined) throw new Error("No question.")
+    return approval
+  }
+
+  test("the run waits, and the answer resumes it as the result, marked as the words of the owner", async () => {
+    writeQuestionVariant("defer-allow", "ask-owner")
+    const s = setup([
+      [
+        waitUser,
+        play("ask-owner.start.jsonl", 0, 15),
+        call("ask-owner.start.jsonl", 14),
+        play("ask-owner.start.jsonl", 15),
+      ],
+      [
+        waitUser,
+        play("ask-owner.resume.jsonl", 0, 4),
+        call("ask-owner.start.jsonl", 14),
+        play("ask-owner.resume.jsonl", 4),
+      ],
+    ])
+    const question = await askWaiting(s)
+    expect(question).toMatchObject({
+      toolName: "owner.ask",
+      question: "Which tent do I pack?",
+      input: {
+        question: "Which tent do I pack?",
+        choices: ["The small tent", "The big tent"],
+      },
+      state: "pending",
+    })
+    expect(s.launches).toHaveLength(1)
+
+    await s.approvals.answer(question.id, {
+      decision: "approve",
+      note: "The big tent",
+    })
+    await settled(question.runId, "succeeded")
+    await s.executor.idle()
+
+    const result = await getToolCall(db, question.runId, "toolu_fixture_01")
+    expect(result?.output).toBe(ownerAnswerText("The big tent"))
+    expect(result?.output).toContain(
+      "the owner's own words:\n<owner-answer>\nThe big tent\n</owner-answer>",
+    )
+    // The answer goes with the result, not again in the resume prompt.
+    expect(userTexts(s.launched[1] as Fake)).toEqual([""])
+  })
+
+  test("a skipped question tells the model that the owner did not answer", async () => {
+    writeQuestionVariant("defer-deny", "skip-owner")
+    const s = setup([
+      [
+        waitUser,
+        play("skip-owner.start.jsonl", 0, 13),
+        call("skip-owner.start.jsonl", 12),
+        play("skip-owner.start.jsonl", 13),
+      ],
+      [
+        waitUser,
+        play("skip-owner.resume.jsonl", 0, 3),
+        call("skip-owner.start.jsonl", 12),
+        play("skip-owner.resume.jsonl", 3),
+      ],
+    ])
+    const question = await askWaiting(s)
+    await s.approvals.answer(question.id, { decision: "deny" })
+    await settled(question.runId, "succeeded")
+    await s.executor.idle()
+    expect(hooks(s.launched[1] as Fake)).toEqual([
+      {
+        toolUseId: "toolu_fixture_01",
+        decision: "deny",
+        reason: ownerSkipText(null),
+      },
+    ])
   })
 })
 

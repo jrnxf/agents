@@ -22,7 +22,8 @@ export type ApprovalDecision = "approve" | "deny"
  * shows its question with no buttons, and says where to answer.
  */
 export type ApprovalControls = {
-  answer?(approvalId: string, decision: ApprovalDecision): void
+  /** A note replaces the note of the session, as a typed answer does. */
+  answer?(approvalId: string, decision: ApprovalDecision, note?: string): void
   /** False while the session cannot take an answer now. */
   can?: boolean
   /** Where to answer when this page cannot. */
