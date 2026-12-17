@@ -215,7 +215,7 @@ export function sandboxPromptLines(
         ]
       : []),
     hosts,
-    `All the processes of the sandbox share ${workspace.limits.memoryMb} MB of memory, and the files in /tmp count in it. At that limit the kernel kills a command, and the command exits with code 137. Then run the heavy commands one at a time, not in parallel, and keep large files in /work.`,
+    `All the processes of the sandbox share ${workspace.limits.memoryMb} MB of memory. At that limit the kernel kills a command, and the command exits with code 137. Then run the heavy commands one at a time, not in parallel.`,
     ...githubReadLines(agent),
     ...handoffLines(agent, source),
     interactive
