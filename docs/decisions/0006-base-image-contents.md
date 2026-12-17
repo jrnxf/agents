@@ -42,10 +42,12 @@ Question 4 is the practice that the Containerfile already follows: it added pyth
 
 No item fails the test.
 
-**One gap:** no working Python installer. Debian 13 marks its Python as externally managed, so `pip install` outside a virtual environment fails. Builder runs 36 and 37 tried to install codespell and could not. Clause 3 asks for one of these:
+**One gap:** no working Python installer. Debian 13 marks its Python as externally managed, so `pip install` outside a virtual environment fails. Builder runs 36 and 37 tried to install codespell and could not. Clause 3 asks for an installer. The owner picked `uv` on 2026-12-17:
 
-- `uv`, a single binary. `uvx codespell` runs a tool with no virtual environment. It downloads from GitHub releases with a pinned checksum, as Bun and Node do.
-- `python3-pip` with `python3-venv` from Debian. A run must make a virtual environment before it installs.
+- `uv` is a single binary. `uvx codespell` runs a tool with no virtual environment. It downloads from GitHub releases with a pinned checksum, as Bun and Node do.
+- The option that lost: `python3-pip` with `python3-venv` from Debian. A run must make a virtual environment before it installs, and a model can skip that step.
+
+No measured data compared the two.
 
 PyPI (`pypi.org` and `files.pythonhosted.org`) is already open at the `limited` network level, so both work at run time.
 
