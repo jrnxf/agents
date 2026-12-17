@@ -172,7 +172,7 @@ export const repositoryNetworks = pgTable("repository_networks", {
     .notNull(),
 })
 
-// The mark of each repository in the sidebar (migration 0075). An upload of
+// The mark of each repository in the sidebar (migration 0077). An upload of
 // the owner, or the icon file that the lookup read from the repository.
 export const repositoryMarks = pgTable("repository_marks", {
   repository: text("repository").primaryKey(),

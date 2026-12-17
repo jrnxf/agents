@@ -50,7 +50,7 @@ const looseScan = (alias: string, table: SQLWrapper, column: SQLWrapper) =>
  * workspace, the repository that a run asked for, the subject of a webhook
  * run, or the repository of a handoff. It keeps one spelling of each name.
  *
- * A loose scan reads each column on its partial index (migration 0075): one
+ * A loose scan reads each column on its partial index (migration 0077): one
  * probe for each name, so the cost follows the number of repositories, not
  * the number of runs. Drizzle has no recursive CTE for the loose scan.
  */

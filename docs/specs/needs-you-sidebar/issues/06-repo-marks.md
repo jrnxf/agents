@@ -58,5 +58,5 @@ About 1h45m.
 4. The table has one more column, `version`: a hash of the bytes. The app asks for `mark?v=<version>`, and that URL is cached as immutable.
 5. The image route sends `default-src 'none'; style-src 'unsafe-inline'; sandbox` with `nosniff`. Inline styles stay, so an SVG that sets its colors in a style element still draws. No script runs.
 6. A file of a repository must hold `<svg` and be at most 256KB. The check reads the whole file.
-7. Settings lists each repository that a thread names, plus each one with a mark. The names come from a loose scan over partial indexes on the four repository columns (migration 0075): one index probe for each name, not a read of every run.
+7. Settings lists each repository that a thread names, plus each one with a mark. The names come from a loose scan over partial indexes on the four repository columns (migration 0077): one index probe for each name, not a read of every run.
 8. The sidebar thread list reads the marks on every page, also with no repository row, so the preload of `page-reads.ts` is always used.
