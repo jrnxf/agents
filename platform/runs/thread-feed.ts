@@ -72,6 +72,7 @@ export function dayIn(ms: number, timeZone: string): string {
 /** True when the zone is one that the service knows. */
 export function isTimeZone(value: string): boolean {
   try {
+    // oxlint-disable-next-line no-new -- the constructor throws a RangeError for an unknown zone, and that throw is the check
     new Intl.DateTimeFormat("en", { timeZone: value })
     return true
   } catch {
