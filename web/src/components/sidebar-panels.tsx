@@ -6,14 +6,12 @@ import {
 import { Link } from "@tanstack/react-router"
 import {
   AlarmClockIcon,
-  AlarmClockOffIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   CircleAlertIcon,
   CircleHelpIcon,
   CornerUpRightIcon,
-  EllipsisIcon,
   LayoutDashboardIcon,
   ListFilterIcon,
   MessagesSquareIcon,
@@ -22,12 +20,7 @@ import * as React from "react"
 
 import { sinceLast, toThreadItem, type ThreadItem } from "@/api/feed-view"
 import { keys } from "@/api/keys"
-import {
-  settledQuery,
-  sidebarQuery,
-  useDismissNeeds,
-  useSnoozeThreads,
-} from "@/api/queries"
+import { settledQuery, sidebarQuery } from "@/api/queries"
 import { refresh } from "@/api/refresh"
 import {
   defaultNeedsYouDisplay,
@@ -37,7 +30,6 @@ import {
   needsYouOrders,
   needsYouView,
   needWords,
-  snoozeChoices,
   toNeedsYouDisplay,
   whereLine,
   type NeedKind,
@@ -51,18 +43,27 @@ import { SectionLabel } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { StatusIcon } from "@/components/run/status"
 import {
+  PanelActionsProvider,
+  RowFrame,
+  underMenu,
+} from "@/components/sidebar-actions"
+import {
+  RowCard,
+  RowCardLink,
+  RowCardProvider,
+  useRowCard,
+  type CardRow,
+  type LeftMark,
+} from "@/components/sidebar-card"
+import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -151,20 +152,6 @@ const needTones: Record<NeedKind, string> = {
   failed: "text-destructive",
 }
 
-/**
- * The hover, focus and open-menu background of a row that holds a link and
- * a menu button. The row is the group, so the button lights it too.
- */
-const rowShell =
-  "group/row relative shrink-0 rounded-md hover:bg-sidebar-accent has-[:focus-visible]:bg-sidebar-accent has-[[data-popup-open]]:bg-sidebar-accent data-[active=true]:bg-sidebar-accent"
-
-/**
- * The end of a row that the menu button takes on hover. A touch screen has
- * no hover, so there the end makes room for the button.
- */
-const underMenu =
-  "[@media(hover:hover)]:group-hover/row:invisible [@media(hover:hover)]:group-has-[:focus-visible]/row:invisible [@media(hover:hover)]:group-has-[[data-popup-open]]/row:invisible [@media(hover:none)]:mr-7"
-
 /** The two-line link of a row: the place and the state, then the title. */
 function RowLink({
   thread,
@@ -178,15 +165,13 @@ function RowLink({
   children: React.ReactNode
 }) {
   return (
-    <Link
-      to="/threads/$threadId"
-      params={{ threadId: thread }}
-      data-thread={thread}
-      data-active={active}
+    <RowCardLink
+      chain={thread}
+      active={active}
       className={cn(threadRow, "data-[active=true]:font-medium", className)}
     >
       {children}
-    </Link>
+    </RowCardLink>
   )
 }
 
@@ -206,6 +191,13 @@ function WhereLine({ where }: { where: ApiThreadWhere }) {
   )
 }
 
+/** The state word of a row that the owner snoozed or dismissed. */
+function leftWords(left: LeftMark, minute: number): string {
+  return left.mark === "snoozed"
+    ? `Snoozed ${leftLabel(left.until, minute)}`
+    : "Dismissed"
+}
+
 /**
  * A row of a thread that needs the owner, in two quiet lines. The first
  * says where: the mark, the repository and its pull request or branch in
@@ -213,26 +205,39 @@ function WhereLine({ where }: { where: ApiThreadWhere }) {
  * title, with the count of a stack. Six rows of 50px each.
  *
  * A stack is the repeats of one place and state. It opens its newest
- * thread, and its menu snoozes or dismisses every thread of it.
+ * thread, and its menu snoozes or dismisses every thread of it. A row that
+ * the owner snoozed or dismissed stays, with a muted mark, until the
+ * pointer leaves the list.
  */
 function NeedsYouRow({
   stack,
   activeThread,
   minute,
+  threads,
+  left,
 }: {
   stack: NeedsYouStack<GroupEntry>
   activeThread: string | undefined
   minute: number
+  threads: ReadonlyMap<string, ApiThread>
+  left: LeftMark | null
 }) {
   const { item, need } = stack.lead
   const count = stack.entries.length
   const active = stack.entries.some((entry) => entry.key === activeThread)
   return (
-    <div
+    <RowFrame
+      target={{
+        item,
+        thread: threads.get(item.key),
+        chains: stack.entries.map((entry) => entry.key),
+        left,
+      }}
+      menuClassName="top-0.5"
       data-needs-you={need.kind}
       data-count={count}
       data-active={active}
-      className={rowShell}
+      data-left={left?.mark}
     >
       <RowLink thread={item.key} active={active} className="gap-0.5">
         <span className="flex h-4 items-center gap-2">
@@ -241,15 +246,29 @@ function NeedsYouRow({
             data-slot="needs-you-state"
             className={cn(
               "ml-auto flex shrink-0 items-center gap-1 meta-size font-normal num [&_svg]:size-3",
-              needTones[need.kind],
+              left === null ? needTones[need.kind] : "text-muted-foreground",
               underMenu,
             )}
           >
-            {needIcons[need.kind]}
-            {needWords[need.kind]} {needAge(need.since, minute)}
+            {left === null ? (
+              <>
+                {needIcons[need.kind]}
+                {needWords[need.kind]} {needAge(need.since, minute)}
+              </>
+            ) : (
+              <>
+                {left.mark === "snoozed" ? <AlarmClockIcon /> : <CheckIcon />}
+                {leftWords(left, minute)}
+              </>
+            )}
           </span>
         </span>
-        <span className="flex h-5 min-w-0 items-center gap-1.5">
+        <span
+          className={cn(
+            "flex h-5 min-w-0 items-center gap-1.5",
+            left !== null && "text-sidebar-foreground/60",
+          )}
+        >
           <span className="min-w-0 truncate">{item.title}</span>
           {count > 1 && (
             <span
@@ -262,100 +281,7 @@ function NeedsYouRow({
           )}
         </span>
       </RowLink>
-      <NeedsYouMenu
-        chains={stack.entries.map((entry) => entry.key)}
-        dismiss={need.kind !== "answer"}
-      />
-    </div>
-  )
-}
-
-/** The ⋯ button of a row. It shows on hover, focus, and always on touch. */
-function RowMenuButton({ className }: { className?: string }) {
-  return (
-    <DropdownMenuTrigger
-      render={
-        <button
-          type="button"
-          aria-label="Thread actions"
-          className={cn(
-            "absolute right-1.5 hidden size-6 items-center justify-center rounded-md text-muted-foreground outline-none group-hover/row:inline-flex group-has-[:focus-visible]/row:inline-flex hover:bg-foreground/7 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:inline-flex data-popup-open:bg-foreground/7 data-popup-open:text-foreground [&_svg]:size-4 [@media(hover:none)]:inline-flex",
-            className,
-          )}
-        />
-      }
-    >
-      <EllipsisIcon />
-    </DropdownMenuTrigger>
-  )
-}
-
-/**
- * The menu of a needs-you row: Snooze, and Dismiss, which does the write of
- * each thread (decision 1). An answer has no dismiss: the owner answers it
- * on its page. The row menu of issue 04 takes this place later.
- */
-function NeedsYouMenu({
-  chains,
-  dismiss,
-}: {
-  chains: string[]
-  dismiss: boolean
-}) {
-  const settle = useDismissNeeds()
-  const count = chains.length
-  return (
-    <DropdownMenu>
-      <RowMenuButton className="top-0.5" />
-      <DropdownMenuContent align="end" className="w-auto min-w-40">
-        <SnoozeItems chains={chains} />
-        {dismiss && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              disabled={settle.isPending}
-              onClick={() => settle.mutate(chains)}
-            >
-              <CheckIcon />
-              {count > 1 ? `Dismiss all ${count}` : "Dismiss"}
-            </DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
-/** The Snooze submenu: an hour, tomorrow morning, next Monday morning. */
-function SnoozeItems({ chains }: { chains: string[] }) {
-  const snooze = useSnoozeThreads()
-  // The hints follow the minute. A pick reads the clock again, so "For 1h"
-  // is an hour from the click.
-  const minute = useMinute()
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <AlarmClockIcon />
-        {chains.length > 1 ? `Snooze all ${chains.length}` : "Snooze"}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="w-auto min-w-44">
-        {snoozeChoices(new Date(minute)).map((choice, index) => (
-          <DropdownMenuItem
-            key={choice.label}
-            disabled={snooze.isPending}
-            onClick={() => {
-              const picked = snoozeChoices(new Date())[index] ?? choice
-              snooze.mutate({ chains, until: picked.until.toISOString() })
-            }}
-          >
-            {choice.label}
-            <span className="ml-auto pl-3 text-xs text-muted-foreground num">
-              {leftLabel(choice.until.toISOString(), minute)}
-            </span>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
+    </RowFrame>
   )
 }
 
@@ -365,10 +291,12 @@ function SnoozeItems({ chains }: { chains: string[] }) {
  */
 function WorkingRow({
   item,
+  thread,
   active,
   minute,
 }: {
   item: ThreadItem
+  thread: ApiThread | undefined
   active: boolean
   minute: number
 }) {
@@ -381,7 +309,12 @@ function WorkingRow({
     minute,
   )
   return (
-    <div data-section="working" data-active={active} className={rowShell}>
+    <RowFrame
+      target={{ item, thread, chains: [item.key], left: null }}
+      menuClassName="top-0.5"
+      data-section="working"
+      data-active={active}
+    >
       <RowLink thread={item.key} active={active} className="gap-0.5">
         <span className="flex h-4 items-center gap-2">
           <WhereLine where={item.where} />
@@ -390,6 +323,7 @@ function WorkingRow({
             className={cn(
               "ml-auto flex shrink-0 items-center gap-1 meta-size font-normal num",
               label.queued ? "text-muted-foreground" : "text-live",
+              underMenu,
             )}
           >
             <span
@@ -408,7 +342,7 @@ function WorkingRow({
           <span className="min-w-0 truncate">{item.title}</span>
         </span>
       </RowLink>
-    </div>
+    </RowFrame>
   )
 }
 
@@ -422,24 +356,24 @@ const markOf = (where: ApiThreadWhere) => whereLine(where).mark
 /** A Snoozed row: the mark, the title, and the time left of the snooze. */
 function SnoozedRow({
   item,
+  thread,
   active,
   minute,
 }: {
   item: ThreadItem
+  thread: ApiThread | undefined
   active: boolean
   minute: number
 }) {
-  const wake = useSnoozeThreads()
   const until = item.snoozedUntil
   return (
-    <div data-section="snoozed" data-active={active} className={rowShell}>
-      <Link
-        to="/threads/$threadId"
-        params={{ threadId: item.key }}
-        data-thread={item.key}
-        data-active={active}
-        className={oneRow}
-      >
+    <RowFrame
+      target={{ item, thread, chains: [item.key], left: null }}
+      menuClassName="top-1"
+      data-section="snoozed"
+      data-active={active}
+    >
+      <RowCardLink chain={item.key} active={active} className={oneRow}>
         <RepoMark name={markOf(item.where)} />
         <span className="min-w-0 flex-1 truncate">{item.title}</span>
         {until !== null && (
@@ -455,53 +389,45 @@ function SnoozedRow({
             {leftLabel(until, minute)}
           </span>
         )}
-      </Link>
-      <DropdownMenu>
-        <RowMenuButton className="top-1" />
-        <DropdownMenuContent align="end" className="w-auto min-w-40">
-          <DropdownMenuItem
-            disabled={wake.isPending}
-            onClick={() => wake.mutate({ chains: [item.key], until: null })}
-          >
-            <AlarmClockOffIcon />
-            Wake now
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+      </RowCardLink>
+    </RowFrame>
   )
 }
 
 /** A Settled row: the mark, the title in a softer tone, and its age. */
 function SettledRow({
   item,
+  thread,
   active,
   minute,
 }: {
   item: ThreadItem
+  thread: ApiThread | undefined
   active: boolean
   minute: number
 }) {
   return (
-    <Link
-      to="/threads/$threadId"
-      params={{ threadId: item.key }}
-      data-thread={item.key}
+    <RowFrame
+      target={{ item, thread, chains: [item.key], left: null }}
+      menuClassName="top-1"
       data-section="settled"
       data-active={active}
-      className={cn(
-        oneRow,
-        "shrink-0 hover:bg-sidebar-accent data-[active=true]:bg-sidebar-accent",
-      )}
     >
-      <RepoMark name={markOf(item.where)} />
-      <span className="min-w-0 flex-1 truncate text-sidebar-foreground/75">
-        {item.title}
-      </span>
-      <span className="shrink-0 meta-size font-normal text-muted-foreground num">
-        {sinceLast(item, minute)}
-      </span>
-    </Link>
+      <RowCardLink chain={item.key} active={active} className={oneRow}>
+        <RepoMark name={markOf(item.where)} />
+        <span className="min-w-0 flex-1 truncate text-sidebar-foreground/75">
+          {item.title}
+        </span>
+        <span
+          className={cn(
+            "shrink-0 meta-size font-normal text-muted-foreground num",
+            underMenu,
+          )}
+        >
+          {sinceLast(item, minute)}
+        </span>
+      </RowCardLink>
+    </RowFrame>
   )
 }
 
@@ -792,6 +718,7 @@ function SettledGroup({
   hidden,
   activeThread,
   minute,
+  threads,
 }: {
   first: ThreadItem[]
   total: number
@@ -799,6 +726,7 @@ function SettledGroup({
   hidden: ReadonlySet<string>
   activeThread: string | undefined
   minute: number
+  threads: ReadonlyMap<string, ApiThread>
 }) {
   const [open, setOpen] = React.useState(false)
   const pages = useInfiniteQuery({ ...settledQuery, enabled: open })
@@ -823,6 +751,7 @@ function SettledGroup({
         <SettledRow
           key={item.key}
           item={item}
+          thread={threads.get(item.key)}
           active={activeThread === item.key}
           minute={minute}
         />
@@ -862,19 +791,80 @@ function SettledGroup({
   )
 }
 
+/** A row that the owner snoozed or dismissed, held until the pointer leaves. */
+type HeldRow = { entry: GroupEntry; mark: LeftMark }
+
+/**
+ * The rows that the owner snoozed or dismissed. Each stays where it was,
+ * with a muted mark, until the pointer leaves the list: the rows under it
+ * do not move up under the pointer.
+ */
+function useHeldRows(group: GroupEntry[]) {
+  const [held, setHeld] = React.useState<ReadonlyMap<string, HeldRow>>(
+    () => new Map(),
+  )
+  const groupRef = React.useRef(group)
+  React.useLayoutEffect(() => {
+    groupRef.current = group
+  })
+  const onLeave = React.useCallback((chains: string[], mark: LeftMark) => {
+    setHeld((last) => {
+      const next = new Map(last)
+      for (const chain of chains) {
+        const entry =
+          last.get(chain)?.entry ??
+          groupRef.current.find((one) => one.key === chain)
+        if (entry !== undefined) next.set(chain, { entry, mark })
+      }
+      return next
+    })
+  }, [])
+  const onStay = React.useCallback((chains: string[]) => {
+    setHeld((last) => {
+      if (!chains.some((chain) => last.has(chain))) return last
+      const next = new Map(last)
+      for (const chain of chains) next.delete(chain)
+      return next
+    })
+  }, [])
+  const flush = React.useCallback(() => {
+    setHeld((last) => (last.size === 0 ? last : new Map()))
+  }, [])
+  // The group with each held row back in it, where the read no longer has it.
+  const shown = React.useMemo(() => {
+    if (held.size === 0) return group
+    const there = new Set(group.map((entry) => entry.key))
+    const back = [...held.values()]
+      .filter(({ entry }) => !there.has(entry.key))
+      .map(({ entry }) => entry)
+    return back.length === 0 ? group : [...group, ...back]
+  }, [group, held])
+  return { held, shown, onLeave, onStay, flush }
+}
+
 /**
  * The thread panel: the rows that need the owner with no header, then the
  * Working, Snoozed and Settled groups (needs-you sidebar, spec 4.1). One
  * read gives every section, and one rule in the service puts each thread
  * in one of them. A live run change, a snooze and a settle refresh it.
+ *
+ * With `card` on and a pointer that can hover, a rest on a row shows the
+ * card of its thread. Each row has the ⋯ menu and the right-click menu.
  */
 export function ThreadPanel({
   activeThread,
+  card: cardWanted = false,
+  onNavigate,
 }: {
   /** The chain of the open thread or run. */
   activeThread: string | undefined
+  /** The hover card. The narrow sheet has none. */
+  card?: boolean
+  /** Called when a menu action opens a thread, so the sheet can close. */
+  onNavigate?: () => void
 }) {
   const sidebar = useQuery(sidebarQuery)
+  const settledPages = useInfiniteQuery({ ...settledQuery, enabled: false })
   const minute = useMinute()
   const data = sidebar.data
   const toItems = React.useCallback(
@@ -899,19 +889,26 @@ export function ThreadPanel({
       ),
     [data?.needsYou, toItems],
   )
-  const shown = useKeptFailedRow(group, activeThread)
+  const kept = useKeptFailedRow(group, activeThread)
+  const { held, shown, onLeave, onStay, flush } = useHeldRows(kept)
+  const rowCard = useRowCard({ enabled: cardWanted, flush })
   const [display] = useNeedsYouDisplay()
   const [open, setOpen] = React.useState(false)
   const view = React.useMemo(
     () => needsYouView(shown, display, open),
     [shown, display, open],
   )
+  // A held row shows in Needs you only, not in the group it went to.
+  const notHeld = React.useCallback(
+    (items: ThreadItem[]) => items.filter((item) => !held.has(item.key)),
+    [held],
+  )
   const working = React.useMemo(
-    () => toItems(data?.working),
-    [data?.working, toItems],
+    () => notHeld(toItems(data?.working)),
+    [data?.working, toItems, notHeld],
   )
   // The snooze that ends first comes first.
-  const snoozed = React.useMemo(
+  const allSnoozed = React.useMemo(
     () =>
       toItems(data?.snoozed).toSorted(
         (a, b) =>
@@ -919,100 +916,159 @@ export function ThreadPanel({
       ),
     [data?.snoozed, toItems],
   )
+  const snoozed = React.useMemo(
+    () => notHeld(allSnoozed),
+    [allSnoozed, notHeld],
+  )
   const settled = React.useMemo(
     () => toItems(data?.settled),
     [data?.settled, toItems],
   )
   // A failed thread that the owner opened is settled now, but its row stays
-  // in Needs you while it is open: it shows in one place.
-  const kept = React.useMemo(
-    () => new Set(shown.map(({ item }) => item.key)),
-    [shown],
+  // in Needs you while it is open: it shows in one place. A held row too.
+  const hidden = React.useMemo(
+    () => new Set([...kept.map(({ item }) => item.key), ...held.keys()]),
+    [kept, held],
   )
-  useSnoozeEnd(snoozed)
+  // Every thread the panel shows, for the menus and the card.
+  const threads = React.useMemo(() => {
+    const map = new Map<string, ApiThread>()
+    for (const page of settledPages.data?.pages ?? [])
+      for (const thread of page.threads) map.set(thread.chain, thread)
+    for (const list of [
+      data?.settled,
+      data?.snoozed,
+      data?.working,
+      data?.needsYou,
+    ])
+      for (const thread of list ?? []) map.set(thread.chain, thread)
+    return map
+  }, [data, settledPages.data])
+  const cardRows = React.useMemo(() => {
+    const map = new Map<string, CardRow>()
+    for (const [chain, thread] of threads)
+      map.set(chain, {
+        item: toThreadItem(thread, minute),
+        thread,
+        left: held.get(chain)?.mark ?? null,
+      })
+    for (const [chain, { entry, mark }] of held)
+      if (!map.has(chain))
+        map.set(chain, { item: entry.item, thread: undefined, left: mark })
+    return map
+  }, [threads, held, minute])
+  useSnoozeEnd(allSnoozed)
   const totals = data?.totals
+  // The held rows that the read already put in another group.
+  const heldIn = (list: ApiThread[] | undefined) =>
+    (list ?? []).filter((thread) => held.has(thread.chain)).length
+  const snoozedTotal = (totals?.snoozed ?? 0) - heldIn(data?.snoozed)
+  const settledTotal = (totals?.settled ?? 0) - heldIn(data?.settled)
+  const workingTotal = (totals?.working ?? 0) - heldIn(data?.working)
   return (
-    <nav
-      aria-label="Threads"
-      className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3"
-    >
-      {sidebar.isPending && <PanelSkeleton />}
-      {sidebar.isError && data === undefined && (
-        <span className={emptyLine}>The threads did not load</span>
-      )}
-      {/* The rows that need the owner lead the list, with no header:
-          each row says its state. */}
-      {shown.length > 0 && (
-        <section
-          aria-label="Needs you"
-          data-slot="needs-you"
-          className="flex shrink-0 flex-col gap-0.5"
+    <RowCardProvider value={rowCard.api}>
+      <PanelActionsProvider
+        onLeave={onLeave}
+        onStay={onStay}
+        onNavigate={onNavigate}
+      >
+        <nav
+          aria-label="Threads"
+          className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3"
+          {...rowCard.listProps}
         >
-          {view.shown.map((stack) => (
-            <NeedsYouRow
-              key={stack.key}
-              stack={stack}
+          {sidebar.isPending && <PanelSkeleton />}
+          {sidebar.isError && data === undefined && (
+            <span className={emptyLine}>The threads did not load</span>
+          )}
+          {/* The rows that need the owner lead the list, with no header:
+              each row says its state. */}
+          {shown.length > 0 && (
+            <section
+              aria-label="Needs you"
+              data-slot="needs-you"
+              className="flex shrink-0 flex-col gap-0.5"
+            >
+              {view.shown.map((stack) => (
+                <NeedsYouRow
+                  key={stack.key}
+                  stack={stack}
+                  activeThread={activeThread}
+                  minute={minute}
+                  threads={threads}
+                  left={held.get(stack.lead.key)?.mark ?? null}
+                />
+              ))}
+              {view.more > 0 && (
+                <button
+                  type="button"
+                  data-slot="needs-you-more"
+                  aria-expanded={open}
+                  onClick={() => setOpen((was) => !was)}
+                  className={cn(navRow, "h-7 text-muted-foreground")}
+                >
+                  {open ? (
+                    <ChevronUpIcon className="size-4" />
+                  ) : (
+                    <ChevronDownIcon className="size-4" />
+                  )}
+                  {open ? "Show fewer" : `Show ${view.more} more`}
+                </button>
+              )}
+            </section>
+          )}
+          {totals !== undefined && workingTotal > 0 && (
+            <SectionGroup section="working" total={workingTotal}>
+              {working.map((item) => (
+                <WorkingRow
+                  key={item.key}
+                  item={item}
+                  thread={threads.get(item.key)}
+                  active={activeThread === item.key}
+                  minute={minute}
+                />
+              ))}
+            </SectionGroup>
+          )}
+          {totals !== undefined && snoozedTotal > 0 && (
+            <SectionGroup section="snoozed" total={snoozedTotal}>
+              {snoozed.map((item) => (
+                <SnoozedRow
+                  key={item.key}
+                  item={item}
+                  thread={threads.get(item.key)}
+                  active={activeThread === item.key}
+                  minute={minute}
+                />
+              ))}
+            </SectionGroup>
+          )}
+          {totals !== undefined && settledTotal > 0 && (
+            <SettledGroup
+              first={settled}
+              total={settledTotal}
+              hidden={hidden}
               activeThread={activeThread}
               minute={minute}
+              threads={threads}
             />
-          ))}
-          {view.more > 0 && (
-            <button
-              type="button"
-              data-slot="needs-you-more"
-              aria-expanded={open}
-              onClick={() => setOpen((was) => !was)}
-              className={cn(navRow, "h-7 text-muted-foreground")}
-            >
-              {open ? (
-                <ChevronUpIcon className="size-4" />
-              ) : (
-                <ChevronDownIcon className="size-4" />
-              )}
-              {open ? "Show fewer" : `Show ${view.more} more`}
-            </button>
           )}
-        </section>
-      )}
-      {totals !== undefined && totals.working > 0 && (
-        <SectionGroup section="working" total={totals.working}>
-          {working.map((item) => (
-            <WorkingRow
-              key={item.key}
-              item={item}
-              active={activeThread === item.key}
-              minute={minute}
-            />
-          ))}
-        </SectionGroup>
-      )}
-      {totals !== undefined && totals.snoozed > 0 && (
-        <SectionGroup section="snoozed" total={totals.snoozed}>
-          {snoozed.map((item) => (
-            <SnoozedRow
-              key={item.key}
-              item={item}
-              active={activeThread === item.key}
-              minute={minute}
-            />
-          ))}
-        </SectionGroup>
-      )}
-      {totals !== undefined && totals.settled > 0 && (
-        <SettledGroup
-          first={settled}
-          total={totals.settled}
-          hidden={kept}
-          activeThread={activeThread}
-          minute={minute}
+          {totals !== undefined &&
+            shown.length === 0 &&
+            workingTotal + snoozedTotal + settledTotal === 0 && (
+              <span className={emptyLine}>No threads yet</span>
+            )}
+        </nav>
+        <RowCard
+          card={rowCard.card}
+          rows={cardRows}
+          handle={rowCard.api.handle}
+          nowMs={minute}
+          cardProps={rowCard.cardProps}
+          onEscape={() => rowCard.hide()}
         />
-      )}
-      {totals !== undefined &&
-        shown.length === 0 &&
-        totals.working + totals.snoozed + totals.settled === 0 && (
-          <span className={emptyLine}>No threads yet</span>
-        )}
-    </nav>
+      </PanelActionsProvider>
+    </RowCardProvider>
   )
 }
 
