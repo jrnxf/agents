@@ -15,6 +15,7 @@ import {
 import * as React from "react"
 
 import {
+  failedChains,
   runQuery,
   useDismissNeeds,
   useGenerateTitle,
@@ -130,8 +131,8 @@ export function PanelActionsProvider({
         snoozeWrite(
           { chains, until },
           {
-            onError: () => {
-              onStay(chains)
+            onError: (error) => {
+              onStay(failedChains(error, chains))
               toast.add({ title: "The snooze did not save" })
             },
           },
@@ -141,8 +142,8 @@ export function PanelActionsProvider({
       dismiss: (chains) => {
         onLeave(chains, { mark: "dismissed" })
         settleWrite(chains, {
-          onError: () => {
-            onStay(chains)
+          onError: (error) => {
+            onStay(failedChains(error, chains))
             toast.add({ title: "The dismiss did not save" })
           },
         })
@@ -229,9 +230,11 @@ function useRowActions(target: ActionTarget): RowAction[] {
   const dialog = useOptionalHandoffDialog()
   const count = chains.length
   const actions: RowAction[] = []
-  const need = left === null ? item.need : null
+  // Only a Needs you row takes its need: a Snoozed row waits for its
+  // snooze to end, and a Working row has no need to act on.
+  const need = left === null && item.section === "needs-you" ? item.need : null
 
-  if (item.section === "needs-you" && need?.kind === "answer") {
+  if (need?.kind === "answer") {
     actions.push({
       key: "A",
       label: "Answer in the thread",
@@ -453,8 +456,11 @@ export function RowTitle({
   className?: string
 }) {
   const panel = usePanelActions()
-  const title = panel.named.get(item.key) ?? item.title
-  const pending = item.titlePending || panel.generating.has(item.key)
+  const named = panel.named.get(item.key)
+  const title = named ?? item.title
+  // A name that the owner just saved shows at once, over a skeleton too.
+  const pending =
+    named === undefined && (item.titlePending || panel.generating.has(item.key))
   // The title fades in only when it follows a skeleton.
   const [shown, setShown] = React.useState({ pending, fade: false })
   if (shown.pending !== pending) setShown({ pending, fade: !pending })

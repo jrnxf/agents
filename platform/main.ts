@@ -21,6 +21,7 @@ import {
   startAttachmentSweeper,
   type AttachmentSweeper,
 } from "./attachments/sweep"
+import { isOverBudget } from "./budget/enforce"
 import { loadConfig, type Env } from "./config"
 import { createCanceller } from "./controls/cancel"
 import { migrate } from "./db/migrate"
@@ -243,7 +244,19 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     const pickModel = createModelPicker({ db, log, call: hostCall })
     // The title calls of the threads (needs-you sidebar, issue 05): the same
     // one-shot call on the host, off the path of each run.
-    const titler = createTitler({ db, log, call: hostCall })
+    const titler = createTitler({
+      db,
+      log,
+      call: hostCall,
+      // No title call while the budget holds the run or the agent spent
+      // its budget: a title spends from the same budget.
+      mayCall: async (agentId, runId) => {
+        if (runId !== undefined && executor?.hold(runId)?.layer === "budget")
+          return false
+        const agent = registry.getAgent(agentId)
+        return agent === undefined || !(await isOverBudget(db, agent))
+      },
+    })
     titles = titler
     // The paused pools of the credential health spec. The recovery reads
     // the open pauses before a run can start.

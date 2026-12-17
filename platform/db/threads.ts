@@ -10,7 +10,9 @@ import {
   desc,
   eq,
   inArray,
+  lte,
   notInArray,
+  or,
   sql,
   sum,
   type SQL,
@@ -19,7 +21,6 @@ import { alias } from "drizzle-orm/pg-core"
 
 import { HANDOFF_OFFER_DAYS } from "../runs/handoff-offer"
 import { run, type Db, type Orm } from "./pool"
-import { inSnapshot } from "./runs"
 import {
   approvals,
   runEvents,
@@ -280,9 +281,13 @@ export function sectionOf(newest: Newest): SQL<ThreadSection> {
   END)`
 }
 
-/** The thread needs the owner. */
+/**
+ * The thread needs the owner: it is in the Needs you section. The threads
+ * page, its count and each row read this, so they agree with the sidebar
+ * about a snoozed or a working thread.
+ */
 function needsYouOf(newest: Newest): SQL<boolean> {
-  return sql<boolean>`(${needKindOf(newest)} IS NOT NULL)`
+  return sql<boolean>`(${sectionOf(newest)} = 'needs-you')`
 }
 
 function hasPullRequestOf(newest: Newest): SQL<boolean> {
@@ -301,7 +306,9 @@ function stampOf(newest: Newest): SQL {
 }
 
 function statusOf(newest: Newest): SQL<ThreadStatus> {
-  return sql<ThreadStatus>`(CASE WHEN ${needsYouOf(newest)} THEN 'needs-you' ELSE ${newest.state} END)`
+  // A status is of the newest run, so a snoozed question still groups under
+  // "needs-you": "waiting" is no status of a thread.
+  return sql<ThreadStatus>`(CASE WHEN ${needKindOf(newest)} IS NOT NULL THEN 'needs-you' ELSE ${newest.state} END)`
 }
 
 /** The place of a status group: its index in `threadStatuses`. */
@@ -522,7 +529,7 @@ async function withSums(db: Db, rows: readonly PageRow[], words: boolean) {
       runs: found?.runs ?? 1,
       costUsd: found?.costUsd ?? 0,
       endedMs: Math.round(found?.endedMs ?? 0),
-      needsYou: row.need !== null,
+      needsYou: row.section === "needs-you",
       need: needOf.get(row.chain) ?? null,
       section: row.section,
       snoozedUntil: row.section === "snoozed" ? row.snoozedUntil : null,
@@ -972,6 +979,7 @@ export async function facetThreads(
       .from(newest)
       .innerJoin(root, eq(root.id, newest.chain))
       .leftJoin(threadViews, eq(threadViews.chain, newest.chain))
+      .leftJoin(threads, eq(threads.chain, newest.chain))
       .where(viewWhere(newest, view))
       .groupBy(status, root.agentId, root.triggerKind),
   )
@@ -983,40 +991,9 @@ export async function facetThreads(
   }))
 }
 
-/**
- * The number of threads in each section, under the filters. The same rule
- * as the rows (`sectionOf`), grouped by column position, as
- * `groupThreads` is.
- */
-export async function countSections(
-  db: Db,
-  filters?: ThreadFilters,
-): Promise<Record<ThreadSection, number>> {
-  const newest = newestOf(db.orm)
-  const rows = await run(
-    db.orm
-      .with(newest)
-      .select({ section: sectionOf(newest), threads: count() })
-      .from(newest)
-      .innerJoin(root, eq(root.id, newest.chain))
-      .leftJoin(threadViews, eq(threadViews.chain, newest.chain))
-      .leftJoin(threads, eq(threads.chain, newest.chain))
-      .where(filtersWhere(newest, filters))
-      .groupBy(sql`1`),
-  )
-  const totals: Record<ThreadSection, number> = {
-    "needs-you": 0,
-    working: 0,
-    snoozed: 0,
-    settled: 0,
-  }
-  for (const row of rows) totals[row.section] = row.threads
-  return totals
-}
-
 /** The sections of the sidebar, as one read gives them. */
 export type SidebarThreads = {
-  /** Every thread that needs the owner, works or is snoozed, newest first. */
+  /** Every thread that needs the owner, and up to 200 Working and 200 Snoozed threads, newest first. */
   open: ThreadRow[]
   /** The newest settled threads. */
   settled: ThreadRow[]
@@ -1025,52 +1002,113 @@ export type SidebarThreads = {
   totals: Record<ThreadSection, number>
 }
 
-// The sidebar reads every open thread at once. Settled shows its first 5
-// and pages the rest.
-const openSections = [
-  "needs-you",
-  "working",
-  "snoozed",
-] as const satisfies readonly ThreadSection[]
-const openLimit = 200
-const settledFirst = 5
+// The rows of each section that the sidebar reads at once. Needs you is
+// never cut: each thread there waits for the owner. Working and Snoozed
+// show at most their cap, and the totals still count every thread.
+// Settled shows its first 5 and pages the rest.
+const sidebarLimits: Record<ThreadSection, number | null> = {
+  "needs-you": null,
+  working: 200,
+  snoozed: 200,
+  settled: 5,
+}
 
 /**
  * The sidebar (needs-you sidebar, spec 4.4): the open threads, the first
  * settled threads and the total of each section, all from `sectionOf`.
+ * One statement reads them, so each thread is placed once, and the rows
+ * and the totals come from the same snapshot.
  */
 export async function sidebarThreads(
   db: Db,
   filters?: ThreadFilters,
 ): Promise<SidebarThreads> {
-  const shape = {
-    groupBy: "none",
-    words: true,
-    ...(filters ? { filters } : {}),
-  } as const
-  // One snapshot for the three reads: a run that ends between two of them
-  // would else show in one section in the rows and in another in the totals.
-  // The reads use only `orm`, so each gets the client of the snapshot.
-  const { open, settled, totals } = await inSnapshot(db, async (tx) => {
-    const snapshot: Db = { ...db, orm: tx }
-    return {
-      open: await listThreads(snapshot, {
-        ...shape,
-        sections: openSections,
-        limit: openLimit,
-      }),
-      settled: await listThreads(snapshot, {
-        ...shape,
-        sections: ["settled"],
-        limit: settledFirst,
-      }),
-      totals: await countSections(snapshot, filters),
-    }
+  const newest = newestOf(db.orm)
+  const section = sectionOf(newest)
+  const ms = sql`${stampOf(newest)}`
+  const sectioned = db.orm
+    .with(newest)
+    .select({
+      chain: sql<string>`${newest.chain}`.as("chain"),
+      newest: sql<string>`${newest.id}`.as("newest"),
+      title: sql<string>`${threadTitleOf(root)}`.as("title"),
+      group: sql<string>`'all'`.as("group"),
+      need: sql<ThreadNeedKind | null>`${needKindOf(newest)}`.as("need"),
+      section: sql<ThreadSection>`${section}`.as("section"),
+      snoozedUntil: sql<Date | string | null>`${threads.snoozedUntil}`.as(
+        "snoozed_until",
+      ),
+      newestEndedAt: sql<Date | string | null>`${newest.endedAt}`.as(
+        "newest_ended_at",
+      ),
+      agentId: sql<string>`${root.agentId}`.as("agent_id"),
+      trigger: sql<string>`${root.triggerKind}`.as("trigger"),
+      ms: sql<string>`(extract(epoch FROM ${ms}) * 1000)::bigint`.as("ms"),
+      place:
+        sql<number>`row_number() OVER (PARTITION BY ${section} ORDER BY ${ms} DESC, ${newest.chain} DESC)`.as(
+          "place",
+        ),
+      total: sql<number>`count(*) OVER (PARTITION BY ${section})`.as("total"),
+    })
+    .from(newest)
+    .innerJoin(root, eq(root.id, newest.chain))
+    .leftJoin(threadViews, eq(threadViews.chain, newest.chain))
+    .leftJoin(threads, eq(threads.chain, newest.chain))
+    .where(filtersWhere(newest, filters))
+    .as("sectioned")
+  const capped = threadSections.map((name) => {
+    const limit = sidebarLimits[name]
+    return limit === null
+      ? eq(sectioned.section, name)
+      : and(eq(sectioned.section, name), lte(sectioned.place, limit))
   })
+  const rows = await run(
+    db.orm
+      .select()
+      .from(sectioned)
+      .where(or(...capped))
+      .orderBy(desc(sectioned.ms), desc(sectioned.chain)),
+  )
+  const totals: Record<ThreadSection, number> = {
+    "needs-you": 0,
+    working: 0,
+    snoozed: 0,
+    settled: 0,
+  }
+  const open: PageRow[] = []
+  const settled: PageRow[] = []
+  for (const row of rows) {
+    totals[row.section] = Number(row.total)
+    const page: PageRow = {
+      chain: row.chain,
+      newest: row.newest,
+      title: row.title,
+      group: row.group,
+      need: row.need,
+      section: row.section,
+      snoozedUntil:
+        row.snoozedUntil === null ? null : new Date(row.snoozedUntil),
+      newestEndedAt:
+        row.newestEndedAt === null ? null : new Date(row.newestEndedAt),
+      agentId: row.agentId,
+      trigger: row.trigger,
+      ms: Number(row.ms),
+    }
+    if (row.section === "settled") settled.push(page)
+    else open.push(page)
+  }
+  const last = settled.at(-1)
+  const [openRows, settledRows] = await Promise.all([
+    withSums(db, open, true),
+    withSums(db, settled, true),
+  ])
   return {
-    open: open.threads,
-    settled: settled.threads,
-    settledCursor: settled.nextCursor,
+    open: openRows,
+    settled: settledRows,
+    settledCursor:
+      last !== undefined && totals.settled > settled.length
+        ? { group: last.group, ms: last.ms, chain: last.chain }
+        : null,
     totals,
   }
 }
@@ -1156,6 +1194,14 @@ export async function settleThread(
         handoffDismissedAt: sql`coalesce(${runs.handoffDismissedAt}, ${at.toISOString()}::timestamptz)`,
       })
       .where(and(eq(runs.chain, chain), openOfferWhere(runs))),
+  )
+  // A settled thread waits for nothing, so a snooze would only keep it out
+  // of Settled.
+  await run(
+    db.orm
+      .update(threads)
+      .set({ snoozedUntil: null })
+      .where(eq(threads.chain, chain)),
   )
   return "settled"
 }

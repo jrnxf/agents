@@ -505,7 +505,37 @@ export function useMarkThreadSeen() {
   })
 }
 
-/** A thread that needs the owner, as a dismiss needs it. */
+/** Some writes of a stack failed. The others saved. */
+export class StackWriteError extends Error {
+  constructor(readonly failed: string[]) {
+    super(`${failed.length} of the writes did not save`)
+  }
+}
+
+/**
+ * One write for each thread of a stack. Each write ends before the answer,
+ * and a failure names only the threads whose write failed, so the marks of
+ * the others stay.
+ */
+async function writeEach<T>(
+  chains: string[],
+  write: (chain: string) => Promise<T>,
+): Promise<T[]> {
+  const results = await Promise.allSettled(chains.map(write))
+  const failed = chains.filter(
+    (_, index) => results[index]?.status === "rejected",
+  )
+  if (failed.length > 0) throw new StackWriteError(failed)
+  return results.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : [],
+  )
+}
+
+/** The threads whose write failed: all of them, unless the error names some. */
+export function failedChains(error: unknown, chains: string[]): string[] {
+  return error instanceof StackWriteError ? error.failed : chains
+}
+
 /**
  * Dismisses threads that need the owner. The service does the write that
  * fits each one: a failure is seen, an offer is dismissed (decision 1). An
@@ -515,11 +545,9 @@ export function useDismissNeeds() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (chains: string[]) =>
-      Promise.all(
-        chains.map((chain) =>
-          api.post<ThreadSettleResponse>(
-            `/api/threads/${encodeURIComponent(chain)}/settle`,
-          ),
+      writeEach(chains, (chain) =>
+        api.post<ThreadSettleResponse>(
+          `/api/threads/${encodeURIComponent(chain)}/settle`,
         ),
       ),
     onSettled: () => runChanged(client, {}),
@@ -540,16 +568,14 @@ export function useSnoozeThreads() {
       chains: string[]
       until: string | null
     }) =>
-      Promise.all(
-        chains.map((chain) => {
-          const path = `/api/threads/${encodeURIComponent(chain)}/snooze`
-          return until === null
-            ? api.delete<ThreadSnoozeResponse>(path)
-            : api.post<ThreadSnoozeResponse>(path, {
-                until,
-              } satisfies ThreadSnoozeRequest)
-        }),
-      ),
+      writeEach(chains, (chain) => {
+        const path = `/api/threads/${encodeURIComponent(chain)}/snooze`
+        return until === null
+          ? api.delete<ThreadSnoozeResponse>(path)
+          : api.post<ThreadSnoozeResponse>(path, {
+              until,
+            } satisfies ThreadSnoozeRequest)
+      }),
     onSettled: () => refresh(client, keys.allFeeds),
   })
 }

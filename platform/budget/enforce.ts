@@ -507,6 +507,37 @@ export async function budgetDenied(db: Db, runId: string): Promise<boolean> {
   )
 }
 
+/**
+ * The stored spend of an agent in its budget period, and that budget. The
+ * enforcer adds the spend of the live streams to it.
+ */
+async function storedSpend(db: Db, agent: Agent, at: Date) {
+  // Only the plan pool reads the plan windows: the API period is the
+  // month, and the ceiling is for the plan pool.
+  const samples =
+    agent.pool === "plan" ? await latestWindowSamples(db, { pool: "plan" }) : []
+  const sevenDay = samples.find((s) => s.window === planBudgetWindow)
+  const budget = budgetOf(agent, sevenDay?.resetsAt ?? null, at)
+  const spent = await sumCostByAgent(db, {
+    pool: budget.pool,
+    since: budget.period.start,
+  })
+  return { samples, budget, spent }
+}
+
+/**
+ * True when the stored spend of the agent reached its budget. A call off
+ * the path of a run, such as a thread title, asks this before it spends.
+ */
+export async function isOverBudget(
+  db: Db,
+  agent: Agent,
+  at: Date = new Date(),
+): Promise<boolean> {
+  const { budget, spent } = await storedSpend(db, agent, at)
+  return (spent.get(agent.id) ?? 0) >= budget.limitUsd
+}
+
 export function createEnforcer(deps: EnforcerDeps): Enforcer {
   const { db, planCeiling, now, log } = deps
   // The meters of the live streams of each agent, and of each pool.
@@ -541,18 +572,7 @@ export function createEnforcer(deps: EnforcerDeps): Enforcer {
     // never missed.
     const agentLive = liveSpend(agent.id)
     const poolLive = livePoolSpend(agent.pool)
-    // Only the plan pool reads the plan windows: the API period is the
-    // month, and the ceiling is for the plan pool.
-    const samples =
-      agent.pool === "plan"
-        ? await latestWindowSamples(db, { pool: "plan" })
-        : []
-    const sevenDay = samples.find((s) => s.window === planBudgetWindow)
-    const budget = budgetOf(agent, sevenDay?.resetsAt ?? null, at)
-    const spent = await sumCostByAgent(db, {
-      pool: budget.pool,
-      since: budget.period.start,
-    })
+    const { samples, budget, spent } = await storedSpend(db, agent, at)
     // The rolling 7 days end now: a run created at this moment counts too.
     let poolSpent = poolLive
     for (const cost of spent.values()) poolSpent += cost

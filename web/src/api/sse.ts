@@ -463,13 +463,8 @@ export function useLiveRuns(
         }
         // A write of the ticket loop: the Tickets card reads its lists again.
         if (frame.type === "tickets") void refresh(client, keys.tickets)
-        // A snooze, a settle or a new title in any tab: the thread lists,
-        // the thread pages and the recent runs of the command menu read
-        // again. The prefix of all runs holds the feeds.
-        if (frame.type === "thread") {
-          void refresh(client, keys.allRuns)
-          void refresh(client, keys.allAgentRuns)
-        }
+        // A snooze, a settle or a new title in any tab.
+        if (frame.type === "thread") threadChanged(client, frame.chain)
         // An upload, a removal or a new file of a repository: the marks of
         // the sidebar and of Settings load again.
         if (frame.type === "marks") void refresh(client, keys.repositoryMarks)
@@ -481,6 +476,28 @@ export function useLiveRuns(
   }, [client])
 
   return { runs, credentials, dispatchCredentials, connection }
+}
+
+/**
+ * A thread write: a snooze, a settle, a seen failure or a title. The thread
+ * lists and the open pages of runs of that thread read again. The recent
+ * runs of the command menu name a thread by its title, so they read again
+ * the next time the menu opens. No other run changed.
+ */
+export function threadChanged(client: QueryClient, chain: string): void {
+  void refresh(client, keys.allFeeds)
+  for (const query of client.getQueryCache().findAll({
+    queryKey: keys.allRuns,
+  })) {
+    const data = query.state.data
+    if (isRunDetail(data) && data.run.chain === chain) {
+      void refresh(client, query.queryKey)
+    }
+  }
+  void client.invalidateQueries({
+    queryKey: keys.allAgentRuns,
+    refetchType: "none",
+  })
 }
 
 const noPauses: ApiCredentialPause[] = []

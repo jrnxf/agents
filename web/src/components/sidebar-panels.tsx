@@ -542,6 +542,7 @@ type GroupEntry = {
 function useKeptFailedRow(
   group: GroupEntry[],
   activeThread: string | undefined,
+  elsewhere: ReadonlySet<string>,
 ): GroupEntry[] {
   const [kept, setKept] = React.useState<{
     index: number
@@ -560,11 +561,13 @@ function useKeptFailedRow(
     if (
       kept === null ||
       kept.entry.item.key !== activeThread ||
-      group.some(({ item }) => item.key === activeThread)
+      group.some(({ item }) => item.key === activeThread) ||
+      // A thread that went on to Working or Snoozed shows there only.
+      elsewhere.has(activeThread)
     )
       return group
     return group.toSpliced(Math.min(kept.index, group.length), 0, kept.entry)
-  }, [group, kept, activeThread])
+  }, [group, kept, activeThread, elsewhere])
 }
 
 /** The sections that fold, each with a header. Needs you has no header. */
@@ -703,10 +706,18 @@ function PanelSkeleton() {
   )
 }
 
+// The longest wait of one timer: a timer past 2^31 - 1 ms fires at once,
+// and a laptop that sleeps through a long timer wakes late.
+const snoozeStepMs = 60 * 60_000
+// The wait before a read when a read after the end still shows the snooze,
+// as when the clock of the service runs behind this one.
+const snoozeRetryMs = [5_000, 15_000, 60_000] as const
+
 /**
  * Reads the sidebar again when the first snooze ends, so the thread comes
  * back by itself. A new run of the thread ends a snooze sooner, and that
- * run refreshes the lists on its own.
+ * run refreshes the lists on its own. A far end waits in steps, and the
+ * timer arms again after each read, until the snooze is gone.
  */
 function useSnoozeEnd(snoozed: readonly ThreadItem[]) {
   const client = useQueryClient()
@@ -715,19 +726,34 @@ function useSnoozeEnd(snoozed: readonly ThreadItem[]) {
     const at = Date.parse(item.snoozedUntil)
     return soonest === null || at < soonest ? at : soonest
   }, null)
+  // The step of the timer for this end: each new step arms it again.
+  const [step, setStep] = React.useState({ first, reads: 0 })
+  if (step.first !== first) setStep({ first, reads: 0 })
   React.useEffect(() => {
     if (first === null) return
-    // A timer longer than 2^31 - 1 ms fires at once, so a far end waits in
-    // steps. One second past the end, as the service compares with now().
-    const wait = Math.min(first - Date.now() + 1_000, 2 ** 31 - 1)
-    const timer = setTimeout(
-      () => {
-        void refresh(client, keys.sidebar)
-      },
-      Math.max(wait, 0),
-    )
-    return () => clearTimeout(timer)
-  }, [client, first])
+    // One second past the end, as the service compares with now().
+    const left = first - Date.now() + 1_000
+    const wait =
+      left > 0
+        ? Math.min(left, snoozeStepMs)
+        : step.reads === 0
+          ? 0
+          : (snoozeRetryMs[step.reads - 1] ?? snoozeRetryMs.at(-1) ?? 0)
+    let live = true
+    const timer = setTimeout(() => {
+      if (left > snoozeStepMs) {
+        setStep((last) => ({ ...last }))
+        return
+      }
+      void refresh(client, keys.sidebar).finally(() => {
+        if (live) setStep((last) => ({ ...last, reads: last.reads + 1 }))
+      })
+    }, wait)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [client, first, step])
 }
 
 /**
@@ -915,7 +941,16 @@ export function ThreadPanel({
       ),
     [data?.needsYou, toItems],
   )
-  const kept = useKeptFailedRow(group, activeThread)
+  const elsewhere = React.useMemo(
+    () =>
+      new Set(
+        [...(data?.working ?? []), ...(data?.snoozed ?? [])].map(
+          (thread) => thread.chain,
+        ),
+      ),
+    [data?.working, data?.snoozed],
+  )
+  const kept = useKeptFailedRow(group, activeThread, elsewhere)
   const { held, shown, onLeave, onStay, flush } = useHeldRows(kept)
   const rowCard = useRowCard({ enabled: cardWanted, flush })
   const [display] = useNeedsYouDisplay()
