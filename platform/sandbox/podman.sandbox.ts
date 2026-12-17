@@ -688,6 +688,7 @@ for p in git ripgrep build-essential chromium-headless-shell python3 procps curl
 done
 echo "bun $(bun --version)"
 echo "node $(node --version | tr -d v)"
+echo "uv $(uv --version | cut -d ' ' -f 2)"
 echo "agent-browser $(agent-browser --version | cut -d ' ' -f 2)"`,
       )
       expect(status).toMatchObject({ state: "ended", exitCode: 0 })
@@ -713,18 +714,18 @@ echo "agent-browser $(agent-browser --version | cut -d ' ' -f 2)"`,
   // The home folder is in /tmp, which counts against the disk limit. An
   // install of this repository fills 1.28 GiB of cache (M4 3.1).
   test(
-    "bun and npm keep their caches on the volume, not in memory",
+    "bun, npm and uv keep their caches on the volume, not in memory",
     async () => {
       const status = await runToEnd(
         sandbox,
         runId,
         `cd /work && echo '{"name":"probe"}' > package.json &&
-bun pm cache && echo && npm config get cache`,
+bun pm cache && echo && npm config get cache && echo && uv cache dir`,
       )
       expect(status).toMatchObject({ state: "ended", exitCode: 0 })
       if (status.state !== "ended") return
       const paths = status.output.split("\n").filter(Boolean)
-      expect(paths).toHaveLength(2)
+      expect(paths).toHaveLength(3)
       for (const path of paths) expect(path).toStartWith("/work/")
     },
     TIMEOUT_MS,

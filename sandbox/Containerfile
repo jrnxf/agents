@@ -1,6 +1,6 @@
 # The image of the sandbox of a run (M4 7): Debian 13 with git, ripgrep, Bun,
-# Node, Python, curl, procps, a compiler tool chain, a headless Chromium with
-# `agent-browser`, socat
+# Node, Python with uv, curl, procps, a compiler tool chain, a headless
+# Chromium with `agent-browser`, socat
 # for the relays to the egress and model proxies, and the `claude` binary of
 # the pinned Agent SDK (M4 6.12).
 # Build it with `agents sandbox ensure` or `agents sandbox build`. It is for
@@ -11,7 +11,7 @@
 # `agents sandbox build` passes all three. Nothing is downloaded for it.
 #
 # Each tool has a pinned version. To change one, change its ARG, and for Bun,
-# Node and agent-browser also the checksum of the file of that version. The
+# Node, uv and agent-browser also the checksum of the file of that version. The
 # label at the end is made from the same ARGs, so it cannot name another
 # version.
 
@@ -40,13 +40,17 @@ RUN set -eu; \
     apt-get -o APT::Sandbox::User=root update; \
     DEBIAN_FRONTEND=noninteractive apt-get -o APT::Sandbox::User=root upgrade -y
 
-# Downloads Bun, Node and agent-browser from their release pages and checks
+# Downloads Bun, Node, uv and agent-browser from their release pages and checks
 # each file. Nothing of this stage but /out reaches the image.
 FROM base AS download
 ARG BUN_VERSION=1.4.3
 ARG BUN_SHA256=3e730528d89775f03f87f05c06787c4df4099d0a37f3f252e7b829cb23816e18
 ARG NODE_VERSION=26.13.1
 ARG NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+# The archive for Linux x64 with glibc. It holds `uv` and `uvx`. The checksum is
+# the line of the file sha256.sum of the release.
+ARG UV_VERSION=0.14.0
+ARG UV_SHA256=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
 # The binary for Linux x64 with glibc. The npm package
 # @agent-browser/cli-linux-x64-gnu of the same version holds the same file.
 ARG AGENT_BROWSER_VERSION=0.45.0
@@ -59,10 +63,13 @@ RUN set -eu; \
       "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip"; \
     curl -fsSL --retry 3 -o node.tar.xz \
       "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    curl -fsSL --retry 3 -o uv.tar.gz \
+      "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
     curl -fsSL --retry 3 -o agent-browser \
       "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
     echo "${BUN_SHA256}  bun.zip" | sha256sum -c -; \
     echo "${NODE_SHA256}  node.tar.xz" | sha256sum -c -; \
+    echo "${UV_SHA256}  uv.tar.gz" | sha256sum -c -; \
     echo "${AGENT_BROWSER_SHA256}  agent-browser" | sha256sum -c -; \
     mkdir /out; \
     node="node-v${NODE_VERSION}-linux-x64"; \
@@ -71,6 +78,8 @@ RUN set -eu; \
     unzip -q bun.zip; \
     install -m 0755 bun-linux-x64/bun /out/bin/bun; \
     ln -s bun /out/bin/bunx; \
+    tar -xzf uv.tar.gz --no-same-owner; \
+    install -m 0755 uv-x86_64-unknown-linux-gnu/uv uv-x86_64-unknown-linux-gnu/uvx /out/bin/; \
     install -m 0755 agent-browser /out/bin/agent-browser
 
 FROM base
@@ -79,7 +88,9 @@ ARG BUILD_ESSENTIAL_VERSION=12.12
 ARG CA_CERTIFICATES_VERSION=20250419+deb13u1
 # The tools below are the ones that runs called and did not find: python3
 # first, then pgrep, ps and pkill (procps) and curl. The Python of Debian 13 is
-# externally managed, so pip cannot install packages, and the image has none.
+# externally managed, so pip cannot install packages outside a virtual
+# environment. uv (below) runs a Python tool with no environment of its own:
+# `uvx codespell`. It uses this python3, and downloads none.
 ARG CURL_VERSION=8.14.1-2+deb13u7
 ARG PROCPS_VERSION=2:4.0.4-9
 ARG PYTHON3_VERSION=3.13.5-1
@@ -97,6 +108,7 @@ ARG SOCAT_VERSION=1.8.0.3-1+deb13u1
 # The same values as in the download stage, for the label.
 ARG BUN_VERSION=1.4.3
 ARG NODE_VERSION=26.13.1
+ARG UV_VERSION=0.14.0
 ARG AGENT_BROWSER_VERSION=0.45.0
 RUN apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
       "build-essential=${BUILD_ESSENTIAL_VERSION}" \
@@ -116,6 +128,8 @@ COPY --from=download /out/ /usr/local/
 RUN set -eu; \
     test "$(bun --version)" = "${BUN_VERSION}"; \
     test "$(node --version)" = "v${NODE_VERSION}"; \
+    test "$(uv --version | cut -d ' ' -f 2)" = "${UV_VERSION}"; \
+    uvx --version; \
     test "$(agent-browser --version)" = "agent-browser ${AGENT_BROWSER_VERSION}"; \
     python3 --version; pgrep --version; curl --version
 # agent-browser drives the Debian browser, never one of its own: a run cannot
@@ -145,12 +159,14 @@ RUN set -eu; \
     test "$(head -c 8 "${check}/page.png" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a; \
     rm -rf "${check}" "${HOME}/.agent-browser"
 # The package caches go to the volume. The home folder is in /tmp, which is
-# memory.
+# memory. uv keeps the Python tools of `uvx` in this cache too. Its default
+# preference already takes the Debian python3 before a download of its own.
 ENV BUN_INSTALL_CACHE_DIR=/work/.cache/bun \
-    npm_config_cache=/work/.cache/npm
+    npm_config_cache=/work/.cache/npm \
+    UV_CACHE_DIR=/work/.cache/uv
 # No WORKDIR: a /work folder in the image would give the volume its owner.
 # The service reads this label for the list of installed tools.
-LABEL agents.tools="{\"git\":\"${GIT_VERSION}\",\"ripgrep\":\"${RIPGREP_VERSION}\",\"bun\":\"${BUN_VERSION}\",\"node\":\"${NODE_VERSION}\",\"build-essential\":\"${BUILD_ESSENTIAL_VERSION}\",\"chromium-headless-shell\":\"${CHROMIUM_VERSION}\",\"agent-browser\":\"${AGENT_BROWSER_VERSION}\",\"python3\":\"${PYTHON3_VERSION}\",\"procps\":\"${PROCPS_VERSION}\",\"curl\":\"${CURL_VERSION}\"}"
+LABEL agents.tools="{\"git\":\"${GIT_VERSION}\",\"ripgrep\":\"${RIPGREP_VERSION}\",\"bun\":\"${BUN_VERSION}\",\"node\":\"${NODE_VERSION}\",\"uv\":\"${UV_VERSION}\",\"build-essential\":\"${BUILD_ESSENTIAL_VERSION}\",\"chromium-headless-shell\":\"${CHROMIUM_VERSION}\",\"agent-browser\":\"${AGENT_BROWSER_VERSION}\",\"python3\":\"${PYTHON3_VERSION}\",\"procps\":\"${PROCPS_VERSION}\",\"curl\":\"${CURL_VERSION}\"}"
 
 # The `claude` binary, last, so a bump of the SDK rebuilds one layer. The
 # service compares the label with the version of its SDK at the start of a

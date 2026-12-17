@@ -53,7 +53,8 @@ The sandbox image holds its own `claude`, its own Bun and its own browser. Do th
 4. Run `bun run test:sandbox` and the two live checks of the coding agent (steps 2 and 3 of "Before the merge").
 5. After a bump of Bun in `package.json`, also change `BUN_VERSION` and `BUN_SHA256` in `sandbox/Containerfile`. `BUN_VERSION` is in two stages of that file. Take the checksum from the release page of that Bun version. No check finds a Bun version in the image that differs from `package.json`.
 6. To change `agent-browser`, change `AGENT_BROWSER_VERSION` in both stages of `sandbox/Containerfile` and `AGENT_BROWSER_SHA256` to the checksum of `agent-browser-linux-x64` of that GitHub release. To change the browser, change `CHROMIUM_VERSION` to the version of `chromium-headless-shell` at `DEBIAN_SNAPSHOT`. The build opens a page and takes a screenshot, so a browser that does not work fails it.
-7. Each change of a file of `sandbox/` needs a new build of the image on the host before the service restarts: `agents sandbox ensure` (step 5 of "The sandbox" in `docs/host.md`) builds it, with the check that `agents sandbox build` skips. The change that added the browser and `agent-browser` is one.
+7. To change `uv`, change `UV_VERSION` in both stages of `sandbox/Containerfile` and `UV_SHA256` to the checksum of `uv-x86_64-unknown-linux-gnu.tar.gz` in the file `sha256.sum` of that GitHub release.
+8. Each change of a file of `sandbox/` needs a new build of the image on the host before the service restarts: `agents sandbox ensure` (step 5 of "The sandbox" in `docs/host.md`) builds it, with the check that `agents sandbox build` skips. The change that added the browser and `agent-browser` is one.
 
 ## The 7-day digest check
 
