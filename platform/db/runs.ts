@@ -45,7 +45,7 @@ import {
 } from "../runs/lifecycle"
 import { run, type Db, type Orm } from "./pool"
 import * as schema from "./schema"
-import { agentRunCounters, runEvents, runs, runSteps } from "./schema"
+import { agentRunCounters, runEvents, runs, runSteps, threads } from "./schema"
 
 import type {
   ApprovalEvent,
@@ -492,6 +492,29 @@ export async function createRunIn(
       .returning(),
   )
   if (!row) throw new Error("The insert of the run returned no row.")
+  // A new run of a thread is new information, so it ends a snooze
+  // (needs-you sidebar, decision 5). A follow-up joins the chain. A retry
+  // starts its own chain, so it ends the snooze of the thread it retries.
+  if (newRun.chain !== undefined) {
+    await run(
+      tx
+        .update(threads)
+        .set({ snoozedUntil: null })
+        .where(eq(threads.chain, newRun.chain)),
+    )
+  }
+  if (newRun.retryOf !== undefined) {
+    const retried = tx
+      .select({ chain: runs.chain })
+      .from(runs)
+      .where(eq(runs.id, newRun.retryOf))
+    await run(
+      tx
+        .update(threads)
+        .set({ snoozedUntil: null })
+        .where(inArray(threads.chain, retried)),
+    )
+  }
   if (newRun.fork !== undefined) {
     await appendEventsWith(tx, row.id, newRun.fork.events)
     for (const step of newRun.fork.steps) {

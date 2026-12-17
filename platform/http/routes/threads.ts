@@ -3,6 +3,8 @@
 // 5.1). The feed pages by thread, and each count counts threads by the state
 // of the newest run.
 
+import { z } from "zod"
+
 import { listRunsById } from "../../db/runs"
 import {
   compareGroups,
@@ -10,13 +12,19 @@ import {
   groupThreads,
   listThreads,
   markThreadSeen,
+  settleThread,
+  sidebarThreads,
+  snoozeThread,
+  threadSections,
   threadStatuses,
+  wakeThread,
   type FieldFilter,
   type ThreadCursor,
   type ThreadGroupBy,
   type ThreadGroupStats,
   type ThreadOrder,
   type ThreadRow,
+  type ThreadSection,
   type ThreadStatus,
   type ThreadView,
 } from "../../db/threads"
@@ -34,8 +42,16 @@ import {
   type Place,
   type StatusFilter,
 } from "../../runs/thread-feed"
+import { publishThreadChange } from "../../threads/changes"
 import { HttpError, json, type Route } from "../router"
-import { positiveInteger, toApiMissed, triggerKinds, uuidPattern } from "./runs"
+import {
+  parseBody,
+  positiveInteger,
+  readBody,
+  toApiMissed,
+  triggerKinds,
+  uuidPattern,
+} from "./runs"
 
 import type { Db } from "../../db/pool"
 import type { TriggerKind } from "../../db/runs"
@@ -53,7 +69,11 @@ import type {
   ApiThreadStatus,
   ApiThreadView,
   ThreadFeedResponse,
+  ThreadSectionResponse,
   ThreadSeenResponse,
+  ThreadSettleResponse,
+  ThreadSidebarResponse,
+  ThreadSnoozeResponse,
 } from "../api-types"
 import type { RunExtras } from "./run-extras"
 
@@ -87,6 +107,15 @@ const firstTriggers = triggerKinds.filter(
 )
 
 const filterFields = ["status", "agent", "trigger"] as const
+
+// The longest snooze: about a month. Past it, the owner means settle.
+const maxSnoozeMs = 31 * 24 * 60 * 60 * 1000
+
+const snoozeBody = z.strictObject({ until: z.iso.datetime({ offset: true }) })
+
+function notFound(chain: string): HttpError {
+  return new HttpError(404, "not_found", `No thread with id "${chain}".`)
+}
 
 function badRequest(message: string): HttpError {
   return new HttpError(400, "bad_request", message)
@@ -233,6 +262,8 @@ export function threadRoutes(deps: {
                         deps.registry.getAgent(row.need.offer.agentId)?.handoff,
                       ),
               },
+        section: row.section,
+        snoozedUntil: row.snoozedUntil?.toISOString() ?? null,
         where: row.where,
         pullRequest:
           pull === null
@@ -253,7 +284,53 @@ export function threadRoutes(deps: {
     })
   }
 
+  const toApi = async (rows: readonly ThreadRow[]) =>
+    (await toApiThreads(rows)).map((thread) => thread.api)
+
+  /** The threads of one section, newest first: GET /api/threads?section=. */
+  async function sectionPage(
+    section: ThreadSection,
+    limit: number,
+    before: ThreadCursor | undefined,
+  ): Promise<ThreadSectionResponse> {
+    const page = await listThreads(deps.db, {
+      sections: [section],
+      groupBy: "none",
+      limit,
+      ...(before === undefined ? {} : { before }),
+    })
+    return {
+      threads: await toApi(page.threads),
+      nextCursor: page.nextCursor === null ? null : cursorOf(page.nextCursor),
+    }
+  }
+
   return [
+    {
+      method: "GET",
+      path: "/api/threads/sidebar",
+      handler: async () => {
+        const sidebar = await sidebarThreads(deps.db)
+        const [openThreads, settledThreads] = await Promise.all([
+          toApi(sidebar.open),
+          toApi(sidebar.settled),
+        ])
+        const of = (section: ThreadSection) =>
+          openThreads.filter((thread) => thread.section === section)
+        const body: ThreadSidebarResponse = {
+          needsYou: of("needs-you"),
+          working: of("working"),
+          snoozed: of("snoozed"),
+          settled: settledThreads,
+          totals: sidebar.totals,
+          settledCursor:
+            sidebar.settledCursor === null
+              ? null
+              : cursorOf(sidebar.settledCursor),
+        }
+        return json(body)
+      },
+    },
     {
       method: "GET",
       path: "/api/threads",
@@ -261,6 +338,16 @@ export function threadRoutes(deps: {
         const params = url.searchParams
         const limit = positiveInteger("limit", params.get("limit"), 200) ?? 50
         const before = parseCursor(params.get("before"))
+        const section = params.get("section")
+        if (section !== null) {
+          return json(
+            await sectionPage(
+              oneOf("section", section, threadSections, "settled"),
+              limit,
+              before,
+            ),
+          )
+        }
         for (const field of params.getAll("not")) {
           if (!filterFields.some((name) => name === field)) {
             throw badRequest(
@@ -380,6 +467,62 @@ export function threadRoutes(deps: {
           throw new HttpError(404, "not_found", `No thread with id "${chain}".`)
         }
         const body: ThreadSeenResponse = { chain }
+        return json(body)
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/threads/:chain/snooze",
+      handler: async ({ params, request }) => {
+        const chain = params.chain ?? ""
+        if (!uuidPattern.test(chain)) throw notFound(chain)
+        const { until } = parseBody(snoozeBody, await readBody(request))
+        const at = new Date(until)
+        const ahead = at.getTime() - Date.now()
+        if (ahead <= 0 || ahead > maxSnoozeMs) {
+          throw badRequest(
+            "The body is not valid (until): it must be in the future, at most 31d ahead.",
+          )
+        }
+        if (!(await snoozeThread(deps.db, chain, at))) throw notFound(chain)
+        publishThreadChange(chain)
+        const body: ThreadSnoozeResponse = {
+          chain,
+          snoozedUntil: at.toISOString(),
+        }
+        return json(body)
+      },
+    },
+    {
+      method: "DELETE",
+      path: "/api/threads/:chain/snooze",
+      handler: async ({ params }) => {
+        const chain = params.chain ?? ""
+        const found =
+          uuidPattern.test(chain) && (await wakeThread(deps.db, chain))
+        if (!found) throw notFound(chain)
+        publishThreadChange(chain)
+        const body: ThreadSnoozeResponse = { chain, snoozedUntil: null }
+        return json(body)
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/threads/:chain/settle",
+      handler: async ({ params }) => {
+        const chain = params.chain ?? ""
+        if (!uuidPattern.test(chain)) throw notFound(chain)
+        const result = await settleThread(deps.db, chain)
+        if (result === "missing") throw notFound(chain)
+        if (result === "answer") {
+          throw new HttpError(
+            409,
+            "conflict",
+            `The thread ${chain} waits for an answer. Answer it on its page.`,
+          )
+        }
+        publishThreadChange(chain)
+        const body: ThreadSettleResponse = { chain }
         return json(body)
       },
     },

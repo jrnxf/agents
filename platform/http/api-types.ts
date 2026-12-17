@@ -924,6 +924,10 @@ export type ApiThread = {
   needsYou: boolean
   // Null when the thread does not need the owner.
   need: ApiThreadNeed | null
+  // The section of the sidebar (needs-you sidebar, spec 4.2).
+  section: ApiThreadSection
+  // The end of the snooze, while the thread is snoozed. Else null.
+  snoozedUntil: string | null
   where: ApiThreadWhere
   pullRequest: ApiThreadPullRequest | null
   // Why the newest run waits in the queue. Null when it is not queued.
@@ -972,6 +976,47 @@ export type ThreadFeedResponse = {
   facets: ApiThreadFacets
   nextCursor: string | null
 }
+
+// The section of the sidebar that a thread sits in. Each thread is in
+// exactly one: Working when its newest run runs or is queued, else Snoozed
+// while its snooze has not ended, else Needs you when it has a need, else
+// Settled (needs-you sidebar, spec 4.2).
+export type ApiThreadSection = "needs-you" | "working" | "snoozed" | "settled"
+
+// GET /api/threads/sidebar. Every thread that needs the owner, every
+// working and every snoozed thread (up to 200 of each kind together), the
+// 5 newest settled threads, and the total of each section. Each list is
+// newest first. `settledCursor` pages the rest of Settled with
+// GET /api/threads?section=settled&before=<cursor>.
+export type ThreadSidebarResponse = {
+  needsYou: ApiThread[]
+  working: ApiThread[]
+  snoozed: ApiThread[]
+  settled: ApiThread[]
+  totals: Record<ApiThreadSection, number>
+  settledCursor: string | null
+}
+
+// GET /api/threads?section=<section>: the threads of one section, newest
+// first. `limit` and `before` page it, as in the feed.
+export type ThreadSectionResponse = {
+  threads: ApiThread[]
+  nextCursor: string | null
+}
+
+// POST /api/threads/:chain/snooze with `{ until }` (ISO 8601, in the future)
+// snoozes the thread. DELETE ends the snooze now. A new run of the thread
+// ends it too.
+export type ThreadSnoozeRequest = { until: string }
+export type ThreadSnoozeResponse = {
+  chain: string
+  snoozedUntil: string | null
+}
+
+// POST /api/threads/:chain/settle: the owner dismissed the thread. A failure
+// is seen and each open offer is dismissed, so the thread moves to Settled.
+// A thread that waits for an answer answers 409.
+export type ThreadSettleResponse = { chain: string }
 
 // POST /api/threads/:chain/seen. The owner opened the thread, so a failed
 // thread leaves "Needs you" until a newer run fails.
@@ -1198,6 +1243,9 @@ export type ApiLiveTickets = {
   type: "tickets"
   change: "list" | "claim" | "card"
 }
+// A write of a thread: a snooze, its end or a settle. Each open tab reads
+// the sidebar again.
+export type ApiLiveThread = { type: "thread"; chain: string }
 export type ApiLiveWorkspace = {
   type: "workspace"
   runId: string
@@ -1212,6 +1260,7 @@ export type ApiLiveFrame =
   | ApiLiveRunChange
   | ApiLiveStep
   | ApiLiveTickets
+  | ApiLiveThread
   | ApiLiveWorkspace
   | ApiLiveCredentials
 
