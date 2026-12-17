@@ -122,6 +122,12 @@ export type Titler = {
 export type TitlerDeps = {
   db: Db
   call: RouterCall
+  /**
+   * False when the agent may not spend on a title now: it is over its
+   * budget, or the budget holds the run. `runId` is the run of the job, and
+   * undefined for a generate. With no check, every call may run.
+   */
+  mayCall?: (agentId: string, runId?: string) => Promise<boolean>
   /** The tests set it small. Default: 15s. */
   timeoutMs?: number
   log?: (line: string) => void
@@ -162,11 +168,21 @@ export function createTitler(deps: TitlerDeps): Titler {
     chain: string,
     source: CallSource,
     result: { text: string; followUp: string },
-    options: { force: boolean; pending: boolean },
+    options: { force: boolean; pending: boolean; runId?: string },
   ): Promise<string | null> {
     const subject = await readTitleSubject(deps.db, chain)
     if (subject === null) return null
     if (subject.source === "owner" && !options.force) return null
+    // A title spends from the agent's budget, so it waits as its runs do.
+    if (
+      deps.mayCall !== undefined &&
+      !(await deps.mayCall(subject.agentId, options.runId))
+    ) {
+      if (options.force) {
+        throw new TitleCallError("the agent is over its budget")
+      }
+      return null
+    }
     // A start title shows a skeleton only over a template title.
     const pending =
       options.pending && (options.force || subject.source === "template")
@@ -236,18 +252,21 @@ export function createTitler(deps: TitlerDeps): Titler {
 
   /** A call of the job: never throws, and logs a failure. */
   function background(
-    chain: string,
+    run: RunRecord,
     source: CallSource,
     result: { text: string; followUp: string },
     pending: boolean,
   ): void {
+    const chain = run.chain
     void track(
-      title(chain, source, result, { force: false, pending }).catch(
-        (error: unknown) => {
-          const message = error instanceof Error ? error.message : String(error)
-          deps.log?.(`The title of the thread ${chain} failed: ${message}`)
-        },
-      ),
+      title(chain, source, result, {
+        force: false,
+        pending,
+        runId: run.id,
+      }).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        deps.log?.(`The title of the thread ${chain} failed: ${message}`)
+      }),
     )
   }
 
@@ -255,18 +274,13 @@ export function createTitler(deps: TitlerDeps): Titler {
     const followUp = run.id === run.chain ? "" : inputText(run.input)
     if (isTerminalState(run.state)) {
       started.delete(run.id)
-      background(
-        run.chain,
-        "result",
-        { text: resultText(run), followUp },
-        false,
-      )
+      background(run, "result", { text: resultText(run), followUp }, false)
       return
     }
     // Only the first run of a thread gives its start title.
     if (run.id !== run.chain || started.has(run.id)) return
     started.add(run.id)
-    background(run.chain, "task", { text: "", followUp: "" }, true)
+    background(run, "task", { text: "", followUp: "" }, true)
   }
 
   return {
