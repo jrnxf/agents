@@ -10,10 +10,15 @@ import {
 import {
   createRepoChecksTool,
   createRepoFetchRefTool,
+  createRepoIssueTool,
   createRepoJobLogTool,
+  createRepoPullRequestCommentsTool,
+  createRepoPullRequestDiffTool,
+  createRepoPullRequestsTool,
   createRepoPullRequestTool,
   createRepositoriesTool,
 } from "./repo"
+import { resultChars } from "./shared"
 import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
 
 import type { AnyTool, ToolRepository, ToolSandbox } from "../../define"
@@ -86,6 +91,10 @@ test.each([
   ["repo.pull_request", { number: 7 }],
   ["repo.checks", { pullRequest: 7 }],
   ["repo.job_log", { jobId: 99 }],
+  ["repo.issue", { number: 7 }],
+  ["repo.pull_request_comments", { number: 7 }],
+  ["repo.pull_requests", { state: "all" }],
+  ["repo.pull_request_diff", { number: 7 }],
 ] as const)(
   "%s reads only the repository of the run, whatever the input names",
   async (name, input) => {
@@ -107,11 +116,28 @@ test.each([
       Response.json({ total_count: 0, workflow_runs: [] }),
     )
     github.route("actions/jobs/:id/logs", () => new Response("all tests pass"))
+    github.route("issues/:number", () =>
+      Response.json({ number: 7, title: "Cart bug", state: "open" }),
+    )
+    github.route("issues/:number/comments", () => Response.json([]))
+    github.route("pulls/:number/comments", () => Response.json([]))
+    github.route("pulls/:number/files", () => Response.json([]))
+    github.route("pulls", () => Response.json([]))
     const client = createGitHubClient(app, { apiUrl: github.url })
     const tools: Record<string, AnyTool> = {
       "repo.pull_request": createRepoPullRequestTool({ client: () => client }),
       "repo.checks": createRepoChecksTool({ client: () => client }),
       "repo.job_log": createRepoJobLogTool({ client: () => client }),
+      "repo.issue": createRepoIssueTool({ client: () => client }),
+      "repo.pull_request_comments": createRepoPullRequestCommentsTool({
+        client: () => client,
+      }),
+      "repo.pull_requests": createRepoPullRequestsTool({
+        client: () => client,
+      }),
+      "repo.pull_request_diff": createRepoPullRequestDiffTool({
+        client: () => client,
+      }),
     }
 
     const { isError } = await call(tools[name]!, {
@@ -189,4 +215,66 @@ test("repo.fetch_ref refuses the head of a pull request from a fork, and fetches
   expect(isError).toBe(true)
   expect(text).toContain("stranger/widget-shop")
   expect(fetched).toEqual([])
+})
+
+// Bug: a pull request with a large diff makes a result that the model gets as
+// nothing, or a cut with no note, so the model reads half a diff as the whole.
+test("repo.pull_request_diff cuts a large diff to the result cap and says so", async () => {
+  const patch = `@@ -1 +1 @@\n${'-"quoted"\\\n+line\n'.repeat(3_000)}`
+  github.route("pulls/:number/files", ({ query }) =>
+    Response.json(
+      query.get("page") === "1"
+        ? [
+            { filename: "src/big.ts", status: "modified", patch },
+            { filename: "src/more.ts", status: "modified", patch },
+          ]
+        : [],
+    ),
+  )
+  const client = createGitHubClient(app, { apiUrl: github.url })
+
+  const { text, isError } = await call(
+    createRepoPullRequestDiffTool({ client: () => client }),
+    { number: 7 },
+  )
+
+  const result = JSON.parse(text) as { note?: string; diff: string }
+  expect(isError).toBe(false)
+  expect(text.length).toBeLessThanOrEqual(resultChars)
+  expect(result.note).toContain("cut")
+  expect(result.diff).toContain("[diff cut]")
+  expect(result.diff).toContain("diff --git a/src/big.ts b/src/big.ts")
+})
+
+// Bug: a model that reads an issue number as a pull request, or the reverse,
+// gets a crash or an empty answer, and tells the owner that the thread is empty.
+test("an issue number that is a pull request, and a pull request number that is an issue, give a clear answer", async () => {
+  github.route("issues/:number", ({ params }) =>
+    Response.json({
+      number: Number(params.number),
+      title: "Add a cart",
+      state: "open",
+      ...(params.number === "7" ? { pull_request: { url: "x" } } : {}),
+    }),
+  )
+  github.route("issues/:number/comments", () => Response.json([]))
+  github.route(
+    "pulls/:number/comments",
+    () => new Response(null, { status: 404 }),
+  )
+  const client = createGitHubClient(app, { apiUrl: github.url })
+
+  const issue = await call(createRepoIssueTool({ client: () => client }), {
+    number: 7,
+  })
+  const comments = await call(
+    createRepoPullRequestCommentsTool({ client: () => client }),
+    { number: 9 },
+  )
+
+  expect(issue.isError).toBe(false)
+  expect(issue.text).toContain("is a pull request")
+  expect(issue.text).toContain("repo.pull_request_comments")
+  expect(comments.isError).toBe(true)
+  expect(comments.text).toContain("repo.issue")
 })

@@ -378,12 +378,12 @@ An agent with a workspace has two kinds of tools.
 
 Not on: WebFetch (D16), WebSearch except on a run at the network level `full` (6.11, 6.15), every MCP server that the repository names, and every account connector. `strictMcpConfig` stays `true`, so `claude` starts only the servers that the service gives it.
 
-**The host tools.** They are defined tools (`defineTool`), and their handlers run in the service. `claude` reaches them as one in-process SDK server, over its standard input and output (F28). The agent file picks them. There are six: `pr.open`, the four GitHub reads of 6.16, and `repo.fetch_ref`.
+**The host tools.** They are defined tools (`defineTool`), and their handlers run in the service. `claude` reaches them as one in-process SDK server, over its standard input and output (F28). The agent file picks them. There are ten: `pr.open`, the eight GitHub reads of 6.16, and `repo.fetch_ref`.
 
 | Tool | Effect | Rule | What it does |
 |---|---|---|---|
 | `pr.open` | write | `ask` | Sends the commits of the run to its branch and opens one pull request (6.7). Input: `title`, `body`. It refuses a closing keyword. A ticket run gets its issue from the run, not from the input |
-| `github.repositories`, `repo.pull_request`, `repo.checks`, `repo.job_log` | read | `auto` | The GitHub reads of 6.16. A `repo.*` tool reads only the repository of the run |
+| `github.repositories`, `repo.pull_request`, `repo.checks`, `repo.job_log`, `repo.issue`, `repo.pull_request_comments`, `repo.pull_requests`, `repo.pull_request_diff` | read | `auto` | The GitHub reads of 6.16. A `repo.*` tool reads only the repository of the run |
 | `repo.fetch_ref` | read | `auto` | Fetches one more branch or pull request head of the repository of the run into its clone (6.16) |
 
 Scratch test: a host tool works from `claude` in the container (the host tool check of 3.1).
@@ -960,15 +960,19 @@ The sandbox holds no GitHub credential (G3), and it must keep none. A task such 
 | `repo.checks` | A pull request number or a commit SHA | The check runs of that head commit, the failed ones first, with the failed jobs of GitHub Actions and their ids. It builds on the code of `github.suite`, which takes a suite id | Checks: read, Actions: read |
 | `repo.job_log` | A job id | The log of one CI job, as `github.job_log` gives it | Actions: read |
 | `repo.fetch_ref` | A branch name or a pull request number | The commit of that ref, which is now in the clone as `origin/<branch>` or `origin/pr/<number>` | Contents: read for the fetch. Pull requests: read for the fork check |
+| `repo.issue` | A number | The issue with its title, state, labels, body and its first 100 comments. A number of a pull request gives a note that names the pull request tools | Issues: read |
+| `repo.pull_request_comments` | A number | The conversation comments and the review comments (with file and line) of a pull request, 100 of each list at most. A number of an issue gives an error that names `repo.issue` | Pull requests: read |
+| `repo.pull_requests` | `state` (`open` default, `closed` or `all`), `limit` (default 20, at most 50) | The newest pull requests: number, title, state, author, branches, labels | Pull requests: read |
+| `repo.pull_request_diff` | A number | The patches of the files of a pull request as text in the form of `git diff`, cut to the size of one result, with a note and the mark `[diff cut]`. A binary file or a file that GitHub finds too large has no patch | Pull requests: read |
 
 The rules:
 
 - A `repo.*` tool reads only the repository of the run. The handler takes it from the workspace row, through `ToolContext`, as `pr.open` does. The input has no `repo` field, so a hostile text cannot point a read at another repository. The `github.*` tools of the CI triage agent keep their `repo` input: that agent has no workspace.
 - On a run at `full`, `github.repositories` lists public repositories only. The names and the descriptions of private repositories are private data, and `full` is a way out.
 - Each result keeps the size limits of the `github.*` tools. A CI log, a pull request body and a description can hold hostile text (X1). They reach the model as data, as a file of the repository does.
-- The App needs no new permission. It has Actions: read, Checks: read and Pull requests: read (`docs/host.md`).
+- The App needs no new permission. It has Actions: read, Checks: read, Issues: read and Pull requests: read (`docs/host.md`).
 
-The prompt line of 6.10 says it: "The sandbox has no GitHub credential. Read repositories, pull requests, checks and CI logs with the host tools of this run." A run without these tools gets no such line.
+The prompt line of 6.10 says it: "The sandbox has no GitHub credential. Read repositories, issues, pull requests, checks and CI logs with the host tools of this run." A run without these tools gets no such line.
 
 `repo.fetch_ref`. Added on 2026-12-17. A run clones only its base commit, and `git fetch` in the sandbox fails, so a worker cannot check out, diff or test another branch or pull request. The tool takes `branch` or `pullRequest`, never a repository. The rules:
 
