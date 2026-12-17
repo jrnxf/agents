@@ -106,7 +106,7 @@ Read on `origin/main` at `6a423fd`, unless a branch is named.
 | App env names | The event watcher App and the coding agent App both use `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. Pull request 39 plans two Apps with these same names | `build/m2`: `platform/config.test.ts:42` to `43`. Pull request 39: section 6.7 and section 9 of the coding agent spec |
 | Branch name | Pull request 39 makes the branch `agent/<agent id>/<run number>` with "Create a reference", and never updates a reference | Pull request 39, coding agent spec 6.7, step 4 |
 | PR run link | The service adds a line with the run number and a link to the run to the body of the pull request | Coding agent spec 6.7, step 5 |
-| This repo's CI | `bun run check` runs on every pull request with `contents: read` and no secret | `.github/workflows/check.yml:25` to `48` |
+| This repo's CI | `bun run check` runs on every pull request with `contents: read` and no secret | `.github/workflows/ci.yml:25` to `48` |
 
 ## 4. The loop
 

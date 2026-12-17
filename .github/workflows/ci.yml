@@ -5,7 +5,7 @@
 # (oxfmt ignores *.md, and no test, build or pack step loads them). A change
 # that also touches another file runs as usual. No ruleset requires this
 # check, so a skipped run does not block a merge.
-name: Check
+name: ci
 
 on:
   pull_request:
@@ -26,7 +26,7 @@ permissions: {}
 # A new push to a pull request cancels its old run. A run on main is never
 # cancelled.
 concurrency:
-  group: check-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

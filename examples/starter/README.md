@@ -6,7 +6,7 @@ A small project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/
 
 - `agents/hello/agent.ts`: an agent with one tool. It greets a person and counts the greetings in its store.
 - `agents/hello.test.ts`: a test of that tool, with the helpers of `@jrnxf/agents/testing`.
-- `.github/workflows/check.yml`: CI that runs the type check, the tests and `agents check`.
+- `.github/workflows/ci.yml`: CI that runs the type check, the tests and `agents check`.
 
 ## Start
 
