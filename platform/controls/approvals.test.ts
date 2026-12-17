@@ -1201,6 +1201,35 @@ describe("owner.ask", () => {
       },
     ])
   })
+  test("an unattended run gets the skip at once, and never waits for an answer", async () => {
+    writeQuestionVariant("defer-deny", "unattended-owner")
+    // The hook denies the call, so the run goes on from the tool result of
+    // the deny in the resume recording.
+    const s = setup([
+      [
+        waitUser,
+        play("unattended-owner.start.jsonl", 0, 13),
+        call("unattended-owner.start.jsonl", 12),
+        play("unattended-owner.resume.jsonl", 3, 4),
+        play("unattended-owner.resume.jsonl", 5),
+      ],
+    ])
+    const run = await s.executor.submit({
+      agentId: "owner-agent",
+      trigger: { kind: "schedule", detail: { slot: "2026-12-17T09:00" } },
+    })
+    await settled(run.id, "succeeded")
+    await s.executor.idle()
+    expect(s.launches).toHaveLength(1)
+    expect(hooks(s.launched[0] as Fake)).toEqual([
+      {
+        toolUseId: "toolu_fixture_01",
+        decision: "deny",
+        reason: ownerSkipText(null),
+      },
+    ])
+    expect(await listApprovals(db, run.id)).toEqual([])
+  })
 })
 
 describe("POST /api/approvals/:id", () => {

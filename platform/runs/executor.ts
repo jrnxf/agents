@@ -2804,9 +2804,11 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         agentId: entry.id,
         agents: () => registry.agents(),
       })
+      const interactive = await isInteractive(run, (id) => getRun(db, id))
       const scope = {
         runNumber: run.number,
         ticketRun: run.trigger.kind === "ticket",
+        interactive,
         reminders,
         findings,
         ...(sandbox === undefined ? {} : { sandbox }),
@@ -2960,7 +2962,6 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         oomKills: null,
       }
       streamState = stream
-      const interactive = await isInteractive(run, (id) => getRun(db, id))
       // After the events that the service wrote since the saved state, as
       // the `sandbox` event of the open.
       const firstSeq = await nextEventSeq(db, runId)

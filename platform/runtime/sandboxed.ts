@@ -4,6 +4,7 @@
 
 import { resolveModel } from "../budget/prices"
 import { egressNetwork, type NetworkLevel } from "../sandbox/network"
+import { ownerAskName } from "../tools/owner"
 
 import type { Agent } from "../define"
 import type { SkillPlugin } from "../runs/agent-skills"
@@ -214,8 +215,9 @@ export function sandboxPromptLines(
           "When the owner asks to see something, such as a screenshot, a chart or a log, save it as a file under /work and show it with chat.show.",
         ]
       : []),
-    // The line of owner.ask, only for an agent with that tool.
-    ...(agent.tools.some((tool) => tool.name === "owner.ask")
+    // The line of owner.ask, only for an agent with that tool, in a run that
+    // a person reads. An unattended run does not get the tool.
+    ...(interactive && agent.tools.some((tool) => tool.name === ownerAskName)
       ? [
           "When you cannot go on without a decision that only the owner can make, and no safe default exists, ask one question with owner.ask. The run waits for the answer, so first do all the work that does not need it. The result of owner.ask holds the words of the owner.",
         ]

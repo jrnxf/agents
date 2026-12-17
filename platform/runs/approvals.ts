@@ -30,7 +30,7 @@ import {
 import { opensPullRequestWithoutCard } from "../define/triggers"
 import { shortMessage, type CallApprovals } from "../runtime/ledger"
 import { policyDecision } from "../runtime/policy"
-import { ownerSkipText } from "../tools/owner"
+import { ownerAskName, ownerSkipText } from "../tools/owner"
 
 import type { Json, JsonObject } from "@jrnxf/agents/chat/protocol"
 
@@ -73,7 +73,7 @@ export function matchKey(input: JsonObject): string {
 const pullRequestTool = "pr.open"
 
 // The tool whose answer is its result, not a line of the resume.
-const ownerQuestionTool = "owner.ask"
+const ownerQuestionTool = ownerAskName
 
 function fieldValue(value: Json): string {
   return typeof value === "string" ? value : JSON.stringify(value)
@@ -97,6 +97,12 @@ export type CallScope = {
    * clears (spec 5.5).
    */
   ticketRun?: boolean
+  /**
+   * True for a run that a person started (interactive session 5.1). No
+   * person reads an unattended run, so its `owner.ask` call gets the skip
+   * at once, and the run never waits for an answer that no one gives.
+   */
+  interactive?: boolean
 }
 
 /** The context of a call for the code of its tool. */
@@ -242,6 +248,11 @@ export function approvalDecider(
   return async (call) => {
     const policy = policyDecision(agent, call.toolName)
     if (policy.decision === "allow") return policy
+    // An unattended run has no one to answer a question. The tool is not
+    // offered there, so only a model that names it anyway gets here.
+    if (call.toolName === ownerQuestionTool && scope.interactive !== true) {
+      return { decision: "deny", reason: ownerSkipText(null) }
+    }
     if ((await getToolCall(db, runId, call.toolUseId)) !== null) {
       return { decision: "allow" }
     }

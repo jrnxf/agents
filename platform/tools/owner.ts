@@ -10,7 +10,9 @@ import { z } from "zod"
 
 import { defineTool, ToolError } from "../define"
 
-const NAME = "owner.ask"
+/** The name of the tool. Only an interactive run offers it. */
+export const ownerAskName = "owner.ask"
+const NAME = ownerAskName
 
 export const ownerAskLimits = {
   /** The most choices of one question. */
@@ -34,6 +36,12 @@ const input = z
     choices: z
       .array(z.string().trim().min(1).max(ownerAskLimits.choiceChars))
       .max(ownerAskLimits.choices)
+      // The card keys a button on its choice, and two same buttons tell the
+      // owner nothing.
+      .refine((choices) => new Set(choices).size === choices.length, {
+        message:
+          "Each choice must be different. Remove the repeated choice, or say how the choices differ.",
+      })
       .optional()
       .describe(
         `Up to ${ownerAskLimits.choices} short answers that the owner can pick with one tap. Put your pick first. The owner can also write another answer.`,
