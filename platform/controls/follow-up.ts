@@ -190,6 +190,24 @@ export function followUpRefusalOf(source: RunRecord): ChatRefusedError | null {
 }
 
 /**
+ * Why `source` could take no follow-up now, with no lock: the checks of
+ * `checkFollowUpIn` in the same order (its row, the tip of its chat, its
+ * workspace), as a first answer. Null when they pass. `row` is the workspace
+ * row of `source`.
+ */
+export async function followUpRefusalNow(
+  db: Db,
+  source: RunRecord,
+  row: RunWorkspace,
+): Promise<ChatRefusedError | null> {
+  const refusal = followUpRefusalOf(source)
+  if (refusal !== null) return refusal
+  if ((await chainTip(db, source.chain)) !== source.id) return notNewest()
+  if (!copyable(row)) return workspaceGone()
+  return null
+}
+
+/**
  * The checks of a follow-up that need no lock and no Podman, so a request
  * that cannot pass gets its answer at once. The transaction checks again.
  */

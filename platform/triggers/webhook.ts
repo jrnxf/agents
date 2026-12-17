@@ -27,6 +27,7 @@ import {
   receiveSubIssues,
   type SubIssueDeps,
 } from "../tickets/sub-issues"
+import { detectCiRed, dryRunPrefix } from "./ci-red"
 
 import type { Json } from "@jrnxf/agents/chat/protocol"
 
@@ -374,6 +375,17 @@ export async function receiveDelivery(
     } catch (error) {
       log(`Delivery: tickets, id ${shownId(deliveryId)}, outcome error.`)
       failure ??= { error }
+    }
+  }
+  // The dry run of the CI fix run: a red suite on the head of a chat pull
+  // request writes one line. It starts nothing, so its fault only logs.
+  if (event === "check_suite" && first.source === "github") {
+    try {
+      await detectCiRed({ db: deps.db, log }, shownId(deliveryId), body)
+    } catch (error) {
+      log(
+        `${dryRunPrefix} the delivery ${shownId(deliveryId)} could not be matched: ${errorText(error)}`,
+      )
     }
   }
   for (const { agent, trigger } of targets) {
