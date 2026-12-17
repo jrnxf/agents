@@ -15,6 +15,7 @@ import {
 import * as React from "react"
 
 import {
+  failedChains,
   runQuery,
   useDismissNeeds,
   useGenerateTitle,
@@ -130,8 +131,8 @@ export function PanelActionsProvider({
         snoozeWrite(
           { chains, until },
           {
-            onError: () => {
-              onStay(chains)
+            onError: (error) => {
+              onStay(failedChains(error, chains))
               toast.add({ title: "The snooze did not save" })
             },
           },
@@ -141,8 +142,8 @@ export function PanelActionsProvider({
       dismiss: (chains) => {
         onLeave(chains, { mark: "dismissed" })
         settleWrite(chains, {
-          onError: () => {
-            onStay(chains)
+          onError: (error) => {
+            onStay(failedChains(error, chains))
             toast.add({ title: "The dismiss did not save" })
           },
         })
