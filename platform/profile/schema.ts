@@ -74,14 +74,13 @@ const step = z
   .describe("One step of the check.")
 
 // A path of the repository, relative to its root. A folder ends with "/".
+// A regex, not a refine, so the JSON Schema gets it as its pattern: no "/"
+// at the start, no backslash, and no part that is "." or "..".
 const repositoryPath = z
   .string()
   .min(1)
-  .refine(
-    (path) =>
-      !path.startsWith("/") &&
-      !path.includes("\\") &&
-      path.split("/").every((part) => part !== ".." && part !== "."),
+  .regex(
+    /^(?![\s\S]*\\)(?!(?:[\s\S]*\/)?\.{1,2}(?:\/|$))[^/]/,
     "It must be a path in the repository, relative to its root, with no . or .. part",
   )
 
