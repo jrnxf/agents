@@ -44,6 +44,11 @@ export type TitleSubject = {
   source: TitleSource
   /** The result of the newest run that ended, as a title reads it. */
   result: string
+  /**
+   * The input of the newest run that ended, when it is a follow-up. Null
+   * when that run is the first run, or none ended.
+   */
+  followUp: unknown
 }
 
 /** The result of an ended run for a title: its sentence or its failure. */
@@ -81,6 +86,8 @@ export async function readTitleSubject(
   const [ended] = await run(
     db.orm
       .select({
+        id: runs.id,
+        input: runs.input,
         state: runs.state,
         resultSentence: runs.resultSentence,
         failureMessage: runs.failureMessage,
@@ -94,6 +101,8 @@ export async function readTitleSubject(
     ...row,
     pool: row.pool as RunPool,
     result: ended === undefined ? "" : resultText(ended),
+    followUp:
+      ended === undefined || ended.id === chain ? null : (ended.input ?? null),
   }
 }
 

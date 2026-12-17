@@ -399,7 +399,7 @@ export function createTitler(deps: TitlerDeps): Titler {
           return title(
             chain,
             subject.result === "" ? "task" : "result",
-            { text: subject.result, followUp: "" },
+            { text: subject.result, followUp: inputText(subject.followUp) },
             { force: true, pending: true },
           )
         })(),
