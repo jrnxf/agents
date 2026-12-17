@@ -6,19 +6,25 @@
 // name another base, and a new base makes a new build.
 //
 // The tag is `agents-profile:<first 16 characters of the build key>`. The
-// build key is the SHA-256 of the profile hash and the image id of the base.
+// build key is the SHA-256 of the profile hash, the image id of the base and
+// the service instance. The image has the label of the instance too, so the
+// sweep of one service lists and removes only its own images, and two
+// services on one Podman account never share a tag.
 // The repository name is not in the tag: an image name must be lower case,
 // and a repository name may hold upper case or start with a dot.
 //
 // The service builds the image when the owner approves the profile, and again
 // at the start of a run when the image is missing. `agents sandbox ensure
 // --profiles` builds every approved profile after a deploy. The sweeper
-// removes a profile image that no profile in use needs.
+// removes a profile image that no profile in use needs, but not one that a
+// call of `ensure` gave in the last ENSURE_GRACE_MS: a run start creates its
+// container in that time, and Podman keeps an image that a container uses.
 
 import { createHash } from "node:crypto"
 
 import { defaultImage } from "../define/agent"
 import { type ExpectedImage, imageMismatch } from "../sandbox/image-fit"
+import { INSTANCE_LABEL } from "../sandbox/types"
 import { containerfileProblems } from "./containerfile"
 
 import type { ImageLabels } from "../sandbox/types"
@@ -33,20 +39,41 @@ const TAG_LENGTH = 16
 export const BUILD_TAIL_LINES = 40
 
 /**
+ * The memory of the RUN steps of a build, with no swap. Not measured: the
+ * size of the largest run sandbox, so a build that fits a run fits here.
+ */
+export const BUILD_MEMORY_MB = 4096
+
+/**
+ * How long a build may take before it is killed. Not measured: a guess that
+ * leaves room for a large package install on a slow mirror.
+ */
+export const BUILD_LIMIT_MS = 30 * 60_000
+
+/**
+ * How long the sweep keeps the tag of a call of `ensure`, so a run start has
+ * the time to create its container on it.
+ */
+export const ENSURE_GRACE_MS = 10 * 60_000
+
+/**
  * The build key of a profile on a base image: the SHA-256 of the profile
- * hash and the image id of the base. Podman prints an id with or without
- * `sha256:`, and both give one key, so the build at the approval and the
- * build at a run start find the same image.
+ * hash, the image id of the base and the service instance. Podman prints an
+ * id with or without `sha256:`, and both give one key, so the build at the
+ * approval and the build at a run start find the same image.
  */
 export function profileBuildKey(
   profileHash: string,
   baseImageId: string,
+  instance: string,
 ): string {
   const base = baseImageId
     .trim()
     .toLowerCase()
     .replace(/^sha256:/, "")
-  return createHash("sha256").update(`${profileHash}\0${base}`).digest("hex")
+  return createHash("sha256")
+    .update(`${profileHash}\0${base}\0${instance}`)
+    .digest("hex")
 }
 
 /** The tag of the image of a build key. */
@@ -58,17 +85,23 @@ export function profileImageTag(buildKey: string): string {
  * The arguments of `podman build` for the image of a profile. The context is
  * an empty folder, so the build sees no file but the image file. The build
  * gets the default network of Podman, which it needs to download packages,
- * and no host path. `--pull=never` keeps the base the local image of that id.
+ * no host path and no proxy variable of the host. `--pull=never` keeps the
+ * base the local image of that id. The label names the service instance.
  */
 export function profileBuildArgs(build: {
   tag: string
   containerfilePath: string
   contextDir: string
   baseImageId: string
+  instance: string
 }): string[] {
   return [
     "build",
     "--pull=never",
+    "--http-proxy=false",
+    `--memory=${BUILD_MEMORY_MB}m`,
+    `--memory-swap=${BUILD_MEMORY_MB}m`,
+    `--label=${INSTANCE_LABEL}=${build.instance}`,
     "--tag",
     build.tag,
     "--file",
@@ -116,6 +149,8 @@ export type ProfileImageResult =
     }
 
 export type ProfileImageDeps = {
+  /** The service instance: in the build key and the label of each image. */
+  instance: string
   /** The image id of the base image, or undefined when it is missing. */
   baseImageId(): Promise<string | undefined>
   /** The labels of an image, or undefined when it is not on the machine. */
@@ -131,10 +166,22 @@ export type ProfileImageDeps = {
    * a container uses the image, so it stays.
    */
   removeTag(image: string): Promise<boolean>
-  /** The tags of `PROFILE_IMAGE_REPOSITORY`, without the repository. */
+  /**
+   * The tags of `PROFILE_IMAGE_REPOSITORY` with the label of `instance`,
+   * without the repository.
+   */
   listTags(): Promise<string[]>
   /** What the image must hold: the labels of the base. Throws when unknown. */
   expected(): ExpectedImage
+  /** The time in milliseconds. Default: `Date.now`. */
+  now?(): number
+}
+
+/** What a sweep did. */
+export type ProfileSweep = {
+  removed: string[]
+  /** The tags that stay after a failed removal, with the error. */
+  failed: { tag: string; error: string }[]
 }
 
 export type ProfileImages = {
@@ -144,17 +191,21 @@ export type ProfileImages = {
    */
   ensure(profile: ProfileImageSource): Promise<ProfileImageResult>
   /**
-   * Removes each profile image whose build key is not in use. `hashesInUse`
-   * gives the profile hashes that runs use or will use. Returns the removed
-   * tags.
+   * Removes each profile image of this instance whose build key is not in
+   * use. `hashesInUse` gives the profile hashes that runs use or will use.
+   * One failed removal does not stop the others.
    */
-  sweep(hashesInUse: () => Promise<readonly string[]>): Promise<string[]>
+  sweep(hashesInUse: () => Promise<readonly string[]>): Promise<ProfileSweep>
 }
 
 export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
   // The builds in flight, by tag. The sweep keeps their tags, and a second
   // call for one tag waits for the first build.
   const inFlight = new Map<string, Promise<ProfileImageResult>>()
+  // The time of the last `ensure` that gave each tag. The sweep keeps a tag
+  // for ENSURE_GRACE_MS after it.
+  const ensured = new Map<string, number>()
+  const now = () => (deps.now ?? Date.now)()
 
   async function fits(image: string): Promise<string | undefined> {
     const labels = await deps.readLabels(image)
@@ -170,6 +221,17 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
     const what = `The image of the profile of ${profile.repository}`
     const present = await fits(tag)
     if (present === undefined) return { ok: true, image: tag, how: "present" }
+
+    // A base that does not fit gives an image that does not fit, so the
+    // build would only waste its minutes.
+    const base = await fits(defaultImage)
+    if (base !== undefined) {
+      return {
+        ok: false,
+        reason: `The base image ${defaultImage} ${base}. Run: agents sandbox ensure`,
+        output: "",
+      }
+    }
 
     const { exitCode, output } = await deps.build({
       tag,
@@ -187,8 +249,17 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
     // the base reach the image. A check after the build makes sure of it.
     const built = await fits(tag)
     if (built !== undefined) {
-      await deps.removeTag(tag)
-      return { ok: false, reason: `${what} ${built}.`, output }
+      const reason = `${what} ${built}.`
+      try {
+        await deps.removeTag(tag)
+      } catch (error) {
+        return {
+          ok: false,
+          reason: `${reason} Its tag ${tag} stays: ${message(error)}`,
+          output,
+        }
+      }
+      return { ok: false, reason, output }
     }
     return { ok: true, image: tag, how: "built" }
   }
@@ -217,15 +288,21 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
           output: "",
         }
       }
-      const tag = profileImageTag(profileBuildKey(profile.hash, baseImageId))
+      const tag = profileImageTag(
+        profileBuildKey(profile.hash, baseImageId, deps.instance),
+      )
       const running = inFlight.get(tag)
       if (running !== undefined) return running
       const work = build({ ...profile, containerfile }, tag, baseImageId)
         .catch((error: unknown): ProfileImageResult => ({
           ok: false,
-          reason: `The image of the profile of ${profile.repository} did not build: ${error instanceof Error ? error.message : String(error)}`,
+          reason: `The image of the profile of ${profile.repository} did not build: ${message(error)}`,
           output: "",
         }))
+        .then((result) => {
+          if (result.ok) ensured.set(tag, now())
+          return result
+        })
         .finally(() => inFlight.delete(tag))
       inFlight.set(tag, work)
       return work
@@ -235,24 +312,38 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
       // The list comes before the read of the hashes: the approval writes
       // its row before its build, so a tag on the list has its hash in the
       // read.
+      const result: ProfileSweep = { removed: [], failed: [] }
       const tags = await deps.listTags()
-      if (tags.length === 0) return []
+      if (tags.length === 0) return result
       const baseImageId = await deps.baseImageId()
       // With no base, no key is known, so nothing goes.
-      if (baseImageId === undefined) return []
+      if (baseImageId === undefined) return result
       const keep = new Set(
-        (await hashesInUse()).map((hash) => profileBuildKey(hash, baseImageId)),
+        (await hashesInUse()).map((hash) =>
+          profileBuildKey(hash, baseImageId, deps.instance),
+        ),
       )
-      for (const tag of inFlight.keys()) {
+      const since = now() - ENSURE_GRACE_MS
+      for (const [tag, at] of ensured) {
+        if (at < since) ensured.delete(tag)
+      }
+      for (const tag of [...inFlight.keys(), ...ensured.keys()]) {
         keep.add(tag.slice(PROFILE_IMAGE_REPOSITORY.length + 1))
       }
-      const removed: string[] = []
       for (const tag of profileTagsToRemove(tags, keep)) {
-        if (await deps.removeTag(`${PROFILE_IMAGE_REPOSITORY}:${tag}`)) {
-          removed.push(tag)
+        try {
+          if (await deps.removeTag(`${PROFILE_IMAGE_REPOSITORY}:${tag}`)) {
+            result.removed.push(tag)
+          }
+        } catch (error) {
+          result.failed.push({ tag, error: message(error) })
         }
       }
-      return removed
+      return result
     },
   }
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }

@@ -262,13 +262,16 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
   const profileImages = deps.profileImages
   if (profileImages !== undefined) {
     await step("remove the unused profile images", async () => {
-      const removed = await profileImages.images.sweep(
+      const { removed, failed } = await profileImages.images.sweep(
         profileImages.hashesInUse,
       )
       if (removed.length > 0) {
         log(
           `The sweeper removed ${removed.length} unused profile images: ${removed.join(", ")}.`,
         )
+      }
+      for (const { tag, error } of failed) {
+        log(`The sweeper could not remove the profile image ${tag}: ${error}`)
       }
     })
   }

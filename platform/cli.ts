@@ -261,6 +261,9 @@ async function sandboxEnsure(withProfiles: boolean): Promise<number> {
   return ensureProfileImages()
 }
 
+// The Postgres error code of a table that does not exist.
+const UNDEFINED_TABLE = "42P01"
+
 // Builds the image of each approved run profile that has none on the new
 // base, so the next run of each repository starts with no build (run profile
 // 3.6).
@@ -271,16 +274,25 @@ async function ensureProfileImages(): Promise<number> {
   const { createProfileImages } = await import("./profile/image")
   const { podmanProfileImageDeps } =
     await import("./sandbox/podman-profile-image")
-  const { databaseUrl } = loadConfig(process.env)
-  const db = createDb(databaseUrl)
+  const config = loadConfig(process.env)
+  const db = createDb(config.databaseUrl)
   let current
   try {
     current = await listCurrentProfiles(db)
+  } catch (error) {
+    // The first deploy of run profiles runs this before the restart that
+    // migrates the database, so the table is not there yet.
+    if ((error as { code?: unknown }).code !== UNDEFINED_TABLE) throw error
+    console.log(
+      "No approved run profiles: the database has no table of them yet. The service makes it at its next start.",
+    )
+    return 0
   } finally {
     await db.close()
   }
   const images = createProfileImages(
     podmanProfileImageDeps({
+      instance: config.sandbox.instance,
       onOutput: (text) => process.stderr.write(text),
     }),
   )

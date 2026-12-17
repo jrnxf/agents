@@ -1,14 +1,19 @@
 // The bugs: a run starts on a profile image built on an old base, the build
 // of the approval and the build at a run start find two images for one
 // profile, the build sees a file of the host or another base, the sweep
-// removes an image that a profile in use needs, or two builds of one image
-// run at once.
+// removes an image that a profile in use needs, an image of another service
+// instance or the image of a run that starts now, one failed removal stops
+// the sweep, or two builds of one image run at once.
 
 import { describe, expect, test } from "bun:test"
+import { readdir, rm } from "node:fs/promises"
+import { dirname } from "node:path"
 
 import { defaultImage } from "../define/agent"
+import { prepareBuildDir } from "../sandbox/podman-profile-image"
 import {
   createProfileImages,
+  ENSURE_GRACE_MS,
   profileBuildArgs,
   profileBuildKey,
   profileImageTag,
@@ -21,6 +26,7 @@ const HASH_A = "a".repeat(64)
 const HASH_B = "b".repeat(64)
 const BASE_OLD = "1".repeat(64)
 const BASE_NEW = "2".repeat(64)
+const INSTANCE = "db-0123456789ab"
 
 const CONTAINERFILE = `ARG AGENTS_BASE
 FROM \${AGENTS_BASE}
@@ -28,37 +34,52 @@ RUN echo hi
 `
 
 describe("the build key and the tag", () => {
-  test("a new base or a new profile gives a new tag", () => {
-    const tag = profileImageTag(profileBuildKey(HASH_A, BASE_OLD))
+  test("a new base, a new profile or another instance gives a new tag", () => {
+    const tagOf = (hash: string, base: string, instance = INSTANCE) =>
+      profileImageTag(profileBuildKey(hash, base, instance))
+    const tag = tagOf(HASH_A, BASE_OLD)
     expect(tag).toMatch(/^localhost\/agents-profile:[0-9a-f]{16}$/)
-    expect(profileImageTag(profileBuildKey(HASH_A, BASE_NEW))).not.toBe(tag)
-    expect(profileImageTag(profileBuildKey(HASH_B, BASE_OLD))).not.toBe(tag)
+    expect(tagOf(HASH_A, BASE_NEW)).not.toBe(tag)
+    expect(tagOf(HASH_B, BASE_OLD)).not.toBe(tag)
+    expect(tagOf(HASH_A, BASE_OLD, "test")).not.toBe(tag)
   })
 
   test("an id with or without sha256: gives one key", () => {
-    expect(profileBuildKey(HASH_A, `sha256:${BASE_OLD}`)).toBe(
-      profileBuildKey(HASH_A, BASE_OLD),
+    expect(profileBuildKey(HASH_A, `sha256:${BASE_OLD}`, INSTANCE)).toBe(
+      profileBuildKey(HASH_A, BASE_OLD, INSTANCE),
     )
   })
 })
 
-test("the build gets the base by id, an empty context and no host path", () => {
-  const args = profileBuildArgs({
-    tag: "localhost/agents-profile:0123456789abcdef",
-    containerfilePath: "/tmp/x/Containerfile",
-    contextDir: "/tmp/x/context",
-    baseImageId: BASE_OLD,
-  })
-  expect(args).toEqual([
-    "build",
-    "--pull=never",
-    "--tag",
-    "localhost/agents-profile:0123456789abcdef",
-    "--file",
-    "/tmp/x/Containerfile",
-    `--build-arg=AGENTS_BASE=${BASE_OLD}`,
-    "/tmp/x/context",
-  ])
+test("the build gets the base by id, an empty context and no host path or proxy", async () => {
+  const build = await prepareBuildDir(CONTAINERFILE)
+  try {
+    expect(await readdir(build.contextDir)).toEqual([])
+    expect(dirname(build.containerfilePath)).not.toBe(build.contextDir)
+    expect(await Bun.file(build.containerfilePath).text()).toBe(CONTAINERFILE)
+    const args = profileBuildArgs({
+      tag: "localhost/agents-profile:0123456789abcdef",
+      ...build,
+      baseImageId: BASE_OLD,
+      instance: INSTANCE,
+    })
+    expect(args).toEqual([
+      "build",
+      "--pull=never",
+      "--http-proxy=false",
+      "--memory=4096m",
+      "--memory-swap=4096m",
+      `--label=agents.instance=${INSTANCE}`,
+      "--tag",
+      "localhost/agents-profile:0123456789abcdef",
+      "--file",
+      build.containerfilePath,
+      `--build-arg=AGENTS_BASE=${BASE_OLD}`,
+      build.contextDir,
+    ])
+  } finally {
+    await rm(build.dir, { recursive: true, force: true })
+  }
 })
 
 const FITS: ImageLabels = { claude: "2.1.0", liveOutput: true, build: "b1" }
@@ -68,9 +89,13 @@ function fakePodman(base: string | undefined) {
   const images = new Map<string, ImageLabels>()
   const builds: string[] = []
   const inUse = new Set<string>()
+  const failRemove = new Set<string>()
   let release: () => void = () => {}
   let hold: Promise<void> | null = null
+  let time = 0
+  images.set(defaultImage, FITS)
   const deps: ProfileImageDeps = {
+    instance: INSTANCE,
     baseImageId: async () => base,
     readLabels: async (image) => images.get(image),
     async build({ tag }) {
@@ -80,19 +105,27 @@ function fakePodman(base: string | undefined) {
       return { exitCode: 0, output: "" }
     },
     async removeTag(image) {
+      if (failRemove.has(image)) throw new Error("rmi failed")
       if (inUse.has(image)) return false
       images.delete(image)
       return true
     },
     listTags: async () =>
-      [...images.keys()].map((image) => image.split(":")[1] ?? ""),
+      [...images.keys()]
+        .filter((image) => image.startsWith("localhost/agents-profile:"))
+        .map((image) => image.split(":")[1] ?? ""),
     expected: () => ({ claude: "2.1.0", build: "b1" }),
+    now: () => time,
   }
   return {
     deps,
     images,
     builds,
     inUse,
+    failRemove,
+    advance(ms: number) {
+      time += ms
+    },
     holdBuilds() {
       hold = new Promise((resolve) => {
         release = resolve
@@ -147,7 +180,20 @@ describe("ensure", () => {
       containerfile: CONTAINERFILE,
     })
     expect(result.ok).toBe(false)
-    expect(podman.images.size).toBe(0)
+    expect([...podman.images.keys()]).toEqual([defaultImage])
+  })
+
+  test("a base that does not fit fails with no build", async () => {
+    const podman = fakePodman(BASE_OLD)
+    podman.images.set(defaultImage, { ...FITS, claude: "2.0.0" })
+    const result = await createProfileImages(podman.deps).ensure({
+      repository: "o/r",
+      hash: HASH_A,
+      containerfile: CONTAINERFILE,
+    })
+    expect(result).toMatchObject({ ok: false })
+    expect(result.ok ? "" : result.reason).toContain("agents sandbox ensure")
+    expect(podman.builds).toEqual([])
   })
 
   test("an image file that fails a check is not built", async () => {
@@ -164,7 +210,11 @@ describe("ensure", () => {
 
 describe("the sweep", () => {
   const tagOf = (hash: string, base: string) =>
-    profileImageTag(profileBuildKey(hash, base))
+    profileImageTag(profileBuildKey(hash, base, INSTANCE))
+  const profileTags = (podman: { images: Map<string, ImageLabels> }) =>
+    [...podman.images.keys()]
+      .filter((image) => image !== defaultImage)
+      .toSorted()
 
   test("removes the images of an old base and of an old profile, and keeps the current one", async () => {
     const podman = fakePodman(BASE_NEW)
@@ -177,7 +227,7 @@ describe("the sweep", () => {
       podman.images.set(tag, FITS)
     }
     await createProfileImages(podman.deps).sweep(async () => [HASH_A])
-    expect([...podman.images.keys()].toSorted()).toEqual(
+    expect(profileTags(podman)).toEqual(
       [tagOf(HASH_A, BASE_NEW), "localhost/agents-profile:mine"].toSorted(),
     )
   })
@@ -197,7 +247,7 @@ describe("the sweep", () => {
     await Bun.sleep(0)
     // A Podman that shows the tag of a build before its end.
     podman.images.set(tagOf(HASH_A, BASE_NEW), FITS)
-    expect(await images.sweep(async () => [])).toEqual([])
+    expect((await images.sweep(async () => [])).removed).toEqual([])
     podman.release()
     await building
     expect(podman.images.has(used)).toBe(true)
@@ -208,8 +258,39 @@ describe("the sweep", () => {
     const podman = fakePodman(undefined)
     podman.images.set(tagOf(HASH_A, BASE_OLD), FITS)
     expect(
-      await createProfileImages(podman.deps).sweep(async () => []),
+      (await createProfileImages(podman.deps).sweep(async () => [])).removed,
     ).toEqual([])
-    expect(podman.images.size).toBe(1)
+    expect(profileTags(podman)).toEqual([tagOf(HASH_A, BASE_OLD)])
+  })
+
+  test("goes on after a failed removal", async () => {
+    const podman = fakePodman(BASE_NEW)
+    const stuck = tagOf(HASH_A, BASE_OLD)
+    const old = tagOf(HASH_B, BASE_OLD)
+    podman.images.set(stuck, FITS)
+    podman.images.set(old, FITS)
+    podman.failRemove.add(stuck)
+    const result = await createProfileImages(podman.deps).sweep(async () => [])
+    expect(result.failed).toEqual([
+      { tag: stuck.split(":")[1] ?? "", error: "rmi failed" },
+    ])
+    expect(profileTags(podman)).toEqual([stuck])
+  })
+
+  test("keeps the image of an ensure for a grace time, for the run that starts on it", async () => {
+    const podman = fakePodman(BASE_NEW)
+    const images = createProfileImages(podman.deps)
+    const result = await images.ensure({
+      repository: "o/r",
+      hash: HASH_A,
+      containerfile: CONTAINERFILE,
+    })
+    expect(result).toMatchObject({ ok: true, how: "built" })
+    // The profile is no longer in use, as after a new approval.
+    await images.sweep(async () => [])
+    expect(profileTags(podman)).toEqual([tagOf(HASH_A, BASE_NEW)])
+    podman.advance(ENSURE_GRACE_MS + 1)
+    await images.sweep(async () => [])
+    expect(profileTags(podman)).toEqual([])
   })
 })

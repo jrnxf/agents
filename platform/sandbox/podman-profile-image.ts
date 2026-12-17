@@ -7,83 +7,82 @@ import { join } from "node:path"
 
 import { defaultImage } from "../define/agent"
 import {
+  BUILD_LIMIT_MS,
   BUILD_TAIL_LINES,
   PROFILE_IMAGE_REPOSITORY,
   profileBuildArgs,
   type ProfileImageDeps,
 } from "../profile/image"
 import { bundledCli } from "../runtime/child-detail"
+import { expectedImage } from "./image-fit"
 import {
-  expectedImage,
-  IMAGE_LABELS_FORMAT,
-  parseImageLabels,
-} from "./image-fit"
-import { LIST_LIMIT_MS, runPodman } from "./podman-run"
+  inspectImage,
+  listImageTags,
+  readImageLabels,
+  removeImageTag,
+} from "./podman-images"
+import { LIST_LIMIT_MS, podmanEnv } from "./podman-run"
+import { INSTANCE_LABEL } from "./types"
 
-const notKnown = /image not known|no such image/i
+/**
+ * How long a removal of a tag may take. Not measured: `rmi` deletes the
+ * layers of an image with no other tag, which takes longer than a list.
+ */
+const REMOVE_LIMIT_MS = 60_000
 
-function podman(args: string[], timeLimitMs?: number) {
-  return runPodman("podman", args, { timeLimitMs })
+/** The folder of one build: the image file beside an empty context. */
+export type BuildDir = {
+  dir: string
+  containerfilePath: string
+  contextDir: string
 }
 
-function failure(result: { exitCode: number; stderr: string }): Error {
-  return new Error(result.stderr.trim() || `exit ${result.exitCode}`)
+/**
+ * Writes the image file to a new temporary folder, beside the context and
+ * never in it, so the context is an empty folder. The caller removes `dir`.
+ */
+export async function prepareBuildDir(
+  containerfile: string,
+): Promise<BuildDir> {
+  const dir = await mkdtemp(join(tmpdir(), "agents-profile-"))
+  const containerfilePath = join(dir, "Containerfile")
+  const contextDir = join(dir, "context")
+  await writeFile(containerfilePath, containerfile)
+  await mkdir(contextDir)
+  return { dir, containerfilePath, contextDir }
 }
 
 /**
  * The deps on Podman. `onOutput` gets the build output as it comes, such as
  * the terminal of `agents sandbox ensure --profiles`.
  */
-export function podmanProfileImageDeps(
-  options: { onOutput?: (text: string) => void } = {},
-): ProfileImageDeps {
+export function podmanProfileImageDeps(options: {
+  instance: string
+  onOutput?: (text: string) => void
+}): ProfileImageDeps {
   const cli = bundledCli()
+  const { instance } = options
   return {
+    instance,
+
     async baseImageId() {
-      const result = await podman(
-        ["image", "inspect", "--format", "{{.Id}}", defaultImage],
-        LIST_LIMIT_MS,
-      )
-      if (result.exitCode !== 0) {
-        if (notKnown.test(result.stderr)) return undefined
-        throw failure(result)
-      }
-      const id = new TextDecoder().decode(result.stdout).trim()
+      const text = await inspectImage(defaultImage, "{{.Id}}", LIST_LIMIT_MS)
+      const id = text?.trim()
       return id === "" ? undefined : id
     },
 
-    async readLabels(image) {
-      const result = await podman(
-        ["image", "inspect", "--format", IMAGE_LABELS_FORMAT, image],
-        LIST_LIMIT_MS,
-      )
-      if (result.exitCode !== 0) {
-        if (notKnown.test(result.stderr)) return undefined
-        throw failure(result)
-      }
-      return parseImageLabels(new TextDecoder().decode(result.stdout))
-    },
+    readLabels: (image) => readImageLabels(image, LIST_LIMIT_MS),
 
     async build({ tag, containerfile, baseImageId }) {
-      // The image file sits beside the context, never in it, so the context
-      // is an empty folder.
-      const dir = await mkdtemp(join(tmpdir(), "agents-profile-"))
+      const { dir, containerfilePath, contextDir } =
+        await prepareBuildDir(containerfile)
       try {
-        const containerfilePath = join(dir, "Containerfile")
-        const contextDir = join(dir, "context")
-        await writeFile(containerfilePath, containerfile)
-        await mkdir(contextDir)
         const args = profileBuildArgs({
           tag,
           containerfilePath,
           contextDir,
           baseImageId,
-        })
-        const child = Bun.spawn(["podman", ...args], {
-          cwd: tmpdir(),
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
+          instance,
         })
         let tail = ""
         const keep = (text: string) => {
@@ -93,54 +92,20 @@ export function podmanProfileImageDeps(
             .slice(-BUILD_TAIL_LINES - 1)
             .join("\n")
         }
-        const read = async (stream: ReadableStream<Uint8Array>) => {
-          const decoder = new TextDecoder()
-          for await (const chunk of stream) {
-            keep(decoder.decode(chunk, { stream: true }))
-          }
-        }
-        const [exitCode] = await Promise.all([
-          child.exited,
-          read(child.stdout),
-          read(child.stderr),
-        ])
+        const exitCode = await runBuild(args, keep)
         return { exitCode, output: tail.trimEnd() }
       } finally {
         await rm(dir, { recursive: true, force: true })
       }
     },
 
-    async removeTag(image) {
-      const result = await podman(["rmi", image], LIST_LIMIT_MS)
-      if (result.exitCode === 0 || notKnown.test(result.stderr)) return true
-      if (/in use by a container/i.test(result.stderr)) return false
-      throw failure(result)
-    },
+    removeTag: (image) => removeImageTag(image, REMOVE_LIMIT_MS),
 
-    async listTags() {
-      // The filter also lists each other tag of a matched image, so the
-      // lines of other repositories go.
-      const result = await podman(
-        [
-          "images",
-          "--format",
-          "{{.Repository}} {{.Tag}}",
-          "--filter",
-          `reference=${PROFILE_IMAGE_REPOSITORY}`,
-        ],
-        LIST_LIMIT_MS,
-      )
-      if (result.exitCode !== 0) throw failure(result)
-      return new TextDecoder()
-        .decode(result.stdout)
-        .split("\n")
-        .map((line) => line.trim().split(" "))
-        .filter(
-          ([name, tag]) =>
-            name === PROFILE_IMAGE_REPOSITORY && tag !== undefined,
-        )
-        .map(([, tag]) => tag as string)
-    },
+    listTags: () =>
+      listImageTags(PROFILE_IMAGE_REPOSITORY, {
+        label: `${INSTANCE_LABEL}=${instance}`,
+        timeLimitMs: LIST_LIMIT_MS,
+      }),
 
     expected() {
       if ("error" in cli) {
@@ -150,5 +115,63 @@ export function podmanProfileImageDeps(
       }
       return expectedImage(cli.version)
     },
+  }
+}
+
+/**
+ * Runs one `podman build` in a process group of its own, with only the env
+ * that Podman needs. The whole group is killed at BUILD_LIMIT_MS and at a
+ * SIGTERM or a SIGINT of this process, as `buildSandboxImage` stops its
+ * build: without it, the build goes on after a stop and then tags its image.
+ * Returns the exit code, which is not zero after a kill.
+ */
+async function runBuild(
+  args: string[],
+  onText: (text: string) => void,
+): Promise<number> {
+  const child = Bun.spawn(["podman", ...args], {
+    cwd: tmpdir(),
+    env: podmanEnv(),
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    detached: true,
+  })
+  const kill = () => {
+    try {
+      process.kill(-child.pid, "SIGKILL")
+    } catch {
+      // The whole group has ended already.
+    }
+  }
+  const stop = () => {
+    onText("\nThe build was stopped.\n")
+    kill()
+  }
+  const timer = setTimeout(() => {
+    onText(
+      `\nThe build did not end in ${BUILD_LIMIT_MS / 60_000}m, so it was killed.\n`,
+    )
+    kill()
+  }, BUILD_LIMIT_MS)
+  process.on("SIGTERM", stop)
+  process.on("SIGINT", stop)
+  const read = async (stream: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder()
+    for await (const chunk of stream) {
+      onText(decoder.decode(chunk, { stream: true }))
+    }
+  }
+  try {
+    const [exitCode] = await Promise.all([
+      child.exited,
+      read(child.stdout),
+      read(child.stderr),
+    ])
+    return exitCode
+  } finally {
+    clearTimeout(timer)
+    process.off("SIGTERM", stop)
+    process.off("SIGINT", stop)
   }
 }

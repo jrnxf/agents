@@ -10,7 +10,7 @@ import type { ProfileImageSource } from "../profile/image"
 
 /**
  * The current approved profile of each repository, with its image file, for
- * `agents sandbox ensure --profiles` and the sweep of the profile images.
+ * `agents sandbox ensure --profiles`.
  */
 export async function listCurrentProfiles(
   db: Db,
@@ -32,4 +32,12 @@ export async function listCurrentProfiles(
       )
       .orderBy(profiles.repository),
   )
+}
+
+/** The hash of the current approved profile of each repository. */
+export async function listCurrentProfileHashes(db: Db): Promise<string[]> {
+  const rows = await run(
+    db.orm.select({ hash: repositoryProfiles.hash }).from(repositoryProfiles),
+  )
+  return rows.map((row) => row.hash)
 }

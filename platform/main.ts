@@ -26,7 +26,7 @@ import { loadConfig, type Env } from "./config"
 import { createCanceller } from "./controls/cancel"
 import { migrate } from "./db/migrate"
 import { createDb, ping, type Db } from "./db/pool"
-import { listCurrentProfiles } from "./db/profile-images"
+import { listCurrentProfileHashes } from "./db/profile-images"
 import {
   listenTicketChanges,
   type TicketChangeListener,
@@ -159,7 +159,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // and skill folders must outlive a reboot, so they sit in the data dir.
     // The images of the approved run profiles (run profile 3.6).
-    const profileImages = createProfileImages(podmanProfileImageDeps())
+    const profileImages = createProfileImages(
+      podmanProfileImageDeps({ instance: config.sandbox.instance }),
+    )
     const sandbox = createPodmanSandbox({
       instance: config.sandbox.instance,
       skillsDir: join(resolve(config.dataDir), "skills"),
@@ -413,8 +415,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         // The current profiles only, until the workspace row keeps its
         // profile hash (run profile task 4). A resume of a kept workspace
         // with an older profile builds its image again at its start.
-        hashesInUse: async () =>
-          (await listCurrentProfiles(db)).map((profile) => profile.hash),
+        hashesInUse: () => listCurrentProfileHashes(db),
       },
     })
     // After the recovery too: a recovered run may still read its files.

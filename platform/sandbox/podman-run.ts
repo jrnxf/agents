@@ -22,6 +22,32 @@ export const LIST_LIMIT_MS = 5_000
  */
 export const MEASURE_LIMIT_MS = 20_000
 
+// The env of a Podman command that must not get the env of the service, such
+// as an attached `podman exec` or a profile build: what rootless Podman reads
+// to find its runtime and its storage. `podman exec` passes no variable of its
+// own env into the container, and a build passes none with --http-proxy=false.
+const PODMAN_ENV = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "XDG_RUNTIME_DIR",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "CONTAINERS_CONF",
+  "CONTAINERS_STORAGE_CONF",
+  "DBUS_SESSION_BUS_ADDRESS",
+]
+
+export function podmanEnv(): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const name of PODMAN_ENV) {
+    const value = process.env[name]
+    if (value !== undefined) env[name] = value
+  }
+  return env
+}
+
 export type PodmanResult = {
   exitCode: number
   stdout: Uint8Array
