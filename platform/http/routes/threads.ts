@@ -6,6 +6,7 @@
 import { z } from "zod"
 
 import { listRunsById } from "../../db/runs"
+import { readTitleSubject, renameThread } from "../../db/thread-titles"
 import {
   compareGroups,
   facetThreads,
@@ -43,6 +44,7 @@ import {
   type StatusFilter,
 } from "../../runs/thread-feed"
 import { publishThreadChange } from "../../threads/changes"
+import { TITLE_LIMIT, TitleCallError, type Titler } from "../../threads/titles"
 import { HttpError, json, type Route } from "../router"
 import {
   parseBody,
@@ -74,6 +76,7 @@ import type {
   ThreadSettleResponse,
   ThreadSidebarResponse,
   ThreadSnoozeResponse,
+  ThreadTitleResponse,
 } from "../api-types"
 import type { RunExtras } from "./run-extras"
 
@@ -112,6 +115,14 @@ const filterFields = ["status", "agent", "trigger"] as const
 const maxSnoozeMs = 31 * 24 * 60 * 60 * 1000
 
 const snoozeBody = z.strictObject({ until: z.iso.datetime({ offset: true }) })
+
+// A rename: one line of 1 to 60 characters, as a title call writes.
+const titleBody = z.strictObject({
+  title: z
+    .string()
+    .transform((value) => value.replace(/\s+/g, " ").trim())
+    .pipe(z.string().min(1).max(TITLE_LIMIT)),
+})
 
 function notFound(chain: string): HttpError {
   return new HttpError(404, "not_found", `No thread with id "${chain}".`)
@@ -216,6 +227,8 @@ export function threadRoutes(deps: {
   executor: Executor
   runExtras: RunExtras
   pullStates: PullStates
+  /** The title calls. With none, Generate a new title answers 503. */
+  titles?: Titler
 }): Route[] {
   /** The API threads of the rows, with their newest runs and pull requests. */
   async function toApiThreads(
@@ -239,6 +252,7 @@ export function threadRoutes(deps: {
       const api: ApiThread = {
         chain: row.chain,
         title: row.title,
+        titlePending: deps.titles?.pending(row.chain) ?? false,
         run,
         // An agent that left the registry keeps the hash of its id.
         agentHue: agentHue(
@@ -504,6 +518,58 @@ export function threadRoutes(deps: {
         if (!found) throw notFound(chain)
         publishThreadChange(chain)
         const body: ThreadSnoozeResponse = { chain, snoozedUntil: null }
+        return json(body)
+      },
+    },
+    {
+      method: "PUT",
+      path: "/api/threads/:chain/title",
+      handler: async ({ params, request }) => {
+        const chain = params.chain ?? ""
+        if (!uuidPattern.test(chain)) throw notFound(chain)
+        const { title } = parseBody(titleBody, await readBody(request))
+        if (!(await renameThread(deps.db, chain, title))) throw notFound(chain)
+        publishThreadChange(chain)
+        const body: ThreadTitleResponse = { chain, title }
+        return json(body)
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/threads/:chain/title/generate",
+      handler: async ({ params }) => {
+        const chain = params.chain ?? ""
+        if (!uuidPattern.test(chain)) throw notFound(chain)
+        const titles = deps.titles
+        if (titles === undefined) {
+          throw new HttpError(
+            503,
+            "unavailable",
+            "The service makes no title calls.",
+          )
+        }
+        if ((await readTitleSubject(deps.db, chain)) === null) {
+          throw notFound(chain)
+        }
+        let title: string | null
+        try {
+          title = await titles.generate(chain)
+        } catch (error) {
+          if (!(error instanceof TitleCallError)) throw error
+          throw new HttpError(
+            502,
+            "unavailable",
+            `The title call failed: ${error.message}. The title stays.`,
+          )
+        }
+        if (title === null) {
+          throw new HttpError(
+            409,
+            "conflict",
+            `The thread ${chain} has no task or result to name it from.`,
+          )
+        }
+        const body: ThreadTitleResponse = { chain, title }
         return json(body)
       },
     },

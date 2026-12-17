@@ -54,6 +54,7 @@ import type { Registry } from "../registry"
 import type { CredentialHealth } from "../runs/credential-health"
 import type { Executor } from "../runs/executor"
 import type { Sandbox } from "../sandbox"
+import type { Titler } from "../threads/titles"
 import type { TicketReader } from "../tickets/github"
 import type { ApiRelay } from "./api-types"
 
@@ -98,6 +99,9 @@ export type ServerDeps = {
   // The router of the model pick (model pick spec 5). With none, the start
   // form route answers 503, and a proposed list pins no picks.
   pickModel?: PickModel
+  // The title calls of the threads (needs-you sidebar, issue 05). With none,
+  // Generate a new title answers 503.
+  titles?: Titler
   // The paused pools (credential health spec 4.7). With none, the
   // credential routes are off, and /api/events sends no credentials frame.
   credentialHealth?: Pick<CredentialHealth, "paused" | "check" | "subscribe">

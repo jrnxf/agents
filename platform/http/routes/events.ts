@@ -75,23 +75,29 @@ type ThreadOf = (
   run: RunRecord,
 ) => Promise<{ chain: string; title: string; runs: number }>
 
-// The most follow-ups that the cache of the thread of a run holds.
+// The most runs that the cache of the thread of a run holds.
 const threadCacheSize = 500
 
 /**
- * The thread of a run, for the live stream. A first run names its own
- * thread. A follow-up reads the title of its first run and its place once:
- * neither changes, so all streams share the answer.
+ * The thread of a run, for the live stream: its title and the place of the
+ * run. All streams share the answer. A title call or a rename changes the
+ * title, so a thread write drops the answers of its chain.
  */
 function createThreadOf(db: Db): ThreadOf {
   const cache = new Map<
     string,
     Promise<{ chain: string; title: string; runs: number }>
   >()
-  return (run) => {
-    if (run.id === run.chain) {
-      return Promise.resolve({ chain: run.chain, title: run.title, runs: 1 })
+  subscribeThreadChanges((chain) => {
+    for (const [runId, found] of cache) {
+      void found.then((thread) => {
+        if (thread.chain === chain && cache.get(runId) === found) {
+          cache.delete(runId)
+        }
+      })
     }
+  })
+  return (run) => {
     const kept = cache.get(run.id)
     if (kept !== undefined) return kept
     // A failed or empty read shows the run as its own thread, and the next

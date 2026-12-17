@@ -172,14 +172,35 @@ export const threadViews = pgTable("thread_views", {
   seenAt: timestamp("seen_at", { withTimezone: true, mode: "date" }).notNull(),
 })
 
-// What the owner set on a thread: the end of a snooze (migration 0075). A
-// row exists only after the first write.
+// What the owner set on a thread: the end of a snooze (migration 0075), and
+// its title (migration 0076). A row exists only after the first write. A
+// null title reads the template title of the first run.
 export const threads = pgTable("threads", {
   chain: uuid("chain").primaryKey(),
   snoozedUntil: timestamp("snoozed_until", {
     withTimezone: true,
     mode: "date",
   }),
+  title: text("title"),
+  titleSource: text("title_source").default("template").notNull(),
+  titleAt: timestamp("title_at", { withTimezone: true, mode: "date" }),
+})
+
+// One row for each title call, for the budget of its agent (migration 0076).
+export const titleCalls = pgTable("title_calls", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  chain: uuid("chain").notNull(),
+  agentId: text("agent_id").notNull(),
+  pool: text("pool").notNull(),
+  model: text("model").notNull(),
+  ok: boolean("ok").notNull(),
+  usd: numeric("usd", { precision: 14, scale: 6, mode: "number" })
+    .default(0)
+    .notNull(),
+  durationMs: integer("duration_ms").default(0).notNull(),
 })
 
 // The state of each pull request that a thread names, from the last GitHub

@@ -59,6 +59,7 @@ import { createEgress, createPodmanSandbox } from "./sandbox"
 import { sandboxStartProblems } from "./sandbox/image-fit"
 import { killOrderProblem } from "./sandbox/kill-order"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
+import { createTitler, type Titler } from "./threads/titles"
 import { publishTicketChange } from "./tickets/changes"
 import {
   createGitHubSpecClient,
@@ -147,6 +148,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let attachmentSweeper: AttachmentSweeper | undefined
   let ticketChanges: TicketChangeListener | undefined
   let modelProxy: ModelProxy | undefined
+  let titles: Titler | undefined
   try {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // and skill folders must outlive a reboot, so they sit in the data dir.
@@ -227,19 +229,20 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     const skills = createSkillLists({ db, registry, mirrors, log })
     // The router of the model pick (model pick spec 5): one model call on
     // the host with the credential of the agent's pool.
-    const pickModel = createModelPicker({
-      db,
-      log,
-      call: createSdkRouterCall({
-        dataDir: resolve(config.dataDir),
-        credentials: { planToken: config.planToken, apiKey: config.apiKey },
-        sourceEnv: options.env,
-        ...(options.query === undefined ? {} : { query: options.query }),
-        ...(options.executable === undefined
-          ? {}
-          : { executable: options.executable }),
-      }),
+    const hostCall = createSdkRouterCall({
+      dataDir: resolve(config.dataDir),
+      credentials: { planToken: config.planToken, apiKey: config.apiKey },
+      sourceEnv: options.env,
+      ...(options.query === undefined ? {} : { query: options.query }),
+      ...(options.executable === undefined
+        ? {}
+        : { executable: options.executable }),
     })
+    const pickModel = createModelPicker({ db, log, call: hostCall })
+    // The title calls of the threads (needs-you sidebar, issue 05): the same
+    // one-shot call on the host, off the path of each run.
+    const titler = createTitler({ db, log, call: hostCall })
+    titles = titler
     // The paused pools of the credential health spec. The recovery reads
     // the open pauses before a run can start.
     credentialHealth = createCredentialHealth({
@@ -284,6 +287,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         executable: options.executable,
       }),
     })
+    // The title job hears each run before the triggers and the recovery
+    // start a run.
+    titler.listen(executor)
     // The notifications of spec 5.12. The notifier listens before the
     // triggers and the recovery start, so a recovered run that fails or asks
     // an approval at once sends its push. With no VAPID keys push is off.
@@ -434,6 +440,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         ticketReader,
         closesSpecs: tickets?.specs !== undefined,
         pickModel,
+        titles,
         channel,
         watchers,
         attachments,
@@ -463,6 +470,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       ticketChanges,
       modelProxy,
       credentialHealth,
+      titles,
       recovered: report.recovered,
     })
   } catch (error) {
@@ -476,6 +484,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     await triggers?.stop().catch(() => undefined)
     await executor?.suspend().catch(() => undefined)
     await server?.stop().catch(() => undefined)
+    await titles?.close().catch(() => undefined)
     // The cost records that wait go to the database before it closes.
     await modelProxy?.flush().catch(() => undefined)
     await db.close().catch(() => undefined)
@@ -515,6 +524,7 @@ export function serviceOf(parts: {
   ticketChanges?: Pick<TicketChangeListener, "stop">
   modelProxy?: Pick<ModelProxy, "flush">
   credentialHealth?: Pick<CredentialHealth, "close">
+  titles?: Pick<Titler, "close">
   recovered: string[]
 }): Service {
   const {
@@ -566,6 +576,8 @@ export function serviceOf(parts: {
         // it. The live runs let go first.
         await attempt(async () => sweeper?.stop())
         await attempt(async () => attachmentSweeper?.stop())
+        // An open title call writes to the pool.
+        await attempt(async () => parts.titles?.close())
         // The cost records that wait in memory get one last write.
         await attempt(async () => modelProxy?.flush())
         await attempt(() => db.close())
