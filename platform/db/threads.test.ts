@@ -8,7 +8,7 @@ import {
 import { dismissHandoff } from "./handoffs"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
-import { createRun, type RunRecord } from "./runs"
+import { createRun, moveRun, type RunRecord } from "./runs"
 import {
   facetThreads,
   groupThreads,
@@ -427,6 +427,24 @@ describe("the sections of the sidebar", () => {
       count: 1,
       snoozed: 0,
     })
+
+    // A run that resumes after the owner answered ends the snooze too: its
+    // thread is Working again, and the snooze does not wait for its next stop.
+    // Bug: a resumed run keeps its snooze, so a new question hides under
+    // Snoozed.
+    const asks = await runAt(agentId, 2, "waiting", thread)
+    await snoozeThread(db, thread.chain, inAnHour())
+    await moveRun(db, asks.id, "running")
+    await db.query(`UPDATE runs SET state = 'waiting' WHERE id = $1`, [asks.id])
+    expect(await needsYou()).toEqual({
+      rows: [thread.chain],
+      count: 1,
+      snoozed: 0,
+    })
+    await db.query(
+      `UPDATE runs SET state = 'succeeded', ended_at = now() WHERE id = $1`,
+      [asks.id],
+    )
 
     // A retry starts its own thread, and it ends the snooze of the thread
     // that it retries too.

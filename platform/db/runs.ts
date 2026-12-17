@@ -680,6 +680,16 @@ export async function moveRunIn(
       .returning(),
   )
   if (!updated) throw new RunNotFoundError(runId)
+  // A run that resumes after the owner answered is new work on the thread, so
+  // it ends a snooze, as a new run does (needs-you sidebar, decision 5).
+  if (next.state === "running" && from !== "running") {
+    await run(
+      tx
+        .update(threads)
+        .set({ snoozedUntil: null })
+        .where(eq(threads.chain, updated.chain)),
+    )
+  }
   return toRun(updated)
 }
 
