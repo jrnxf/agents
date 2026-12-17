@@ -1157,6 +1157,14 @@ export async function settleThread(
       })
       .where(and(eq(runs.chain, chain), openOfferWhere(runs))),
   )
+  // A settled thread waits for nothing, so a snooze would only keep it out
+  // of Settled.
+  await run(
+    db.orm
+      .update(threads)
+      .set({ snoozedUntil: null })
+      .where(eq(threads.chain, chain)),
+  )
   return "settled"
 }
 

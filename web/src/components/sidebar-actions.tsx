@@ -229,9 +229,11 @@ function useRowActions(target: ActionTarget): RowAction[] {
   const dialog = useOptionalHandoffDialog()
   const count = chains.length
   const actions: RowAction[] = []
-  const need = left === null ? item.need : null
+  // Only a Needs you row takes its need: a Snoozed row waits for its
+  // snooze to end, and a Working row has no need to act on.
+  const need = left === null && item.section === "needs-you" ? item.need : null
 
-  if (item.section === "needs-you" && need?.kind === "answer") {
+  if (need?.kind === "answer") {
     actions.push({
       key: "A",
       label: "Answer in the thread",
