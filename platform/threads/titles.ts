@@ -11,7 +11,7 @@
 // The job never blocks a run. A failed or slow call keeps the title that is
 // there. No call runs with no text, such as a scheduled run with no input.
 
-import { resolveModel } from "../budget/prices"
+import { replyCostUsd, resolveModel } from "../budget/prices"
 import {
   insertTitleCall,
   readTitleSubject,
@@ -33,6 +33,10 @@ export const TITLE_TIMEOUT_MS = 15_000
 export const TITLE_LIMIT = 60
 // The task and the result in the prompt. A title needs the start of each.
 const textLimit = 4_000
+// How long the cost of a timed-out call waits for its late reply, at most.
+const lateLimitMs = 5_000
+// The rough characters of English text per token, for an estimate only.
+const charsPerToken = 4
 
 export const titleSchema: Record<string, unknown> = {
   type: "object",
@@ -135,6 +139,7 @@ export type TitlerDeps = {
 
 export function createTitler(deps: TitlerDeps): Titler {
   const timeoutMs = deps.timeoutMs ?? TITLE_TIMEOUT_MS
+  const lateMs = Math.min(lateLimitMs, timeoutMs)
   const model = resolveModel(TITLE_MODEL)
   // The chains whose row shows a skeleton line: a first title or a generate.
   const pendingChains = new Map<string, number>()
@@ -195,8 +200,10 @@ export function createTitler(deps: TitlerDeps): Titler {
     const clock = performance.now()
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let timedOut = false
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
+        timedOut = true
         controller.abort()
         reject(new TitleCallError("no answer in 15s"))
       }, timeoutMs)
@@ -204,17 +211,16 @@ export function createTitler(deps: TitlerDeps): Titler {
     let usd = 0
     let ok = false
     if (pending) markPending(chain, true)
+    const prompt = titlePrompt(task, result.text.slice(0, textLimit))
+    const call = deps.call({
+      model,
+      pool: subject.pool,
+      prompt,
+      schema: titleSchema,
+      signal: controller.signal,
+    })
     try {
-      const reply = await Promise.race([
-        deps.call({
-          model,
-          pool: subject.pool,
-          prompt: titlePrompt(task, result.text.slice(0, textLimit)),
-          schema: titleSchema,
-          signal: controller.signal,
-        }),
-        timeout,
-      ])
+      const reply = await Promise.race([call, timeout])
       usd = reply.usd
       const text = checkTitle(reply.output)
       ok = true
@@ -234,20 +240,55 @@ export function createTitler(deps: TitlerDeps): Titler {
       clearTimeout(timer)
       if (pending) markPending(chain, false)
       else publishThreadChange(chain)
-      await insertTitleCall(deps.db, {
-        chain,
-        agentId: subject.agentId,
-        pool: subject.pool,
-        model,
-        ok,
-        usd,
-        durationMs: performance.now() - clock,
-      }).catch((error: unknown) => {
-        deps.log?.(
-          `The title call of ${chain} was not stored: ${String(error)}`,
-        )
-      })
+      const store = async (cost: number) =>
+        insertTitleCall(deps.db, {
+          chain,
+          agentId: subject.agentId,
+          pool: subject.pool,
+          model,
+          ok,
+          usd: cost,
+          durationMs: performance.now() - clock,
+        }).catch((error: unknown) => {
+          deps.log?.(
+            `The title call of ${chain} was not stored: ${String(error)}`,
+          )
+        })
+      // A call past the limit still spent. Its cost comes from its late
+      // reply, else from an estimate, off the path of the answer.
+      if (timedOut) void track(lateCost(call, prompt).then(store))
+      else await store(usd)
     }
+  }
+
+  /**
+   * The cost of a call that timed out: the USD of its reply when it comes
+   * within `lateMs`, else the prompt at the price of the model. The SDK
+   * adds a prompt of its own, so the estimate errs low.
+   */
+  async function lateCost(
+    call: Promise<{ usd: number }>,
+    prompt: string,
+  ): Promise<number> {
+    const estimate = replyCostUsd(model, {
+      inputTokens: Math.ceil(prompt.length / charsPerToken),
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 0,
+    })
+    let wait: ReturnType<typeof setTimeout> | undefined
+    const late = await Promise.race([
+      call.then(
+        (reply) => reply.usd,
+        () => null,
+      ),
+      new Promise<null>((resolve) => {
+        wait = setTimeout(() => resolve(null), lateMs)
+      }),
+    ])
+    clearTimeout(wait)
+    return late ?? estimate
   }
 
   /** A call of the job: never throws, and logs a failure. */

@@ -116,13 +116,16 @@ test("a call at the end of a run keeps the owner's name, also when the owner ren
 
 // The bug: a title call that fails stops the run.
 test("a title call that fails or hangs never throws into the run and keeps the title", async () => {
-  for (const call of [
-    (async () => {
-      throw new Error("the model call ended with error_during_execution")
-    }) satisfies RouterCall,
+  for (const [call, hangs] of [
+    [
+      (async () => {
+        throw new Error("the model call ended with error_during_execution")
+      }) satisfies RouterCall,
+      false,
+    ],
     // Never answers: the 15s limit (here 20ms) ends it.
-    (() => new Promise<RouterReply>(() => {})) satisfies RouterCall,
-  ]) {
+    [(() => new Promise<RouterReply>(() => {})) satisfies RouterCall, true],
+  ] as const) {
     const thread = await newThread()
     const lines: string[] = []
     const titler = createTitler({
@@ -148,10 +151,12 @@ test("a title call that fails or hangs never throws into the run and keeps the t
     })
     expect(lines).toHaveLength(2)
     // Each failed call still counts in the budget of the agent.
-    const [stored] = await db.query<{ calls: number }>(
-      "SELECT count(*)::int AS calls FROM title_calls WHERE chain = $1 AND NOT ok",
+    const [stored] = await db.query<{ calls: number; usd: number }>(
+      "SELECT count(*)::int AS calls, sum(usd)::float8 AS usd FROM title_calls WHERE chain = $1 AND NOT ok",
       [thread.chain],
     )
     expect(stored?.calls).toBe(2)
+    // Bug: a call that times out spent, but counts $0 in the budget.
+    if (hangs) expect(stored?.usd).toBeGreaterThan(0)
   }
 })
