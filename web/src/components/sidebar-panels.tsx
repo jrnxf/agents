@@ -542,6 +542,7 @@ type GroupEntry = {
 function useKeptFailedRow(
   group: GroupEntry[],
   activeThread: string | undefined,
+  elsewhere: ReadonlySet<string>,
 ): GroupEntry[] {
   const [kept, setKept] = React.useState<{
     index: number
@@ -560,11 +561,13 @@ function useKeptFailedRow(
     if (
       kept === null ||
       kept.entry.item.key !== activeThread ||
-      group.some(({ item }) => item.key === activeThread)
+      group.some(({ item }) => item.key === activeThread) ||
+      // A thread that went on to Working or Snoozed shows there only.
+      elsewhere.has(activeThread)
     )
       return group
     return group.toSpliced(Math.min(kept.index, group.length), 0, kept.entry)
-  }, [group, kept, activeThread])
+  }, [group, kept, activeThread, elsewhere])
 }
 
 /** The sections that fold, each with a header. Needs you has no header. */
@@ -915,7 +918,16 @@ export function ThreadPanel({
       ),
     [data?.needsYou, toItems],
   )
-  const kept = useKeptFailedRow(group, activeThread)
+  const elsewhere = React.useMemo(
+    () =>
+      new Set(
+        [...(data?.working ?? []), ...(data?.snoozed ?? [])].map(
+          (thread) => thread.chain,
+        ),
+      ),
+    [data?.working, data?.snoozed],
+  )
+  const kept = useKeptFailedRow(group, activeThread, elsewhere)
   const { held, shown, onLeave, onStay, flush } = useHeldRows(kept)
   const rowCard = useRowCard({ enabled: cardWanted, flush })
   const [display] = useNeedsYouDisplay()
