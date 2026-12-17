@@ -11,6 +11,7 @@ import {
   type ProfileFiles,
 } from "../profile/load"
 import { run, type Db } from "./pool"
+import { repositoryKey } from "./repository-key"
 import { inTransaction, ormOf } from "./runs"
 import { profiles, repositoryProfiles } from "./schema"
 
@@ -21,9 +22,6 @@ export type ApprovedProfile = ProfileFiles & {
   approvedBy: string
   approvedAt: Date
 }
-
-// GitHub names are not case-sensitive.
-const keyOf = (repository: string) => repository.toLowerCase()
 
 /**
  * Stores the approval of the owner and makes it the current profile of the
@@ -45,7 +43,7 @@ export async function approveProfile(
   if (profileHash(files) !== hash) {
     throw new Error("The hash of the approval is not the hash of its files.")
   }
-  const repository = keyOf(approval.repository)
+  const repository = repositoryKey(approval.repository)
   await inTransaction(db, async (client) => {
     const tx = ormOf(client)
     await run(
@@ -90,7 +88,7 @@ export async function getApprovedProfile(
           eq(profiles.hash, repositoryProfiles.hash),
         ),
       )
-      .where(eq(repositoryProfiles.repository, keyOf(repository))),
+      .where(eq(repositoryProfiles.repository, repositoryKey(repository))),
   )
   return row === undefined ? null : approvedOf(row.profile)
 }
@@ -111,7 +109,7 @@ export async function getProfile(
       .from(profiles)
       .where(
         and(
-          eq(profiles.repository, keyOf(repository)),
+          eq(profiles.repository, repositoryKey(repository)),
           eq(profiles.hash, hash),
         ),
       ),
