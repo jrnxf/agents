@@ -157,8 +157,11 @@ export function profileHash(files: ProfileFiles): string {
 
 // The text of UTF-8 bytes, with a byte order mark kept, so that the text
 // gives the same bytes again. Undefined for bytes that are not UTF-8: the
-// table keeps text, and a hash of other bytes would not match it.
+// table keeps text, and a hash of other bytes would not match it. Undefined
+// too for a zero byte: a Postgres text column refuses it, and the hash puts
+// one between the files.
 function utf8(bytes: Uint8Array): string | undefined {
+  if (bytes.includes(0)) return undefined
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
       bytes,

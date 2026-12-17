@@ -158,7 +158,19 @@ describe("the image file checks refuse", () => {
     ],
     ["a second stage", `${base}RUN true\nFROM \${AGENTS_BASE}\n`],
     ["a parser directive", `# escape=\`\n${base}`],
-    ["COPY after a continued line", `${base}RUN true \\\nCOPY x /x\n`],
+    // The builder joins a continued line with no space.
+    ["COPY split over two lines", `${base}CO\\\nPY x /x\n`],
+    ["USER split over two lines", `${base}US\\\nER root\n`],
+    ["a second stage split over two lines", `${base}FR\\\nOM debian:13\n`],
+    [
+      "a label of the platform on a continued line",
+      `${base}LABEL other=1 \\\n  agents.build=x\n`,
+    ],
+    ["a label key from an ARG", `${base}ARG K=agents.build\nLABEL $K=x\n`],
+    [
+      "a RUN flag",
+      `${base}RUN --mount=type=bind,from=debian:13,target=/b true\n`,
+    ],
   ])("%s", async (_, text) => {
     expect(
       await reasons({
@@ -167,6 +179,20 @@ describe("the image file checks refuse", () => {
       }),
     ).not.toEqual([])
   })
+})
+
+test("an image file that the builder joins to a RUN argument loads", async () => {
+  const read = await load({
+    ".agents/profile.jsonc": '{ "version": 1 }',
+    ".agents/Containerfile": `${containerfile}RUN echo \\\nCOPY x /x\nLABEL org.example.k="agents.x"\n`,
+  })
+  expect(read.kind).toBe("valid")
+})
+
+test("a profile file with a zero byte is not text", async () => {
+  expect(
+    await reasons({ ".agents/profile.jsonc": '{ "version": 1 }\0' }),
+  ).toEqual(["A profile file is not UTF-8 text"])
 })
 
 test("an image file needs a profile file", async () => {
