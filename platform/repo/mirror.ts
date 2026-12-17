@@ -124,6 +124,25 @@ export type ReceiveKey = {
   from?: string
 }
 
+/** The run whose clone takes one more ref of its repository (repo.fetch_ref). */
+export type ExtraKey = {
+  repository: string
+  runId: string
+  /** The base commit of the run. The clone holds it with its history. */
+  base: string
+}
+
+/** One more ref of the repository of a run, in the mirror. */
+export type ExtraRef = {
+  /** The commit of the ref. */
+  commit: string
+  /**
+   * Fetches the commits of the ref that the base does not hold into the
+   * clone in `/work/repo`, under `to`. Nothing else in the clone changes.
+   */
+  fetch(sandbox: ToolSandbox, to: string, signal?: AbortSignal): Promise<void>
+}
+
 export type Mirrors = {
   /**
    * Puts the base commit of a run into the mirror of its repository. With no base
@@ -137,17 +156,32 @@ export type Mirrors = {
    * other run with its workspace, and git then prunes the base commit.
    * With `pushedCommit`, it also keeps that imported commit under an import
    * ref of the run (interactive session 5.8). It throws when the mirror lost
-   * that commit, because GitHub does not have it.
+   * that commit, because GitHub does not have it. With `extrasOf`, the run
+   * also takes the extra refs of that run (`extra`), as its copied clone
+   * holds their commits.
    */
   pin(
-    run: CloneRun & { baseCommit: string; pushedCommit?: string | null },
+    run: CloneRun & {
+      baseCommit: string
+      pushedCommit?: string | null
+      extrasOf?: string
+    },
     signal?: AbortSignal,
   ): Promise<void>
   /**
+   * Fetches one more ref of the repository of a run from GitHub into the
+   * mirror, under an extra ref of the run, for its clone (repo.fetch_ref).
+   * `source` is a full ref name, such as `refs/heads/<branch>`. Throws a
+   * ToolError when GitHub has no such ref, or when its commits after the
+   * base are over the bundle limits.
+   */
+  extra(key: ExtraKey, source: string, signal?: AbortSignal): Promise<ExtraRef>
+  /**
    * Fetches a bundle of the work of a run into the mirror, with a check of each
    * object, under a ref that only the service uses (M4 6.7 steps 2 and 3).
-   * Throws a ToolError when the head does not descend from the base, or when
-   * the work changes a submodule.
+   * Throws a ToolError when the head does not descend from the base, when
+   * it holds a commit of an extra ref of the run that the base does not
+   * hold, or when the work changes a submodule.
    */
   receive(
     key: ReceiveKey,
@@ -525,7 +559,7 @@ async function cloneBundle(
 // the commit goes under `to`, and nothing else in the clone changes.
 async function fetchBundle(
   sandbox: ToolSandbox,
-  from: { bundle: Uint8Array; ref: string; to: string },
+  from: { bundle: Uint8Array; ref: string; to: string; what: string },
   signal: AbortSignal | undefined,
 ): Promise<void> {
   signal?.throwIfAborted()
@@ -546,7 +580,7 @@ async function fetchBundle(
   const how =
     status.state === "ended" ? `exit code ${status.exitCode}` : "it was lost"
   throw new Error(
-    `The fetch of the new base commit into the sandbox failed (${how}): ${oneLine(status.output)}`,
+    `The fetch of ${from.what} into the sandbox failed (${how}): ${oneLine(status.output)}`,
   )
 }
 
@@ -601,6 +635,13 @@ const callRef = ({ runId, callId }: ReceiveKey) =>
 // commit, and this ref keeps it in the mirror whatever a later call does.
 const importRef = (runId: string, commit: string) =>
   `refs/imports/${runId}/${commit}`
+
+// The prefix of the extra refs of a run (repo.fetch_ref). The nth fetch of
+// the run gets `<prefix><n>`.
+const extraPrefix = (runId: string) => `refs/extra/${runId}/`
+
+// What git prints when the remote has no such ref.
+const NO_REMOTE_REF = /couldn't find remote ref/i
 
 export function createMirrors(options: MirrorOptions): Mirrors {
   const {
@@ -742,7 +783,11 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       clone: (sandbox, stop) =>
         cloneBundle(sandbox, { bundle, ref, branch: run.branch, commit }, stop),
       fetch: (sandbox, to, stop) =>
-        fetchBundle(sandbox, { bundle, ref, to }, stop),
+        fetchBundle(
+          sandbox,
+          { bundle, ref, to, what: "the new base commit" },
+          stop,
+        ),
     }
   }
 
@@ -835,6 +880,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         `The commit ${head} of the workspace does not descend from the base commit ${base} of the clone. Make the branch from the clone of the run, and try again.`,
       )
     }
+    await refuseExtras(git, key, head)
     const [baseTree, headTree] = (
       await textOf(["rev-parse", `${from}^{tree}`, `${head}^{tree}`])
     )
@@ -884,6 +930,147 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       baseTree: baseTree ?? "",
       headTree: headTree ?? "",
       files,
+    }
+  }
+
+  // A commit that repo.fetch_ref brought in is the work of another branch,
+  // which the owner did not ask this run to send. A card lists its files,
+  // but a repository that opens pull requests with no card would land it
+  // unseen. A commit on the base, or on the pushed commit of the chat, is
+  // not new work. A common ancestor of the head and an extra ref that is on
+  // neither of them means that the head holds a commit of that ref.
+  async function refuseExtras(
+    git: ReturnType<typeof inMirrorOf>,
+    key: Omit<ReceiveKey, "callId">,
+    head: string,
+  ): Promise<void> {
+    const extras = (
+      await text(git, [
+        "for-each-ref",
+        "--format=%(objectname)",
+        extraPrefix(key.runId),
+      ])
+    )
+      .split("\n")
+      .filter((line) => line !== "")
+    const known = [key.base, ...(key.from === undefined ? [] : [key.from])]
+    const ancestor = (commit: string, of: string) =>
+      git(["merge-base", "--is-ancestor", commit, of]).then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof GitError && error.silent) return false
+          throw error
+        },
+      )
+    for (const extra of new Set(extras)) {
+      // No common ancestor ends with 1 and prints nothing.
+      const shared = await text(git, ["merge-base", "--all", head, extra]).then(
+        (output) => output.split("\n").filter((line) => line !== ""),
+        (error: unknown) => {
+          if (error instanceof GitError && error.silent) return []
+          throw error
+        },
+      )
+      for (const commit of shared) {
+        let reviewed = false
+        for (const of of known) {
+          if (await ancestor(commit, of)) {
+            reviewed = true
+            break
+          }
+        }
+        if (!reviewed) {
+          throw new ToolError(
+            `The commit ${head} of the workspace holds the commit ${commit}, which came from another branch or pull request with repo.fetch_ref and is not on the base commit ${key.base}. pr.open sends only the work of this run. Take the commits of the other branch out of your branch (for example, rebase your own commits onto the base commit), and try again.`,
+          )
+        }
+      }
+    }
+  }
+
+  // One more ref of the repository of a run, under the next extra ref of
+  // the run. The bundle holds the commits after the base only: the clone
+  // holds the base with its history.
+  async function extra(
+    key: ExtraKey,
+    source: string,
+    signal: AbortSignal | undefined,
+  ): Promise<ExtraRef> {
+    signal?.throwIfAborted()
+    const mirror = mirrorPath(dir, key.repository)
+    const inMirror = (args: string[]) =>
+      runGit([`--git-dir=${mirror}`, ...args], { timeoutMs, signal })
+    const textOf = (args: string[]) => text(inMirror, args)
+    await made(mirror, signal)
+    const count = (
+      await textOf([
+        "for-each-ref",
+        "--format=%(refname)",
+        extraPrefix(key.runId),
+      ])
+    )
+      .split("\n")
+      .filter((line) => line !== "").length
+    const ref = `${extraPrefix(key.runId)}${count + 1}`
+    try {
+      await fetchInto(key.repository, source, ref, signal)
+    } catch (error) {
+      if (error instanceof GitError && NO_REMOTE_REF.test(error.message)) {
+        throw new ToolError(`${key.repository} has no ${source}.`)
+      }
+      throw error
+    }
+    const commit = (
+      await textOf(["rev-parse", "--verify", `${ref}^{commit}`])
+    ).trim()
+    // A ref on the base, such as an old branch: the bundle holds only its
+    // commit, after its parents, which the clone holds.
+    const onBase = await inMirror([
+      "merge-base",
+      "--is-ancestor",
+      commit,
+      key.base,
+    ]).then(
+      () => true,
+      (error: unknown) => {
+        if (error instanceof GitError && error.silent) return false
+        throw error
+      },
+    )
+    const parents = onBase
+      ? (await textOf(["rev-parse", `${commit}^@`]))
+          .split("\n")
+          .filter((line) => line !== "")
+      : [key.base]
+    const excluded = parents.map((parent) => `^${parent}`)
+    // The limits of the intake of pr.open, before git packs the bundle.
+    const objects = Number(
+      (
+        await textOf(["rev-list", "--count", "--objects", ref, ...excluded])
+      ).trim(),
+    )
+    if (!(objects <= bundleLimits.maxObjects)) {
+      throw new ToolError(
+        `${source} has ${objects} objects after the base commit of this run, over the limit of ${bundleLimits.maxObjects}. The service did not fetch it.`,
+      )
+    }
+    const bundle = await inMirror([
+      "bundle",
+      "create",
+      "--quiet",
+      "-",
+      ref,
+      ...excluded,
+    ])
+    if (bundle.byteLength > bundleLimits.maxBytes) {
+      throw new ToolError(
+        `${source} has ${bundle.byteLength} bytes after the base commit of this run, over the limit of ${bundleLimits.maxBytes}. The service did not fetch it.`,
+      )
+    }
+    return {
+      commit,
+      fetch: (sandbox, to, stop) =>
+        fetchBundle(sandbox, { bundle, ref, to, what: source }, stop),
     }
   }
 
@@ -1169,7 +1356,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   }
 
   // The refs of a run, by kind. The run id is the third part of each name.
-  const runRefs = ["refs/runs/", "refs/calls/", "refs/imports/"]
+  const runRefs = ["refs/runs/", "refs/calls/", "refs/imports/", "refs/extra/"]
 
   async function forgetIn(
     mirror: string,
@@ -1265,6 +1452,25 @@ export function createMirrors(options: MirrorOptions): Mirrors {
             }
             await inMirror(["update-ref", importRef(run.runId, pushed), pushed])
           }
+          if (run.extrasOf !== undefined && run.extrasOf !== run.runId) {
+            const listed = new TextDecoder().decode(
+              await inMirror([
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                extraPrefix(run.extrasOf),
+              ]),
+            )
+            for (const line of listed.split("\n")) {
+              const [name, commit] = line.split(" ")
+              if (name === undefined || commit === undefined) continue
+              const n = name.slice(extraPrefix(run.extrasOf).length)
+              await inMirror([
+                "update-ref",
+                `${extraPrefix(run.runId)}${n}`,
+                commit,
+              ])
+            }
+          }
         }),
         signal,
       ),
@@ -1286,6 +1492,13 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       untilAborted(
         inTurn(mirrorPath(dir, repository), () =>
           changes(repository, work, signal),
+        ),
+        signal,
+      ),
+    extra: (key, source, signal) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, key.repository), () =>
+          extra(key, source, signal),
         ),
         signal,
       ),

@@ -378,12 +378,13 @@ An agent with a workspace has two kinds of tools.
 
 Not on: WebFetch (D16), WebSearch except on a run at the network level `full` (6.11, 6.15), every MCP server that the repository names, and every account connector. `strictMcpConfig` stays `true`, so `claude` starts only the servers that the service gives it.
 
-**The host tools.** They are defined tools (`defineTool`), and their handlers run in the service. `claude` reaches them as one in-process SDK server, over its standard input and output (F28). The agent file picks them. There are five: `pr.open` and the four GitHub reads of 6.16.
+**The host tools.** They are defined tools (`defineTool`), and their handlers run in the service. `claude` reaches them as one in-process SDK server, over its standard input and output (F28). The agent file picks them. There are six: `pr.open`, the four GitHub reads of 6.16, and `repo.fetch_ref`.
 
 | Tool | Effect | Rule | What it does |
 |---|---|---|---|
 | `pr.open` | write | `ask` | Sends the commits of the run to its branch and opens one pull request (6.7). Input: `title`, `body`. It refuses a closing keyword. A ticket run gets its issue from the run, not from the input |
 | `github.repositories`, `repo.pull_request`, `repo.checks`, `repo.job_log` | read | `auto` | The GitHub reads of 6.16. A `repo.*` tool reads only the repository of the run |
+| `repo.fetch_ref` | read | `auto` | Fetches one more branch or pull request head of the repository of the run into its clone (6.16) |
 
 Scratch test: a host tool works from `claude` in the container (the host tool check of 3.1).
 
@@ -544,7 +545,7 @@ Clone:
 
 1. The service fetches the default branch from GitHub into the mirror, with a read token in the env of the git process.
 2. It writes a bundle of the base commit and gives the bytes to the container.
-3. A command in the container clones from the bundle. The origin of that clone is a path that does not exist, so `git push` and `git fetch` in the sandbox fail. The system prompt says so.
+3. A command in the container clones from the bundle. The origin of that clone is a path that does not exist, so `git push` and `git fetch` in the sandbox fail. The system prompt says so. One more branch or pull request head comes only through the host tool `repo.fetch_ref` (6.16).
 
 Push and pull request, inside `pr.open`:
 
@@ -957,6 +958,7 @@ The sandbox holds no GitHub credential (G3), and it must keep none. A task such 
 | `repo.pull_request` | A number | The pull request, as `github.pull_request` gives it | Pull requests: read |
 | `repo.checks` | A pull request number or a commit SHA | The check runs of that head commit, the failed ones first, with the failed jobs of GitHub Actions and their ids. It builds on the code of `github.suite`, which takes a suite id | Checks: read, Actions: read |
 | `repo.job_log` | A job id | The log of one CI job, as `github.job_log` gives it | Actions: read |
+| `repo.fetch_ref` | A branch name or a pull request number | The commit of that ref, which is now in the clone as `origin/<branch>` or `origin/pr/<number>` | Contents: read for the fetch. Pull requests: read for the fork check |
 
 The rules:
 
@@ -966,6 +968,15 @@ The rules:
 - The App needs no new permission. It has Actions: read, Checks: read and Pull requests: read (`docs/host.md`).
 
 The prompt line of 6.10 says it: "The sandbox has no GitHub credential. Read repositories, pull requests, checks and CI logs with the host tools of this run." A run without these tools gets no such line.
+
+`repo.fetch_ref`. Added on 2026-12-17. A run clones only its base commit, and `git fetch` in the sandbox fails, so a worker cannot check out, diff or test another branch or pull request. The tool takes `branch` or `pullRequest`, never a repository. The rules:
+
+- The service fetches `refs/heads/<branch>` or `refs/pull/<number>/head` of the repository of the run into the mirror, under `refs/extra/<run id>/<n>`, with the read token of 6.7. It sends a bundle of the commits after the base commit into the clone, as `refs/remotes/origin/<branch>` or `refs/remotes/origin/pr/<number>`, the way a renew sends a new base (interactive session 5.8). No credential enters the sandbox.
+- The bundle keeps the intake limits of `pr.open`: 16 MiB and 20 000 objects. A branch name takes only letters, digits, `.`, `_`, `-` and `/`, as it goes into a command in the sandbox.
+- It refuses a pull request whose head is in another repository (a fork), with that reason. There were 0 fork pull requests on 2026-12-17.
+- `pr.open` refuses a head that holds a commit of an extra ref of the run that is not on the base commit, or on the pushed commit of the chat. So a merge of the other branch never lands unseen, also on a repository that opens pull requests with no card. A copied workspace (a retry or a follow-up) takes the extra refs of its source.
+- The sweeper removes `refs/extra/` with the other refs of the run.
+- The prompt gets one more line for an agent with the tool: "`git fetch` does not work. To check out, diff or test another branch or pull request of this repository, fetch it with repo.fetch_ref."
 
 The result of the builder gets a third label, `answered`, for a task that asks a question and needs no change. The sentence gives the answer. This is in the agent file, in the private agents project.
 

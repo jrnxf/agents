@@ -759,6 +759,9 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
               branch: row.branch,
               baseCommit: row.baseCommit,
               pushedCommit: row.pushedCommit,
+              // The copied clone holds the refs that the source run
+              // fetched, so pr.open of the copy must know their commits.
+              extrasOf: copyFrom,
             },
             signal,
           )
@@ -893,6 +896,16 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
               )
             }
             return { branch, baseCommit: head, ref: NEW_BASE_REF }
+          },
+          // repo.fetch_ref: the mirror, then the clone.
+          fetchRef: async (source, to, base, stop) => {
+            const extra = await mirrors.extra(
+              { repository, runId: run.id, base },
+              source,
+              stop,
+            )
+            await extra.fetch(bound, to, stop)
+            return extra.commit
           },
         })
       }

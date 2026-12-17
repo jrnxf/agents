@@ -324,6 +324,14 @@ export type ToolRepository = {
    * mirror.
    */
   changes(work: Received, signal?: AbortSignal): Promise<FileChange[]>
+  /**
+   * Fetches one more ref of the repository from GitHub into the mirror, then
+   * its commits after the base commit into the clone in the sandbox, under
+   * `to` (repo.fetch_ref). `source` is a full ref name, such as
+   * `refs/heads/<branch>`. Returns its commit. Throws a ToolError when
+   * GitHub has no such ref, or when it is over the bundle limits.
+   */
+  fetchRef(source: string, to: string, signal?: AbortSignal): Promise<string>
   /** The default branch of the repository on GitHub. */
   baseBranch(): Promise<string>
   /** Reads a pull request of the repository. */

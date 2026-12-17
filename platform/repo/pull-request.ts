@@ -96,6 +96,17 @@ export type RunRepositoryOptions = {
     from: string,
     signal: AbortSignal | undefined,
   ): Promise<{ branch: string; baseCommit: string; ref: string }>
+  /**
+   * Takes one more ref of the repository into the mirror and into the clone
+   * in the sandbox, after `base` (repo.fetch_ref), and returns its commit.
+   * With none, `fetchRef` throws.
+   */
+  fetchRef?(
+    source: string,
+    to: string,
+    base: string,
+    signal: AbortSignal | undefined,
+  ): Promise<string>
 }
 
 // GitHub keeps a deleted path in a tree entry with no blob. The mode must
@@ -806,6 +817,12 @@ export function createRunRepository(
     imported: (commit, from, signal) =>
       mirrors.imported(key(from), commit, signal),
     changes: (work, signal) => mirrors.changes(name, work, signal),
+    fetchRef: (source, to, signal) => {
+      if (options.fetchRef === undefined) {
+        throw new Error("This run cannot fetch a ref into its clone.")
+      }
+      return options.fetchRef(source, to, baseCommit, signal)
+    },
     baseBranch: () => defaultBranch(),
     pullRequest: (number) => pullRequest(number),
     branchHead: async () => {
