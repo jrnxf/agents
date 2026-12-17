@@ -7,7 +7,8 @@ import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm"
 
 import { run, type Db, type Orm } from "./pool"
 import { ormOf, type TriggerKind } from "./runs"
-import { runEvents, runs, workspaces } from "./schema"
+import { runEvents, runs, threads, workspaces } from "./schema"
+import { threadTitleOf } from "./thread-titles"
 import { toWorkspace, type RunWorkspace } from "./workspaces"
 
 import type { PoolClient } from "pg"
@@ -85,12 +86,14 @@ export async function listChain(db: Db, chain: string): Promise<ChainRun[]> {
       .select({
         id: runs.id,
         number: runs.number,
-        title: runs.title,
+        // The first run names the thread, so it reads the thread title.
+        title: sql<string>`CASE WHEN ${runs.id} = ${runs.chain} THEN ${threadTitleOf(runs)} ELSE ${runs.title} END`,
         state: runs.state,
         trigger: runs.triggerKind,
         createdAt: runs.createdAt,
       })
       .from(runs)
+      .leftJoin(threads, eq(threads.chain, runs.id))
       .where(eq(runs.chain, chain))
       .orderBy(runs.createdAt, runs.number),
   )

@@ -29,6 +29,7 @@ import {
   threadViews,
   workspaces,
 } from "./schema"
+import { threadTitleOf } from "./thread-titles"
 
 import type { RunState } from "../runs/lifecycle"
 import type { TriggerKind } from "./runs"
@@ -151,7 +152,7 @@ export type ThreadRow = {
   group: string
   /** The creation of the newest run, in ms: the place of the thread. */
   ms: number
-  /** The title of the first run. */
+  /** The title of the thread: its own, else the title of the first run. */
   title: string
   /** The id of the newest run. */
   newest: string
@@ -423,7 +424,7 @@ function threadsQuery(
       .select({
         chain: newest.chain,
         newest: newest.id,
-        title: root.title,
+        title: threadTitleOf(root),
         group: groupOf(newest, query),
         need: needKindOf(newest),
         section: sectionOf(newest),
@@ -1190,8 +1191,8 @@ export async function markThreadSeen(
 }
 
 /**
- * The thread of a run for the live stream: the title of its first run, and
- * the number of runs of the thread up to this one.
+ * The thread of a run for the live stream: its title, and the number of runs
+ * of the thread up to this one.
  */
 export async function threadOfRun(
   db: Db,
@@ -1202,7 +1203,7 @@ export async function threadOfRun(
     db.orm
       .select({
         chain: self.chain,
-        title: root.title,
+        title: threadTitleOf(root),
         runs: sql<number>`(
           SELECT count(*) FROM ${runs}
           WHERE ${runs.chain} = ${self.chain}
@@ -1211,6 +1212,7 @@ export async function threadOfRun(
       })
       .from(self)
       .innerJoin(root, eq(root.id, self.chain))
+      .leftJoin(threads, eq(threads.chain, self.chain))
       .where(eq(self.id, runId)),
   )
   return row ?? null

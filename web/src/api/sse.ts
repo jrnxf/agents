@@ -343,7 +343,8 @@ export function reduceLiveRuns(
       // No run changed. The hook refreshes the tickets.
       return runs
     case "thread":
-      // A snooze or a settle. No run changed. The hook reads the sidebar.
+      // A snooze, a settle or a title. No run changed. The hook reads the
+      // sidebar.
       return runs
     case "workspace":
       // An ended run, so it is not in the list. The hook reads it again.
@@ -458,8 +459,13 @@ export function useLiveRuns(
         }
         // A write of the ticket loop: the Tickets card reads its lists again.
         if (frame.type === "tickets") void refresh(client, keys.tickets)
-        // A snooze or a settle in any tab: the thread lists read again.
-        if (frame.type === "thread") void refresh(client, keys.allFeeds)
+        // A snooze, a settle or a new title in any tab: the thread lists,
+        // the thread pages and the recent runs of the command menu read
+        // again. The prefix of all runs holds the feeds.
+        if (frame.type === "thread") {
+          void refresh(client, keys.allRuns)
+          void refresh(client, keys.allAgentRuns)
+        }
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"
       },

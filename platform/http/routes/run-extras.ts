@@ -1,7 +1,8 @@
 // The fields of a run that its row does not hold (M4 8): what is left of its
 // workspace, the attachments of its first message (interactive session spec
 // 5.5), and the start form that it offers (M4 6.14). The lists and the detail
-// of the runs fill them, with one query each for a page of runs. Only a failed
+// of the runs fill them, with one query each for a page of runs. A first run
+// shows the title of its thread (needs-you sidebar, issue 05). Only a failed
 // run gets a Podman measure of its volume.
 
 import pLimit from "p-limit"
@@ -11,6 +12,7 @@ import { firstMessageAttachments } from "../../db/attachments"
 import { handoffTakers, type HandoffTaker } from "../../db/handoffs"
 import { getModelPicks, type StoredModelPick } from "../../db/model-picks"
 import { lastSandboxStates, type RunRecord } from "../../db/runs"
+import { threadTitles } from "../../db/thread-titles"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
 import { remember } from "../../remember"
 import { handoffOfferState } from "../../runs/handoff-offer"
@@ -208,6 +210,11 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         run.state === "succeeded" && run.handoff !== null ? [run.id] : [],
       ),
     )
+    // A first run names its thread, so it shows the title of the thread.
+    const titles = await threadTitles(
+      db,
+      runs.flatMap((run) => (run.id === run.chain ? [run.id] : [])),
+    )
     const nowMs = Date.now()
     const containers = await lastSandboxStates(
       db,
@@ -226,6 +233,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         const row = rows.get(run.id)
         return {
           ...toApiRun(run),
+          title: titles.get(run.id) ?? run.title,
           handoff: handoffOf(run, registry, {
             taker: takers.get(run.id),
             nowMs,

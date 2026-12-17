@@ -79,6 +79,7 @@ function thread(
   return {
     chain,
     title: `Thread ${chain}`,
+    titlePending: false,
     run: apiRun({
       chain,
       createdAt: iso(at(day, hour)),

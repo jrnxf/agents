@@ -84,6 +84,8 @@ import type {
   ThreadSettleResponse,
   ThreadSidebarResponse,
   ThreadSnoozeRequest,
+  ThreadTitleRequest,
+  ThreadTitleResponse,
   ThreadSnoozeResponse,
 } from "@platform/http/api-types"
 
@@ -548,6 +550,35 @@ export function useSnoozeThreads() {
         }),
       ),
     onSettled: () => refresh(client, keys.allFeeds),
+  })
+}
+
+/**
+ * Rename: the owner names a thread, and the title is locked (needs-you
+ * sidebar, issue 05). The thread frame of the write reads the lists again
+ * in every tab.
+ */
+export function useRenameThread() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ chain, title }: { chain: string; title: string }) =>
+      api.put<ThreadTitleResponse>(
+        `/api/threads/${encodeURIComponent(chain)}/title`,
+        { title } satisfies ThreadTitleRequest,
+      ),
+    onSettled: () => refresh(client, keys.allRuns),
+  })
+}
+
+/** Generate a new title: a title call now, which removes the lock. */
+export function useGenerateTitle() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (chain: string) =>
+      api.post<ThreadTitleResponse>(
+        `/api/threads/${encodeURIComponent(chain)}/title/generate`,
+      ),
+    onSettled: () => refresh(client, keys.allRuns),
   })
 }
 

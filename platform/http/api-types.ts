@@ -341,6 +341,8 @@ export type ApiRun = {
   // The first run of the chat. The first run names itself.
   chain: string
   input: ApiJson | null
+  // The title of the run. A first run shows the title of its thread, which
+  // a title call or the owner can change.
   title: string
   pool: "plan" | "api"
   resultSentence: string | null
@@ -913,8 +915,11 @@ export type ApiThreadWhere =
 export type ApiThread = {
   // The id of the first run. The thread page is /threads/<chain>.
   chain: string
-  // The title of the first run.
+  // The title of the thread: its own, else the title of the first run.
   title: string
+  // True while a title call works on a thread with no generated title yet.
+  // The row shows a skeleton line.
+  titlePending: boolean
   // The newest run, which gives the state of the thread.
   run: ApiRun
   // The hue of the agent tag of the newest run, from 0 to 359: the `color`
@@ -1016,6 +1021,14 @@ export type ThreadSnoozeResponse = {
   chain: string
   snoozedUntil: string | null
 }
+
+// PUT /api/threads/:chain/title with `{ title }`: the owner names the thread
+// (1 to 60 characters). The title is locked: a title call skips it.
+export type ThreadTitleRequest = { title: string }
+// POST /api/threads/:chain/title/generate: a title call now, from the task
+// and the newest result. It removes the lock. A call that fails answers 502
+// and keeps the title.
+export type ThreadTitleResponse = { chain: string; title: string }
 
 // POST /api/threads/:chain/settle: the owner dismissed the thread. A failure
 // is seen and each open offer is dismissed, so the thread moves to Settled.
