@@ -406,7 +406,11 @@ function CardBody({ row, nowMs }: { row: CardRow; nowMs: number }) {
           )}
         >
           <div className="mb-0.5 text-xs text-muted-foreground">
-            {item.agent} {need.kind === "answer" ? "asks" : "says"}
+            {need.kind === "answer"
+              ? `${item.agent} asks`
+              : need.kind === "host"
+                ? "The sandbox says"
+                : `${item.agent} says`}
           </div>
           <div className="line-clamp-4 break-words whitespace-pre-line">
             {words}

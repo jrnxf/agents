@@ -193,7 +193,7 @@ export function sandboxPromptLines(
       ? "The network level is none. The network is closed, and no host is open."
       : egress.level === "full"
         ? "The network level is full. Each public host name is open on port 443, but not an IP address, a private address or the model API."
-        : `The network level is limited. Only these hosts are open, on port 443: ${egress.hosts.join(", ")}.`
+        : `The network level is limited. Only these hosts are open, on port 443: ${egress.hosts.join(", ")}. For docs, read the package source in node_modules, run \`npm view <pkg>\`, or fetch raw files from raw.githubusercontent.com.`
   return [
     `You are the agent "${agent.id}": ${agent.description.replace(/\.+$/, "")}.`,
     ...runKindLines(interactive),

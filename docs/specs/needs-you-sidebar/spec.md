@@ -11,7 +11,7 @@ The thread panel of the sidebar lists threads newest first. It does not say whic
 
 The change is a success when all of these are true:
 
-1. The threads that need the owner lead the list, with no header. Each row says what the thread needs: Answer, Offer or Failed.
+1. The threads that need the owner lead the list, with no header. Each row says what the thread needs: Answer, Offer, Failed or New host.
 2. Every other thread is in one of three groups: Working, Snoozed or Settled.
 3. One rule in the service puts each thread in exactly one section. Every list, count and page reads that rule.
 4. The owner can order the rows, stack repeats, snooze, dismiss, rename and copy a link from the row.
@@ -72,16 +72,17 @@ Each thread is in exactly one section. The rule, in order:
 
 1. **Working** when the newest run runs or is queued.
 2. Else **Snoozed** when `snoozed_until` is in the future.
-3. Else **Needs you** when the newest run waits, or it failed and the owner did not see it, or a run of the thread has an open offer.
+3. Else **Needs you** when the newest run waits, or it failed and the owner did not see it, or a run of the thread met a new host that the owner did not see, or a run of the thread has an open offer.
 4. Else **Settled**.
 
-The need of a Needs you thread is one of three:
+The need of a Needs you thread is one of four. The first that holds wins, in the order of the table:
 
 | Need | State word | When |
 |---|---|---|
 | answer | Answer | The newest run waits for the owner |
-| offer | Offer | A run passed and offers a next step, not dismissed, at most 7d old |
 | failed | Failed | The newest run failed, and `thread_views.seen_at` is older than its end |
+| host | New host | The sandbox refused a run of the thread a host (`network_refused` in `blocked_attempts`) that no earlier run was refused, and `thread_views.seen_at` is older than that refusal |
+| offer | Offer | A run passed and offers a next step, not dismissed, at most 7d old |
 
 The moves between sections:
 
@@ -90,10 +91,21 @@ The moves between sections:
 - A run passes with no offer, or the owner cancels it: Working to Settled.
 - The owner snoozes the thread: to Snoozed.
 - The snooze time ends: back to the section that the facts give.
-- The owner dismisses it, a run takes the offer, the offer is older than 7d, or the owner opens a failed thread: Needs you to Settled.
+- The owner dismisses it, a run takes the offer, the offer is older than 7d, or the owner opens a failed thread or a thread with a new host: Needs you to Settled.
 - A follow-up, a retry or a new run of the thread starts: to Working. This ends a snooze.
 
 Settled is derived. It has no stored flag (decision 1).
+
+#### The new host need
+
+Added on 2026-12-17, after the build. A coding run at `limited` reaches only the hosts on its list. A refused host went only into the blocked attempts record, and only `agents blocked` read it. The new host need tells the owner, through the same rule and the same rows.
+
+- The need is a query over `blocked_attempts`, in `needKindOf` (`platform/db/threads.ts`). It adds no table and no migration.
+- A refusal is new when no other run was refused the same `host:port` before it. Equal times order by the run id, so two runs at one instant give one item.
+- So each new host gives one item, on the thread of the first run that met it. A later refusal of the same host, in any thread, gives none.
+- Opening the thread writes `thread_views.seen_at`, as for a failure, so the need clears. Dismiss does the same write.
+- The row shows "New host" with a globe and lock icon, in the grey of an offer. The hover card shows the run's refused `host:port` and the Envoy detail.
+- The service sends no push for it. The sidebar is the one channel.
 
 ### 4.3 Where a row says it is
 

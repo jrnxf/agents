@@ -5,6 +5,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "../../platform/testing/postgres"
+import { insertBlockedAttempts } from "./blocked-attempts"
 import { dismissHandoff } from "./handoffs"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
@@ -242,6 +243,40 @@ describe("the need of a thread", () => {
     expect(await needOf()).toEqual([
       { chain: thread.chain, kind: "offer", offer: thread.id },
     ])
+  })
+})
+
+describe("a new refused host", () => {
+  // Bug: each run that the sandbox refuses a known host makes one more
+  // Needs you item, so the owner hears about the same host again and again.
+  test("only the first run refused a host needs the owner, and opening it clears it", async () => {
+    const agentId = freshAgent()
+    const filters = { agent: { values: [agentId], not: false } }
+    const host = `${agentId}.example.com:443`
+    const needs = async () => {
+      const { threads } = await listThreads(db, { filters, view: "needs-you" })
+      return threads.map((row) => ({ chain: row.chain, host: row.need?.host }))
+    }
+    const refuse = (run: RunRecord) =>
+      insertBlockedAttempts(db, { runId: run.id, agentId }, [
+        {
+          kind: "network_refused",
+          subject: host,
+          detail: "route_not_found",
+          toolUseId: null,
+        },
+      ])
+    const first = await runAt(agentId, 0, "succeeded")
+    await refuse(first)
+    const second = await runAt(agentId, 1, "succeeded")
+    await refuse(second)
+
+    expect(await needs()).toEqual([
+      { chain: first.chain, host: { runId: first.id, name: host } },
+    ])
+
+    await markThreadSeen(db, first.chain, new Date(Date.now() + 60_000))
+    expect(await needs()).toEqual([])
   })
 })
 

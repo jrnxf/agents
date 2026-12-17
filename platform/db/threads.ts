@@ -23,6 +23,7 @@ import { HANDOFF_OFFER_DAYS } from "../runs/handoff-offer"
 import { run, type Db, type Orm } from "./pool"
 import {
   approvals,
+  blockedAttempts,
   runEvents,
   runs,
   runSteps,
@@ -111,11 +112,13 @@ export type ThreadCursor = { group: string; ms: number; chain: string }
 
 /**
  * Why a thread needs the owner. `answer`: its newest run waits. `failed`:
- * its newest run failed after the owner last opened the thread. `offer`: a
- * run of it has an open handoff offer. The first that holds wins, so the
- * word follows the newest run: a failure after an offer reads "Failed".
+ * its newest run failed after the owner last opened the thread. `host`: the
+ * sandbox refused a run of it a host that no earlier run was refused, after
+ * the owner last opened the thread. `offer`: a run of it has an open
+ * handoff offer. The first that holds wins, so the word follows the newest
+ * run: a failure after an offer reads "Failed".
  */
-export type ThreadNeedKind = "answer" | "failed" | "offer"
+export type ThreadNeedKind = "answer" | "failed" | "host" | "offer"
 
 export type ThreadNeed = {
   kind: ThreadNeedKind
@@ -123,6 +126,8 @@ export type ThreadNeed = {
   since: Date
   /** The run with the open offer, for an `offer` need. */
   offer: { runId: string; agentId: string } | null
+  /** The run and the refused host (`host:port`), for a `host` need. */
+  host: { runId: string; name: string } | null
   /**
    * What the agent said, for the hover card of the sidebar: the open
    * question of an answer, the last message of the run that failed or that
@@ -242,6 +247,45 @@ function openOfferWhere(run: typeof runs | typeof offer): SQL<boolean> {
       ))`
 }
 
+// A refused host of a run of the thread, and a refusal of the same host
+// before it.
+const refused = alias(blockedAttempts, "refused")
+const earlier = alias(blockedAttempts, "earlier")
+const refusedRun = alias(runs, "refused_run")
+
+/**
+ * The refusal is the first of its host: the egress proxy or the address
+ * guard refused the host, and no other run was refused it before. A second
+ * refusal of a known host is no news, so it makes no need. Equal times
+ * order by the run id, so two runs at one instant give one need.
+ */
+function newHostWhere(attempt: typeof refused): SQL<boolean> {
+  return sql<boolean>`(${attempt.kind} = 'network_refused'
+      AND NOT EXISTS (
+        SELECT 1 FROM ${blockedAttempts} AS ${earlier}
+        WHERE ${earlier.kind} = 'network_refused'
+          AND ${earlier.subject} = ${attempt.subject}
+          AND ${earlier.runId} <> ${attempt.runId}
+          AND (${earlier.createdAt} < ${attempt.createdAt}
+            OR (${earlier.createdAt} = ${attempt.createdAt} AND ${earlier.runId} < ${attempt.runId}))
+      ))`
+}
+
+/**
+ * A new host of the thread that the owner has not seen: a run of the thread
+ * was refused a new host after the owner last opened the thread. Opening
+ * the thread clears it, as it clears a failure.
+ */
+function hasNewHostOf(newest: Newest): SQL<boolean> {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${blockedAttempts} AS ${refused}
+    JOIN ${runs} AS ${refusedRun} ON ${refusedRun.id} = ${refused.runId}
+    WHERE ${refusedRun.chain} = ${newest.chain}
+      AND (${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${refused.createdAt})
+      AND ${newHostWhere(refused)}
+  )`
+}
+
 /** A run of the thread has an open handoff offer. */
 function hasOpenOfferOf(newest: Newest): SQL<boolean> {
   return sql<boolean>`EXISTS (
@@ -259,6 +303,7 @@ function needKindOf(newest: Newest): SQL<ThreadNeedKind | null> {
   return sql<ThreadNeedKind | null>`(CASE
     WHEN ${newest.state} = 'waiting' THEN 'answer'
     WHEN ${newest.state} = 'failed' AND (${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${newest.endedAt}) THEN 'failed'
+    WHEN ${hasNewHostOf(newest)} THEN 'host'
     WHEN ${hasOpenOfferOf(newest)} THEN 'offer'
   END)`
 }
@@ -554,6 +599,9 @@ async function needsOf(
   const offering = rows.flatMap((row) =>
     row.need === "offer" ? [row.chain] : [],
   )
+  const refusing = rows.flatMap((row) =>
+    row.need === "host" ? [row.chain] : [],
+  )
   // The first open question of each waiting run.
   const asks =
     waiting.length === 0
@@ -590,6 +638,32 @@ async function needsOf(
             .where(and(inArray(runs.chain, offering), openOfferWhere(runs)))
             .orderBy(runs.chain, desc(runs.endedAt), desc(runs.number)),
         )
+  // The newest new host of each thread that the owner has not seen.
+  const hosts =
+    refusing.length === 0
+      ? []
+      : await run(
+          db.orm
+            .selectDistinctOn([refusedRun.chain], {
+              chain: refusedRun.chain,
+              runId: refused.runId,
+              name: refused.subject,
+              detail: refused.detail,
+              since: refused.createdAt,
+            })
+            .from(refused)
+            .innerJoin(refusedRun, eq(refusedRun.id, refused.runId))
+            .leftJoin(threadViews, eq(threadViews.chain, refusedRun.chain))
+            .where(
+              and(
+                inArray(refusedRun.chain, refusing),
+                sql`(${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${refused.createdAt})`,
+                newHostWhere(refused),
+              ),
+            )
+            .orderBy(refusedRun.chain, desc(refused.createdAt)),
+        )
+  const hostOf = new Map(hosts.map((row) => [row.chain, row]))
   const askOf = new Map(asks.map((row) => [row.runId, row]))
   const offerOf = new Map(offers.map((row) => [row.chain, row]))
   const said = words
@@ -609,6 +683,7 @@ async function needsOf(
           kind: "answer",
           since: askOf.get(row.newest)?.since ?? placed,
           offer: null,
+          host: null,
           words: words ? (askOf.get(row.newest)?.question ?? null) : null,
         })
         break
@@ -617,9 +692,27 @@ async function needsOf(
           kind: "failed",
           since: row.newestEndedAt ?? placed,
           offer: null,
+          host: null,
           words: said.get(row.newest) ?? null,
         })
         break
+      case "host": {
+        const found = hostOf.get(row.chain)
+        needs.set(row.chain, {
+          kind: "host",
+          since: found?.since ?? placed,
+          offer: null,
+          host:
+            found === undefined
+              ? null
+              : { runId: found.runId, name: found.name },
+          words:
+            words && found !== undefined
+              ? `The sandbox refused ${found.name}${found.detail === null ? "" : ` (${found.detail})`}. No earlier run asked for this host.`
+              : null,
+        })
+        break
+      }
       case "offer": {
         const found = offerOf.get(row.chain)
         needs.set(row.chain, {
@@ -629,6 +722,7 @@ async function needsOf(
             found === undefined
               ? null
               : { runId: found.runId, agentId: found.agentId },
+          host: null,
           words: found === undefined ? null : (said.get(found.runId) ?? null),
         })
         break
@@ -1167,7 +1261,7 @@ export type SettleResult = "settled" | "answer" | "missing"
 
 /**
  * Moves a thread that needs the owner to Settled, with the write that fits
- * its need (decision 1): a failure is seen, and each open offer of the
+ * its need (decision 1): a failure or a new host is seen, and each open offer of the
  * thread is dismissed. No settled flag exists. A thread that waits for an
  * answer does not settle.
  */
@@ -1186,7 +1280,8 @@ export async function settleThread(
   )
   if (newest === undefined || !(await isThread(db, chain))) return "missing"
   if (newest.state === "waiting") return "answer"
-  if (newest.state === "failed") await markThreadSeen(db, chain, at)
+  // Seen clears a failure and a new host. With neither it changes nothing.
+  await markThreadSeen(db, chain, at)
   await run(
     db.orm
       .update(runs)
@@ -1207,8 +1302,8 @@ export async function settleThread(
 }
 
 /**
- * Notes that the owner opened the thread now, so its failure leaves "Needs
- * you". False when no thread has this chain.
+ * Notes that the owner opened the thread now, so its failure and its new
+ * host leave "Needs you". False when no thread has this chain.
  */
 export async function markThreadSeen(
   db: Db,

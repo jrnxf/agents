@@ -12,6 +12,7 @@ import {
   CircleAlertIcon,
   CircleHelpIcon,
   CornerUpRightIcon,
+  GlobeLockIcon,
   LayoutDashboardIcon,
   ListFilterIcon,
   MessagesSquareIcon,
@@ -144,6 +145,7 @@ const needIcons: Record<NeedKind, React.ReactNode> = {
   answer: <CircleHelpIcon />,
   offer: <CornerUpRightIcon />,
   failed: <CircleAlertIcon />,
+  host: <GlobeLockIcon />,
 }
 
 /** Only the state words carry color: an answer and a failure. */
@@ -151,6 +153,7 @@ const needTones: Record<NeedKind, string> = {
   answer: "text-attn",
   offer: "text-muted-foreground",
   failed: "text-destructive",
+  host: "text-muted-foreground",
 }
 
 /** The two-line link of a row: the place and the state, then the title. */
@@ -534,8 +537,8 @@ type GroupEntry = {
 }
 
 /**
- * The group as it shows. Opening a failed thread marks it seen, so it leaves
- * the group (app shape spec 5.2 item 4). It leaves when the owner leaves the
+ * The group as it shows. Opening a failed thread, or a thread with a new
+ * host, marks it seen, so it leaves the group (app shape spec 5.2 item 4). It leaves when the owner leaves the
  * thread, not while it is open: the rows under it would move up under the
  * pointer that just opened it.
  */
@@ -552,7 +555,7 @@ function useKeptFailedRow(
   const open = index === -1 ? undefined : group[index]
   if (
     open !== undefined &&
-    open.need.kind === "failed" &&
+    (open.need.kind === "failed" || open.need.kind === "host") &&
     (kept?.entry !== open || kept.index !== index)
   ) {
     setKept({ index, entry: open })
