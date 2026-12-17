@@ -10,7 +10,7 @@
 // platform/tools/pr.test.ts). This one joins the copy of the GitHub record,
 // the pin of the pushed commit, the card and the update.
 
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { cp, mkdtemp, rm } from "node:fs/promises"
@@ -40,6 +40,11 @@ import { startFakeGitHub, type FakeGitHub } from "@/tests/support/fake-github"
 import { addGitRoutes, type GitGitHub } from "@/tests/support/git-github"
 
 import type { Agent, ToolContext } from "@/platform/define"
+
+// Each test runs many git commands. A test takes about 1s alone, and it
+// passed 5s and failed in bun preflight, where the unit tests share the CPU
+// with the browser tests. The timeout stays in this file.
+setDefaultTimeout(20_000)
 
 const REPOSITORY = "example/coding"
 
