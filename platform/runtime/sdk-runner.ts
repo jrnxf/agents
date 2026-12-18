@@ -50,6 +50,7 @@ import { messageContent, type UserContent } from "./message"
 import {
   buildQueryOptions,
   buildSandboxQueryOptions,
+  hookTimeoutSec,
   policyHooks,
   prepareRunDirs,
 } from "./options"
@@ -482,9 +483,12 @@ function launch(
 
   const decideBase: ToolDecider =
     input.decide ?? ((call) => policyDecision(agent, call.toolName))
-  const decide: ToolDecider = async (call) => {
-    const verdict = await decideBase(call)
-    if (verdict.decision === "defer") deferred.push(call)
+  const decide: ToolDecider = async (call, options) => {
+    const verdict = await decideBase(call, options)
+    // A hook past its time: `claude` denied the call, so it gets no card.
+    if (verdict.decision === "defer" && options?.signal?.aborted !== true) {
+      deferred.push(call)
+    }
     return verdict
   }
 
@@ -580,6 +584,7 @@ function launch(
         decide,
         builtins: container?.network,
         onBlocked: input.onBlocked,
+        timeoutSec: hookTimeoutSec(container),
       }),
     }
     options = {

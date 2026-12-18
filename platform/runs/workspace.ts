@@ -992,6 +992,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         repository,
         network,
         limits,
+        checkSteps: profile.check.map((step) => step.name),
         pullRequest: row.pullRequest,
         onSession: (sessionId) => setWorkspaceSession(db, run.id, sessionId),
       }

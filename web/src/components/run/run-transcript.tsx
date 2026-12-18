@@ -1,6 +1,7 @@
 import { taskList, type ReplyTurn } from "@jrnxf/agents/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
+import { CheckIcon, MinusIcon, XIcon } from "lucide-react"
 import * as React from "react"
 
 import { PrCard } from "./chat-parts"
@@ -25,6 +26,7 @@ import {
 } from "@/components/chat/transcript"
 import { Counts, FileIcon, PathText } from "@/components/review/parts"
 import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
 
 import type { ApprovalCardState } from "@jrnxf/agents/chat/client"
 import type { ChangeSummary } from "@platform/http/api-types"
@@ -110,6 +112,66 @@ function ShownRow({
         </figcaption>
       )}
     </figure>
+  )
+}
+
+/**
+ * One run of the check of the repository (run profile spec 3.5): a line for
+ * each step with its name, its time and how it ended.
+ */
+function CheckBlock({
+  item,
+}: RendererProps<Extract<TranscriptItem, { type: "check" }>>) {
+  return (
+    <section
+      data-slot="check-block"
+      aria-label={item.title}
+      className="w-fit max-w-full rounded-lg border px-3 py-2 text-sm"
+    >
+      <p
+        className={cn(
+          "font-medium",
+          item.passed ? "text-foreground" : "text-destructive",
+        )}
+      >
+        {item.title}
+      </p>
+      <ul className="mt-1.5 flex flex-col gap-1">
+        {item.steps.map((step) => (
+          <li key={step.name} className="flex items-center gap-2">
+            {step.state === "pass" ? (
+              <CheckIcon
+                aria-hidden
+                className="size-3.5 text-muted-foreground"
+              />
+            ) : step.state === "not_run" ? (
+              <MinusIcon
+                aria-hidden
+                className="size-3.5 text-muted-foreground"
+              />
+            ) : (
+              <XIcon aria-hidden className="size-3.5 text-destructive" />
+            )}
+            <span className="font-mono text-xs">{step.name}</span>
+            {step.time !== null && (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {step.time}
+              </span>
+            )}
+            <span
+              className={cn(
+                "text-xs",
+                step.state === "pass" || step.state === "not_run"
+                  ? "text-muted-foreground"
+                  : "text-destructive",
+              )}
+            >
+              {step.label}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -315,6 +377,7 @@ const RENDERERS: Renderers<TranscriptItem> = {
   marker: RunMarker,
   pr: PrRow,
   shown: ShownRow,
+  check: CheckBlock,
   failure: FailureRow,
   loading: LoadingRow,
 }

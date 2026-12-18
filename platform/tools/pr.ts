@@ -25,6 +25,13 @@ import {
 } from "../define"
 import { bundleLimits } from "../repo/intake"
 import { SandboxError } from "../sandbox/types"
+import {
+  checkFailedTimes,
+  checkLimits,
+  checkOf,
+  runCheck,
+  uncommitted,
+} from "./check"
 import { follow, logFolder, REPO, sandboxOf } from "./sandbox"
 
 export const prLimits = {
@@ -244,6 +251,34 @@ function targetOf(
   }
 }
 
+/**
+ * The gate (run profile spec 3.5): the check of the repository runs before
+ * the bundle is imported. A failed step refuses the call with a KnownResult:
+ * the call writes nothing, and the model gets the failed step. The service
+ * ends the run with no pull request at the third refusal.
+ */
+async function gate(context: ToolContext): Promise<void> {
+  const check = checkOf(context)
+  if (check === null) return
+  if ((await check.refusals()) >= checkLimits.maxRefusals) {
+    throw new KnownResult(`${checkFailedTimes}. The run ends.`)
+  }
+  // The check runs on the files, and the pull request gets the commits. So
+  // the check must see the files of the commits: no change outside them.
+  const changes = await uncommitted(context, NAME)
+  if (changes !== null) {
+    throw new KnownResult(
+      `${NAME} did not run: ${REPO} has changes that no commit holds, and the check must run on the commits that the pull request gets. Nothing was written to GitHub. Commit the changes, or remove them, then call ${NAME} again.\n\n${changes}`,
+    )
+  }
+  const outcome = await runCheck(check, context, NAME)
+  if (outcome.passed) return
+  const refused = await check.refusals()
+  throw new KnownResult(
+    `${NAME} did not run: the check of the repository must pass first. Nothing was written to GitHub. Fix the work, commit it, and call ${NAME} again. The run ends with no pull request after ${checkLimits.maxRefusals} failed checks in ${NAME} (${refused} so far).\n\n${outcome.text}`,
+  )
+}
+
 // The keyword check, then steps 1 to 3. The card of a rerun after a crash
 // has the approval of its call: it reads that commit in the mirror, and
 // never the workspace, so a commit after the first card changes nothing. The
@@ -260,6 +295,7 @@ async function prepare(
     context.approvedCall === undefined ? null : approvedWork(text, context)
   const repository = repositoryOf(context)
   refuseClosingKeywords(text)
+  if (approved === null) await gate(context)
   const record = await repository.record()
   const mode = modeOf(repository, record)
   const from = mode === "update" ? record.pushedCommit : null
@@ -348,6 +384,43 @@ function fileList(files: readonly ChangedFile[]): string {
   return shown.join("\n")
 }
 
+// A path of `checkFiles` names a file, or a folder when it ends in `/`.
+function underPath(path: string, entry: string): boolean {
+  const folder = entry.endsWith("/") ? entry : `${entry}/`
+  return path === entry || path.startsWith(folder)
+}
+
+function codes(paths: readonly string[]): string {
+  return paths.map((path) => `\`${path}\``).join(", ")
+}
+
+/**
+ * The lines of the card on a change that the owner must see (run profile
+ * spec 3.3 and 3.5): a change to the run profile, which applies only after
+ * a merge and an approval, and a change to a file of the check, which can
+ * weaken the gate.
+ */
+export function profileLines(
+  files: readonly ChangedFile[],
+  checkFiles: readonly string[],
+): string[] {
+  const paths = files.map((file) => file.path)
+  const profile = paths.filter((path) => underPath(path, ".agents/"))
+  const check = paths.filter((path) =>
+    checkFiles.some((entry) => underPath(path, entry)),
+  )
+  return [
+    ...(profile.length === 0
+      ? []
+      : [
+          `This pull request changes the run profile: ${codes(profile)}. It applies only after you merge it and approve it.`,
+        ]),
+    ...(check.length === 0
+      ? []
+      : [`This pull request changes a file of the check: ${codes(check)}.`]),
+  ]
+}
+
 // The default branch for the head of the card. The card does not need it,
 // so a failed read of GitHub leaves it out.
 async function baseOf(repository: ToolRepository): Promise<string | null> {
@@ -383,7 +456,11 @@ async function card(
       { label: "Files changed", value: String(work.files.length) },
       { label: "Lines", value: lineCount(work.files) },
     ],
-    body: `${fileList(work.files)}\n\n${text.body}`,
+    body: [
+      ...profileLines(work.files, context.sandbox?.check?.files ?? []),
+      fileList(work.files),
+      text.body,
+    ].join("\n\n"),
     // The approval row keeps them, and the handler publishes only that
     // commit, only to that target.
     commit: work.head,

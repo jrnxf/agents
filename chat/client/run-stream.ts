@@ -19,6 +19,7 @@ import {
   type ApprovalState,
   type AttachmentRef,
   type ChangeSummary,
+  type CheckStepRecord,
   type JsonObject,
   type RunState,
   type StepKind,
@@ -226,6 +227,18 @@ export type RunShown = {
   afterStep: number | null
 }
 
+/**
+ * One run of the check of the repository (run profile spec 3.5), from
+ * check.run or from the gate of pr.open. It shows after the step of its call.
+ */
+export type RunCheck = {
+  toolUseId: string
+  source: "check.run" | "pr.open"
+  passed: boolean
+  steps: CheckStepRecord[]
+  afterStep: number | null
+}
+
 /** A message for a waiting run. It goes with the coming answer of the owner. */
 export type RunNote = {
   id: string
@@ -268,6 +281,8 @@ export type RunView = {
   profileNotices: RunProfileNotice[]
   /** The files that the agent showed to the owner, in order. */
   shown: RunShown[]
+  /** The check blocks, in order. */
+  checks: RunCheck[]
   /** The notes for the coming answer, in order. A result takes them. */
   notes: RunNote[]
   /** The step the owner cancelled the run at. Null for none, or no step yet. */
@@ -340,6 +355,7 @@ export function initialRunView(): RunView {
     networkChanges: [],
     profileNotices: [],
     shown: [],
+    checks: [],
     notes: [],
     cancelledAtStep: null,
     container: null,
@@ -418,6 +434,7 @@ const runEventTypes = new Set<string>([
   "sandbox.network",
   "sandbox.profile",
   "chat.show",
+  "check",
 ] satisfies StoredEvent["type"][])
 
 /**
@@ -933,6 +950,21 @@ function applyStored(
         afterStep: call?.step ?? lastMainStep(view),
       }
       return { ...view, shown: [...view.shown, shown] }
+    }
+    case "check": {
+      // As chat.show: a call of a subagent puts its block after the newest
+      // step of the main loop.
+      const call = view.steps.find(
+        (s) => s.toolUseId === event.toolUseId && s.parentToolUseId === null,
+      )
+      const check: RunCheck = {
+        toolUseId: event.toolUseId,
+        source: event.source,
+        passed: event.passed,
+        steps: event.steps,
+        afterStep: call?.step ?? lastMainStep(view),
+      }
+      return { ...view, checks: [...view.checks, check] }
     }
     case "rate_limit.sample":
     case "mirror_error":

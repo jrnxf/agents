@@ -507,9 +507,47 @@ export type ChatShowEvent = {
   caption: string | null
 }
 
+/**
+ * How one step of a check ended (run profile spec 3.5). `memory_kill`: the
+ * kernel killed a process of the step for memory. `not_run`: an earlier step
+ * failed, so this one did not run.
+ */
+export type CheckStepState =
+  | "pass"
+  | "fail"
+  | "timeout"
+  | "memory_kill"
+  | "not_run"
+
+/** One step of a check block. */
+export type CheckStepRecord = {
+  name: string
+  state: CheckStepState
+  /** The time of the step in ms. Null for a step that did not run. */
+  durationMs: number | null
+  /** The exit code. Null for a pass, a step that did not run, or a lost one. */
+  exitCode: number | null
+  /** The memory peak of the sandbox at a memory kill, in bytes, or null. */
+  peakBytes: number | null
+}
+
+/**
+ * One run of the check of the repository (run profile spec 3.5): from the
+ * tool check.run, or from the gate of pr.open. The service writes it from the
+ * host, as `chat.show`. The transcript shows it at the call `toolUseId`.
+ */
+export type CheckEvent = {
+  type: "check"
+  toolUseId: string
+  source: "check.run" | "pr.open"
+  passed: boolean
+  steps: CheckStepRecord[]
+}
+
 /** A line that the service writes into the stream of a live run. */
 export type ServiceLineEvent =
   | ChatShowEvent
+  | CheckEvent
   | ModelRefusalEvent
   | ModelSpendEvent
   | RateLimitSampleEvent
@@ -543,6 +581,7 @@ export type StoredEventBody =
   | SandboxNetworkEvent
   | SandboxProfileEvent
   | ChatShowEvent
+  | CheckEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }

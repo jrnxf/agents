@@ -20,6 +20,7 @@ import { memoryLedger } from "./ledger"
 import {
   buildQueryOptions,
   buildSandboxQueryOptions,
+  hookTimeoutSec,
   policyHooks,
   prepareRunDirs,
   type QueryOptionsInput,
@@ -298,6 +299,17 @@ describe("buildQueryOptions", () => {
   test("a failing hook blocks the call instead of letting it run", () => {
     const options = buildQueryOptions(input())
     expect(options.hooks?.PreToolUse?.[0]?.onFailure).toBe("block")
+  })
+
+  // Bug: the gate of pr.open runs the whole check in the hook, and `claude`
+  // denied the call at its default hook time of 600 s while the check ran.
+  test("the hook waits for every step of the check at its command time", () => {
+    const limits = { ...defaultLimits, commandSec: 600 }
+    const timeout = hookTimeoutSec({ limits, checkSteps: ["a", "b", "c"] })
+    expect(timeout).toBeGreaterThan(3 * 600)
+    expect(hookTimeoutSec({ limits, checkSteps: [] })).toBe(600)
+    const hooks = policyHooks(agent, { timeoutSec: timeout })
+    expect(hooks.PreToolUse?.[0]?.timeout).toBe(timeout)
   })
 
   test("a decider decides the calls of agent tools, with the platform name and the input", async () => {
