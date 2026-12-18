@@ -149,7 +149,6 @@ const coder = defineAgent({
     repository: "example/repo",
     // The test has no egress proxy.
     maxNetwork: "none",
-    limits: { commandSec: limitSec },
   },
   tools: [command],
   limits: { maxTurns: 4 },

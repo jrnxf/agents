@@ -90,15 +90,16 @@ export function toolLimitSec(
   agent: Agent | undefined,
   toolName: string,
   input: unknown,
+  /** The limit of one command of the run, from its run profile. */
+  commandSec: number | undefined,
 ): number | undefined {
   const tool = toolOf(agent, toolName)
-  const limits = agent?.workspace?.limits
-  if (tool === undefined && toolName === "Bash" && limits !== undefined) {
-    return bashLimitSec(input, limits.commandSec)
+  if (tool === undefined && toolName === "Bash" && commandSec !== undefined) {
+    return bashLimitSec(input, commandSec)
   }
-  if (tool?.limitSec === undefined || limits === undefined) return undefined
+  if (tool?.limitSec === undefined || commandSec === undefined) return undefined
   const parsed = tool.input.safeParse(input)
   if (!parsed.success) return undefined
   // The schema of the tool parsed the input, as before its handler.
-  return tool.limitSec(parsed.data as never, { commandSec: limits.commandSec })
+  return tool.limitSec(parsed.data as never, { commandSec })
 }

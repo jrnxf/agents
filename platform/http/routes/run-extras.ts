@@ -14,6 +14,7 @@ import { getModelPicks, type StoredModelPick } from "../../db/model-picks"
 import { lastSandboxStates, type RunRecord } from "../../db/runs"
 import { threadTitles } from "../../db/thread-titles"
 import { getWorkspaces, type RunWorkspace } from "../../db/workspaces"
+import { profileOfRow, runRepository } from "../../profile/run"
 import { remember } from "../../remember"
 import { handoffOfferState } from "../../runs/handoff-offer"
 import { isTerminalState } from "../../runs/lifecycle"
@@ -165,6 +166,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
     run: RunRecord,
     row: RunWorkspace,
     late: Promise<null>,
+    diskGbOf: (repository: string | null) => Promise<number | null>,
   ): Promise<ApiRunWorkspace["copy"]> {
     if (row.state === "removed") return "gone"
     if (run.state !== "failed") return "ok"
@@ -186,8 +188,14 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
     }
     const { bytes } = answer
     if (bytes === "gone") return "gone"
-    const diskGb = registry.getAgent(run.agentId)?.workspace?.limits.diskGb
-    if (bytes === null || diskGb === undefined) return "ok"
+    const workspace = registry.getAgent(run.agentId)?.workspace
+    if (bytes === null || workspace === undefined) return "ok"
+    // The copy goes to a new run, with the current approved profile of the
+    // repository (run profile spec 3.3).
+    const diskGb = await diskGbOf(
+      runRepository(row, workspace.repository, run.repository),
+    )
+    if (diskGb === null) return "ok"
     return overDiskLimit(bytes, diskGb) ? "over_limit" : "ok"
   }
 
@@ -222,6 +230,21 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
         .filter((row) => row.state === "live")
         .map((row) => row.runId),
     )
+    // The disk limit of a copy, read once for each repository of the list.
+    // A failed read is no answer: the retry shows, and the API has the last
+    // word.
+    const disks = new Map<string | null, Promise<number | null>>()
+    const diskGbOf = (repository: string | null) => {
+      let disk = disks.get(repository)
+      if (disk === undefined) {
+        disk = profileOfRow(db, null, repository).then(
+          (profile) => profile.limits.diskGb,
+          () => null,
+        )
+        disks.set(repository, disk)
+      }
+      return disk
+    }
     // One wait for the whole list, so the measures that queue do not add up.
     const late = Promise.withResolvers<null>()
     const timer = setTimeout(
@@ -259,7 +282,7 @@ export function createRunExtras(deps: RunExtrasDeps): RunExtras {
                     row.state === "live" && !isTerminalState(run.state)
                       ? (containers.get(run.id) ?? null)
                       : null,
-                  copy: await copyOf(run, row, late.promise),
+                  copy: await copyOf(run, row, late.promise, diskGbOf),
                   repository: row.repository,
                   network: row.network,
                   memory: row.memory,

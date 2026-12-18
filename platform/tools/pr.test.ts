@@ -7,7 +7,7 @@ import {
   type Received,
 } from "../define"
 import { memoryStore } from "./kv"
-import { createPrOpenTool, findClosingKeyword } from "./pr"
+import { createPrOpenTool, findClosingKeyword, profileLines } from "./pr"
 
 describe("the closing keyword check of pr.open", () => {
   // Bug: the model writes "fixes #12" for an unrelated issue, and the merge of
@@ -350,4 +350,148 @@ describe("the approval check of the pr.open handler", () => {
       KnownResult,
     )
   })
+})
+
+describe("the check gate of pr.open", () => {
+  const text = { title: "Add a file", body: "Adds it." }
+
+  // A context whose run profile has the check steps a, b and c. Each step
+  // ends as `ends` says, and `kills` is the step at which the memory record
+  // counts one more kill.
+  function checkedContext(
+    ends: Record<string, number>,
+    kills: string | null = null,
+    changes = "",
+  ) {
+    const { context, state } = fakeContext()
+    const blocks: unknown[] = []
+    const scripts = new Map<string, string>()
+    let oomKills = 0
+    const sandbox = {
+      ...context.sandbox,
+      exec: async (id: string, script: string) => {
+        scripts.set(id, script)
+      },
+      status: async (id: string) => {
+        if (scripts.get(id)?.includes("git status --porcelain")) {
+          return {
+            state: "ended" as const,
+            timedOut: false,
+            exitCode: changes === "" ? 0 : 5,
+            output: changes,
+            durationMs: 10,
+          }
+        }
+        const step = /exec 'run' '(\w)'/.exec(scripts.get(id) ?? "")?.[1] ?? ""
+        if (step === kills) oomKills += 1
+        return {
+          state: "ended" as const,
+          timedOut: false,
+          exitCode: ends[step] ?? 0,
+          output: `the output of ${step}`,
+          durationMs: 2000,
+        }
+      },
+      check: {
+        steps: ["a", "b", "c"].map((name) => ({ name, run: ["run", name] })),
+        files: [],
+        memory: async () => ({ oomKills, peakBytes: 4096 * 1024 * 1024 }),
+        record: async (block: unknown) => {
+          blocks.push(block)
+        },
+        refusals: async () => 0,
+      },
+    }
+    return { context: { ...context, sandbox }, state, blocks }
+  }
+
+  // Bug: pr.open opens a pull request when a step of the check fails.
+  test("a failed step refuses the call before the import, and the steps after it do not run", async () => {
+    const { context, state, blocks } = checkedContext({ b: 2 })
+    const card = createPrOpenTool().approval!(text, context)
+    await expect(card).rejects.toBeInstanceOf(KnownResult)
+    await expect(card).rejects.toThrow('The step "b" failed with exit code 2.')
+    await expect(card).rejects.toThrow("the output of b")
+    expect(state.received).toBe(0)
+    expect(blocks).toMatchObject([
+      {
+        source: "pr.open",
+        passed: false,
+        steps: [
+          { name: "a", state: "pass" },
+          { name: "b", state: "fail", exitCode: 2 },
+          { name: "c", state: "not_run" },
+        ],
+      },
+    ])
+  })
+
+  // Bug: a step that the kernel kills for memory shows as exit code 137, and
+  // the model looks for a bug in the code.
+  test("a memory kill shows as one, with its peak", async () => {
+    const { context, state, blocks } = checkedContext({ a: 137 }, "a")
+    const card = createPrOpenTool().approval!(text, context)
+    await expect(card).rejects.toThrow(
+      'killed a process of the step "a" for memory',
+    )
+    expect(state.received).toBe(0)
+    expect(blocks).toMatchObject([
+      {
+        steps: [
+          { name: "a", state: "memory_kill", peakBytes: 4096 * 1024 * 1024 },
+          { name: "b", state: "not_run" },
+          { name: "c", state: "not_run" },
+        ],
+      },
+    ])
+  })
+
+  // Bug: the check ran on the files of the workspace, but the pull request
+  // got only the commits, so a check that passed on a change that no commit
+  // held opened a pull request that fails.
+  test("changes that no commit holds refuse the call before the check", async () => {
+    const { context, state, blocks } = checkedContext({}, null, " M src/a.ts")
+    const card = createPrOpenTool().approval!(text, context)
+    await expect(card).rejects.toBeInstanceOf(KnownResult)
+    await expect(card).rejects.toThrow("Commit the changes")
+    await expect(card).rejects.toThrow("src/a.ts")
+    expect(blocks).toEqual([])
+    expect(state.received).toBe(0)
+  })
+
+  test("a passed check lets the card through", async () => {
+    const { context, state } = checkedContext({})
+    const card = await createPrOpenTool().approval!(text, context)
+    expect(card.commit).toBe(state.head)
+    expect(state.received).toBe(1)
+  })
+})
+
+// Bug: a run that weakens the check (a script that its steps call) or edits
+// the run profile got a card that did not say so (run profile spec 3.3, 3.5).
+test("the card names a change to the run profile and to a file of the check", () => {
+  const file = (path: string) => ({
+    path,
+    status: "modified" as const,
+    mode: "100644",
+    blob: "5".repeat(40),
+    added: 1,
+    removed: 1,
+  })
+  const checkFiles = ["package.json", "scripts/"]
+  expect(
+    profileLines(
+      [
+        "src/a.ts",
+        "scripts-old/x.ts",
+        "scripts/lint.ts",
+        ".agents/Containerfile",
+      ].map(file),
+      checkFiles,
+    ),
+  ).toEqual([
+    "This pull request changes the run profile: `.agents/Containerfile`. It applies only after you merge it and approve it.",
+    "This pull request changes a file of the check: `scripts/lint.ts`.",
+  ])
+  expect(profileLines([file("src/a.ts")], checkFiles)).toEqual([])
 })

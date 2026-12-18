@@ -2,7 +2,7 @@
 // 3.2). 0078_profiles.sql has the tables. Only the owner approves a profile,
 // through the web app. No tool and no run can.
 
-import { and, eq } from "drizzle-orm"
+import { and, eq, inArray } from "drizzle-orm"
 
 import {
   profileHash,
@@ -94,6 +94,42 @@ export async function getApprovedProfile(
 }
 
 /**
+ * The current approved profile of each repository that has one, or of only
+ * the given repositories, with the time it became current. The limits of the
+ * runs and the room of the machine read them (spec 3.4), and the sidebar
+ * checks each one against the pool.
+ */
+export async function listApprovedProfiles(
+  db: Db,
+  repositories?: readonly string[],
+): Promise<(ApprovedProfile & { currentSince: Date })[]> {
+  if (repositories !== undefined && repositories.length === 0) return []
+  const rows = await run(
+    db.orm
+      .select({ profile: profiles, since: repositoryProfiles.updatedAt })
+      .from(repositoryProfiles)
+      .innerJoin(
+        profiles,
+        and(
+          eq(profiles.repository, repositoryProfiles.repository),
+          eq(profiles.hash, repositoryProfiles.hash),
+        ),
+      )
+      .where(
+        repositories === undefined
+          ? undefined
+          : inArray(repositoryProfiles.repository, [
+              ...new Set(repositories.map(repositoryKey)),
+            ]),
+      ),
+  )
+  return rows.map((row) => ({
+    ...approvedOf(row.profile),
+    currentSince: row.since,
+  }))
+}
+
+/**
  * An approved profile of a repository by its hash, current or not. A resume
  * reads the profile of its run with it, and the image build reads the
  * content of a swept image.
@@ -115,31 +151,6 @@ export async function getProfile(
       ),
   )
   return row === undefined ? null : approvedOf(row)
-}
-
-/**
- * The current approved profile of each repository, with the time it became
- * current. The sidebar checks each one against the pool.
- */
-export async function listApprovedProfiles(
-  db: Db,
-): Promise<(ApprovedProfile & { currentSince: Date })[]> {
-  const rows = await run(
-    db.orm
-      .select({ profile: profiles, since: repositoryProfiles.updatedAt })
-      .from(repositoryProfiles)
-      .innerJoin(
-        profiles,
-        and(
-          eq(profiles.repository, repositoryProfiles.repository),
-          eq(profiles.hash, repositoryProfiles.hash),
-        ),
-      ),
-  )
-  return rows.map((row) => ({
-    ...approvedOf(row.profile),
-    currentSince: row.since,
-  }))
 }
 
 function approvedOf(row: typeof profiles.$inferSelect): ApprovedProfile {

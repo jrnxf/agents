@@ -14,11 +14,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
+import { defaultLimits } from "../profile/limits"
 import { MissingCredentialError } from "./env"
 import { memoryLedger } from "./ledger"
 import {
   buildQueryOptions,
   buildSandboxQueryOptions,
+  hookTimeoutSec,
   policyHooks,
   prepareRunDirs,
   type QueryOptionsInput,
@@ -299,6 +301,17 @@ describe("buildQueryOptions", () => {
     expect(options.hooks?.PreToolUse?.[0]?.onFailure).toBe("block")
   })
 
+  // Bug: the gate of pr.open runs the whole check in the hook, and `claude`
+  // denied the call at its default hook time of 600 s while the check ran.
+  test("the hook waits for every step of the check at its command time", () => {
+    const limits = { ...defaultLimits, commandSec: 600 }
+    const timeout = hookTimeoutSec({ limits, checkSteps: ["a", "b", "c"] })
+    expect(timeout).toBeGreaterThan(3 * 600)
+    expect(hookTimeoutSec({ limits, checkSteps: [] })).toBe(600)
+    const hooks = policyHooks(agent, { timeoutSec: timeout })
+    expect(hooks.PreToolUse?.[0]?.timeout).toBe(timeout)
+  })
+
   test("a decider decides the calls of agent tools, with the platform name and the input", async () => {
     const seen: ToolCall[] = []
     const hooks = policyHooks(agent, {
@@ -414,6 +427,7 @@ describe("buildSandboxQueryOptions", () => {
         branch: "agents/sandbox-coder/1",
         repository: "example/project",
         network: "limited",
+        limits: defaultLimits,
       },
     })
     const server = options.mcpServers?.pr
@@ -454,6 +468,7 @@ describe("buildSandboxQueryOptions with skills", () => {
       branch: "agents/sandbox-coder/1",
       repository: "example/project",
       network: "limited" as const,
+      limits: defaultLimits,
     }
     const options = (plugin?: SkillPlugin) =>
       buildSandboxQueryOptions({

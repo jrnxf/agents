@@ -424,7 +424,7 @@ function play(
           }
           return null
         }
-        const commandSec = agent.workspace?.limits.commandSec ?? 600
+        const { commandSec } = container.limits
         child = container.attach(
           [
             CLAUDE_PATH,

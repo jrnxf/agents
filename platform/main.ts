@@ -26,6 +26,7 @@ import { loadConfig, type Env } from "./config"
 import { createCanceller } from "./controls/cancel"
 import { migrate } from "./db/migrate"
 import { createDb, ping, type Db } from "./db/pool"
+import { listProfileHashesInUse } from "./db/profile-images"
 import {
   listenTicketChanges,
   type TicketChangeListener,
@@ -42,6 +43,7 @@ import { startNotifier, type Notifier } from "./notify/notifier"
 import { createRunWatchers } from "./notify/watchers"
 import { createWebPushChannel } from "./notify/web-push"
 import { createProfileHeads, type ProfileHeads } from "./profile/heads"
+import { createProfileImages } from "./profile/image"
 import { loadRegistry } from "./registry"
 import { createMarkLookup, type MarkLookup } from "./repo/marks"
 import { createMirrors } from "./repo/mirror"
@@ -61,6 +63,7 @@ import { PostgresSessionStore } from "./runtime/session-store"
 import { createEgress, createPodmanSandbox } from "./sandbox"
 import { sandboxStartProblems } from "./sandbox/image-fit"
 import { killOrderProblem } from "./sandbox/kill-order"
+import { podmanProfileImageDeps } from "./sandbox/podman-profile-image"
 import { startSweeper, type Sweeper } from "./sandbox/sweeper"
 import { createTitler, type Titler } from "./threads/titles"
 import { publishTicketChange } from "./tickets/changes"
@@ -156,6 +159,10 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   try {
     // Podman starts only for an agent with a workspace (M4 6.2). The proxy
     // and skill folders must outlive a reboot, so they sit in the data dir.
+    // The images of the approved run profiles (run profile 3.6).
+    const profileImages = createProfileImages(
+      podmanProfileImageDeps({ instance: config.sandbox.instance }),
+    )
     const sandbox = createPodmanSandbox({
       instance: config.sandbox.instance,
       skillsDir: join(resolve(config.dataDir), "skills"),
@@ -415,6 +422,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         registry.agents().some((agent) => agent.workspace !== undefined),
       log,
       onWorkspaceChange: (runId) => executor?.workspaceChanged(runId),
+      profileImages: {
+        images: profileImages,
+        // The current profiles and the profiles of the live and kept
+        // workspaces, so a resume finds its image.
+        hashesInUse: () => listProfileHashesInUse(db),
+      },
     })
     // After the recovery too: a recovered run may still read its files.
     attachmentSweeper = startAttachmentSweeper({

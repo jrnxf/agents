@@ -1,5 +1,5 @@
 // The room for a run with a workspace (M4 6.9, criterion 46). Its sandbox
-// takes the memory of its agent from the total of all sandboxes, from the
+// takes the memory of its run profile (run profile spec 3.4) from the total of all sandboxes, from the
 // start of a stream to its end. A new run also needs free disk. A run with no
 // room is held: it keeps its state and has a reason. A new run is held too when
 // the read of the free disk gets no answer in its time. A recheck claims each
@@ -20,7 +20,15 @@ import {
   type FailureCause,
 } from "./failure-cause"
 
-import type { Agent } from "../define"
+/**
+ * The memory that the sandbox of a run needs, and where it comes from: the
+ * approved run profile of a repository, or the platform default.
+ */
+export type RoomNeed = {
+  memoryMb: number
+  /** The repository of the run profile, or null for the platform default. */
+  profileOf: string | null
+}
 
 const GIB = 1024 ** 3
 
@@ -39,7 +47,8 @@ export type Admission = {
   /** Takes the room for one stream of a run, or says what it waits for. */
   admit(
     runId: string,
-    agent: Agent,
+    /** Undefined for a run with no sandbox. */
+    need: RoomNeed | undefined,
     /** True for the first stream of a run, which makes a new volume. */
     options: { newStart: boolean },
   ): Promise<AdmissionAnswer>
@@ -152,9 +161,9 @@ export function createAdmission(deps: AdmissionDeps): Admission {
   }
 
   return {
-    async admit(runId, agent, { newStart }) {
-      const need = agent.workspace?.limits.memoryMb
-      if (need === undefined || freeDisk === undefined) return "go"
+    async admit(runId, room, { newStart }) {
+      if (room === undefined || freeDisk === undefined) return "go"
+      const need = room.memoryMb
       if (newStart) {
         const reason = await diskHold(freeDisk)
         if (reason !== null) {
@@ -180,7 +189,7 @@ export function createAdmission(deps: AdmissionDeps): Admission {
         if (waiting.delete(runId)) onRoom()
         const cause = roomCause("refused", [memory(true)])
         return {
-          fail: `The run cannot start: the sandbox of the agent ${agent.id} needs ${need} MB of memory (workspace.limits.memoryMb), and ${total}. Raise SANDBOX_MEMORY_TOTAL_MB to at least ${need} MB.`,
+          fail: `The run cannot start: its sandbox needs ${need} MB of memory (${room.profileOf === null ? "the platform default" : `limits.memoryMb in the run profile of ${room.profileOf}`}), and ${total}. Raise SANDBOX_MEMORY_TOTAL_MB to at least ${need} MB.`,
           facts: cause,
         }
       }

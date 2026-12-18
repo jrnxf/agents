@@ -60,7 +60,8 @@ export type LimitUnit = "usd" | "fraction" | "mb" | "gb" | "minutes"
  */
 export type LimitSetting = {
   key: string
-  where: "agent" | "host" | "retry"
+  /** `repository`: the run profile, `.agents/profile.jsonc`. */
+  where: "agent" | "host" | "retry" | "repository"
   change: "raise" | "lower"
 }
 
@@ -117,15 +118,16 @@ const settingsOf: Record<LimitName, LimitSetting[]> = {
     { key: "limits.maxUsd", where: "agent", change: "raise" },
   ],
   run_time: [{ key: "limits.maxMinutes", where: "agent", change: "raise" }],
+  // The sandbox limits come from the run profile of the repository (run
+  // profile spec 3.4).
   sandbox_disk: [
-    { key: "workspace.limits.diskGb", where: "agent", change: "raise" },
+    { key: "limits.diskGb", where: "repository", change: "raise" },
   ],
   run_memory: [
-    { key: "workspace.limits.memoryMb", where: "agent", change: "raise" },
+    { key: "limits.memoryMb", where: "repository", change: "raise" },
   ],
-  // Not "lower workspace.limits.memoryMb": the memory of a sandbox fits
-  // what its run needs, and a run under that dies at the limit (run_memory).
   sandbox_memory: [
+    { key: "limits.memoryMb", where: "repository", change: "lower" },
     { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "raise" },
   ],
   // A kill for want of memory of the host, with the sandbox under its own

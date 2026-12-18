@@ -46,7 +46,7 @@ const agent = defineAgent({
   budget: { usdPerWeek: 5, atBudget: "ask" },
   triggers: [manual()],
   tools: [],
-  workspace: { repository: REPOSITORY, limits: { commandSec: 60 } },
+  workspace: { repository: REPOSITORY },
   title: () => "Attribution",
   limits: { maxTurns: 2, maxMinutes: 5, maxUsd: 0.5 },
   prompt: () => "Say hello.",

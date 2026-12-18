@@ -48,7 +48,16 @@ export type ToolDecision =
  */
 export type ToolDecider = (
   call: ToolCall,
+  options?: DecideOptions,
 ) => ToolDecision | Promise<ToolDecision>
+
+export type DecideOptions = {
+  /**
+   * Aborts when the hook that asks is past its time: `claude` denied the
+   * call already, so the decider must not defer it.
+   */
+  signal?: AbortSignal
+}
 
 /**
  * An image of the owner, as a base64 block of the Messages API (interactive

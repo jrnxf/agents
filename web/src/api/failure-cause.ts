@@ -332,7 +332,11 @@ function settingWords(
     return `${change} the spend cap of a ticket retry, for that run only.`
   }
   const where =
-    setting.where === "agent" ? "the agent file" : "the env of the host"
+    setting.where === "agent"
+      ? "the agent file"
+      : setting.where === "repository"
+        ? "the run profile of the repository (`.agents/profile.jsonc`)"
+        : "the env of the host"
   return `${change} \`${setting.key}\` in ${where}.`
 }
 

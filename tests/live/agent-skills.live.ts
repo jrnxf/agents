@@ -100,7 +100,6 @@ const withSkills = defineAgent({
   description: "Calls the skill of the agent project.",
   workspace: {
     repository: REPOSITORY,
-    limits: { commandSec: 120 },
     skills: [skill, manualSkill, hiddenSkill],
   },
   prompt: () => `/shared:${skill} please`,
@@ -113,7 +112,6 @@ const withFewerSkills = defineAgent({
   description: withSkills.description,
   workspace: {
     repository: REPOSITORY,
-    limits: { commandSec: 120 },
     skills: [skill, hiddenSkill],
   },
   prompt: () => `/shared:${skill} please`,
@@ -123,7 +121,7 @@ const withoutSkills = defineAgent({
   ...shape,
   id: "live-no-agent-skills",
   description: "Calls the skill of the repository.",
-  workspace: { repository: REPOSITORY, limits: { commandSec: 120 } },
+  workspace: { repository: REPOSITORY },
   prompt: () => `/${skill} please`,
 })
 

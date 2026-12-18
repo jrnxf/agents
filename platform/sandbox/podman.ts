@@ -67,7 +67,7 @@ import { readDisk } from "../disk"
 import { sandboxDefaults } from "./defaults"
 import { IMAGE_LABELS_FORMAT, parseImageLabels } from "./image-fit"
 import { inFolder, inVolume, SKILLS, skillSetName, WORK } from "./paths"
-import { runPodman, type PodmanResult } from "./podman-run"
+import { podmanEnv, runPodman, type PodmanResult } from "./podman-run"
 import { CGROUP_ROOT, poolSlice, setPool } from "./pool"
 import {
   badPath,
@@ -234,31 +234,6 @@ rm -f -- "$path"`
 const NEW_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/
 
 type Result = PodmanResult
-
-// The env of an attached `podman exec` on the host side: what rootless
-// Podman reads to find its runtime and its storage. `podman exec` passes no
-// variable of its own env into the container.
-const PODMAN_ENV = [
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "XDG_RUNTIME_DIR",
-  "XDG_CONFIG_HOME",
-  "XDG_DATA_HOME",
-  "CONTAINERS_CONF",
-  "CONTAINERS_STORAGE_CONF",
-  "DBUS_SESSION_BUS_ADDRESS",
-]
-
-function podmanEnv(): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const name of PODMAN_ENV) {
-    const value = process.env[name]
-    if (value !== undefined) env[name] = value
-  }
-  return env
-}
 
 /**
  * How long a command of a read that a screen or a new run waits for may take.

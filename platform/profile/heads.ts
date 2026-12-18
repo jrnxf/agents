@@ -30,7 +30,12 @@ import {
   MissingCommitError,
   UnreadableFileError,
 } from "../repo/mirror"
-import { checkProfileFiles, readProfile, type ProfileRead } from "./load"
+import {
+  checkProfileFiles,
+  PROFILE_FILE_MAX_BYTES,
+  readProfile,
+  type ProfileRead,
+} from "./load"
 import { profileLimits, type RunProfile } from "./schema"
 
 import type { Db } from "../db/pool"
@@ -39,11 +44,6 @@ import type {
   RepositoryProfileResponse,
 } from "../http/api-types"
 import type { Mirrors } from "../repo/mirror"
-
-// The largest profile file and image file that the service reads. No data
-// supports 64 KiB: the first profile of the spec is under 2 KiB, and a page
-// must show the whole text.
-export const PROFILE_FILE_MAX_BYTES = 64 * 1024
 
 /** Why the service refused an approval. */
 export class ProfileApprovalError extends Error {

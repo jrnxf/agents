@@ -182,7 +182,7 @@ function retryRefusal(refusal: CopyRefusal): Error {
     case "over_limit":
       return new RetryError(
         "conflict",
-        `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Retry it from the start, or raise workspace.limits.diskGb.`,
+        `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Retry it from the start, or raise limits.diskGb in the run profile of the repository.`,
       )
     case "unavailable":
       return new RetryError(
@@ -282,7 +282,7 @@ export function createRetrier(deps: RetrierDeps): Retrier {
         case "over_limit":
           throw new RetryError(
             "conflict",
-            `The workspace that this follow-up continued holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Raise workspace.limits.diskGb.`,
+            `The workspace that this follow-up continued holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so a copy would fail at once. Raise limits.diskGb in the run profile of the repository.`,
           )
         case "unavailable":
           throw new RetryError(

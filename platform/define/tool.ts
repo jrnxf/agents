@@ -3,6 +3,7 @@ import { assertToolName, type ToolName } from "@jrnxf/agents/chat/protocol"
 import type {
   ApprovalPullRequest,
   AttachmentRef,
+  CheckEvent,
   FileChange,
   Json,
 } from "@jrnxf/agents/chat/protocol"
@@ -146,7 +147,7 @@ export type ToolFindings = {
 // The sandbox of the run (M4 6.4). The platform fixes the run, so a tool can
 // reach no other run's sandbox. The platform makes, stops and removes it.
 export type ToolSandbox = {
-  /** `workspace.limits.commandSec`: the longest time one command may take. */
+  /** `limits.commandSec` of the run profile: the longest time of one command. */
   commandSec: number
   exec: (callId: string, command: string, limits: ExecLimits) => Promise<void>
   status: (callId: string) => Promise<CommandStatus>
@@ -165,6 +166,35 @@ export type ToolSandbox = {
    * alone, and in a service with no attachment store.
    */
   chat?: ToolChat
+  /**
+   * The check of the repository, from the approved run profile of the run
+   * (run profile spec 3.5). Absent when the run has no approved profile, or
+   * a profile with no check.
+   */
+  check?: ToolCheck
+}
+
+/** One step of the check of a run profile. */
+export type ToolCheckStep = { name: string; run: readonly string[] }
+
+/** The memory record of the sandbox that a check step reads. */
+export type ToolCheckMemory = { oomKills: number; peakBytes: number | null }
+
+/**
+ * The check of the repository of a run, as `check.run` and the gate of
+ * `pr.open` see it (run profile spec 3.5). The service fixes the steps from
+ * the approved profile, so a run cannot change them.
+ */
+export type ToolCheck = {
+  steps: readonly ToolCheckStep[]
+  /** The paths that the steps depend on (`checkFiles` of the profile). */
+  files: readonly string[]
+  /** The memory record of the sandbox, or null when it cannot be read. */
+  memory(): Promise<ToolCheckMemory | null>
+  /** Writes the check block of one call into the transcript of the run. */
+  record(block: Omit<CheckEvent, "type">): Promise<void>
+  /** The checks of the gate of pr.open that failed in this run so far. */
+  refusals(): Promise<number>
 }
 
 /** A file of the sandbox that a tool shows to the owner. */

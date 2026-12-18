@@ -185,12 +185,9 @@ export type ApiWorkspace = {
   egress: string[]
   // The highest network level that a run of the agent gets (M4 6.15).
   maxNetwork: ApiNetworkLevel
+  // The limits of the sandbox come from the run profile of the repository
+  // of each run (run profile spec 3.4), not from the agent.
   limits: {
-    memoryMb: number
-    cpus: number
-    diskGb: number
-    // The longest time of one command.
-    commandSec: number
     // The spend cap of a run, in USD at API prices (`limits.maxUsd` of the
     // definition). A run that reaches it fails.
     maxUsd: number
@@ -589,7 +586,7 @@ export type ApiLimitRecord = {
   // the host, or in the body of a ticket retry (`maxUsd`).
   settings: {
     key: string
-    where: "agent" | "host" | "retry"
+    where: "agent" | "host" | "retry" | "repository"
     change: "raise" | "lower"
   }[]
   // True when POST /api/runs/:id/budget-override can pass it.

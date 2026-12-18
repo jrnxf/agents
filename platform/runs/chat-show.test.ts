@@ -51,7 +51,7 @@ const shower = defineAgent({
   pool: "plan",
   budget: { usdPerWeek: 5, atBudget: "ask" },
   triggers: [manual()],
-  workspace: { repository: "example/repo", limits: { commandSec: 90 } },
+  workspace: { repository: "example/repo" },
   tools: [chatShow],
   limits: { maxTurns: 4 },
   title: () => "Show a file",

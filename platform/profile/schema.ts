@@ -7,7 +7,7 @@
 
 import { z } from "zod"
 
-import { workspaceBounds, type WorkspaceLimits } from "../define/agent"
+import { defaultLimits, workspaceBounds, type WorkspaceLimits } from "./limits"
 
 /** The version of the profile file that this service reads. */
 export const PROFILE_VERSION = 1
@@ -162,14 +162,9 @@ export function profileProblems(
 
 /** The limits of a profile, with the platform default for each missing one. */
 export function profileLimits(profile: RunProfile): WorkspaceLimits {
-  const given = profile.limits ?? {}
-  return {
-    memoryMb: given.memoryMb ?? workspaceBounds.memoryMb.default,
-    cpus: given.cpus ?? workspaceBounds.cpus.default,
-    pids: given.pids ?? workspaceBounds.pids.default,
-    diskGb: given.diskGb ?? workspaceBounds.diskGb.default,
-    commandSec: given.commandSec ?? workspaceBounds.commandSec.default,
-  }
+  // A missing limit takes the platform default. The parse leaves out a key
+  // that the file does not name, so a spread keeps each default.
+  return { ...defaultLimits, ...profile.limits }
 }
 
 /**

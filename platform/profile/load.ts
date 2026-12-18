@@ -19,6 +19,11 @@ export type ProfileFileName = (typeof PROFILE_FILE_NAMES)[number]
 
 export const CONTAINERFILE_NAME = "Containerfile"
 
+// The largest profile file and image file that the service reads. No data
+// supports 64 KiB: the first profile of the spec is under 2 KiB, and a page
+// must show the whole text.
+export const PROFILE_FILE_MAX_BYTES = 64 * 1024
+
 export const TWO_PROFILE_FILES_ERROR = `Two profile files in ${PROFILE_DIR}/: keep one`
 
 /**

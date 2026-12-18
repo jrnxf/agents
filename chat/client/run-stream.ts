@@ -19,6 +19,7 @@ import {
   type ApprovalState,
   type AttachmentRef,
   type ChangeSummary,
+  type CheckStepRecord,
   type JsonObject,
   type RunState,
   type StepKind,
@@ -209,6 +210,12 @@ export type RunNetworkChange = {
   afterStep: number | null
 }
 
+/** What a new run says about the run profile of its repository. */
+export type RunProfileNotice = {
+  notice: "none" | "waiting" | "changed"
+  afterStep: number | null
+}
+
 /**
  * A file that the agent showed to the owner with chat.show. It shows after
  * the step of its call, or after the newest step when no step has the call.
@@ -217,6 +224,18 @@ export type RunShown = {
   toolUseId: string
   file: AttachmentRef
   caption: string | null
+  afterStep: number | null
+}
+
+/**
+ * One run of the check of the repository (run profile spec 3.5), from
+ * check.run or from the gate of pr.open. It shows after the step of its call.
+ */
+export type RunCheck = {
+  toolUseId: string
+  source: "check.run" | "pr.open"
+  passed: boolean
+  steps: CheckStepRecord[]
   afterStep: number | null
 }
 
@@ -258,8 +277,12 @@ export type RunView = {
   refusals: RunRefusal[]
   /** The starts of the sandbox at another network level, in order. */
   networkChanges: RunNetworkChange[]
+  /** The lines about the run profile, in order. */
+  profileNotices: RunProfileNotice[]
   /** The files that the agent showed to the owner, in order. */
   shown: RunShown[]
+  /** The check blocks, in order. */
+  checks: RunCheck[]
   /** The notes for the coming answer, in order. A result takes them. */
   notes: RunNote[]
   /** The step the owner cancelled the run at. Null for none, or no step yet. */
@@ -330,7 +353,9 @@ export function initialRunView(): RunView {
     steers: [],
     refusals: [],
     networkChanges: [],
+    profileNotices: [],
     shown: [],
+    checks: [],
     notes: [],
     cancelledAtStep: null,
     container: null,
@@ -407,7 +432,9 @@ const runEventTypes = new Set<string>([
   "run.cancel",
   "sandbox",
   "sandbox.network",
+  "sandbox.profile",
   "chat.show",
+  "check",
 ] satisfies StoredEvent["type"][])
 
 /**
@@ -903,6 +930,13 @@ function applyStored(
       }
       return { ...view, networkChanges: [...view.networkChanges, change] }
     }
+    case "sandbox.profile": {
+      const notice: RunProfileNotice = {
+        notice: event.notice,
+        afterStep: lastMainStep(view),
+      }
+      return { ...view, profileNotices: [...view.profileNotices, notice] }
+    }
     case "chat.show": {
       // A call of a subagent shows under its Agent call, so its file goes
       // after the newest step of the main loop.
@@ -916,6 +950,21 @@ function applyStored(
         afterStep: call?.step ?? lastMainStep(view),
       }
       return { ...view, shown: [...view.shown, shown] }
+    }
+    case "check": {
+      // As chat.show: a call of a subagent puts its block after the newest
+      // step of the main loop.
+      const call = view.steps.find(
+        (s) => s.toolUseId === event.toolUseId && s.parentToolUseId === null,
+      )
+      const check: RunCheck = {
+        toolUseId: event.toolUseId,
+        source: event.source,
+        passed: event.passed,
+        steps: event.steps,
+        afterStep: call?.step ?? lastMainStep(view),
+      }
+      return { ...view, checks: [...view.checks, check] }
     }
     case "rate_limit.sample":
     case "mirror_error":

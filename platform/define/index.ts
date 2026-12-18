@@ -21,7 +21,6 @@ export {
   type TitleContext,
   type Workspace,
   type WorkspaceDefinition,
-  type WorkspaceLimits,
 } from "./agent"
 export {
   fromSdkName,
@@ -71,6 +70,9 @@ export {
   type ToolLimits,
   type ToolRepository,
   type ToolSandbox,
+  type ToolCheck,
+  type ToolCheckMemory,
+  type ToolCheckStep,
   type ToolReminder,
   type ToolReminderRequest,
   type ToolReminders,

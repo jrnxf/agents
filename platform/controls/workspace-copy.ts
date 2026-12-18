@@ -6,13 +6,14 @@
 // - The volume must be there. After the keep time it is gone.
 // - The volume must fit the disk limit of the agent now. A copy over the
 //   limit fails at the first measure of its run (M4 6.9), so it would fail
-//   again at once. A raise of `workspace.limits.diskGb` lets it pass.
+//   again at once. A raise of `limits.diskGb` in the run profile lets it pass.
 //
 // The owner waits for the check, so each Podman command of it has a time
 // limit. A command that passes it is killed, and the request fails with no
 // run.
 
 import { getWorkspace } from "../db/workspaces"
+import { copyRunProfile } from "../profile/run"
 import { LIST_LIMIT_MS, MEASURE_LIMIT_MS, type Sandbox } from "../sandbox"
 
 import type { Db } from "../db/pool"
@@ -102,8 +103,12 @@ export function createCopyCheck(
       (entry) => entry.kind === "volume" && entry.runId === run.id,
     )
     if (!found) throw gone()
-    const diskGb = workspace?.limits.diskGb
-    if (diskGb === undefined) return
+    if (workspace === undefined) return
+    // The copy goes to a new run, which takes the current approved profile
+    // of the repository (run profile spec 3.3).
+    const { diskGb } = (
+      await copyRunProfile(db, row, workspace.repository, run)
+    ).limits
     const bytes = await podman(() =>
       from.volumeBytes(run.id, { timeLimitMs: limits.measureMs }),
     )

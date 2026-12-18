@@ -28,6 +28,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { approveLimits } from "@/platform/testing/profile"
 import echo from "@/tests/fixtures/agents/echo/agent"
 import { wrappedDb } from "@/tests/support/faulty-db"
 
@@ -75,7 +76,7 @@ const builder = defineAgent({
       handler: async () => "Exit code 0 after 0.1 s.",
     }),
   ],
-  workspace: { repository: "example/harbor", limits: { commandSec: 300 } },
+  workspace: { repository: "example/harbor" },
 })
 
 const agents = [echo, builder]
@@ -286,6 +287,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  await approveLimits(db, "example/harbor", { commandSec: 300 })
   hub = createHub()
   server = startServer({
     config,

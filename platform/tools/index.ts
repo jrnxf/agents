@@ -17,6 +17,7 @@ export {
   type Resolver,
 } from "./address-guard"
 export { chatShow } from "./chat"
+export { checkLimits, checkRun, createCheckRunTool } from "./check"
 export { cloudflare } from "./cloudflare"
 export {
   createFetchTool,
@@ -34,7 +35,11 @@ export { createPrOpenTool, findClosingKeyword, prLimits, prOpen } from "./pr"
 export {
   createRepoChecksTool,
   createRepoFetchRefTool,
+  createRepoIssueTool,
   createRepoJobLogTool,
+  createRepoPullRequestCommentsTool,
+  createRepoPullRequestDiffTool,
+  createRepoPullRequestsTool,
   createRepoPullRequestTool,
   createRepositoriesTool,
   githubRepositories,

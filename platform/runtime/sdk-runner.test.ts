@@ -24,6 +24,7 @@ import { join } from "node:path"
 import { PassThrough, Readable } from "node:stream"
 import { z } from "zod"
 
+import { defaultLimits } from "../profile/limits"
 import { createEventMapper, type MapperState } from "./map-events"
 import {
   createEventChannel,
@@ -871,6 +872,7 @@ describe("SdkRunner", () => {
       branch: "agents/run-0037",
       repository: "example/project",
       network: "limited",
+      limits: { ...defaultLimits, commandSec: 90 },
     }
     const agent = defineAgent({
       ...base,
@@ -878,7 +880,6 @@ describe("SdkRunner", () => {
       workspace: {
         repository: "example/repo",
         egress: [],
-        limits: { commandSec: 90 },
       },
     })
     const { events, outcome } = await drain(
@@ -1510,6 +1511,7 @@ describe("SdkRunner model and effort", () => {
       branch: "agents/run-0041",
       repository: "example/project",
       network: "limited",
+      limits: { ...defaultLimits, commandSec: 90 },
     }
     const input = {
       agent,

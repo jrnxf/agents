@@ -6,6 +6,7 @@
 import {
   activeMs,
   buildTurns,
+  formatDuration,
   formatLiveDuration,
   minutesLabel,
   modelName,
@@ -20,7 +21,10 @@ import {
 
 import { formatCost } from "./view"
 
-import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
+import type {
+  AttachmentRef,
+  CheckStepRecord,
+} from "@jrnxf/agents/chat/protocol"
 import type {
   ApiAttachment,
   ApiJson,
@@ -32,6 +36,48 @@ import type {
 } from "@platform/http/api-types"
 
 const ENDED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
+
+/** One step of a check block, as the transcript shows it. */
+export type CheckRow = {
+  name: string
+  state: CheckStepRecord["state"]
+  /** The time of the step (`12s`), or null for a step that did not run. */
+  time: string | null
+  /** What happened: pass, fail with its exit code, memory kill with its peak. */
+  label: string
+}
+
+/** The row of one check step (run profile spec 3.5). */
+export function checkRow(step: CheckStepRecord): CheckRow {
+  const time =
+    step.durationMs === null ? null : formatDuration(step.durationMs / 1000)
+  const label = (() => {
+    switch (step.state) {
+      case "pass":
+        return "pass"
+      case "fail":
+        return step.exitCode === null
+          ? "fail"
+          : `fail, exit code ${step.exitCode}`
+      case "timeout":
+        return "stopped at its time limit"
+      case "memory_kill":
+        return step.peakBytes === null
+          ? "memory kill"
+          : `memory kill, peak ${Math.round(step.peakBytes / 1024 / 1024)} MiB`
+      case "not_run":
+        return "not run"
+    }
+  })()
+  return { name: step.name, state: step.state, time, label }
+}
+
+// The lines of run profile spec 3.7.
+const profileNoticeText = {
+  none: "No run profile: platform defaults",
+  waiting: "The profile waits for approval",
+  changed: "The profile changed and waits for approval",
+} as const
 
 /** The run row has its end. */
 export function rowEnded(state: ApiRunState): boolean {
@@ -100,6 +146,14 @@ export type TranscriptItem =
   | { type: "pr"; id: string; pr: ChatPullRequest }
   /** A file that the agent showed with chat.show, after the step of its call. */
   | { type: "shown"; id: string; file: SentFile; caption: string | null }
+  /** A run of the check of the repository, after the step of its call. */
+  | {
+      type: "check"
+      id: string
+      title: string
+      passed: boolean
+      steps: CheckRow[]
+    }
   /** An earlier run of the chat that loads now: a skeleton holds its place. */
   | { type: "loading"; id: string }
 
@@ -526,6 +580,18 @@ export function buildTranscript(
       },
     }),
   )
+  // The run profile of the repository at the first start (run profile spec
+  // 3.7).
+  const profiles = view.profileNotices.map(
+    (p, index): PlacedItem<TranscriptItem> => ({
+      afterStep: p.afterStep,
+      item: {
+        type: "marker",
+        id: `profile-${index}`,
+        text: profileNoticeText[p.notice],
+      },
+    }),
+  )
 
   // A file that the agent showed sits after the step of its call.
   const shown = view.shown.map((s, index): PlacedItem<TranscriptItem> => ({
@@ -543,6 +609,18 @@ export function buildTranscript(
     },
   }))
 
+  // A check block sits after the step of its call (run profile spec 3.5).
+  const checks = view.checks.map((c, index): PlacedItem<TranscriptItem> => ({
+    afterStep: c.afterStep,
+    item: {
+      type: "check",
+      id: `check-${index}`,
+      title: `${c.source === "pr.open" ? "Check before pr.open" : "Check"}: ${c.passed ? "passed" : "failed"}`,
+      passed: c.passed,
+      steps: c.steps.map(checkRow),
+    },
+  }))
+
   // A run of agents is one segment with one run of the model, and no
   // session event of its own: its messages are steers.
   const placed = sessionItems<TranscriptItem>({
@@ -552,7 +630,14 @@ export function buildTranscript(
     turns: input.turns ?? runTurns(input),
     failedStep,
     item: () => null,
-    extra: [...steers, ...refusals, ...networks, ...shown],
+    extra: [
+      ...steers,
+      ...refusals,
+      ...networks,
+      ...profiles,
+      ...shown,
+      ...checks,
+    ],
   })
   items.push(...placed)
   const sawFailed = placed.some(

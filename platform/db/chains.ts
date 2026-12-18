@@ -212,7 +212,12 @@ export async function claimFollowUpRemoval(
   const [row] = await run(
     db.orm
       .update(workspaces)
-      .set({ state: "removed", removedReason: "follow_up", heldBy: null })
+      .set({
+        state: "removed",
+        removedReason: "follow_up",
+        heldBy: null,
+        profileHash: null,
+      })
       .where(and(eq(workspaces.heldBy, holder), eq(workspaces.state, "kept")))
       .returning({ runId: workspaces.runId }),
   )

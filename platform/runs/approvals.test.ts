@@ -315,6 +315,30 @@ describe("an approval view", () => {
     expect(decision).toEqual({ decision: "defer" })
   })
 
+  // Bug: the view of pr.open runs the whole check in the hook. When the hook
+  // passes its time, `claude` denies the call, and a late view opened a card
+  // for a call that never runs.
+  test("that ends after its hook passed its time opens no card", async () => {
+    const run = await createRun(db, {
+      agentId: card.id,
+      trigger,
+      title: "Late view run",
+      pool: "plan",
+    })
+    const views = new Map()
+    const decide = approvalDecider(db, card, run.id, {}, views)
+    const decision = await decide(
+      {
+        toolName: "demo.send_mail",
+        toolUseId: "toolu_late",
+        input: { name: "late" },
+      },
+      { signal: AbortSignal.abort() },
+    )
+    expect(decision).toMatchObject({ decision: "deny" })
+    expect(views.size).toBe(0)
+  })
+
   // Bug: after a crash, a write whose view throws gets a rerun card that does
   // not show what the call does, or its recovery throws at each start.
   test("that throws at a recovery fails the interrupted call, and asks for no rerun", async () => {

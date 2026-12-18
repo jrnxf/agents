@@ -1114,8 +1114,8 @@ function causeText(
         <>
           The sandbox ran out of memory
           {facts.memoryMb === null ? "" : ` at ${facts.memoryMb} MB`}. Raise{" "}
-          <code className="font-mono">memoryMb</code> in the agent file, then
-          continue.
+          <code className="font-mono">limits.memoryMb</code> in the run profile
+          of the repository, then continue.
         </>
       )
     case "run_spend":
