@@ -47,10 +47,11 @@ export function fakeMirrors(
     extra: () => Promise.reject(new Error("The fake mirror fetches no ref.")),
     blob: () => Promise.reject(new Error("The fake mirror has no blob.")),
     // Default: the repository holds no file, so it has no run profile.
-    file: async (_repository, _commit, path) => {
-      const text = options.files?.[path]
-      return text === undefined ? null : new TextEncoder().encode(text)
-    },
+    files: async (_repository, _commit, paths) =>
+      paths.map((path) => {
+        const text = options.files?.[path]
+        return text === undefined ? null : new TextEncoder().encode(text)
+      }),
     forget: async () => 0,
     head: async () => "f".repeat(40),
     skills: async () =>

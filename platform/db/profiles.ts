@@ -95,17 +95,18 @@ export async function getApprovedProfile(
 
 /**
  * The current approved profile of each repository that has one, or of only
- * the given repositories. The limits of the runs and the room of the machine
- * read them (spec 3.4).
+ * the given repositories, with the time it became current. The limits of the
+ * runs and the room of the machine read them (spec 3.4), and the sidebar
+ * checks each one against the pool.
  */
 export async function listApprovedProfiles(
   db: Db,
   repositories?: readonly string[],
-): Promise<ApprovedProfile[]> {
+): Promise<(ApprovedProfile & { currentSince: Date })[]> {
   if (repositories !== undefined && repositories.length === 0) return []
   const rows = await run(
     db.orm
-      .select({ profile: profiles })
+      .select({ profile: profiles, since: repositoryProfiles.updatedAt })
       .from(repositoryProfiles)
       .innerJoin(
         profiles,
@@ -122,7 +123,10 @@ export async function listApprovedProfiles(
             ]),
       ),
   )
-  return rows.map((row) => approvedOf(row.profile))
+  return rows.map((row) => ({
+    ...approvedOf(row.profile),
+    currentSince: row.since,
+  }))
 }
 
 /**

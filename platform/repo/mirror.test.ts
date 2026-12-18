@@ -15,6 +15,7 @@ import {
   createMirrors,
   hasClone,
   MissingCommitError,
+  UnreadableFileError,
   type Mirrors,
 } from "./mirror"
 
@@ -895,6 +896,54 @@ describe("the skills of a repository", () => {
 
     await expect(
       mirrors.skills(repository, "1".repeat(40)),
+    ).rejects.toBeInstanceOf(MissingCommitError)
+  })
+})
+
+describe("files at a commit", () => {
+  // Bug: "the run profile page shows the target of a link, or a huge file
+  // stalls the service, in place of the profile file" (run profile spec 3.2).
+  test("gives the bytes of a plain file, null for no file, and refuses a link or a large file", async () => {
+    const remote = github()
+    const work = join(root, "author")
+    await Bun.write(join(work, ".agents/profile.jsonc"), '{ "version": 1 }\n')
+    await Bun.write(join(work, ".agents/big.txt"), "x".repeat(2048))
+    Bun.spawnSync(["ln", "-s", "../notes.txt", join(work, ".agents/link")])
+    git(work, "add", "--all")
+    const commit = await remote.commit("the profile")
+    const mirrors = localMirrors()
+    expect(await mirrors.head(repository)).toBe(commit)
+    const read = async (path: string) =>
+      (await mirrors.files(repository, commit, [path], { maxBytes: 1024 }))[0]
+
+    const bytes = await read(".agents/profile.jsonc")
+    expect(new TextDecoder().decode(bytes ?? undefined)).toBe(
+      '{ "version": 1 }\n',
+    )
+    expect(await read(".agents/profile.json")).toBeNull()
+    // One read of many files keeps the order of the paths.
+    const both = await mirrors.files(
+      repository,
+      commit,
+      [".agents/profile.json", ".agents/profile.jsonc"],
+      { maxBytes: 1024 },
+    )
+    expect(both[0]).toBeNull()
+    expect(new TextDecoder().decode(both[1] ?? undefined)).toBe(
+      '{ "version": 1 }\n',
+    )
+    // A path is never a pattern.
+    expect(await read(".agents/*.jsonc")).toBeNull()
+    await expect(read(".agents/link")).rejects.toBeInstanceOf(
+      UnreadableFileError,
+    )
+    await expect(read(".agents/big.txt")).rejects.toBeInstanceOf(
+      UnreadableFileError,
+    )
+    await expect(
+      mirrors.files(repository, "1".repeat(40), [".agents/profile.jsonc"], {
+        maxBytes: 1024,
+      }),
     ).rejects.toBeInstanceOf(MissingCommitError)
   })
 })

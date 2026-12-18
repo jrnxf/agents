@@ -40,6 +40,11 @@ export const keys = {
   // The marks of the repositories that threads name (needs-you sidebar,
   // issue 06). A `marks` frame of the live stream reads it again.
   repositoryMarks: ["repository-marks"] as const,
+  // The run profile of a repository (run profile spec 3.2). A `profiles`
+  // frame of the live stream reads each one again.
+  allProfiles: ["repository-profile"] as const,
+  profile: (repository: string) =>
+    ["repository-profile", repository.toLowerCase()] as const,
   // The workflow warning of one repository (M4 6.15, S12).
   repositoryWorkflows: (name: string) =>
     ["repository-workflows", name] as const,

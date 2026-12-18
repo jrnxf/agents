@@ -21,6 +21,7 @@ import {
   type Received,
   type ToolSandbox,
 } from "../define"
+import { GitHubError } from "../github/error"
 import { SandboxError } from "../sandbox/types"
 import { follow, REPO } from "../tools/sandbox"
 import { bundleLimits, checkBundle } from "./intake"
@@ -241,17 +242,19 @@ export type Mirrors = {
     signal?: AbortSignal,
   ): Promise<Skill[]>
   /**
-   * The bytes of one file of a repository at a commit of its mirror, by its
-   * path from the root, or null when the commit has no plain file there. The
-   * run profile is read with it (run profile spec 3.2). Throws for a file
-   * over `maxFileBytes` and when the mirror has no such commit.
+   * The bytes of files of a repository at a commit of its mirror, by their
+   * paths from the root, in the order of `paths`: null when the commit has
+   * no such file. The run profile is read with it (run profile spec 3.2),
+   * never from a workspace. Throws when a path is a link, a folder or a
+   * submodule, when a file is over `maxBytes`, and when the mirror has no
+   * such commit.
    */
-  file(
+  files(
     repository: string,
     commit: string,
-    path: string,
-    signal?: AbortSignal,
-  ): Promise<Uint8Array | null>
+    paths: readonly string[],
+    options: { maxBytes: number; signal?: AbortSignal },
+  ): Promise<(Uint8Array | null)[]>
 }
 
 export type MirrorOptions = {
@@ -282,6 +285,13 @@ export type MirrorOptions = {
   gitMemory?: string
   /** The largest file of the work of a run. A test gives a small one. */
   maxFileBytes?: number
+  /**
+   * Called after a prepare fetched the head of the default branch for a new
+   * run, with that commit. The service looks for a changed run profile
+   * there (run profile spec 3.2). It must not throw, and the prepare does
+   * not wait for its work.
+   */
+  onHead?: (repository: string, commit: string) => void
   log?: (message: string) => void
 }
 
@@ -320,10 +330,13 @@ function oneLine(text: string, secrets: string[] = []): string {
 }
 
 /**
- * A git command that failed. `refused` is true when the server answered 401.
- * `silent` is true when it exited with 1 and printed nothing, as
- * `rev-parse --verify --quiet` does for a ref that does not exist.
+ * A file that `files` does not read: a link, a folder, a submodule, or a
+ * file over its size limit. The message names the path and the reason.
  */
+export class UnreadableFileError extends Error {
+  override name = "UnreadableFileError"
+}
+
 /**
  * The mirror does not hold a commit, such as the base commit of an old run
  * after `forget` and git maintenance.
@@ -335,14 +348,31 @@ export class MissingCommitError extends Error {
   }
 }
 
+/**
+ * The service can no longer read the repository: the GitHub App has no
+ * installation on it, GitHub refused a new token too, or GitHub answered
+ * that the repository does not exist. `head` throws it.
+ */
+export class LostRepositoryError extends Error {
+  override name = "LostRepositoryError"
+}
+
 // About 2 000 entries of a tree listing.
 const folderListBytes = 256 * 1024
 
+/**
+ * A git command that failed. `refused` is true when the server answered 401.
+ * `silent` is true when it exited with 1 and printed nothing, as
+ * `rev-parse --verify --quiet` does for a ref that does not exist.
+ * `notFound` is true when the server answered that the repository does not
+ * exist, as GitHub does for one that the token cannot see.
+ */
 class GitError extends Error {
   constructor(
     message: string,
     readonly refused: boolean,
     readonly silent = false,
+    readonly notFound = false,
   ) {
     super(message)
     this.name = "GitError"
@@ -353,6 +383,9 @@ class GitError extends Error {
 // prompt to ask for another one.
 const REFUSED =
   /Authentication failed|could not read (Username|Password)|returned error: 401/
+
+// What git prints when the server has no such repository, or hides it.
+const NOT_FOUND = /repository '[^']*' not found|returned error: 404/
 
 /** The limits of the scope of one git command. */
 type GitScope = { memory: string; cpuQuota: string }
@@ -498,6 +531,7 @@ async function runGit(
         `git ${command} failed (${exitCode}): ${oneLine(stderr, signIn?.secrets)}`,
         REFUSED.test(stderr),
         exitCode === 1 && stderr.trim() === "",
+        NOT_FOUND.test(stderr),
       )
     }
     return stdout.bytes
@@ -666,6 +700,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     gitScope = "none",
     gitMemory = bundleLimits.gitMemory,
     maxFileBytes = MAX_FILE_BYTES,
+    onHead,
     log = () => undefined,
   } = options
   const scope: GitScope | undefined =
@@ -791,6 +826,7 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       .decode(await inMirror(["rev-parse", "--verify", `${ref}^{commit}`]))
       .trim()
     const bundle = await inMirror(["bundle", "create", "--quiet", "-", ref])
+    if (run.baseCommit === null) onHead?.(run.repository, commit)
     return {
       baseCommit: commit,
       clone: (sandbox, stop) =>
@@ -1277,7 +1313,19 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     signal?.throwIfAborted()
     const mirror = mirrorPath(dir, repository)
     await made(mirror, signal)
-    await fetchInto(repository, "HEAD", headRef, signal)
+    await fetchInto(repository, "HEAD", headRef, signal).catch(
+      (error: unknown) => {
+        if (
+          (error instanceof GitHubError && error.status === 404) ||
+          (error instanceof GitError && (error.refused || error.notFound))
+        ) {
+          throw new LostRepositoryError(
+            `The service can no longer read ${repository}: ${error.message}`,
+          )
+        }
+        throw error
+      },
+    )
     return (
       await text(
         (args) =>
@@ -1381,38 +1429,58 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     return found
   }
 
-  async function file(
+  async function files(
     repository: string,
     commit: string,
-    path: string,
+    paths: readonly string[],
+    maxBytes: number,
     signal: AbortSignal | undefined,
-  ): Promise<Uint8Array | null> {
+  ): Promise<(Uint8Array | null)[]> {
     signal?.throwIfAborted()
     if (!/^[0-9a-f]{40}$/.test(commit)) {
       throw new Error(`"${commit}" is not a commit id.`)
     }
+    if (paths.length === 0) return []
     const mirror = mirrorPath(dir, repository)
-    const git = (args: string[]) =>
+    // Literal paths: a file name is never a pattern.
+    const git = (args: string[], options: Partial<GitOptions> = {}) =>
       runGit([`--git-dir=${mirror}`, "--literal-pathspecs", ...args], {
         timeoutMs,
         signal,
+        ...options,
       })
-    const [entry] = treeEntries(
-      await git(["ls-tree", "-z", "-l", commit, "--", path]),
+    // As in `skills`: a missing object ends with 1 and prints nothing.
+    await git(["cat-file", "-e", commit]).catch((error: unknown) => {
+      if (error instanceof GitError && error.silent) {
+        throw new MissingCommitError(repository, commit)
+      }
+      throw error
+    })
+    const entries = new Map(
+      treeEntries(
+        await git(["ls-tree", "-z", "-l", commit, "--", ...paths]),
+      ).map((entry) => [entry.name, entry]),
     )
-    // A link or a folder is not a file of the repository.
-    if (
-      entry?.name !== path ||
-      (entry.mode !== "100644" && entry.mode !== "100755")
-    ) {
-      return null
+    const found: (Uint8Array | null)[] = []
+    for (const path of paths) {
+      const entry = entries.get(path)
+      if (entry === undefined) {
+        found.push(null)
+        continue
+      }
+      // A link would read as the text of its target, and the builder would
+      // not follow it the same way.
+      if (entry.mode !== "100644" && entry.mode !== "100755") {
+        throw new UnreadableFileError(`${path} is not a plain file.`)
+      }
+      if (entry.size === null || entry.size > maxBytes) {
+        throw new UnreadableFileError(
+          `${path} has ${entry.size ?? "?"} bytes. The service reads at most ${maxBytes}.`,
+        )
+      }
+      found.push(await git(["cat-file", "blob", entry.oid]))
     }
-    if (!(entry.size !== null && entry.size <= maxFileBytes)) {
-      throw new Error(
-        `${path} of ${repository} has ${entry.size} bytes, over ${maxFileBytes}.`,
-      )
-    }
-    return git(["cat-file", "blob", entry.oid])
+    return found
   }
 
   // The refs of a run, by kind. The run id is the third part of each name.
@@ -1575,10 +1643,10 @@ export function createMirrors(options: MirrorOptions): Mirrors {
         ),
         signal,
       ),
-    file: (repository, commit, path, signal) =>
+    files: (repository, commit, paths, { maxBytes, signal }) =>
       untilAborted(
         inTurn(mirrorPath(dir, repository), () =>
-          file(repository, commit, path, signal),
+          files(repository, commit, paths, maxBytes, signal),
         ),
         signal,
       ),

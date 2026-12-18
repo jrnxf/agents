@@ -2,7 +2,7 @@
 //
 // The service reads the profile files of a repository with git from its
 // mirror, at the head of the default branch or at the commit of a push event,
-// never from a workspace. The caller passes a reader of one file at that
+// never from a workspace. The caller passes a reader of files at that
 // commit. The loader reads the files, checks them and hashes them. The hash
 // is what the owner approves.
 
@@ -19,13 +19,21 @@ export type ProfileFileName = (typeof PROFILE_FILE_NAMES)[number]
 
 export const CONTAINERFILE_NAME = "Containerfile"
 
+// The largest profile file and image file that the service reads. No data
+// supports 64 KiB: the first profile of the spec is under 2 KiB, and a page
+// must show the whole text.
+export const PROFILE_FILE_MAX_BYTES = 64 * 1024
+
 export const TWO_PROFILE_FILES_ERROR = `Two profile files in ${PROFILE_DIR}/: keep one`
 
 /**
- * The bytes of one file of the repository at the commit that the caller
- * reads, by its path from the root, or null when the commit has no such file.
+ * The bytes of files of the repository at the commit that the caller reads,
+ * by their paths from the root, in the order of `paths`: null when the
+ * commit has no such file.
  */
-export type ReadRepositoryFile = (path: string) => Promise<Uint8Array | null>
+export type ReadRepositoryFiles = (
+  paths: readonly string[],
+) => Promise<(Uint8Array | null)[]>
 
 /** The text of the profile files, as the `profiles` table keeps it. */
 export type ProfileFiles = {
@@ -54,12 +62,12 @@ export type ProfileRead =
 
 /** Reads, checks and hashes the profile files of one commit. */
 export async function readProfile(
-  read: ReadRepositoryFile,
+  read: ReadRepositoryFiles,
 ): Promise<ProfileRead> {
-  const [jsonc, json, image] = await Promise.all([
-    read(`${PROFILE_DIR}/profile.jsonc`),
-    read(`${PROFILE_DIR}/profile.json`),
-    read(`${PROFILE_DIR}/${CONTAINERFILE_NAME}`),
+  const [jsonc = null, json = null, image = null] = await read([
+    `${PROFILE_DIR}/profile.jsonc`,
+    `${PROFILE_DIR}/profile.json`,
+    `${PROFILE_DIR}/${CONTAINERFILE_NAME}`,
   ])
   if (jsonc !== null && json !== null) {
     return {

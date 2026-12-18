@@ -11,12 +11,16 @@ import { profileLimits } from "./schema"
 const root = join(import.meta.dir, "..", "..")
 
 test("the run profile of this repository loads as valid, with 4096 MB, Postgres 17 and the steps of bun preflight", async () => {
-  const read = await readProfile(async (path) => {
-    const file = Bun.file(join(root, path))
-    return (await file.exists())
-      ? new Uint8Array(await file.arrayBuffer())
-      : null
-  })
+  const read = await readProfile((paths) =>
+    Promise.all(
+      paths.map(async (path) => {
+        const file = Bun.file(join(root, path))
+        return (await file.exists())
+          ? new Uint8Array(await file.arrayBuffer())
+          : null
+      }),
+    ),
+  )
   if (read.kind !== "valid") throw new Error(JSON.stringify(read))
   expect(read.files.fileName).toBe("profile.jsonc")
   expect(profileLimits(read.profile).memoryMb).toBe(4096)

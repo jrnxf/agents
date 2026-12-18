@@ -1,6 +1,8 @@
-// The repositories of the start form and their network levels (M4 6.15).
-// The picker lists the repositories that the GitHub App reaches. Only the
-// owner sets a level, here. No tool and no run reaches these routes.
+// The repositories of the start form and their network levels (M4 6.15),
+// and the run profile of a repository (run profile spec 3.2). The picker
+// lists the repositories that the GitHub App reaches. Only the owner sets a
+// level and approves a profile, here. No tool and no run reaches these
+// routes.
 
 import { z } from "zod"
 
@@ -10,6 +12,7 @@ import {
 } from "../../db/repository-networks"
 import { repositoryPattern } from "../../define"
 import { createWorkflowScanner } from "../../github/workflows"
+import { ProfileApprovalError, type ProfileHeads } from "../../profile/heads"
 import { remember } from "../../remember"
 import { networkLevels, type NetworkLevel } from "../../sandbox/network"
 import { HttpError, json, type Route } from "../router"
@@ -20,6 +23,7 @@ import type { GitHubClient, GitHubRepository } from "../../github/app"
 import type {
   ApiRepository,
   RepositoriesResponse,
+  RepositoryProfileResponse,
   RepositoryWorkflowsResponse,
 } from "../api-types"
 
@@ -32,12 +36,29 @@ const networkBody = z.strictObject({
   level: z.enum(networkLevels as [NetworkLevel, ...NetworkLevel[]]),
 })
 
+const approveBody = z.strictObject({
+  hash: z.string().regex(/^[0-9a-f]{64}$/, "Not a profile hash"),
+})
+
 export function repositoryRoutes(deps: {
   db: Db
   /** With none, the GitHub App is not set up, and the list gets 503. */
   github?: Pick<GitHubClient, "repositories" | "request">
+  /** The run profiles. With none, the service has no mirror: 503. */
+  profiles?: ProfileHeads
 }): Route[] {
-  const { github } = deps
+  const { github, profiles } = deps
+
+  function profilesOrFail(): ProfileHeads {
+    if (profiles === undefined) {
+      throw new HttpError(
+        503,
+        "unavailable",
+        "The service has no mirror of the repositories, so it cannot read a run profile.",
+      )
+    }
+    return profiles
+  }
   const scan = github === undefined ? undefined : createWorkflowScanner(github)
   const list = remember(
     async () => {
@@ -116,6 +137,42 @@ export function repositoryRoutes(deps: {
         return json({ repository, network: level })
       },
     },
+    {
+      method: "GET",
+      path: "/api/repositories/:owner/:name/profile",
+      async handler({ params, request }) {
+        const repository = repositoryParam(params)
+        const heads = profilesOrFail()
+        const body: RepositoryProfileResponse = await heads
+          .view(repository, request.signal)
+          .catch((error: unknown) => readFailed(repository, error))
+        return json(body)
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/repositories/:owner/:name/profile/approve",
+      async handler({ params, request }) {
+        const repository = repositoryParam(params)
+        const heads = profilesOrFail()
+        const { hash } = parseBody(approveBody, await readBody(request))
+        const body: RepositoryProfileResponse = await heads
+          .approve(repository, hash, request.signal)
+          .catch((error: unknown) => {
+            if (error instanceof ProfileApprovalError) {
+              throw new HttpError(
+                409,
+                error.code === "changed"
+                  ? "profile_changed"
+                  : "profile_refused",
+                error.message,
+              )
+            }
+            return readFailed(repository, error)
+          })
+        return json(body)
+      },
+    },
   ]
 }
 
@@ -131,6 +188,18 @@ export function repositoryParam(
     )
   }
   return repository
+}
+
+// A failed read of the default branch: GitHub, the token or git. The page
+// shows the message, and the log of the host keeps the cause.
+function readFailed(repository: string, error: unknown): never {
+  if (error instanceof HttpError) throw error
+  console.warn(`The run profile read of ${repository} failed:`, error)
+  throw new HttpError(
+    503,
+    "unavailable",
+    `The service could not read the default branch of ${repository}. Try again soon.`,
+  )
 }
 
 function notSetUp(): HttpError {

@@ -77,6 +77,15 @@ export async function pageReads(
   })
   // The phone approval page has no shell and loads its own data.
   if (first === "approve") return []
+  // The run profile page of a repository: profileQuery of
+  // web/src/api/queries.ts.
+  if (first === "repositories" && second !== undefined && rest.length === 1) {
+    const name = encodeURIComponent(rest[0] ?? "")
+    return [
+      `/api/repositories/${encodeURIComponent(second)}/${name}/profile`,
+      ...shellReads,
+    ]
+  }
   const page = await readsOf(deps, first, second, rest.length)
   return [...new Set([...page, ...shellReads])]
 }

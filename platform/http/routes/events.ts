@@ -15,6 +15,7 @@ import {
   type RunRecord,
 } from "../../db/runs"
 import { threadOfRun } from "../../db/threads"
+import { subscribeProfileChanges } from "../../profile/heads"
 import { runProfileOf } from "../../profile/run"
 import { subscribeMarkChanges } from "../../repo/marks"
 import { copySourceOf } from "../../runs/chain"
@@ -403,6 +404,16 @@ function streamLive(
     }),
   )
 
+  // A run profile started or stopped waiting: the app reads the sidebar
+  // again. One frame stands for any number of changes before the snapshot.
+  let profilesBuffered = false
+  stream.onClose(
+    subscribeProfileChanges(() => {
+      if (following) send({ type: "profiles" })
+      else profilesBuffered = true
+    }),
+  )
+
   const credentials = credentialFrames(deps, send)
   if (credentials !== null) stream.onClose(credentials.stop)
 
@@ -422,6 +433,7 @@ function streamLive(
     for (const chain of threadsBuffered) send({ type: "thread", chain })
     threadsBuffered.clear()
     if (marksBuffered) send({ type: "marks" })
+    if (profilesBuffered) send({ type: "profiles" })
   })()
 }
 

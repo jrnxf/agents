@@ -16,6 +16,7 @@ import {
   LayoutDashboardIcon,
   ListFilterIcon,
   MessagesSquareIcon,
+  ShieldCheckIcon,
 } from "lucide-react"
 import * as React from "react"
 
@@ -23,6 +24,7 @@ import { sinceLast, toThreadItem, type ThreadItem } from "@/api/feed-view"
 import { keys } from "@/api/keys"
 import { repositoryMarksQuery, settledQuery, sidebarQuery } from "@/api/queries"
 import { refresh } from "@/api/refresh"
+import { sinceLabel } from "@/api/repository-view"
 import {
   defaultNeedsYouDisplay,
   leftLabel,
@@ -76,6 +78,7 @@ import { cn } from "@/lib/utils"
 
 import type {
   ApiLiveRun,
+  ApiProfileNeed,
   ApiThread,
   ApiThreadNeed,
   ApiThreadWhere,
@@ -154,6 +157,65 @@ const needTones: Record<NeedKind, string> = {
   offer: "text-muted-foreground",
   failed: "text-destructive",
   host: "text-muted-foreground",
+}
+
+/** The second line of a profile row, by its state. */
+const profileTitle = (profile: ApiProfileNeed) =>
+  profile.state === "invalid"
+    ? "The run profile has a problem"
+    : profile.changed
+      ? "The run profile changed"
+      : "The run profile waits for approval"
+
+/**
+ * A run profile at the head of the default branch that the owner has not
+ * approved (run profile spec 3.2). It has the two lines of a thread row,
+ * and it opens the profile page of the repository. It has no menu: only an
+ * approval or a new head ends it.
+ */
+function ProfileNeedRow({
+  profile,
+  minute,
+}: {
+  profile: ApiProfileNeed
+  minute: number
+}) {
+  const [owner = "", name = ""] = profile.repository.split("/")
+  const invalid = profile.state === "invalid"
+  return (
+    <Link
+      to="/repositories/$owner/$name"
+      params={{ owner, name }}
+      data-slot="profile-need"
+      data-state={profile.state}
+      className={cn(
+        threadRow,
+        "shrink-0 gap-0.5 hover:bg-sidebar-accent data-[status=active]:bg-sidebar-accent data-[status=active]:font-medium",
+      )}
+    >
+      <span className="flex h-4 items-center gap-2">
+        <span className="flex h-4 min-w-0 flex-1 items-center gap-1.5 text-xs leading-4 font-normal">
+          <RepoMark name={name} repository={profile.repository} />
+          <span className="min-w-0 truncate text-muted-foreground">
+            {profile.repository}
+          </span>
+        </span>
+        <span
+          data-slot="needs-you-state"
+          className={cn(
+            "ml-auto flex shrink-0 items-center gap-1 meta-size font-normal num [&_svg]:size-3",
+            invalid ? "text-destructive" : "text-attn",
+          )}
+        >
+          {invalid ? <CircleAlertIcon /> : <ShieldCheckIcon />}
+          {invalid ? "Problem" : "Waiting"} {sinceLabel(profile.since, minute)}
+        </span>
+      </span>
+      <span className="flex h-5 min-w-0 items-center">
+        <span className="truncate">{profileTitle(profile)}</span>
+      </span>
+    </Link>
+  )
 }
 
 /** The two-line link of a row: the place and the state, then the title. */
@@ -1023,6 +1085,7 @@ export function ThreadPanel({
   }, [threads, held, minute])
   useSnoozeEnd(allSnoozed)
   const totals = data?.totals
+  const profiles = data?.profiles ?? []
   // The held rows that the read already put in another group.
   const heldIn = (list: ApiThread[] | undefined) =>
     (list ?? []).filter((thread) => held.has(thread.chain)).length
@@ -1047,12 +1110,19 @@ export function ThreadPanel({
           )}
           {/* The rows that need the owner lead the list, with no header:
               each row says its state. */}
-          {shown.length > 0 && (
+          {(shown.length > 0 || profiles.length > 0) && (
             <section
               aria-label="Needs you"
               data-slot="needs-you"
               className="flex shrink-0 flex-col gap-0.5"
             >
+              {profiles.map((profile) => (
+                <ProfileNeedRow
+                  key={profile.repository}
+                  profile={profile}
+                  minute={minute}
+                />
+              ))}
               {view.shown.map((stack) => (
                 <NeedsYouRow
                   key={stack.key}
@@ -1119,6 +1189,7 @@ export function ThreadPanel({
           )}
           {totals !== undefined &&
             shown.length === 0 &&
+            profiles.length === 0 &&
             workingTotal + snoozedTotal + settledTotal === 0 && (
               <span className={emptyLine}>No threads yet</span>
             )}
