@@ -10,10 +10,8 @@ import {
   type NetworkLevel,
 } from "../sandbox/network"
 import { run, type Db } from "./pool"
+import { repositoryKey } from "./repository-key"
 import { repositoryNetworks } from "./schema"
-
-// GitHub names are not case-sensitive.
-const keyOf = (repository: string) => repository.toLowerCase()
 
 /** The level of a repository. */
 export async function getRepositoryNetwork(
@@ -24,7 +22,7 @@ export async function getRepositoryNetwork(
     db.orm
       .select({ level: repositoryNetworks.level })
       .from(repositoryNetworks)
-      .where(eq(repositoryNetworks.repository, keyOf(repository))),
+      .where(eq(repositoryNetworks.repository, repositoryKey(repository))),
   )
   return isNetworkLevel(row?.level) ? row.level : DEFAULT_NETWORK
 }
@@ -44,13 +42,13 @@ export async function getRepositoryNetworks(
       .from(repositoryNetworks)
       .where(
         inArray(repositoryNetworks.repository, [
-          ...new Set(repositories.map(keyOf)),
+          ...new Set(repositories.map(repositoryKey)),
         ]),
       ),
   )
   const stored = new Map(rows.map((row) => [row.repository, row.level]))
   for (const name of repositories) {
-    const level = stored.get(keyOf(name))
+    const level = stored.get(repositoryKey(name))
     if (isNetworkLevel(level)) levels.set(name, level)
   }
   return levels
@@ -62,7 +60,7 @@ export async function setRepositoryNetwork(
   repository: string,
   level: NetworkLevel,
 ): Promise<void> {
-  const key = keyOf(repository)
+  const key = repositoryKey(repository)
   if (level === DEFAULT_NETWORK) {
     await run(
       db.orm

@@ -8,6 +8,7 @@ import { and, eq, isNull, lt, or, sql, type SQLWrapper } from "drizzle-orm"
 import { createHash } from "node:crypto"
 
 import { run, type Db } from "./pool"
+import { repositoryKey } from "./repository-key"
 import { repositoryMarks, runs, workspaces } from "./schema"
 
 export type MarkSource = "upload" | "repo"
@@ -27,9 +28,6 @@ export type MarkImage = {
   bytes: Uint8Array
   version: string
 }
-
-// GitHub names are not case-sensitive.
-const keyOf = (repository: string) => repository.toLowerCase()
 
 /** A hash of the bytes of a mark, for its image URL. */
 export const markVersion = (bytes: Uint8Array) =>
@@ -103,7 +101,9 @@ export async function listRepositoryMarks(db: Db): Promise<MarkSummary[]> {
       ...summaryOf(row),
     }))
     .filter((mark) => mark.repository !== "")
-    .toSorted((a, b) => keyOf(a.repository).localeCompare(keyOf(b.repository)))
+    .toSorted((a, b) =>
+      repositoryKey(a.repository).localeCompare(repositoryKey(b.repository)),
+    )
 }
 
 /**
@@ -141,7 +141,7 @@ export async function getMarkSummary(
         checkedAt: repositoryMarks.checkedAt,
       })
       .from(repositoryMarks)
-      .where(eq(repositoryMarks.repository, keyOf(repository))),
+      .where(eq(repositoryMarks.repository, repositoryKey(repository))),
   )
   return row === undefined ? null : summaryOf(row)
 }
@@ -159,7 +159,7 @@ export async function getRepositoryMark(
         version: repositoryMarks.version,
       })
       .from(repositoryMarks)
-      .where(eq(repositoryMarks.repository, keyOf(repository))),
+      .where(eq(repositoryMarks.repository, repositoryKey(repository))),
   )
   if (
     row === undefined ||
@@ -190,7 +190,7 @@ export async function setUploadedMark(
   await run(
     db.orm
       .insert(repositoryMarks)
-      .values({ repository: keyOf(repository), ...values })
+      .values({ repository: repositoryKey(repository), ...values })
       .onConflictDoUpdate({ target: repositoryMarks.repository, set: values }),
   )
 }
@@ -208,7 +208,7 @@ export async function deleteUploadedMark(
       .delete(repositoryMarks)
       .where(
         and(
-          eq(repositoryMarks.repository, keyOf(repository)),
+          eq(repositoryMarks.repository, repositoryKey(repository)),
           eq(repositoryMarks.source, "upload"),
         ),
       )
@@ -240,7 +240,7 @@ export async function storeLookedUpMark(
   const written = await run(
     db.orm
       .insert(repositoryMarks)
-      .values({ repository: keyOf(repository), ...values })
+      .values({ repository: repositoryKey(repository), ...values })
       .onConflictDoUpdate({
         target: repositoryMarks.repository,
         set: values,
@@ -266,7 +266,7 @@ export async function touchLookedUpMark(
       .set({ checkedAt: now, failedAt: null })
       .where(
         and(
-          eq(repositoryMarks.repository, keyOf(repository)),
+          eq(repositoryMarks.repository, repositoryKey(repository)),
           eq(repositoryMarks.source, "repo"),
         ),
       ),
@@ -286,7 +286,11 @@ export async function markLookupFailed(
   await run(
     db.orm
       .insert(repositoryMarks)
-      .values({ repository: keyOf(repository), source: "repo", failedAt: now })
+      .values({
+        repository: repositoryKey(repository),
+        source: "repo",
+        failedAt: now,
+      })
       .onConflictDoUpdate({
         target: repositoryMarks.repository,
         set: { failedAt: now },

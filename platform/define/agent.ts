@@ -142,12 +142,13 @@ export type Workspace = Readonly<{
 // The image that `agents sandbox build` and `agents sandbox ensure` make.
 export const defaultImage = "agents-sandbox:2"
 
-type Bound = { default: number; max: number }
+export type Bound = { default: number; max: number }
 
 // The platform default and maximum of each limit. The defaults are those of
 // M4 6.9. M4 states one maximum, for the time of a command. The others come
-// from the host of M4 3.1, with 4 live sandboxes.
-const workspaceBounds: Record<keyof WorkspaceLimits, Bound> = {
+// from the host of M4 3.1, with 4 live sandboxes. The run profile of a
+// repository (platform/profile/schema.ts) has the same maximums.
+export const workspaceBounds: Record<keyof WorkspaceLimits, Bound> = {
   // The default of the memory total of all sandboxes. A larger one never fits.
   memoryMb: { default: 2048, max: 8192 },
   // The processors of the host.
