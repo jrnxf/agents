@@ -30,13 +30,14 @@ import {
 import { opensPullRequestWithoutCard } from "../define/triggers"
 import { shortMessage, type CallApprovals } from "../runtime/ledger"
 import { policyDecision } from "../runtime/policy"
+import { checkLimits } from "../tools/check"
 import { ownerAskName, ownerSkipText } from "../tools/owner"
 
 import type { Json, JsonObject } from "@jrnxf/agents/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { MapperState } from "../runtime/map-events"
-import type { ToolCall, ToolDecider } from "../runtime/runner"
+import type { ToolCall, ToolDecider, ToolDecision } from "../runtime/runner"
 
 /** The input without the `reason` that the platform adds to `ask` tools. */
 export function withoutReason(input: JsonObject): JsonObject {
@@ -211,6 +212,16 @@ export function newApprovals(
   return [...byKey.values()]
 }
 
+// The longest text of a KnownResult deny: the output end of a failed check
+// step, plus room for its step lines.
+const maxKnownChars = checkLimits.outputChars + 4_000
+
+/** A KnownResult text for the model, cut at maxKnownChars with a marker. */
+export function cappedReason(text: string): string {
+  if (text.length <= maxKnownChars) return text
+  return `${text.slice(0, maxKnownChars)}\n[cut: ${text.length - maxKnownChars} more characters]`
+}
+
 /** The text that the model gets for a denied call. */
 export function denyReason(note: string | null, toolName?: string): string {
   // A denied question is a question that the owner skipped.
@@ -245,7 +256,7 @@ export function approvalDecider(
   views: Map<string, ApprovalView> = new Map(),
   approvedCalls = new Map<string, ApprovedCall>(),
 ): ToolDecider {
-  return async (call) => {
+  return async (call, options) => {
     const policy = policyDecision(agent, call.toolName)
     if (policy.decision === "allow") return policy
     // An unattended run has no one to answer a question. The tool is not
@@ -271,12 +282,27 @@ export function approvalDecider(
       approvedCalls.set(call.toolUseId, approvedOf(answer))
       return { decision: "allow" }
     }
+    // The view runs the gate of pr.open, the whole check, so the hook can
+    // pass its time. Its signal stops the check then.
+    const hook = options?.signal
+    const signal =
+      hook === undefined
+        ? scope.signal
+        : scope.signal === undefined
+          ? hook
+          : AbortSignal.any([scope.signal, hook])
     const context = callContext(
       db,
       agent,
       { runId, toolUseId: call.toolUseId },
-      scope,
+      { ...scope, ...(signal === undefined ? {} : { signal }) },
     )
+    // `claude` denied the call when its hook passed its time, so a late
+    // view must open no card and approve nothing.
+    const late: ToolDecision = {
+      decision: "deny",
+      reason: `The check of ${call.toolName} took longer than the hook waits.`,
+    }
     let view: ApprovalView
     try {
       view = await approvalView(agent, call, context)
@@ -285,15 +311,19 @@ export function approvalDecider(
       // defers with no view, and the executor ends the stream as a stop, so
       // the owner never gets a deny that no person gave.
       if (scope.signal?.aborted) return { decision: "defer" }
+      if (hook?.aborted) return late
       // The call needs no card: its result is known, and it writes nothing.
+      // The text is the service's own, and may hold more than one line,
+      // such as the failed step of the check of pr.open.
       if (error instanceof KnownResult) {
-        return { decision: "deny", reason: shortMessage(error) }
+        return { decision: "deny", reason: cappedReason(error.message) }
       }
       return {
         decision: "deny",
         reason: `The approval card of ${call.toolName} could not be made, so the call did not run: ${shortMessage(error)}`,
       }
     }
+    if (hook?.aborted) return late
     // The service approves the card by itself. The handler still gets the
     // commit and the target of the card, as with an answer of the owner.
     // The approval is stored, so a rerun after a crash takes the approved

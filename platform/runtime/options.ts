@@ -130,6 +130,34 @@ export type PolicyControl = {
   builtins?: NetworkLevel
   /** Takes each call that the hook denied (blocked attempts spec). */
   onBlocked?: (attempt: BlockedAttempt) => void
+  /**
+   * The time of the hook in s. The decider runs the gate of pr.open, which
+   * runs the whole check, so the hook must wait for it (hookTimeoutSec).
+   */
+  timeoutSec?: number
+}
+
+// The time of a hook that `claude` gives with no timeout of its own.
+const defaultHookSec = 600
+
+// The time of the hook beyond the steps: the follow grace of each step, the
+// bundle and the card. No data fixes it: a card takes a few s.
+const hookMarginSec = 120
+
+/**
+ * The time of the hook of a run. The gate of pr.open runs in the decider, so
+ * the hook waits for each step of the check at its command time, plus the
+ * margin. Never less than the default of `claude`.
+ */
+export function hookTimeoutSec(
+  container?: Pick<RunContainer, "limits" | "checkSteps">,
+): number {
+  const steps = container?.checkSteps?.length ?? 0
+  if (container === undefined || steps === 0) return defaultHookSec
+  return Math.max(
+    defaultHookSec,
+    steps * (container.limits.commandSec + 30) + hookMarginSec,
+  )
 }
 
 // The tool input comes from the child, so it passes a schema before a
@@ -143,7 +171,8 @@ export function policyHooks(
 ): NonNullable<Options["hooks"]> {
   const decide =
     control.decide ?? ((call: ToolCall) => policyDecision(agent, call.toolName))
-  const callback: HookCallback = async (input) => {
+  const timeoutSec = control.timeoutSec ?? defaultHookSec
+  const callback: HookCallback = async (input, _toolUseId, { signal }) => {
     if (input.hook_event_name !== "PreToolUse") return {}
     // A deny of the policy itself is a blocked attempt. A stop is not, and
     // a deny of the decider is an answer of the owner, which approvals
@@ -189,17 +218,33 @@ export function policyHooks(
     if (!parsed.success) {
       return block(`The input of ${input.tool_name} is not a JSON object.`)
     }
-    const verdict = await decide({
-      toolName,
-      toolUseId: input.tool_use_id,
-      input: parsed.data as JsonObject,
-    })
+    // `claude` answers a hook past its time with a deny of its own. The
+    // signal stops the decider then, so a late result opens no card for a
+    // call that never runs. The own timer holds when `claude` sends no
+    // cancel.
+    const verdict = await decide(
+      {
+        toolName,
+        toolUseId: input.tool_use_id,
+        input: parsed.data as JsonObject,
+      },
+      {
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(timeoutSec * 1000),
+        ]),
+      },
+    )
     return verdict.decision === "deny"
       ? decision("deny", verdict.reason)
       : decision(verdict.decision)
   }
   // A hook that fails must not let the call run without its decision.
-  return { PreToolUse: [{ hooks: [callback], onFailure: "block" }] }
+  return {
+    PreToolUse: [
+      { hooks: [callback], onFailure: "block", timeout: timeoutSec },
+    ],
+  }
 }
 
 // No line limits the calls of a turn (spec 5.7).

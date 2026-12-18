@@ -174,6 +174,7 @@ import {
   isInteractive,
   isStepRetry,
 } from "./chain"
+import { runCheckOf } from "./check"
 import { causeOfContinue, continuePrompt, isContinue } from "./continue"
 import {
   credentialApproval,
@@ -2739,7 +2740,23 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           await leases.settle(run.id)
         }
         sandbox = opened?.sandbox
-        if (sandbox !== undefined) sandbox.chat = chatOf(run)
+        if (sandbox !== undefined) {
+          sandbox.chat = chatOf(run)
+          const check =
+            opened === undefined || deps.sandbox === undefined
+              ? undefined
+              : runCheckOf(
+                  {
+                    db,
+                    sandbox: deps.sandbox,
+                    streamLine,
+                    end: (message) => breach(message, { layer: "tool" }),
+                  },
+                  runId,
+                  opened.profile,
+                )
+          if (check !== undefined) sandbox.check = check
+        }
         container = opened?.container
         fresh = opened?.fresh ?? false
         // The session files are in the volume, and its row keeps the id of

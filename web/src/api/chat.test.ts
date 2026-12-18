@@ -158,6 +158,8 @@ function label(item: TranscriptItem): string {
       return `pr #${item.pr.number}`
     case "shown":
       return `shown: ${item.file.name}`
+    case "check":
+      return `check: ${item.title}`
     case "failure":
     case "loading":
       return item.type

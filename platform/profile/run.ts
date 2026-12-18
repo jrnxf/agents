@@ -11,7 +11,7 @@ import {
 import { getWorkspace, type RunWorkspace } from "../db/workspaces"
 import { defaultLimits, type WorkspaceLimits } from "./limits"
 import { checkProfileFiles, type ProfileFiles, type ProfileRead } from "./load"
-import { profileLimits } from "./schema"
+import { profileLimits, type CheckStep } from "./schema"
 
 import type { Db } from "../db/pool"
 
@@ -19,12 +19,18 @@ export type RunProfile = {
   /** The hash of the approved profile, or null for the platform defaults. */
   hash: string | null
   limits: Readonly<WorkspaceLimits>
+  /** The steps of the check (3.5). Empty with no approved profile. */
+  check: readonly CheckStep[]
+  /** The paths that the check depends on (`checkFiles`). */
+  checkFiles: readonly string[]
 }
 
 /** A run on a repository with no approved profile. */
 export const defaultRunProfile: RunProfile = Object.freeze({
   hash: null,
   limits: defaultLimits,
+  check: Object.freeze([]),
+  checkFiles: Object.freeze([]),
 })
 
 /**
@@ -37,13 +43,13 @@ export class RunProfileError extends Error {
 }
 
 /**
- * The limits of approved profile files. The approval checked the files, so
- * a failed check here is a bug or a schema change, and the run must not
- * start with other limits than the owner approved.
+ * The limits and the check of approved profile files. The approval checked
+ * the files, so a failed check here is a bug or a schema change, and the run
+ * must not start with other limits than the owner approved.
  */
-export function limitsOfFiles(
+export function profileOfFiles(
   files: ProfileFiles & { repository: string },
-): WorkspaceLimits {
+): Omit<RunProfile, "hash"> {
   const read = checkProfileFiles(files)
   if (read.kind !== "valid") {
     const why = read.kind === "invalid" ? read.reasons.join("; ") : read.kind
@@ -51,7 +57,11 @@ export function limitsOfFiles(
       `The approved run profile of ${files.repository} no longer passes its check, so the run must not start: ${why}. Approve the profile again.`,
     )
   }
-  return profileLimits(read.profile)
+  return {
+    limits: profileLimits(read.profile),
+    check: read.profile.check ?? [],
+    checkFiles: read.profile.checkFiles ?? [],
+  }
 }
 
 /**
@@ -77,7 +87,7 @@ export async function currentRunProfile(
 ): Promise<RunProfile> {
   const approved = await getApprovedProfile(db, repository)
   if (approved === null) return defaultRunProfile
-  return { hash: approved.hash, limits: limitsOfFiles(approved) }
+  return { hash: approved.hash, ...profileOfFiles(approved) }
 }
 
 /**
@@ -96,7 +106,7 @@ export async function pinnedRunProfile(
       `The run profile ${hash.slice(0, 12)} of ${repository} is not in the database, so the run must not start.`,
     )
   }
-  return { hash, limits: limitsOfFiles(approved) }
+  return { hash, ...profileOfFiles(approved) }
 }
 
 /**
