@@ -26,7 +26,7 @@ Contents:
 |---|---|
 | Operating system | Linux on x86_64. Debian 13 is the tested family |
 | Supervisor | systemd. It starts the service after a boot and restarts it after a crash |
-| Bun | 1.4.3 or later. The tests run on 1.4.3 |
+| Bun | 1.4.5 or later. The tests run on 1.4.5 |
 | Postgres | PostgreSQL 17, with a database and a role for the service. V1 needs no extension |
 | Git | `git` on the `PATH` of the service. The service keeps one mirror for each agent with a workspace in the data folder. The tests run on 2.54 |
 | Memory | 16 GiB. Plan for 1 GiB for each live agent process, plus the service and Postgres |
@@ -86,7 +86,7 @@ An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_A
    sudo install -d -o agents -g agents -m 0750 /srv/agents/data
    ```
 
-2. Install PostgreSQL 17 and Bun 1.4.3 or later.
+2. Install PostgreSQL 17 and Bun 1.4.5 or later.
 3. Create the database and the role. Give the role a password.
 
    ```

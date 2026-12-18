@@ -493,7 +493,7 @@ See assumptions A1 to A3.
 
 | Part | Choice | Version | Source of the choice |
 |---|---|---|---|
-| Runtime | Bun | 1.4.3 or later | Decision. Test T1 |
+| Runtime | Bun | 1.4.5 or later | Decision. Test T1 |
 | Language | TypeScript, strict | 6.0 | Prototype |
 | Agent loop | `@anthropic-ai/claude-agent-sdk` | 0.3.332, pinned exactly | Decision. All tests used this version |
 | Database | PostgreSQL | 17 | Decision. Tests used 17 |
