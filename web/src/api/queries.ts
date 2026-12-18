@@ -22,6 +22,7 @@ import { ticketQuestions } from "./tickets-view"
 import { rowEnded } from "./transcript"
 
 import type {
+  ApiThreadNeed,
   RepositoryMarksResponse,
   CredentialCheckResponse,
   ModelPickResponse,
@@ -318,6 +319,20 @@ export const settledQuery = infiniteQueryOptions({
 export function useNeedsYouCount(): number {
   const { data } = useQuery(sidebarQuery)
   return data?.totals["needs-you"] ?? 0
+}
+
+/**
+ * The need of a thread, from the read of the sidebar. Null while it loads,
+ * and for a thread that needs nothing.
+ */
+export function useThreadNeedKind(chain: string): ApiThreadNeed["kind"] | null {
+  const { data } = useQuery({
+    ...sidebarQuery,
+    select: (sidebar) =>
+      sidebar.needsYou.find((thread) => thread.chain === chain)?.need?.kind ??
+      null,
+  })
+  return data ?? null
 }
 
 export const machineQuery = queryOptions({

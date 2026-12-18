@@ -17,6 +17,7 @@ export const needWords: Record<NeedKind, string> = {
   answer: "Answer",
   offer: "Offer",
   failed: "Failed",
+  host: "New host",
 }
 
 /** How the first run of a thread with no repository started. */
@@ -152,7 +153,12 @@ export type NeedsYouView<T extends NeedsYouEntry> = {
   more: number
 }
 
-const needRank: Record<NeedKind, number> = { answer: 0, offer: 1, failed: 2 }
+const needRank: Record<NeedKind, number> = {
+  answer: 0,
+  offer: 1,
+  host: 2,
+  failed: 3,
+}
 
 /** The repository of a row, or null for a row with no repository. */
 const repositoryOf = (where: ApiThreadWhere) =>

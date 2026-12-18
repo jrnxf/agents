@@ -63,6 +63,12 @@ blocked_attempts
 - The history reset of `agents reset` empties the table, with the runs.
 - A write that fails logs one line and never fails the run.
 
+## Who hears about a block
+
+- `agents blocked` reports every kind (below).
+- A `network_refused` row for a host that no earlier run was refused also makes a "New host" item in the Needs you sidebar, on the thread of that run. A later refusal of the same host makes no item. The item is a query over this table, with no copy and no flag. The rule is in [the Needs you spec](../needs-you-sidebar/spec.md), section 4.2.
+- The other kinds tell nobody. Read them with `agents blocked`.
+
 ## The report
 
 An example of the output. The numbers are invented.

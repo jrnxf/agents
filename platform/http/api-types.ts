@@ -899,14 +899,17 @@ export type ApiThreadPullRequest = ApiPullRequest & {
 }
 
 // Why a thread needs the owner. `answer`: its newest run waits. `failed`:
-// its newest run failed after the owner last opened the thread. `offer`: a
-// run of it has an open handoff offer. The first that holds wins. `since` is
-// when the need began. `offer` names the run that offers, and from the agent
-// of that run the label of its button and the agent that takes the handoff
-// (each null when the agent is gone).
+// its newest run failed after the owner last opened the thread. `host`: the
+// sandbox refused a run of it a host that no earlier run was refused, after
+// the owner last opened the thread. `offer`: a run of it has an open handoff
+// offer. The first that holds wins. `since` is when the need began. `offer`
+// names the run that offers, and from the agent of that run the label of its
+// button and the agent that takes the handoff (each null when the agent is
+// gone). `host` names the run and the refused `host:port`.
 export type ApiThreadNeed = {
-  kind: "answer" | "failed" | "offer"
+  kind: "answer" | "failed" | "host" | "offer"
   since: string
+  host: { runId: string; name: string } | null
   offer: {
     runId: string
     label: string | null

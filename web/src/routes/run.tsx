@@ -18,6 +18,7 @@ import {
   useRowEnd,
   useSuspenseAgents,
   useSuspenseRun,
+  useThreadNeedKind,
 } from "@/api/queries"
 import { refresh } from "@/api/refresh"
 import { useChatSession } from "@/api/sse"
@@ -281,18 +282,19 @@ function RunPageBody({
     earlierRuns(run.data.chain, runId),
     session.view,
   )
-  // The owner sees the thread after the newest run failed, so the thread
-  // leaves "Needs you" until a newer run fails. The page of the tip counts:
+  // The owner sees the thread after the newest run failed, or after the
+  // sandbox refused a run of it a new host, so the thread leaves "Needs you"
+  // until a newer run fails or meets a new host. The page of the tip counts:
   // a newest run that failed before its first step is not the tip.
   const { mutate: markSeen } = useMarkThreadSeen()
   const chain = run.data.run.chain
   const newest = run.data.chain.at(-1)
-  const seesFailure =
-    newest?.state === "failed" &&
-    (newest.id === runId || run.data.tip === runId)
+  const need = useThreadNeedKind(chain)
+  const seesTip = newest?.id === runId || run.data.tip === runId
+  const seesNeed = seesTip && (newest?.state === "failed" || need === "host")
   React.useEffect(() => {
-    if (seesFailure) markSeen(chain)
-  }, [seesFailure, chain, markSeen])
+    if (seesNeed) markSeen(chain)
+  }, [seesNeed, chain, markSeen])
   const ended = view.ended
   React.useEffect(() => {
     // The run row holds the end time, the cost and the failed step. The live

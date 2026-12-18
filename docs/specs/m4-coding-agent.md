@@ -403,6 +403,7 @@ Rules:
 - A command that fails or passes its time limit is a normal result of the built-in Bash tool. The model sees a failed test.
 - A host tool is a door out of the sandbox. Its handler treats its input as hostile, and does not assume that the hook ran (6.4). A new host tool for an agent with a workspace is an "ask first" item (section 9).
 - The coding agent gets no `web.fetch` (D16). It reads docs through a command, at the network level of the run (6.15), or not at all.
+- At `limited`, the prompt names the open docs paths: the package source in `node_modules`, `npm view <pkg>`, and raw files on `raw.githubusercontent.com` (added 2026-12-17). The first refusal of a host makes a "New host" item in the Needs you sidebar, so the owner learns when a run needs a host off the list (needs-you sidebar spec, 4.2).
 - The policy of a workspace agent is decision D3 in section 12: the built-in tools run with no question, and `pr.open` asks. Since 2026-12-09, a ticket run on a repository that its tickets trigger clears is the one exception: the service approves the card itself (ticket loop spec 5.5).
 - `shell.run`, `fs.read`, `fs.search`, `fs.write` and `fs.edit` are removed, with their tests (16.1, the removal task).
 
