@@ -30,6 +30,7 @@ import {
 } from "../define"
 import { BlockedAddressError } from "../tools/address-guard"
 import { memoryStore } from "../tools/kv"
+import { ownerAskName, ownerSkipText } from "../tools/owner"
 import { toJsonObject } from "./policy"
 import { toolFailureFacts, type ToolFailureFacts } from "./tool-failure"
 
@@ -330,6 +331,8 @@ export type CallApprovals = (call: {
 /** The text of an `ask` call that has no approved answer. */
 export function unapprovedText(toolName: string, answer: CallAnswer): string {
   if (answer?.state === "denied") {
+    // A denied question is a question that the owner skipped.
+    if (toolName === ownerAskName) return ownerSkipText(answer.note)
     const text = `The owner denied this call of ${toolName}, so it did not run.`
     return answer.note === null
       ? text

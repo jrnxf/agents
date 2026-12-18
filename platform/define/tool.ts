@@ -470,6 +470,11 @@ export type ApprovedCall = {
    * handler of `pr.open` refuses a call when its target changed.
    */
   target?: Readonly<Record<string, unknown>> | null
+  /**
+   * The note of the owner with the answer, or null. `owner.ask` gives it to
+   * the model as the answer.
+   */
+  note?: string | null
 }
 
 // What the approval card shows. The model supplies the reason, not the tool.

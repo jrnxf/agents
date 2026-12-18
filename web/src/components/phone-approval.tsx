@@ -27,6 +27,10 @@ import { ApprovalBody } from "@/components/chat/approval-card"
 import { ChangesReviewDialog } from "@/components/review/changes-review"
 import { Counts } from "@/components/review/parts"
 import { ReviewProvider } from "@/components/review/review-state"
+import {
+  choicesOf,
+  isOwnerQuestion,
+} from "@/components/run/owner-question-card"
 import { RunView } from "@/components/run/run-view"
 import { StatusBadge } from "@/components/run/status"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -239,6 +243,194 @@ function waitLine(run: ApiRun, stream: RunStream): string {
   return parts.length === 0 ? waits : `${waits} ${parts.join(", ")}.`
 }
 
+/** Why the agent asks, in its own words. */
+function Reason({ reason }: { reason: string | null }) {
+  if (!reason) return null
+  return (
+    <>
+      <PhoneLabel>Why the agent asks</PhoneLabel>
+      <p className="text-[0.9375rem] leading-6 wrap-break-word text-muted-foreground">
+        "{reason}"
+      </p>
+    </>
+  )
+}
+
+/** The text field of the dock: a note, or an answer. */
+function DockInput({
+  className,
+  ...props
+}: React.ComponentProps<typeof Input>) {
+  return (
+    <Input
+      {...props}
+      // 16 px, so the phone does not zoom in at a tap on the field.
+      className={cn(
+        "h-11 rounded-xl bg-background text-base md:text-base",
+        className,
+      )}
+    />
+  )
+}
+
+/** Why the last answer did not count, above the controls of the dock. */
+function DockError({ error }: { error: string | null }) {
+  if (error === null) return null
+  return (
+    <p role="alert" className="mb-2.5 text-ui leading-5 text-destructive">
+      {error}
+    </p>
+  )
+}
+
+/** The dock of the screen: the controls of the answer, and the wait line. */
+function Dock({
+  run,
+  stream,
+  children,
+}: {
+  run: ApiRun
+  stream: RunStream
+  children: React.ReactNode
+}) {
+  return (
+    <div data-slot="phone-dock" className="shrink-0 border-t bg-subtle">
+      <div
+        className={cn(
+          column,
+          "px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]",
+        )}
+      >
+        {children}
+        <p className="mt-2.5 text-center text-xs leading-5 text-muted-foreground num">
+          {waitLine(run, stream)}
+        </p>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A question of the agent (owner.ask), as the run page card shows it: a
+ * button for each choice, a box for another answer, and Skip. The answer is
+ * the note of an approve. Skip is a deny with no note.
+ */
+function Question({
+  run,
+  stream,
+  approval,
+  position,
+  total,
+  busy,
+  error,
+  onAnswer,
+}: {
+  run: ApiRun
+  stream: RunStream
+  approval: StoredApproval
+  position: number
+  total: number
+  busy: Decision | null
+  error: string | null
+  onAnswer: (decision: Decision, note: string) => void
+}) {
+  const [text, setText] = React.useState("")
+  // The choice on its way, for its spinner.
+  const [picked, setPicked] = React.useState<string | null>(null)
+  const choices = choicesOf(approval)
+  const typed = text.trim()
+  const disabled = busy !== null
+  const send = (answer: string) => {
+    setPicked(answer)
+    onAnswer("approve", answer)
+  }
+  return (
+    <Screen>
+      <TopBar />
+      <Content>
+        <StatusBadge status="waiting">
+          {total > 1
+            ? `Waiting for an answer, ${position} of ${total}`
+            : "Waiting for an answer"}
+        </StatusBadge>
+        <h1 className={cn(title, "mt-3 whitespace-pre-wrap")}>
+          {approval.question}
+        </h1>
+        <p className="mt-1.5 text-sm leading-5 wrap-break-word text-muted-foreground">
+          <span className={mono}>{run.agentId}</span> run #{run.number} asks you
+        </p>
+        <Reason reason={approval.reason} />
+        {choices.length > 0 && (
+          <>
+            <PhoneLabel>Pick an answer</PhoneLabel>
+            <div data-slot="question-choices" className="grid gap-2.5">
+              {choices.map((choice) => (
+                <Button
+                  key={choice}
+                  variant="outline"
+                  size="touch"
+                  disabled={disabled}
+                  // A long choice wraps, and the button grows with it.
+                  className="h-auto min-h-12 justify-start bg-background py-2.5 text-left whitespace-normal"
+                  onClick={() => send(choice)}
+                >
+                  {busy === "approve" && picked === choice && (
+                    <Spinner role="presentation" aria-hidden />
+                  )}
+                  {choice}
+                </Button>
+              ))}
+            </div>
+          </>
+        )}
+      </Content>
+      <Dock run={run} stream={stream}>
+        <DockError error={error} />
+        <form
+          className="flex gap-2.5"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (typed !== "" && !disabled) send(typed)
+          }}
+        >
+          <DockInput
+            aria-label="Your answer"
+            placeholder={
+              choices.length > 0 ? "Or write another answer" : "Your answer"
+            }
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            disabled={disabled}
+            enterKeyHint="send"
+            className="min-w-0 flex-1"
+          />
+          <Button
+            type="submit"
+            size="touch"
+            className="h-11 shrink-0"
+            disabled={disabled || typed === ""}
+          >
+            {busy === "approve" && picked === typed && (
+              <Spinner role="presentation" aria-hidden />
+            )}
+            Send
+          </Button>
+        </form>
+        <Button
+          variant="ghost"
+          size="touch"
+          className="mt-2.5 w-full"
+          disabled={disabled}
+          onClick={() => onAnswer("deny", "")}
+        >
+          {busy === "deny" && <Spinner role="presentation" aria-hidden />}
+          Skip the question
+        </Button>
+      </Dock>
+    </Screen>
+  )
+}
+
 function Ask({
   run,
   stream,
@@ -321,14 +513,7 @@ function Ask({
           </>
         )}
 
-        {approval.reason && (
-          <>
-            <PhoneLabel>Why the agent asks</PhoneLabel>
-            <p className="text-[0.9375rem] leading-6 wrap-break-word text-muted-foreground">
-              "{approval.reason}"
-            </p>
-          </>
-        )}
+        <Reason reason={approval.reason} />
 
         {hasFacts && (
           <>
@@ -377,56 +562,36 @@ function Ask({
           </Button>
         )}
       </Content>
-      <div data-slot="phone-dock" className="shrink-0 border-t bg-subtle">
-        <div
-          className={cn(
-            column,
-            "px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]",
-          )}
-        >
-          {error !== null && (
-            <p
-              role="alert"
-              className="mb-2.5 text-[0.8125rem] leading-5 text-destructive"
-            >
-              {error}
-            </p>
-          )}
-          <Input
-            aria-label="Note for the agent"
-            placeholder="Add a note for the agent (optional)"
-            value={note}
-            onChange={(event) => setNote(event.target.value)}
+      <Dock run={run} stream={stream}>
+        <DockError error={error} />
+        <DockInput
+          aria-label="Note for the agent"
+          placeholder="Add a note for the agent (optional)"
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          disabled={busy !== null}
+        />
+        <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+          <Button
+            variant="outline"
+            size="touch"
+            className="bg-background"
             disabled={busy !== null}
-            // 16 px, so the phone does not zoom in at a tap on the field.
-            className="h-11 rounded-xl bg-background text-base md:text-base"
-          />
-          <div className="mt-2.5 grid grid-cols-2 gap-2.5">
-            <Button
-              variant="outline"
-              className="h-12 rounded-xl bg-background text-base"
-              disabled={busy !== null}
-              onClick={() => onAnswer("deny", note)}
-            >
-              {busy === "deny" && <Spinner role="presentation" aria-hidden />}
-              Deny
-            </Button>
-            <Button
-              className="h-12 rounded-xl text-base"
-              disabled={busy !== null}
-              onClick={() => onAnswer("approve", note)}
-            >
-              {busy === "approve" && (
-                <Spinner role="presentation" aria-hidden />
-              )}
-              Approve
-            </Button>
-          </div>
-          <p className="mt-2.5 text-center text-xs leading-5 text-muted-foreground num">
-            {waitLine(run, stream)}
-          </p>
+            onClick={() => onAnswer("deny", note)}
+          >
+            {busy === "deny" && <Spinner role="presentation" aria-hidden />}
+            Deny
+          </Button>
+          <Button
+            size="touch"
+            disabled={busy !== null}
+            onClick={() => onAnswer("approve", note)}
+          >
+            {busy === "approve" && <Spinner role="presentation" aria-hidden />}
+            Approve
+          </Button>
         </div>
-      </div>
+      </Dock>
     </Screen>
   )
 }
@@ -537,38 +702,41 @@ export function PhoneApproval({ runId }: { runId: string }) {
     return <NothingWaits run={row} stream={view} error={null} />
   }
   const { id } = current
+  const props = {
+    run: row,
+    stream: view,
+    approval: current,
+    position: cards.size - open.length + 1,
+    total: cards.size,
+    busy: answer.isPending ? answer.variables.decision : null,
+    error:
+      error === null || errorAt === id
+        ? error
+        : `Your answer to the call before did not count. ${error}`,
+    onAnswer: (decision: Decision, note: string) => {
+      if (answer.isPending) return
+      const text = note.trim()
+      answer.mutate(
+        {
+          approvalId: id,
+          decision,
+          ...(text === "" ? {} : { note: text }),
+        },
+        {
+          onSuccess: () => setAnswered((before) => new Set(before).add(id)),
+        },
+      )
+    },
+  }
 
   return (
     <ReviewProvider>
-      <Ask
-        // A new call starts with an empty note.
-        key={id}
-        run={row}
-        stream={view}
-        approval={current}
-        position={cards.size - open.length + 1}
-        total={cards.size}
-        busy={answer.isPending ? answer.variables.decision : null}
-        error={
-          error === null || errorAt === id
-            ? error
-            : `Your answer to the call before did not count. ${error}`
-        }
-        onAnswer={(decision, note) => {
-          if (answer.isPending) return
-          const text = note.trim()
-          answer.mutate(
-            {
-              approvalId: id,
-              decision,
-              ...(text === "" ? {} : { note: text }),
-            },
-            {
-              onSuccess: () => setAnswered((before) => new Set(before).add(id)),
-            },
-          )
-        }}
-      />
+      {/* A new call starts with an empty note. */}
+      {isOwnerQuestion(current) ? (
+        <Question key={id} {...props} />
+      ) : (
+        <Ask key={id} {...props} />
+      )}
     </ReviewProvider>
   )
 }

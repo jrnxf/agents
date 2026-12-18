@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMatchRoute, useNavigate, useRouter } from "@tanstack/react-router"
 import * as React from "react"
 
+import { OWNER_QUESTION_CARD } from "./owner-question-card"
 import { PULL_REQUEST_CARD } from "./pull-request-card"
 import {
   approvalNote,
@@ -20,6 +21,7 @@ import { warmChatSession } from "@/api/sse"
 import {
   ApprovalControlsContext,
   type ApprovalDecision,
+  type HostApprovalCard,
 } from "@/components/chat/approval-card"
 
 import type { StreamStep } from "@jrnxf/agents/chat/client"
@@ -58,8 +60,12 @@ export type RunControls = {
   /** The text of the composer. While an approval waits, it is the note. */
   draft: string
   setDraft(text: string): void
-  /** Sends the answer, with the draft as its note if it changed while the approval waited. One answer is on its way at a time. */
-  answer(approvalId: string, decision: Decision): void
+  /**
+   * Sends the answer, with the draft as its note if it changed while the
+   * approval waited. A given note goes instead, null sends no note, and with
+   * either the draft stays. One answer is on its way at a time.
+   */
+  answer(approvalId: string, decision: Decision, note?: string | null): void
   answering: { approvalId: string; decision: Decision } | null
   /** Why the last answer did not count, for example a 409: an answer came first. */
   answerError: { approvalId: string; message: string } | null
@@ -173,14 +179,15 @@ export function RunControlsProvider({
   const controls: RunControls = {
     draft,
     setDraft,
-    answer(approvalId, decision) {
+    answer(approvalId, decision, given) {
       if (answerPending) return
-      const note = approvalNote(draft, next)
+      const fromDraft = given === undefined ? approvalNote(draft, next) : null
+      const note = given === undefined ? fromDraft : given
       sendAnswer(
         { approvalId, decision, ...(note === null ? {} : { note }) },
         // The composer keeps its text when the answer fails, and when the
         // text was not a note.
-        { onSuccess: () => note !== null && setDraft("") },
+        { onSuccess: () => fromDraft !== null && setDraft("") },
       )
     },
     answering:
@@ -266,13 +273,29 @@ export function RunControlsProvider({
           answer: controls.answer,
           answering: controls.answering,
           answerError: controls.answerError,
-          card: PULL_REQUEST_CARD,
+          card: HOST_CARDS,
         }}
       >
         {children}
       </ApprovalControlsContext>
     </RunControlsContext.Provider>
   )
+}
+
+// The cards of the host: a pull request, and a question of the agent.
+const HOST_CARDS: HostApprovalCard = {
+  shows: (approval) =>
+    PULL_REQUEST_CARD.shows(approval) || OWNER_QUESTION_CARD.shows(approval),
+  Card(props) {
+    const host = PULL_REQUEST_CARD.shows(props.approval)
+      ? PULL_REQUEST_CARD
+      : OWNER_QUESTION_CARD
+    return <host.Card {...props} />
+  },
+  answeredLabel: (approval) =>
+    OWNER_QUESTION_CARD.shows(approval)
+      ? (OWNER_QUESTION_CARD.answeredLabel?.(approval) ?? null)
+      : null,
 }
 
 export function useRunControls(): RunControls {

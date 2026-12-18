@@ -17,6 +17,7 @@ import {
   type ToolReminders,
   type ToolStore,
 } from "../define"
+import { ownerAskName } from "../tools/owner"
 import {
   createToolCaller,
   failedText,
@@ -64,6 +65,11 @@ export type WrapToolsInput = {
   onToolFailure: (failure: ToolFailure) => void
   /** Takes each block of a call (blocked attempts spec). */
   onBlocked?: (attempt: BlockedAttempt) => void
+  /**
+   * True for a run that a person started (interactive session 5.1). Only
+   * such a run offers `owner.ask`: no one answers in an unattended run.
+   */
+  interactive?: boolean
 }
 
 function text(value: string, isError = false): CallToolResult {
@@ -158,6 +164,7 @@ export function wrapTools(
   })
   const groups = new Map<string, ReturnType<typeof wrapTool>[]>()
   for (const tool of input.agent.tools) {
+    if (tool.name === ownerAskName && input.interactive !== true) continue
     const server = serverPart(tool.name)
     const group = groups.get(server) ?? []
     group.push(wrapTool(input, callTool, tool))
