@@ -150,7 +150,7 @@ One function writes all three. It follows `platform/model-pick/sdk-call.ts`: one
 The mark is a fixed 16px box. Its source, in order:
 
 1. An upload: a PNG, JPEG or WebP of at most 256KB. It wins.
-2. A file in the repository: `favicon.svg`, `public/favicon.svg`, `app/icon.svg`, in that order, on the default branch.
+2. A file in the repository, on the default branch. The lookup reads the file tree once. It ranks each SVG by its name (`favicon.svg`, then `icon.svg` or `app-icon.svg`, then `logo.svg`), then by the fewest folders. It skips test, fixture and vendor folders.
 3. Two letters on a color from a hash of the name. The browser draws them, with no request.
 
 The letters show until the image has loaded, so the row does not shift.

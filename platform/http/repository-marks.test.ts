@@ -36,17 +36,22 @@ const svg = new TextEncoder().encode(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><script>parent.alert(document.cookie)</script><rect width="16" height="16"/></svg>',
 )
 
-// The contents API of GitHub: each repository has a favicon.svg only.
+// The tree and contents APIs of GitHub: each repository has a favicon.svg
+// only.
 const github: Pick<GitHubClient, "request"> = {
   request: async (_repo, path) =>
-    path === "contents/favicon.svg"
+    path === "git/trees/HEAD?recursive=1"
       ? Response.json({
-          type: "file",
-          encoding: "base64",
-          size: svg.byteLength,
-          content: Buffer.from(svg).toString("base64"),
+          tree: [{ type: "blob", path: "favicon.svg", size: svg.byteLength }],
         })
-      : new Response("{}", { status: 404 }),
+      : path === "contents/favicon.svg"
+        ? Response.json({
+            type: "file",
+            encoding: "base64",
+            size: svg.byteLength,
+            content: Buffer.from(svg).toString("base64"),
+          })
+        : new Response("{}", { status: 404 }),
 }
 
 let postgres: TestPostgres

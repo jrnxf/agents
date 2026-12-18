@@ -1,7 +1,7 @@
 // The lookup of the repository marks (needs-you sidebar, issue 06). It reads
-// three icon files of a repository on its default branch with the GitHub App
-// client (Contents: read), and stores the bytes, so the sidebar never waits
-// for GitHub. It runs for a repository that a thread names with no mark yet,
+// the file tree of a repository on its default branch with the GitHub App
+// client (Contents: read), picks the icon file that ranks first, and stores
+// its bytes, so the sidebar never waits for GitHub. It runs for a repository that a thread names with no mark yet,
 // then at most once a day. A repository with an upload is never read.
 //
 // An SVG from a repository is not trusted. The image route sends it with a
@@ -19,12 +19,32 @@ import {
 import type { Db } from "../db/pool"
 import type { GitHubClient } from "../github/app"
 
-/** The icon files of a repository, in the order that the lookup reads them. */
-export const markPaths = [
-  "favicon.svg",
-  "public/favicon.svg",
-  "app/icon.svg",
-] as const
+// The file names of an icon, best first. An app keeps its favicon where its
+// build reads it (web/public, site/src, crates/<name>/www), so the name ranks
+// before the folder. Measured on the 14 repositories of the service on
+// 2026-12-18: three fixed paths found one icon, this order finds seven.
+const markNames: readonly RegExp[] = [
+  /^favicon\.svg$/,
+  /^(app-?)?icon\.svg$/,
+  /^logo\.svg$/,
+]
+
+// Folders whose images are not the icon of the repository.
+const skippedFolders = new Set([
+  "node_modules",
+  "vendor",
+  "test",
+  "tests",
+  "__tests__",
+  "fixtures",
+  "snapshots",
+  "__snapshots__",
+  "examples",
+])
+
+// The candidates that the lookup reads, best first: a file that is not an
+// SVG after all lets the next one try.
+const MAX_READS = 3
 
 /** The largest mark, an upload or a file of a repository. */
 export const MARK_MAX_BYTES = 256 * 1024
@@ -35,7 +55,8 @@ const DAY_MS = 24 * 60 * 60 * 1000
 // hour, not one a sweep. The row keeps the time, so the sweep reads the next
 // repositories meanwhile. No data supports 1h.
 const RETRY_MS = 60 * 60 * 1000
-// The repositories of one sweep. Each costs up to three reads.
+// The repositories of one sweep. Each costs one tree read and up to
+// MAX_READS file reads.
 const SWEEP_LIMIT = 20
 
 type Listener = () => void
@@ -96,8 +117,16 @@ export function createMarkLookup(deps: {
   async function read(
     repository: string,
   ): Promise<{ path: string; mediaType: string; bytes: Uint8Array } | null> {
-    for (const path of markPaths) {
-      const response = await github.request(repository, `contents/${path}`)
+    const tree = await github.request(repository, "git/trees/HEAD?recursive=1")
+    // 404: no default branch. 409: an empty repository.
+    if (tree.status === 404 || tree.status === 409) return null
+    if (!tree.ok) {
+      throw new Error(`GitHub answered ${tree.status} for the file tree.`)
+    }
+    const candidates = rankMarkPaths(treeFiles(await tree.json()))
+    for (const path of candidates.slice(0, MAX_READS)) {
+      const encoded = path.split("/").map(encodeURIComponent).join("/")
+      const response = await github.request(repository, `contents/${encoded}`)
       if (response.status === 404) continue
       if (!response.ok) {
         throw new Error(`GitHub answered ${response.status} for ${path}.`)
@@ -198,6 +227,53 @@ export function createMarkLookup(deps: {
       await Promise.allSettled([running, ...inFlight])
     },
   }
+}
+
+/**
+ * The files of a git tree answer, with their sizes. A tree that GitHub cut
+ * short (over 100,000 entries) still lists its first files, and the lookup
+ * ranks those.
+ */
+function treeFiles(body: unknown): { path: string; size: number }[] {
+  if (typeof body !== "object" || body === null) return []
+  const { tree } = body as { tree?: unknown }
+  if (!Array.isArray(tree)) return []
+  return tree.flatMap((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) return []
+    const { type, path, size } = entry as Record<string, unknown>
+    if (type !== "blob" || typeof path !== "string") return []
+    if (typeof size !== "number") return []
+    return [{ path, size }]
+  })
+}
+
+/**
+ * The icon files of a repository tree, best first: by the rank of the file
+ * name, then the fewest folders, then the path. A file over MARK_MAX_BYTES
+ * or in a test or vendor folder is left out.
+ */
+export function rankMarkPaths(
+  files: readonly { path: string; size: number }[],
+): string[] {
+  const ranked = files.flatMap(({ path, size }) => {
+    if (size > MARK_MAX_BYTES) return []
+    const parts = path.split("/")
+    const name = (parts.at(-1) ?? "").toLowerCase()
+    const rank = markNames.findIndex((pattern) => pattern.test(name))
+    if (rank === -1) return []
+    const folders = parts.slice(0, -1)
+    if (folders.some((folder) => skippedFolders.has(folder.toLowerCase()))) {
+      return []
+    }
+    return [{ path, rank, depth: folders.length }]
+  })
+  ranked.sort(
+    (a, b) =>
+      a.rank - b.rank ||
+      a.depth - b.depth ||
+      (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+  )
+  return ranked.map(({ path }) => path)
 }
 
 /**
