@@ -111,11 +111,11 @@ The limits of the sandbox come from the run profile of the repository, in `.agen
 
 | Limit | Default | Maximum | What it limits |
 |---|---|---|---|
-| `memoryMb` | 2048 | 8192 | The memory of the sandbox, in MB |
+| `memoryMb` | 4096 | 8192 | The memory of the sandbox, in MB |
 | `cpus` | 2 | 9 | The processors of the sandbox |
 | `pids` | 512 | 512 | The processes of the sandbox |
 | `diskGb` | 4 | 9 | The disk of the volume, in GB |
-| `commandSec` | 120 | 600 | The time of one command, in seconds |
+| `commandSec` | 600 | 600 | The longest time of one command, in seconds. The Bash tool stops a command after 120 seconds unless the model asks for more |
 
 Each limit is a whole number from 1 to its maximum. The check of the profile rejects another value.
 

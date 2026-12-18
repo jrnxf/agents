@@ -15,7 +15,7 @@
       "type": "object",
       "properties": {
         "memoryMb": {
-          "description": "The memory of the sandbox, in MB. From 1 to 8192. With none, the platform default: 2048.",
+          "description": "The memory of the sandbox, in MB. From 1 to 8192. With none, the platform default: 4096.",
           "type": "integer",
           "minimum": 1,
           "maximum": 8192
@@ -39,7 +39,7 @@
           "maximum": 9
         },
         "commandSec": {
-          "description": "The longest time of one command, and of one check step, in s. From 1 to 600. With none, the platform default: 120.",
+          "description": "The longest time of one command, and of one check step, in s. From 1 to 600. With none, the platform default: 600.",
           "type": "integer",
           "minimum": 1,
           "maximum": 600

@@ -133,7 +133,7 @@ A run may edit `.agents/` like any other file (choice 3). The `pr.open` card nam
 
 ### 3.4 The limits, the agent and the pool
 
-The limits of a run come from its profile. A repository with no approved profile uses the platform defaults. `workspace.limits` leaves the agent file (choice 5). An agent file that still has it fails to load, with the line "Move the limits to the profile of the repository (.agents/profile.jsonc)".
+The limits of a run come from its profile. A repository with no approved profile uses the platform defaults. Since 2026-12-18 the default memory is 4096 MB and the default time of one command is 600 s, the values of the builder before this spec: builder runs on two large repositories passed 2048 MB in 8 of 27 runs, and at most 2 builder runs were live at once. `workspace.limits` leaves the agent file (choice 5). An agent file that still has it fails to load, with the line "Move the limits to the profile of the repository (.agents/profile.jsonc)".
 
 The agent file keeps `limits.maxMinutes`, `limits.maxUsd` and `workspace.maxNetwork`. They cap the cost and the reach of the agent. A lower memory cap, in contrast, would only kill a run that the repository sized right.
 
