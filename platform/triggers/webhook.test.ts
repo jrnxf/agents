@@ -10,12 +10,20 @@ import { createHmac } from "node:crypto"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { getRun, moveRun } from "../db/runs"
+import {
+  createRun,
+  getRun,
+  moveRun,
+  setRunSession,
+  type RunRecord,
+} from "../db/runs"
 import { insertTicketList } from "../db/tickets"
 import { claimDelivery } from "../db/triggers"
+import { insertWorkspace } from "../db/workspaces"
 import { startServer, type HttpServer } from "../http/server"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
+import { dryRunPrefix } from "./ci-red"
 import { deliver, receiveDelivery } from "./webhook"
 import { loadConfig } from "@/platform/config"
 import {
@@ -987,5 +995,101 @@ describe("POST /hooks/:agent", () => {
       headers: { origin: "https://sender.example.org" },
     })
     expect(response.status).toBe(202)
+  })
+})
+
+describe("the CI fix dry run", () => {
+  /** An ended run of a chat whose pull request has `head` as its head. */
+  async function endedChatRun(
+    head: string,
+    pullRequest: number,
+    continues?: RunRecord,
+  ): Promise<RunRecord> {
+    const created = await createRun(db, {
+      agentId: "label-agent",
+      trigger: { kind: continues === undefined ? "manual" : "followup" },
+      title: "Coder",
+      pool: "api",
+      repository: "acme/shop",
+      ...(continues === undefined
+        ? {}
+        : { continues: continues.id, chain: continues.chain }),
+    })
+    await moveRun(db, created.id, "running")
+    await setRunSession(db, created.id, {
+      sessionId: `session-${created.id}`,
+      mapperState: {},
+    })
+    await insertWorkspace(db, {
+      runId: created.id,
+      volume: `volume-${created.id}`,
+      branch: `agent/run-${created.number}`,
+      repository: "acme/shop",
+      github: { pullRequest, branchHead: head, pushedCommit: head },
+    })
+    return moveRun(db, created.id, "succeeded")
+  }
+
+  let deliveries = 0
+  async function dryRunLines(
+    head: string,
+    conclusion: string,
+    action = "completed",
+  ): Promise<string[]> {
+    const lines: string[] = []
+    const body = JSON.stringify({
+      action,
+      check_suite: { conclusion, head_sha: head },
+      repository: { full_name: "Acme/Shop" },
+    })
+    await receive(
+      "github",
+      body,
+      {
+        "x-github-delivery": `suite-${++deliveries}`,
+        "x-github-event": "check_suite",
+      },
+      { log: (line) => lines.push(line) },
+    )
+    return lines.filter((line) => line.startsWith(dryRunPrefix))
+  }
+
+  // Bug: the dry run counts no red pull request of a chat, so the owner sizes
+  // the CI fix run on no data, or counts a green suite or a stranger's commit.
+  test("a red suite on the head of a chat pull request writes one line, and a green suite or an unknown head writes none", async () => {
+    const head = "a".repeat(40)
+    const source = await endedChatRun(head, 74)
+
+    const red = await dryRunLines(head, "failure")
+    expect(red).toHaveLength(1)
+    for (const part of [
+      `run ${source.id}`,
+      `chat ${source.chain}`,
+      "Acme/Shop#74",
+      `head ${head}`,
+      "conclusion failure",
+      "follow-up allowed yes",
+    ]) {
+      expect(red[0]).toContain(part)
+    }
+
+    expect(await dryRunLines(head, "success")).toEqual([])
+    expect(await dryRunLines(head, "cancelled")).toEqual([])
+    expect(await dryRunLines(head, "failure", "requested")).toEqual([])
+    expect(await dryRunLines("b".repeat(40), "timed_out")).toEqual([])
+  })
+
+  // Bug: a follow-up copies the GitHub record of its source, so one red suite
+  // counts as two, or names a run that the follow-up route refuses.
+  test("a chat whose runs share the head writes one line, for the tip of the chat", async () => {
+    const head = "c".repeat(40)
+    const first = await endedChatRun(head, 75)
+    // A follow-up that ended with no step of its own is not the tip.
+    await endedChatRun(head, 75, first)
+
+    const lines = await dryRunLines(head, "timed_out")
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain(`run ${first.id}`)
+    expect(lines[0]).toContain("follow-up allowed yes")
   })
 })

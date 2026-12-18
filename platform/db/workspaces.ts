@@ -2,7 +2,18 @@
 // the workspace of each run. The Sandbox interface holds the container and the
 // volume themselves.
 
-import { and, asc, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm"
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  sql,
+} from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import { runs, workspaces } from "./schema"
@@ -247,6 +258,40 @@ export async function getWorkspaces(
       .where(sql`${workspaces.runId} = ANY(${sql.param([...runIds])}::uuid[])`),
   )
   return new Map(rows.map((row) => [row.runId, toWorkspace(row)]))
+}
+
+/** A workspace row with a pull request, and the chat of its run. */
+export type PullRequestRow = { workspace: RunWorkspace; chain: string }
+
+/**
+ * The rows whose pull request has `headSha` as the head that the service
+ * last wrote, on `repository` in any case, newest run first. A follow-up
+ * copies the GitHub record of the run it continues, so one chat can have
+ * several rows with the same head.
+ */
+export async function listPullRequestHeads(
+  db: Db,
+  repository: string,
+  headSha: string,
+): Promise<PullRequestRow[]> {
+  const rows = await run(
+    db.orm
+      .select({ workspace: workspaces, chain: runs.chain })
+      .from(workspaces)
+      .innerJoin(runs, eq(runs.id, workspaces.runId))
+      .where(
+        and(
+          eq(workspaces.branchHead, headSha),
+          isNotNull(workspaces.pullRequest),
+          sql`lower(${workspaces.repository}) = ${repository.toLowerCase()}`,
+        ),
+      )
+      .orderBy(desc(runs.createdAt), desc(runs.number)),
+  )
+  return rows.map((row) => ({
+    workspace: toWorkspace(row.workspace),
+    chain: row.chain,
+  }))
 }
 
 /** Stores the commit that the service clones for a run. */

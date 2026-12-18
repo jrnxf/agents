@@ -562,11 +562,19 @@ Deferred until the pilot gives numbers:
 | Item | What unlocks it | Its shape when it comes |
 |---|---|---|
 | A pull request reviewer agent | The rate of pull requests the owner sends back | A different model from the coder, with a new `pr.comment` tool and the review criteria in the prompt |
-| CI fix runs | How often agent pull requests fail CI | A mode of the coding agent, tied to the pull request's current head, at most 2 tries. The service cannot update a reference today, so this needs a spec change |
+| CI fix runs | How often agent pull requests fail CI. The dry run below counts it | A mode of the coding agent, tied to the pull request's current head, at most 2 tries. (Stale since the interactive session spec: "The service cannot update a reference today". A run of a chat moves its branch forward with `updateRefs` and `beforeOid`, interactive session spec 4.2, and the update mode of `pr.open`, 5.8.) It still needs a spec change |
 | Parallel runs | Disk and memory per run | A cap below `LIVE_RUN_LIMIT`, after limits on mirror storage and waiting workspaces |
 | Stacked branches | How long tickets wait for merges | A branch from the blocker's agent branch. Create-only |
 | A spec completion check | Specs that finish with gaps | The full suite on `main` when the last ticket merges, with gaps filed as `needs-triage` |
 | A writer in the external status app | More than one loop at a time | Out of this repository |
+
+The CI fix dry run (2026-12-17) collects the rate data for CI fix runs. It starts no run, writes no row and makes no GitHub call:
+
+- Trigger: a `check_suite` delivery of the GitHub App with action `completed` and a conclusion of `failure` or `timed_out`. Other conclusions and actions log nothing.
+- Match: a workspace row with a `pull_request`, whose `branch_head` is the `head_sha` of the suite, on the repository of the delivery. One line for each chat: the tip of the chat when its row has the head, else the newest run that has it.
+- The line: `CI fix dry run: run <id>, chat <id>, <owner/name>#<n>, head <sha>, conclusion <c>, follow-up allowed yes|no (<code>), delivery <id>.` The answer comes from the checks of the follow-up route (`followUpRefusalNow` in `platform/controls/follow-up.ts`): an ended chat run with a session, the tip of its chat, a workspace that is not removed. A ticket run gets `no (ticket_run)`.
+- Count: `journalctl -u agents --since "14 days ago" | grep "CI fix dry run:"`. One red commit can send several suites (one for each app), so count distinct heads.
+- It needs the GitHub App to deliver `check_suite` events, and an agent with a `github` source webhook trigger, because the receive steps check the signature against that source.
 
 Not planned: a ticket groomer, a flake fixer, a dependency fixer, a spec checker before filing, a retro agent, and the local markdown tracker.
 
