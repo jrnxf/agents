@@ -24,6 +24,10 @@
 // Then it removes the mirror refs of each run whose workspace is not `live`
 // or `kept`. A kept run keeps them with its volume: a rerun of `pr.open` reads
 // the approved commit through them (M4 6.7).
+//
+// Last, it removes each profile image that is not the image of the current
+// build key of a profile in use (run profile 3.6). Podman keeps an image that
+// a container uses, so a live sandbox keeps its image.
 
 import {
   claimKeptRemoval,
@@ -40,6 +44,7 @@ import { createWorkspaces } from "../runs/workspace"
 import { LIST_LIMIT_MS } from "./podman-run"
 
 import type { Db } from "../db/pool"
+import type { ProfileImages } from "../profile/image"
 import type { Mirrors } from "../repo/mirror"
 import type { Egress } from "./egress"
 import type { Sandbox } from "./types"
@@ -54,6 +59,14 @@ export type SweeperDeps = {
   egress?: Egress
   /** The mirrors of the executor, so a removal waits for its turn. */
   mirrors?: Pick<Mirrors, "forget">
+  /**
+   * The profile images, and the hashes of the profiles in use. With none,
+   * the sweep leaves the profile images.
+   */
+  profileImages?: {
+    images: Pick<ProfileImages, "sweep">
+    hashesInUse: () => Promise<readonly string[]>
+  }
   /** `config.sandbox.keepDays`. */
   keepDays: number
   /**
@@ -245,6 +258,23 @@ export async function sweep(deps: SweeperDeps): Promise<void> {
       log(`The sweeper removed ${removed} mirror refs of ended runs.`)
     }
   })
+
+  const profileImages = deps.profileImages
+  if (profileImages !== undefined) {
+    await step("remove the unused profile images", async () => {
+      const { removed, failed } = await profileImages.images.sweep(
+        profileImages.hashesInUse,
+      )
+      if (removed.length > 0) {
+        log(
+          `The sweeper removed ${removed.length} unused profile images: ${removed.join(", ")}.`,
+        )
+      }
+      for (const { tag, error } of failed) {
+        log(`The sweeper could not remove the profile image ${tag}: ${error}`)
+      }
+    })
+  }
 }
 
 /** What the sweeper removes of a run: `containers` keeps the volume. */

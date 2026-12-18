@@ -22,14 +22,9 @@ import { tmpdir } from "node:os"
 import { defaultImage } from "../define/agent"
 import { bundledCli } from "../runtime/child-detail"
 import { ENVOY_IMAGE } from "./egress"
-import {
-  expectedImage,
-  type ExpectedImage,
-  IMAGE_LABELS_FORMAT,
-  imageMismatch,
-  parseImageLabels,
-} from "./image-fit"
+import { expectedImage, type ExpectedImage, imageMismatch } from "./image-fit"
 import { buildSandboxImage } from "./podman-image"
+import { listImageTags, readImageLabels, removeImageTag } from "./podman-images"
 import { runPodman } from "./podman-run"
 
 import type { ImageLabels } from "./types"
@@ -320,22 +315,7 @@ function podman(args: string[]) {
 /** The deps of `ensureSandbox` on this machine's Podman. */
 export function podmanEnsureDeps(): EnsureDeps {
   return {
-    async readLabels(image) {
-      const result = await podman([
-        "image",
-        "inspect",
-        "--format",
-        IMAGE_LABELS_FORMAT,
-        image,
-      ])
-      if (result.exitCode !== 0) {
-        if (/image not known|no such image/i.test(result.stderr)) {
-          return undefined
-        }
-        throw new Error(result.stderr.trim())
-      }
-      return parseImageLabels(new TextDecoder().decode(result.stdout))
-    },
+    readLabels: (image) => readImageLabels(image),
     build: (image) => buildSandboxImage([], image),
     async tag(source, target) {
       const result = await podman(["tag", source, target])
@@ -344,35 +324,11 @@ export function podmanEnsureDeps(): EnsureDeps {
       }
     },
     async removeTag(image) {
-      // `rmi` of one of two tags removes only that tag.
-      const result = await podman(["rmi", image])
-      if (
-        result.exitCode !== 0 &&
-        !/image not known|no such image/i.test(result.stderr)
-      ) {
-        throw new Error(result.stderr.trim() || `exit ${result.exitCode}`)
+      if (!(await removeImageTag(image))) {
+        throw new Error(`${image} is in use by a container.`)
       }
     },
-    async listTags(repository) {
-      // The filter also lists each other tag of a matched image, so the
-      // lines of other repositories go.
-      const result = await podman([
-        "images",
-        "--format",
-        "{{.Repository}} {{.Tag}}",
-        "--filter",
-        `reference=${repository}`,
-      ])
-      if (result.exitCode !== 0) {
-        throw new Error(result.stderr.trim() || `exit ${result.exitCode}`)
-      }
-      return new TextDecoder()
-        .decode(result.stdout)
-        .split("\n")
-        .map((line) => line.trim().split(" "))
-        .filter(([name, tag]) => name === repository && tag !== undefined)
-        .map(([, tag]) => tag as string)
-    },
+    listTags: (repository) => listImageTags(repository),
     self() {
       const start = processStart(process.pid)
       return start === undefined ? `${process.pid}` : `${process.pid}.${start}`
