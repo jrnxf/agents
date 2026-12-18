@@ -809,6 +809,36 @@ describe("an extra ref of a run", () => {
       ),
     ).toContain(other)
   })
+
+  // Bug: a branch of a few large files passes the object limit, and the
+  // service read its whole bundle into memory before the byte limit, which
+  // could take the service down with every live run. The refused ref also
+  // kept its objects in the mirror until the sweep.
+  test("over the byte limit is refused while it is read, and leaves no ref", async () => {
+    const hub = github()
+    await hub.commit("base")
+    const author = join(root, "author")
+    git(author, "switch", "--quiet", "-c", "large")
+    // Random bytes do not compress, so the bundle is over 16 MiB.
+    await Bun.write(
+      join(author, "large.bin"),
+      crypto.getRandomValues(new Uint8Array(17 * 1024 * 1024)),
+    )
+    git(author, "add", "large.bin")
+    git(author, "commit", "--quiet", "-m", "large")
+    git(author, "push", "--quiet", hub.bare, "large")
+    const mirrors = localMirrors()
+    const clone = await cloneRun(mirrors, "run-1")
+    const key = { repository, runId: "run-1", base: clone.baseCommit }
+
+    expect(await failureOf(mirrors.extra(key, "refs/heads/large"))).toContain(
+      "more than 16777216 bytes",
+    )
+    const mirror = join(root, "mirrors", `${repository}.git`)
+    expect(
+      git(mirror, "for-each-ref", "--format=%(refname)", "refs/extra/"),
+    ).toBe("")
+  })
 })
 
 describe("the skills of a repository", () => {

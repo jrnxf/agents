@@ -40,7 +40,6 @@ const NO_ORIGIN = "/nonexistent/origin"
 // clone replaces them.
 const CLONE_DIR = "/work/.clone"
 const BUNDLE = "/work/.clone.bundle"
-const BASE_BUNDLE = "/work/.base.bundle"
 
 // Made when a clone is in place. The agent owns /work/repo and can remove or
 // replace its .git, so only this file tells that a clone was made.
@@ -564,14 +563,16 @@ async function fetchBundle(
 ): Promise<void> {
   signal?.throwIfAborted()
   const callId = `base-${randomUUID()}`
-  await sandbox.writeFile(BASE_BUNDLE, from.bundle)
+  // A path per call: two fetches at once must not share one bundle file.
+  const bundlePath = `/work/.${callId}.bundle`
+  await sandbox.writeFile(bundlePath, from.bundle)
   await sandbox.exec(
     callId,
     [
       "set -e",
-      `trap 'rm -f ${BASE_BUNDLE}' EXIT`,
+      `trap 'rm -f ${bundlePath}' EXIT`,
       `cd ${REPO}`,
-      `git fetch --quiet --no-tags ${BASE_BUNDLE} '+${from.ref}:${from.to}'`,
+      `git fetch --quiet --no-tags ${bundlePath} '+${from.ref}:${from.to}'`,
     ].join("\n"),
     { timeoutSeconds: CLONE_TIMEOUT_SEC },
   )
@@ -998,9 +999,13 @@ export function createMirrors(options: MirrorOptions): Mirrors {
   ): Promise<ExtraRef> {
     signal?.throwIfAborted()
     const mirror = mirrorPath(dir, key.repository)
-    const inMirror = (args: string[]) =>
-      runGit([`--git-dir=${mirror}`, ...args], { timeoutMs, signal })
-    const textOf = (args: string[]) => text(inMirror, args)
+    const inMirror = (args: string[], limitBytes?: number) =>
+      runGit([`--git-dir=${mirror}`, ...args], {
+        timeoutMs,
+        signal,
+        limitBytes,
+      })
+    const textOf = (args: string[]) => text((a) => inMirror(a), args)
     await made(mirror, signal)
     const count = (
       await textOf([
@@ -1020,57 +1025,66 @@ export function createMirrors(options: MirrorOptions): Mirrors {
       }
       throw error
     }
-    const commit = (
-      await textOf(["rev-parse", "--verify", `${ref}^{commit}`])
-    ).trim()
-    // A ref on the base, such as an old branch: the bundle holds only its
-    // commit, after its parents, which the clone holds.
-    const onBase = await inMirror([
-      "merge-base",
-      "--is-ancestor",
-      commit,
-      key.base,
-    ]).then(
-      () => true,
-      (error: unknown) => {
-        if (error instanceof GitError && error.silent) return false
-        throw error
-      },
-    )
-    const parents = onBase
-      ? (await textOf(["rev-parse", `${commit}^@`]))
-          .split("\n")
-          .filter((line) => line !== "")
-      : [key.base]
-    const excluded = parents.map((parent) => `^${parent}`)
-    // The limits of the intake of pr.open, before git packs the bundle.
-    const objects = Number(
-      (
-        await textOf(["rev-list", "--count", "--objects", ref, ...excluded])
-      ).trim(),
-    )
-    if (!(objects <= bundleLimits.maxObjects)) {
-      throw new ToolError(
-        `${source} has ${objects} objects after the base commit of this run, over the limit of ${bundleLimits.maxObjects}. The service did not fetch it.`,
-      )
+    try {
+      return await bundled(ref)
+    } catch (error) {
+      // A refused ref leaves no ref and no objects pinned in the mirror.
+      await inMirror(["update-ref", "-d", ref]).catch(() => undefined)
+      throw error
     }
-    const bundle = await inMirror([
-      "bundle",
-      "create",
-      "--quiet",
-      "-",
-      ref,
-      ...excluded,
-    ])
-    if (bundle.byteLength > bundleLimits.maxBytes) {
-      throw new ToolError(
-        `${source} has ${bundle.byteLength} bytes after the base commit of this run, over the limit of ${bundleLimits.maxBytes}. The service did not fetch it.`,
+
+    // Declared below the return: a function declaration is hoisted.
+    async function bundled(ref: string): Promise<ExtraRef> {
+      const commit = (
+        await textOf(["rev-parse", "--verify", `${ref}^{commit}`])
+      ).trim()
+      // A ref on the base, such as an old branch: the bundle holds only its
+      // commit, after its parents, which the clone holds.
+      const onBase = await inMirror([
+        "merge-base",
+        "--is-ancestor",
+        commit,
+        key.base,
+      ]).then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof GitError && error.silent) return false
+          throw error
+        },
       )
-    }
-    return {
-      commit,
-      fetch: (sandbox, to, stop) =>
-        fetchBundle(sandbox, { bundle, ref, to, what: source }, stop),
+      const parents = onBase
+        ? (await textOf(["rev-parse", `${commit}^@`]))
+            .split("\n")
+            .filter((line) => line !== "")
+        : [key.base]
+      const excluded = parents.map((parent) => `^${parent}`)
+      // The limits of the intake of pr.open, before git packs the bundle.
+      const objects = Number(
+        (
+          await textOf(["rev-list", "--count", "--objects", ref, ...excluded])
+        ).trim(),
+      )
+      if (!(objects <= bundleLimits.maxObjects)) {
+        throw new ToolError(
+          `${source} has ${objects} objects after the base commit of this run, over the limit of ${bundleLimits.maxObjects}. The service did not fetch it.`,
+        )
+      }
+      // Read at most one byte over the limit, so a branch of large files
+      // never fills the memory of the service.
+      const bundle = await inMirror(
+        ["bundle", "create", "--quiet", "-", ref, ...excluded],
+        bundleLimits.maxBytes + 1,
+      )
+      if (bundle.byteLength > bundleLimits.maxBytes) {
+        throw new ToolError(
+          `${source} has more than ${bundleLimits.maxBytes} bytes after the base commit of this run, over the limit. The service did not fetch it.`,
+        )
+      }
+      return {
+        commit,
+        fetch: (sandbox, to, stop) =>
+          fetchBundle(sandbox, { bundle, ref, to, what: source }, stop),
+      }
     }
   }
 
