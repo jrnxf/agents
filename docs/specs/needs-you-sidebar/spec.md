@@ -84,6 +84,8 @@ The need of a Needs you thread is one of four. The first that holds wins, in the
 | host | New host | The sandbox refused a run of the thread a host (`network_refused` in `blocked_attempts`) that no earlier run was refused, and `thread_views.seen_at` is older than that refusal |
 | offer | Offer | A run passed and offers a next step, not dismissed, at most 7d old |
 
+The "What you do" order sorts Answer, then Offer, then Failed, then New host. Failed comes before New host, as the run ended badly, while a refused host often did not stop the run.
+
 The moves between sections:
 
 - A run waits, fails, or passes with an offer: Working to Needs you.

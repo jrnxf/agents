@@ -153,11 +153,15 @@ export type NeedsYouView<T extends NeedsYouEntry> = {
   more: number
 }
 
+/**
+ * The order of "What you do". A failure needs a look before a new host:
+ * the run ended badly, while a refused host often did not stop the run.
+ */
 const needRank: Record<NeedKind, number> = {
   answer: 0,
   offer: 1,
-  host: 2,
-  failed: 3,
+  failed: 2,
+  host: 3,
 }
 
 /** The repository of a row, or null for a row with no repository. */
