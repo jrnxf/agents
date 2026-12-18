@@ -9,6 +9,7 @@ import {
 } from "../../runtime/ledger"
 import {
   createRepoChecksTool,
+  createRepoFetchRefTool,
   createRepoJobLogTool,
   createRepoPullRequestTool,
   createRepositoriesTool,
@@ -147,4 +148,45 @@ test("github.repositories lists public repositories only on a run at full", asyn
       request.path.startsWith(`/repos/${otherRepo}/readme`),
     ),
   ).toHaveLength(1)
+})
+
+// Bug: a pull request from a fork brings the code of an author that the
+// owner never trusted into the clone of a run (the other branches plan).
+test("repo.fetch_ref refuses the head of a pull request from a fork, and fetches nothing", async () => {
+  github.route("pulls/:number", () =>
+    Response.json({
+      number: 7,
+      head: { ref: "main", sha, repo: { full_name: "stranger/widget-shop" } },
+      base: { ref: "main", sha, repo: { full_name: runRepo } },
+    }),
+  )
+  const client = createGitHubClient(app, { apiUrl: github.url })
+  const fetched: string[] = []
+  const sandbox = sandboxOf("limited")
+  sandbox.repository = {
+    name: runRepo,
+    fetchRef: async (source: string) => {
+      fetched.push(source)
+      return sha
+    },
+  } as unknown as ToolRepository
+  const prepared = prepareCall(
+    { policy: {} },
+    createRepoFetchRefTool({ client: () => client }),
+    "call-1",
+    { pullRequest: 7 },
+  )
+  if ("error" in prepared) throw new Error(prepared.error)
+  const caller = createToolCaller({
+    ledger: memoryLedger(),
+    run: { id: "run-1" },
+    agent: { id: "builder" },
+    sandbox,
+  })
+
+  const { isError, text } = await caller(prepared.call)
+
+  expect(isError).toBe(true)
+  expect(text).toContain("stranger/widget-shop")
+  expect(fetched).toEqual([])
 })

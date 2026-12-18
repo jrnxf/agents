@@ -692,6 +692,7 @@ describe("the refs of a run", () => {
     const imports = new Map<string, string>()
     for (const runId of ["ended", "kept"]) {
       await mirrors.prepare(run(runId))
+      await mirrors.extra({ repository, runId, base }, "refs/heads/trunk")
       git(work, "reset", "--quiet", "--hard", base)
       await Bun.write(join(work, runId), runId)
       git(work, "add", runId)
@@ -712,7 +713,7 @@ describe("the refs of a run", () => {
     })
 
     expect(asked).toEqual([["ended", "kept"]])
-    expect(removed).toBe(3)
+    expect(removed).toBe(4)
     const mirror = join(root, "mirrors", `${repository}.git`)
     expect(
       git(root, `--git-dir=${mirror}`, "for-each-ref", "--format=%(refname)")
@@ -720,6 +721,7 @@ describe("the refs of a run", () => {
         .toSorted(),
     ).toEqual([
       "refs/calls/kept/call-1",
+      "refs/extra/kept/1",
       `refs/imports/kept/${imports.get("kept")}`,
       "refs/runs/kept",
     ])
@@ -734,6 +736,108 @@ describe("the refs of a run", () => {
         mirrors.imported({ ...kept, runId: "ended" }, imports.get("ended")!),
       ),
     ).toContain("imported no commit")
+  })
+})
+
+describe("an extra ref of a run", () => {
+  // Bug: a run fetches another branch with repo.fetch_ref, merges it into
+  // its own branch, and pr.open sends the commits of that branch. On a
+  // repository that opens pull requests with no card, they land unseen.
+  // A follow-up that copies the clone must refuse them too.
+  test("comes into the clone, and pr.open refuses work that holds its commits", async () => {
+    const hub = github()
+    await hub.commit("base")
+    const author = join(root, "author")
+    git(author, "switch", "--quiet", "-c", "feature/cart")
+    await Bun.write(join(author, "cart.txt"), "cart")
+    git(author, "add", "cart.txt")
+    git(author, "commit", "--quiet", "-m", "cart")
+    git(author, "push", "--quiet", hub.bare, "feature/cart")
+    const other = git(author, "rev-parse", "HEAD")
+    const mirrors = localMirrors()
+    const clone = await cloneRun(mirrors, "run-1")
+    const key = { repository, runId: "run-1", base: clone.baseCommit }
+    const bundle = async (callId: string) => {
+      const file = join(clone.dir, `${callId}.bundle`)
+      git(
+        clone.repo,
+        "bundle",
+        "create",
+        "--quiet",
+        file,
+        `${clone.baseCommit}..HEAD`,
+      )
+      return Bun.file(file).bytes()
+    }
+
+    expect(
+      await failureOf(mirrors.extra(key, "refs/heads/no-such-branch")),
+    ).toContain("has no refs/heads/no-such-branch")
+    const extra = await mirrors.extra(key, "refs/heads/feature/cart")
+    await extra.fetch(clone.sandbox, "refs/remotes/origin/feature/cart")
+    expect(extra.commit).toBe(other)
+    expect(git(clone.repo, "rev-parse", "origin/feature/cart")).toBe(other)
+
+    await Bun.write(join(clone.repo, "mine.txt"), "mine")
+    git(clone.repo, "add", "mine.txt")
+    git(clone.repo, "commit", "--quiet", "-m", "mine")
+    const own = await mirrors.receive(
+      { ...key, callId: "call-1" },
+      await bundle("call-1"),
+    )
+    expect(own.files.map((file) => file.path)).toEqual(["mine.txt"])
+
+    git(clone.repo, "merge", "--quiet", "--no-edit", "origin/feature/cart")
+    const merged = await bundle("call-2")
+    const refused = await mirrors
+      .receive({ ...key, callId: "call-2" }, merged)
+      .then(
+        () => undefined,
+        (caught: unknown) => caught,
+      )
+    expect(refused).toBeInstanceOf(ToolError)
+    expect((refused as Error).message).toContain(other)
+
+    await mirrors.pin({
+      ...run("run-2", clone.baseCommit),
+      baseCommit: clone.baseCommit,
+      extrasOf: "run-1",
+    })
+    expect(
+      await failureOf(
+        mirrors.receive({ ...key, runId: "run-2", callId: "call-1" }, merged),
+      ),
+    ).toContain(other)
+  })
+
+  // Bug: a branch of a few large files passes the object limit, and the
+  // service read its whole bundle into memory before the byte limit, which
+  // could take the service down with every live run. The refused ref also
+  // kept its objects in the mirror until the sweep.
+  test("over the byte limit is refused while it is read, and leaves no ref", async () => {
+    const hub = github()
+    await hub.commit("base")
+    const author = join(root, "author")
+    git(author, "switch", "--quiet", "-c", "large")
+    // Random bytes do not compress, so the bundle is over 16 MiB.
+    await Bun.write(
+      join(author, "large.bin"),
+      crypto.getRandomValues(new Uint8Array(17 * 1024 * 1024)),
+    )
+    git(author, "add", "large.bin")
+    git(author, "commit", "--quiet", "-m", "large")
+    git(author, "push", "--quiet", hub.bare, "large")
+    const mirrors = localMirrors()
+    const clone = await cloneRun(mirrors, "run-1")
+    const key = { repository, runId: "run-1", base: clone.baseCommit }
+
+    expect(await failureOf(mirrors.extra(key, "refs/heads/large"))).toContain(
+      "more than 16777216 bytes",
+    )
+    const mirror = join(root, "mirrors", `${repository}.git`)
+    expect(
+      git(mirror, "for-each-ref", "--format=%(refname)", "refs/extra/"),
+    ).toBe("")
   })
 })
 

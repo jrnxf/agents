@@ -42,6 +42,7 @@ export function fakeMirrors(
     imported: () =>
       Promise.reject(new Error("The fake mirror has imported nothing.")),
     changes: async () => [],
+    extra: () => Promise.reject(new Error("The fake mirror fetches no ref.")),
     blob: () => Promise.reject(new Error("The fake mirror has no blob.")),
     forget: async () => 0,
     head: async () => "f".repeat(40),

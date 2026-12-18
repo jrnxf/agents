@@ -32,6 +32,7 @@ export { remind } from "./remind"
 export { createPrOpenTool, findClosingKeyword, prLimits, prOpen } from "./pr"
 export {
   createRepoChecksTool,
+  createRepoFetchRefTool,
   createRepoJobLogTool,
   createRepoPullRequestTool,
   createRepositoriesTool,

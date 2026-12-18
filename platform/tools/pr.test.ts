@@ -142,6 +142,7 @@ function fakeContext() {
           return { url: "https://github.com/example/repo/pull/1" }
         },
         changes: async () => [],
+        fetchRef: () => Promise.reject(new Error("Not used.")),
         baseBranch: async () => "main",
         pullRequest: () => Promise.reject(new Error("Not used.")),
         renew: () => Promise.reject(new Error("Not used.")),

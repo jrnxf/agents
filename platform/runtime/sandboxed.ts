@@ -135,15 +135,23 @@ const GITHUB_READS: ReadonlySet<string> = new Set([
   "repo.pull_request",
   "repo.checks",
   "repo.job_log",
+  "repo.fetch_ref",
 ])
 
-/** The prompt line of 6.10 for an agent with a GitHub read, or none. */
+/**
+ * The prompt lines of 6.10 for an agent with a GitHub read, or none. The
+ * second one is for an agent with `repo.fetch_ref`.
+ */
 export function githubReadLines(agent: Agent): string[] {
-  return agent.tools.some((tool) => GITHUB_READS.has(tool.name))
-    ? [
-        "The sandbox has no GitHub credential. Read repositories, pull requests, checks and CI logs with the host tools of this run.",
-      ]
-    : []
+  if (!agent.tools.some((tool) => GITHUB_READS.has(tool.name))) return []
+  return [
+    "The sandbox has no GitHub credential. Read repositories, pull requests, checks and CI logs with the host tools of this run.",
+    ...(agent.tools.some((tool) => tool.name === "repo.fetch_ref")
+      ? [
+          "`git fetch` does not work. To check out, diff or test another branch or pull request of this repository, fetch it with repo.fetch_ref.",
+        ]
+      : []),
+  ]
 }
 
 /** The prompt line of the browser of the image (M4 6.12). */
