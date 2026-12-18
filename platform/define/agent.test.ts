@@ -302,58 +302,39 @@ describe("defineAgent workspace", () => {
     expect(() => defineAgent({ ...base, tools, workspace })).not.toThrow()
   })
 
-  // Bug: a sandbox starts with no memory or process limit, because the agent
-  // file names no value.
-  test("a limit that the file does not name gets the platform default", () => {
-    const agent = defineAgent({
-      ...base,
-      workspace: { ...workspace, limits: { memoryMb: 4096 } },
-    })
-    // The defaults of M4 6.8 and 6.9.
-    expect(agent.workspace).toEqual({
+  // Bug: an agent file of an older version keeps workspace.limits, and its
+  // runs quietly get other limits than the file says. The limits belong to
+  // the run profile of the repository now (run profile spec 3.4).
+  test("an agent file with workspace.limits fails and says where the limits went", () => {
+    const message = failure(() =>
+      defineAgent({
+        ...base,
+        // @ts-expect-error The type has no limits. An old agent file has them.
+        workspace: { ...workspace, limits: { memoryMb: 4096 } },
+      }),
+    )
+    expect(message).toContain("daily-digest")
+    expect(message).toContain("workspace.limits")
+    expect(message).toContain(".agents/profile.jsonc")
+    // The defaults of M4 6.8.
+    expect(defineAgent({ ...base, workspace }).workspace).toEqual({
       repository: "example/project",
       image: "agents-sandbox:2",
       egress: [],
       maxNetwork: "limited",
       models: [],
       skills: [],
-      limits: {
-        memoryMb: 4096,
-        cpus: 2,
-        pids: 512,
-        diskGb: 4,
-        commandSec: 120,
-      },
     })
-    expect(agent.limits).toEqual({ maxTurns: 40, maxMinutes: 60, maxUsd: 5 })
   })
 
-  // Bug: an agent file asks for more than the host has, so each run of the
-  // agent fails at its start or stays queued.
-  test("a value over the platform maximum fails and names agent and field", () => {
-    const withLimit = (field: string, value: number) => () =>
-      defineAgent(
-        field === "maxMinutes"
-          ? { ...base, limits: { maxTurns: 40, maxMinutes: value } }
-          : {
-              ...base,
-              workspace: { ...workspace, limits: { [field]: value } },
-            },
-      )
-    const maxima = {
-      memoryMb: 8192,
-      cpus: 9,
-      pids: 512,
-      diskGb: 9,
-      commandSec: 600,
-      maxMinutes: 60,
-    }
-    for (const [field, max] of Object.entries(maxima)) {
-      expect(withLimit(field, max)).not.toThrow()
-      const message = failure(withLimit(field, max + 1))
-      expect(message).toContain("daily-digest")
-      expect(message).toContain(`limits.${field}`)
-    }
+  // Bug: an agent file asks for more time than a run may have.
+  test("a run time over the platform maximum fails and names agent and field", () => {
+    const withMinutes = (value: number) => () =>
+      defineAgent({ ...base, limits: { maxTurns: 40, maxMinutes: value } })
+    expect(withMinutes(60)).not.toThrow()
+    const message = failure(withMinutes(61))
+    expect(message).toContain("daily-digest")
+    expect(message).toContain("limits.maxMinutes")
   })
 })
 

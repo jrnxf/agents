@@ -2,7 +2,7 @@
 // 3.2). 0078_profiles.sql has the tables. Only the owner approves a profile,
 // through the web app. No tool and no run can.
 
-import { and, eq } from "drizzle-orm"
+import { and, eq, inArray } from "drizzle-orm"
 
 import {
   profileHash,
@@ -91,6 +91,38 @@ export async function getApprovedProfile(
       .where(eq(repositoryProfiles.repository, repositoryKey(repository))),
   )
   return row === undefined ? null : approvedOf(row.profile)
+}
+
+/**
+ * The current approved profile of each repository that has one, or of only
+ * the given repositories. The limits of the runs and the room of the machine
+ * read them (spec 3.4).
+ */
+export async function listApprovedProfiles(
+  db: Db,
+  repositories?: readonly string[],
+): Promise<ApprovedProfile[]> {
+  if (repositories !== undefined && repositories.length === 0) return []
+  const rows = await run(
+    db.orm
+      .select({ profile: profiles })
+      .from(repositoryProfiles)
+      .innerJoin(
+        profiles,
+        and(
+          eq(profiles.repository, repositoryProfiles.repository),
+          eq(profiles.hash, repositoryProfiles.hash),
+        ),
+      )
+      .where(
+        repositories === undefined
+          ? undefined
+          : inArray(repositoryProfiles.repository, [
+              ...new Set(repositories.map(repositoryKey)),
+            ]),
+      ),
+  )
+  return rows.map((row) => approvedOf(row.profile))
 }
 
 /**

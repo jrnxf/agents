@@ -162,6 +162,11 @@ export const workspaces = pgTable("workspaces", {
   peakMemoryBytes: bigint("peak_memory_bytes", { mode: "number" }),
   memoryLimitBytes: bigint("memory_limit_bytes", { mode: "number" }),
   memoryKills: integer("memory_kills"),
+  // The approved run profile of the run (migration 0079). Null: defaults.
+  profileHash: text("profile_hash"),
+  profileRepository: text("profile_repository").generatedAlwaysAs(
+    sql`lower(repository)`,
+  ),
 })
 
 export const repositoryNetworks = pgTable("repository_networks", {

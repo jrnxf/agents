@@ -21,7 +21,6 @@ export {
   type TitleContext,
   type Workspace,
   type WorkspaceDefinition,
-  type WorkspaceLimits,
 } from "./agent"
 export {
   fromSdkName,

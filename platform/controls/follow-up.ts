@@ -231,7 +231,7 @@ function followUpRefusal(refusal: CopyRefusal): Error {
     case "over_limit":
       return new FollowUpError(
         "conflict",
-        `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so its copy would fail at once. Raise workspace.limits.diskGb, or start a new run.`,
+        `The workspace of the run holds ${gigabytes(refusal.bytes)}, over the disk limit of ${refusal.diskGb} GB, so its copy would fail at once. Raise limits.diskGb in the run profile of the repository, or start a new run.`,
       )
     case "unavailable":
       return new FollowUpError(

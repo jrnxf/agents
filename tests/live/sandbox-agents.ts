@@ -1,7 +1,7 @@
 // The agents of the live checks of the sandbox path (tests/live/sandbox.live.ts).
 // Each has a workspace, so `claude` runs in its Podman sandbox with its
-// built-in tools. The limits of the workspace are the
-// defaults of the spec: 2 GiB, 2 processors and 512 processes (M4 6.9).
+// built-in tools. The sandbox limits are the platform
+// defaults, as the bare repository holds no run profile: 2 GiB, 2 processors and 512 processes (M4 6.9).
 // Each run has a low spend cap, so the checks together cost little.
 
 import { MODEL, REPOSITORY } from "./sandbox-harness"
@@ -14,7 +14,7 @@ const base = {
   budget: { usdPerWeek: 5, atBudget: "ask" },
   triggers: [manual()],
   tools: [],
-  workspace: { repository: REPOSITORY, limits: { commandSec: 120 } },
+  workspace: { repository: REPOSITORY },
   title: () => "Live sandbox check",
 } satisfies Partial<AgentDefinition>
 
@@ -96,7 +96,7 @@ export const babelAgent = defineAgent({
   ...base,
   id: "live-sandbox-babel",
   description: "Runs one test file of babel",
-  workspace: { repository: REPOSITORY, limits: { commandSec: 600 } },
+  workspace: { repository: REPOSITORY },
   limits: { maxTurns: 4, maxMinutes: 15, maxUsd: 0.5 },
   prompt: () =>
     "Run `cd /work/repo && yarn jest packages/babel-traverse packages/babel-types packages/babel-generator` with Bash, with a timeout of 600000 ms. Reply with the line of jest that counts the tests.",

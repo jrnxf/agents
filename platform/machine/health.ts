@@ -98,8 +98,12 @@ export type MachineDeps = {
 export type SandboxDeps = {
   /** `config.sandbox.memoryTotalMb`. */
   memoryTotalMb: number
-  /** The memory limit of each agent that has a workspace, in MB. */
-  agentMemoryMb: () => number[]
+  /**
+   * The memory limit that a new sandbox can have, in MB: of each approved run
+   * profile, and the platform default. None with no agent with a workspace.
+   * A failed read of the profiles gives the default alone. It never throws.
+   */
+  runMemoryMb: () => Promise<number[]>
   /** The sandboxes that run now. */
   live: () => { runId: string; memoryMb: number }[]
   /** The disk of the container storage. It may throw. */
@@ -123,7 +127,7 @@ export function sandboxesThatFit(
 }
 
 async function readSandboxes(deps: SandboxDeps): Promise<ApiSandboxes | null> {
-  const agentMb = deps.agentMemoryMb()
+  const agentMb = await deps.runMemoryMb()
   if (agentMb.length === 0) return null
   const live = deps.live()
   return {

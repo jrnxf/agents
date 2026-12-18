@@ -311,7 +311,7 @@ export function buildSandboxQueryOptions(
   // The model id, not an alias: `claude` and the model proxy each have an
   // alias map, and the proxy allows the ids of its own (M4 6.11).
   const model = resolveModel(input.run.model ?? agent.model)
-  const fixed = fixedContainerEnv(workspace.limits.commandSec, model)
+  const fixed = fixedContainerEnv(container.limits.commandSec, model)
   return {
     model,
     ...effortOption(input.run),

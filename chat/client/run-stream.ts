@@ -209,6 +209,12 @@ export type RunNetworkChange = {
   afterStep: number | null
 }
 
+/** What a new run says about the run profile of its repository. */
+export type RunProfileNotice = {
+  notice: "none" | "waiting" | "changed"
+  afterStep: number | null
+}
+
 /**
  * A file that the agent showed to the owner with chat.show. It shows after
  * the step of its call, or after the newest step when no step has the call.
@@ -258,6 +264,8 @@ export type RunView = {
   refusals: RunRefusal[]
   /** The starts of the sandbox at another network level, in order. */
   networkChanges: RunNetworkChange[]
+  /** The lines about the run profile, in order. */
+  profileNotices: RunProfileNotice[]
   /** The files that the agent showed to the owner, in order. */
   shown: RunShown[]
   /** The notes for the coming answer, in order. A result takes them. */
@@ -330,6 +338,7 @@ export function initialRunView(): RunView {
     steers: [],
     refusals: [],
     networkChanges: [],
+    profileNotices: [],
     shown: [],
     notes: [],
     cancelledAtStep: null,
@@ -407,6 +416,7 @@ const runEventTypes = new Set<string>([
   "run.cancel",
   "sandbox",
   "sandbox.network",
+  "sandbox.profile",
   "chat.show",
 ] satisfies StoredEvent["type"][])
 
@@ -902,6 +912,13 @@ function applyStored(
         afterStep: lastMainStep(view),
       }
       return { ...view, networkChanges: [...view.networkChanges, change] }
+    }
+    case "sandbox.profile": {
+      const notice: RunProfileNotice = {
+        notice: event.notice,
+        afterStep: lastMainStep(view),
+      }
+      return { ...view, profileNotices: [...view.profileNotices, notice] }
     }
     case "chat.show": {
       // A call of a subagent shows under its Agent call, so its file goes

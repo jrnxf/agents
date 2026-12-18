@@ -42,6 +42,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { approveLimits } from "@/platform/testing/profile"
 import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool/agent"
 import { fakeMirrors } from "@/tests/support/mirrors"
 
@@ -80,7 +81,6 @@ const chatAgent = defineAgent({
     repository: "example/repo",
     image: "agents-sandbox:2",
     egress: ["registry.npmjs.org"],
-    limits: { diskGb: 1 },
     models: ["claude-sonnet-5-5"],
   },
 })
@@ -106,6 +106,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  await approveLimits(db, "example/repo", { diskGb: 1 })
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -782,9 +783,10 @@ describe("the follow-up route", () => {
       repository = "example/other"
       expect(await refusalOf(moved.id)).toBe("repository_changed")
       repository = "example/repo"
-      // A row from before the service recorded its repository.
+      // A row from before the service recorded its repository, and so
+      // from before the run profile.
       await db.query(
-        "UPDATE workspaces SET repository = NULL WHERE run_id = $1",
+        "UPDATE workspaces SET repository = NULL, profile_hash = NULL WHERE run_id = $1",
         [moved.id],
       )
       expect(await refusalOf(moved.id)).toBe("repository_changed")

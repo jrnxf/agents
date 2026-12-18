@@ -56,6 +56,7 @@ import type {
   RunCancelEvent,
   SandboxEvent,
   SandboxNetworkEvent,
+  SandboxProfileEvent,
   StepKind,
   StepEndEvent,
   StepStatus,
@@ -1290,6 +1291,7 @@ export type ServiceEventBody =
   | ModelSpendEvent
   | SandboxEvent
   | SandboxNetworkEvent
+  | SandboxProfileEvent
   | StepEndEvent
 
 /**

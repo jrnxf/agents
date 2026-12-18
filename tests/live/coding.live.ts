@@ -86,7 +86,6 @@ const codingAgent = defineAgent({
   // A skipped check still defines the agent, which needs a valid name.
   workspace: {
     repository: ready ? repository : "example/skipped",
-    limits: { commandSec: 120 },
   },
   tools: [prOpen],
   limits: { maxTurns: 12, maxMinutes: 8, maxUsd: 0.8 },

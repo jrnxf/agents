@@ -2,20 +2,16 @@ import {
   BoxIcon,
   CheckIcon,
   CircleDollarSignIcon,
-  CpuIcon,
   FolderGit2Icon,
   GitBranchIcon,
   GitPullRequestIcon,
   GlobeLockIcon,
   HandIcon,
-  HardDriveIcon,
   HourglassIcon,
   KeyRoundIcon,
-  MemoryStickIcon,
   PackageIcon,
   PlugIcon,
   ShieldCheckIcon,
-  TimerIcon,
   WalletIcon,
   ZapIcon,
 } from "lucide-react"
@@ -423,20 +419,15 @@ const toolList = {
 
 function WorkspaceLimitTile({ limit }: { limit: WorkspaceLimit }) {
   const icon = {
-    memory: <MemoryStickIcon />,
-    cpus: <CpuIcon />,
-    disk: <HardDriveIcon />,
-    command: <TimerIcon />,
     run: <HourglassIcon />,
     spend: <CircleDollarSignIcon />,
   }[limit.key]
   return (
     <div
       data-limit={limit.key}
-      // Six tiles: three and three when the card is narrow, one row when it
-      // is wide. A narrow tile drops its icon and gives its room to the
-      // label, so no label is cut.
-      className="col-span-2 flex items-center gap-2 bg-card py-2.5 pr-1.5 pl-3.5 @md/workspace:gap-2.5 @md/workspace:pr-3.5 @2xl/workspace:col-span-1 @2xl/workspace:gap-2 @2xl/workspace:pr-2 @2xl/workspace:pl-3"
+      // Two tiles side by side. A narrow tile drops its icon and gives its
+      // room to the label, so no label is cut.
+      className="flex items-center gap-2 bg-card py-2.5 pr-1.5 pl-3.5 @md/workspace:gap-2.5 @md/workspace:pr-3.5"
     >
       <span className="hidden text-muted-foreground @md/workspace:inline [&_svg]:size-4">
         {icon}
@@ -572,7 +563,7 @@ export function WorkspacePanel({
           {tools}
         </WorkspaceRow>
       </dl>
-      <div className="grid grid-cols-6 gap-px border-t bg-border">
+      <div className="grid grid-cols-2 gap-px border-t bg-border">
         {card.limits.map((limit) => (
           <WorkspaceLimitTile key={limit.key} limit={limit} />
         ))}

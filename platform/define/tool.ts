@@ -146,7 +146,7 @@ export type ToolFindings = {
 // The sandbox of the run (M4 6.4). The platform fixes the run, so a tool can
 // reach no other run's sandbox. The platform makes, stops and removes it.
 export type ToolSandbox = {
-  /** `workspace.limits.commandSec`: the longest time one command may take. */
+  /** `limits.commandSec` of the run profile: the longest time of one command. */
   commandSec: number
   exec: (callId: string, command: string, limits: ExecLimits) => Promise<void>
   status: (callId: string) => Promise<CommandStatus>

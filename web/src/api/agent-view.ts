@@ -6,7 +6,6 @@ import {
   isEventTrigger,
   type EventTrigger,
 } from "./home-view"
-import { memoryWords } from "./machine-view"
 import {
   AT_BUDGET,
   budgetLine,
@@ -354,7 +353,7 @@ export function storeRows(
 ------------------------------------------------------------------ */
 
 export type WorkspaceLimit = {
-  key: "memory" | "cpus" | "disk" | "command" | "run" | "spend"
+  key: "run" | "spend"
   value: string
   label: string
 }
@@ -386,13 +385,6 @@ function dollarWords(usd: number): string {
   return Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`
 }
 
-/** "10m" for whole minutes, else "90s". */
-function secondsWords(seconds: number): string {
-  return seconds >= 60 && seconds % 60 === 0
-    ? `${seconds / 60}m`
-    : `${seconds}s`
-}
-
 export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
   const { workspace } = entry
   if (workspace === null) return null
@@ -412,19 +404,9 @@ export function workspaceCard(entry: ApiAgent): WorkspaceCard | null {
     maxNetwork: workspace.maxNetwork,
     // A host that the agent file names twice shows once.
     hosts: [...new Set(workspace.egress)],
+    // The limits of the sandbox come from the run profile of each
+    // repository, not from the agent.
     limits: [
-      { key: "memory", value: memoryWords(limits.memoryMb), label: "Memory" },
-      {
-        key: "cpus",
-        value: String(limits.cpus),
-        label: limits.cpus === 1 ? "Processor" : "Processors",
-      },
-      { key: "disk", value: `${limits.diskGb} GiB`, label: "Disk" },
-      {
-        key: "command",
-        value: secondsWords(limits.commandSec),
-        label: "One command",
-      },
       { key: "run", value: `${entry.limits.maxMinutes}m`, label: "One run" },
       { key: "spend", value: dollarWords(limits.maxUsd), label: "Spend cap" },
     ],

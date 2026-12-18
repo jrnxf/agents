@@ -46,7 +46,7 @@ const backgroundAgent = defineAgent({
   budget: { usdPerWeek: 5, atBudget: "ask" },
   triggers: [manual()],
   tools: [],
-  workspace: { repository: REPOSITORY, limits: { commandSec: 120 } },
+  workspace: { repository: REPOSITORY },
   title: () => "Live background subagent",
   limits: { maxTurns: 8, maxMinutes: 6, maxUsd: 0.5 },
   prompt: () =>

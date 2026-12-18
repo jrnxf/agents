@@ -3,6 +3,7 @@ import { resolve, sep } from "node:path"
 
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
 import { createCanceller } from "../controls/cancel"
+import { createRunMemory } from "../profile/run"
 import { remember } from "../remember"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
 import { createPullStates, pullReaderOf } from "../runs/pull-states"
@@ -228,14 +229,7 @@ export function defaultRoutes(
       version: deps.version ?? null,
       sandboxes: {
         memoryTotalMb: config.sandbox.memoryTotalMb,
-        agentMemoryMb: () =>
-          deps.registry
-            .list()
-            .flatMap((entry) =>
-              entry.kind === "agent" && entry.workspace
-                ? [entry.workspace.limits.memoryMb]
-                : [],
-            ),
+        runMemoryMb: createRunMemory(deps.db, deps.registry),
         live: () => deps.executor.liveSandboxes(),
         storage: () => storage(""),
       },

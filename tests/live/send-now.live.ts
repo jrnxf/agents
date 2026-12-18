@@ -51,7 +51,7 @@ const agent = defineAgent({
   budget: { usdPerWeek: 5, atBudget: "ask" },
   triggers: [manual()],
   tools: [],
-  workspace: { repository: REPOSITORY, limits: { commandSec: 120 } },
+  workspace: { repository: REPOSITORY },
   title: () => "Send now",
   limits: { maxTurns: 6, maxMinutes: 5, maxUsd: 0.5 },
   prompt: () => "TOOLSLOW: run the slow command.",

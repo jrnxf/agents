@@ -41,6 +41,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { approveLimits } from "@/platform/testing/profile"
 import { hookedDb } from "@/tests/support/faulty-db"
 import { writeHungPodman } from "@/tests/support/hung-podman"
 import { fakeMirrors } from "@/tests/support/mirrors"
@@ -56,6 +57,9 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  for (const [id, memoryMb] of memoryOf) {
+    await approveLimits(db, `example/${id}`, { memoryMb, diskGb: 1 })
+  }
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -97,8 +101,12 @@ const demoTool = (name: string, effect: "read" | "write") =>
     handler: async () => "done",
   })
 
-const agent = (id: string, memoryMb: number | null, asks = false) =>
-  defineAgent({
+// The memory of the run profile of each agent with a workspace.
+const memoryOf = new Map<string, number>()
+
+const agent = (id: string, memoryMb: number | null, asks = false) => {
+  if (memoryMb !== null) memoryOf.set(id, memoryMb)
+  return defineAgent({
     id,
     description: "An agent for the queue tests.",
     model: "claude-haiku-5-5",
@@ -121,21 +129,25 @@ const agent = (id: string, memoryMb: number | null, asks = false) =>
       ? {}
       : {
           workspace: {
-            repository: "example/repo",
+            // Each agent has its own repository, whose approved run profile
+            // sets the memory of the sandbox (run profile spec 3.4).
+            repository: `example/${id}`,
             // The test has no egress proxy.
             maxNetwork: "none",
-            limits: { memoryMb, diskGb: 1 },
           },
         }),
   })
+}
 
 const big = agent("queue-big", 2048)
 const small = agent("queue-small", 512)
 const huge = agent("queue-huge", 4096)
 const asker = agent("queue-asker", 2048, true)
 const plain = agent("queue-plain", null)
+// Its repository gets a profile that fails its check.
+const checked = agent("queue-checked", 512)
 
-const agents: Agent[] = [big, small, huge, asker, plain]
+const agents: Agent[] = [big, small, huge, asker, plain, checked]
 const registry: Registry = {
   list: () => agents,
   agents: () => agents,
@@ -399,6 +411,7 @@ describe("the memory total of all sandboxes", () => {
           limit: "sandbox_memory",
           held: true,
           settings: [
+            { key: "limits.memoryMb", where: "repository", change: "lower" },
             { key: "SANDBOX_MEMORY_TOTAL_MB", where: "host", change: "raise" },
           ],
         },
@@ -429,6 +442,56 @@ describe("the memory total of all sandboxes", () => {
       await waitForState(asked, "succeeded")
       // The one sandbox of the first stream: the resume did not start over.
       expect(s.created).toEqual([asked, other])
+    } finally {
+      await s.executor.suspend()
+    }
+  })
+})
+
+describe("the run profile at the claim", () => {
+  // Bug: a read of the run profile that throws in the claim left the run
+  // queued with nothing that picks it up again.
+  test("a failed read of the profile holds a new run and checks it again", async () => {
+    let failing = true
+    const faulty = hookedDb(db, (text) => {
+      if (failing && text.includes("repository_profiles")) {
+        failing = false
+        throw new Error("Connection terminated unexpectedly")
+      }
+    })
+    const s = setup({}, faulty, {
+      // The wait before the recheck of a failed read.
+      budget: { planCeiling: 1, apiCreditMonthlyUsd: 100, retryMs: 10 },
+    })
+    try {
+      const run = await s.submit(small)
+      await s.release(run)
+      expect(failing).toBe(false)
+    } finally {
+      await s.executor.suspend()
+    }
+  })
+
+  // Bug: an approved profile that no longer passes its check (a schema
+  // change) left the run queued for good, or started it with other limits
+  // than the owner approved.
+  test("an approved profile that fails its check fails the run, and blocks no other run", async () => {
+    await db.query("UPDATE profiles SET profile = $1 WHERE repository = $2", [
+      '{ "version": 2 }',
+      "example/queue-checked",
+    ])
+    const s = setup()
+    try {
+      const broken = await s.submit(checked)
+      await waitForState(broken, "failed")
+      const later = await s.submit(small)
+      await s.release(later)
+
+      const failed = await getRun(db, broken)
+      expect(failed?.failureMessage).toContain(
+        "The approved run profile of example/queue-checked no longer passes its check, so the run must not start",
+      )
+      expect(s.created).toEqual([later])
     } finally {
       await s.executor.suspend()
     }

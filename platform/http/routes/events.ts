@@ -15,7 +15,9 @@ import {
   type RunRecord,
 } from "../../db/runs"
 import { threadOfRun } from "../../db/threads"
+import { runProfileOf } from "../../profile/run"
 import { subscribeMarkChanges } from "../../repo/marks"
+import { copySourceOf } from "../../runs/chain"
 import { subscribeThreadChanges } from "../../threads/changes"
 import {
   subscribeTicketChanges,
@@ -210,19 +212,53 @@ async function* readPages(
   }
 }
 
+// The limit of one command of a run with a sandbox. A failed read shows no
+// time bar: the bar is a help, and the stream must not fail for it.
+async function commandSecOf(
+  db: Db,
+  registry: Registry,
+  run: RunRecord,
+): Promise<number | undefined> {
+  const workspace = registry.getAgent(run.agentId)?.workspace
+  if (workspace === undefined) return undefined
+  return runProfileOf(db, run, workspace.repository, copySourceOf(run)).then(
+    (read) => read.profile.limits.commandSec,
+    () => undefined,
+  )
+}
+
 // What the current definition of the tool adds to a frame: the format of a
-// tool step, and the time limit of a call.
+// tool step, and the time limit of a call. The limit of one command of the
+// run comes from its run profile, or is undefined with no sandbox. A stream
+// that opens before the first start of the run reads the current profile of
+// the repository, so it reads the limit again at the first run.start: the
+// open of the workspace comes before it, and writes the profile of the run
+// to its row.
 function toolFields(
   registry: Registry,
-  agentId: string,
+  run: RunRecord,
+  commandSec: number | undefined,
+  readCommandSec: () => Promise<number | undefined>,
 ): (event: StoredEvent) => StoredEvent | ApiStepStart | ApiToolInput {
+  let reread = false
   return (event) => {
-    const agent = registry.getAgent(agentId)
+    const agent = registry.getAgent(run.agentId)
+    if (event.type === "run.start" && !reread) {
+      reread = true
+      void readCommandSec().then((sec) => {
+        if (sec !== undefined) commandSec = sec
+      })
+    }
     if (event.type === "step.start" && event.kind === "tool") {
       return { ...event, output: toolOutputFormat(agent, event.toolName) }
     }
     if (event.type === "tool.input") {
-      const limitSec = toolLimitSec(agent, event.toolName, event.input)
+      const limitSec = toolLimitSec(
+        agent,
+        event.toolName,
+        event.input,
+        commandSec,
+      )
       return limitSec === undefined ? event : { ...event, limitSec }
     }
     return event
@@ -418,7 +454,13 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
           throw new HttpError(404, "not_found", `No run with id "${id}".`)
         }
         const after = lastSeq(context)
-        const decorate = toolFields(deps.registry, found.agentId)
+        const readCommandSec = () => commandSecOf(deps.db, deps.registry, found)
+        const decorate = toolFields(
+          deps.registry,
+          found,
+          await readCommandSec(),
+          readCommandSec,
+        )
         const write = await openSession(runEventLog(deps, id), {
           after,
           decorate,

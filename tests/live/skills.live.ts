@@ -74,7 +74,7 @@ const agent = defineAgent({
   budget: { usdPerWeek: 5, atBudget: "ask" },
   triggers: [manual({ input: { label: "Message", required: true } })],
   tools: [],
-  workspace: { repository: REPOSITORY, limits: { commandSec: 120 } },
+  workspace: { repository: REPOSITORY },
   title: () => "Skills",
   limits: { maxTurns: 8, maxMinutes: 5, maxUsd: 0.5 },
   prompt: ({ input }) => String(input ?? ""),
