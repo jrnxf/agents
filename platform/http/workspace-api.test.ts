@@ -42,7 +42,7 @@ const GIB = 1024 ** 3
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
   PUBLIC_ORIGIN: "https://agents.example.com",
-  SANDBOX_MEMORY_TOTAL_MB: "5120",
+  SANDBOX_MEMORY_TOTAL_MB: "10240",
   SANDBOX_KEEP_DAYS: "3",
 })
 
@@ -254,10 +254,10 @@ test("GET /api/machine returns the sandboxes against the memory total", async ()
   const { sandboxes } = await get<MachineResponse>("/api/machine")
   expect(sandboxes).toMatchObject({
     live: [],
-    memoryTotalMb: 5120,
-    // 5120 MB hold two sandboxes of 2048 MB, not two and a half.
+    memoryTotalMb: 10240,
+    // 10240 MB hold two sandboxes of 4096 MB, not two and a half.
     fits: 2,
-    memoryMb: { min: 2048, max: 2048 },
+    memoryMb: { min: 4096, max: 4096 },
   })
   expect(sandboxes?.disk).toEqual({
     usedBytes: expect.any(Number),

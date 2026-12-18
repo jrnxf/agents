@@ -1,6 +1,6 @@
 // The bug: an edit of the run profile of this repository breaks a rule of
 // the loader, so the approval page refuses it, and each run on jrnxf/agents
-// falls back to the 2048 MB defaults, no Postgres and no check.
+// falls back to the platform defaults, no Postgres and no check.
 
 import { expect, test } from "bun:test"
 import { join } from "node:path"
