@@ -35,7 +35,11 @@ export { createPrOpenTool, findClosingKeyword, prLimits, prOpen } from "./pr"
 export {
   createRepoChecksTool,
   createRepoFetchRefTool,
+  createRepoIssueTool,
   createRepoJobLogTool,
+  createRepoPullRequestCommentsTool,
+  createRepoPullRequestDiffTool,
+  createRepoPullRequestsTool,
   createRepoPullRequestTool,
   createRepositoriesTool,
   githubRepositories,
