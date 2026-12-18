@@ -562,18 +562,29 @@ const fakeIcon = new TextEncoder().encode(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0f766e"/><circle cx="16" cy="16" r="8" fill="none" stroke="#ccfbf1" stroke-width="4"/></svg>',
 )
 
-/** The contents API of GitHub, for the lookup of the repository marks. */
+/** The tree and contents APIs of GitHub, for the repository marks. */
 const fakeIcons: Pick<GitHubClient, "request"> = {
   request: async (repo, path) =>
-    repo.toLowerCase() === seedRepository &&
-    path === "contents/public/favicon.svg"
-      ? Response.json({
-          type: "file",
-          encoding: "base64",
-          size: fakeIcon.byteLength,
-          content: Buffer.from(fakeIcon).toString("base64"),
-        })
-      : Response.json({ message: "Not Found" }, { status: 404 }),
+    repo.toLowerCase() !== seedRepository
+      ? Response.json({ message: "Not Found" }, { status: 404 })
+      : path === "git/trees/HEAD?recursive=1"
+        ? Response.json({
+            tree: [
+              {
+                type: "blob",
+                path: "public/favicon.svg",
+                size: fakeIcon.byteLength,
+              },
+            ],
+          })
+        : path === "contents/public/favicon.svg"
+          ? Response.json({
+              type: "file",
+              encoding: "base64",
+              size: fakeIcon.byteLength,
+              content: Buffer.from(fakeIcon).toString("base64"),
+            })
+          : Response.json({ message: "Not Found" }, { status: 404 }),
 }
 
 /** The invented repository of the seeded ticket list. */
