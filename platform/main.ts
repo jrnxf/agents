@@ -232,6 +232,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       db,
       mirrors,
       poolMb: config.sandbox.memoryTotalMb,
+      images: profileImages,
       log,
     })
     // One store for the service, so its count of the bytes in flight sees
@@ -295,6 +296,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       log,
       sandbox,
       egress,
+      profileImages,
       modelProxy,
       mirrors,
       attachments,

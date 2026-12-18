@@ -81,6 +81,7 @@ import {
 import { ToolError } from "../define"
 import { defaultImage } from "../define/agent"
 import { modelProxyRun, type ModelProxy } from "../model-proxy"
+import { ProfileImageError, type ProfileImages } from "../profile/image"
 import { PROFILE_FILE_MAX_BYTES, readProfile } from "../profile/load"
 import {
   profileNotice,
@@ -379,6 +380,11 @@ export type WorkspaceDeps = {
    * event.
    */
   streamLine?: (runId: string, line: SandboxEvent) => void
+  /**
+   * The images of the run profiles (run profile spec 3.6). With none, a run
+   * whose approved profile has an image file fails at its start.
+   */
+  profileImages?: Pick<ProfileImages, "ensure">
 }
 
 type RunRef = { id: string; agentId: string }
@@ -557,6 +563,60 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     })
   }
 
+  // The image of a run (run profile spec 3.6): the image of its profile
+  // when the profile has an image file, else the image of the agent. The
+  // image file builds on the base image, so an agent with an image of its
+  // own keeps it. A build at the start writes one line into the transcript.
+  // A failed build fails the start, with the end of the build output.
+  async function runImage(
+    run: RunRef,
+    repository: string,
+    agentImage: string,
+    profile: RunProfile,
+  ): Promise<string> {
+    const { hash, containerfile } = profile
+    if (hash === null || containerfile === null) return agentImage
+    if (agentImage !== defaultImage) {
+      log(
+        `The run ${run.id} keeps the image ${agentImage} of its agent: the image file of the run profile of ${repository} builds on ${defaultImage}.`,
+      )
+      return agentImage
+    }
+    const images = deps.profileImages
+    if (images === undefined) {
+      throw new Error(
+        `The run profile of ${repository} has an image file, and the service has no image builder, so the run cannot start.`,
+      )
+    }
+    let line: Promise<void> | undefined
+    const result = await images.ensure(
+      { repository, hash, containerfile },
+      {
+        onBuild: () => {
+          line = quietly(
+            `The image build line of the run ${run.id}`,
+            async () => {
+              const events = await appendServiceEvents(db, run.id, [
+                { type: "sandbox.profile", notice: "building" },
+              ])
+              for (const event of events) deps.onEvent?.(run, event)
+            },
+          )
+        },
+      },
+    )
+    await line
+    if (result.ok) {
+      if (result.how === "built") {
+        log(
+          `The run ${run.id} built the image ${result.image} of ${repository}.`,
+        )
+      }
+      return result.image
+    }
+    throw new ProfileImageError(result.reason, result.output.trim())
+  }
+
   async function closeModel(runId: string) {
     if (modelProxy === undefined) return
     await quietly(
@@ -706,6 +766,12 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         )
       }
       await writeState({ id: run.id, agentId: agent.id }, "starting")
+      const image = await runImage(
+        { id: run.id, agentId: agent.id },
+        repository,
+        workspace.image,
+        profile,
+      )
       // The proxy first: the container mounts the folder of its socket.
       // Level none removes a proxy of an earlier start, so the sandbox has
       // no network.
@@ -789,7 +855,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // model would take for the work of the failed run. It goes, and the
         // copy starts again.
         if (known !== null) await sandbox.remove(run.id)
-        await copyVolume(sandbox, copyFrom, run, workspace.image)
+        await copyVolume(sandbox, copyFrom, run, image)
         // Before the mark: a done copy proves its pin, and the lease of the
         // source ends at the mark (source-lease.ts).
         if (row.baseCommit !== null) {
@@ -819,7 +885,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       let newVolume = fresh
       const { memoryMb, cpus, pids, diskGb } = limits
       const spec: SandboxSpec = {
-        image: workspace.image,
+        image,
         limits: { memoryMb, cpus, pids, diskMb: diskGb * 1024 },
         ...(way === undefined ? {} : { egress: way }),
         ...(model === undefined
@@ -863,7 +929,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
         // kill comes before the check: the proxy is open again, and a check
         // that fails must not leave the old one with it.
         if (started) await sandbox.kill(run.id)
-        await checkClaude(sandbox, run.id, workspace.image)
+        await checkClaude(sandbox, run.id, image)
       }
       const bound = bindSandbox(sandbox, run.id, limits.commandSec)
       bound.network = network

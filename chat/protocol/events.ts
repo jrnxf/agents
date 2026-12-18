@@ -486,11 +486,12 @@ export type SandboxNetworkEvent = {
  * so the run gets the platform defaults. `waiting`: the default branch has a
  * profile with no approval, so the run gets the defaults. `changed`: the
  * default branch holds other content than the approved profile, which the
- * run gets. The service writes it from the host, as `sandbox`.
+ * run gets. `building`: the start builds the image of the profile (3.6),
+ * at any start. The service writes it from the host, as `sandbox`.
  */
 export type SandboxProfileEvent = {
   type: "sandbox.profile"
-  notice: "none" | "waiting" | "changed"
+  notice: "none" | "waiting" | "changed" | "building"
 }
 
 /**

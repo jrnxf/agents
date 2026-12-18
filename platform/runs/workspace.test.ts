@@ -50,6 +50,7 @@ import { approveLimits } from "@/platform/testing/profile"
 import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
 
 import type { PickModel } from "../model-pick/router"
+import type { ProfileImages } from "../profile/image"
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"
 import type { Runner } from "../runtime/runner"
@@ -203,6 +204,13 @@ const profiled = defineAgent({
   tools: [readNote],
   limits: { maxTurns: 4 },
 })
+const imaged = defineAgent({
+  ...base,
+  id: "ws-imaged",
+  workspace: { ...workspace, repository: "example/imaged" },
+  tools: [readNote],
+  limits: { maxTurns: 4 },
+})
 const bare = defineAgent({
   ...base,
   id: "ws-bare",
@@ -224,6 +232,7 @@ const pinner = defineAgent({
 const agents: Agent[] = [
   pinner,
   profiled,
+  imaged,
   bare,
   picker,
   reader,
@@ -248,6 +257,7 @@ const recordings = (agent: Agent) => {
     case "ws-reader":
     case "ws-opener":
     case "ws-profiled":
+    case "ws-imaged":
     case "ws-bare":
       return { start: "echo-read" }
     case "ws-linker":
@@ -325,6 +335,7 @@ function setup(
     delayMs?: number
     sandbox?: Sandbox
     mirrors?: Mirrors
+    profileImages?: Pick<ProfileImages, "ensure">
     pickModel?: PickModel
     /** Each stream of the runner, with the model of its run. */
     streams?: { kind: "start" | "resume"; model: string | undefined }[]
@@ -343,6 +354,9 @@ function setup(
     sandbox: options.sandbox ?? spy.sandbox,
     egress: egress.egress,
     mirrors: options.mirrors ?? mirror.mirrors,
+    ...(options.profileImages === undefined
+      ? {}
+      : { profileImages: options.profileImages }),
     ...(options.pickModel === undefined
       ? {}
       : { pickModel: options.pickModel }),
@@ -620,6 +634,49 @@ describe("the run profile of a run", () => {
     expect((await getWorkspace(db, run.id))?.profileHash).toBe(hash)
     // The default branch holds the approved profile: no line.
     expect(await profileLines(run.id)).toEqual([])
+  })
+
+  // Bug: a run of a repository whose approved profile has an image file
+  // starts from the base image, so the tools of the image are missing; or a
+  // failed build starts it anyway.
+  test("a run starts from the image of its profile, and a failed build fails its start", async () => {
+    const containerfile = "ARG AGENTS_BASE\nFROM ${AGENTS_BASE}\nRUN true\n"
+    const hash = await approveLimits(db, "example/imaged", {}, containerfile)
+    const asked: unknown[] = []
+    let build: "ok" | "fails" = "ok"
+    const profileImages: Pick<ProfileImages, "ensure"> = {
+      ensure: async (profile, options) => {
+        asked.push(profile)
+        options?.onBuild?.()
+        return build === "ok"
+          ? { ok: true, image: "localhost/agents-profile:0123", how: "built" }
+          : {
+              ok: false,
+              reason: "The image of the profile did not build: exit 1.",
+              output: "E: Unable to locate package nope",
+            }
+      },
+    }
+    const spy = spySpecs()
+    const { executor } = setup({ sandbox: spy.sandbox, profileImages })
+
+    const run = await finished(executor, "ws-imaged")
+
+    expect(run.failureMessage).toBeNull()
+    expect(run.state).toBe("succeeded")
+    expect(asked).toEqual([
+      { repository: "example/imaged", hash, containerfile },
+    ])
+    expect(spy.specs.get(run.id)?.image).toBe("localhost/agents-profile:0123")
+    expect(await profileLines(run.id)).toContain("building")
+
+    build = "fails"
+    const failed = await finished(executor, "ws-imaged")
+
+    expect(failed.state).toBe("failed")
+    expect(spy.specs.has(failed.id)).toBe(false)
+    expect(failed.failureKind).toBe("start")
+    expect(failed.failureDetail).toBe("E: Unable to locate package nope")
   })
 
   // Bug: a run of a repository with no profile does not start, or starts

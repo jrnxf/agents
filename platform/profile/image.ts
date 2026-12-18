@@ -184,12 +184,38 @@ export type ProfileSweep = {
   failed: { tag: string; error: string }[]
 }
 
+/**
+ * A run start that its profile image failed (3.6). `output` holds the last
+ * lines of the build output, for the detail of the failure.
+ */
+export class ProfileImageError extends Error {
+  override name = "ProfileImageError"
+  constructor(
+    message: string,
+    readonly output: string,
+  ) {
+    super(message)
+  }
+}
+
+/** What a caller of `ensure` hears while it waits. */
+export type EnsureOptions = {
+  /**
+   * Called once when the image is missing and a build starts, or has
+   * started for another call. A run start writes its transcript step then.
+   */
+  onBuild?: () => void
+}
+
 export type ProfileImages = {
   /**
    * The image of a profile: the base when it has no image file, else its
    * tag, built when it is missing. Two calls for one tag share one build.
    */
-  ensure(profile: ProfileImageSource): Promise<ProfileImageResult>
+  ensure(
+    profile: ProfileImageSource,
+    options?: EnsureOptions,
+  ): Promise<ProfileImageResult>
   /**
    * Removes each profile image of this instance whose build key is not in
    * use. `hashesInUse` gives the profile hashes that runs use or will use.
@@ -205,7 +231,15 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
   // The time of the last `ensure` that gave each tag. The sweep keeps a tag
   // for ENSURE_GRACE_MS after it.
   const ensured = new Map<string, number>()
+  // The tags whose build has started, and the callers that wait to hear
+  // that a build starts.
+  const building = new Set<string>()
+  const waitingFor = new Map<string, (() => void)[]>()
   const now = () => (deps.now ?? Date.now)()
+
+  function waitFor(tag: string, onBuild: () => void) {
+    waitingFor.set(tag, [...(waitingFor.get(tag) ?? []), onBuild])
+  }
 
   async function fits(image: string): Promise<string | undefined> {
     const labels = await deps.readLabels(image)
@@ -233,6 +267,9 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
       }
     }
 
+    building.add(tag)
+    for (const onBuild of waitingFor.get(tag) ?? []) onBuild()
+    waitingFor.delete(tag)
     const { exitCode, output } = await deps.build({
       tag,
       containerfile: profile.containerfile,
@@ -265,7 +302,7 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
   }
 
   return {
-    async ensure(profile) {
+    async ensure(profile, options = {}) {
       const { containerfile } = profile
       if (containerfile === null) {
         return { ok: true, image: defaultImage, how: "base" }
@@ -291,8 +328,18 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
       const tag = profileImageTag(
         profileBuildKey(profile.hash, baseImageId, deps.instance),
       )
+      const { onBuild } = options
       const running = inFlight.get(tag)
-      if (running !== undefined) return running
+      if (running !== undefined) {
+        // A build that has started tells this caller now. One that still
+        // reads the labels tells it when the build starts.
+        if (onBuild !== undefined) {
+          if (building.has(tag)) onBuild()
+          else waitFor(tag, onBuild)
+        }
+        return running
+      }
+      if (onBuild !== undefined) waitFor(tag, onBuild)
       const work = build({ ...profile, containerfile }, tag, baseImageId)
         .catch((error: unknown): ProfileImageResult => ({
           ok: false,
@@ -303,7 +350,11 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
           if (result.ok) ensured.set(tag, now())
           return result
         })
-        .finally(() => inFlight.delete(tag))
+        .finally(() => {
+          inFlight.delete(tag)
+          building.delete(tag)
+          waitingFor.delete(tag)
+        })
       inFlight.set(tag, work)
       return work
     },

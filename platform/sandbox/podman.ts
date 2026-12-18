@@ -763,9 +763,16 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
         Mounts?:
           | { Name?: string; Source?: string; Destination?: string }[]
           | null
+        ImageName?: string
         Config?: { Cmd?: string[] | null }
         HostConfig?: { CgroupParent?: string }
       }[]
+      // A run whose profile got an image file since its last start gets a
+      // container from the new image (run profile spec 3.6). Podman names a
+      // local image with `localhost/` in front.
+      if (localImage(container?.ImageName ?? "") !== localImage(spec.image)) {
+        return false
+      }
       // A container from before the pool sits outside it, and a start does
       // not move it.
       if (container?.HostConfig?.CgroupParent !== poolSlice(instance)) {
@@ -1288,4 +1295,13 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
       return entries
     },
   }
+}
+
+/** An image name as Podman stores a local one, with `localhost/` in front. */
+function localImage(name: string): string {
+  const first = name.split("/")[0] ?? ""
+  const registry =
+    name.includes("/") &&
+    (first === "localhost" || first.includes(".") || first.includes(":"))
+  return registry ? name : `localhost/${name}`
 }

@@ -23,6 +23,11 @@ export type RunProfile = {
   check: readonly CheckStep[]
   /** The paths that the check depends on (`checkFiles`). */
   checkFiles: readonly string[]
+  /**
+   * The approved image file (`.agents/Containerfile`), or null: the run then
+   * starts from the base image (3.1, 3.6).
+   */
+  containerfile: string | null
 }
 
 /** A run on a repository with no approved profile. */
@@ -31,6 +36,7 @@ export const defaultRunProfile: RunProfile = Object.freeze({
   limits: defaultLimits,
   check: Object.freeze([]),
   checkFiles: Object.freeze([]),
+  containerfile: null,
 })
 
 /**
@@ -61,6 +67,7 @@ export function profileOfFiles(
     limits: profileLimits(read.profile),
     check: read.profile.check ?? [],
     checkFiles: read.profile.checkFiles ?? [],
+    containerfile: files.containerfile,
   }
 }
 

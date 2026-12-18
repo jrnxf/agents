@@ -212,7 +212,7 @@ export type RunNetworkChange = {
 
 /** What a new run says about the run profile of its repository. */
 export type RunProfileNotice = {
-  notice: "none" | "waiting" | "changed"
+  notice: "none" | "waiting" | "changed" | "building"
   afterStep: number | null
 }
 
