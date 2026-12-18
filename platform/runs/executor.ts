@@ -141,6 +141,7 @@ import {
   type ModelProxy,
   type ModelProxyEnd,
 } from "../model-proxy"
+import { ProfileImageError, type ProfileImages } from "../profile/image"
 import { RunProfileError, runProfileOf, type RunProfile } from "../profile/run"
 import { reminderNoteOf } from "../reminders/note"
 import { createRunReminders } from "../reminders/run-reminders"
@@ -688,6 +689,11 @@ export type ExecutorDeps = {
   /** The egress proxies of those sandboxes (M4 6.8). */
   egress?: Egress
   /**
+   * The images of the run profiles (run profile spec 3.6). With none, a run
+   * whose approved profile has an image file fails at its start.
+   */
+  profileImages?: Pick<ProfileImages, "ensure">
+  /**
    * The model proxy of the runs whose `claude` runs in their sandbox (M4
    * 6.11). With none, an agent with a workspace keeps its `claude` on the
    * host.
@@ -1010,6 +1016,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
     modelProxy: deps.modelProxy,
     onEvent: (run, event) => notifyEvent(run, event),
     streamLine,
+    ...(deps.profileImages === undefined
+      ? {}
+      : { profileImages: deps.profileImages }),
   })
   // Writes a line of the service into the stream of a live run.
   function streamLine(runId: string, line: ServiceLineEvent): void {
@@ -2779,7 +2788,15 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           run,
           `The workspace could not start: ${describeError(error)}`,
           null,
-          { kind: "start", facts: { layer: "sandbox" } },
+          {
+            kind: "start",
+            facts: { layer: "sandbox" },
+            // The end of a failed build of the profile image (run profile
+            // spec 3.6).
+            ...(error instanceof ProfileImageError && error.output !== ""
+              ? { detail: error.output }
+              : {}),
+          },
         )
         return
       } finally {

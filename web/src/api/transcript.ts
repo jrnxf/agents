@@ -77,6 +77,7 @@ const profileNoticeText = {
   none: "No run profile: platform defaults",
   waiting: "The profile waits for approval",
   changed: "The profile changed and waits for approval",
+  building: "Building the image of the profile",
 } as const
 
 /** The run row has its end. */

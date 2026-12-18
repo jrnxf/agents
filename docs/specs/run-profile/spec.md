@@ -167,7 +167,9 @@ The service builds the image of a profile when the owner approves it, and again 
 - The tag is `agents-profile:<first 16 characters of the build key>`. The repository name is not in the tag: an image name must be lower case, and a repository name may hold upper case or start with a dot. The build key is the SHA-256 of the profile hash and the image id of the base.
 - The build runs rootless Podman on the host, like `agents sandbox build`, with the empty context of 3.1.
 - The build has the network of Podman by default. It needs it to download packages. The runs never get it: a run keeps the network level of its repository (M4 6.15). The `RUN` lines are approved content, so the build runs only text that the owner read.
-- A build at the start of a run shows a "Building the image of the profile" step in the transcript. A failed build fails the run with kind `start`, with the last lines of the build output and a **Build again** button on the repository page.
+- A build at the start of a run shows a "Building the image of the profile" step in the transcript. A failed build fails the run with kind `start`, with the last lines of the build output as the detail of the failure. The **Build again** button is not built: a retry of the run builds again.
+- The profile image replaces only the base image. An agent with an image of its own keeps it, and the service logs that the image file does not apply.
+- Before pre.35 (2026-12-18) the service built no profile image at an approval or a run start, and every run started from the base image.
 - A deploy that changes the base image (a new SDK, a change of `sandbox/`) changes the build key of every profile. The next run of each repository builds its image. For this repository that costs 15 s (fact "Postgres layer"). `agents sandbox ensure` gets a flag `--profiles` that builds every approved profile, for a deploy that wants no wait at the next start.
 - The sweeper removes a profile image that no live or kept workspace uses and that is not the image of the current build key. One profile image on the host costs about 313 MB over the base for this repository. No data for other repositories.
 

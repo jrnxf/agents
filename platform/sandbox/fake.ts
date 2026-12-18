@@ -270,6 +270,7 @@ export function createFakeSandbox(
       const run = runs.get(runId)
       if (run === undefined || run.container === "removed") return false
       return (
+        run.spec.image === spec.image &&
         run.spec.model?.socketDir === spec.model?.socketDir &&
         run.spec.egress?.socketDir === spec.egress?.socketDir &&
         (run.spec.skills === true) === (spec.skills === true)

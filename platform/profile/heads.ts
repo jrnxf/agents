@@ -34,6 +34,7 @@ import {
   checkProfileFiles,
   PROFILE_FILE_MAX_BYTES,
   readProfile,
+  type ProfileFiles,
   type ProfileRead,
 } from "./load"
 import { profileLimits, type RunProfile } from "./schema"
@@ -44,6 +45,7 @@ import type {
   RepositoryProfileResponse,
 } from "../http/api-types"
 import type { Mirrors } from "../repo/mirror"
+import type { ProfileImages } from "./image"
 
 /** Why the service refused an approval. */
 export class ProfileApprovalError extends Error {
@@ -129,9 +131,40 @@ export function createProfileHeads(deps: {
   mirrors: Pick<Mirrors, "head" | "files">
   /** SANDBOX_MEMORY_TOTAL_MB. */
   poolMb: number
+  /**
+   * The profile images (3.6). With them, an approval starts the build of
+   * the image, so the next run need not wait for it.
+   */
+  images?: Pick<ProfileImages, "ensure">
   log?: (message: string) => void
 }): ProfileHeads {
-  const { db, mirrors, poolMb, log = () => undefined } = deps
+  const { db, mirrors, poolMb, images, log = () => undefined } = deps
+
+  // The build at an approval (3.6). The owner does not wait for it: a run
+  // that starts during the build waits for the same build, and a failed
+  // build is built again at the next run start, which shows the failure.
+  function buildImage(repository: string, hash: string, files: ProfileFiles) {
+    if (images === undefined || files.containerfile === null) return
+    const { containerfile } = files
+    void images.ensure({ repository, hash, containerfile }).then(
+      (result) => {
+        if (result.ok) {
+          log(
+            `The image ${result.image} of the run profile ${hash} of ${repository} is ready (${result.how}).`,
+          )
+        } else {
+          log(
+            `The image of the run profile ${hash} of ${repository} did not build at its approval: ${result.reason}`,
+          )
+        }
+      },
+      (error: unknown) => {
+        log(
+          `The image of the run profile ${hash} of ${repository} did not build at its approval: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      },
+    )
+  }
 
   // The profile at one commit, with the pool check. A file that the mirror
   // does not read (a link, a folder, a file over the limit) makes the
@@ -300,6 +333,7 @@ export function createProfileHeads(deps: {
       // The head is the same, but it no longer waits.
       publishProfileChange()
       log(`The owner approved the run profile ${hash} of ${repository}.`)
+      buildImage(repository, hash, read.files)
       return viewOf(repository, commit, read)
     },
 

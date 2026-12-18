@@ -11,11 +11,12 @@ export async function approveLimits(
   db: Db,
   repository: string,
   limits: Partial<WorkspaceLimits>,
+  containerfile: string | null = null,
 ): Promise<string> {
   const files: ProfileFiles = {
     fileName: "profile.jsonc",
     profile: JSON.stringify({ version: 1, limits }),
-    containerfile: null,
+    containerfile,
   }
   const hash = profileHash(files)
   await approveProfile(db, { repository, hash, files, approvedBy: "owner" })
