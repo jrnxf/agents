@@ -4,6 +4,13 @@ import { expect, test, type Page } from "@playwright/test"
 const baseURL = process.env.E2E_BASE_URL
 test.use({ baseURL })
 
+// The old links of the routes that desktop shell spec 5.15 moved, and the
+// route where each one lands.
+const moved: Record<string, string> = {
+  "/overview": "/agents",
+  "/machine": "/machines",
+}
+
 // The bug: a loader or a screen gets a new API read, and the list of
 // platform/http/page-reads.ts does not. The page then waits for that read
 // after the script on a slow network, and shows its skeleton again. A URL
@@ -31,7 +38,7 @@ test("a cold load of each page reads only what its Link header names", async ({
 
   const paths = [
     "/",
-    "/overview",
+    "/agents",
     "/runs",
     `/runs/${run.id}`,
     `/threads/${run.id}`,
@@ -39,11 +46,14 @@ test("a cold load of each page reads only what its Link header names", async ({
     "/tickets",
     "/schedule",
     "/usage",
-    "/machine",
+    "/machines",
+    "/repositories",
     "/known-issues",
     "/settings",
+    ...Object.keys(moved),
   ]
   const unnamed: Record<string, string[]> = {}
+  const landed: Record<string, string> = {}
   for (const path of paths) {
     // A new context has an empty cache, as a first load has.
     const context = await browser.newContext()
@@ -51,10 +61,13 @@ test("a cold load of each page reads only what its Link header names", async ({
     const { reads, named } = await coldLoad(page, path)
     const extra = [...new Set(reads)].filter((url) => !named.includes(url))
     if (extra.length > 0) unnamed[path] = extra
+    if (path in moved) landed[path] = new URL(page.url()).pathname
     await context.close()
   }
   // Each page with a read that its header does not name.
   expect(unnamed).toEqual({})
+  // Bug: an old link to a moved route breaks (desktop shell spec 5.15).
+  expect(landed).toEqual(moved)
 })
 
 // An API read. The event streams stay open and are no data of the first

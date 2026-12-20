@@ -7,7 +7,11 @@ import { queryOptions, type QueryClient } from "@tanstack/react-query"
 
 import { makeProtocolClient, type ProtocolClient } from "./protocol-client"
 
+/** One request to the source of the page, as the runner server answers it. */
+export type SourceFetch = (request: Request) => Promise<Response>
+
 let loading: Promise<ProtocolClient | null> | null = null
+let sourceFetch: SourceFetch | null = null
 
 async function load(): Promise<ProtocolClient | null> {
   // Vite makes this false in a production build, so the import and the fake
@@ -17,7 +21,8 @@ async function load(): Promise<ProtocolClient | null> {
     const source = createFakeSource()
     // A dev check writes entries and states through it, from the console.
     Object.assign(globalThis, { fakeThreadSource: source })
-    return makeProtocolClient((request) => source.fetch(request))
+    sourceFetch = (request) => source.fetch(request)
+    return makeProtocolClient(sourceFetch)
   }
   return null
 }
@@ -26,6 +31,16 @@ async function load(): Promise<ProtocolClient | null> {
 export function protocolClient(): Promise<ProtocolClient | null> {
   loading ??= load()
   return loading
+}
+
+/**
+ * The fetch of the protocol source of the page, or null with none. The
+ * thread list reads the same source through it, so the sidebar and the
+ * thread view show one runner.
+ */
+export async function protocolSourceFetch(): Promise<SourceFetch | null> {
+  await protocolClient()
+  return sourceFetch
 }
 
 /** The source and its id, for the place pill ("This Mac"). */
