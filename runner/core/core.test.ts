@@ -407,9 +407,17 @@ describe("the thread host", () => {
     const fake = fakeProcesses()
     const h = harness({ processes: fake.table })
     const sinks: DriverSink[] = []
+    const turns: string[] = []
     h.make = ({ sink }) => {
       sinks.push(sink)
-      const made = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      const seen: DriverSink = {
+        ...sink,
+        ended: (turn, outcome) => {
+          turns.push(turn)
+          sink.ended(turn, outcome)
+        },
+      }
+      const made = makeFakeDriver({ sink: seen, script: (r) => h.script(r) })
       h.drivers.push(made)
       return made
     }
@@ -420,8 +428,36 @@ describe("the thread host", () => {
     await waitFor(() => runner.state(h.thread)?.state === "idle", "the end")
 
     fake.alive.set(4242, 1_000)
-    sinks[0]?.process(4242)
+    sinks[0]?.process(turns[0] ?? "", 4242)
     await waitFor(() => fake.ended.includes(4242), "the end of the process")
+  })
+
+  // Bug: each turn of Claude Code failed at once with SIGKILL. The query
+  // spawns its process before the queue records the turn, and the host
+  // read the turn from the queue, found none, and ended the process.
+  test("a process that starts before the queue records its turn stays", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.make = ({ sink }) => {
+      const made = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(made)
+      return {
+        ...made,
+        async start(turn, message) {
+          sink.process(turn, 4242)
+          return made.start(turn, message)
+        },
+      }
+    }
+    fake.alive.set(4242, 1_000)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await settle(h)
+    expect(fake.ended).toEqual([])
+
+    driver(h).release()
+    await waitFor(() => fake.ended.includes(4242), "the end with its turn")
   })
 
   test("a queued draft with attachments jams the thread", async () => {

@@ -140,7 +140,7 @@ export function makeFakeDriver(options: {
           sink.saved(step.data)
           break
         case "process":
-          sink.process(step.pid)
+          sink.process(turn.id, step.pid)
           break
         case "approval":
           await Promise.race([

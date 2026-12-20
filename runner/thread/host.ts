@@ -366,11 +366,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         )
       })
     },
-    process(pid) {
+    process(turn, pid) {
       if (closed) return
-      // The turn that runs at the call, not when the job runs: the turn can
-      // end in between, and the next one has a process of its own.
-      const turn = queue.turn()
+      // The driver names the turn. `queue.turn()` is still null while the
+      // first query of a turn spawns its process: the queue records the
+      // turn only when `start` resolves, so the host ended each new Claude
+      // Code process at once.
       void serial(() => keepProcess(pid, turn)).catch(() => undefined)
     },
   }
@@ -671,12 +672,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (approval) approval.reply = reply
   }
 
-  async function keepProcess(pid: number, turn: string | null) {
+  async function keepProcess(pid: number, turn: string) {
     const startedAt = await processes.startedAt(pid)
     if (startedAt === null) return
     const process = { group: pid, startedAt }
     // The end of its turn did not see it, so it ends now.
-    if (turn === null || facts.ended.has(turn)) {
+    if (facts.ended.has(turn)) {
       await endIfSame(processes, process, { until: Date.now() }).catch(
         () => false,
       )

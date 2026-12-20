@@ -339,7 +339,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       spawnClaudeCodeProcess: spawnInGroup(
         (group) => {
           turn.groups.push(group)
-          sink.process(group.pgid)
+          sink.process(turn.id, group.pgid)
         },
         config.records === undefined ? {} : { records: config.records },
       ),
