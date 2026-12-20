@@ -1,0 +1,458 @@
+// The tests of the server on the Unix socket (runner issue 08). Each test
+// starts the core with the fake driver in a folder of its own, serves it on
+// a socket there, and talks to it with `fetch` and `unix`, as the app does.
+import { firstGap, type Command } from "@jrnxf/agents/chat/protocol"
+import { afterEach, describe, expect, test } from "bun:test"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { startRunner, type Runner } from "../core/core"
+import {
+  makeFakeDriver,
+  stoppedResult,
+  type FakeDriver,
+  type FakeTurn,
+} from "../drivers/fake"
+import { SOCKET_FILE, startServer, type RunnerServer } from "./server"
+
+const done = {
+  ...stoppedResult,
+  status: "success",
+  subtype: "success",
+} as const
+
+/** A turn that starts, may stand still, then ends. */
+function turn(hold: boolean): FakeTurn {
+  return {
+    steps: [
+      {
+        kind: "event",
+        event: {
+          type: "run.start",
+          model: "m",
+          tools: [],
+          sessionId: "sess-1",
+          resumed: false,
+        },
+      },
+      ...(hold ? [{ kind: "hold" as const }] : []),
+      { kind: "saved", data: { sessionId: "sess-1" } },
+    ],
+    result: done,
+  }
+}
+
+const cleanups: (() => void | Promise<void>)[] = []
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).toReversed()) await cleanup()
+})
+
+function tempFolder(): string {
+  const folder = mkdtempSync(join(tmpdir(), "runner-server-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  return folder
+}
+
+type Harness = {
+  folder: string
+  core: Runner
+  server: RunnerServer
+  drivers: FakeDriver[]
+  /** Each new turn stands still at a `hold` step when true. */
+  hold: boolean
+  get(path: string, init?: RequestInit): Promise<Response>
+  post(path: string, body: unknown): Promise<Response>
+}
+
+function harness(options: { wrap?: (core: Runner) => Runner } = {}): Harness {
+  const folder = tempFolder()
+  const drivers: FakeDriver[] = []
+  const h = { folder, drivers, hold: false } as Harness
+  const core = startRunner({
+    folder,
+    makeDriver: ({ sink }) => {
+      const fake = makeFakeDriver({ sink, script: () => turn(h.hold) })
+      drivers.push(fake)
+      return fake
+    },
+    keepAwake: { setTurns() {}, stop() {} },
+  })
+  cleanups.push(() => core.stop())
+  h.core = core
+  h.server = startServer({
+    folder,
+    core: options.wrap ? options.wrap(core) : core,
+    name: "test mac",
+  })
+  cleanups.push(() => h.server.stop())
+  const unix = h.server.path
+  h.get = (path, init = {}) =>
+    fetch(`http://runner${path}`, { ...init, unix } as RequestInit)
+  h.post = (path, body) =>
+    fetch(`http://runner${path}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json" },
+      unix,
+    } as RequestInit)
+  return h
+}
+
+function create(thread: string, text: string): Command {
+  return {
+    id: crypto.randomUUID(),
+    thread,
+    type: "thread.create",
+    runner: "mac-1",
+    place: {},
+    provider: "fake",
+    model: "m",
+    permissionMode: "ask",
+    message: { id: crypto.randomUUID(), text },
+  }
+}
+
+function send(thread: string, text: string): Command {
+  return {
+    id: crypto.randomUUID(),
+    thread,
+    type: "message.send",
+    draft: { id: crypto.randomUUID(), text },
+    how: "auto",
+  }
+}
+
+type Message = {
+  name: string
+  id: string | null
+  data: { type: string; seq?: number }
+}
+
+/** The SSE messages of a body, as they come. */
+async function* messages(response: Response): AsyncGenerator<Message> {
+  if (response.body === null) return
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ""
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) return
+      buffer += chunk.value
+      for (
+        let cut = buffer.indexOf("\n\n");
+        cut !== -1;
+        cut = buffer.indexOf("\n\n")
+      ) {
+        const text = buffer.slice(0, cut)
+        buffer = buffer.slice(cut + 2)
+        let name = "message"
+        let id: string | null = null
+        let data = ""
+        for (const line of text.split("\n")) {
+          if (line.startsWith("event: ")) name = line.slice(7)
+          else if (line.startsWith("id: ")) id = line.slice(4)
+          else if (line.startsWith("data: ")) data += line.slice(6)
+        }
+        yield { name, id, data: JSON.parse(data) as Message["data"] }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined)
+  }
+}
+
+/** Reads messages until `stop` holds for one, and gives them all. */
+async function readUntil(
+  stream: AsyncGenerator<Message>,
+  stop: (message: Message) => boolean,
+): Promise<Message[]> {
+  const read: Message[] = []
+  // `next()`, not `for await`: a break would close the stream.
+  for (
+    let next = await stream.next();
+    next.done !== true;
+    next = await stream.next()
+  ) {
+    read.push(next.value)
+    if (stop(next.value)) return read
+  }
+  throw new Error(
+    `The stream ended after ${read.map((m) => m.name).join(", ")}.`,
+  )
+}
+
+async function waitFor(check: () => boolean, what: string) {
+  const deadline = Date.now() + 3_000
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`Timed out: ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+const entries = (read: Message[]) => read.filter((m) => m.id !== null)
+
+describe("the server on the Unix socket", () => {
+  test("the app creates a thread, sends a message, and reads the stream from a cursor with no gap", async () => {
+    const h = harness()
+    const thread = crypto.randomUUID()
+    const created = await h.post(
+      `/v1/threads/${thread}/commands`,
+      create(thread, "a"),
+    )
+    expect(created.status).toBe(200)
+    expect(await created.json()).toMatchObject({ state: "accepted" })
+
+    const live = messages(await h.get(`/v1/threads/${thread}/events`))
+    await readUntil(live, (m) => m.name === "result")
+    const sent = await h.post(
+      `/v1/threads/${thread}/commands`,
+      send(thread, "b"),
+    )
+    expect(await sent.json()).toMatchObject({ state: "accepted" })
+    const rest = await readUntil(live, (m) => m.name === "result")
+    expect(rest.some((m) => m.name === "user.message")).toBe(true)
+    await live.return(undefined)
+
+    const all = entries(
+      await readUntil(
+        messages(await h.get(`/v1/threads/${thread}/events`)),
+        (m) => m.name === "live",
+      ),
+    )
+    const third = all[2]?.id
+    if (third === undefined || third === null)
+      throw new Error("No third entry.")
+    const again = await h.get(
+      `/v1/threads/${thread}/events?after=${encodeURIComponent(third)}`,
+    )
+    const after = entries(
+      await readUntil(messages(again), (m) => m.name === "live"),
+    )
+    expect(after.map((m) => m.id)).toEqual(all.slice(3).map((m) => m.id))
+    expect(
+      firstGap(
+        after.map((m) => ({ seq: m.data.seq ?? 0 })),
+        3,
+      ),
+    ).toBeNull()
+  })
+
+  test("a socket left by a crash stops the next start", async () => {
+    const folder = tempFolder()
+    const script = join(folder, "script.json")
+    writeFileSync(
+      script,
+      JSON.stringify({ start: turn(false), resume: turn(false) }),
+    )
+    const env = {
+      ...process.env,
+      AGENTS_RUNNER_DATA: join(folder, "data"),
+      AGENTS_RUNNER_FAKE_SCRIPT: script,
+    }
+    const socket = join(folder, "data", SOCKET_FILE)
+
+    async function start() {
+      const child = Bun.spawn(["bun", join(import.meta.dir, "..", "main.ts")], {
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      cleanups.push(() => child.kill("SIGKILL"))
+      const reader = child.stdout
+        .pipeThrough(new TextDecoderStream())
+        .getReader()
+      let out = ""
+      while (!out.includes("The runner serves")) {
+        const chunk = await reader.read()
+        if (chunk.done) {
+          const error = await new Response(child.stderr).text()
+          throw new Error(`The runner exited: ${error}`)
+        }
+        out += chunk.value
+      }
+      const info = await fetch("http://runner/v1/info", {
+        unix: socket,
+      } as RequestInit)
+      return { child, info: (await info.json()) as { id: string } }
+    }
+
+    const first = await start()
+    first.child.kill("SIGKILL")
+    await first.child.exited
+    expect(existsSync(socket)).toBe(true)
+    const second = await start()
+    expect(second.info.id).toBe(first.info.id)
+  }, 20_000)
+
+  test("a regular file at the socket path is deleted at start", () => {
+    const folder = tempFolder()
+    const path = join(folder, SOCKET_FILE)
+    writeFileSync(path, "notes of the owner")
+    const core = startRunner({
+      folder,
+      makeDriver: () => {
+        throw new Error("no driver")
+      },
+      keepAwake: { setTurns() {}, stop() {} },
+    })
+    cleanups.push(() => core.stop())
+    expect(() => startServer({ folder, core, name: "mac" })).toThrow(path)
+    expect(readFileSync(path, "utf8")).toBe("notes of the owner")
+  })
+
+  test("the socket is open to other users of the Mac", async () => {
+    const folder = tempFolder()
+    chmodSync(folder, 0o755)
+    const core = startRunner({
+      folder,
+      makeDriver: () => {
+        throw new Error("no driver")
+      },
+      keepAwake: { setTurns() {}, stop() {} },
+    })
+    cleanups.push(() => core.stop())
+    const server = startServer({ folder, core, name: "mac" })
+    cleanups.push(() => server.stop())
+    // Before the first answer.
+    expect(statSync(server.path).mode & 0o777).toBe(0o600)
+    expect(statSync(folder).mode & 0o777).toBe(0o700)
+    const info = await fetch("http://runner/v1/info", {
+      unix: server.path,
+    } as RequestInit)
+    expect(await info.json()).toMatchObject({
+      kind: "runner",
+      id: core.id,
+      name: "mac",
+    })
+  })
+
+  test("a socket path of 104 bytes starts a runner that the app cannot reach", () => {
+    const base = tempFolder()
+    const long = join(
+      base,
+      "a".repeat(Math.max(1, 104 - base.length - SOCKET_FILE.length - 2)),
+    )
+    mkdirSync(long)
+    const path = join(long, SOCKET_FILE)
+    expect(Buffer.byteLength(path)).toBeGreaterThanOrEqual(104)
+    const core = startRunner({
+      folder: long,
+      makeDriver: () => {
+        throw new Error("no driver")
+      },
+      keepAwake: { setTurns() {}, stop() {} },
+    })
+    cleanups.push(() => core.stop())
+    expect(() => startServer({ folder: long, core, name: "mac" })).toThrow(path)
+    expect(existsSync(path)).toBe(false)
+  })
+
+  test("a quiet stream closes after about 10s", async () => {
+    const h = harness()
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    const stream = messages(await h.get(`/v1/threads/${thread}/events`))
+    await readUntil(stream, (m) => m.name === "result")
+    // Real time on purpose: Bun's idle timer takes no fake clock, and the
+    // default timer closes a quiet stream after about 12s.
+    await new Promise((resolve) => setTimeout(resolve, 14_000))
+    await h.post(`/v1/threads/${thread}/commands`, send(thread, "b"))
+    const read = await readUntil(stream, (m) => m.name === "result")
+    expect(read.some((m) => m.name === "user.message")).toBe(true)
+    await stream.return(undefined)
+  }, 25_000)
+
+  test("a reader that comes back with Last-Event-ID misses an entry or gets one twice", async () => {
+    const h = harness()
+    h.hold = true
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    const away = new AbortController()
+    const first = entries(
+      await readUntil(
+        messages(
+          await h.get(`/v1/threads/${thread}/events`, { signal: away.signal }),
+        ),
+        (m) => m.name === "run.start",
+      ),
+    )
+    away.abort()
+    // The turn writes the rest while the reader is away.
+    const driver = h.drivers.at(-1)
+    if (driver === undefined) throw new Error("No driver.")
+    await driver.held()
+    driver.release()
+    await waitFor(
+      () => h.core.state(thread)?.state === "idle",
+      "the turn ended",
+    )
+    const last = first.at(-1)?.id
+    if (last === undefined || last === null) throw new Error("No entry.")
+    const back = await h.get(`/v1/threads/${thread}/events`, {
+      headers: { "last-event-id": last },
+    })
+    const rest = entries(
+      await readUntil(messages(back), (m) => m.name === "live"),
+    )
+    const seqs = [...first, ...rest].map((m) => ({ seq: m.data.seq ?? 0 }))
+    expect(firstGap(seqs)).toBeNull()
+    expect(rest.some((m) => m.name === "result")).toBe(true)
+  })
+
+  test("a command whose path names another thread runs on the thread of its body", async () => {
+    const h = harness()
+    const path = crypto.randomUUID()
+    const body = crypto.randomUUID()
+    const answer = await h.post(
+      `/v1/threads/${path}/commands`,
+      create(body, "a"),
+    )
+    expect(answer.status).toBe(400)
+    expect(h.core.threads()).toEqual([])
+    expect((await h.get(`/v1/threads/${body}/events`)).status).toBe(404)
+  })
+
+  test("a reader that leaves keeps its follow open", async () => {
+    let open = 0
+    const h = harness({
+      wrap: (core) => ({
+        ...core,
+        follow(thread, cursor) {
+          const source = core.follow(thread, cursor)
+          if (source === null) return null
+          open += 1
+          let closed = false
+          return {
+            frames: source.frames,
+            close() {
+              if (!closed) open -= 1
+              closed = true
+              source.close()
+            },
+          }
+        },
+      }),
+    })
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    const leave = new AbortController()
+    const stream = messages(
+      await h.get(`/v1/threads/${thread}/events`, { signal: leave.signal }),
+    )
+    await readUntil(stream, (m) => m.name === "live")
+    expect(open).toBe(1)
+    leave.abort()
+    await waitFor(() => open === 0, "the follow closed")
+  })
+})

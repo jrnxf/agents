@@ -1,6 +1,6 @@
 // The source of the event stream of one thread (runner issue 06, item 4):
-// the entries after a cursor, then the live frames. The server that serves
-// it waits on runner spec question 7.2.
+// the entries after a cursor, then the live frames. The server on the Unix
+// socket (runner/server) serves it.
 //
 // The store is synchronous and the host shows an entry to its readers in
 // the same task as its commit. So a reader that subscribes and reads the
@@ -21,6 +21,8 @@ export type StreamFrame =
   | { type: "entry"; entry: Entry; cursor: LogCursor }
   | { type: "state"; state: ThreadState }
   | { type: "delta"; turn: string; delta: DeltaEvent }
+  /** The replay is complete: each frame after it is live. */
+  | { type: "live" }
   /** The owner deleted the thread. The stream ends. */
   | { type: "gone" }
 
@@ -32,7 +34,7 @@ export type Follow = {
 
 /**
  * The stream of a thread: the state, the entries after the cursor (or the
- * whole log with no cursor), then each live frame. Null for a thread that
+ * whole log with no cursor), the live mark, then each live frame. Null for a thread that
  * the store does not hold.
  */
 export function follow(input: {
@@ -71,6 +73,7 @@ export function follow(input: {
     start.push({ type: "entry", entry, cursor: { log: id, seq: entry.seq } })
     last = entry.seq
   }
+  start.push({ type: "live" })
   for (const frame of start) push(frame)
 
   const unsubscribe = host.subscribe((frame: HostFrame) => {

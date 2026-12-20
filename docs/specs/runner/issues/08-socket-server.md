@@ -88,3 +88,22 @@ The owner answered the three open questions of this issue, so the builder builds
 1. **The id and the name of the runner.** The owner's answer, 2026-12-20: a UUID that the runner makes at its first start, kept in a new table `runner` of the store, as step 2 of its schema (spec section 5.2). The name is the computer name of the Mac (`scutil --get ComputerName`), read at each start. A change of the id after a pairing breaks the pairing. An owner who deletes `store.db` to start fresh also gets a new id, so the pairing breaks then too.
 2. **The schema of a thread summary.** The owner's answer, 2026-12-20: `threadSummarySchema` in `chat/protocol`, with the fields of protocol section 5.8, in a protocol change of its own before the two list paths (protocol section 6, item 7). A field is additive (protocol rule 7). A wrong field is not.
 3. **How an app sends its version.** The owner's answer, 2026-12-20: a header `Protocol-Version: <n>` (protocol section 5.10 and section 6, item 8). The SSE stream and a `fetch` both take a header, and `EventSource` does not need it here (no browser reaches the socket). A request with no header counts as version 1. `readRequestVersion` and `PROTOCOL_VERSION_HEADER` in `chat/protocol/version.ts` read it, so the hub reads the same header with the same words.
+
+## Built
+
+Built on 2026-12-20. Each item of "What" is in `runner/server/server.ts`, `runner/core/list.ts` and `runner/main.ts`, and the eight tests and the acceptance check are in `runner/server/server.test.ts`.
+
+- [x] Item 1: `startServer({ folder, core, name })` serves a core on `runner.sock` in its folder.
+- [x] Item 2: the start steps in their order. `main.ts` makes the data folder with mode `0700` before the core opens the store. A socket path of 104 bytes or more stops the start.
+- [x] Item 3: `GET /v1/info`, `GET /v1/threads/:thread/events`, `POST /v1/threads/:thread/commands`, `GET /v1/threads` and `GET /v1/threads/events`. `follow` gives a `live` frame after the replay. The thread host gives the facts of its summary (`facts()`), and the core keeps the list (`threads()`, `followThreads()`).
+- [x] Item 4: each path but `GET /v1/info` reads `Protocol-Version` with `readRequestVersion`. `GET /v1/info` takes any version, because the app reads the versions there.
+- [x] Item 5: `runner/main.ts`, with `AGENTS_RUNNER_DATA` and `AGENTS_RUNNER_FAKE_SCRIPT`.
+
+The shapes that this issue picked, cheap to change while no app reads them:
+
+- An entry goes as `event: <event type>`, `id: <cursor>`, and its data is the event with `seq` and `loggedAt` (the `at` of the entry), as the run stream gives a stored event. The turn id of the entry is not in the frame yet, so an app cannot name the turn of `turn.cancel` from the stream. A later change picks its field name: `turn` is taken by `step.start`.
+- `GET /v1/threads` answers `{ "threads": [ThreadSummary] }`, the newest last entry first, all in one page. Protocol 5.8 names a page but no page size.
+- `GET /v1/threads/events` sends `event: thread` with `{ type: "thread", summary }`, `event: thread.gone` with `{ type: "thread.gone", thread }`, then `live`, and `reset` for a cursor of another start. Its cursor is the id of the start of the runner and a count of changes, kept in memory: a reader after a restart of the runner gets `reset` and the whole list.
+- An error answers `{ code, message }`: `400` for a bad body, a thread that differs from the path, a bad cursor or a version that the runner does not speak (`version_app`, `version_server`, `version_header`), `404` for an unknown thread of a stream, `503` for a stopped thread host and `500` for any other throw.
+
+Gaps: `snapshot` (item 3), and the types of Bun 1.4 give `idleTimeout` only to a server on a port, so the server passes it through a cast. Test 5 proves that Bun takes it on a Unix socket.
