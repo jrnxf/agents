@@ -23,9 +23,11 @@ A key, its menu item and its line in the key list must agree. One table keeps th
 - For each key of the table, a press through `chrome-devtools-axi` does its action, and the menu item of the same action shows the same key.
 - j and k in the composer type letters and do not move the mark.
 - Esc with the palette open over the full list closes the palette only. Esc with the "Needs you" filter on and no layer open clears the filter.
+- The menu checks run on the fake source of the thread screens (spec section 5.23). The fake runner of issue 02 proves only the commands, through its log.
 - Delete from the row menu asks first, then sends one `thread.delete` to the fake runner.
 - "Snooze until tomorrow" on a Mac thread that needs you takes it out of the "Needs you" count, and sends nothing to the fake runner. Dismiss on a Mac thread sends one `thread.update` with `archived`.
-- Archive on a row, then Unarchive in the Archived view, sends two `thread.update` commands to the fake runner, and the row comes back to the list.
+- Archive on a row, then Unarchive in the Archived view, sends two `thread.update` commands to the fake runner.
+- On the fake source of the thread screens, Archive takes the row out of the list and into the Archived view, and Unarchive brings it back. This needs the fake source to apply `thread.update` with `archived` (a line for thread screens issue 05). Until that lands, this check waits, and the pull request says so.
 - With 2 threads that need you, the Dock menu that the main process builds lists New thread and those 2 threads. A unit test reads the menu template.
 - `bun preflight` passes.
 

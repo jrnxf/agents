@@ -11,6 +11,7 @@ Wave 3. Spec: [the desktop shell](../spec.md), sections 5.1 and 5.18. The owner'
 5. The window sends the count and the threads that need you through `setNeedsYou`. The main process sets the Dock badge to the count, with no badge at 0. Issues 11 and 16 read the same data.
 6. One alert for each change. A reconnect that replays the summaries does not alert again.
 7. The window is hidden, not closed, when the owner closes it (issue 01). So alerts and the badge go on with no window in view.
+8. The fake runner of issue 02 takes a script of summaries from the test. It writes each one on `GET /v1/threads/events`, and replays the last set after a restart. So a test can move a thread into `waiting`. Issue 07 reuses the script.
 
 ## Why
 
