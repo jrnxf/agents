@@ -271,7 +271,7 @@
 }
 
 /* The native controls and scroll bars follow the theme too. The tokens that
-   point at a Graphite name need no dark value of their own. */
+   point at a Graphite name need no dark value of their own (`.dark` sits on `<html>`, the element of `:root`). */
 .dark {
   color-scheme: dark;
   --page: oklch(0.115 0 0);
@@ -306,7 +306,7 @@
   --mark-tc: 0.08;
   --float-shadow:
     0 1px 2px oklch(0 0 0 / 0.3), 0 18px 48px -18px oklch(0 0 0 / 0.7);
-  --composer-shadow: none;
+  --composer-shadow: 0 0 #0000; /* not `none`: Tailwind joins it into a comma list */
 
   --popover: oklch(0.205 0 0);
   --secondary: oklch(0.269 0 0);
