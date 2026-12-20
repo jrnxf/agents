@@ -817,7 +817,7 @@ describe("an extra ref of a run", () => {
   // could take the service down with every live run. The refused ref also
   // kept its objects in the mirror until the sweep.
   //
-  // The 17 MiB pass through git six times (add, push, receive, fetch, count,
+  // The 17 MiB passes through git six times (add, push, receive, fetch, count,
   // bundle), so this test is slow by its own work and not by a hang. Measured
   // on 12 cores: 2.2s alone with zlib on, and 1.4s to 1.8s with it off. At a
   // load of 53 to 160 it took 3.7s to 4.5s with zlib off, and it timed out at
@@ -826,12 +826,11 @@ describe("an extra ref of a run", () => {
   test("over the byte limit is refused while it is read, and leaves no ref", async () => {
     const hub = github()
     await hub.commit("base")
-    // Random bytes do not compress, so zlib only costs time. The pack is
-    // still over 16 MiB with no compression.
+    // Random bytes do not compress, so the bundle is over 16 MiB, and zlib
+    // only costs time.
     git(hub.bare, "config", "core.compression", "0")
     const author = join(root, "author")
     git(author, "switch", "--quiet", "-c", "large")
-    // Random bytes do not compress, so the bundle is over 16 MiB.
     await Bun.write(
       join(author, "large.bin"),
       crypto.getRandomValues(new Uint8Array(17 * 1024 * 1024)),
