@@ -1,6 +1,7 @@
 // The parts of a fixture thread: each entry as the runner writes it, with
 // its turn and its time. A time is ms before the fake source starts, so a
 // running step has run for a known time when the page opens.
+import type { SummaryGaps } from "@jrnxf/agents/chat/client"
 import type { ThreadState } from "@jrnxf/agents/chat/protocol"
 
 export type Body = { type: string } & Record<string, unknown>
@@ -20,6 +21,13 @@ export type FakeFixture = {
   /** Each entry after `thread.start`, oldest first. */
   lines: Line[]
   state: ThreadState["state"]
+  /**
+   * The gap fields of desktop shell spec 5.24 that the log does not give:
+   * the time of the state, the latest event, the pull requests and the
+   * place. Times are ms, from `now`, the start of the fake source. The
+   * store reads the last result, the limit and the card answer from the log.
+   */
+  gaps?: (now: number) => SummaryGaps
 }
 
 /** ms before the start: `ago(4, 10)` is 4m 10s ago. */

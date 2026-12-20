@@ -40,4 +40,29 @@ export const untitled: FakeFixture = {
     ),
     result("u1", ago(297, 50)),
   ],
+  // Its pull request merged with green checks.
+  gaps: (now) => ({
+    stateSince: now - ago(297, 50),
+    latestEvent: "Done in 6 files.",
+    pullRequests: [
+      {
+        number: 209,
+        title: "Rename cutoff to time limit in the UI",
+        state: "merged",
+        checks: [
+          {
+            name: "test",
+            state: "passed",
+            startedAt: now - ago(290),
+            endedAt: now - ago(287),
+          },
+        ],
+        fixer: null,
+        tries: 0,
+        triesLimit: null,
+      },
+    ],
+    uncommitted: null,
+    toPush: null,
+  }),
 }

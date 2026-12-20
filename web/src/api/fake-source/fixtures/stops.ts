@@ -91,4 +91,36 @@ export const stops: FakeFixture = {
     ),
     result("s4", ago(9, 10), "success"),
   ],
+  // An open pull request whose test check failed, and two commits that
+  // wait to be pushed.
+  gaps: (now) => ({
+    stateSince: now - ago(9, 10),
+    latestEvent: "At 390px the column shows only minutes.",
+    pullRequests: [
+      {
+        number: 214,
+        title: "Show the cutoff on the start list",
+        state: "open",
+        checks: [
+          {
+            name: "test",
+            state: "failed",
+            startedAt: now - ago(8),
+            endedAt: now - ago(6, 30),
+          },
+          {
+            name: "lint",
+            state: "passed",
+            startedAt: now - ago(8),
+            endedAt: now - ago(7, 20),
+          },
+        ],
+        fixer: null,
+        tries: 0,
+        triesLimit: null,
+      },
+    ],
+    uncommitted: null,
+    toPush: { commits: 2, branch: "feat/cutoff-column" },
+  }),
 }
