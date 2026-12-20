@@ -4,6 +4,7 @@ import { REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import { makeQueue } from "./queue"
+import { QUEUE_REFUSAL } from "./types"
 
 import type { Draft, SendHow } from "@jrnxf/agents/chat/protocol"
 
@@ -68,14 +69,26 @@ function remove(queued: string): QueueCommand {
 }
 
 // The log of a thread, which the queue and the driver both write.
+// `failNextWrite` makes the next write throw.
 function fakeLog() {
   const entries: Entry[] = []
+  let failNext = false
   const append: Append = (turn, event) => {
+    if (failNext) {
+      failNext = false
+      throw new Error("the disk is full")
+    }
     const entry = { seq: entries.length + 1, at: 0, turn, event }
     entries.push(entry)
     return entry
   }
-  return { entries, append }
+  return {
+    entries,
+    append,
+    failNextWrite() {
+      failNext = true
+    },
+  }
 }
 
 describe("the queue of a thread", () => {
@@ -241,7 +254,8 @@ describe("the queue of a thread", () => {
       ["user.message", cancelled.state.turn, 3],
     ])
     expect(cancelled.entries[1]?.event).toMatchObject({ queuedId })
-    expect(cancelled.receipt).toMatchObject({ state: "accepted", seq: 3 })
+    // The receipt points to the entry of the cancel, not of the queued send.
+    expect(cancelled.receipt).toMatchObject({ state: "accepted", seq: 2 })
     // The late end of the cancelled turn leaves the new turn running.
     const late = await queue.ended(old)
     expect(late.state.turn).toBe(cancelled.state.turn)
@@ -265,7 +279,7 @@ describe("the queue of a thread", () => {
 
     expect((await failed).receipt).toMatchObject({
       state: "refused",
-      reason: { code: REFUSAL.commandFailed },
+      reason: { code: QUEUE_REFUSAL.agentFailed },
     })
     const taken = await after
 
@@ -274,8 +288,8 @@ describe("the queue of a thread", () => {
     expect(started()).toEqual(["two"])
   })
 
-  test("a retry of an interrupt that failed halfway stops the turn again", async () => {
-    const { queue, failNextStart, calls, log } = setup()
+  test("an interrupt loses its message when the new start fails", async () => {
+    const { queue, failNextStart, calls, log, started } = setup()
     const first = await queue.take(send("one"))
     const old = first.state.turn ?? ""
     // The driver stops the turn, then fails to start the new one.
@@ -284,11 +298,13 @@ describe("the queue of a thread", () => {
     const failed = await queue.take(cut)
     const again = await queue.take(cut)
 
-    // The stop stays, with its entry, and the retry gets the first receipt.
-    expect(failed.state).toEqual({ turn: null, queued: [] })
-    expect(failed.receipt).toMatchObject({
-      state: "refused",
-      reason: { code: REFUSAL.commandFailed },
+    // The stop stays, with its entry, and the message waits first.
+    expect(failed.error).toBeInstanceOf(Error)
+    expect(failed.state).toMatchObject({ turn: null, queued: [{ id: cut.id }] })
+    expect(failed.receipt).toEqual({
+      command: cut.id,
+      state: "accepted",
+      seq: 2,
     })
     expect(again.receipt).toEqual(failed.receipt)
     expect(calls.map((c) => c.kind)).toEqual(["start", "stop"])
@@ -299,7 +315,8 @@ describe("the queue of a thread", () => {
     // The stopped turn is not alive again: a cancel of it is refused.
     const late = await queue.take(cancel(old))
     expect(late.receipt).toMatchObject({ reason: { code: REFUSAL.turnEnded } })
-    expect(calls.map((c) => c.kind)).toEqual(["start", "stop"])
+    await queue.take(send("two"))
+    expect(started()).toEqual(["one", "stop, do this"])
   })
 
   test("a failed start of the next queued message leaves the ended turn running", async () => {
@@ -317,16 +334,81 @@ describe("the queue of a thread", () => {
     const late = await queue.take(cancel(old))
     expect(late.receipt).toMatchObject({ reason: { code: REFUSAL.turnEnded } })
     expect(calls.filter((c) => c.kind === "stop")).toEqual([])
+    // A send while the queued message fails again is not refused for it.
+    failNextStart()
+    const three = send("three")
+    const refused = await queue.take(three)
+    expect(refused.error).toBeInstanceOf(Error)
+    expect(refused.receipt).toEqual({ command: three.id, state: "accepted" })
+    expect(refused.state.queued.map((q) => q.text)).toEqual(["two", "three"])
     // The queue is not stuck: the next message starts the queued one first.
+    const next = await queue.take(send("four"))
+    expect(started()).toEqual(["one", "two"])
+    expect(next.state.queued.map((q) => q.text)).toEqual(["three", "four"])
+    expect(next.receipt).not.toHaveProperty("seq")
+  })
+
+  test("an accepted cancel gets a refused receipt", async () => {
+    const { queue, failNextStart, calls } = setup()
+    const first = await queue.take(send("one"))
+    const old = first.state.turn ?? ""
+    const later = send("two")
+    await queue.take(later)
+    // The driver stops the turn, then fails to start the queued message.
+    failNextStart()
+    const command = cancel(old)
+    const cancelled = await queue.take(command)
+    const again = await queue.take(command)
+
+    expect(cancelled.error).toBeInstanceOf(Error)
+    expect(cancelled.receipt).toEqual({
+      command: command.id,
+      state: "accepted",
+      seq: 2,
+    })
+    expect(cancelled.entries.map((e) => e.event.type)).toEqual(["run.cancel"])
+    expect(cancelled.state).toMatchObject({
+      turn: null,
+      queued: [{ id: later.id }],
+    })
+    expect(again.receipt).toEqual(cancelled.receipt)
+    expect(calls.map((c) => c.kind)).toEqual(["start", "stop"])
+  })
+
+  test("a failed log write starts a message two times", async () => {
+    const { queue, log, started } = setup()
+    const first = await queue.take(send("one"))
+    await queue.take(send("two"))
+
+    log.failNextWrite()
+    await expect(queue.ended(first.state.turn ?? "")).rejects.toThrow("disk")
     const next = await queue.take(send("three"))
+
+    // "two" started once and left the queue, so "three" waits for its end.
     expect(started()).toEqual(["one", "two"])
     expect(next.state.queued.map((q) => q.text)).toEqual(["three"])
+  })
+
+  test("a retry after a failed log write runs the command again", async () => {
+    const { queue, log, started, calls } = setup()
+    const first = await queue.take(send("one"))
+    const command = send("look at the logs", "steer")
+
+    log.failNextWrite()
+    await expect(queue.take(command)).rejects.toThrow("disk")
+    const again = await queue.take(command)
+
+    expect(again.receipt).toEqual({ command: command.id, state: "accepted" })
+    expect(again.state).toEqual({ turn: first.state.turn, queued: [] })
+    expect(calls.map((c) => c.kind)).toEqual(["start", "steer"])
+    expect(started()).toEqual(["one"])
   })
 
   test("a queue numbers its entries apart from the driver", async () => {
     const log = fakeLog()
     const fake = fakeDriver()
-    // The driver writes the entries of a turn to the same log.
+    // The driver writes the entries of a turn to the same log. The run.cancel
+    // entry is a stand-in for any event of a turn: only its seq counts here.
     const driver: Driver = {
       ...fake.driver,
       start: async (turn, message) => {

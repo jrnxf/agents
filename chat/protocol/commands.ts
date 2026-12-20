@@ -137,11 +137,6 @@ export const REFUSAL = {
   commandUnknown: "command_unknown",
   /** The queued message has started a turn, or was removed. */
   queuedUnknown: "queued_unknown",
-  /**
-   * A request to the agent failed partway through the command. What the
-   * command did before the failure stays, and its entries are in the log.
-   */
-  commandFailed: "command_failed",
 } as const
 
 /**

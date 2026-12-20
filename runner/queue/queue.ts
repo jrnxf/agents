@@ -9,6 +9,8 @@ import {
   sendHow,
 } from "@jrnxf/agents/chat/protocol"
 
+import { QUEUE_REFUSAL } from "./types"
+
 import type {
   Append,
   Driver,
@@ -24,6 +26,18 @@ import type {
 /** A message that waits for its turn, with the command that sent it. */
 type Waiting = { command: string; draft: Draft }
 
+/**
+ * What one call to the queue did so far. `command` is the id of the command
+ * that the call does, and `own` is the last entry that this command wrote.
+ */
+type Doing = {
+  command?: string
+  entries: Entry[]
+  own?: Entry
+  /** A driver request was made. */
+  called: boolean
+}
+
 /** A driver request rejected. The effects before it stay. */
 class DriverFailed extends Error {
   constructor(readonly reason: unknown) {
@@ -31,13 +45,29 @@ class DriverFailed extends Error {
   }
 }
 
-// Each state change comes right after the driver request that it follows, so
-// a request that rejects halfway leaves the state that the driver made.
-async function request(call: () => Promise<void>) {
+// Each state change comes in the same step as the driver result that it
+// follows, before the write to the log. So a request or a write that throws
+// leaves the state that the driver made, and nothing runs two times.
+async function request(doing: Doing, call: () => Promise<void>) {
+  doing.called = true
   try {
     await call()
   } catch (error) {
     throw new DriverFailed(error)
+  }
+}
+
+function receiptOf(
+  command: QueueCommand,
+  doing: Doing,
+  refusal?: Refusal,
+): Receipt {
+  if (refusal) return { command: command.id, state: "refused", reason: refusal }
+  const seq = doing.own?.seq
+  return {
+    command: command.id,
+    state: "accepted",
+    ...(seq === undefined ? {} : { seq }),
   }
 }
 
@@ -73,41 +103,54 @@ export function makeQueue(options: {
     }
   }
 
-  function write(entries: Entry[], inTurn: string, event: QueueEvent) {
-    entries.push(append(inTurn, event))
+  function write(
+    doing: Doing,
+    inTurn: string,
+    event: QueueEvent,
+    mine: boolean,
+  ) {
+    const entry = append(inTurn, event)
+    doing.entries.push(entry)
+    if (mine) doing.own = entry
   }
 
-  async function start(entries: Entry[], next: Waiting, queuedId?: string) {
+  async function start(doing: Doing, next: Waiting, queued: boolean) {
     const id = newTurn()
-    await request(() => options.driver.start(id, next.draft))
+    await request(doing, () => options.driver.start(id, next.draft))
     turn = id
+    if (queued) waiting = waiting.filter((w) => w !== next)
     const { draft, command } = next
-    write(entries, id, {
+    const event: QueueEvent = {
       type: "user.message",
       text: draft.text,
       draftId: draft.id,
-      ...(queuedId === undefined ? {} : { queuedId }),
+      ...(queued ? { queuedId: command } : {}),
       ...(draft.attachments ? { attachments: draft.attachments } : {}),
       command,
-    })
+    }
+    write(doing, id, event, command === doing.command)
   }
 
-  async function startNext(entries: Entry[]) {
+  async function startNext(doing: Doing) {
     const next = waiting[0]
     if (next === undefined) return
-    await start(entries, next, next.command)
-    waiting = waiting.slice(1)
+    await start(doing, next, true)
   }
 
-  async function cut(entries: Entry[], running: string) {
-    await request(() => options.driver.stop(running))
+  async function cut(doing: Doing, running: string) {
+    await request(doing, () => options.driver.stop(running))
     turn = null
-    write(entries, running, { type: "run.cancel", from: "running", step: null })
+    write(
+      doing,
+      running,
+      { type: "run.cancel", from: "running", step: null },
+      true,
+    )
   }
 
   async function run(
     command: QueueCommand,
-    entries: Entry[],
+    doing: Doing,
   ): Promise<Refusal | undefined> {
     switch (command.type) {
       case "message.send": {
@@ -115,13 +158,13 @@ export function makeQueue(options: {
         const how = sendHow(command.how, turn !== null)
         if (turn === null) {
           if (waiting.length === 0) {
-            await start(entries, message)
+            await start(doing, message, false)
             return
           }
-          // A queued message failed to start before. It goes first, and
-          // this message joins the queue only when it started.
-          await startNext(entries)
+          // A queued message failed to start before. This message joins the
+          // queue first, so a second failure of the older one loses nothing.
           waiting = [...waiting, message]
+          await startNext(doing)
           return
         }
         if (how === "auto") {
@@ -130,20 +173,28 @@ export function makeQueue(options: {
         }
         if (how === "steer") {
           const running = turn
-          await request(() => options.driver.steer(running, command.draft))
-          write(entries, running, {
+          await request(doing, () =>
+            options.driver.steer(running, command.draft),
+          )
+          const { draft } = command
+          const event: QueueEvent = {
             type: "steer",
-            id: command.draft.id,
-            text: command.draft.text,
-            ...(command.draft.attachments
-              ? { attachments: command.draft.attachments }
-              : {}),
+            id: draft.id,
+            text: draft.text,
+            ...(draft.attachments ? { attachments: draft.attachments } : {}),
             command: command.id,
-          })
+          }
+          write(doing, running, event, true)
           return
         }
-        await cut(entries, turn)
-        await start(entries, message)
+        await cut(doing, turn)
+        try {
+          await start(doing, message, false)
+        } catch (thrown) {
+          // The turn stopped. The message waits first, as after `ended`.
+          waiting = [message, ...waiting]
+          throw thrown
+        }
         return
       }
       case "queue.remove": {
@@ -158,8 +209,8 @@ export function makeQueue(options: {
       }
       case "turn.cancel": {
         // decide() refused a cancel of any turn but the one that runs.
-        await cut(entries, command.turn)
-        await startNext(entries)
+        await cut(doing, command.turn)
+        await startNext(doing)
         return
       }
     }
@@ -175,42 +226,55 @@ export function makeQueue(options: {
           }
           return { receipt: decided.receipt, entries: [], state: state() }
         }
-        const entries: Entry[] = []
+        const doing: Doing = { command: command.id, entries: [], called: false }
+        const before = { turn, waiting }
         let refusal: Refusal | undefined
-        let failed: { error: unknown } | undefined
+        let error: { error: unknown } | undefined
         try {
-          refusal = await run(command, entries)
+          refusal = await run(command, doing)
         } catch (thrown) {
-          if (!(thrown instanceof DriverFailed)) throw thrown
-          failed = { error: thrown.reason }
-          refusal = {
-            code: REFUSAL.commandFailed,
-            message: "The agent failed to take the command.",
+          if (!(thrown instanceof DriverFailed)) {
+            // A write failed after the driver acted: a retry must not act again.
+            if (doing.called) {
+              kept.set(command.id, {
+                command,
+                receipt: receiptOf(command, doing),
+              })
+            }
+            throw thrown
+          }
+          error = { error: thrown.reason }
+          const changed =
+            doing.entries.length > 0 ||
+            turn !== before.turn ||
+            waiting !== before.waiting
+          if (!changed) {
+            refusal = {
+              code: QUEUE_REFUSAL.agentFailed,
+              message: "The agent failed to take the command.",
+            }
           }
         }
-        const lastEntry = entries.at(-1)
-        const receipt: Receipt = refusal
-          ? { command: command.id, state: "refused", reason: refusal }
-          : {
-              command: command.id,
-              state: "accepted",
-              ...(lastEntry ? { seq: lastEntry.seq } : {}),
-            }
+        const receipt = receiptOf(command, doing, refusal)
         kept.set(command.id, { command, receipt })
-        return { receipt, entries, state: state(), ...failed }
+        return { receipt, entries: doing.entries, state: state(), ...error }
       }),
     ended: (ended) =>
       serial(async (): Promise<Step> => {
-        const entries: Entry[] = []
-        if (ended !== turn) return { entries, state: state() }
+        const doing: Doing = { entries: [], called: false }
+        if (ended !== turn) return { entries: doing.entries, state: state() }
         turn = null
         try {
-          await startNext(entries)
+          await startNext(doing)
         } catch (thrown) {
           if (!(thrown instanceof DriverFailed)) throw thrown
-          return { entries, state: state(), error: thrown.reason }
+          return {
+            entries: doing.entries,
+            state: state(),
+            error: thrown.reason,
+          }
         }
-        return { entries, state: state() }
+        return { entries: doing.entries, state: state() }
       }),
   }
 }
