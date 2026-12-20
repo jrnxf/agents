@@ -79,6 +79,47 @@ describe.skipIf(process.platform !== "darwin")("the watch on macOS", () => {
     }
   }
 
+  test("pmset dies and the watch misses every later change of source", async () => {
+    // The wrapper sh of the watch is a child of this test process.
+    const wrapperOf = async () => {
+      const out = await new Response(
+        Bun.spawn(["ps", "-eo", "pid,ppid,args"]).stdout,
+      ).text()
+      const line = out
+        .split("\n")
+        .map((row) => row.trim().split(/\s+/))
+        .find(
+          (cols) =>
+            Number(cols[1]) === process.pid &&
+            cols.slice(2).join(" ").includes("pmset -g pslog"),
+        )
+      return line ? Number(line[0]) : null
+    }
+    const watch = pmsetPower()(() => {})
+    try {
+      let first: number | null = null
+      for (let i = 0; i < 100 && first === null; i++) {
+        first = await wrapperOf()
+        if (first === null) await Bun.sleep(20)
+      }
+      if (first === null) throw new Error("the watch started no wrapper")
+      const [pmset] = await childrenOf(first)
+      if (pmset === undefined) throw new Error("the wrapper started no pmset")
+
+      process.kill(pmset, "SIGKILL")
+      // Wait for the state: the watch starts a new wrapper after its restart wait.
+      let next: number | null = first
+      for (let i = 0; i < 150 && (next === null || next === first); i++) {
+        await Bun.sleep(20)
+        next = await wrapperOf()
+      }
+      expect(next).not.toBeNull()
+      expect(next).not.toBe(first)
+    } finally {
+      watch.stop()
+    }
+  }, 10_000)
+
   test("a runner that crashes leaves pmset running", async () => {
     const power = `${import.meta.dir}/power.ts`
     const runner = Bun.spawn(

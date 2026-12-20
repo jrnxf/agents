@@ -30,11 +30,15 @@ export function parseSource(line: string): PowerSource | null {
 
 // pmset writes only at a change of source, so it sees a closed stdout only
 // then. Bun does not kill its children at exit. So a small sh starts pmset
-// and reads its own stdin, which the runner holds open. When the runner ends,
-// also by a crash, `read` gets EOF, sh exits, and its EXIT trap kills pmset.
-// The trap must be in single quotes: in double quotes, $p expands when the
-// trap is set, before p exists, and the trap kills nothing.
-const WRAP = `"$@" & p=$!; trap 'kill "$p" 2>/dev/null' EXIT; trap 'exit 0' TERM INT HUP; read _`
+// and waits on it. A reader in the background reads the stdin of sh, which
+// the runner holds open. When the runner ends, also by a crash, `read` gets
+// EOF and the reader kills pmset. When pmset ends by itself, sh ends too, so
+// the stream ends and the watch starts pmset again.
+// - The reader writes to /dev/null, so it does not hold the stdout pipe open.
+// - `<&0` keeps the stdin of sh: a background list gets /dev/null otherwise.
+// - The traps must be in single quotes: in double quotes, $p expands when the
+//   trap is set, before p exists, and the trap kills nothing.
+const WRAP = `"$@" & p=$!; { read _; kill "$p" 2>/dev/null; } <&0 >/dev/null 2>&1 & r=$!; trap 'kill "$p" "$r" 2>/dev/null' EXIT; trap 'exit 0' TERM INT HUP; wait "$p"`
 
 const spawnStream: StartStream = (argv) =>
   Bun.spawn(["/bin/sh", "-c", WRAP, "sh", ...argv], {
