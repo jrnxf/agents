@@ -1,14 +1,14 @@
 # The local package and the update row
 
-Wave 4. Spec: [the desktop shell](../spec.md), sections 5.19 and 5.21.
+Wave 4. Spec: [the desktop shell](../spec.md), sections 5.6, 5.19 and 5.21.
 
 ## What
 
-1. A package command makes an unsigned `.app` of the shell, with the web build and the runner inside. Pick the tool (Electron Forge or electron-builder) and give the reason in the pull request.
+1. A package command makes an unsigned `.app` of the shell, with the web build and the runner binary inside. Issue 15 installs the runner binary outside the bundle. Pick the tool (Electron Forge or electron-builder) and give the reason in the pull request.
 2. The `Info.plist` of the package holds the link scheme of section 5.19, from the one constant of issue 13 (or a placeholder until it lands).
-3. The update state in the main process: none, downloading, ready. The window shows "Restart to update" in a quiet row at the foot of the sidebar when it is ready, and the app menu has "Restart to update" and "Check for updates".
+3. The update state in the main process: none, downloading, ready. The preload gives `getUpdate()`, `onUpdate(callback)` and `restartToUpdate()`. The window shows "Restart to update" in a quiet row at the foot of the sidebar when it is ready, and the app menu has "Restart to update" and "Check for updates".
 4. The feed of updates is a port with a fake. The real feed, the signature and the notarization are out of this issue (spec section 10).
-5. A restart to update stops the app, replaces it, and starts the runner agent again, so the runner's restart rule runs.
+5. A restart to update replaces the app only. It does not restart the runner, so no turn is cut (runner spec section 6, item 2). Issue 15 handles a newer runner inside the new app.
 
 ## Why
 
@@ -19,6 +19,7 @@ The UI build needs a package to test the bundled runner, the start at login and 
 - The package command makes an `.app` that opens the window and reads the fake runner.
 - The `Info.plist` of the `.app` lists the link scheme.
 - With the fake feed in the ready state, the foot row and the app menu show "Restart to update".
+- A restart to update with the fake feed leaves the fake runner running. Its log shows no closed stream other than the window's own.
 - The size of the `.app` is in the pull request. Decision 0010 lists the size as not verified.
 - No CI job on a macOS runner is added.
 - `bun preflight` passes.
@@ -26,6 +27,7 @@ The UI build needs a package to test the bundled runner, the start at login and 
 ## Tests
 
 1. "the update row shows with no update ready"
+2. "an update of the app restarts the runner"
 
 ## Dependencies
 

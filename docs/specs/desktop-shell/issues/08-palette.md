@@ -1,31 +1,36 @@
 # The palette and the search
 
-Wave 3. Spec: [the desktop shell](../spec.md), section 5.11.
+Wave 4. Spec: [the desktop shell](../spec.md), sections 5.11 and 5.15.
 
 ## What
 
-1. ⌘K and the search row open the palette (Base UI). It replaces the command menu of today.
-2. Three groups: "Go to" (Full list of threads, Needs you, New thread, Agents, Machines, Usage, Repositories, Settings), then threads, then agents. At most 12 items.
-3. The search runs in the shared core over the summaries: title, repository, branch, agent. No request.
-4. ↑ and ↓ move, Enter opens, Esc closes.
-5. The items of "Go to" and their keys read the key table of issue 11. Until that lands, they read a table in this issue that issue 11 then takes over.
+1. ⌘K and the search row of issue 05 open the palette (Base UI). It replaces the command menu of today.
+2. Three groups: "Go to", then threads, then agents. "Go to", in this order: Full list of threads, Needs you, Agents, New thread, Machines, Usage, Repositories, Settings, Runs, Known issues, Schedule, Tickets, Archived threads.
+3. The palette shows 12 rows at most, and its list scrolls past that.
+4. The search runs in the shared core over the summaries: title, repository, branch, agent. No request.
+5. ↑ and ↓ move, Enter opens, Esc closes.
+6. The items of "Go to" and their keys read the key table of issue 11. Until that lands, they read a table in this issue that issue 11 then takes over.
+7. "Archived threads" opens the Archived view of issue 11. Until that lands, the entry is hidden.
 
 ## Why
 
-Codex opens its command menu on ⌘K, and Slack starts a search on ⌘K (spec section 2). The palette is also the way to the screens that left the sidebar: Runs, Known issues, Tickets and Schedule.
+Codex opens its command menu on ⌘K, and Slack starts a search on ⌘K (spec section 2). The palette is also the only way to the screens that left the sidebar: Runs, Known issues, Schedule and Tickets. The order of the first four items follows the owner's mocks.
 
 ## Acceptance check
 
 - ⌘K opens the palette with focus in its field. Typing a word of a title shows that thread first in the threads group.
+- A click on the search row opens the palette.
+- Each route that the table of section 5.15 marks as "Kept" or "Moved", outside `/approve/$runId`, opens from a palette item. A test walks each one and reads the URL.
 - Enter on "Settings" opens Settings. Enter on a thread opens it.
 - With 200 fixture summaries, a key press updates the list within one frame (16ms), measured through `chrome-devtools-axi`.
 - `bun preflight` passes.
 
 ## Tests
 
-1. "the palette shows more than 12 items"
+1. "the palette list grows taller than 12 rows"
 2. "a search sends a request for each key"
+3. "a screen that left the sidebar has no way in"
 
 ## Dependencies
 
-Issue 04.
+Issues 04 and 05.

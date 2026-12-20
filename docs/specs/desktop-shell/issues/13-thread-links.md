@@ -7,7 +7,7 @@ Wave 5. Spec: [the desktop shell](../spec.md), section 5.19.
 1. The scheme name is one constant in `desktop/`. It is a placeholder until the task of the final name sets it (decision 0014, item 7).
 2. The main process registers the scheme (`app.setAsDefaultProtocolClient` and the `open-url` event). The scheme is in the `Info.plist` of the package of issue 14. macOS needs that entry.
 3. Three forms only: `<scheme>://threads/<thread id>`, `<scheme>://threads/new`, `<scheme>://settings`. Anything else opens the window with no action.
-4. The main process checks that the id has the shape of a thread id, then tells the window to go to `/threads/<id>`.
+4. The main process checks that the id has the shape of a thread id, then tells the window to go to `/threads/<id>` through `onGo` of issue 12.
 5. A link never sends a command and never fills the composer.
 6. A thread that no source knows opens the list with "No such thread on this Mac or the hub."
 7. A link that arrives while the app is closed opens the app on that thread. This works only in the package. A dev build opens a link only while it runs.
@@ -31,4 +31,4 @@ A link from an alert, the phone or a note should open the thread on the Mac. Cla
 
 ## Dependencies
 
-Issues 01 and 14.
+Issues 01, 12 and 14.
