@@ -456,19 +456,33 @@ const chatWall: Rule = {
 //   that also runs in a browser.
 // desktop/contract.ts imports nothing, so the web UI pulls in no shell code
 // through it.
+// The workspace name of the package (DESKTOP_PACKAGE) reaches desktop/ too,
+// so it maps to desktop/ before the checks. Inside desktop/ it is refused
+// as well: a file there uses a relative path.
+
+const DESKTOP_PACKAGE = "@jrnxf/agents-desktop"
+
+function desktopTarget(specifier: string, file: string, root: string) {
+  if (specifier === DESKTOP_PACKAGE) return resolve(root, "desktop")
+  if (specifier.startsWith(`${DESKTOP_PACKAGE}/`)) {
+    return resolve(root, "desktop", specifier.slice(DESKTOP_PACKAGE.length + 1))
+  }
+  return importTarget(specifier, file, root)
+}
 
 function desktopWallMessage(specifier: string, file: string): string | null {
   const root = packageRoot(dirname(file))
   if (root === null) return null
   const desktop = resolve(root, "desktop")
   const contract = resolve(desktop, "contract")
-  const target = importTarget(specifier, file, root)
+  const target = desktopTarget(specifier, file, root)
   if (inside(desktop, file)) {
     if (withoutExtension(file) === contract) {
       return "desktop/contract.ts imports nothing: the web UI imports it."
     }
     const out =
       (target !== null && !inside(desktop, target)) ||
+      packageOf(specifier) === DESKTOP_PACKAGE ||
       // An alias works only with the tsconfig of this repository.
       specifier.startsWith("@/") ||
       specifier.startsWith("@platform/") ||

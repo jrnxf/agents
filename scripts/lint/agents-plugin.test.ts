@@ -208,6 +208,9 @@ const desktopOut = [
   `import { h } from "@platform/http/server"`,
   `import { i } from "@jrnxf/agents/define"`,
   `const j = import("../../runner/main")`,
+  // The workspace package name reaches desktop/ without a relative path.
+  `import { k } from "@jrnxf/agents-desktop/main/scheme"`,
+  `import { l } from "@jrnxf/agents-desktop/contract"`,
 ]
 
 const intoDesktop = [
@@ -215,6 +218,8 @@ const intoDesktop = [
   `import { scheme } from "../../../desktop/main/scheme"`,
   `export * from "../../../desktop/preload"`,
   `type B = import("electron").BrowserWindow`,
+  `import { n } from "@jrnxf/agents-desktop/main/scheme"`,
+  `import { o } from "@jrnxf/agents-desktop"`,
 ]
 
 test("desktop-wall reports each import across the wall of desktop/, and no other", async () => {
@@ -235,6 +240,8 @@ test("desktop-wall reports each import across the wall of desktop/, and no other
       [
         `import { SHELL_GLOBAL, type ShellApi } from "../../../desktop/contract"`,
         ...intoDesktop,
+        // The contract by the package name is the one door, as by a path.
+        `import type { ShellApi as P } from "@jrnxf/agents-desktop/contract"`,
       ].join("\n"),
     )
     const found = await findings(dir, ["desktop", "web"], "desktop-wall")
