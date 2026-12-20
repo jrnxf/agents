@@ -12,7 +12,7 @@ const TIME_LIMIT_MS = 2000
  */
 export async function runnerName(): Promise<string> {
   try {
-    const child = Bun.spawn(["scutil", "--get", "ComputerName"], {
+    const child = Bun.spawn(["/usr/sbin/scutil", "--get", "ComputerName"], {
       stdout: "pipe",
       stderr: "ignore",
       timeout: TIME_LIMIT_MS,

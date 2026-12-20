@@ -277,7 +277,10 @@ export function openStore(options: StoreOptions): Store {
     checkDurability(orm)
     migrate(client, orm)
   } catch (error) {
-    client.close()
+    // `close(true)`: a plain close leaves a zombie connection while a
+    // prepared statement of Drizzle lives, and the zombie keeps the
+    // exclusive lock until the process exits.
+    client.close(true)
     throw error
   }
 
@@ -285,7 +288,7 @@ export function openStore(options: StoreOptions): Store {
   try {
     id = runnerRow(orm, now)
   } catch (error) {
-    client.close()
+    client.close(true)
     throw error
   }
 

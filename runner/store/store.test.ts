@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { SCHEMA_VERSION } from "./migrate"
 import { openStore, STORE_FILE, StoreLocked } from "./store"
 
 import type { Command, Receipt } from "@jrnxf/agents/chat/protocol"
@@ -299,6 +300,25 @@ describe("the store", () => {
     expect(id).toMatch(/^[0-9a-f-]{36}$/)
     open.pop()?.close()
     expect(store(at).runnerId()).toBe(id)
+  })
+
+  // An older runner must leave a newer store as it is: the schema version is
+  // the one-way door of each new step.
+  test("a store of a newer version stays as it is and the open throws", () => {
+    const at = folder()
+    create(store(at))
+    open.pop()?.close()
+    const side = new Database(join(at, STORE_FILE))
+    side.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`)
+    side.close()
+
+    expect(() => store(at)).toThrow(/schema version/)
+    const after = new Database(join(at, STORE_FILE), { readonly: true })
+    const row = after.query("PRAGMA user_version").get() as {
+      user_version: number
+    }
+    after.close()
+    expect(row.user_version).toBe(SCHEMA_VERSION + 1)
   })
 
   test("a log of 5,000 entries reads the same after each cursor as the whole log cut there", () => {
