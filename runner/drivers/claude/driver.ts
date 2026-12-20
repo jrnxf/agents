@@ -1,0 +1,442 @@
+// The Claude driver (runner spec 5.3, runner issue 03). It runs one turn of
+// a thread as one query() of the Agent SDK in streaming input mode: the
+// prompt is an input that stays open, so a steer reaches the live turn as a
+// user message with priority "next". A stop calls Query.interrupt().
+//
+// The turn ends at the last result of the query: one with no queued turn.
+// The driver then closes the input, so Claude Code exits, and reads the
+// stream to its end. A late steer can still start one more turn in Claude
+// Code before it exits, and the result of that turn is the last one. The
+// driver gives the last result through `ended`, and no result through
+// `event`, so a turn has one result in the log.
+//
+// It imports nothing from platform/. Its mapper has no costWeight, so each
+// weight is 0: the cost of a thread on the Mac belongs to the limits of a
+// subscription, which the drivers spec owns.
+//
+// The attachments of a draft are not sent: the files of a thread belong to
+// the thread host and protocol section 5.9. Only the text goes to Claude.
+
+import {
+  query as sdkQuery,
+  type CanUseTool,
+  type EffortLevel,
+  type Options,
+  type PermissionMode,
+  type PermissionResult,
+  type Query,
+  type SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk"
+import {
+  isStored,
+  type JsonObject,
+  type ResultEvent,
+  type StoredEvent,
+  type StoredEventBody,
+} from "@jrnxf/agents/chat/protocol"
+import {
+  createEventMapper,
+  initialMapperState,
+} from "@jrnxf/agents/chat/server"
+import { randomUUID, type UUID } from "node:crypto"
+
+import { makeInput, type Input } from "./input"
+import { spawnInGroup } from "./process"
+
+import type {
+  ApprovalAsk,
+  ApprovalReply,
+  DriverData,
+  DriverModes,
+  DriverSink,
+  ThreadDriver,
+} from "../../queue/types"
+
+// Each mode of the pinned SDK, one time: the type refuses a missing mode
+// and an unknown one.
+const modeSet: Record<PermissionMode, true> = {
+  default: true,
+  acceptEdits: true,
+  bypassPermissions: true,
+  plan: true,
+  dontAsk: true,
+  auto: true,
+}
+
+/**
+ * The permission modes of the pinned SDK. With no mode, Claude Code starts
+ * in `auto` where auto mode is available (sdk.d.ts of 0.3.332, `permissionMode`).
+ */
+export const claudeModes: DriverModes = {
+  modes: Object.keys(modeSet),
+  default: "auto",
+}
+
+/** The options of a thread that reach each query. */
+export type ClaudeThreadOptions = {
+  model?: string
+  effort?: EffortLevel
+  /** The mode that the owner set. With none, Claude decides (runner rule 5). */
+  mode?: PermissionMode
+}
+
+/** What the driver saves to resume the thread. */
+export type ClaudeData = {
+  sessionId: string
+  /** The number of the next step, so the steps of a thread do not repeat. */
+  nextStep: number
+}
+
+export type ClaudeDriverOptions = {
+  sink: DriverSink
+  /** The folder of the thread. */
+  cwd: string
+  /** Read at the start of each query, so a changed option reaches the next turn. */
+  options: () => ClaudeThreadOptions
+  /** The saved data of the thread, from the store. */
+  data?: ClaudeData
+  /** The query of the SDK. The tests pass a fake that plays recordings. */
+  query?: typeof sdkQuery
+  pathToClaudeCodeExecutable?: string
+  /** Milliseconds. The tests pass a fake clock. */
+  now?: () => number
+  /**
+   * How long a stopped turn may take to end before the driver aborts the
+   * query, which kills the process group.
+   */
+  stopGraceMs?: number
+}
+
+type Turn = {
+  id: string
+  input: Input<SDKUserMessage>
+  abort: AbortController
+  query: Query | null
+  stopped: boolean
+  finished: boolean
+  grace: ReturnType<typeof setTimeout> | undefined
+  /** The step of each tool call, for the step of an approval. */
+  steps: Map<string, number>
+}
+
+const defaultStopGraceMs = 10_000
+
+export function isClaudeData(data: DriverData): data is ClaudeData {
+  return (
+    typeof data["sessionId"] === "string" &&
+    data["sessionId"] !== "" &&
+    typeof data["nextStep"] === "number"
+  )
+}
+
+function userMessage(
+  text: string,
+  extra: Partial<SDKUserMessage> = {},
+): SDKUserMessage {
+  return {
+    type: "user",
+    message: { role: "user", content: text },
+    parent_tool_use_id: null,
+    ...extra,
+  }
+}
+
+function withoutSeq(event: StoredEvent): StoredEventBody {
+  const { seq: _seq, ...body } = event
+  return body
+}
+
+function firstLine(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  return text.split("\n")[0] ?? text
+}
+
+/** The result of a turn that ended with no result from Claude Code. */
+function endResult(subtype: string, error: string): ResultEvent {
+  return {
+    type: "result",
+    status: "error",
+    subtype,
+    stopReason: null,
+    terminalReason: null,
+    totalCostUsd: null,
+    costIsEstimate: true,
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      thinkingTokens: 0,
+    },
+    text: null,
+    structuredOutput: null,
+    errors: [error],
+  }
+}
+
+function toJsonObject(value: Record<string, unknown>): JsonObject {
+  const json: unknown = JSON.parse(JSON.stringify(value) ?? "{}")
+  return typeof json === "object" && json !== null && !Array.isArray(json)
+    ? (json as JsonObject)
+    : {}
+}
+
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal) {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new Error("The call was aborted."))
+    if (signal.aborted) return abort()
+    signal.addEventListener("abort", abort, { once: true })
+    promise.then(resolve, reject).finally(() => {
+      signal.removeEventListener("abort", abort)
+    })
+  })
+}
+
+function permission(
+  reply: ApprovalReply,
+  input: Record<string, unknown>,
+  toolUseID: string,
+): PermissionResult {
+  if (reply.answer === "approve") {
+    return { behavior: "allow", updatedInput: input, toolUseID }
+  }
+  if (reply.answer === "deny") {
+    return {
+      behavior: "deny",
+      message: reply.note ?? "The owner denied this call.",
+      toolUseID,
+    }
+  }
+  return {
+    behavior: "deny",
+    message: "The approval offers no such option.",
+    toolUseID,
+  }
+}
+
+export function makeClaudeDriver(config: ClaudeDriverOptions): ThreadDriver {
+  const { sink } = config
+  const query = config.query ?? sdkQuery
+  const now = config.now ?? Date.now
+  const graceMs = config.stopGraceMs ?? defaultStopGraceMs
+  const turns = new Map<string, Turn>()
+  let session: ClaudeData | null = config.data ?? null
+  // The turn that takes a steer: the last one that started and was not
+  // stopped. A stopped turn can still end while the next one waits.
+  let live: Turn | null = null
+  // The end of the last query. A new query waits for it, so two Claude Code
+  // processes never write one session.
+  let last: Promise<void> = Promise.resolve()
+
+  const canUseTool =
+    (turn: Turn): CanUseTool =>
+    async (toolName, input, options) => {
+      const ask: ApprovalAsk = {
+        step: turn.steps.get(options.toolUseID) ?? null,
+        toolName,
+        toolUseId: options.toolUseID,
+        input: toJsonObject(input),
+        reason: options.decisionReason ?? null,
+        question: options.title ?? `Claude wants to use ${toolName}.`,
+        effect: options.description ?? "",
+        fields: [],
+        body: null,
+        calls: 1,
+      }
+      try {
+        const reply = await untilAborted(
+          sink.approval(turn.id, ask),
+          options.signal,
+        )
+        return permission(reply, input, options.toolUseID)
+      } catch {
+        return {
+          behavior: "deny",
+          message: "The approval closed with no answer.",
+          toolUseID: options.toolUseID,
+        }
+      }
+    }
+
+  function finish(turn: Turn, result: ResultEvent) {
+    if (turn.finished) return
+    turn.finished = true
+    clearTimeout(turn.grace)
+    turn.input.close()
+    turns.delete(turn.id)
+    if (live === turn) live = null
+    sink.ended(turn.id, { result })
+  }
+
+  function queryOptions(turn: Turn, resume: string | null): Options {
+    const thread = config.options()
+    return {
+      cwd: config.cwd,
+      // The settings of the owner, as Claude Code in the same folder loads
+      // them. The default of the SDK, said out loud (runner spec 5.3).
+      settingSources: ["user", "project", "local"],
+      includePartialMessages: true,
+      abortController: turn.abort,
+      canUseTool: canUseTool(turn),
+      spawnClaudeCodeProcess: spawnInGroup((pgid) => sink.process(pgid)),
+      ...(thread.mode === undefined ? {} : { permissionMode: thread.mode }),
+      ...(thread.mode === "bypassPermissions"
+        ? { allowDangerouslySkipPermissions: true }
+        : {}),
+      // Claude Code keeps no effort in a session, so each query sends it.
+      ...(thread.effort === undefined ? {} : { effort: thread.effort }),
+      ...(thread.model === undefined ? {} : { model: thread.model }),
+      ...(resume === null ? {} : { resume }),
+      ...(config.pathToClaudeCodeExecutable === undefined
+        ? {}
+        : { pathToClaudeCodeExecutable: config.pathToClaudeCodeExecutable }),
+    }
+  }
+
+  async function run(turn: Turn, resume: () => string | null) {
+    if (turn.stopped) {
+      finish(turn, endResult("driver_stopped", "The turn was stopped."))
+      return
+    }
+    const nextStep = session?.nextStep ?? 1
+    const mapper = createEventMapper({
+      now,
+      ...(nextStep > 1 ? { state: { ...initialMapperState, nextStep } } : {}),
+    })
+    let result: ResultEvent | null = null
+    // The last result counts no queued turn.
+    let final = false
+    let failure: unknown = null
+
+    const take = (event: ReturnType<typeof mapper.map>[number]) => {
+      if (!isStored(event)) {
+        sink.live(turn.id, event)
+        return
+      }
+      const body = withoutSeq(event)
+      if (body.type === "result") {
+        result = body
+        return
+      }
+      if (body.type === "step.start" && body.kind === "tool") {
+        turn.steps.set(body.toolUseId, body.step)
+      }
+      sink.event(turn.id, body)
+    }
+
+    try {
+      const running = query({
+        prompt: turn.input.iterable,
+        options: queryOptions(turn, resume()),
+      })
+      turn.query = running
+      for await (const message of running) {
+        if (message.type === "system" && message.subtype === "init") {
+          session = {
+            sessionId: message.session_id,
+            nextStep: mapper.state().nextStep,
+          }
+          sink.saved({ ...session })
+        }
+        for (const event of mapper.map(message)) take(event)
+        if (message.type === "result") {
+          const reason = message.terminal_reason ?? message.stop_reason
+          // The replay of a defer at the start of a resumed stream.
+          if (reason === "tool_deferred_unavailable") continue
+          final = (message.queued_turn_count ?? 0) === 0
+          // No new steer from here: the process exits after its queue.
+          if (final) turn.input.close()
+        }
+      }
+    } catch (error) {
+      failure = error
+    }
+    for (const event of mapper.endBackground()) take(event)
+    if (session !== null) {
+      session = { ...session, nextStep: mapper.state().nextStep }
+      sink.saved({ ...session })
+    }
+    const last: ResultEvent | null = result
+    if (last !== null && (final || turn.stopped)) {
+      finish(turn, last)
+    } else if (turn.stopped) {
+      finish(
+        turn,
+        endResult(
+          "driver_stopped",
+          "The turn was stopped before Claude Code gave a result.",
+        ),
+      )
+    } else {
+      finish(
+        turn,
+        endResult(
+          "driver_failed",
+          failure === null
+            ? "The Claude Code process ended with no result."
+            : firstLine(failure),
+        ),
+      )
+    }
+  }
+
+  function begin(id: string, text: string, resume: () => string | null) {
+    if (turns.has(id)) throw new Error(`The turn ${id} exists already.`)
+    if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
+    const turn: Turn = {
+      id,
+      input: makeInput<SDKUserMessage>(),
+      abort: new AbortController(),
+      query: null,
+      stopped: false,
+      finished: false,
+      grace: undefined,
+      steps: new Map(),
+    }
+    turn.input.push(userMessage(text))
+    turns.set(id, turn)
+    live = turn
+    const before = last
+    last = before.then(() => run(turn, resume)).catch(() => undefined)
+  }
+
+  return {
+    modes: claudeModes,
+    async start(turn, message) {
+      // The session of the turn before, which may still end now.
+      begin(turn, message.text, () => session?.sessionId ?? null)
+    },
+    async resume(turn, data, note) {
+      if (!isClaudeData(data)) {
+        throw new Error("The saved data names no Claude session.")
+      }
+      session = { sessionId: data.sessionId, nextStep: data.nextStep }
+      begin(turn, note, () => data.sessionId)
+    },
+    async steer(id, message) {
+      const turn = turns.get(id)
+      if (turn === undefined || turn.stopped || !turn.input.open) {
+        throw new Error(`The turn ${id} takes no more input.`)
+      }
+      // A fresh uuid for each push: a frame of the CLI names it.
+      const uuid: UUID = randomUUID()
+      turn.input.push(userMessage(message.text, { priority: "next", uuid }))
+    },
+    async stop(id) {
+      const turn = turns.get(id)
+      if (turn === undefined || turn.stopped) return
+      turn.stopped = true
+      if (live === turn) live = null
+      turn.grace = setTimeout(() => turn.abort.abort(), graceMs)
+      const running = turn.query
+      // Not started yet: run() ends it with no query.
+      if (running === null) return
+      // An interrupt while Claude Code is idle writes no result, so the
+      // input closes after it, and the process exits.
+      void running.interrupt().then(
+        () => turn.input.close(),
+        () => turn.input.close(),
+      )
+    },
+  }
+}

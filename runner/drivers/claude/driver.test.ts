@@ -1,0 +1,163 @@
+// The Claude driver on the recordings of tests/fixtures/sdk, through a fake
+// query() of the SDK (./fake-query.ts).
+import {
+  deltaEventSchema,
+  resultEventSchema,
+  storedEventBodySchema,
+} from "@jrnxf/agents/chat/protocol"
+import { describe, expect, test } from "bun:test"
+
+import { driverContract, recordingSink, type DriverScenario } from "../contract"
+import { makeClaudeDriver, type ClaudeThreadOptions } from "./driver"
+import { fakeQuery, load, recordings, type Play } from "./fake-query"
+
+import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+
+import type { DriverSink } from "../../queue/types"
+
+const fixtureSession = "00000000-0000-4000-8000-000000000001"
+const savedData = { sessionId: fixtureSession, nextStep: 3 }
+
+const toolCall = load("tool-call")
+// The tool runs between its call and the first tool result.
+const toolHeldAt = toolCall.findIndex((message) => message.type === "user")
+const toolResultAt = toolCall.findIndex((message) => message.type === "result")
+
+function playOf(scenario: DriverScenario): Play {
+  switch (scenario) {
+    case "answer":
+    case "resume":
+      return { messages: load("text") }
+    case "tool-held":
+      return { messages: toolCall, holdAt: toolHeldAt }
+    case "silent":
+      return { messages: load("text"), holdAt: 0, quiet: true }
+  }
+}
+
+function make(
+  plays: Play[],
+  sink: DriverSink,
+  options: ClaudeThreadOptions = {},
+  data?: typeof savedData,
+) {
+  const fake = fakeQuery(plays)
+  const driver = makeClaudeDriver({
+    sink,
+    cwd: "/home/user/project",
+    options: () => options,
+    query: fake.query,
+    now: () => 0,
+    ...(data === undefined ? {} : { data }),
+  })
+  return { fake, driver }
+}
+
+driverContract("the Claude driver", (scenario, sink) => {
+  const { fake, driver } = make([playOf(scenario)], sink)
+  return {
+    driver,
+    release: () => fake.release(),
+    held: () => fake.held(),
+    data: savedData,
+  }
+})
+
+const textOf = (message: SDKUserMessage | undefined) => message?.message.content
+
+describe("the Claude driver", () => {
+  // Bug: a steer during a tool call waits for the next turn, so the model
+  // ends the turn without it.
+  test("a steer during a tool call reaches the model after the turn", async () => {
+    const record = recordingSink()
+    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Read the note." })
+    await fake.held()
+    await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    // The steer is in the input of the running query, before its result,
+    // with priority "next": Claude Code takes it into the next model call.
+    const [call] = fake.calls
+    expect(fake.calls).toHaveLength(1)
+    expect(call?.played).toBeLessThan(toolResultAt)
+    expect(call?.prompts).toHaveLength(2)
+    expect(textOf(call?.prompts[1])).toBe("Then say bye.")
+    expect(call?.prompts[1]?.priority).toBe("next")
+    fake.release()
+    expect((await record.ended("turn-1")).result.status).toBe("success")
+  })
+
+  // Bug: the runner forces a permission mode, so a thread does not run in
+  // the mode that Claude gives it (runner rule 5).
+  test("a thread with no mode set runs with a mode of the runner", async () => {
+    const record = recordingSink()
+    const options: ClaudeThreadOptions = {}
+    const { fake, driver } = make(
+      [{ messages: load("text") }, { messages: load("text") }],
+      record.sink,
+      options,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    await record.ended("turn-1")
+    options.mode = "plan"
+    await driver.start("turn-2", { id: "d2", text: "Plan it." })
+    await record.ended("turn-2")
+
+    const [first, second] = fake.calls
+    expect(first?.options).not.toHaveProperty("permissionMode")
+    expect(first?.options.settingSources).toEqual(["user", "project", "local"])
+    // A mode that the owner set reaches the next query.
+    expect(second?.options.permissionMode).toBe("plan")
+  })
+
+  // Bug: a resume after a restart starts a new session, so the agent has
+  // lost the conversation of the thread.
+  test("a resume starts a new session in place of the saved one", async () => {
+    const record = recordingSink()
+    const { fake, driver } = make(
+      [{ messages: load("text") }, { messages: load("text") }],
+      record.sink,
+      { effort: "high" },
+    )
+    const note = "Your last turn was cut. Go on from where you stopped."
+    await driver.resume("turn-1", savedData, note)
+    await record.ended("turn-1")
+    await driver.start("turn-2", { id: "d2", text: "And now?" })
+    await record.ended("turn-2")
+
+    const [resumed, next] = fake.calls
+    expect(resumed?.options.resume).toBe(fixtureSession)
+    expect(resumed?.options).not.toHaveProperty("forkSession")
+    expect(textOf(resumed?.prompts[0])).toBe(note)
+    // A later turn goes on in the session that the init named.
+    expect(next?.options.resume).toBe(fixtureSession)
+    // Claude Code keeps no effort in a session, so each query sends it.
+    expect(resumed?.options.effort).toBe("high")
+    expect(next?.options.effort).toBe("high")
+  })
+
+  // Bug: a recording gives an event that the app cannot read.
+  test.each(recordings())(
+    "the events of the recording %s pass the schemas of the protocol",
+    async (name) => {
+      const record = recordingSink()
+      const { driver } = make([{ messages: load(name) }], record.sink)
+      await driver.start("turn-1", { id: "d1", text: "Go." })
+      const outcome = await record.ended("turn-1")
+
+      expect(resultEventSchema.safeParse(outcome.result).success).toBe(true)
+      for (const call of record.calls) {
+        if (call.kind === "event") {
+          expect(storedEventBodySchema.safeParse(call.event).error).toBe(
+            undefined,
+          )
+        }
+        if (call.kind === "live") {
+          expect(deltaEventSchema.safeParse(call.delta).error).toBe(undefined)
+        }
+      }
+      expect(record.endsOf("turn-1")).toHaveLength(1)
+    },
+  )
+})
