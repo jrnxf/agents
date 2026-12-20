@@ -1,6 +1,6 @@
 # The restart rule
 
-Status: built in PR NNN. The rule and the log reader are in `runner/restart/`.
+Status: built in PR 438. The rule and the log reader are in `runner/restart/`.
 
 Wave 2. Spec: [the runner](../spec.md), sections 5.5 and 6 (item 4).
 
