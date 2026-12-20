@@ -16,8 +16,9 @@ const APP_HOST = "app"
 //
 // `style-src` allows inline styles, as the service policy does
 // (platform/http/server.ts): react-zoom-pan-pinch, of the agent diagram, adds
-// its CSS as a <style> element at load. A hash of that CSS would break with
-// no sign at the next update of the package. Scripts stay locked to 'self'.
+// its CSS as a <style> element when the main bundle loads. A hash of that CSS
+// goes stale at the next update of the package, and then the CSP screen test
+// of the hidden check fails. Scripts stay locked to 'self'.
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",

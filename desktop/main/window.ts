@@ -15,10 +15,12 @@ const FILE = "window.json"
 export const FIRST_SIZE = { width: 1512, height: 945 } as const
 export const LEAST_SIZE = { width: 960, height: 600 } as const
 
-// The top row of the sidebar is 44 points tall, and its row starts 16
-// points from the left edge (the settled mocks). The traffic lights are 12
-// points tall, so a top of 16 puts their center on the center line of the
-// row.
+// Today the shell adds a band 44 points tall above the Search row of the
+// sidebar (web/src/index.css), and the traffic lights sit in that band. The
+// band is a stopgap until the thin sidebar (desktop shell issue 05), whose
+// top row is 44 points tall and starts 16 points from the left edge. The
+// traffic lights are 12 points tall, so a top of 16 puts their center on
+// the center line of the band, and of that row later.
 export const TRAFFIC_LIGHTS = { x: 16, y: 16 } as const
 
 /** The last size and place of the window, or null. */

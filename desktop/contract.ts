@@ -7,8 +7,8 @@
 // desktop/preload/, registers both, and drops the `?` here.
 //
 // The web app imports this file with `import type` only (the desktop wall
-// of scripts/lint/agents-plugin.ts). So it holds types and plain constants,
-// and imports nothing.
+// of scripts/lint/agents-plugin.ts). So it holds types and plain constants
+// (and one small pure function, channelOf), and imports nothing.
 
 /** The theme setting of the web UI (web/src/lib/theme.ts). */
 export type Theme = "system" | "light" | "dark"
