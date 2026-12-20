@@ -7,6 +7,7 @@ import * as React from "react"
 
 import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
 import { RunSkeleton } from "@/app/skeletons"
+import { ThreadPanel } from "@/components/thread/thread-panel"
 import { ThreadView, ThreadViewSkeleton } from "@/components/thread/thread-view"
 
 import type { ProtocolClient } from "@/api/protocol-client"
@@ -20,11 +21,29 @@ export function ProtocolThreadPage({
   threadId: string
 }) {
   const { data: info } = useSuspenseQuery(protocolInfoQuery)
+  // The summaries give the panel the pull requests (a gap field) and the
+  // child threads. The loader of the route fetched them.
+  const { data: summaries } = useSuspenseQuery(protocolThreadsQuery)
   const source = React.useMemo(
     () => client.thread(threadId),
     [client, threadId],
   )
-  return <ThreadView source={source} info={info} />
+  return (
+    <ThreadView
+      source={source}
+      info={info}
+      threadId={threadId}
+      slots={{
+        panel: (
+          <ThreadPanel
+            client={client}
+            threadId={threadId}
+            summaries={summaries}
+          />
+        ),
+      }}
+    />
+  )
 }
 
 /**

@@ -18,6 +18,8 @@ import {
   type ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 
+import type { SummaryGaps } from "@jrnxf/agents/chat/client"
+
 /** What a reader of one thread gets after its replay. */
 export type ThreadFrame =
   | { type: "entry"; entry: Entry }
@@ -122,6 +124,8 @@ export function makeFakeStore(options: { runner: string }) {
   // The list cursor: the id of this start, and the number of the change.
   const start = crypto.randomUUID()
   const changes = new Map<string, { n: number; text: string }>()
+  // The gap fields of each summary (desktop shell spec 5.24).
+  const gaps = new Map<string, SummaryGaps>()
   let last = 0
 
   function summaryOf(thread: FakeThread): ThreadSummary | null {
@@ -142,6 +146,7 @@ export function makeFakeStore(options: { runner: string }) {
       lastAt: thread.entries.at(-1)?.at ?? null,
       seq: thread.entries.length,
       archived: facts.archived,
+      ...gaps.get(thread.id),
     })
   }
 
@@ -186,6 +191,13 @@ export function makeFakeStore(options: { runner: string }) {
       }
       threads.set(id, thread)
       return thread
+    },
+
+    /** Sets the gap fields of the summary of a thread. */
+    setGaps(id: string, fields: SummaryGaps) {
+      const thread = get(id)
+      gaps.set(id, { ...gaps.get(id), ...fields })
+      show(thread)
     },
 
     thread(id: string): FakeThread | undefined {

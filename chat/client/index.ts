@@ -24,3 +24,7 @@ export * from "./work-time"
 // The shared thread list (desktop shell issue 04): the sources, the joined
 // list, the needs-you set, the band model and the local marks.
 export * from "./threads"
+
+// The thread panel (thread screens issue 05): the pull request list, the
+// changes, the child threads, spent and the context use.
+export * from "./thread-panel"

@@ -1,6 +1,7 @@
 // The parts of a fixture thread: each entry as the runner writes it, with
 // its turn and its time. A time is ms before the fake source starts, so a
 // running step has run for a known time when the page opens.
+import type { SummaryGaps } from "@jrnxf/agents/chat/client"
 import type { ThreadState } from "@jrnxf/agents/chat/protocol"
 
 export type Body = { type: string } & Record<string, unknown>
@@ -16,7 +17,15 @@ export type FakeFixture = {
     provider: string
     model: string
     permissionMode: string
+    /** The parent thread, for a child thread. */
+    parent?: string
   }
+  /**
+   * The fields of the summary that the wire does not give yet (desktop
+   * shell spec 5.24), such as the pull requests. The list paths put them
+   * on the summary of the thread.
+   */
+  gaps?: SummaryGaps
   /** Each entry after `thread.start`, oldest first. */
   lines: Line[]
   state: ThreadState["state"]

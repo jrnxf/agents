@@ -1,0 +1,151 @@
+// The rules of the thread panel that a wrong number would hide from the
+// owner: which pull request opens, what the thread spent, and how full the
+// context is (thread screens issue 05, "Tests").
+import { describe, expect, test } from "bun:test"
+
+import { contextUse, pullRequestPanel, threadSpent } from "./thread-panel"
+
+import type { PullRequestCheck, PullRequestView } from "./owner-label"
+
+function check(
+  name: string,
+  state: PullRequestCheck["state"],
+): PullRequestCheck {
+  return { name, state, startedAt: null, endedAt: null }
+}
+
+function pr(
+  number: number,
+  more: Partial<PullRequestView> = {},
+): PullRequestView {
+  return {
+    number,
+    title: `Pull request ${number}`,
+    state: "open",
+    checks: [check("lint", "passed"), check("test", "passed")],
+    fixer: null,
+    tries: 0,
+    triesLimit: null,
+    ...more,
+  }
+}
+
+const tokens = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  thinkingTokens: 0,
+}
+
+function usage(step: number, more: Partial<typeof tokens>) {
+  return { event: { type: "step.usage", step, ...tokens, ...more } }
+}
+
+function stepStart(step: number, parentToolUseId?: string) {
+  return {
+    event: {
+      type: "step.start",
+      step,
+      kind: "text",
+      ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
+    },
+  }
+}
+
+function cost(queryCostUsd: number, totalCostUsd: number) {
+  return {
+    event: {
+      type: "cost",
+      queryCostUsd,
+      totalCostUsd,
+      steps: [],
+      estimate: true,
+    },
+  }
+}
+
+describe("the open card", () => {
+  test("is never a merged pull request while another one fails", () => {
+    // Bug: the owner opens the thread and sees a merged pull request, while
+    // the one that waits on them hides in a row.
+    const failing = pr(33, { checks: [check("test", "failed")], tries: 3 })
+    const panel = pullRequestPanel([pr(31, { state: "merged" }), failing])
+    expect(panel.open?.number).toBe(33)
+    expect(panel.merged.map((p) => p.number)).toEqual([31])
+  })
+
+  test("takes the order of spec 5.7 for five pull requests", () => {
+    const panel = pullRequestPanel([
+      pr(209, { state: "merged" }),
+      pr(211, { state: "merged" }),
+      pr(214, { checks: [check("e2e", "failed")], fixer: "agent", tries: 2 }),
+      pr(215, { checks: [check("test", "running")] }),
+      pr(216),
+    ])
+    // No failed check waits on the owner, so the fix of the agent opens.
+    expect(panel.open?.number).toBe(214)
+    expect(panel.rows.map((p) => p.number)).toEqual([215, 216])
+    expect(panel.merged).toHaveLength(2)
+    expect(panel.mergedOpen).toBe(false)
+  })
+})
+
+describe("the context use", () => {
+  test("leaves out the output tokens", () => {
+    const use = contextUse(
+      [
+        stepStart(1),
+        usage(1, {
+          inputTokens: 12_000,
+          cacheReadTokens: 380_000,
+          cacheCreationTokens: 20_000,
+          outputTokens: 90_000,
+        }),
+      ],
+      "claude-opus-5-5",
+    )
+    expect(use?.used).toBe(412_000)
+    expect(use?.window).toBe(1_000_000)
+    expect(use?.warn).toBe(false)
+  })
+
+  test("keeps the use of a call that ends with a tool step", () => {
+    // The mapper gives the input tokens to the first step of a call only, so
+    // the last step of the call shows 0. The bar must not drop to empty.
+    const use = contextUse(
+      [
+        stepStart(1),
+        usage(1, { inputTokens: 2000, cacheReadTokens: 160_000 }),
+        stepStart(2),
+        usage(2, { outputTokens: 400 }),
+      ],
+      "claude-haiku-5-5",
+    )
+    expect(use?.used).toBe(162_000)
+    // 162k of 200k is 81%: the warning color.
+    expect(use?.warn).toBe(true)
+  })
+
+  test("leaves out a step of a subagent, which reads another context", () => {
+    const use = contextUse(
+      [
+        stepStart(1),
+        usage(1, { inputTokens: 50_000 }),
+        stepStart(2, "toolu_agent"),
+        usage(2, { inputTokens: 9000 }),
+      ],
+      "claude-opus-5-5",
+    )
+    expect(use?.used).toBe(50_000)
+  })
+})
+
+describe("Spent", () => {
+  test("counts the query cost of each result, not the running total", () => {
+    // Three queries of $1: the running totals are $1, $2 and $3, and a sum
+    // of them would say $6.
+    const spent = threadSpent([cost(1, 1), cost(1, 2), cost(1, 3)])
+    expect(spent.usd).toBe(3)
+  })
+})

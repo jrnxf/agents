@@ -11,6 +11,7 @@
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
 import { folderOnly } from "./fixtures/folder-only"
+import { panelChild, pullRequests } from "./fixtures/pull-requests"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
 import { untitled } from "./fixtures/untitled"
@@ -29,7 +30,14 @@ export { FAKE_SOURCE_MARK }
 const modules: FakeModule[] = [infoModule, listModule, threadModule]
 
 /** The fixture threads. */
-export const fixtures: FakeFixture[] = [splitTimer, folderOnly, untitled, stops]
+export const fixtures: FakeFixture[] = [
+  splitTimer,
+  folderOnly,
+  untitled,
+  stops,
+  pullRequests,
+  panelChild,
+]
 
 /** The id of the fake runner. */
 export const FAKE_RUNNER_ID = "runner-fake-01"
@@ -65,6 +73,7 @@ export function loadFixture(
       at: now - line.ago,
     })
   }
+  if (fixture.gaps !== undefined) store.setGaps(fixture.id, fixture.gaps)
 }
 
 export function createFakeSource(
