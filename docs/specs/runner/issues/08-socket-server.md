@@ -17,7 +17,7 @@ Wave 4. Spec: [the runner](../spec.md), sections 5.2 and 5.7. Protocol: [thread 
 | `server.stop(true)` also resets a request that a handler still serves. A handler took 1s, and `server.stop(true)` ran after 100 ms: `stop` resolved at 102 ms, and the client `fetch` failed with `ECONNRESET` at 103 ms. The handler still ran to its end at about 1s, but no client got its answer | Measured on 2026-12-20 with Bun 1.4.3 on macOS 26.6 (PR 446 re-check 3, and again for this file) |
 | The runner core gives `ready`, `command`, `state`, `follow` and `stop`. It has no list of threads | `runner/core/core.ts` (PR 442) |
 | `follow` gives the frames `reset`, `entry` with its cursor, `state`, `delta` and `gone`. It gives no `snapshot` | `runner/thread/follow.ts` (PR 442) |
-| `chat/protocol` has the schema of `GET /v1/info` (`sourceInfoSchema`) and `PROTOCOL_VERSION`. It has no schema for a thread summary and no rule for how an app sends its version | `chat/protocol/version.ts`, `chat/protocol/line.ts` (the summary is a loose object there) |
+| `chat/protocol` has the schema of `GET /v1/info` (`sourceInfoSchema`) and `PROTOCOL_VERSION`. It has `threadSummarySchema` for a thread summary, and `readRequestVersion` for the `Protocol-Version` header of a request | `chat/protocol/thread.ts`, `chat/protocol/version.ts` |
 
 ## What
 
@@ -30,13 +30,13 @@ Wave 4. Spec: [the runner](../spec.md), sections 5.2 and 5.7. Protocol: [thread 
    - A socket file that is left from before is removed. The store lock proves that no runner serves it. Any other kind of file at that path (a regular file, a link, a folder) stops the start with an error, and the runner removes nothing.
    - `Bun.serve` with `unix` and `idleTimeout: 0`, then `chmod` of the socket to `0600`, before the server answers its first request. The folder mode guards the short window between the bind and the `chmod`.
    - `idleTimeout: 0` turns the idle timer off for the whole server. A per-request `server.timeout(req, 0)` does nothing on a Unix socket (section "Facts"), and a stream that closes reads as "the runner is down" in issue 07. Only the owner's own processes reach the socket, so the timer guards nothing. A comment line every few seconds would also hold the stream, but it costs a timer for each stream.
-3. The paths of protocol section 5.11 that a runner serves and that no open question holds back:
-   - `GET /v1/info`: `kind` is `runner`, with the id and the name of the runner and the versions from `PROTOCOL_VERSION`. The answer passes `sourceInfoSchema`. See open question 1.
+3. The paths of protocol section 5.11 that a runner serves:
+   - `GET /v1/info`: `kind` is `runner`, with the id and the name of the runner (the owner's answer 1) and the versions from `PROTOCOL_VERSION`. The answer passes `sourceInfoSchema`.
    - `GET /v1/threads/:thread/events`: an SSE stream from `follow` of the core. The cursor comes from `after=` or from the `Last-Event-ID` header. The frames are the session frames of protocol section 5.4: `clock` first, `session` for each state, `event` with `id:` for each entry, `live` after the replay, `reset`, and the deltas. On `gone` of the follow, the server ends the stream with no frame. A reader that leaves closes the `follow`, through the `signal` of the request.
      - `snapshot` is a gap here. Protocol section 5.4 gives it to a reader that joins in the middle of a turn, but the thread host keeps no state of the open deltas, so `follow` has nothing to put in it. Such a reader gets the deltas from its join on, and the whole entry when the step commits. A later issue adds the open state to the host and the `snapshot` frame, before the hub passes deltas on (protocol section 5.7).
    - `POST /v1/threads/:thread/commands`: the body passes the command schema of `chat/protocol`. A body whose `thread` differs from the path is refused with `400`. The answer is `200` with the receipt of `command` of the core, for each receipt, a refusal too. A stopped thread host (`HostStopped`) answers `503`. Any other throw, such as a write to the store that fails, answers `500`. An unknown thread answers with the refusal of the core.
-   - `GET /v1/threads` and `GET /v1/threads/events`: the summaries of protocol section 5.8. The core gets a list of its threads for them. See open question 2.
-4. The version check of protocol section 5.10. A request with a version that the runner does not speak gets an error that says "update the app" or "update the server", the words of protocol section 5.10, so the hub uses the same text. See open question 3.
+   - `GET /v1/threads` and `GET /v1/threads/events`: the summaries of protocol section 5.8. The core gets a list of its threads for them. Each summary passes `threadSummarySchema` (the owner's answer 2).
+4. The version check of protocol section 5.10. A request with a version that the runner does not speak gets an error that says "update the app" or "update the server", the words of protocol section 5.10, so the hub uses the same text. `readRequestVersion` reads the `Protocol-Version` header (the owner's answer 3).
 5. A start file `runner/main.ts`. It reads the data folder (spec section 5.2, or `AGENTS_RUNNER_DATA` for tests), starts the core, and serves the socket. The core gets the Claude driver. When `AGENTS_RUNNER_FAKE_SCRIPT` names a JSON file, the core gets the fake driver (`runner/drivers/fake.ts`) with that script instead. The file holds `{ "start": FakeTurn, "resume": FakeTurn }`. The script function of `makeFakeDriver` returns the turn whose key is the `kind` of its request, the same turn for each start, so a JSON file can hold it. `main.ts` checks the file with a schema at start and stops with an error on a wrong shape. This keeps the fake driver as it is, so a test can run the built binary under `launchd` (issue 07, acceptance check) with no agent and no account. `bun runner/main.ts` runs a runner by hand. Issue 07 adds the stop, the build of the binary and the launch agent.
 
 ## Why
@@ -64,7 +64,7 @@ The app on the same Mac reads and steers threads through this server (decision 0
 
 ## Dependencies
 
-Issue 06 (the runner core). Open questions 1, 2 and 3 need the owner before their parts are built. The other parts do not wait for them. Issue 07 needs the list paths of open question 2, so its wave waits for that answer too.
+Issue 06 (the runner core), and the protocol change that adds `threadSummarySchema` and `readRequestVersion` to `chat/protocol`. Issue 07 needs the list paths of item 3.
 
 ## What it does not do
 
@@ -81,10 +81,10 @@ These are cheap to undo, so the builder builds them as written.
 
 1. **Where the socket lives.** `runner.sock` in the data folder of the runner, and the data folder gets mode `0700`. Spec section 5.7 already puts the socket in that folder, in a folder of mode `0700`, so only the file name was left. The store file is then also closed to other users, which costs nothing.
 
-## Open questions
+## The owner's answers
 
-Each one is costly to undo, so the builder asks the owner before building it.
+The owner answered the three open questions of this issue, so the builder builds them as written.
 
-1. **The id and the name of the runner.** `GET /v1/info` needs both, and the store has no place for them. The hub will pair with this id (the sign-in spec). Pick: a UUID that the runner makes at its first start, kept in a new table `runner` of the store, as step 2 of its schema. The name is the computer name of the Mac (`scutil --get ComputerName`), read at each start. A change of the id after a pairing breaks the pairing. An owner who deletes `store.db` to start fresh also gets a new id, so the pairing breaks then too.
-2. **The schema of a thread summary.** Protocol section 5.8 lists its fields, but `chat/protocol` has no schema for it. The wire is frozen, so a change goes through the protocol spec (decision 0014, decision 5). Pick: add `threadSummarySchema` to `chat/protocol` with the fields of section 5.8, in a protocol change of its own before the two list paths. A field is additive (protocol rule 7). A wrong field is not.
-3. **How an app sends its version.** Protocol section 5.10 says that an app sends its version with each request, but not how. Pick: a header `Protocol-Version: <n>`, because the SSE stream and a `fetch` both take a header, and `EventSource` does not need it here (no browser reaches the socket). A request with no header counts as version 1 until a version 2 exists. The hub must read the same header, so this is a protocol change too.
+1. **The id and the name of the runner.** The owner's answer, 2026-12-20: a UUID that the runner makes at its first start, kept in a new table `runner` of the store, as step 2 of its schema (spec section 5.2). The name is the computer name of the Mac (`scutil --get ComputerName`), read at each start. A change of the id after a pairing breaks the pairing. An owner who deletes `store.db` to start fresh also gets a new id, so the pairing breaks then too.
+2. **The schema of a thread summary.** The owner's answer, 2026-12-20: `threadSummarySchema` in `chat/protocol`, with the fields of protocol section 5.8, in a protocol change of its own before the two list paths (protocol section 6, item 7). A field is additive (protocol rule 7). A wrong field is not.
+3. **How an app sends its version.** The owner's answer, 2026-12-20: a header `Protocol-Version: <n>` (protocol section 5.10 and section 6, item 8). The SSE stream and a `fetch` both take a header, and `EventSource` does not need it here (no browser reaches the socket). A request with no header counts as version 1. `readRequestVersion` and `PROTOCOL_VERSION_HEADER` in `chat/protocol/version.ts` read it, so the hub reads the same header with the same words.

@@ -7,7 +7,7 @@ import { z } from "zod"
 
 import { commandSchema, receiptSchema } from "./commands"
 import { deltaEventSchema, openStateSchema, sessionInfoSchema } from "./schema"
-import { entrySchema, logIdSchema } from "./thread"
+import { entrySchema, logIdSchema, threadSummarySchema } from "./thread"
 
 /** The most entries in one `entries` frame. */
 export const MAX_BATCH_ENTRIES = 500
@@ -34,15 +34,26 @@ export const lineHelloSchema = z.looseObject({
 export type LineHello = z.infer<typeof lineHelloSchema>
 
 /** One thread of the runner, as the `index` frame gives it. */
-export const indexThreadSchema = z.looseObject({
-  thread,
-  /** The id of the log of the thread. */
-  log: logIdSchema,
-  /** The last `seq` of the log, or 0 for a log with no entry. */
-  seq,
-  /** The summary of the thread (spec 5.8). Its fields are not fixed here. */
-  summary: z.looseObject({}),
-})
+export const indexThreadSchema = z
+  .looseObject({
+    thread,
+    /** The id of the log of the thread. */
+    log: logIdSchema,
+    /** The last `seq` of the log, or 0 for a log with no entry. */
+    seq,
+    /** The summary of the thread (spec 5.8). */
+    summary: threadSummarySchema,
+  })
+  // The summary repeats the id and the last `seq`. Two values that differ
+  // would give two readers two answers, so the frame refuses them.
+  .refine((item) => item.summary.id === item.thread, {
+    message: "The summary names another thread.",
+    path: ["summary", "id"],
+  })
+  .refine((item) => item.summary.seq === item.seq, {
+    message: "The summary gives another seq.",
+    path: ["summary", "seq"],
+  })
 export type IndexThread = z.infer<typeof indexThreadSchema>
 
 /** Each thread of the runner. The runner sends it after each `welcome`. */

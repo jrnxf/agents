@@ -3,10 +3,24 @@ import { expect, test } from "bun:test"
 import { COPY_REFUSAL, followEntries, followIndex } from "./copy"
 
 import type { LineEntries } from "./line"
-import type { Entry, Log } from "./thread"
+import type { Entry, Log, ThreadSummary } from "./thread"
 
 const thread = "6f1c2b8e-3a4d-4e5f-8a9b-0c1d2e3f4a5b"
 const line = { runner: "mac", owner: "mac" }
+
+const summary = (seq: number): ThreadSummary => ({
+  id: thread,
+  runner: "mac",
+  state: "idle",
+  needsYou: false,
+  place: {},
+  provider: "claude",
+  model: "model",
+  firstAt: seq === 0 ? null : 1000,
+  lastAt: seq === 0 ? null : 1000 + seq,
+  seq,
+  archived: false,
+})
 
 const entry = (seq: number, text = "hi"): Entry => ({
   seq,
@@ -57,7 +71,7 @@ test("a runner that built its log again leaves an old copy on the hub", () => {
   // The index names the new log: the hub drops the old copy and asks from 1.
   const index = followIndex(
     old,
-    { thread, log: "log-2", seq: 5, summary: {} },
+    { thread, log: "log-2", seq: 5, summary: summary(5) },
     line,
   )
   expect(index).toMatchObject({
@@ -70,7 +84,7 @@ test("a runner that built its log again leaves an old copy on the hub", () => {
   // The index names the same log, but shorter than the copy: the copy leads.
   const ahead = followIndex(
     old,
-    { thread, log: "log-1", seq: 2, summary: {} },
+    { thread, log: "log-1", seq: 2, summary: summary(2) },
     line,
   )
   expect(ahead).toMatchObject({
@@ -117,7 +131,7 @@ test("a runner writes entries into a thread of another runner", () => {
 
   const index = followIndex(
     copy,
-    { thread, log: "log-9", seq: 1, summary: {} },
+    { thread, log: "log-9", seq: 1, summary: summary(1) },
     other,
   )
   expect(index).toMatchObject({
