@@ -16,6 +16,8 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 
+import { FAKE_SOURCE_MARK } from "../web/src/api/fake-source/mark"
+
 const root = resolve(import.meta.dir, "..")
 const packageName = "@jrnxf/agents"
 
@@ -179,6 +181,18 @@ try {
     // copy, or the schemas of the project do not fit the types of defineTool.
     if (await exists(join(installed, "node_modules", "zod", "package.json"))) {
       fail("the package installed its own copy of zod")
+    }
+  })
+
+  await step("the console leaves out the fake thread source", async () => {
+    // The fake source runs in dev and test builds only (thread screens spec
+    // 6.3, item 9). Its mark in a built file means a production import.
+    for (const file of await inventory("web/dist")) {
+      if (
+        (await Bun.file(join(root, file)).text()).includes(FAKE_SOURCE_MARK)
+      ) {
+        fail(`${file} holds the fake thread source`)
+      }
     }
   })
 

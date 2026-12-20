@@ -55,12 +55,23 @@ export function isApprovalUpdateEvent(event: {
 }
 
 /**
+ * The parts of an entry that the open card reads. A log `Entry` fits, and
+ * so does an entry of the thread view (`ThreadEntry`), whose turn is null
+ * between two turns.
+ */
+export type OpenCardEntry = Pick<Entry, "seq" | "event"> & {
+  turn?: string | null
+}
+
+/**
  * The card that waits for the owner now, from the entries of a thread in
  * their order, or null. An `approval` with no `approval.update` of its id is
  * open, and the last such one wins. An update in any state closes the card,
  * `cancelled` too: the turn ended before the owner answered.
  */
-export function openCardOf(entries: readonly Entry[]): OpenApprovalCard | null {
+export function openCardOf(
+  entries: readonly OpenCardEntry[],
+): OpenApprovalCard | null {
   const open = new Map<string, OpenApprovalCard>()
   for (const entry of entries) {
     const { event } = entry

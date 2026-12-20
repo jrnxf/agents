@@ -16,7 +16,9 @@ import {
   type OutlineSection,
   type ReplyTurn,
   type StreamStep,
+  shownWorkMs,
   type Turn,
+  workedMs,
   writesUnseen,
 } from "@jrnxf/agents/chat/client"
 import {
@@ -41,7 +43,6 @@ import {
 } from "./live-slot"
 import { FLIP_BACK_HOLD_MS } from "./live-timing"
 import { kindIcon } from "./steps"
-import { shownWorkMs, workedMs } from "./work-time"
 import {
   ChainOfThought,
   ChainOfThoughtContent,
@@ -259,9 +260,9 @@ function ReplyText({
   )
 }
 
-/** "Worked for 1m 12s", or "Worked" with no time. */
-function workedFor(ms: number): string {
-  return ms > 0 ? `Worked for ${formatStepDuration(ms)}` : "Worked"
+/** "Worked 1m 12s", or "Worked" with no time. */
+function workedLine(ms: number): string {
+  return ms > 0 ? `Worked ${formatStepDuration(ms)}` : "Worked"
 }
 
 /**
@@ -465,7 +466,7 @@ export function AgentMessage({
           ? {
               kind: "ended",
               text: [
-                workedFor(workMs),
+                workedLine(workMs),
                 count(steps, "step", "steps"),
                 failedStep != null && `failed at step ${failedStep}`,
               ]
@@ -473,7 +474,7 @@ export function AgentMessage({
                 .join(" · "),
             }
           : watched
-            ? { kind: "ended", text: workedFor(workMs) }
+            ? { kind: "ended", text: workedLine(workMs) }
             : null
   const clamp = ended && (receipt != null || outline.chapters !== null)
   const replyText =
@@ -607,7 +608,7 @@ function nowText(
 /**
  * The line at the top of the work. Live: a spinner, "Working for 3s" and
  * what the run does now. Waiting: an amber mark and the count of the calls
- * that need an answer. Ended: "Worked for 11s · 5 steps". It opens and
+ * that need an answer. Ended: "Worked 11s · 5 steps". It opens and
  * closes the work.
  */
 function WorkHeader({

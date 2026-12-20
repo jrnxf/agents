@@ -9,7 +9,7 @@ import { watchLiveStates, type Frame, type Shift } from "./support/live-frames"
 //
 // The bug it guards: at the end of a watched run the work fold closed with an
 // animation and the answer jumped up, the work timer went down ("Working for
-// 15s" then "Worked for 0.9s"), a follow-up lost its work line and its answer
+// 15s" then "Worked 0.9s"), a follow-up lost its work line and its answer
 // jumped, and the answer of pr-agent pushed the pull request card down.
 // Value score (docs/testing.md): 70. Each bug shows only in the painted
 // frames of a live run in a real browser, and four paths reach the end in
@@ -76,11 +76,10 @@ async function readLog(
   }))
 }
 
-/** "Working for 1m 5s" or "Worked for 0.9s" in seconds, or null. */
+/** "Working for 1m 5s" or "Worked 0.9s" in seconds, or null. */
 function secondsOf(text: string): number | null {
-  const match = /Work(?:ing|ed) for ((?:\d+h ?)?(?:\d+m ?)?(?:[\d.]+s)?)/.exec(
-    text,
-  )
+  const match =
+    /(?:Working for|Worked) ((?:\d+h ?)?(?:\d+m ?)?(?:[\d.]+s)?)/.exec(text)
   if (match === null || match[1] === undefined || match[1] === "") return null
   let total = 0
   for (const [, amount, unit] of match[1].matchAll(/([\d.]+)([hms])/g)) {

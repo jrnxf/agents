@@ -1,0 +1,99 @@
+// The fake thread source (thread screens issue 01 item 1): the protocol
+// paths of a runner, served from a log in memory, inside the page. The
+// protocol client calls `fetch` here instead of the network, so the page
+// runs the same client code as with a real runner. Only a dev or test
+// build loads this module: `../protocol-source.ts` imports it behind
+// `import.meta.env.DEV`, and the package check proves that the production
+// bundle leaves it out (`FAKE_SOURCE_MARK`, in `./mark`).
+//
+// Each path family is one module. A later issue adds its module to
+// `modules` with one line, and its fixtures as files of `./fixtures`.
+import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
+
+import { folderOnly } from "./fixtures/folder-only"
+import { splitTimer } from "./fixtures/split-timer"
+import { stops } from "./fixtures/stops"
+import { untitled } from "./fixtures/untitled"
+import { problem, type FakeModule } from "./http"
+import { infoModule } from "./info"
+import { listModule } from "./list"
+import { FAKE_SOURCE_MARK } from "./mark"
+import { makeFakeStore, runnerState, type FakeStore } from "./store"
+import { threadModule } from "./thread"
+
+import type { FakeFixture } from "./fixtures/lines"
+
+export { FAKE_SOURCE_MARK }
+
+/** The path families, in the order the source asks them. */
+const modules: FakeModule[] = [infoModule, listModule, threadModule]
+
+/** The fixture threads. */
+export const fixtures: FakeFixture[] = [splitTimer, folderOnly, untitled, stops]
+
+/** The id of the fake runner. */
+export const FAKE_RUNNER_ID = "runner-fake-01"
+
+export type FakeSource = {
+  /** Answers one request, as the runner server does. */
+  fetch(request: Request): Promise<Response>
+  /** The memory of the source: a test writes entries and states here. */
+  store: FakeStore
+  mark: typeof FAKE_SOURCE_MARK
+}
+
+/** Writes a fixture into the store, at times before `now`. */
+export function loadFixture(
+  store: FakeStore,
+  fixture: FakeFixture,
+  now: number,
+) {
+  const { model, permissionMode } = fixture.start
+  store.create(
+    fixture.id,
+    runnerState(fixture.state, { model, permissionMode }),
+  )
+  const first = fixture.lines[0]?.ago ?? 0
+  store.append(
+    fixture.id,
+    { type: "thread.start", runner: store.runner, ...fixture.start },
+    { at: now - first },
+  )
+  for (const line of fixture.lines) {
+    store.append(fixture.id, line.event, {
+      ...(line.turn === undefined ? {} : { turn: line.turn }),
+      at: now - line.ago,
+    })
+  }
+}
+
+export function createFakeSource(
+  options: { fixtures?: readonly FakeFixture[]; now?: number } = {},
+): FakeSource {
+  const store = makeFakeStore({ runner: FAKE_RUNNER_ID })
+  const now = options.now ?? Date.now()
+  for (const fixture of options.fixtures ?? fixtures) {
+    loadFixture(store, fixture, now)
+  }
+  return {
+    mark: FAKE_SOURCE_MARK,
+    store,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname !== "/v1/info") {
+        if (!url.pathname.startsWith("/v1/")) {
+          return problem(404, "path_unknown", "No such path.")
+        }
+        const version = readRequestVersion(request.headers)
+        if (!version.ok) {
+          return problem(400, `version_${version.update}`, version.message)
+        }
+      }
+      for (const module of modules) {
+        const response = await module.handle(request, url, store)
+        if (response !== null) return response
+      }
+      return problem(404, "path_unknown", "No such path.")
+    },
+  }
+}

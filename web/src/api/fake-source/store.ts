@@ -1,0 +1,296 @@
+// The memory of the fake thread source: the log, the state and the summary
+// of each thread, and the list of threads with a cursor of its own. It
+// writes what the runner writes, in the same shape (runner/core and
+// runner/thread). Each entry, state and summary passes the schema of
+// `chat/protocol` before it goes in, so a fixture or a module that writes a
+// wrong frame fails at once, not in the page.
+import {
+  checkEvent,
+  deltaEventSchema,
+  threadStateSchema,
+  threadSummarySchema,
+  type DeltaEvent,
+  type Entry,
+  type KeptCommand,
+  type ThreadPlace,
+  type ThreadStartEvent,
+  type ThreadState,
+  type ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
+
+/** What a reader of one thread gets after its replay. */
+export type ThreadFrame =
+  | { type: "entry"; entry: Entry }
+  | { type: "state"; state: ThreadState }
+  | { type: "delta"; delta: DeltaEvent }
+
+/** What a reader of the list gets after its replay. */
+export type ListChange =
+  | { type: "thread"; cursor: string; summary: ThreadSummary }
+  | { type: "gone"; cursor: string; thread: string }
+
+export type FakeThread = {
+  id: string
+  /** The id of the log. A new log gets a new id. */
+  log: string
+  entries: Entry[]
+  state: ThreadState
+  /** The commands that the thread took, with their receipts. */
+  kept: Map<string, KeptCommand>
+  /** The timers of a turn that the fake plays now. */
+  timers: Set<ReturnType<typeof setTimeout>>
+}
+
+/** The state of a runner thread, as `ThreadHost.state()` gives it. */
+export function runnerState(
+  state: ThreadState["state"],
+  options: { model: string; permissionMode: string },
+): ThreadState {
+  return {
+    state,
+    can: {
+      send: { whileBusy: "queue", interrupt: true },
+      cancel: state === "running" || state === "waiting",
+      approvals: true,
+      attachments: false,
+    },
+    options: [
+      {
+        id: "permissionMode",
+        label: "Mode",
+        value: options.permissionMode,
+        choices: [
+          { value: "default", label: "default" },
+          { value: "acceptEdits", label: "acceptEdits" },
+          { value: "plan", label: "plan" },
+        ],
+      },
+      {
+        id: "model",
+        label: "Model",
+        value: options.model,
+        choices: [{ value: options.model, label: options.model }],
+      },
+    ],
+    queued: [],
+  }
+}
+
+/** The fields of the log that the summary reads, as the runner keeps them. */
+type Facts = {
+  title?: string
+  archived: boolean
+  place: ThreadPlace
+  provider: string
+  model: string
+  parent?: string
+}
+
+function factsOf(entries: readonly Entry[]): Facts | null {
+  let facts: Facts | null = null
+  for (const { event } of entries) {
+    if (event.type === "thread.start") {
+      const start = event as ThreadStartEvent
+      facts = {
+        ...(start.title === undefined ? {} : { title: start.title }),
+        archived: false,
+        place: start.place,
+        provider: start.provider,
+        model: start.model,
+        ...(start.parent === undefined ? {} : { parent: start.parent }),
+      }
+    } else if (event.type === "thread.update" && facts !== null) {
+      const update = event as {
+        title?: string
+        archived?: boolean
+        model?: string
+      }
+      if (update.title !== undefined) facts.title = update.title
+      if (update.archived !== undefined) facts.archived = update.archived
+      if (update.model !== undefined) facts.model = update.model
+    }
+  }
+  return facts
+}
+
+export type FakeStore = ReturnType<typeof makeFakeStore>
+
+export function makeFakeStore(options: { runner: string }) {
+  const threads = new Map<string, FakeThread>()
+  const readers = new Map<string, Set<(frame: ThreadFrame) => void>>()
+  const listReaders = new Set<(change: ListChange) => void>()
+  // The list cursor: the id of this start, and the number of the change.
+  const start = crypto.randomUUID()
+  const changes = new Map<string, { n: number; text: string }>()
+  let last = 0
+
+  function summaryOf(thread: FakeThread): ThreadSummary | null {
+    const facts = factsOf(thread.entries)
+    if (facts === null) return null
+    const state = thread.state.state
+    return threadSummarySchema.parse({
+      id: thread.id,
+      runner: options.runner,
+      ...(facts.title === undefined ? {} : { title: facts.title }),
+      state,
+      needsYou: state === "waiting" || state === "failed",
+      place: facts.place,
+      provider: facts.provider,
+      model: facts.model,
+      ...(facts.parent === undefined ? {} : { parent: facts.parent }),
+      firstAt: thread.entries[0]?.at ?? null,
+      lastAt: thread.entries.at(-1)?.at ?? null,
+      seq: thread.entries.length,
+      archived: facts.archived,
+    })
+  }
+
+  /** Writes the summary of a thread on the list path when it changed. */
+  function show(thread: FakeThread) {
+    const summary = summaryOf(thread)
+    if (summary === null) return
+    const text = JSON.stringify(summary)
+    if (changes.get(thread.id)?.text === text) return
+    last += 1
+    changes.set(thread.id, { n: last, text })
+    const change: ListChange = {
+      type: "thread",
+      cursor: `${start}:${last}`,
+      summary,
+    }
+    for (const reader of listReaders) reader(change)
+  }
+
+  function emit(thread: string, frame: ThreadFrame) {
+    for (const reader of readers.get(thread) ?? []) reader(frame)
+  }
+
+  function get(id: string): FakeThread {
+    const thread = threads.get(id)
+    if (thread === undefined) throw new Error(`No fake thread ${id}.`)
+    return thread
+  }
+
+  return {
+    runner: options.runner,
+
+    /** Adds a thread with no entry. `append` writes its `thread.start`. */
+    create(id: string, state: ThreadState): FakeThread {
+      const thread: FakeThread = {
+        id,
+        log: crypto.randomUUID(),
+        entries: [],
+        state: threadStateSchema.parse(state),
+        kept: new Map(),
+        timers: new Set(),
+      }
+      threads.set(id, thread)
+      return thread
+    },
+
+    thread(id: string): FakeThread | undefined {
+      return threads.get(id)
+    },
+
+    /** Each summary, the newest last entry first, as the runner sorts them. */
+    summaries(): ThreadSummary[] {
+      return [...threads.values()]
+        .map(summaryOf)
+        .filter((s): s is ThreadSummary => s !== null)
+        .toSorted((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0))
+    },
+
+    /**
+     * Writes one entry: the next `seq`, the time and the turn. The event
+     * must be one that `checkEvent` knows and accepts.
+     */
+    append(
+      id: string,
+      event: { type: string } & Record<string, unknown>,
+      options: { turn?: string; at?: number } = {},
+    ): Entry {
+      const thread = get(id)
+      const check = checkEvent(event)
+      if (check.status !== "known") {
+        throw new Error(
+          `The fake source cannot write ${event.type}: ${check.status === "invalid" ? check.error.message : "an unknown type"}.`,
+        )
+      }
+      const entry: Entry = {
+        seq: thread.entries.length + 1,
+        at: options.at ?? Date.now(),
+        ...(options.turn === undefined ? {} : { turn: options.turn }),
+        event,
+      }
+      thread.entries.push(entry)
+      emit(id, { type: "entry", entry })
+      show(thread)
+      return entry
+    },
+
+    /** Sends a delta to the readers of a thread. A delta is not stored. */
+    delta(id: string, delta: DeltaEvent) {
+      get(id)
+      emit(id, { type: "delta", delta: deltaEventSchema.parse(delta) })
+    },
+
+    /** Sets the state of a thread, and sends the `session` frame. */
+    setState(id: string, patch: Partial<ThreadState>) {
+      const thread = get(id)
+      thread.state = threadStateSchema.parse({ ...thread.state, ...patch })
+      emit(id, { type: "state", state: thread.state })
+      show(thread)
+    },
+
+    /** Reads the frames of a thread after its replay. */
+    subscribe(id: string, reader: (frame: ThreadFrame) => void): () => void {
+      const set = readers.get(id) ?? new Set()
+      readers.set(id, set)
+      set.add(reader)
+      return () => set.delete(reader)
+    },
+
+    /**
+     * The list after a cursor: the changes after it, or each summary with
+     * `reset` for a cursor of another start or none.
+     */
+    listAfter(cursor: string | null): {
+      reset: boolean
+      changes: ListChange[]
+    } {
+      const colon = cursor?.lastIndexOf(":") ?? -1
+      const same = cursor !== null && cursor.slice(0, colon) === start
+      // A whole number with no sign and no leading zero, as
+      // `runner/core/list.ts` reads it: else the list starts again.
+      const text = same ? cursor.slice(colon + 1) : ""
+      const after = /^(0|[1-9]\d*)$/.test(text) ? Number(text) : null
+      const known = after !== null && after <= last
+      const from = known ? after : 0
+      const list: { n: number; summary: ThreadSummary }[] = []
+      for (const thread of threads.values()) {
+        const change = changes.get(thread.id)
+        const summary = summaryOf(thread)
+        if (change === undefined || summary === null || change.n <= from) {
+          continue
+        }
+        list.push({ n: change.n, summary })
+      }
+      return {
+        reset: cursor !== null && !known,
+        // In the order of the changes, as the runner replays them.
+        changes: list
+          .toSorted((a, b) => a.n - b.n)
+          .map(({ n, summary }) => ({
+            type: "thread",
+            cursor: `${start}:${n}`,
+            summary,
+          })),
+      }
+    },
+
+    subscribeList(reader: (change: ListChange) => void): () => void {
+      listReaders.add(reader)
+      return () => listReaders.delete(reader)
+    },
+  }
+}

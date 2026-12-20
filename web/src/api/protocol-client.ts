@@ -1,0 +1,166 @@
+// The client of a thread source that speaks the thread protocol (protocol
+// 5.4, 5.5, 5.8 and 5.11): a runner, a hub, or the fake source of a dev
+// build. It sends the `Protocol-Version` header on each request, and the
+// cursor of a stream in the `Last-Event-ID` header, as the runner reads it.
+import { parseSseFrame } from "@jrnxf/agents/chat/client"
+import {
+  PROTOCOL_VERSION,
+  PROTOCOL_VERSION_HEADER,
+  receiptSchema,
+  SessionGoneError,
+  sourceInfoSchema,
+  threadSummarySchema,
+  type Command,
+  type Cursor,
+  type Receipt,
+  type SessionFrame,
+  type SessionSource,
+  type SourceInfo,
+  type ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
+import { z } from "zod"
+
+/** Answers one request: `fetch` of the network, or a source in the page. */
+export type ProtocolFetch = (request: Request) => Promise<Response>
+
+export type ProtocolClient = {
+  info(): Promise<SourceInfo>
+  /** The summaries of the threads of the source. */
+  threads(): Promise<ThreadSummary[]>
+  /** Sends a command, and gives back its receipt. */
+  command(command: Command): Promise<Receipt>
+  /** The source of one thread for the chat stream. */
+  thread(id: string): SessionSource
+}
+
+/** An error answer of the source: `{code, message}`. */
+export class ProtocolError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message)
+    this.name = "ProtocolError"
+  }
+}
+
+const problemSchema = z.looseObject({ code: z.string(), message: z.string() })
+
+const listSchema = z.looseObject({
+  threads: z.array(threadSummarySchema),
+  next: z.string().nullable(),
+})
+
+async function failure(response: Response): Promise<ProtocolError> {
+  const body = problemSchema.safeParse(await response.json().catch(() => null))
+  return body.success
+    ? new ProtocolError(response.status, body.data.code, body.data.message)
+    : new ProtocolError(
+        response.status,
+        "unknown",
+        `The source answered ${response.status}.`,
+      )
+}
+
+/** The SSE messages of a body, as name, id and data. */
+async function* messages(
+  body: ReadableStream<Uint8Array>,
+): AsyncGenerator<{ name: string; id: string | null; data: string }> {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) return
+      buffer += decoder.decode(chunk.value, { stream: true })
+      for (let cut = buffer.indexOf("\n\n"); cut !== -1;) {
+        const message = buffer.slice(0, cut)
+        buffer = buffer.slice(cut + 2)
+        cut = buffer.indexOf("\n\n")
+        let name = "message"
+        let id: string | null = null
+        const data: string[] = []
+        for (const line of message.split("\n")) {
+          if (line.startsWith("event: ")) name = line.slice(7)
+          else if (line.startsWith("id: ")) id = line.slice(4)
+          else if (line.startsWith("data: ")) data.push(line.slice(6))
+        }
+        if (data.length > 0) yield { name, id, data: data.join("\n") }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined)
+  }
+}
+
+export function makeProtocolClient(
+  send: ProtocolFetch,
+  base = "http://source.invalid",
+): ProtocolClient {
+  const request = (
+    path: string,
+    init: RequestInit & { cursor?: Cursor | null } = {},
+  ) => {
+    const headers = new Headers(init.headers)
+    headers.set(PROTOCOL_VERSION_HEADER, String(PROTOCOL_VERSION))
+    if (init.cursor !== undefined && init.cursor !== null) {
+      headers.set("Last-Event-ID", init.cursor)
+    }
+    return send(new Request(new URL(path, base), { ...init, headers }))
+  }
+
+  async function json(path: string, init?: RequestInit): Promise<unknown> {
+    const response = await request(path, init)
+    if (!response.ok) throw await failure(response)
+    return response.json()
+  }
+
+  return {
+    async info() {
+      return sourceInfoSchema.parse(await json("/v1/info"))
+    },
+    async threads() {
+      return listSchema.parse(await json("/v1/threads")).threads
+    },
+    async command(command) {
+      return receiptSchema.parse(
+        await json(
+          `/v1/threads/${encodeURIComponent(command.thread)}/commands`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(command),
+          },
+        ),
+      )
+    },
+    thread(id) {
+      return {
+        async *subscribe(from, signal): AsyncGenerator<SessionFrame> {
+          const response = await request(
+            `/v1/threads/${encodeURIComponent(id)}/events`,
+            {
+              cursor: from,
+              signal,
+              headers: { accept: "text/event-stream" },
+            },
+          )
+          if (!response.ok) {
+            const error = await failure(response)
+            // The thread is gone, so a new try will not change that.
+            if (response.status === 404)
+              throw new SessionGoneError(error.message)
+            throw error
+          }
+          if (response.body === null) return
+          for await (const message of messages(response.body)) {
+            const frame = parseSseFrame(message.name, message.id, message.data)
+            if (frame !== null) yield frame
+          }
+        },
+      }
+    },
+  }
+}
