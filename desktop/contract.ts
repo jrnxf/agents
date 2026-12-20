@@ -1,0 +1,88 @@
+// The preload contract: every call that the shell gives the window, from the
+// table of the desktop shell spec, section 5.1. The preload is a security
+// surface, so this type is its whole API.
+//
+// A call without `?` is built. A call with `?` waits for the issue that its
+// comment names. That issue adds a feature file in desktop/main/ and in
+// desktop/preload/, registers both, and drops the `?` here.
+//
+// The web app imports this file with `import type` only (the desktop wall
+// of scripts/lint/agents-plugin.ts). So it holds types and plain constants
+// (and one small pure function, channelOf), and imports nothing.
+
+/** The theme setting of the web UI (web/src/lib/theme.ts). */
+export type Theme = "system" | "light" | "dark"
+
+export type NeedsYou = {
+  count: number
+  /** At most 5. */
+  threads: { id: string; title: string }[]
+}
+
+export type UpdateState =
+  | { state: "none" }
+  | { state: "downloading" }
+  | { state: "ready"; version: string }
+
+export type RunnerUpdateState =
+  | { state: "none" }
+  | { state: "waiting-for-turns" }
+  | { state: "updating" }
+
+/** Ends a subscription of an `on…` call. */
+export type Unsubscribe = () => void
+
+export type ShellApi = {
+  // Issue 01.
+  /** The version of the app. */
+  version(): Promise<string>
+  /** Opens an `https:` or `mailto:` link in the browser. False when refused. */
+  openExternal(url: string): Promise<boolean>
+  /** Writes the theme to the copy of the main process (spec section 5.20). */
+  setTheme(theme: Theme): Promise<void>
+  /** The native folder dialog, as a sheet on the window. Null on cancel. */
+  chooseFolder(): Promise<string | null>
+
+  // Issue 12.
+  notify?(alert: { thread: string; title: string; line: string }): Promise<void>
+  setNeedsYou?(needsYou: NeedsYou): Promise<void>
+  /** The main process asks the window to open a path. */
+  onGo?(callback: (path: string) => void): Unsubscribe
+
+  // Issue 11.
+  onMenu?(callback: (command: string) => void): Unsubscribe
+
+  // Issue 03 adds the call, issue 15 makes it start the launch agent.
+  startRunner?(): Promise<void>
+  // Issue 15.
+  stopRunner?(): Promise<void>
+  removeRunner?(): Promise<void>
+  getRunnerUpdate?(): Promise<RunnerUpdateState>
+  onRunnerUpdate?(callback: (state: RunnerUpdateState) => void): Unsubscribe
+  updateRunnerNow?(): Promise<void>
+  showRunnerLog?(): Promise<void>
+
+  // Issue 10.
+  getOpenAtLogin?(): Promise<boolean>
+  setOpenAtLogin?(on: boolean): Promise<void>
+  setShortcut?(key: string): Promise<{ ok: boolean }>
+
+  // Issue 16.
+  setShowIn?(where: "dock" | "menu-bar" | "both"): Promise<void>
+
+  // Issue 14.
+  getUpdate?(): Promise<UpdateState>
+  onUpdate?(callback: (state: UpdateState) => void): Unsubscribe
+  restartToUpdate?(): Promise<void>
+}
+
+/** The name of the preload object on `window`. */
+export const SHELL_GLOBAL = "agentsShell"
+
+/** The origin of the web build in the shell. */
+export const APP_ORIGIN = "app://app"
+
+/** The IPC channel of a call. */
+export function channelOf(call: keyof ShellApi): string {
+  return `shell:${call}`
+}

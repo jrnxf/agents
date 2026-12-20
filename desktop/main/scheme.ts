@@ -1,0 +1,178 @@
+// The `app` scheme: the web build at app://app (desktop shell spec, section
+// 5.3, items 2 and 7). This file imports no Electron, so a unit test runs it
+// on a folder of its own.
+
+import { readFile, stat } from "node:fs/promises"
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path"
+
+/** The scheme and the host of the app origin. */
+export const APP_SCHEME = "app"
+const APP_HOST = "app"
+
+// The policy of each answer outside /runner/. `frame-src 'none'` still lets
+// a `srcdoc` frame load (the agent HTML part): the hidden Electron check
+// proves it. The hub origin joins `connect-src` and `img-src` when a hub is
+// paired (spec section 5.4).
+//
+// `style-src` allows inline styles, as the service policy does
+// (platform/http/server.ts): react-zoom-pan-pinch, of the agent diagram, adds
+// its CSS as a <style> element when the main bundle loads. A hash of that CSS
+// goes stale at the next update of the package, and then the CSP screen test
+// of the hidden check fails. Scripts stay locked to 'self'.
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' blob:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+].join("; ")
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".map": "application/json",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8",
+  ".wasm": "application/wasm",
+}
+
+/** What a path of the app origin names. */
+export type Target =
+  | { kind: "file"; path: string }
+  | { kind: "index" }
+  | { kind: "api" }
+  | { kind: "runner" }
+  | { kind: "missing" }
+
+function inside(dir: string, path: string): boolean {
+  const rest = relative(dir, path)
+  return (
+    rest === "" ||
+    (rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest))
+  )
+}
+
+/**
+ * Reads the path of a request. It decodes the path first, then checks that
+ * the file stays inside the build folder. A path that does not decode, holds
+ * a NUL, or leaves the folder is missing.
+ */
+export async function targetOf(
+  root: string,
+  pathname: string,
+): Promise<Target> {
+  let path: string
+  try {
+    path = decodeURIComponent(pathname)
+  } catch {
+    return { kind: "missing" }
+  }
+  if (path.includes("\0") || path.includes("\\")) return { kind: "missing" }
+  if (path === "/runner" || path.startsWith("/runner/"))
+    return { kind: "runner" }
+  if (path === "/api" || path.startsWith("/api/")) return { kind: "api" }
+
+  const file = resolve(root, `.${path}`)
+  if (!inside(root, file)) return { kind: "missing" }
+  const found = await stat(file).catch(() => null)
+  if (found?.isFile()) return { kind: "file", path: file }
+  // A route of the web UI, such as /settings, names no file and has no
+  // extension: the page loads, and the router shows the route.
+  return extname(path) === "" ? { kind: "index" } : { kind: "missing" }
+}
+
+function headers(type: string): Headers {
+  return new Headers({
+    "Content-Type": type,
+    "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+    "X-Content-Type-Options": "nosniff",
+    // The build ships inside the app, so a stale file cannot outlive it.
+    "Cache-Control": "no-cache",
+  })
+}
+
+function notFound(): Response {
+  return new Response("Not found", {
+    status: 404,
+    headers: headers("text/plain; charset=utf-8"),
+  })
+}
+
+async function file(path: string): Promise<Response> {
+  const type = TYPES[extname(path).toLowerCase()] ?? "application/octet-stream"
+  return new Response(await readFile(path), { headers: headers(type) })
+}
+
+/**
+ * The handler of `protocol.handle('app', …)`. `root` is the web build
+ * folder. The `/runner/` paths answer 404 until the bridge (issue 02).
+ */
+export function appScheme(root: string) {
+  const base = resolve(root)
+  return async (request: Request): Promise<Response> => {
+    const url = new URL(request.url)
+    if (url.protocol !== `${APP_SCHEME}:` || url.host !== APP_HOST) {
+      return notFound()
+    }
+    const target = await targetOf(base, url.pathname)
+    switch (target.kind) {
+      case "file":
+        return file(target.path)
+      case "index":
+        return file(join(base, "index.html"))
+      case "api":
+        // As the service answers an unknown /api path
+        // (platform/http/server.ts).
+        return new Response(
+          JSON.stringify({
+            error: { code: "not_found", message: "No such path." },
+          }),
+          { status: 404, headers: headers("application/json") },
+        )
+      case "runner":
+      case "missing":
+        return notFound()
+    }
+  }
+}
+
+/** True for a URL of the app origin (Node's URL gives `null` as its origin). */
+export function isAppUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw)
+    return url.protocol === `${APP_SCHEME}:` && url.host === APP_HOST
+  } catch {
+    return false
+  }
+}
+
+/** True for a URL under app://app/runner/. */
+export function isRunnerUrl(raw: string): boolean {
+  if (!isAppUrl(raw)) return false
+  const { pathname } = new URL(raw)
+  let path = pathname
+  try {
+    path = decodeURIComponent(pathname)
+  } catch {
+    // A path that does not decode names no file and no runner path.
+  }
+  return path === "/runner" || path.startsWith("/runner/")
+}
