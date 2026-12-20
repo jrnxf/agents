@@ -1,0 +1,76 @@
+// Reads the log of a thread into the facts that the restart rule needs
+// (runner issue 04, item 4). Pure, like the rule.
+import type { Entry } from "@jrnxf/agents/chat/protocol"
+
+import type { CutTurn, LogFacts } from "./rule"
+
+type TurnSeen = {
+  hasResult: boolean
+  cancelled: boolean
+  /** The ids of its approvals, in the order of the log. */
+  approvals: string[]
+  /** An `approval` entry of the turn has no id. */
+  unreadApproval: boolean
+}
+
+/**
+ * The id of an approval entry. The rule needs only the id, so an entry of an
+ * older shape still counts.
+ */
+function idOf(event: object): string | null {
+  return "id" in event && typeof event.id === "string" ? event.id : null
+}
+
+/**
+ * The turns with no `result`, and whether the log holds a `run.start`. A
+ * turn has no `result` when the log holds an entry with its turn id and no
+ * `result` for it, so a turn cut before its `run.start` counts too. An
+ * approval is pending when no `approval.update` names its id, wherever that
+ * update is in the log.
+ */
+export function readLog(entries: readonly Entry[]): LogFacts {
+  const turns = new Map<string, TurnSeen>()
+  const answered = new Set<string>()
+  let hasRunStart = false
+
+  for (const entry of entries) {
+    const { event } = entry
+    if (event.type === "run.start") hasRunStart = true
+    if (event.type === "approval.update") {
+      const id = idOf(event)
+      if (id !== null) answered.add(id)
+    }
+    if (entry.turn === undefined) continue
+
+    let seen = turns.get(entry.turn)
+    if (seen === undefined) {
+      seen = {
+        hasResult: false,
+        cancelled: false,
+        approvals: [],
+        unreadApproval: false,
+      }
+      turns.set(entry.turn, seen)
+    }
+    if (event.type === "result") seen.hasResult = true
+    if (event.type === "run.cancel") seen.cancelled = true
+    if (event.type === "approval") {
+      // An approval with no id fails safe: its turn waits.
+      const id = idOf(event)
+      if (id === null) seen.unreadApproval = true
+      else seen.approvals.push(id)
+    }
+  }
+
+  const cut: CutTurn[] = []
+  for (const [turn, seen] of turns) {
+    if (seen.hasResult) continue
+    cut.push({
+      turn,
+      cancelled: seen.cancelled,
+      pendingApprovals: seen.approvals.filter((id) => !answered.has(id)),
+      unreadApproval: seen.unreadApproval,
+    })
+  }
+  return { cut, hasRunStart }
+}
