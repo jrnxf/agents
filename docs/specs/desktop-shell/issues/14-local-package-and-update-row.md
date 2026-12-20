@@ -8,7 +8,7 @@ Wave 5. Spec: [the desktop shell](../spec.md), sections 5.6, 5.19 and 5.21.
 2. The `Info.plist` of the package holds the link scheme of section 5.19, from the one constant of issue 13 (or a placeholder until it lands).
 3. The update state in the main process: none, downloading, ready. The preload gives `getUpdate()`, `onUpdate(callback)` and `restartToUpdate()`. The window shows "Restart to update" in a quiet row at the foot of the sidebar when it is ready, and the app menu has "Restart to update" and "Check for updates".
 4. The feed of updates is a port with a fake. The real feed, the signature and the notarization are out of this issue (spec section 10).
-5. A restart to update replaces the app only. It does not restart the runner, so no turn is cut (runner spec section 6, item 2). Issue 15 handles a newer runner inside the new app.
+5. A restart to update replaces the app only. It does not restart the runner, so no turn is cut (runner spec section 6, item 2). A newer runner inside the new app goes through the update of runner issue 07, which issue 15 calls. That update waits until no turn runs.
 
 ## Why
 

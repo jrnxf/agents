@@ -30,7 +30,7 @@ The owner's main job in the app is to answer what blocks an agent. The filter pu
 - A fixture thread in the state `failed` that needs you opens no tail stream.
 - The same thread shows "Retry". A click sends one `turn.retry`.
 - No row shows "Merge" or "Ask to fix #n" with a real source.
-- For each case of the owner label table and of its fallback table (thread screens spec, section 5.8), a row with that input in the fake source of the thread screens shows the output of `ownerOf` in part 3.
+- For each case of the owner label table and of its fallback table (thread screens spec, section 5.8), a row with that input in the fake source of the thread screens shows the output of `ownerOf` in part 3. A case that reads the last `result` (a cut turn that waits, a failed turn in the state `idle`, "Stopped") gets it from the summary field of the gap row of spec section 5.24, which issue 05 adds to the fixture summaries. With that field absent, the row shows the fallback of a row with no stream.
 - With no thread that needs you, the filter says "Nothing needs you."
 - `bun preflight` passes.
 

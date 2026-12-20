@@ -27,14 +27,18 @@ The facts of other products were read on 2026-12-20. "No primary source found" m
 
 | Fact | Where |
 |---|---|
-| The runner serves the paths of protocol section 5.11 on the same Mac, over a Unix socket of mode `0600` in the data folder of the runner. The main process of the shell passes the requests of the window on | The owner's decision of 2026-12-20, recorded in section 6. [The runner spec](../runner/spec.md) records it in section 5.7. No runner issue builds the socket server yet (runner spec section 8, "These parts wait") |
+| The runner serves the paths of protocol section 5.11 on the same Mac, over a Unix socket of mode `0600` in the data folder of the runner. The main process of the shell passes the requests of the window on | The owner's decision of 2026-12-20, recorded in section 6. [The runner spec](../runner/spec.md) records it in section 5.7. Runner [issue 08](../runner/issues/08-socket-server.md) builds the socket server (runner spec section 8, "These parts wait"). `bun runner/main.ts` runs a runner by hand (its item 5) |
 | The runner is its own program, started at login as a launchd agent. Its binary lives outside the app bundle, so an update of the app does not cut a turn | The owner's decision of 2026-12-20, recorded in section 6. Runner spec section 6, item 2 |
+| Runner [issue 07](../runner/issues/07-launch-agent.md) builds `install`, `ensure()`, `start()`, `stop()`, `uninstall()`, `watch()` and the update of the runner in `runner/launchd/`, as functions that the shell calls from its main process. They use only `node:` modules. The label of the agent is one constant, `com.github.jrnxf.agents.runner`, with a list of old labels that `install` boots out. Its open question 1 picks a plist in `~/Library/LaunchAgents` with `launchctl bootstrap`, and waits for the owner | Runner issue 07, items 4 and 5, "Picks" and "Open questions" |
+| `launchctl kickstart` of a service that is not loaded exits with status 113, also after a `bootout`. So `start()` runs `launchctl enable` and then `ensure()`, not a bare `kickstart` | Runner issue 07, "Facts" and item 4 |
+| An update of the runner waits until no turn runs, or until the owner asks for it. A marker file `bin/update-pending` holds an update that still has to restart the runner. The screens of the state of the runner, the button for an update and the setting of the log belong to this spec | Runner issue 07, item 5 and "What it does not do" |
 | A summary holds the id, the runner, the title, the state name, a "needs you" mark, the place (repository, branch, folder), the provider, the model, the parent, the times of the first and the last entry, the last `seq` and the archived mark. The hub adds the line of the owner and the mailbox count | [Protocol](../thread-protocol/spec.md) sections 5.1 and 5.8 |
-| The protocol names the "needs you" mark and gives no rule for when a source sets it. The runner spec does not say either. No schema of a summary exists in code | Protocol section 5.8. `chat/protocol/line.ts` has `summary: z.looseObject({})` |
+| The protocol names the "needs you" mark and gives no rule for when a source sets it. The runner spec does not say either. No schema of a summary exists in code. Runner issue 08 proposes `threadSummarySchema` in `chat/protocol`, in a protocol change before its two list paths | Protocol section 5.8. `chat/protocol/line.ts` has `summary: z.looseObject({})`. Runner issue 08, open question 2 |
 | The state name is one of five: `idle`, `running`, `waiting`, `ended`, `failed` | `chat/protocol/session.ts` (`SessionState`) |
 | The thread host of the runner sets only `idle`, `waiting` or `running`. A turn that failed, and a cut turn, end as `idle`. The runner spec names no rule for `failed` or `ended` | `runner/thread/host.ts` (`state`). The thread screens spec has the same fact row (its section 2.1) |
 | The seen mark is a `seq` that only grows. Each source stores it with `PUT /v1/threads/:thread/seen`. The summary does not carry it. The path waits on protocol question 7.5 | Protocol section 5.8, and "These parts wait" of the protocol spec |
-| `GET /v1/info` gives the kind of a source, its id, its name, and the lowest and highest version it speaks. A source that does not speak the version of the app answers "update the app" or "update the server" | Protocol section 5.10 |
+| `GET /v1/info` gives the kind of a source, its id, its name, and the lowest and highest version it speaks. A source that does not speak the version of the app answers "update the app" or "update the server". The app sends its version with each request, and the protocol does not say how. Runner issue 08 proposes a header `Protocol-Version` | Protocol section 5.10. Runner issue 08, open question 3 |
+| The cursor of a stream comes from `after=` or from the `Last-Event-ID` header. Runner issue 08 reads both. `chat/server/stream.ts` reads the header first, then a `lastEventId` query parameter. The fetch reader of `chat/client/session-stream.ts` (`sseFrames`) sends the query parameter today | Protocol section 5.4. Runner issue 08, item 3 and test 6. `chat/server/stream.ts` (`lastEventId`) |
 | `tail=<n>` reads the log from the start of the turn that is `n` turns before the last one. So `tail=0` reads the last turn. The tail read waits on protocol question 7.3 | Protocol section 5.4, and "These parts wait" of the protocol spec |
 | `thread.create` carries the runner, the place, the provider, the model, the permission mode and a first message | Protocol section 5.5 |
 | `rate_limit.sample` gives the window, the utilization, the reset time and the status of a limit window. The host service writes it. The runner writes it too, for each Mac thread | Protocol section 5.2. `chat/server/mapper.ts` (`onRateLimit`), which the Claude driver of the runner uses |
@@ -52,7 +56,8 @@ The facts of other products were read on 2026-12-20. "No primary source found" m
 | `initiatorOrigin` came in Electron 45, and in 44.4 and 43.7 | The history of `ProtocolRequest` in the Electron docs, read through Context7 |
 | `protocol.registerSchemesAsPrivileged` takes `standard`, `secure`, `supportFetchAPI`, `stream`, `corsEnabled` and others. Each is false by default. A scheme without `corsEnabled` "can not be loaded across origins" | The same page, and [Electron `CustomScheme`](https://www.electronjs.org/docs/latest/api/structures/custom-scheme), read through Context7 |
 | `will-frame-navigate` fires when the main frame or any frame in it starts to navigate. `preventDefault()` stops the navigation | [Electron `webContents`](https://www.electronjs.org/docs/latest/api/web-contents), read through Context7 |
-| On macOS, `app.setLoginItemSettings({ type: 'agentService', serviceName })` registers a launchd agent through `SMAppService`. Its plist must be in `Contents/Library/LaunchAgents` of the app. `getLoginItemSettings` needs the same `type` and `serviceName`, and gives `not-registered`, `enabled`, `requires-approval` or `not-found`. An app that is not signed and notarized may fail to register with no sign | [Electron `app`](https://www.electronjs.org/docs/latest/api/app), read through Context7 |
+| `app.setLoginItemSettings({ openAtLogin })` and `app.getLoginItemSettings()` set and read whether the app itself opens at login. With `type: 'agentService'`, the same calls register a launchd agent through `SMAppService` instead. This spec does not use that form: the install of the runner is runner issue 07 | [Electron `app`](https://www.electronjs.org/docs/latest/api/app), read through Context7 |
+| `shell.showItemInFolder(fullPath)` shows a file in the file manager, and selects it if it can | [Electron `shell`](https://www.electronjs.org/docs/latest/api/shell), read through Context7 |
 | `app.setActivationPolicy('accessory')` hides the app from the Dock, and the app then has no menu bar. `'regular'` is an app in the Dock. `tray.setTitle` sets the text next to a menu bar icon | The same page, and [Electron `Tray`](https://www.electronjs.org/docs/latest/api/tray), read through Context7 |
 | `app.setAsDefaultProtocolClient` registers a link scheme. On macOS, the scheme must be in the `Info.plist` of the app | The same page |
 | `globalShortcut.register` returns `false` and fails with no sign when another app holds the key | [Electron `globalShortcut`](https://www.electronjs.org/docs/latest/api/global-shortcut) |
@@ -139,14 +144,17 @@ The terms of the protocol spec (section 3) and the runner spec (section 3) hold.
 | `setNeedsYou({ count, threads })` | Sets the count and the threads that need you (at most 5). The main process draws the Dock badge, the Dock menu and the menu bar item from it | 12. Issues 11 and 16 read it |
 | `onGo(callback)` | The main process tells the window to open a path: from an alert, the Dock menu, the menu bar item, a link or the global shortcut | 12. Issues 10, 11, 13 and 16 send it |
 | `onMenu(callback)` | The main process sends a menu command that the web UI does | 11 |
-| `startRunner()` | Starts the launchd agent of the runner | 03 adds the call. 15 makes it start the agent |
-| `openLoginItems()` | Opens Login Items in System Settings | 15 |
+| `startRunner()` | Calls `start()` of runner issue 07 | 03 adds the call. 15 makes it start the agent |
+| `stopRunner()` | Calls `stop()` of runner issue 07 | 15 |
+| `removeRunner()` | Calls `uninstall()` of runner issue 07 | 15 |
+| `getRunnerUpdate()`, `onRunnerUpdate(callback)`, `updateRunnerNow()` | The state of a runner update (none, waiting for turns, updating), and the owner's ask to update now (section 5.6) | 15 |
+| `showRunnerLog()` | Shows the log file of the runner in the Finder, with `shell.showItemInFolder` | 15 |
 | `getOpenAtLogin()`, `setOpenAtLogin(on)` | The switch "Open the app at login" | 10 |
 | `setShortcut(key)` | Registers the global shortcut. It gives `{ ok: false }` when another app holds the key | 10 |
 | `setShowIn(where)` | Sets "Show the app in": `dock`, `menu-bar` or `both` | 16 |
 | `getUpdate()`, `onUpdate(callback)`, `restartToUpdate()` | The update state and the restart | 14 |
 
-The status of the login item reaches the window as a reason of the bridge, not as a preload call (section 5.5).
+The state of the runner reaches the window as a reason of the bridge, not as a preload call (section 5.5). The preload calls of the runner pass on to the functions of runner issue 07, and hold no `launchctl` of their own.
 
 ### 5.2 The window
 
@@ -170,6 +178,7 @@ The window cannot open a Unix socket. So the main process serves the paths of th
 7. When the window cancels a fetch, or the answer stream closes, the handler destroys the request to the socket. So the runner sees the close and ends its stream.
 8. The window reads the runner at the base URL `app://app/runner`. The client code is the same as for the hub.
 9. The runner source reads streams with the fetch reader of `chat/client/session-stream.ts`, not with `EventSource` (rule 5).
+10. The fetch reader sends the cursor of a stream in the `Last-Event-ID` header, in place of the `lastEventId` query parameter of today. Protocol section 5.4 names the header, and runner issue 08 reads it (section 2). The fetch reader is not `EventSource`, so it can set the header. The bridge is same-origin, so the header needs no preflight. `chat/server/stream.ts` reads the header first, so the host threads of today keep their cursor.
 
 Three rules keep agent HTML and runner answers away from the app origin:
 
@@ -203,36 +212,41 @@ The spec of the hub copy replaces the host-thread source with `/v1/threads` of t
 
 ### 5.5 When the runner is not there
 
-The main process knows the state of the socket. It tells the window through the bridge. `GET app://app/runner/v1/info` answers 503 with a JSON body `{ "reason": … }` when the socket does not answer. The reason is `starting`, `not-running` or `requires-approval`. The main process reads `requires-approval` from `getLoginItemSettings` (section 5.6).
+The main process knows the state of the runner from `ensure()` and `watch()` of runner issue 07, and from its own acts: a stop, an update, and "the owner removed the runner" (section 5.6). It tells the window through the bridge. `GET app://app/runner/v1/info` answers 503 with a JSON body `{ "reason": … }` when the socket does not answer. The reason is `starting`, `stopping`, `updating`, `not-running` or `removed`.
 
 | State | How the shell knows it | What the window shows |
 |---|---|---|
-| Starting | From the start of the app until the first answer of `GET /v1/info`, for at most 10s. This holds when the app starts the runner and when the runner already runs as a login agent. Reason `starting` | The sidebar shows skeleton rows. A line under the top row says "Starting the runner…" |
-| Not running | The socket file is missing, or no connection after 10s. Reason `not-running` | A banner over the list: "The runner is not running." with the button "Start the runner". The hub threads still show, marked as copies |
-| Needs approval | `getLoginItemSettings` gives `requires-approval`. Reason `requires-approval` | The banner says "Allow the runner in System Settings to run threads on this Mac." with the button "Open Login Items" |
-| Restarting | An open stream drops, and the socket answers again within 30s | Each Mac row keeps its last state with a muted mark. No banner for the first 5s. After 5s, a line "Reconnecting…". Each stream starts again from its cursor (the `lastEventId` query parameter of the fetch reader) |
-| Version | `GET /v1/info` gives a range that does not hold the version of the app. Or a request answers "update the app" | A banner: "Update the app to read this runner." or "Update the runner." The list keeps the last data, read only |
+| Starting | From the start of the app until `ensure()` reports `up` or `down`, and while `watch()` reports `starting`. This holds when the shell starts the runner and when the runner already runs as a login agent. Reason `starting` | The sidebar shows skeleton rows. A line under the top row says "Starting the runner…" |
+| Stopping | From a click on "Stop the runner" until `stop()` ends. Reason `stopping` | Each Mac row keeps its last state with a muted mark. A line under the top row says "Stopping the runner…" |
+| Updating | While the update holds the state `updating` of runner issue 07 (its item 4). Reason `updating` | Each Mac row keeps its last state with a muted mark. A line under the top row says "Updating the runner…" |
+| Not running | `ensure()` or `watch()` reports `down`. Reason `not-running` | A banner over the list: "The runner is not running." with the button "Start the runner". The hub threads still show, marked as copies |
+| Removed | The owner removed the runner, and the flag of runner issue 07 holds (section 5.6). Reason `removed` | A banner over the list: "The runner is removed from this Mac." with the button "Install the runner", which calls `startRunner()` |
+| Restarting | An open stream drops, and the socket answers again within 30s | Each Mac row keeps its last state with a muted mark. No banner for the first 5s. After 5s, a line "Reconnecting…". Each stream starts again from its cursor, in the `Last-Event-ID` header (section 5.3) |
+| Version | `GET /v1/info` gives a range that does not hold the version of the app. Or a request answers "update the app", once the app sends its version (the gap "How an app sends its version", section 5.24) | A banner: "Update the app to read this runner." or "Update the runner." The list keeps the last data, read only |
 
 Docker Desktop shows a page of its own while its engine starts, and an error with the reason when it fails (section 2). The shell follows that: it names the state and gives one button. Tailscale shows "Loading Backend..." in its menu with no reason. No source for Codex or Claude desktop was found.
 
-"Start the runner" calls `launchctl kickstart` for the agent through the main process. "Open Login Items" opens the URL `x-apple.systempreferences:com.apple.LoginItems-Settings.extension`. Issue 15 checks that the URL opens Login Items on the macOS of the build. Inside a thread, the outcome of a restart (a `result` with the terminal reason `runner_restart`) is the spec of the thread screens.
+"Start the runner" and "Install the runner" call `start()` of runner issue 07 through the main process: `launchctl enable`, then `ensure()`. A bare `launchctl kickstart` exits with status 113 after a stop (section 2), so the shell runs no `launchctl` of its own. Inside a thread, the outcome of a restart (a `result` with the terminal reason `runner_restart`) is the spec of the thread screens.
+
+Not verified: whether macOS asks the owner to allow the launch agent (Background Task Management). Runner issue 07 checks it on a Mac and records what it saw. If macOS can hold the agent back, issue 15 adds a reason and a banner from that record. The same holds for the status `requires-approval`, if the owner picks `SMAppService` in runner issue 07, open question 1.
 
 The browser build shows none of these states (section 5.4).
 
-### 5.6 Start at login: who installs the runner
+### 5.6 The install, the start, the stop, the remove and the update of the runner
 
-- The app carries the runner binary and its launchd plist. The plist is in `Contents/Library/LaunchAgents`, where `SMAppService` looks for it (section 2).
-- The runner binary lives outside the app bundle, so an update of the app does not cut a turn (runner spec section 6, item 2). On the first start, the shell copies the binary to the folder of the runner, outside the bundle.
-- Not verified: that an `SMAppService` plist can name a program outside the bundle. Issue 15 proves it. If it cannot, issue 15 names the other way in its pull request and stops. One other way is a plist in `~/Library/LaunchAgents`, loaded with `launchctl bootstrap`.
-- On the first start, the shell calls `app.setLoginItemSettings({ openAtLogin: true, type: 'agentService', serviceName })`. macOS shows its own approval. The shell asks nothing of its own before that.
-- The shell reads the status with `app.getLoginItemSettings({ type: 'agentService', serviceName })`, with the same `serviceName`. Without these options, the call reads the app itself, not the runner.
-- When the status is `requires-approval`, the banner of section 5.5 shows.
-- The window of the app does not open at login. ChatGPT and Docker Desktop have "open at login" off by default (section 2). Ollama is the one product found that registers itself at install. Settings has the switch "Open the app at login", off.
+The runner build owns the code. Runner issue 07 builds `install`, `ensure()`, `start()`, `stop()`, `uninstall()`, `watch()` and the update in `runner/launchd/`, with the `launchctl` cases that it measured (section 2). The shell calls these functions from its main process. It owns only the screens and the preload calls (section 6, item 5).
+
+- The app carries the runner binary (issue 14). The shell passes it to `install` as the bundled binary. `install` copies it out of the bundle, so an update of the app does not cut a turn (runner spec section 6, item 2).
+- The install way is runner issue 07, open question 1. Its pick is a plist in `~/Library/LaunchAgents`, loaded with `launchctl bootstrap`. The answer of the owner changes `runner/launchd/`, not the shell.
+- At each start, the main process calls `ensure()`, then `watch()`, and passes their states to the window as the reasons of section 5.5. While "the owner removed the runner" holds, it calls neither `ensure()` nor the update (runner issue 07, item 4).
+- "Start the runner" calls `start()`. "Stop the runner" calls `stop()`. "Remove the runner" calls `uninstall()`, after a confirm dialog that says "The threads stay on this Mac." The store stays (runner issue 07, item 4). Settings holds the three buttons (section 5.14). The banners of section 5.5 hold the start too.
+- `stop()` disables the agent, so the runner stays down at the next login too, until the owner starts it from the app (runner issue 07, item 4).
+- The update. At each start, the main process calls the update of runner issue 07 (its item 5). The update compares the two binaries, waits until no turn runs, and then restarts the runner. The shell restarts nothing itself, and an update of the app does not restart the runner. While the update waits for running turns, Settings shows the line "A runner update waits for the running turns to end." with the button "Update now". "Update now" is the ask of the owner in runner issue 07, item 5: the update goes on at once, and the restart rule decides for each turn (runner spec section 5.5). So a runner update needs no "Restart to update" row (section 5.21).
+- The log. The runner writes its log to `~/Library/Logs/agents/runner.log`, and starts a new file at 10 MB (runner issue 07, item 6). Settings shows the row "Runner log" with the button "Show in Finder" (`showRunnerLog()`). The runner has no log setting of its own. A log level or a log size would go through the settings path of the runner, which is a gap (section 5.24).
 - Each install, update and remove of the runner is a step of the app. The owner runs no command.
-- An update of the app does not restart the runner. When the new app carries a newer runner, the shell copies it in and restarts the agent. The restart rule of the runner then runs (runner spec section 5.5).
-- `SMAppService` needs a signed and notarized app. A dev build without a signature runs the runner by hand, and the banner says "Not running" until then. The runner issue of the launchd agent gives the command (runner spec section 8, "These parts wait"). Until that issue lands, the dev build uses the fake runner of issue 02.
-
-Not verified: that `bun build --compile` makes a runner binary that runs under the launchd agent. Issue 15 proves it, or names the other way.
+- The window of the app does not open at login. ChatGPT and Docker Desktop have "open at login" off by default (section 2). Ollama is the one product found that registers itself at install. Settings has the switch "Open the app at login", off.
+- A dev build (`bun run desktop`, issue 14) carries no runner binary, so it calls neither `ensure()` nor the update, and hides the runner buttons. It reads a runner that runs by hand (`bun runner/main.ts`, runner issue 08, item 5), or the fake runner of issue 02. Until one runs, the banner says "The runner is not running. Run `bun runner/main.ts` to start one."
+- The signature and the notarization of the app and of the runner binary are out of the UI build (section 10). Runner issue 07 leaves them to this spec. Issue 15 records whether the install works from the unsigned package of issue 14.
 
 ### 5.7 The thin sidebar
 
@@ -293,7 +307,7 @@ The runner sets neither `failed` nor `ended` (section 2). So with the real runne
 
 **Part 3: the next action and its owner.** A label that names who acts, a line of text, and at most two buttons. They come from the owner label of the thread screens spec: one pure function, `ownerOf` in `chat/client`, and one table (`docs/specs/thread-screens/spec.md`, section 5.8). The thread screens issue `04-owner-label.md` builds it. The shell draws its output, and copies neither the function nor the table.
 
-A row with an open tail stream (section 5.10) gives `ownerOf` its open card. Each other row gives it the summary only, and `ownerOf` gives the fallback for "a row with no stream" of that section.
+A row with an open tail stream (section 5.10) gives `ownerOf` its open card. Each other row gives it the summary only, and `ownerOf` gives the fallback for "a row with no stream" of that section. When the summary carries the last `result` and the `run.cancel` of its turn (a gap, section 5.24), the row passes them on too. Then `ownerOf` can give a cut turn that waits, a failed turn in the state `idle`, and "Stopped".
 
 Part 3 shows each case of that table, and each row of its fallback table, as `ownerOf` gives it. The shell hides no case and adds none. A case whose input is a gap (a question card, a pull request, the last answer of the owner) does not hold while that input is absent, so `ownerOf` gives the next case that holds (section 5.24). Issue 04 and issue 07 build and test every case of the thread screens table, and this spec does not list them.
 
@@ -348,7 +362,7 @@ The screens hold the level of detail of the owner's mocks. Their data:
 | Agents | The agents grouped as Running, Idle and Not set up yet. The cost of the week. "Start a run". An agent page with the tabs Runs, Store and Source, and Pause or Resume | The host API of today (`/api/agents`, `/api/runs`). Not the thread protocol. With no hub: "Pair a hub to see this." |
 | Machines | A card for each machine: This Mac (runner, git worktrees), Host (hub and runner, Podman sandboxes), and each other paired Mac with its last time seen. Each card: live runs out of the limit, CPU, memory, disk, "Pause new runs". "Pair a machine" | This Mac: `GET /v1/info` of the runner. Host: the host API (`/api/machine`). The list of runners on the hub and the numbers of a Mac are gaps |
 | Usage | Meters for the 5-hour window and the week of the plan, the API spend of the week out of its budgets, runs per day, API spend by agent | The host API (`/api/usage`). The Mac account is a gap |
-| Repositories | A table: repository, "New threads run on" (This Mac or Host), image (Ready, Building), open count, and the default mode. "Add a repository" | The rows: the repositories in the places of the summaries, plus the host list when a hub is paired. "Add a repository" is hidden (a gap, section 5.24). The open count: the summaries. The image: the host API. "New threads run on" and the default mode: settings of the app in the shared core, one of each per repository (section 5.14) |
+| Repositories | A table: repository, "New threads run on" (This Mac, or Host once a host runner speaks the protocol, section 5.14), image (Ready, Building), open count, and the default mode. "Add a repository" | The rows: the repositories in the places of the summaries, plus the host list when a hub is paired. "Add a repository" is hidden (a gap, section 5.24). The open count: the summaries. The image: the host API. "New threads run on" and the default mode: settings of the app in the shared core, one of each per repository (section 5.14) |
 | Settings | Section 5.14 below | |
 
 The "Open" action of a repository row goes back to the full list and scrolls to that group with a short flash.
@@ -363,11 +377,15 @@ The owner answered on 2026-12-20 that the runner settings live on the runner, be
 |---|---|---|---|
 | General | Theme | Light, Dark, System (the default) | Local: the key `theme` of today, with a copy in the main process (section 5.20) |
 | General | Show the app in | Dock (the default), Menu bar, Both | The main process (`app.setActivationPolicy` and a `Tray`, section 5.17). ChatGPT offers the same setting (section 2) |
-| General | Where a new thread runs | This Mac (the default with no hub), Host | The shared core settings, stored by the app |
+| General | Where a new thread runs | This Mac (the default), Host | The shared core settings, stored by the app. "Host" shows only when a host runner speaks the protocol (decision 0014, item 4), as on the new thread page of the thread screens (its issue 06, item 3). Until then, the setting offers This Mac only |
 | General | Open the app at login | Off (the default) | The main process (`setLoginItemSettings` of the app, not of the runner) |
+| This Mac | The runner | Its state (Running, Starting, Stopping, Updating, Not running, Removed, as in section 5.5), with "Stop the runner" or "Start the runner" | The main process: `stop()` and `start()` of runner issue 07 (section 5.6) |
+| This Mac | Remove the runner | A button, with a confirm dialog | The main process: `uninstall()` of runner issue 07. The store stays (section 5.6) |
+| This Mac | Runner update | None, or "A runner update waits for the running turns to end." with "Update now" | The main process: the update of runner issue 07, item 5 (section 5.6) |
+| This Mac | Runner log | "Show in Finder" | The main process: `shell.showItemInFolder` of the log file of runner issue 07, item 6. No log setting exists (section 5.6) |
 | This Mac | Keep the Mac awake while a turn runs | Off, On power only (the default), Also on battery | The runner, through its settings path (gap) |
 | This Mac | Resume a cut turn after a restart | On (the default) | The runner, through its settings path (gap) |
-| Repository | New threads run on | Use the default, This Mac, Host | The shared core settings, stored by the app. It overrides "Where a new thread runs" for one repository. The thread screens spec reads it for the default of the place chip |
+| Repository | New threads run on | Use the default, This Mac, Host | The shared core settings, stored by the app. It overrides "Where a new thread runs" for one repository. The thread screens spec reads it for the default of the place chip. "Host" shows only when a host runner speaks the protocol, as in the row "Where a new thread runs" |
 | Repository | Resume a cut turn: an override | Use the default, On, Off | The runner, through its settings path (gap) |
 | Repository | Default mode for new threads | "The default of the provider", then the modes of the provider | The shared core settings, stored by the app. `thread.create` requires a mode (protocol section 5.5), so the app always sends one by name. "The default of the provider" sends the default mode of the provider. The list of modes of a driver is a gap. Until it exists, the pick reads the fixed provider list of the thread screens (its issue 02) |
 | Notifications | Alert on this Mac when a thread needs you | On (the default) | Local, in the window. The window decides when to alert (section 5.18) |
@@ -376,9 +394,9 @@ The owner answered on 2026-12-20 that the runner settings live on the runner, be
 | Approvals | Ask before a push or a pull request | As today | The host API. It holds for host runs only. A Mac thread runs in the mode of its provider (runner rule 5) |
 | Shortcut | Global shortcut | Off (the default), a key the owner picks | The main process. When the register call gives `false`, the line "This key is in use by another app." shows under the key picker, and the setting stays off |
 
-The "This Mac" group shows only when the runner answers. The browser build hides it. The per-repository rows sit on the repository page of the Repositories screen.
+The settings of the runner itself (keep-awake, resume a cut turn) show only when the runner answers. The rows of the runner state, its removal, its update and its log show whenever the shell runs, so the owner can start a runner that is down. The browser build hides the whole This Mac group. The per-repository rows sit on the repository page of the Repositories screen.
 
-Decision [0013](../../decisions/0013-product-scope.md) cuts themes and a large settings screen from the first build. This list keeps to the switches that the runner spec and the shell need, plus the light and dark switch.
+Decision [0013](../../decisions/0013-product-scope.md) cuts themes and a large settings screen from the first build. This list keeps to the switches that the runner spec and the shell need, plus the light and dark switch. Runner issue 07 gives this spec the stop, the remove, the update and the log of the runner (its section "What it does not do").
 
 ### 5.15 What this spec replaces and keeps
 
@@ -469,7 +487,7 @@ The menus are web menus (Base UI `Menu`) inside the window, except the app menu 
 ### 5.19 Links into a thread
 
 - The shell registers one scheme. Its name is the name of the app, which waits on the task of the final name (decision 0014, item 7). Until then, the code holds the name in one constant.
-- The placeholder name, the app id and the `serviceName` of the login item hold only in local builds, which never leave the Mac. Decision 0014 puts the name task first because the app id and the scheme reach other machines. A build reaches them only through the release job and the feed of updates, which are out of this spec (section 10). So the name task must close before that job, not before issue 01. Issue 15 removes the login item of an old `serviceName` before it registers a new one, so a rename leaves no stale entry in Login Items.
+- The placeholder name and the app id hold only in local builds, which never leave the Mac. Decision 0014 puts the name task first because the app id and the scheme reach other machines. A build reaches them only through the release job and the feed of updates, which are out of this spec (section 10). So the name task must close before that job, not before issue 01. The label of the launch agent is the constant of runner issue 07 (its pick 1). Its `install` boots out each old label of its list, so a rename leaves no stale agent.
 - On macOS, the scheme works only when it is in the `Info.plist` of the app, so only in a package (section 2). A dev build opens a link only while it runs.
 - Forms, as in Claude and Codex: `<scheme>://threads/<thread id>` opens a thread. `<scheme>://threads/new` opens a new thread. `<scheme>://settings` opens Settings. Nothing else.
 - The main process reads the link, checks that the id has the shape of a thread id, and tells the window to go there (`onGo`). A link never runs a command and never fills the composer. The GitHub Desktop bug of 2017 came from a link that did more than open a place (section 2).
@@ -506,6 +524,7 @@ The UI build needs only this much:
 - A dev command, `bun run desktop`, builds the web UI and starts Electron on it, with no signature.
 - A package command makes an unsigned `.app` for a local test.
 - The update: the app downloads an update in the background and shows "Restart to update" in the app menu and in a quiet row at the foot of the sidebar. A restart applies it. Claude desktop, Ollama and Slack do this (section 2).
+- A restart of the app does not restart the runner. A newer runner in the new app goes through the update of runner issue 07, which waits until no turn runs by itself. So the runner update has no restart button. Its one control is "Update now" in Settings (section 5.6).
 - The signature, the notarization, the feed of updates and the release job are out of the UI build (section 10). They need the Apple Developer account of the owner (99 USD each year, decision [0009](../../decisions/0009-the-phone-app.md)).
 
 ### 5.22 The shared core and the local state
@@ -542,7 +561,7 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 
 | Part | Source |
 |---|---|
-| The list of rows | `GET /v1/threads` and `GET /v1/threads/events` of each source (wire). In the browser build: `GET /api/threads/sidebar` and `GET /api/threads` of the host (host API), until the hub copy exists |
+| The list of rows | `GET /v1/threads` and `GET /v1/threads/events` of each source (wire). On the runner, both wait for the schema of a thread summary (runner issue 08, open question 2). In the browser build: `GET /api/threads/sidebar` and `GET /api/threads` of the host (host API), until the hub copy exists |
 | Grouping by repository | The place in the summary (wire) |
 | Thin row line 1: place, agent, status | The runner and the place, the provider and model, the state name, the time of the last entry (wire). "Question 4m": gap |
 | Thin row line 2: title, child count | The title, and the count of summaries whose parent is this thread (wire) |
@@ -551,7 +570,7 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | Part 1: label | The state name, through the table of section 5.9 (wire). The state `failed` of a runner thread: gap. Its age: the time the state began (gap). Fallback: the time of the last entry. "Fixing", "Ready", "Merged", "Denied": gap |
 | Part 1: latest event | Gap. Fallback: the title on 2 lines |
 | Part 2: work produced | Gap. Fallback: the part is empty. "No changes yet" is not shown |
-| Part 3: owner, label, text | `ownerOf` (thread screens spec) from the summary and, for a thread that needs you, the open approval (wire) |
+| Part 3: owner, label, text | `ownerOf` (thread screens spec) from the summary and, for a thread that needs you, the open approval (wire). The last `result` with the `run.cancel` of its turn: gap |
 | Part 3: Approve and Deny | `GET /v1/threads/:thread/events?tail=0`, opened for each thread in the state `waiting`, at most 5 (section 5.10). The tail read is a gap until protocol question 7.3. Fallback: a read with no cursor. The answer: `POST /v1/threads/:thread/commands` with `approval.answer` (wire) |
 | Part 3: "Retry" on a failed turn | `turn.retry` (wire) |
 | Part 3: a question and its buttons | Gap |
@@ -562,7 +581,8 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | Row menu: rename, archive, unarchive, delete | `thread.update`, `thread.delete` (wire) |
 | Row menu: snooze, dismiss | Host API for a host thread. For a Mac thread: snooze is a state of the shared core (local), and dismiss is `thread.update` with `archived` (wire) |
 | Archived view | The summaries with the archived mark (wire). Whether `GET /v1/threads` lists them: gap |
-| Runner states | The socket state in the main process (local), `GET /v1/info` (wire), `getLoginItemSettings` (local) |
+| Runner states | `ensure()`, `watch()`, `stop()` and the update of runner issue 07, in the main process (local). `GET /v1/info` (wire) |
+| Settings: the runner, its removal, its update, its log | The functions of runner issue 07 through the preload (local) |
 | Weekly quota | `GET /api/usage` of the host (host API). The Mac account: gap |
 | Agents, Usage screens | The host API of today |
 | Machines: This Mac | `GET /v1/info` of the runner (wire) |
@@ -592,6 +612,7 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | The state `failed` of a runner thread | The band label "Failed", the thin status "Failed", part 3 "The run failed", the needs-you count, the alert "Failed", and a cut turn that waits in the filter | A failed or cut runner turn ends in `idle`. Its row shows "Done", it does not need you, and it sends no alert. This holds until the runner sets `failed`, or the summary carries the last `result` | The runner spec, as in the thread screens spec (its section 5.14, row "The state `failed` of a runner thread") |
 | A question from the agent and its answer | Part 3, the status "Question 4m", the alert "Asks a question" | Hidden. The thread shows the last text | The drivers spec (protocol question 6) |
 | Pull requests of a thread, their checks, and who fixes them | Part 2, the cases of part 3 that need them, the labels "Fixing", "Ready" and "Merged" | Hidden | A summary field, or an event of the spec of the drivers or the hub copy |
+| The last `result` of a thread, with the `run.cancel` of its turn, in the summary | Part 3: a cut turn that waits, a failed turn in the state `idle`, and "Stopped" | Absent: `ownerOf` gives the fallback of a row with no stream (thread screens spec, section 5.8) | A field of the summary, through the protocol spec |
 | The last answer of the owner to a card | The label "Denied", the case "Stopped" of the owner label | The next case of the owner label that holds | A field of the summary, through the protocol spec |
 | Files not committed and commits to push | Part 2 | Hidden | The runner reads git in the place. Protocol spec |
 | Offer and New host as reasons of "needs you" | Part 3, the filter | Dropped | The spec of the hub copy |
@@ -603,7 +624,7 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | A settings path on the runner: keep-awake, resume a cut turn and its override for each repository | Settings | The screens show, and their switches are off and read "Needs a newer runner" | The protocol spec must add the path (the owner's answers of 2026-12-20) |
 | The list of modes of a driver | The default mode of a repository | Only the fixed provider list of the thread screens (its issue 02). The app sends the provider's default mode by name | The drivers spec, through the protocol spec |
 | The list of repositories of a runner, and "Add a repository" | Repositories | The repositories in the places of the summaries, plus the host list when a hub is paired. "Add a repository" is hidden | The runner spec, through the protocol spec, as in the thread screens spec (its section 5.14) |
-| The name of the stream cursor in the protocol text | Each reconnect | The fetch reader of `chat/client/session-stream.ts` sends `?lastEventId=<cursor>`, and `chat/server/stream.ts` reads it. Protocol section 5.4 names `after=` and the header, and no server on main reads `after=`. The shell keeps `lastEventId`. It does not switch to `after=`, because a reconnect would then read the whole log | The protocol spec names `lastEventId` |
+| How an app sends its version | The Version banner from a request that answers "update the app" | The app reads only the range of `GET /v1/info`, and sends no version | Runner issue 08, open question 3: a header `Protocol-Version`, through the protocol spec. The client sends the header once it is settled |
 | The name of the link scheme | Links | A placeholder constant | The task of the final name (decision 0014, item 7) |
 
 ## 6. Decisions
@@ -617,7 +638,7 @@ Items 3 to 12 are each a reversible pick of this draft under the product rule. T
 
 3. **The bridge is a path of the app origin with an origin check, not IPC and not a second scheme.** It keeps one client code and a base URL for each source (protocol section 5.11). The fetch stream works as it is. A second scheme is another origin, which needs `corsEnabled`, CORS headers and an answer to each preflight (section 5.3). The IPC bridge is the fallback. No product data. This is a security choice. The origin check, the `Sec-Fetch-Dest` check, the `sandbox` header and the navigation lock make it hold.
 4. **The web UI loads from inside the app, not from the hub.** The app must work with no hub (decision 0007, item 7).
-5. **The app registers the runner at first start, through `SMAppService`.** The three products found (Docker Desktop, Tailscale, Ollama) each install their service from the app and show an approval of macOS.
+5. **The shell calls the install, the start, the stop, the remove and the update of runner issue 07, and owns only their screens.** Runner issue 07 already builds them in `runner/launchd/`, with the `launchctl` cases that it measured (status 5, status 113, the wait after `bootout`). Two builds of the same steps would drift. The install way is runner issue 07, open question 1. The three products found (Docker Desktop, Tailscale, Ollama) each install their service from the app. A coordinator decision of 2026-12-20, after runner issue 07 landed.
 6. **The window does not open at login.** ChatGPT and Docker Desktop have it off by default. Ollama is the exception.
 7. **Closing the window hides it, and the app stays.** The Mac default, and Claude desktop runs with no window. The owner's answer of 2026-12-20 adds the menu bar (section 7).
 8. **⌘K, ⌘N, ⌘,, ⌘B and ⌘⌥A** as Codex, Slack and GitHub Desktop have them. ⌘⇧L and j/k have no product behind them.
@@ -651,12 +672,12 @@ No time is given: no measured base exists for one.
 | [07](issues/07-needs-you-filter.md) | The "Needs you" filter, the tail streams with their cap, the answer of an approval in place | 02, 05, 06, the thread screens issues 04 and 05 |
 | [08](issues/08-palette.md) | The palette and the search | 04, 05, the thread screens issue 05 |
 | [09](issues/09-workspace.md) | The Workspace row, the quota, the section sidebar and the five screens | 05, 06 |
-| [10](issues/10-settings.md) | The settings screens, with the runner group behind a port and a fake | 09, 11, 12, the thread screens issue 02 |
+| [10](issues/10-settings.md) | The settings screens, with the runner group behind a port and a fake, and the rows of the runner state, its removal, its update and its log | 09, 11, 12, 15, the thread screens issue 02 |
 | [11](issues/11-keys-and-menus.md) | The keyboard map, the app menu, the row menu with the snooze, the Archived view, the Dock menu | 02, 05, 06, 08, 12 |
 | [12](issues/12-notifications.md) | The alerts and the Dock badge | 02, 04 |
 | [13](issues/13-thread-links.md) | Links into a thread, with the scheme in one constant | 01, 12, 14 |
 | [14](issues/14-local-package-and-update-row.md) | The dev command, the unsigned package, the "Restart to update" row | 01, 05 |
-| [15](issues/15-runner-login-item.md) | The bundled runner, its install outside the bundle, and the launchd agent through `SMAppService` | 03, 14 |
+| [15](issues/15-runner-install.md) | The bundled runner, and the calls of the main process to the install, start, stop, remove, update and watch of runner issue 07 | 03, 14, runner issue 07 |
 | [16](issues/16-menu-bar-item.md) | The setting "Show the app in" and the menu bar item | 10, 11, 12 |
 
 Five issues of the thread screens sit in these waves. Its issues 01 (the fake source) and 04 (the owner label) have no dependency, and run in wave 1 beside issue 01. Its issue 02 (the composer, with the fixed provider list of modes) has no dependency on this spec. It runs in wave 2, after its issue 01. Issue 10 of this spec, and the thread screens issue 06, need it. Its issue 05 adds the list paths to the fake source. It needs issue 04 of this spec, so it runs in wave 3. Its issue 06 (the new thread) runs in wave 3 too. It reads the settings of issue 10 through a port, with a fake until issue 10 lands.
@@ -676,8 +697,8 @@ These parts wait:
 
 | Part | It waits for |
 |---|---|
-| The socket server of the runner | A runner issue file (runner spec section 8, "These parts wait"). Until then, done-when item 1 passes with the fake runner of issue 02 |
-| The launchd agent of the runner and the command that starts it by hand | A runner issue file (runner spec section 8). Issue 15 needs it on a real Mac |
+| The socket server of the runner | Runner [issue 08](../runner/issues/08-socket-server.md) and the owner's answers to its open questions. Its two list paths also wait for the schema of a thread summary (its open question 2, `threadSummarySchema`). Until both land, done-when item 1 passes with the fake runner of issue 02 |
+| The launch agent of the runner: its install, start, stop, remove and update | Runner [issue 07](../runner/issues/07-launch-agent.md) and the owner's answer to its open question 1. Issue 15 needs it on a real Mac. Until then, a runner runs by hand with `bun runner/main.ts` (runner issue 08, item 5) |
 | The runner group of Settings, wired to the runner | The settings path of the runner, through the protocol spec (the owner's answers of 2026-12-20) |
 | The protocol rule of the "needs you" mark | The protocol spec. Until then, `ownerOf` works it out in the shared core |
 | The tail read | Protocol question 7.3. Until then, a read with no cursor |
@@ -690,11 +711,11 @@ These parts wait:
 
 ## 9. Done when
 
-1. The shell opens on a Mac with the runner and shows its threads, with no hub. Until the runner has its socket server, this passes with the fake runner of issue 02.
+1. The shell opens on a Mac with the runner and shows its threads, with no hub. Until the runner has its socket server and the schema of a thread summary (runner issue 08 and its open question 2), this passes with the fake runner of issue 02.
 2. A test sends a request from a sandboxed frame in the window to `app://app/runner/v1/info`. It gets no 2xx (403 or a network error), and the fake runner logs no request.
 3. A `POST` with a JSON body from the page to `app://app/runner/v1/threads/:thread/commands` gets a 2xx, with no CORS error.
 4. A click on a markdown link to an HTML attachment under `app://app/runner/` opens nothing in the window.
-5. A test stops the runner and starts it again. The window shows "Reconnecting…" after 5s and then the threads, and each stream goes on from its cursor.
+5. A test stops the runner and starts it again. The window shows "Reconnecting…" after 5s and then the threads, and each stream goes on from its cursor, sent in the `Last-Event-ID` header.
 6. The full list grows in 280ms. A recording at 60 frames per second shows each row in its place in each frame.
 7. The band model gives the label of each state name of section 5.9. Part 3 shows each case of the owner label table of the thread screens spec (its section 5.8), and each row of its fallback table, as `ownerOf` gives it.
 8. An approval answered from the "Needs you" filter reaches the runner as one `approval.answer`.
@@ -714,3 +735,4 @@ These parts wait:
 - A second window, and Windows or Linux builds.
 - A change to the wire: the protocol spec.
 - A change to the runner spec: section 5.14 names the one change it needs.
+- The code of the install, the start, the stop, the remove and the update of the runner: runner issue 07. This spec owns their screens and preload calls (section 5.6).

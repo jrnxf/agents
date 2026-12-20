@@ -14,7 +14,8 @@ Wave 4. Spec: [the desktop shell](../spec.md), sections 5.4, 5.7, 5.15 and 5.20.
 8. The foot: the "Workspace" row. Issue 09 puts the quota at its right, in the same row.
 9. The Graphite tokens of section 5.20 on `:root`, `--sidebar-accent` among them, with the dark values under the class `dark` that `web/src/lib/theme.ts` toggles today.
 10. Skeleton rows in the shape of thin rows while the list loads. No "Loading..." text.
-11. The routes of the table of section 5.15: `/overview` goes to `/agents`, and `/machine` goes to `/machines`. The new routes `/agents`, `/machines` and `/repositories` exist, with an empty screen until issue 09.
+11. The gap fields of section 5.24, added to the fixture summaries of the fake source of the thread screens (its issues 01 and 05). Those issues add the paths, not the gap fields. The last `result` with the `run.cancel` of its turn is one of them, so the checks of issues 04 and 07 can feed each case of the owner label.
+12. The routes of the table of section 5.15: `/overview` goes to `/agents`, and `/machine` goes to `/machines`. The new routes `/agents`, `/machines` and `/repositories` exist, with an empty screen until issue 09.
 
 ## Why
 
@@ -27,7 +28,7 @@ The sidebar is the first thing the owner sees. The owner's mocks replace the two
 - The browser build at `/`, served by the fake service, lists the host threads of today in their repository groups. It shows no runner banner and no "Mac" row.
 - An archived thread and a thread in the state `ended` do not show.
 - A slow fake source shows skeleton rows, and the first real rows take their place with no shift. A layout-shift trace through `chrome-devtools-axi` reads 0 for the sidebar.
-- Each route of the table of section 5.15 opens its screen, or the empty screen of item 11. `/overview` lands on `/agents`.
+- Each route of the table of section 5.15 opens its screen, or the empty screen of item 12. `/overview` lands on `/agents`.
 - `bun preflight` passes.
 
 ## Tests
