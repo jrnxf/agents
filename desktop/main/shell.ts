@@ -45,6 +45,11 @@ export async function start(options: ShellOptions): Promise<BrowserWindow> {
 
   protocol.handle(APP_SCHEME, appScheme(options.webRoot))
   lockPermissions(session.defaultSession)
+  // Each web contents gets the navigation lock as it is made: the window of
+  // today, and any web contents that a later change adds.
+  app.on("web-contents-created", (_event, contents) => {
+    lockNavigation(contents)
+  })
 
   let quitting = false
   app.on("before-quit", () => {
@@ -58,7 +63,6 @@ export async function start(options: ShellOptions): Promise<BrowserWindow> {
     hidden: options.hidden,
     isQuitting: () => quitting,
   })
-  lockNavigation(window.webContents)
 
   const context: ShellContext = {
     window: () => (window.isDestroyed() ? null : window),

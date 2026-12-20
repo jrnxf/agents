@@ -19,6 +19,12 @@ function schemeOf(raw: string): string | null {
   }
 }
 
+/** The scheme and the host of a link that parses, for the log. */
+function originOf(raw: string): string {
+  const url = new URL(raw)
+  return url.host === "" ? url.protocol : `${url.protocol}//${url.host}`
+}
+
 /** True when a link of this scheme may open in the browser. */
 export function opensOutside(raw: string): boolean {
   const scheme = schemeOf(raw)
@@ -36,7 +42,9 @@ export async function openOutside(raw: unknown): Promise<boolean> {
     console.warn(`[links] refused a link with the scheme ${scheme ?? "(none)"}`)
     return false
   }
-  console.log(`[links] sent a link to the browser: ${raw}`)
+  // The scheme and the host only: the path and the query of a link can hold
+  // a token.
+  console.log(`[links] sent a link to the browser: ${originOf(raw)}`)
   try {
     await shell.openExternal(raw)
     return true
