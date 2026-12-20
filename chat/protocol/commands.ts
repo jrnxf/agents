@@ -6,12 +6,13 @@
 // receipts of a thread and calls them for each command that it takes.
 import { z } from "zod"
 
-import { draftSchema } from "./schema"
+import { draftSchema, threadPlaceSchema } from "./schema"
 
 // A reader keeps the fields it does not know (rule 7), so an older hub that
 // stores a parsed command keeps a newer optional field. Each schema of a
 // command, and each object in one, is loose. The draft and its attachments
-// come from `./schema`, which proves them against their types.
+// come from `./schema`, which proves them against their types, and so does
+// the place, which `thread.start` shares.
 const base = {
   /** The id of the command. The sender makes it. */
   id: z.uuid(),
@@ -28,11 +29,7 @@ export const threadCreateSchema = z.looseObject({
   type: z.literal("thread.create"),
   /** The id of the runner that owns the thread for its whole life. */
   runner: z.string(),
-  place: z.looseObject({
-    repository: z.string().optional(),
-    branch: z.string().optional(),
-    folder: z.string().optional(),
-  }),
+  place: threadPlaceSchema,
   provider: z.string(),
   model: z.string(),
   // A free string: the permission mode is an open question of the runner spec.

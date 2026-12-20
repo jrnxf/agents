@@ -1,0 +1,147 @@
+// The log of a thread and its entries (thread protocol spec 5.1), and the
+// fields that the hub adds to the state of a thread (spec 5.3). New
+// messages: their types come from these schemas. Each object schema is
+// loose, so a reader keeps the fields that it does not know (rule 7).
+import { z } from "zod"
+
+import { mailboxCommandSchema } from "./mailbox"
+import { sessionInfoSchema } from "./schema"
+
+import type { Cursor } from "./session"
+
+// --- The log ----------------------------------------------------------------
+
+/**
+ * The id of a log, made with the thread. A runner that builds a log again
+ * gives it a new id, and each reader then starts from the beginning.
+ */
+export const logIdSchema = z.string().min(1)
+export type LogId = z.infer<typeof logIdSchema>
+
+/**
+ * One entry of a log. An entry never changes after the runner wrote it
+ * (rule 5).
+ */
+export const entrySchema = z.looseObject({
+  /** 1 for the first entry, and one more for each next entry. */
+  seq: z.number().int().positive(),
+  /** The time in ms on the clock of the runner. */
+  at: z.number(),
+  /** The turn that the event belongs to. An event between two turns has none. */
+  turn: z.string().optional(),
+  /**
+   * The event. Any type passes here, as a reader keeps an event of a type
+   * that it does not know (rule 7). `checkEvent` checks a known one.
+   */
+  event: z.looseObject({ type: z.string() }),
+})
+export type Entry = z.infer<typeof entrySchema>
+
+/**
+ * The first entry whose `seq` is not one more than the one before it, by its
+ * index and the `seq` it should have, or null when the numbers have no gap.
+ * `after` is the `seq` before the first entry: 0 for a log from its start.
+ */
+export function firstGap(
+  entries: readonly { seq: number }[],
+  after = 0,
+): { index: number; expected: number } | null {
+  let last = after
+  for (const [index, entry] of entries.entries()) {
+    if (entry.seq !== last + 1) return { index, expected: last + 1 }
+    last = entry.seq
+  }
+  return null
+}
+
+/** A whole log: its id and its entries from `seq` 1, with no gap. */
+export const logSchema = z
+  .looseObject({
+    id: logIdSchema,
+    entries: z.array(entrySchema),
+  })
+  .superRefine((log, ctx) => {
+    const gap = firstGap(log.entries)
+    if (gap === null) return
+    ctx.addIssue({
+      code: "custom",
+      path: ["entries", gap.index, "seq"],
+      message: `A log has no gap: this entry must have seq ${gap.expected}.`,
+    })
+  })
+export type Log = z.infer<typeof logSchema>
+
+// --- The cursor -------------------------------------------------------------
+
+/**
+ * A place in a log: after the entry `seq`. A `seq` of 0 is the place before
+ * the first entry.
+ */
+export const logCursorSchema = z.looseObject({
+  log: logIdSchema,
+  seq: z.number().int().nonnegative(),
+})
+export type LogCursor = z.infer<typeof logCursorSchema>
+
+/**
+ * The text of a cursor. An app treats it as text that it gives back, and
+ * only the source reads it with `parseCursor`.
+ */
+export function formatCursor(cursor: LogCursor): Cursor {
+  return `${cursor.log}:${cursor.seq}`
+}
+
+/**
+ * The cursor of a text that `formatCursor` made, or null for any other text.
+ * The `seq` is after the last colon, so a log id may hold a colon.
+ */
+export function parseCursor(text: Cursor): LogCursor | null {
+  const colon = text.lastIndexOf(":")
+  if (colon <= 0) return null
+  const seq = text.slice(colon + 1)
+  if (!/^(0|[1-9]\d*)$/.test(seq)) return null
+  const parsed = logCursorSchema.safeParse({
+    log: text.slice(0, colon),
+    seq: Number(seq),
+  })
+  return parsed.success ? parsed.data : null
+}
+
+// --- What the hub adds to the state (spec 5.3) ------------------------------
+
+/** The runner of a thread, as the hub sees it. */
+export const threadOwnerSchema = z.looseObject({
+  /** The id of the runner. */
+  runner: z.string(),
+  /** Whether the line of the runner to the hub is open now. */
+  open: z.boolean(),
+  /** When the hub last heard from the runner, in ms, or null for never. */
+  heardAt: z.number().nullable(),
+})
+export type ThreadOwner = z.infer<typeof threadOwnerSchema>
+
+/** The last entry that the copy of the hub holds. */
+export const copyMarkSchema = z.looseObject({
+  seq: z.number().int().positive(),
+  /** The `at` of that entry. */
+  at: z.number(),
+})
+export type CopyMark = z.infer<typeof copyMarkSchema>
+
+/**
+ * The state of a thread: the `session` frame of today, plus the fields that
+ * the hub adds when it serves the thread from its copy. A runner leaves the
+ * three out.
+ */
+export const threadStateSchema = z.looseObject({
+  ...sessionInfoSchema.shape,
+  owner: threadOwnerSchema.optional(),
+  /** Null when the copy holds no entry yet. */
+  copy: copyMarkSchema.nullable().optional(),
+  /**
+   * The commands of the thread that the mailbox of the hub holds (spec 5.6):
+   * waiting, sent or refused. The whole list, as `queued` is.
+   */
+  mailbox: z.array(mailboxCommandSchema).optional(),
+})
+export type ThreadState = z.infer<typeof threadStateSchema>

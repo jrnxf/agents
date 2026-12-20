@@ -13,6 +13,8 @@ import { z } from "zod"
 import type {
   ApprovalEvent,
   ApprovalField,
+  ApprovalOption,
+  ApprovalOptionKind,
   ApprovalPullRequest,
   ApprovalRequestEvent,
   ApprovalState,
@@ -157,6 +159,19 @@ export const approvalPullRequestSchema = z.looseObject({
   head: z.string(),
   base: z.string().nullable(),
   number: z.number().nullable(),
+})
+
+export const approvalOptionKindSchema = z.enum([
+  "allow_once",
+  "allow_always",
+  "reject_once",
+  "reject_always",
+])
+
+export const approvalOptionSchema = z.looseObject({
+  id: z.string(),
+  label: z.string(),
+  kind: approvalOptionKindSchema,
 })
 
 export const changeSummarySchema = z.looseObject({
@@ -368,6 +383,7 @@ export const approvalEventSchema = z.looseObject({
   changes: changeSummarySchema.nullable().optional(),
   calls: z.number(),
   state: z.literal("pending"),
+  options: z.array(approvalOptionSchema).optional(),
 })
 
 export const approvalUpdateEventSchema = z.looseObject({
@@ -606,6 +622,7 @@ export const userMessageEventSchema = z.looseObject({
   draftId: z.string().optional(),
   queuedId: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),
+  command: z.string().optional(),
 })
 
 export const sessionInfoSchema = z.looseObject({
@@ -693,6 +710,50 @@ export const sessionFrameSchema = z.union([
   z.looseObject({ type: z.literal("reset") }),
 ])
 
+// --- The thread events (thread protocol spec 5.2) ----------------------------
+// New messages: their types come from these schemas, so they need no proof.
+
+/** Where a thread works. Each part is optional: a thread may have no repository. */
+export const threadPlaceSchema = z.looseObject({
+  repository: z.string().optional(),
+  branch: z.string().optional(),
+  folder: z.string().optional(),
+})
+export type ThreadPlace = z.infer<typeof threadPlaceSchema>
+
+/** The first entry of the log of a thread. */
+export const threadStartEventSchema = z.looseObject({
+  type: z.literal("thread.start"),
+  /** The title. A thread that has no title yet leaves it out. */
+  title: z.string().optional(),
+  /** The id of the runner that owns the thread for its whole life. */
+  runner: z.string(),
+  place: threadPlaceSchema,
+  provider: z.string(),
+  model: z.string(),
+  // A free string: the permission mode is an open question of the runner spec.
+  permissionMode: z.string(),
+  /** The id of the parent thread, for a child thread. */
+  parent: z.uuid().optional(),
+})
+export type ThreadStartEvent = z.infer<typeof threadStartEventSchema>
+
+/**
+ * A change of the thread. It holds only the fields that changed. It has no
+ * check that one field is set: a newer runner can change a field that this
+ * reader does not know, and the event must still pass (rule 7).
+ */
+export const threadUpdateEventSchema = z.looseObject({
+  type: z.literal("thread.update"),
+  title: z.string().optional(),
+  model: z.string().optional(),
+  permissionMode: z.string().optional(),
+  archived: z.boolean().optional(),
+})
+export type ThreadUpdateEvent = z.infer<typeof threadUpdateEventSchema>
+
+export type ThreadEvent = ThreadStartEvent | ThreadUpdateEvent
+
 // --- The run stream (stream.ts) ---------------------------------------------
 
 export const runStateSchema = z.enum([
@@ -772,8 +833,8 @@ export const apiResetSchema = z.looseObject({ type: z.literal("reset") })
 /** An event of a type that this reader does not know (spec rule 7). */
 export type UnknownEvent = { type: string; [key: string]: unknown }
 
-/** A stored event, or a user message of the session stream. */
-export type KnownEvent = StoredEventBody | UserMessageEvent
+/** A stored event, a user message of the session stream, or a thread event. */
+export type KnownEvent = StoredEventBody | UserMessageEvent | ThreadEvent
 
 /**
  * - known: the type is known and the event fits its schema.
@@ -791,6 +852,8 @@ export type EventCheck =
 const knownEventSchemas = new Map<string, z.ZodType>([
   ...Object.entries(storedEventSchemas),
   ["user.message", userMessageEventSchema],
+  ["thread.start", threadStartEventSchema],
+  ["thread.update", threadUpdateEventSchema],
 ])
 
 const typedSchema = z.looseObject({ type: z.string() })
@@ -855,6 +918,8 @@ export type SchemaProofs = [
   Expect<Proof<AttachmentRef, typeof attachmentRefSchema>>,
   Expect<Proof<ApprovalState, typeof approvalStateSchema>>,
   Expect<Proof<ApprovalField, typeof approvalFieldSchema>>,
+  Expect<Proof<ApprovalOptionKind, typeof approvalOptionKindSchema>>,
+  Expect<Proof<ApprovalOption, typeof approvalOptionSchema>>,
   Expect<Proof<ApprovalPullRequest, typeof approvalPullRequestSchema>>,
   Expect<Proof<ChangeSummary, typeof changeSummarySchema>>,
   Expect<Proof<FileChange, typeof fileChangeSchema>>,
