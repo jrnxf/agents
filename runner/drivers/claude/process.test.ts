@@ -62,6 +62,7 @@ test("a tool process lives on after its process group is killed", async () => {
     cwd: dir,
     options: () => ({}),
     query: fake.query,
+    records: dir,
   })
   const pids: number[] = []
   try {
@@ -90,7 +91,7 @@ test("a tool process lives on after its process group is killed", async () => {
     expect((await ps(pgid.pid)).split(/\s+/)[0]).toBe(String(pgid.pid))
     expect((await ps(tools.same)).split(/\s+/)[0]).toBe(String(pgid.pid))
 
-    expect(await endProcessGroup(pgid.pid)).toEqual([])
+    expect(await endProcessGroup(pgid.pid, { records: dir })).toEqual([])
     for (const pid of pids) expect(await running(pid)).toBe(false)
   } finally {
     for (const pid of pids) {
@@ -109,14 +110,16 @@ test("a tool process lives on after its process group is killed", async () => {
 // Bug: the stop of a turn resolves while its Claude Code process still
 // runs, so a new driver of the thread resumes the session beside it.
 test("a stopped turn ends while its process still runs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-stop-"))
   const record = recordingSink()
   const fake = fakeQuery([{ messages: load("text"), holdAt: 0 }])
   const driver = makeClaudeDriver({
     sink: record.sink,
-    cwd: tmpdir(),
+    cwd: dir,
     options: () => ({}),
     query: fake.query,
     exitGraceMs: 50,
+    records: dir,
   })
   await driver.start("turn-1", { id: "d1", text: "Run it." })
   await fake.held()
@@ -142,6 +145,7 @@ test("a stopped turn ends while its process still runs", async () => {
     } catch {
       // It ended.
     }
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
@@ -158,6 +162,7 @@ test("a background shell of a Claude Code that exited still runs", async () => {
     cwd: dir,
     options: () => ({}),
     query: fake.query,
+    records: dir,
   })
   let job = 0
   try {

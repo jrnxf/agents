@@ -1,10 +1,16 @@
 // The agent processes of the runner (runner spec 5.5). A driver gives the
 // process group id of its agent process. The thread host keeps it with the
-// start time of that process. macOS reuses a process id, so a later start
-// ends a group only when no other process has that id now, and only the
-// processes that started at or after the kept start time: the id alone can
-// name a process of the owner.
-import { endProcessGroup, parseStart } from "../drivers/claude/process"
+// start time of that process. macOS reuses a process id, so the id alone can
+// name a process of the owner. So an end never runs for a process that
+// started before the last boot, and never when another process has the id
+// now. It ends only the processes that started between the kept start time
+// and the latest start of a process of the agent.
+import {
+  bootedAt,
+  endProcessGroup,
+  parseStart,
+  shellRecords,
+} from "../drivers/claude/process"
 
 import type { AgentProcess } from "../store/store"
 
@@ -16,13 +22,17 @@ export type ProcessTable = {
    * rounding, as the time that the thread host kept.
    */
   startedAt(pid: number): Promise<number | null>
+  /** The time of the last boot, in ms, or null when it cannot be read. */
+  bootedAt(): Promise<number | null>
   /**
    * Ends what an agent process leaves: its group, each shell group that it
    * started (`runner/drivers/claude/process.ts`) and each process under
-   * them, also when the leader exited. It ends only processes that started
-   * at or after the kept start time, and waits until each one is gone.
+   * them, also when the leader exited. It ends only the processes that
+   * started between the kept start time and `until`, and the processes
+   * under them, and waits until each one is gone. With `until` null, the
+   * bound comes from the shell record.
    */
-  end(kept: AgentProcess): Promise<void>
+  end(kept: AgentProcess, until: number | null): Promise<void>
 }
 
 /**
@@ -41,29 +51,48 @@ async function psStartedAt(pid: number): Promise<number | null> {
   return text === "" ? null : parseStart(text)
 }
 
-export const systemProcesses: ProcessTable = {
-  startedAt: psStartedAt,
-  async end(kept) {
-    const left = await endProcessGroup(kept.group, { since: kept.startedAt })
-    if (left.length > 0) {
-      throw new Error(
-        `The processes ${left.join(", ")} of group ${kept.group} still run.`,
-      )
-    }
-  },
+/** The processes of the Mac, with the shell records in `records`. */
+export function makeSystemProcesses(records = shellRecords()): ProcessTable {
+  return {
+    startedAt: psStartedAt,
+    bootedAt,
+    async end(kept, until) {
+      const left = await endProcessGroup(kept.group, {
+        since: kept.startedAt,
+        records,
+        ...(until === null ? {} : { until }),
+      })
+      if (left.length > 0) {
+        throw new Error(
+          `The processes ${left.join(", ")} of group ${kept.group} still run.`,
+        )
+      }
+    },
+  }
 }
 
+export const systemProcesses: ProcessTable = makeSystemProcesses()
+
 /**
- * Ends what a kept agent process leaves, unless another process has its id
- * now. The leader may have exited: its background shells can still run
- * (runner issue 06, the measure). It resolves with true when it ended them.
+ * Ends what a kept agent process leaves, unless it started before the last
+ * boot or another process has its id now. The leader may have exited: its
+ * background shells can still run (runner issue 06, the measure). `until`
+ * is the latest start of a process of the agent, when the caller knows it:
+ * the end of a turn or a stop in this run of the runner. It resolves with
+ * true when it ended them.
  */
 export async function endIfSame(
   processes: ProcessTable,
   kept: AgentProcess,
+  options: { until?: number } = {},
 ): Promise<boolean> {
+  // Nothing from before a boot runs, and each id is free again.
+  const booted = await processes.bootedAt()
+  if (booted === null || kept.startedAt < booted) return false
   const startedAt = await processes.startedAt(kept.group)
   if (startedAt !== null && startedAt !== kept.startedAt) return false
-  await processes.end(kept)
+  // A leader that still runs can start a process until now.
+  const until = startedAt === null ? (options.until ?? null) : Date.now()
+  await processes.end(kept, until)
   return true
 }

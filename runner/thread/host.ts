@@ -478,7 +478,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       const own = group ? (agent?.process ?? null) : null
       if (own !== null) {
         agent = null
-        await endIfSame(processes, own).catch(() => false)
+        // The stop above waited for the exit of the agent.
+        await endIfSame(processes, own, { until: Date.now() }).catch(
+          () => false,
+        )
       }
     })()
     return halting
@@ -583,7 +586,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const own = agent !== null && agent.turn === turn ? agent.process : null
     if (own !== null) {
       agent = null
-      await endIfSame(processes, own).catch(() => false)
+      // The driver ends a turn only after its agent process exited.
+      await endIfSame(processes, own, { until: Date.now() }).catch(() => false)
     }
     // Staged after the result, so the next turn's `user.message` has a
     // higher seq. One write holds both (rule 2).
@@ -626,7 +630,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const process = { group: pid, startedAt }
     // The end of its turn did not see it, so it ends now.
     if (turn === null || facts.ended.has(turn)) {
-      await endIfSame(processes, process).catch(() => false)
+      await endIfSame(processes, process, { until: Date.now() }).catch(
+        () => false,
+      )
       return
     }
     agent = { process, turn }

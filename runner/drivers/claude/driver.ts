@@ -123,6 +123,11 @@ export type ClaudeDriverOptions = {
    * kills its group. The turn ends only when the process is gone.
    */
   exitGraceMs?: number
+  /**
+   * The folder of the shell records (`./process.ts`). The runner core gives
+   * a folder in its data folder.
+   */
+  records?: string
 }
 
 type Turn = {
@@ -328,10 +333,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       includePartialMessages: true,
       abortController: turn.abort,
       canUseTool: canUseTool(turn),
-      spawnClaudeCodeProcess: spawnInGroup((group) => {
-        turn.groups.push(group)
-        sink.process(group.pgid)
-      }),
+      spawnClaudeCodeProcess: spawnInGroup(
+        (group) => {
+          turn.groups.push(group)
+          sink.process(group.pgid)
+        },
+        config.records === undefined ? {} : { records: config.records },
+      ),
       ...(thread.mode === undefined ? {} : { permissionMode: thread.mode }),
       ...(thread.mode === "bypassPermissions"
         ? { allowDangerouslySkipPermissions: true }
@@ -355,9 +363,12 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       killGroup(group.pgid)
       await within(group.exited, exitGraceMs)
     }
+    // Claude Code is gone, so no process of it starts after now.
     await endProcessGroup(group.pgid, {
       since: group.since,
+      until: Date.now(),
       timeoutMs: exitGraceMs,
+      ...(config.records === undefined ? {} : { records: config.records }),
     })
   }
 

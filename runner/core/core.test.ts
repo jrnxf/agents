@@ -32,7 +32,7 @@ import type {
   SendHow,
 } from "@jrnxf/agents/chat/protocol"
 
-import type { ApprovalAsk, Driver } from "../queue/types"
+import type { ApprovalAsk, Driver, DriverSink } from "../queue/types"
 import type { MakeDriver } from "../thread/host"
 
 const done: ResultEvent = {
@@ -77,6 +77,9 @@ function fakeProcesses() {
   const table: ProcessTable = {
     async startedAt(pid) {
       return alive.get(pid) ?? null
+    },
+    async bootedAt() {
+      return 0
     },
     async end(kept) {
       ended.push(kept.group)
@@ -365,6 +368,29 @@ describe("the thread host", () => {
     driver(h).release()
     await waitFor(() => runner.state(h.thread)?.state === "idle", "the end")
     expect(fake.ended).toEqual([4242])
+  })
+
+  // Bug: a `process` call that comes after its turn ended was kept for no
+  // turn, so nothing ended that agent process until the next start.
+  test("a late agent process ends at once", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    const sinks: DriverSink[] = []
+    h.make = ({ sink }) => {
+      sinks.push(sink)
+      const made = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(made)
+      return made
+    }
+    const runner = h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "the end")
+
+    fake.alive.set(4242, 1_000)
+    sinks[0]?.process(4242)
+    await waitFor(() => fake.ended.includes(4242), "the end of the process")
   })
 
   test("a queued draft with attachments jams the thread", async () => {
