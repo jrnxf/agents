@@ -29,8 +29,12 @@ const mac = "mac"
 
 type RunnerSide = {
   log: Log
-  /** The last `seq` that the runner sent. It does not know what arrived. */
-  sent: number
+  /**
+   * The last `seq` that the runner sent on this line. It does not know what
+   * arrived. Null when the line opens, until the hub names the `seq` of its
+   * copy with `want` or `ack`.
+   */
+  sent: number | null
   kept: Map<string, KeptCommand>
   clock: number
 }
@@ -52,10 +56,11 @@ function write(
 }
 
 // The runner sends each entry after `sent`, in batches, while its line is
-// open. A turn never waits for the hub.
+// open and it knows `sent`. A turn never waits for the hub.
 function push(runner: RunnerSide, line: Line): void {
   if (!line.open) return
   for (;;) {
+    if (runner.sent === null) return
     const batch = nextBatch(thread, runner.log, runner.sent)
     if (batch === null) return
     line.toHub(batch)
@@ -77,6 +82,11 @@ function runnerGets(runner: RunnerSide, line: Line, frame: HubFrame): void {
       runner.sent = frame.seq
       push(runner, line)
       return
+    case "ack":
+      if (runner.sent !== null || frame.log !== runner.log.id) return
+      runner.sent = frame.seq
+      push(runner, line)
+      return
     case "command": {
       const receipt = take(runner, frame.command)
       line.toHub({ type: "receipt", thread, receipt })
@@ -87,6 +97,11 @@ function runnerGets(runner: RunnerSide, line: Line, frame: HubFrame): void {
       return
   }
 }
+
+// Turn 3 runs the message from the phone. The runner writes the first
+// `thirdLive` events when it takes the command, and the rest later.
+const third = turnBody(3, 2, 10)
+const thirdLive = 5
 
 // The runner takes a message from the phone: a new turn with it.
 function take(runner: RunnerSide, command: Command) {
@@ -101,7 +116,7 @@ function take(runner: RunnerSide, command: Command) {
       draftId: command.draft.id,
       command: command.id,
     },
-    ...turnBody(3, 2, 10),
+    ...third.slice(0, thirdLive),
   ])
   const receipt = {
     command: command.id,
@@ -172,14 +187,22 @@ function mailbox(box: Mailbox, event: Parameters<typeof moveMailbox>[1]) {
 
 // --- The line -----------------------------------------------------------------
 
-// Two queues of JSON text. A drop loses each frame on the way.
+// Two queues of JSON text. A drop loses each frame on the way. `crossed`
+// counts the times that each entry went up a line, over all the lines.
 class Line {
   open = true
   private up: string[] = []
   private down: string[] = []
 
+  constructor(private crossed: Map<number, number>) {}
+
   toHub(frame: RunnerFrame): void {
-    if (this.open) this.up.push(JSON.stringify(frame))
+    if (!this.open) return
+    this.up.push(JSON.stringify(frame))
+    if (frame.type !== "entries") return
+    for (const { seq } of frame.entries) {
+      this.crossed.set(seq, (this.crossed.get(seq) ?? 0) + 1)
+    }
   }
 
   toRunner(frame: HubFrame): void {
@@ -190,6 +213,14 @@ class Line {
     this.open = false
     this.up = []
     this.down = []
+  }
+
+  /** Gives each frame on the way down to the runner, and none up. */
+  runDown(runner: RunnerSide): void {
+    for (let down = this.down.shift(); down !== undefined;) {
+      runnerGets(runner, this, hubFrameSchema.parse(JSON.parse(down)))
+      down = this.down.shift()
+    }
   }
 
   /** Gives each frame to its side, one at a time, until none is left. */
@@ -207,10 +238,11 @@ class Line {
   }
 }
 
-// The runner does not know what the last line carried, so it keeps `sent`
-// until the hub asks with `want`.
-function connect(): Line {
-  const line = new Line()
+// The runner does not know what the last line carried, so `sent` is unknown
+// until the hub names the `seq` of its copy.
+function connect(runner: RunnerSide, crossed: Map<number, number>): Line {
+  runner.sent = null
+  const line = new Line(crossed)
   line.toHub({
     type: "hello",
     version: PROTOCOL_VERSION,
@@ -279,11 +311,12 @@ function turnBody(turn: number, steps: number, size: number): Entry["event"][] {
 test("a copy follows a log of three turns through a drop and a command from the mailbox", () => {
   const runner: RunnerSide = {
     log: { id: "log-1", entries: [] },
-    sent: 0,
+    sent: null,
     kept: new Map(),
     clock: 1_000,
   }
   const hub: HubSide = { copy: null, mailbox: [], runner: null }
+  const crossed = new Map<number, number>()
 
   // Turn 1, written before the line opens: more entries than one batch
   // holds, so the hub takes it in several.
@@ -301,17 +334,16 @@ test("a copy follows a log of three turns through a drop and a command from the 
     { type: "user.message", text: "first" },
     ...turnBody(1, 150, 10),
   ])
-  let line = connect()
+  let line = connect(runner, crossed)
   line.run(runner, hub)
   expect(hub.copy).toEqual(runner.log)
 
-  // Turn 2 starts live, with outputs so large that a batch is cut by its
-  // bytes. A message from the phone waits on the hub, and the hub sends it.
-  const second = turnBody(2, 4, 400_000)
-  const half = 1 + 2 * 4
+  // Turn 2 runs live, with outputs so large that a batch is cut by its
+  // bytes. Its batches are on the way. A message from the phone waits on
+  // the hub, and the hub sends it.
   write(runner, "turn-2", [
     { type: "user.message", text: "second" },
-    ...second.slice(0, half),
+    ...turnBody(2, 4, 400_000),
   ])
   push(runner, line)
   const fromPhone: Command = {
@@ -330,17 +362,20 @@ test("a copy follows a log of three turns through a drop and a command from the 
   hub.mailbox = mailbox(hub.mailbox, { type: "send", command: fromPhone.id })
   line.toRunner({ type: "command", command: fromPhone })
 
-  // The line drops with the batches of turn 2 and the command on the way.
+  // The runner takes the command and runs turn 3. The line drops with the
+  // batches of turns 2 and 3 and the receipt on the way.
+  line.runDown(runner)
   const before = lastSeq(hub.copy)
   line.drop()
   hub.mailbox = mailbox(hub.mailbox, { type: "drop", runner: mac })
   expect(lastSeq(hub.copy)).toBe(before)
 
-  // Turn 2 goes on while the line is closed.
-  write(runner, "turn-2", second.slice(half))
+  // Turn 3 goes on while the line is closed.
+  write(runner, "turn-3", third.slice(thirdLive))
 
-  // The runner connects again. The command comes again, and turn 3 runs it.
-  line = connect()
+  // The runner connects again. The command comes again, and the runner
+  // sends the receipt that it kept, with no second turn.
+  line = connect(runner, crossed)
   line.run(runner, hub)
 
   expect(
@@ -358,4 +393,6 @@ test("a copy follows a log of three turns through a drop and a command from the 
     ),
   ).toHaveLength(1)
   expect(hub.mailbox).toEqual([])
+  // An entry crosses once, and once more when a drop lost it.
+  expect(Math.max(...crossed.values())).toBeLessThanOrEqual(2)
 })

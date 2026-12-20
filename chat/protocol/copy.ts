@@ -119,6 +119,13 @@ export function followEntries(
  * batch moves the copy on. An entry that alone passes the byte limit makes a
  * batch that the hub refuses: the size limit of an entry (question 7.4)
  * must keep it under.
+ *
+ * The runner asks for a batch only from a `seq` that the hub gave. When a
+ * line opens, the runner does not know what the last line carried, so it
+ * pushes nothing until the first `want` or `ack` of the thread names the
+ * `seq` of the copy. A push from the `seq` that the runner sent on the last
+ * line sends batches that the copy cannot take, and each one brings a `want`
+ * that sends the rest of the log again.
  */
 export function nextBatch(
   thread: string,
@@ -178,6 +185,9 @@ function refuseOwner(line: CopyLine): Refusal | null {
   }
 }
 
+// The size is of the frame as `JSON.stringify` writes it again, not of the
+// bytes that came on the wire. The two differ only in white space and in
+// the escapes of the text.
 function refuseBatch(frame: LineEntries): Refusal | null {
   if (
     frame.entries.length > MAX_BATCH_ENTRIES ||

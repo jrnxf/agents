@@ -38,6 +38,14 @@ test("a copy that missed a batch holds a log with a hole", () => {
     added: [],
     reply: [{ type: "want", thread, seq: 3 }],
   })
+
+  // A batch with a gap inside it is refused, and the copy stays.
+  const gap = followEntries(copy, batch("log-1", [entry(4), entry(6)]), line)
+  expect(gap).toMatchObject({
+    kind: "refused",
+    copy,
+    reason: { code: COPY_REFUSAL.notInOrder },
+  })
 })
 
 // Bug: a runner builds a log again under a new id, and the hub keeps the old
@@ -49,12 +57,25 @@ test("a runner that built its log again leaves an old copy on the hub", () => {
   // The index names the new log: the hub drops the old copy and asks from 1.
   const index = followIndex(
     old,
-    { thread, log: "log-2", seq: 2, summary: {} },
+    { thread, log: "log-2", seq: 5, summary: {} },
     line,
   )
   expect(index).toMatchObject({
     kind: "followed",
     copy: { id: "log-2", entries: [] },
+    dropped: true,
+    reply: [{ type: "want", thread, seq: 0 }],
+  })
+
+  // The index names the same log, but shorter than the copy: the copy leads.
+  const ahead = followIndex(
+    old,
+    { thread, log: "log-1", seq: 2, summary: {} },
+    line,
+  )
+  expect(ahead).toMatchObject({
+    kind: "followed",
+    copy: { id: "log-1", entries: [] },
     dropped: true,
     reply: [{ type: "want", thread, seq: 0 }],
   })
