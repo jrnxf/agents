@@ -12,7 +12,7 @@ import {
   type ToolCheck,
   type ToolContext,
 } from "../define"
-import { follow, REPO, sandboxOf } from "./sandbox"
+import { followOrKill, REPO, sandboxOf } from "./sandbox"
 
 import type { CheckEvent, CheckStepRecord } from "@jrnxf/agents/chat/protocol"
 
@@ -101,7 +101,7 @@ export async function runCheck(
       [`cd ${REPO}`, `exec ${step.run.map(quote).join(" ")}`].join("\n"),
       { timeoutSeconds: limitSec },
     )
-    const status = await follow(sandbox, commandId, limitSec, {
+    const status = await followOrKill(sandbox, commandId, limitSec, {
       signal: context.signal,
     })
     const after = await check.memory()
@@ -210,7 +210,7 @@ export async function uncommitted(
     ].join("\n"),
     { timeoutSeconds: statusSec },
   )
-  const status = await follow(sandbox, commandId, statusSec, {
+  const status = await followOrKill(sandbox, commandId, statusSec, {
     signal: context.signal,
   })
   if (status.state === "ended" && status.exitCode === 0) return null

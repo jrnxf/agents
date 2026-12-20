@@ -104,6 +104,7 @@ function fakeContext() {
     sandbox: {
       commandSec: 60,
       exec: async () => {},
+      kill: async () => {},
       status: async () => ({
         state: "ended" as const,
         timedOut: false,
