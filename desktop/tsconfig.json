@@ -3,7 +3,11 @@
   "compilerOptions": {
     // DOM for the code that the hidden check runs in the page.
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "types": ["bun"]
+    "types": ["bun"],
+    // The chat doors of the root package (`@jrnxf/agents/chat/…`). desktop/
+    // is a package of its own, so the name of the root package does not
+    // resolve here by itself. Bun, Playwright and tsc each read this map.
+    "paths": { "@jrnxf/agents/chat/*": ["../chat/*/index.ts"] }
   },
   "files": [],
   "include": ["./**/*"],

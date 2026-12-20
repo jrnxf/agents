@@ -82,6 +82,15 @@ export const SHELL_GLOBAL = "agentsShell"
 /** The origin of the web build in the shell. */
 export const APP_ORIGIN = "app://app"
 
+/**
+ * The `sandbox` attribute of each frame of agent HTML (spec section 5.3): no
+ * token, so no `allow-same-origin` and no `allow-scripts`. The frame has an
+ * opaque origin, which the bridge refuses, and runs no script. The agent
+ * HTML part of the web UI sets it, and the hidden Electron check builds its
+ * frame from it.
+ */
+export const AGENT_FRAME_SANDBOX = ""
+
 /** The IPC channel of a call. */
 export function channelOf(call: keyof ShellApi): string {
   return `shell:${call}`

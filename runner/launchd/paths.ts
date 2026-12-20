@@ -1,11 +1,15 @@
-// The folders of the runner on a Mac, for the runner and the shell. Only
-// `node:` modules, so the main process of Electron can import it.
+import {
+  RUNNER_DATA_FOLDER,
+  RUNNER_SOCKET_FILE,
+} from "@jrnxf/agents/chat/protocol"
+// The folders of the runner on a Mac. The data folder and the socket name
+// come from the chat protocol, which the shell reads too.
 import { homedir } from "node:os"
 import { join } from "node:path"
 
 /** The data folder of runner spec 5.2: the store, the socket, the binary. */
 export function defaultDataFolder(home = homedir()): string {
-  return join(home, "Library", "Application Support", "agents", "runner")
+  return join(home, ...RUNNER_DATA_FOLDER)
 }
 
 /** The log folder of issue 07, item 6. */
@@ -19,7 +23,7 @@ export function defaultAgentsFolder(home = homedir()): string {
 }
 
 /** The name of the socket file in the data folder (issue 08, pick 1). */
-export const SOCKET_FILE = "runner.sock"
+export const SOCKET_FILE = RUNNER_SOCKET_FILE
 
 /** The installed binary in its folder (issue 07, pick 2). */
 export const BINARY_FILE = "agents-runner"
