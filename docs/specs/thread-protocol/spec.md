@@ -7,7 +7,7 @@ This is the first of eight specs for threads that a person drives. The layout is
 
 ## 1. Objective
 
-The owner's decision that the runner owns its threads (decision record 0007, not yet in `docs/decisions/`) says that the runner owns the log of its threads and that the hub has a copy. The decision for a plain event wire (decision record 0011, not yet in `docs/decisions/`) says that the wire is plain events with a cursor. This spec makes both exact: what a thread is, what crosses each line between two parts, and which part may write what.
+Decision [0007](../../decisions/0007-the-runner-owns-its-threads.md) says that the runner owns the log of its threads and that the hub has a copy. Decision [0011](../../decisions/0011-a-plain-event-wire.md) says that the wire is plain events with a cursor. This spec makes both exact: what a thread is, what crosses each line between two parts, and which part may write what.
 
 The build of this spec changes `chat/protocol` and `chat/client` only. It adds no runner and no hub route. Each later spec builds on its types.
 
@@ -34,7 +34,7 @@ The spec is a success when all of these are true:
 | Codex gives a client `turn/start`, `turn/steer` and `turn/interrupt`, items that start and complete with deltas between, and token counts for a thread | The app-server schemas of its public repository, read on 2026-12-19 |
 | ACP gives a client `session/prompt`, `session/cancel`, and updates for a message chunk, a thought chunk, a tool call and a tool call update. Version 1 documents no send during a turn | Its public schema, read on 2026-12-19 |
 | T3 Code gives each command an id that the client makes. A stored receipt answers a retry | Its public repository at `v0.1.17`, `docs/internals/00_glossary.md` |
-| A long thread is several megabytes of stored items in a desktop agent app. A full replay of it is large on a mobile network | A count taken on 2026-12-19. The exact numbers wait for the owner's word on public counts |
+| A long thread is several megabytes of stored items in a desktop agent app. A full replay of it is large on a mobile network | A count taken on 2026-12-19. The owner keeps counts of their own use out of the repository |
 
 ## 3. Terms
 
