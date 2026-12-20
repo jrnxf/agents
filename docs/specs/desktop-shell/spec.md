@@ -526,7 +526,7 @@ The shell uses the Graphite tokens of the base page of the owner's mocks. The se
 | `--attn` (needs you) | `oklch(0.52 0.11 80)` | `oklch(0.87 0.13 92)` |
 | `--pass` | `oklch(0.56 0.12 155)` | `oklch(0.74 0.12 155)` |
 | `--fail` | `oklch(0.55 0.21 27)` | `oklch(0.72 0.17 22)` |
-| `--r`, `--r-lg` | 8px, 14px | the same |
+| `--r`, `--r-lg`, `--r-xl` | 6px, 8px, 10px | the same |
 
 - One switch sets the scheme: the class `dark` on the root element. `web/src/lib/theme.ts` toggles it today from the theme setting and, for System, from `prefers-color-scheme`. The dark values apply under `.dark`. The base page of the mocks uses a `data-scheme` attribute in its place. The shell keeps the one class.
 - The theme lives in `localStorage` of the window, which the main process cannot read before the window exists. So the main process keeps a copy of the theme value in its own file. The window writes the copy on each change, through `setTheme` of the preload.
