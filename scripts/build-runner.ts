@@ -127,10 +127,13 @@ async function compressedCli(
   // A cached file that a disk error or a hand edit changed would make a
   // binary that fails at each start, so the build checks it (about 0.5s).
   if (existsSync(file)) {
-    const unpacked = Bun.zstdDecompress(await Bun.file(file).bytes())
-    const hash = createHash("sha256")
-      .update(await unpacked)
-      .digest("hex")
+    let hash = ""
+    try {
+      const unpacked = await Bun.zstdDecompress(await Bun.file(file).bytes())
+      hash = createHash("sha256").update(unpacked).digest("hex")
+    } catch {
+      // A damaged file does not decompress: it counts as a mismatch.
+    }
     if (hash !== sha256) rmSync(file, { force: true })
   }
   if (!existsSync(file)) {

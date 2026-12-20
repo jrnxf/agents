@@ -448,7 +448,7 @@ describe("the launch agent", () => {
     expect(existsSync(s.binary)).toBe(false)
   })
 
-  test("an uninstall hangs while the watch waits for a hung runner", async () => {
+  test("an uninstall ends while the watch waits for a hung runner", async () => {
     const s = setup()
     await s.agent.install()
     const seen = watched(s)
@@ -461,7 +461,7 @@ describe("the launch agent", () => {
     expect(existsSync(s.plist)).toBe(false)
   })
 
-  test("a failed ensure of the watch ends the watch", async () => {
+  test("a failed ensure of the watch reports down, and a start brings it back", async () => {
     const s = setup()
     await s.agent.install()
     const seen = watched(s)

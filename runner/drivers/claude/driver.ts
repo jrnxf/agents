@@ -417,6 +417,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
     try {
       await config.beforeQuery?.()
+      // A stop during the restore of the CLI starts no query.
+      if (turn.stopped) {
+        finish(turn, endResult("driver_stopped", "The turn was stopped."))
+        return
+      }
       const running = query({
         prompt: turn.input.iterable,
         options: queryOptions(turn, session?.sessionId ?? null),

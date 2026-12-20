@@ -74,6 +74,7 @@ export function socketLink(socketPath: string): RunnerLink {
           },
           (res) => {
             // The open stream is quiet for long times, so it has no limit.
+            // Without this line, the 2s limit cuts each quiet stream.
             req.setTimeout(0)
             if (res.statusCode !== 200) {
               res.resume()

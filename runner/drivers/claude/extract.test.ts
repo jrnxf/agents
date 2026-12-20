@@ -106,3 +106,13 @@ test("the clean-up removes only old runner copies, never a symlink or the SDK's 
   ).toBe(true)
   expect(existsSync(join(base, "claude-agent-sdk-1111111111111111"))).toBe(true)
 })
+
+// Bug: a restore that removes old copies removes the CLI of a second
+// runner, and the two runners then remove each other's copy at each query.
+test("a restore of the CLI removes no other copy", async () => {
+  const base = join(tempFolder(), "claude-agent-sdk-test")
+  const old = await extractCli(await fakeCli("old cli"), { base })
+  const now = await extractCli(await fakeCli("new cli"), { base, clean: false })
+  expect(now.removed).toEqual([])
+  expect(existsSync(old.path)).toBe(true)
+})
