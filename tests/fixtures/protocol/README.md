@@ -24,4 +24,6 @@ Rules of the files:
 - A `valid` line may hold a field that version 1 does not know. It still passes (rule 7).
 - An entry passes with an event of any type. Only `events` files tell a known type from an unknown one.
 - `entries.unknown-event.valid.jsonl` is one log, in order. Its entry 3 has an event type that version 1 does not know. A reader keeps entry 3, skips it, and reads entries 4 and 5. Its cursor ends at entry 5.
+- Some `invalid` frames are valid frames on the wrong line: lines 8 and 9 of `frames-hub.invalid.jsonl` are runner frames, and lines 11 and 12 of `frames-runner.invalid.jsonl` are hub frames.
+- The `delta` frame on line 8 of `frames-runner.invalid.jsonl` fails because it lacks `stored: false`.
 - A fixture holds no real host name, path or address.

@@ -6,7 +6,7 @@
 {"type":"thread.start","title":"No runner","place":{},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":"default"}
 {"type":"thread.start","runner":"mac-1","place":{},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":"default","parent":"not-a-uuid"}
 {"type":"user.message","text":42}
-{"type":"result","status":"ok","subtype":"success"}
+{"type":"result","status":"ok","subtype":"success","stopReason":"end_turn","terminalReason":"completed","totalCostUsd":0.01,"costIsEstimate":true,"usage":{"inputTokens":120,"outputTokens":40,"cacheReadTokens":0,"cacheCreationTokens":0,"thinkingTokens":0},"text":"Done.","structuredOutput":null,"errors":[]}
 {"type":7}
 {"text":"An event with no type."}
 "a string is not an event"

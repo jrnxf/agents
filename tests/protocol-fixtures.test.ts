@@ -6,11 +6,11 @@ import {
   checkEvent,
   commandSchema,
   entrySchema,
-  formatCursor,
+  followEntries,
   hubFrameSchema,
+  lastSeq,
   receiptSchema,
   runnerFrameSchema,
-  type Entry,
 } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
@@ -70,32 +70,29 @@ describe("a message that the schema must refuse passes", () => {
   })
 })
 
-// A reader of version 1 as spec section 9, item 5 gives it: it keeps each
-// entry, applies the known ones, skips the unknown ones, and moves its
-// cursor to each entry that it read.
-function read(entries: Entry[]) {
-  const kept: Entry[] = []
-  const applied: number[] = []
-  const skipped: number[] = []
-  let cursor = formatCursor({ log: "log-1", seq: 0 })
-  for (const entry of entries) {
-    kept.push(entry)
-    if (checkEvent(entry.event).status === "unknown") skipped.push(entry.seq)
-    else applied.push(entry.seq)
-    cursor = formatCursor({ log: "log-1", seq: entry.seq })
-  }
-  return { kept, applied, skipped, cursor }
-}
-
 // Bug: a reader stops, or throws, at an event type from a newer runner, so
-// the thread of an older app freezes at that entry.
+// the thread of an older app freezes at that entry. The hub takes the batch
+// through the copy rules (spec section 9, item 5): it keeps each entry,
+// unknown ones too, and its copy moves on to the last one.
 test("a reader stops at an event type that it does not know", () => {
   const entries = lines("entries.unknown-event.valid.jsonl").map((line) =>
     entrySchema.parse(line),
   )
-  const result = read(entries)
-  expect(result.kept).toEqual(entries)
-  expect(result.skipped).toEqual([3])
-  expect(result.applied).toEqual([1, 2, 4, 5])
-  expect(result.cursor).toBe("log-1:5")
+  const move = followEntries(
+    null,
+    {
+      type: "entries",
+      thread: "5b0c3e9a-1f2d-4c6b-8a7e-9d0f1e2a3b4c",
+      log: "log-1",
+      entries,
+    },
+    { runner: "mac-1", owner: "mac-1" },
+  )
+  if (move.kind !== "followed") throw new Error(`refused: ${move.reason}`)
+  expect(move.added).toEqual(entries)
+  expect(lastSeq(move.copy)).toBe(5)
+  const skipped = entries
+    .filter((entry) => checkEvent(entry.event).status === "unknown")
+    .map((entry) => entry.seq)
+  expect(skipped).toEqual([3])
 })
