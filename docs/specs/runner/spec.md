@@ -122,7 +122,7 @@ Its tables:
 
 - A torn write cannot happen in SQLite: a transaction that did not commit before a crash is gone after it (rule 2). So the runner needs no repair of a last line.
 - A read after a cursor is one query on the key. A cursor with another log id gets a `reset`, as protocol section 5.1 says.
-- `thread.delete` removes the rows of the thread in one transaction.
+- `thread.delete` removes the rows of the thread in one transaction. The receipt of the delete stays, in the same transaction, so a retry of the delete gets it (protocol rule 6).
 - The host of today uses Postgres. The runner on the Mac has no Postgres, so the store does not use the `platform/db` layer. It writes its queries with Drizzle and its `bun-sqlite` driver (`drizzle-orm` 0.45.4 has it). The PRAGMAs go through `exec`.
 - The lint rules of the queries cover `platform/**` today, and their messages name the Postgres helper (section 2). Issue 02 extends them to `runner/**`.
 

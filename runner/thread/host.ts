@@ -772,7 +772,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
         await halt({ group: true })
         const receipt: Receipt = { command: command.id, state: "accepted" }
-        store.deleteThread(thread, { command, receipt })
+        try {
+          store.deleteThread(thread, { command, receipt })
+        } catch (error) {
+          // The rows stay, so the thread opens again from the store, as
+          // after a failed commit, and a retry of the delete can run.
+          fail(error)
+        }
         emit({ type: "gone" })
         options.onChange?.()
         return receipt

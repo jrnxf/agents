@@ -17,11 +17,11 @@ Wave 3. Spec: [the runner](../spec.md), sections 4 and 5.4. Protocol: [thread pr
    - `thread.create`: write the thread row and `thread.start`, make the driver of the provider, and send the first message.
    - `message.send`, `queue.remove` and `turn.cancel` go to the queue. The entries, the receipt and the queue change go to the store in one write (spec rule 2).
    - `approval.answer`, `option.set`, `thread.update`, `turn.retry` and `thread.delete` as spec section 5.4 says.
-   - `thread.delete` stops the turn, ends the kept process group and rejects each wait for an approval. The store keeps the receipt of the delete in the same transaction, so a retry gets it, also after a restart.
+   - `thread.delete` stops the turn, ends the kept process group and rejects each wait for an approval. The store keeps the receipt of the delete in the same transaction, so a retry gets it, also after a restart. A delete whose write fails opens the thread again from the store, as a failed commit does, so a retry of the delete can run.
    - Each event of the driver sink goes to the store, through the same serial lane as the commands (spec rule 3). A delta goes only to the readers.
    - `ended` of the sink: stage the `result` first, then call `ended` of the queue. Commit the `result`, the entries of that step and the new queue state in one write.
    - Each write of a `result` also writes `approval.update` in the state `cancelled` for each pending approval of that turn. It also clears the process group of the turn from the `driver` table.
-   - A failed commit stops the thread host. It starts again from the store, as after a crash. First it stops the turn of the driver and ends the kept process group, so two agents never run on one session. A job that throws after it staged entries counts as a failed commit, and its entries are dropped.
+   - A failed commit stops the thread host. It starts again from the store, as after a crash. First it stops the turn of the driver and ends the kept process group, so two agents never run on one session. The stop of a driver resolves only when the turn has ended and the agent process is gone (`Driver.stop` in `runner/queue/types.ts`). The Claude driver waits for the end of its query and the exit of Claude Code, and kills the group of a process that still runs after a grace time. So a process that the host did not keep yet does not run beside the new host. A job that throws after it staged entries counts as a failed commit, and its entries are dropped.
    - `approval` of the sink: append an `approval` event with an id and the state `pending`.
    - `process` of the sink: read the start time of that process (`proc_pidinfo`, or `ps -o lstart=`). Keep the process group id and the start time in the `driver` table.
    - After each change, the whole state goes to the readers (protocol section 5.3).
@@ -63,6 +63,11 @@ The store, the queue and the driver each work alone. The thread host is where th
 12. "a queued draft with attachments jams the thread"
 13. "a wait after a restart leaves its approval pending"
 14. "a thread.delete retried after a restart is refused as unknown"
+15. "a failed commit during a resume spawn runs two agents on one session"
+16. "a refused resume says the turn goes on"
+17. "a job that throws after staging leaks its entries into the next commit"
+18. "a failed delete leaves the thread stopped for good"
+19. "a stopped turn ends while its process still runs" (the Claude driver)
 
 ## Dependencies
 

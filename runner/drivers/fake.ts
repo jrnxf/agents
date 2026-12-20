@@ -6,7 +6,9 @@
 // Each turn plays the steps that the script gives for it, one step for each
 // task of the event loop, so a test can act between two steps. A `hold` step
 // stands still until `release()` or a stop. A stop during an `approval` step
-// stops the wait, as the Claude driver denies the call on a stop. A draft
+// stops the wait, as the Claude driver denies the call on a stop. A stopped
+// turn takes a few tasks to end, as a real agent does, and the stop resolves
+// only after the turn ended, as in the Claude driver. A draft
 // with attachments rejects, as in the Claude driver, so a thread host test
 // on the fake sees what the real driver does with one.
 
@@ -91,10 +93,14 @@ export const fakeModes: DriverModes = {
 type Playing = {
   id: string
   stopped: boolean
+  /** Resolves after the turn ended. */
+  finished: Promise<void>
   wake: (() => void) | null
   /** Ends the wait of an `approval` step. */
   cancelAsk: (() => void) | null
 }
+
+const noop = () => {}
 
 const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
@@ -107,14 +113,19 @@ export function makeFakeDriver(options: {
     text: string
   }) => FakeTurn
   modes?: DriverModes
+  /** The tasks that a stopped turn takes to end. */
+  stopTasks?: number
 }): FakeDriver {
   const { sink } = options
+  const stopTasks = options.stopTasks ?? 3
   const requests: FakeRequest[] = []
   let live: Playing | null = null
+  /** Each turn that has not ended, also a stopped one. */
+  const playing = new Map<string, Playing>()
   let holding: Playing | null = null
   let heldWaiters: (() => void)[] = []
 
-  async function play(turn: Playing, script: FakeTurn) {
+  async function play(turn: Playing, script: FakeTurn, end: () => void) {
     for (const step of script.steps) {
       await nextTask()
       if (turn.stopped) break
@@ -152,19 +163,32 @@ export function makeFakeDriver(options: {
       }
     }
     await nextTask()
+    for (let i = 0; turn.stopped && i < stopTasks; i += 1) await nextTask()
     if (live === turn) live = null
+    playing.delete(turn.id)
     sink.ended(turn.id, {
       result: turn.stopped ? stoppedResult : script.result,
     })
+    end()
   }
 
   function begin(id: string, kind: "start" | "resume", text: string) {
     if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
     // The script first: a script that throws leaves no turn behind.
     const script = options.script({ turn: id, kind, text })
-    const turn: Playing = { id, stopped: false, wake: null, cancelAsk: null }
+    let end: () => void = noop
+    const turn: Playing = {
+      id,
+      stopped: false,
+      finished: new Promise<void>((resolve) => {
+        end = resolve
+      }),
+      wake: null,
+      cancelAsk: null,
+    }
     live = turn
-    void play(turn, script)
+    playing.set(id, turn)
+    void play(turn, script, end)
   }
 
   return {
@@ -185,12 +209,16 @@ export function makeFakeDriver(options: {
       requests.push({ kind: "steer", turn, message })
     },
     async stop(turn) {
-      if (live?.id !== turn) return
-      requests.push({ kind: "stop", turn })
-      live.stopped = true
-      live.wake?.()
-      live.cancelAsk?.()
-      live = null
+      const own = playing.get(turn)
+      if (own === undefined) return
+      if (!own.stopped) {
+        requests.push({ kind: "stop", turn })
+        own.stopped = true
+        own.wake?.()
+        own.cancelAsk?.()
+        if (live === own) live = null
+      }
+      await own.finished
     },
     release() {
       holding?.wake?.()

@@ -26,10 +26,11 @@ export type QueueCommand = Extract<
 >
 
 /**
- * The part that runs a turn of the agent. Each call resolves when the
- * driver took the request, not when the turn ends: the runner calls
+ * The part that runs a turn of the agent. Each call but `stop` resolves when
+ * the driver took the request, not when the turn ends: the runner calls
  * `ended` of the queue when the turn ends. A request must not wait on
- * `ended`, because the queue does one call at a time and would wait on itself.
+ * `ended` of the queue, because the queue does one call at a time and would
+ * wait on itself. `stop` waits only for the driver's own call of the sink.
  *
  * A request does not reject: a turn that fails to start or to run comes
  * back through `ended`. When a request rejects all the same, it did nothing:
@@ -49,7 +50,12 @@ export type Driver = {
   resume(turn: string, data: DriverData, note: string): Promise<void>
   /** Send a message into the turn that runs. */
   steer(turn: string, message: Draft): Promise<void>
-  /** Stop a turn. */
+  /**
+   * Stop a turn. Unlike the other requests, it resolves only when the turn
+   * has ended (`ended` was called) and the agent process is gone, so a new
+   * driver of the thread never runs beside it. A stop that takes too long
+   * kills the process. A stop of a turn that does not run resolves at once.
+   */
   stop(turn: string): Promise<void>
 }
 

@@ -8,6 +8,8 @@
 // interrupt result of claude 2.1.332, or nothing when Claude Code was idle.
 // A play can also ask canUseTool at one message. An interrupt aborts the
 // signal of that question, as the SDK does on the cancel request of the CLI.
+// A play can take a few tasks to stop after an interrupt, as Claude Code
+// does, and `most` counts the queries that ran at the same time.
 
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -52,6 +54,8 @@ export type Play = {
   quiet?: boolean
   /** Ask canUseTool before the message at `at`, and wait for the answer. */
   ask?: { at: number; toolName: string; toolUseID: string }
+  /** The tasks that an interrupt while it stands still takes to stop it. */
+  stopTasks?: number
 }
 
 export type FakeCall = {
@@ -80,6 +84,9 @@ function aborted(messages: SDKMessage[]): SDKMessage {
 
 export function fakeQuery(plays: Play[]) {
   const calls: FakeCall[] = []
+  // The queries whose stream has not ended, and the most at one time.
+  let running = 0
+  let most = 0
   let changed: (() => void)[] = []
   let heldWaiters: (() => void)[] = []
   let holding: { release: () => void } | null = null
@@ -128,6 +135,14 @@ export function fakeQuery(plays: Play[]) {
     }
 
     async function* stream(): AsyncGenerator<SDKMessage, void> {
+      try {
+        yield* replay()
+      } finally {
+        running -= 1
+      }
+    }
+
+    async function* replay(): AsyncGenerator<SDKMessage, void> {
       await until(
         () => call.prompts.length > 0 || inputEnded || signal?.aborted === true,
       )
@@ -164,6 +179,9 @@ export function fakeQuery(plays: Play[]) {
           holding = null
           check()
           if (interrupted) {
+            for (let task = 0; task < (play.stopTasks ?? 0); task += 1) {
+              await new Promise((resolve) => setTimeout(resolve, 0))
+            }
             if (!play.quiet) yield aborted(play.messages)
             break
           }
@@ -182,6 +200,8 @@ export function fakeQuery(plays: Play[]) {
       check()
     }
 
+    running += 1
+    most = Math.max(most, running)
     const iterator = stream()
     return Object.assign(iterator, {
       interrupt: async () => {
@@ -197,6 +217,10 @@ export function fakeQuery(plays: Play[]) {
   return {
     query,
     calls,
+    /** The most queries that ran at the same time. */
+    get most() {
+      return most
+    },
     release() {
       holding?.release()
     },

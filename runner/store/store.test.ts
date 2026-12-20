@@ -232,7 +232,17 @@ describe("the store", () => {
       })
     }
 
-    s.deleteThread(THREAD)
+    // The receipt of the delete stays, so a retry gets it.
+    const deletion: Command = {
+      id: "c-delete",
+      thread: THREAD,
+      type: "thread.delete",
+    }
+    const deleted = {
+      command: deletion,
+      receipt: { command: "c-delete", state: "accepted" as const },
+    }
+    s.deleteThread(THREAD, deleted)
     s.close()
 
     const side = new Database(join(at, STORE_FILE), { readonly: true })
@@ -247,11 +257,13 @@ describe("the store", () => {
       const rows = side
         .query(`SELECT count(*) AS n FROM ${table} WHERE ${column} = ?`)
         .get(THREAD) as { n: number }
-      expect({ table, n: rows.n }).toEqual({ table, n: 0 })
+      const kept = table === "receipts" ? 1 : 0
+      expect({ table, n: rows.n }).toEqual({ table, n: kept })
     }
     side.close()
     const again = store(at)
     expect(again.threads().map((t) => t.id)).toEqual([OTHER])
+    expect(again.receipts(THREAD)).toEqual([deleted])
     expect(again.receipts(OTHER)).toHaveLength(1)
     expect(again.driver(OTHER)?.process).toEqual({
       group: 4242,

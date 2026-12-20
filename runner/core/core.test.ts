@@ -11,6 +11,8 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { isClaudeData, makeClaudeDriver } from "../drivers/claude/driver"
+import { fakeQuery, load } from "../drivers/claude/fake-query"
 import {
   makeFakeDriver,
   stoppedResult,
@@ -18,8 +20,8 @@ import {
   type FakeTurn,
 } from "../drivers/fake"
 import { RESTART_SUBTYPE } from "../restart/rule"
-import { openStore, STORE_FILE } from "../store/store"
-import { HOST_REFUSAL } from "../thread/host"
+import { openStore, STORE_FILE, type Store } from "../store/store"
+import { HOST_REFUSAL, makeThreadHost } from "../thread/host"
 import { systemProcesses, type ProcessTable } from "../thread/process"
 import { HostStopped, startRunner, type Runner } from "./core"
 
@@ -104,6 +106,8 @@ type Harness = {
   processes: ProcessTable
   /** Wraps each driver that the core makes. */
   wrap: (fake: FakeDriver) => Driver
+  /** Makes each driver in place of the fake, when set. */
+  make: MakeDriver | null
   resumeCutTurn: boolean
   runner: Runner
   /** Starts a core on the folder, after a crash of the one before. */
@@ -121,11 +125,14 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
     script: holdTurn,
     processes: options.processes ?? fakeProcesses().table,
     wrap: (fake) => fake,
+    make: null,
     resumeCutTurn: true,
     runner: undefined as unknown as Runner,
     start() {
       h.runner.stop()
-      const makeDriver: MakeDriver = ({ sink }) => {
+      const makeDriver: MakeDriver = (input) => {
+        if (h.make !== null) return h.make(input)
+        const { sink } = input
         const fake = makeFakeDriver({ sink, script: (r) => h.script(r) })
         h.drivers.push(fake)
         return h.wrap(fake)
@@ -160,7 +167,10 @@ async function waitFor(check: () => boolean, what: string) {
   }
 }
 
-function create(h: Harness, text: string): Command {
+function create(
+  h: Pick<Harness, "thread">,
+  text: string,
+): Extract<Command, { type: "thread.create" }> {
   return {
     id: crypto.randomUUID(),
     thread: h.thread,
@@ -174,7 +184,11 @@ function create(h: Harness, text: string): Command {
   }
 }
 
-function send(h: Harness, text: string, how: SendHow = "auto"): Command {
+function send(
+  h: Pick<Harness, "thread">,
+  text: string,
+  how: SendHow = "auto",
+): Command {
   return {
     id: crypto.randomUUID(),
     thread: h.thread,
@@ -398,6 +412,79 @@ describe("the thread host", () => {
     expect(cancel).toBeGreaterThan(0)
     expect(own.slice(cancel + 1).map((e) => e.event.type)).toEqual(["result"])
   })
+
+  test("a job that throws after staging leaks its entries into the next commit", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "runner-host-"))
+    folders.push(folder)
+    const store = openStore({ folder })
+    const thread = crypto.randomUUID()
+    // Once armed, the append of a `user.message` throws: the end of the turn
+    // has staged its result, and the start of the queued message throws.
+    let armed = false
+    const failing: Store = {
+      ...store,
+      lane(id) {
+        const lane = store.lane(id)
+        return new Proxy(lane, {
+          get(target, key, receiver) {
+            if (key !== "append" || !armed) {
+              return Reflect.get(target, key, receiver)
+            }
+            return (turn: string | undefined, event: { type: string }) => {
+              if (event.type === "user.message") throw new Error("crash")
+              return target.append(turn, event)
+            }
+          },
+        })
+      },
+    }
+    const drivers: FakeDriver[] = []
+    const host = makeThreadHost({
+      store: failing,
+      thread,
+      processes: fakeProcesses().table,
+      makeDriver({ sink }) {
+        const fake = makeFakeDriver({ sink, script: holdTurn })
+        drivers.push(fake)
+        return fake
+      },
+    })
+    try {
+      await host.create(create({ thread }, "a"))
+      const first = drivers[0]
+      if (first === undefined) throw new Error("No driver.")
+      await first.held()
+      await host.command(send({ thread }, "b"))
+      armed = true
+      first.release()
+      await waitFor(
+        () =>
+          first.requests.some(
+            (r) => r.kind === "start" && r.message.text === "b",
+          ),
+        `"b" starts`,
+      )
+      // A later commit, behind the job that threw.
+      await host
+        .command({
+          id: crypto.randomUUID(),
+          thread,
+          type: "thread.update",
+          title: "later",
+        })
+        .catch(() => undefined)
+
+      const cut = first.requests[0]?.turn
+      const ends = (store.log(thread)?.entries ?? []).filter(
+        (e) => e.turn === cut && e.event.type === "result",
+      )
+      expect(ends).toEqual([])
+      expect(host.closed).toBe(true)
+    } finally {
+      await host.close()
+      store.close()
+    }
+  })
 })
 
 describe("the runner core", () => {
@@ -590,6 +677,86 @@ describe("the runner core", () => {
       "the thread starts again from the store",
     )
     expect(beforeEach).toEqual(["stop", "stop"])
+  })
+
+  test("a failed commit during a resume spawn runs two agents on one session", async () => {
+    const h = harness()
+    // The cut turn saves a session that the Claude driver can resume.
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      const steps = turn.steps.map((step) =>
+        step.kind === "saved"
+          ? { ...step, data: { sessionId: "sess-1", nextStep: 1 } }
+          : step,
+      )
+      return { ...turn, steps }
+    }
+    await cutTurn(h)
+    breakReceipts(h)
+    // Each Claude Code stands still, and takes a few tasks to stop after an
+    // interrupt, as a real one does.
+    const sdk = fakeQuery(
+      [1, 2].map(() => ({ messages: load("text"), holdAt: 0, stopTasks: 5 })),
+    )
+    h.make = ({ sink, data }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        options: () => ({}),
+        query: sdk.query,
+        ...(data !== null && isClaudeData(data) ? { data } : {}),
+      })
+    const runner = h.start()
+    await runner.ready
+    await sdk.held()
+    // The commit of "b" fails while the resumed Claude Code runs.
+    await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
+    await waitFor(
+      () => sdk.calls.length === 2,
+      "the thread starts again from the store",
+    )
+    expect(sdk.most).toBe(1)
+  })
+
+  test("a refused resume says the turn goes on", async () => {
+    const h = harness()
+    await cutTurn(h)
+    const cut = driver(h).requests[0]?.turn
+    h.wrap = (fake) => ({
+      modes: fake.modes,
+      start: (turn, message) => fake.start(turn, message),
+      steer: (turn, message) => fake.steer(turn, message),
+      stop: (turn) => fake.stop(turn),
+      resume: () => Promise.reject(new Error("No such session.")),
+    })
+    const runner = h.start()
+    await runner.ready
+    expect(runner.state(h.thread)?.state).toBe("idle")
+
+    const own = storedLog(h).filter((e) => e.turn === cut)
+    expect(own.at(-1)?.event).toMatchObject({
+      type: "result",
+      subtype: RESTART_SUBTYPE.noSession,
+    })
+  })
+
+  test("a failed delete leaves the thread stopped for good", async () => {
+    const h = harness()
+    await cutTurn(h)
+    breakReceipts(h)
+    const runner = h.start()
+    await runner.ready
+    await driver(h).held()
+    const command: Command = {
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "thread.delete",
+    }
+    await expect(runner.command(command)).rejects.toThrow("crash")
+    await waitFor(
+      () => runner.state(h.thread) !== null,
+      "the thread opens again from the store",
+    )
   })
 
   test("a failed restart check lets a new turn start", async () => {
