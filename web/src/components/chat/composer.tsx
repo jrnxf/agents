@@ -18,6 +18,7 @@ import {
 } from "@/components/ai/prompt-input"
 import { InputGroupButton } from "@/components/ui/input-group"
 import { Spinner } from "@/components/ui/spinner"
+import { cn } from "@/lib/utils"
 
 type TextareaProps = React.ComponentProps<typeof PromptInputTextarea>
 
@@ -59,6 +60,8 @@ export type ComposerShellProps = (PlainField | HostField) & {
     pending: boolean
     /** False while the message cannot go yet, as while a file uploads. */
     ready: boolean
+    /** The name of the button. Unset: "Send". */
+    label?: string
   }
   /**
    * Cancels the turn. It takes the place of Send while the field is empty.
@@ -90,8 +93,13 @@ export type ComposerShellProps = (PlainField | HostField) & {
   above?: React.ReactNode
   /** Why the last action failed, under the field. */
   error?: React.ReactNode
-  /** Why the session takes no message now. The field is off with it. */
+  /**
+   * Why the session takes no message now. The field is off with it. An
+   * empty string turns the field off with no line under it.
+   */
   disabled?: string
+  /** More classes for the form around the field, as a smaller radius. */
+  className?: string
 }
 
 /**
@@ -117,6 +125,7 @@ export function ComposerShell({
   disabled,
   textarea,
   field,
+  className,
 }: ComposerShellProps) {
   const fileInput = React.useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = React.useState(false)
@@ -131,6 +140,7 @@ export function ComposerShell({
       ? cancel.pending || !cancel.can
       : send.pending || !send.ready || empty)
   const stopLabel = cancel?.label ?? "Cancel the run"
+  const sendLabel = send.label ?? "Send"
 
   function submit() {
     if (stop || idle) return
@@ -144,7 +154,10 @@ export function ComposerShell({
         <PromptInput
           onSubmit={submit}
           data-dragging={dragging || undefined}
-          className="data-dragging:*:data-[slot=input-group]:border-foreground/30 data-dragging:*:data-[slot=input-group]:bg-muted/40"
+          className={cn(
+            "data-dragging:*:data-[slot=input-group]:border-foreground/30 data-dragging:*:data-[slot=input-group]:bg-muted/40",
+            className,
+          )}
           onDragOver={(event) => {
             if (!takesFiles) return
             if (!event.dataTransfer.types.includes("Files")) return
@@ -254,8 +267,8 @@ export function ComposerShell({
                       ? (event) => event.preventDefault()
                       : undefined
                 }
-                aria-label={stop ? stopLabel : "Send"}
-                title={stop ? stopLabel : "Send"}
+                aria-label={stop ? stopLabel : sendLabel}
+                title={stop ? stopLabel : sendLabel}
                 className="ml-1 aria-disabled:pointer-events-none aria-disabled:opacity-30"
               >
                 {stop ? (
@@ -270,7 +283,7 @@ export function ComposerShell({
           </PromptInputFooter>
         </PromptInput>
       </div>
-      {disabled !== undefined && (
+      {disabled !== undefined && disabled !== "" && (
         <p className="px-3 text-xs text-muted-foreground">{disabled}</p>
       )}
       {error != null && error !== false && (

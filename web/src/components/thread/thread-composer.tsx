@@ -1,0 +1,497 @@
+// The composer of a protocol thread (thread screens spec 5.6, issue 02):
+// the field, the plus button, the mode pick, the model pick and Send, in one
+// row under the field, with the queue above it. Each action is a command of
+// the protocol, and the screen follows the stream, not the click (rule 6):
+// a pick shows the value of the latest `session` frame, and a sent message
+// shows as pending until the stream returns it. It fills the composer slot
+// of the thread view, and reads the log of the view.
+import {
+  cancelCommand,
+  cancelTurnOf,
+  composerControls,
+  modelPick,
+  modePick,
+  optionCommand,
+  outgoingLanded,
+  removeCommand,
+  retryOutgoing,
+  sendCommand,
+  sendHowOf,
+  type Outgoing,
+  type PickView,
+} from "@jrnxf/agents/chat/client"
+import { ChevronDownIcon, ShieldIcon } from "lucide-react"
+import * as React from "react"
+
+import { useThreadView } from "./thread-view"
+import { sizeLabel } from "@/api/attachments"
+import { PromptInputAttachment } from "@/components/ai/prompt-input"
+import { ComposerShell } from "@/components/chat/composer"
+import {
+  ComposerQueue,
+  type QueueEntry,
+} from "@/components/chat/composer-queue"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { InputGroupButton } from "@/components/ui/input-group"
+import { Spinner } from "@/components/ui/spinner"
+import { cn } from "@/lib/utils"
+
+import type {
+  AttachmentRef,
+  Command,
+  SendHow,
+} from "@jrnxf/agents/chat/protocol"
+
+import type { ProtocolClient } from "@/api/protocol-client"
+
+/**
+ * The drafts of the threads, by thread id. The draft stays when the owner
+ * leaves the thread and comes back (spec 5.6). It lives as long as the page.
+ */
+const drafts = new Map<string, string>()
+
+/** A file of the draft, from the pick to its reference. */
+type DraftFile = {
+  key: string
+  name: string
+  kind: "image" | "file"
+  bytes: number
+  /** A local URL of an image, for its thumbnail. */
+  preview: string | null
+  /** The reference of the source, once the upload is in. */
+  ref: AttachmentRef | null
+  abort: AbortController
+}
+
+/** Stops the upload of a file and frees its thumbnail. */
+function freeFile(file: DraftFile) {
+  file.abort.abort()
+  if (file.preview !== null) URL.revokeObjectURL(file.preview)
+}
+
+const PLACEHOLDER = "Message, or select text in an answer to add a note"
+
+/** The text of a refusal or a failed request. */
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : "The command did not go."
+}
+
+export function ThreadComposer({
+  client,
+  threadId,
+}: {
+  client: ProtocolClient
+  threadId: string
+}) {
+  const { log, turns } = useThreadView()
+  const state = log.state
+  const controls = composerControls(state)
+  const turn = cancelTurnOf(turns)
+
+  const [text, setTextState] = React.useState(() => drafts.get(threadId) ?? "")
+  const setText = React.useCallback(
+    (next: string) => {
+      setTextState(next)
+      if (next === "") drafts.delete(threadId)
+      else drafts.set(threadId, next)
+    },
+    [threadId],
+  )
+  const field = React.useRef<HTMLTextAreaElement>(null)
+
+  // The messages on their way, until the stream returns them.
+  const [outgoing, setOutgoing] = React.useState<readonly Outgoing[]>([])
+  // A message that the stream returned goes from the list for good. A queued
+  // message that the owner then removes must not come back as on its way.
+  const landed = outgoing.filter((o) => outgoingLanded(o, log.entries, state))
+  if (landed.length > 0) {
+    setOutgoing((all) => all.filter((o) => !landed.includes(o)))
+  }
+  const shown = outgoing.filter((o) => !landed.includes(o))
+  // The picked values that the stream has not returned yet.
+  const [sent, setSent] = React.useState<Readonly<Record<string, string>>>({})
+  const mode = modePick(state, sent.permissionMode ?? null)
+  const model = modelPick(state, sent.model ?? null)
+  // Once the stream shows a picked value, the pick waits no more, so a
+  // later change from elsewhere does not look like this one.
+  const took = Object.keys(sent).filter(
+    (option) =>
+      (option === mode?.option ? mode : option === model?.option ? model : null)
+        ?.waiting === null,
+  )
+  if (took.length > 0) {
+    setSent((all) =>
+      Object.fromEntries(
+        Object.entries(all).filter(([option]) => !took.includes(option)),
+      ),
+    )
+  }
+  // Why the last stop, remove or pick did not go, under the field.
+  const [error, setError] = React.useState<string | null>(null)
+  const [cancelling, setCancelling] = React.useState(false)
+  const [removing, setRemoving] = React.useState<string | null>(null)
+  const [files, setFiles] = React.useState<readonly DraftFile[]>([])
+  // The thumbnails hold memory until they are freed: free the ones left
+  // when the thread closes.
+  const filesNow = React.useRef(files)
+  React.useEffect(() => {
+    filesNow.current = files
+  }, [files])
+  React.useEffect(
+    () => () => {
+      for (const f of filesNow.current) freeFile(f)
+    },
+    [],
+  )
+
+  /** Sends a command, and gives the reason of a refusal or a failure. */
+  async function run(command: Command): Promise<string | null> {
+    try {
+      const receipt = await client.command(command)
+      return receipt.state === "refused" ? receipt.reason.message : null
+    } catch (failure) {
+      return reasonOf(failure)
+    }
+  }
+
+  async function dispatch(message: Outgoing) {
+    const draft = message.command.draft.id
+    setOutgoing((all) => [
+      ...all.filter((o) => o.command.draft.id !== draft),
+      message,
+    ])
+    const reason = await run(message.command)
+    // The stream can return the message before its receipt. Then it left
+    // the list already, and an accepted receipt must not bring it back.
+    setOutgoing((all) =>
+      all.flatMap((o) =>
+        o.command.draft.id !== draft
+          ? [o]
+          : reason === null
+            ? [{ ...o, state: "accepted" as const }]
+            : [{ ...o, state: "refused" as const, reason }],
+      ),
+    )
+  }
+
+  const uploading = files.some((f) => f.ref === null)
+  const empty = text.trim() === "" && files.length === 0
+
+  function submit(how: SendHow) {
+    if (empty || uploading || controls.off) return
+    const refs = files.flatMap((f) => (f.ref === null ? [] : [f.ref]))
+    const draft = {
+      id: crypto.randomUUID(),
+      text: text.trim(),
+      ...(refs.length > 0 ? { attachments: refs } : {}),
+    }
+    setText("")
+    for (const f of files) freeFile(f)
+    setFiles([])
+    setError(null)
+    void dispatch({
+      command: sendCommand(threadId, draft, how),
+      state: "sending",
+      reason: null,
+    })
+    field.current?.focus()
+  }
+
+  async function cancel() {
+    if (turn === null) return
+    setCancelling(true)
+    setError(await run(cancelCommand(threadId, turn)))
+    setCancelling(false)
+  }
+
+  async function remove(queued: string) {
+    setRemoving(queued)
+    setError(await run(removeCommand(threadId, queued)))
+    setRemoving(null)
+  }
+
+  async function pick(option: string, value: string) {
+    setSent((all) => ({ ...all, [option]: value }))
+    const reason = await run(optionCommand(threadId, option, value))
+    if (reason === null) return
+    setSent(({ [option]: _, ...rest }) => rest)
+    setError(reason)
+  }
+
+  function addFiles(picked: File[]) {
+    const limits = controls.attachments
+    if (limits === false) return
+    setError(null)
+    for (const file of picked) {
+      const kind = file.type.startsWith("image/") ? "image" : "file"
+      if (!limits.kinds.includes(kind)) {
+        setError(`${file.name}: this thread takes no ${kind}s.`)
+        continue
+      }
+      if (file.size > limits.maxBytes) {
+        setError(
+          `${file.name} is ${sizeLabel(file.size)}. The limit is ${sizeLabel(limits.maxBytes)}.`,
+        )
+        continue
+      }
+      const entry: DraftFile = {
+        key: crypto.randomUUID(),
+        name: file.name,
+        kind,
+        bytes: file.size,
+        preview: kind === "image" ? URL.createObjectURL(file) : null,
+        ref: null,
+        abort: new AbortController(),
+      }
+      setFiles((all) => [...all, entry])
+      client.upload(file, file.name, entry.abort.signal).then(
+        (ref) =>
+          setFiles((all) =>
+            all.map((f) => (f.key === entry.key ? { ...f, ref } : f)),
+          ),
+        (failure: unknown) => {
+          // A removed file aborts its upload: that is no failure to show.
+          const removed = entry.abort.signal.aborted
+          freeFile(entry)
+          setFiles((all) => all.filter((f) => f.key !== entry.key))
+          if (!removed) setError(`${file.name}: ${reasonOf(failure)}`)
+        },
+      )
+    }
+  }
+
+  // While a turn runs, Send does what `can.send` says. With Send off and
+  // "Send now" on, Send is "Send now" (spec 5.6).
+  const primary: { how: SendHow; label: string } | null =
+    controls.send !== null
+      ? {
+          how: sendHowOf(controls.send),
+          label: controls.send === "queue" ? "Queue" : "Send",
+        }
+      : controls.sendNow
+        ? { how: "interrupt", label: "Send now" }
+        : null
+  const sendNow = controls.sendNow && controls.send !== null && !empty
+
+  const queued: QueueEntry[] = (state?.queued ?? []).map((q) => ({
+    id: q.id,
+    text: q.text,
+    ...(q.attachments === undefined ? {} : { attachments: q.attachments }),
+  }))
+
+  return (
+    <div
+      data-slot="thread-composer"
+      className="mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5"
+    >
+      {shown.map((message) => (
+        <PendingMessage
+          key={message.command.draft.id}
+          message={message}
+          onRetry={() => void dispatch(retryOutgoing(message))}
+        />
+      ))}
+      <ComposerShell
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onSubmit={() => {
+          if (primary !== null) submit(primary.how)
+        }}
+        placeholder={PLACEHOLDER}
+        label="Message"
+        empty={empty}
+        send={{
+          pending: false,
+          ready: primary !== null && !uploading,
+          ...(primary === null ? {} : { label: primary.label }),
+        }}
+        {...(controls.stop && turn !== null
+          ? {
+              cancel: {
+                run: () => void cancel(),
+                can: true,
+                pending: cancelling,
+                label: "Stop the turn",
+              },
+            }
+          : {})}
+        {...(controls.attachments === false
+          ? {}
+          : { files: { add: addFiles } })}
+        // Round 12: a 10px corner and a field of two lines, as in the mock.
+        className="*:data-[slot=input-group]:rounded-lg"
+        textarea={{ ref: field, className: "min-h-15.25" }}
+        {...(controls.off ? { disabled: controls.reason ?? "" } : {})}
+        above={
+          queued.length > 0 && (
+            <ComposerQueue
+              queued={queued}
+              label="queued for the next turn"
+              remove={{
+                run: (id) => void remove(id),
+                pending: removing,
+              }}
+            />
+          )
+        }
+        attachments={
+          files.length > 0 &&
+          files.map((f) => (
+            <PromptInputAttachment
+              key={f.key}
+              name={f.name}
+              url={f.preview}
+              progress={f.ref === null ? 0 : 1}
+              note={sizeLabel(f.bytes)}
+              onRemove={() => {
+                freeFile(f)
+                setFiles((all) => all.filter((x) => x.key !== f.key))
+                field.current?.focus()
+              }}
+            />
+          ))
+        }
+        options={
+          <>
+            {sendNow && (
+              <InputGroupButton size="pick" onClick={() => submit("interrupt")}>
+                Send now
+              </InputGroupButton>
+            )}
+            {mode !== null && (
+              <Pick
+                pick={mode}
+                label="Mode"
+                icon={<ShieldIcon className="size-3.5" />}
+                onPick={(value) => void pick(mode.option, value)}
+              />
+            )}
+            {model !== null && (
+              <Pick
+                pick={model}
+                label="Model"
+                onPick={(value) => void pick(model.option, value)}
+              />
+            )}
+          </>
+        }
+        error={error}
+      />
+    </div>
+  )
+}
+
+/** A pick of the foot: the value of the stream, and a menu of its choices. */
+function Pick({
+  pick,
+  label,
+  icon,
+  onPick,
+}: {
+  pick: PickView
+  label: string
+  icon?: React.ReactNode
+  onPick: (value: string) => void
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <InputGroupButton
+            size="pick"
+            aria-label={`${label}: ${pick.label}`}
+            data-slot={`composer-pick-${pick.option}`}
+            className="min-w-0"
+          />
+        }
+      >
+        {icon}
+        <span className="truncate">{pick.label}</span>
+        {pick.waiting === null ? (
+          <ChevronDownIcon className="size-3 opacity-60" />
+        ) : (
+          <Spinner className="size-3" />
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="end" className="w-48">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{label}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={pick.waiting ?? pick.value}
+            onValueChange={(value: string) => {
+              if (value !== pick.value) onPick(value)
+            }}
+          >
+            {pick.choices.map((choice) => (
+              <DropdownMenuRadioItem
+                key={choice.value}
+                value={choice.value}
+                closeOnClick
+                title={choice.value}
+              >
+                {choice.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
+ * A message on its way: faded until the stream returns it. A refused one
+ * shows its reason under it, with a retry.
+ */
+function PendingMessage({
+  message,
+  onRetry,
+}: {
+  message: Outgoing
+  onRetry: () => void
+}) {
+  const { draft } = message.command
+  const refused = message.state === "refused"
+  return (
+    <div
+      data-slot="thread-pending-message"
+      data-state={message.state}
+      className="flex flex-col items-end gap-1"
+    >
+      <p
+        className={cn(
+          // oxlint-disable-next-line shadcn/no-arbitrary-values -- the size of a message of the thread view (round 12), between two steps of the scale
+          "max-w-[84%] rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap",
+          !refused && "opacity-60",
+        )}
+      >
+        {draft.text}
+        {draft.attachments !== undefined && draft.attachments.length > 0 && (
+          <span className="block text-xs text-muted-foreground">
+            {draft.attachments.map((a) => a.name).join(", ")}
+          </span>
+        )}
+      </p>
+      {refused && (
+        <p
+          role="alert"
+          className="flex items-center gap-2 text-xs text-destructive"
+        >
+          {message.reason}
+          <Button size="xs" variant="outline" onClick={onRetry}>
+            Retry
+          </Button>
+        </p>
+      )}
+    </div>
+  )
+}

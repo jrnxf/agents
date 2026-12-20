@@ -24,3 +24,8 @@ export * from "./work-time"
 // The shared thread list (desktop shell issue 04): the sources, the joined
 // list, the needs-you set, the band model and the local marks.
 export * from "./threads"
+
+// The composer (thread screens issue 02): the fixed provider list, the
+// controls, the picks and the commands of the composer of a thread.
+export * from "./composer"
+export * from "./providers"
