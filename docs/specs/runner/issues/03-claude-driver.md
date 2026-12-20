@@ -27,7 +27,7 @@ Claude is the first provider (decision 0014, decision 2). The host drives Claude
 - The contract test passes for both drivers.
 - Each recording under `tests/fixtures/sdk` that the driver plays gives events that pass the schemas of `chat/protocol`.
 - A stop in the middle of a tool call ends the turn through `ended`, with no second `ended`.
-- The process group id that `process` gives names a running process group. A kill of that group ends the Claude Code process and each tool process under it.
+- The process group id that `process` gives names a running process group. A kill of that group ends the Claude Code process and each tool process under it. No source shows that the Bash tool of Claude Code keeps its children in that group. If the check fails, walk the process tree from the Claude Code process and end each child. If that also fails, record the gap in the pull request.
 - `bun preflight` passes.
 
 ## Tests

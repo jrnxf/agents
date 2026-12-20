@@ -4,25 +4,28 @@ Wave 3. Spec: [the runner](../spec.md), sections 4 and 5.4. Protocol: [thread pr
 
 ## What
 
-1. Two changes of `runner/queue/`:
+1. These changes of `runner/queue/`:
    - `makeQueue` takes the queued messages, the turn from the restart outcome and the kept receipts. So a queue starts again from the store.
    - At start, the turn of the queue comes from the restart outcome, never from the saved state.
    - A `resume(turn, data, note)` entry point. It runs in the serial lane of the queue, calls `resume` of the driver, and sets the turn that runs. So a `message.send` during a resumed turn goes to the queue.
-   - `resume` gives back the first entry of the new turn: a `user.message` with the note as its text and no `command`.
+   - `resume` gives back the first entry of the new turn: a `run.start` that the runner writes, with `resumed` true. Its `model` and `tools` come from the last `run.start` of the log, and its `sessionId` from the `driver` table. The note goes to the driver only. No `user.message` holds it (spec section 5.5).
+   - The doc comment of `Append` in `runner/queue/types.ts`: the append stages an entry and writes nothing. It takes the `seq` from the last `seq` of the lane (spec rule 3).
 2. A module in `runner/thread/` that holds one thread, with no socket:
    - `thread.create`: write the thread row and `thread.start`, make the driver of the provider, and send the first message.
    - `message.send`, `queue.remove` and `turn.cancel` go to the queue. The entries, the receipt and the queue change go to the store in one write (spec rule 2).
    - `approval.answer`, `option.set`, `thread.update`, `turn.retry` and `thread.delete` as spec section 5.4 says.
    - Each event of the driver sink goes to the store, through the same serial lane as the commands (spec rule 3). A delta goes only to the readers.
-   - `ended` of the sink: call `ended` of the queue. Then commit the `result`, the entries of that step and the new queue state in one write.
+   - `ended` of the sink: stage the `result` first, then call `ended` of the queue. Commit the `result`, the entries of that step and the new queue state in one write.
+   - Each write of a `result` also writes `approval.update` in the state `cancelled` for each pending approval of that turn. It also clears the process group of the turn from the `driver` table.
+   - A failed commit stops the thread host. It starts again from the store, as after a crash.
    - `approval` of the sink: append an `approval` event with an id and the state `pending`.
-   - `process` of the sink: keep the process group id in the `driver` table.
+   - `process` of the sink: read the start time of that process (`proc_pidinfo`, or `ps -o lstart=`). Keep the process group id and the start time in the `driver` table.
    - After each change, the whole state goes to the readers (protocol section 5.3).
 3. A runner core that opens the store and makes a thread host for each thread. It runs the restart rule on each one (spec rule 6). Each output is one write, as spec section 5.5 says:
-   - Before any resume, end each agent process group in the `driver` table that still runs, and wait until it is gone.
+   - Before any resume, read each process group id and start time in the `driver` table. End the group only when a process with that id runs and its start time matches. Wait until it is gone.
    - `end`: write only the `result`.
-   - `resume`: call `resume` of the queue. Then commit the old `result`, the first entry of the new turn, the queue state and the count in one write.
-   - `wait`: commit the `approval.update` of an open approval (`cancelled`) and the `result`. The subtype of the `result` gives the reason.
+   - `resume`: first write the count plus 1 in a write of its own, so a crash inside the resume still counts. Then call `resume` of the queue. Then commit the old `result`, the first entry of the new turn and the queue state in one write.
+   - `wait`: commit the `result`, with the `approval.update` of each pending approval of that turn. The subtype of the `result` gives the reason.
    - It counts the restart recoveries in the `threads` table, and sets the count to 0 when a turn ends with its own `result`.
 4. A function that gives the entries after a cursor and then the live frames, for one thread, as the source of a stream. The server that serves it waits on spec question 7.2.
 
@@ -46,6 +49,8 @@ The store, the queue and the driver each work alone. The thread host is where th
 5. "a message sent during a resumed turn starts a second turn"
 6. "a crash between the result and the queue end leaves the thread stuck"
 7. "a resume after a crash runs two agents on one session"
+8. "a leftover process group id that a new process reuses gets killed"
+9. "a crash inside a resume does not count toward the limit"
 
 ## Dependencies
 

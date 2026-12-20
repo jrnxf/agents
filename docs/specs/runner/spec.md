@@ -76,8 +76,8 @@ The terms of [the protocol spec](../thread-protocol/spec.md) (section 3) hold. T
 ## 4. Rules
 
 1. **The store comes first.** An entry, a receipt and a change of the queue reach the store before any reader or the hub sees them. A receipt goes back to the sender only after the store holds it.
-2. **One step is one write.** A step is one command, the end of one turn, or one restart outcome. The entries, the receipt and the queue change of one step go to the store in one transaction. After a crash, the store holds all of them or none.
-3. **One lane for each thread.** All writes of one thread go through one serial lane in the thread host. The queue's entries and the driver's events share that lane. The append of the store gives each entry its `seq`.
+2. **One step is one write.** A step is one command, the end of one turn, or one restart outcome. The entries, the receipt and the queue change of one step go to the store in one transaction. After a crash, the store holds all of them or none. One exception: a `resume` writes its count of restart recoveries in a write of its own, before the driver call (section 5.5).
+3. **One lane for each thread.** All writes of one thread go through one serial lane in the thread host. The queue's entries and the driver's events share that lane. The append stages an entry and writes nothing. It takes the `seq` from the last `seq` of the lane, staged or committed. The commit of the step writes the staged entries. A failed commit stops the thread host. It starts again from the store, as after a crash.
 4. **A driver only reports.** A driver writes nothing to the store itself. It gives its events to the thread host, and the thread host appends them.
 5. **No rules of our own.** The runner adds no permission rule to a provider. A thread runs in the mode that the provider gives it, or the mode that the owner set.
 6. **A restart is a decision.** At start, the runner reads each thread with a cut turn and runs the restart rule. No turn starts before that rule has decided.
@@ -118,7 +118,7 @@ Its tables:
 | `entries` | Each entry of each log, as its JSON text, with its turn id | The thread id and the `seq` |
 | `receipts` | Each command and its receipt, for the life of the thread (protocol rule 6) | The thread id and the command id |
 | `queued` | The messages that wait for their turn, in order, and the turn that runs or none | The thread id and the place in the order |
-| `driver` | What the driver needs to resume a thread, such as the Claude session id. Also the process group id of the agent process that runs. The shape of the rest belongs to each driver | The thread id |
+| `driver` | What the driver needs to resume a thread, such as the Claude session id. Also the process group id of the agent process that runs, with the start time of that process. The shape of the rest belongs to each driver | The thread id |
 
 - A torn write cannot happen in SQLite: a transaction that did not commit before a crash is gone after it (rule 2). So the runner needs no repair of a last line.
 - A read after a cursor is one query on the key. A cursor with another log id gets a `reset`, as protocol section 5.1 says.
@@ -136,10 +136,10 @@ The spec adds what a driver gives back, through a sink that the thread host give
 
 - `event(turn, event)`: a stored event of the turn, which the thread host appends.
 - `live(turn, delta)`: a delta, which never reaches the store.
-- `ended(turn, outcome)`: the end of the turn. The thread host calls `ended` of the queue. Then it commits the `result`, the entries of that step and the new queue state in one transaction (rule 2).
+- `ended(turn, outcome)`: the end of the turn. The thread host first stages the `result`, and then calls `ended` of the queue. So the `user.message` of the next turn gets a higher `seq` than the `result`. It commits the `result`, the entries of that step and the new queue state in one transaction (rule 2). The same write closes each pending approval of that turn and clears the process group of the turn (section 5.5).
 - `approval(turn, request)`: a question about a tool call. The thread host appends an `approval` event with an id and the state `pending`. Then it waits for an `approval.answer` that names that id (protocol section 5.5).
 - `saved(data)`: the data that the driver needs to resume the thread later. The thread host keeps it in the `driver` table.
-- `process(pid)`: the process group id of the agent process that the driver started. The thread host keeps it in the `driver` table.
+- `process(pid)`: the process group id of the agent process that the driver started. The thread host reads the start time of that process (`proc_pidinfo`, or `ps -o lstart=`). It keeps both in the `driver` table.
 
 A driver also lists `modes`: the permission modes of its provider, with the default mode of the provider.
 
@@ -167,16 +167,16 @@ One thread host holds one thread. It is code with no socket: the line to the app
 - It does the other commands itself:
   - `approval.answer` goes to the driver.
   - `option.set` and `thread.update` write `thread.update`.
-  - `turn.retry` starts the last message again.
+  - `turn.retry` starts the last `user.message` again.
   - `thread.delete` stops the driver and removes the thread.
 - Each command passes `decide` of the protocol first. A known id gets its first receipt from the `receipts` table, with no second effect.
 - The events of the driver sink go through the same serial lane as the commands (rule 3).
 - After each change, it gives the whole state of the thread to its readers (protocol section 5.3).
 - At start, it rebuilds the queued messages of a thread from the `queued` table and the kept receipts from the `receipts` table. The turn of the queue comes from the restart outcome, never from the saved state (section 5.5).
 
-The queue of today keeps its state and its receipts in memory. The thread host needs to make a queue from a saved state. The queue also needs a `resume(turn, data, note)` entry point. It runs in the serial lane of the queue, calls `resume` of the driver, and sets the turn that runs. It gives back the first entry of the new turn: a `user.message` with the note as its text and no `command`. So a `message.send` during a resumed turn goes to the queue, as during any turn. Both are small changes of `runner/queue/`, in issue 06.
+The queue of today keeps its state and its receipts in memory. The thread host needs to make a queue from a saved state. The queue also needs a `resume(turn, data, note)` entry point. It runs in the serial lane of the queue, calls `resume` of the driver, and sets the turn that runs. So a `message.send` during a resumed turn goes to the queue, as during any turn. It gives back the first entry of the new turn: a `run.start` that the runner writes, with `resumed` true (section 5.5). Both are small changes of `runner/queue/`, in issue 06.
 
-**The order of the driver call and the commit.** PR 436 sets the order in `runner/queue/queue.ts`. The queue calls the driver first and waits until the driver took the request. Then it makes the entries. The thread host then commits the entries, the receipt and the queue change in one transaction. So no entry names a turn that the driver refused.
+**The order of the driver call and the commit.** PR 436 sets the order in `runner/queue/queue.ts`. The queue calls the driver first and waits until the driver took the request. Then it makes the entries, and the append stages them (rule 3). The thread host then commits the entries, the receipt and the queue change in one transaction. So no entry names a turn that the driver refused.
 
 A crash between the driver call and the commit leaves this:
 
@@ -187,20 +187,26 @@ A crash between the driver call and the commit leaves this:
 - A first turn has no saved session. So the driver starts a new session for it, and a retry cannot send it two times into one session.
 - The draft id of the message already reaches `driver.start`. So a later check of the session needs no change of the `Driver` interface.
 
-This gap is known. A fix needs a write before the driver call and a check of the session at start. No driver gives such a check today. Recommendation: accept the gap for this spec, and look at it again in the drivers spec.
+A crash between `driver.stop` and the commit of a `turn.cancel` leaves a second case:
+
+- The store holds no `run.cancel` of the turn. So the restart rule gives `resume`, and the cancelled turn goes on.
+- A retry of the `turn.cancel` names the old turn. That turn now has a `result`, so the retry is refused.
+- The window is short, and the owner can cancel the resumed turn.
+
+These gaps are known. A fix needs a write before the driver call and a check of the session at start. No driver gives such a check today. Recommendation: accept both gaps for this spec, and look at them again in the drivers spec. A reversible pick of the coordinator. The owner may change it.
 
 ### 5.5 The restart rule
 
 At start, the runner reads each thread. A thread whose log has a turn with no `result` goes through the restart rule, a pure function.
 
-**The agent process left from before.** Before any resume, the runner reads the process group id of each thread from the `driver` table. It ends each such process group that still runs, and waits until it is gone. So a resume never runs a second agent on the session of a first one. A reversible pick of the coordinator. The owner may change it.
+**The agent process left from before.** Before any resume, the runner reads each process group id and its start time from the `driver` table. It ends the group only when a process with that id still runs and its start time matches. Then it waits until the group is gone. macOS reuses a process id, so the id alone can name a process of the owner. So a resume never runs a second agent on the session of a first one. Each write of a `result` clears the process group of that turn from the `driver` table. A reversible pick of the coordinator. The owner may change it.
 
 At most one turn with no `result` has no `run.cancel` entry: the turn that ran. A cancelled turn can also have no `result`. This happens when the runner stopped after the cancel and before the driver ended the turn.
 
 The input of the rule for each thread:
 
 - The turns with no `result`, and whether each one has a `run.cancel` entry.
-- Whether an approval is open: an `approval` event with no `approval.update` of its id.
+- Whether an approval of the turn that ran is open: an `approval` event of that turn with no `approval.update` of its id.
 - The count of restart recoveries in a row.
 - The owner setting "resume a cut turn" for the repository of the thread.
 
@@ -210,12 +216,12 @@ Its output gives `end` for each cancelled turn with no `result`. For the turn th
 |---|---|
 | No turn with no `result` | `none` |
 | A cancelled turn with no `result` (a `run.cancel` entry of that turn) | `end` for that turn |
-| The turn that ran, and an approval is open | `wait` |
+| The turn that ran, and an approval of that turn is open | `wait` |
 | The turn that ran, and 3 restart recoveries in a row before this one | `wait` |
 | The turn that ran, and the owner turned "resume a cut turn" off | `wait` |
 | The turn that ran, in any other case | `resume` |
 
-Each output that ends a turn writes its `result`, with the status `error` and the terminal reason `runner_restart`. Its subtype gives the reason:
+Each output that ends a turn writes its `result`, with the status `error` and the terminal reason `runner_restart`. For `resume`, the app shows an error on a turn whose work goes on in the next turn. Its subtype gives the reason:
 
 | Output | Subtype |
 |---|---|
@@ -225,12 +231,12 @@ Each output that ends a turn writes its `result`, with the status `error` and th
 | `wait` after 3 restart recoveries | `runner_restart_limit` |
 | `wait` with the setting off | `runner_restart_setting` |
 
-Each output is one step of rule 2, so its writes commit in one transaction:
+Each output is one step of rule 2, so its writes commit in one transaction. Each write of a `result` also writes an `approval.update` in the state `cancelled` for each pending approval of that turn. This holds for the normal end of a turn too (section 5.3). So an approval that stays open after a cancel never makes a later cut turn wait.
 
-- For `end`, the runner writes only the `result`. It does not call `ended` of the queue. The cancel already started the next queued message, in the same write as the `run.cancel`.
-- For `resume`, the runner calls `resume(turn, data, note)` of the queue. It passes a new turn id, the saved driver data and the note. The note says: "Your last turn was cut by a restart of the runner. Go on from where you stopped." Then the runner commits four things in one transaction: the `result` of the old turn, the first entry of the new turn, the new queue state and the count plus 1.
-- For `wait` with an open approval, the runner commits an `approval.update` of that id in the state `cancelled` and the `result`.
-- For each other `wait`, the runner commits the `result`.
+- For `end`, the runner writes the `result`. It does not call `ended` of the queue. The cancel already started the next queued message, in the same write as the `run.cancel`.
+- For `resume`, the runner first writes the count plus 1, in a write of its own (rule 2). So a crash inside the resume step still counts toward the limit. Then it calls `resume(turn, data, note)` of the queue. It passes a new turn id, the saved driver data and the note. The note says: "Your last turn was cut by a restart of the runner. Go on from where you stopped." Then the runner commits three things in one transaction: the `result` of the old turn, the first entry of the new turn and the new queue state.
+- The first entry of the new turn is a `run.start` that the runner writes, with `resumed` true. It takes `model` and `tools` from the last `run.start` of the log, and `sessionId` from the `driver` table. The note goes to the driver only, as the prompt of the resume. The runner writes no `user.message` for it. So the note never shows as the owner's words, and `turn.retry` still starts the owner's last message. The `run.start` of the driver for that turn follows it, as on any resume. A reversible pick of the coordinator. The owner may change it.
+- For `wait`, the runner commits the `result`.
 - After a `wait`, the thread waits for the next command of the owner. The queued messages stay. A `message.send` of the owner starts the first queued message and queues its own, as PR 436 makes it.
 - A turn that ends with its own `result` sets the count to 0.
 - For `resume`, the queued messages start after the resumed turn, as at the end of any turn.
@@ -297,7 +303,7 @@ Items 1 to 4 are each a reversible pick of the coordinator under the owner's rul
 1. **The permission mode of a new thread.** A new thread starts in the default mode of its provider. The runner adds no permission rule of its own (rule 5). Each driver lists the modes of its provider. The app can change the mode of each thread, and set a default for each repository. The majority starts guarded, not with full access. Claude Code starts in `auto`, and Codex CLI in workspace-write with `on-request` approvals. Gemini CLI asks before a tool call, and Cursor asks before a terminal command. T3 Code alone starts with full access. Section 2 gives the source of each.
 2. *(Item 2 is open: question 7.1.)*
 3. **Keep the Mac awake while a turn runs.** On, on power only. A closed lid still sleeps. The majority holds an idle-sleep assertion only while a turn runs (T3 Code `caffeinate -i -w`, Codex `PreventUserIdleSystemSleep`, Conductor "Caffeinate while agents are running"). No majority exists for the default. T3 Code is on and Codex is off. For Conductor, no primary source for the default was found. Power only avoids a drained battery on a trip. Conductor also gates on power: its setting shuts off below 10% battery, and its remote control keeps only a plugged-in Mac awake.
-4. **A turn cut by a runner restart.** It resumes by itself, with a note to the agent that its last turn was cut. Never for a turn that the owner cancelled or that waits for an answer. After 3 restart recoveries in a row, the thread waits for the owner. No majority exists. T3 Code resumes by itself and stops after 3 tries. Claude Code background sessions wait for a reply. The Claude SDK has an opt-in `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`. With this pick, an update of the runner costs the owner no click. The limit and the two exceptions follow T3 Code.
+4. **A turn cut by a runner restart.** It resumes by itself, with a note to the agent that its last turn was cut. Never for a turn that the owner cancelled or that waits for an answer. One known gap: a crash between the stop and the commit of a cancel resumes the turn (section 5.4). After 3 restart recoveries in a row, the thread waits for the owner. No majority exists. T3 Code resumes by itself and stops after 3 tries. Claude Code background sessions wait for a reply. The Claude SDK has an opt-in `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`. With this pick, an update of the runner costs the owner no click. The limit and the two exceptions follow T3 Code.
    - **The owner setting "resume a cut turn".** It is on by default. Each repository can override it. With the setting off, a cut turn waits for the owner. T3 Code has the same setting, on by default, with an override for each project (section 2). A reversible pick of the coordinator. The owner may change it.
 5. **The store is one SQLite database through `bun:sqlite`.** A pick of this draft, from the measurement and rule 2 (section 5.2). The store is private to the runner and is not on the wire. A change before the first release costs no data. After it, a change needs a move of the files on each Mac.
 
