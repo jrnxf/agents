@@ -4,6 +4,7 @@
 // from outside `chat/` is `zod`, a peer dependency, for the schemas.
 export * from "./commands"
 export * from "./events"
+export * from "./mailbox"
 export * from "./schema"
 export * from "./session"
 export * from "./stream"
