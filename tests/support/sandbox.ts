@@ -72,6 +72,7 @@ export function toolSandbox(
     exec: (callId, command, limits) =>
       sandbox.exec(runId, callId, command, limits),
     status: (callId) => sandbox.status(runId, callId),
+    kill: (callId) => sandbox.kill(runId, callId),
     readFile: (path, maxBytes) => sandbox.readFile(runId, path, maxBytes),
     writeFile: (path, bytes) => sandbox.writeFile(runId, path, bytes),
   }

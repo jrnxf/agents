@@ -679,6 +679,7 @@ describe("a rerun of pr.open after a crash", () => {
     const sandbox: ToolSandbox = {
       commandSec: 60,
       exec: async () => {},
+      kill: async () => {},
       status: async () => ({
         state: "ended",
         timedOut: false,
@@ -828,6 +829,7 @@ describe("pr.open of a ticket run", () => {
     const sandbox: ToolSandbox = {
       commandSec: 60,
       exec: async () => {},
+      kill: async () => {},
       status: async () => ({
         state: "ended",
         timedOut: false,

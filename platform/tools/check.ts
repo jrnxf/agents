@@ -69,6 +69,21 @@ function stepLine(step: CheckStepRecord): string {
 }
 
 /**
+ * Kills the command of a step. A failure of the kill must not hide the
+ * error or the result that made the kill needed, so it is swallowed.
+ */
+async function killStep(
+  sandbox: ReturnType<typeof sandboxOf>,
+  commandId: string,
+): Promise<void> {
+  try {
+    await sandbox.kill(commandId)
+  } catch {
+    // The original error or result stays the one that the caller sees.
+  }
+}
+
+/**
  * Runs the steps of the check one after the other, and stops at the first
  * step that does not pass. A memory kill shows as one, from the memory
  * record of the sandbox, not as exit code 137.
@@ -101,9 +116,20 @@ export async function runCheck(
       [`cd ${REPO}`, `exec ${step.run.map(quote).join(" ")}`].join("\n"),
       { timeoutSeconds: limitSec },
     )
-    const status = await follow(sandbox, commandId, limitSec, {
-      signal: context.signal,
-    })
+    let status: Awaited<ReturnType<typeof follow>>
+    try {
+      status = await follow(sandbox, commandId, limitSec, {
+        signal: context.signal,
+      })
+    } catch (error) {
+      await killStep(sandbox, commandId)
+      throw error
+    }
+    // The command of a step that timed out may have left a process that the
+    // wrapper did not reach, so stop it by its call too.
+    if (status.state === "ended" && status.timedOut) {
+      await killStep(sandbox, commandId)
+    }
     const after = await check.memory()
     // The record counts the kills of the whole sandbox, so a kill of another
     // process during the step (a Bash command of the model) counts here too.

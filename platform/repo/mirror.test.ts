@@ -93,6 +93,7 @@ function hostSandbox(name: string) {
       })
     },
     status: async (callId) => calls.get(callId) ?? { state: "none" },
+    kill: async () => {},
     async readFile(path) {
       const file = Bun.file(here(path))
       return (await file.exists()) ? await file.bytes() : undefined

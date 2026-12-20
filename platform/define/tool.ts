@@ -151,6 +151,8 @@ export type ToolSandbox = {
   commandSec: number
   exec: (callId: string, command: string, limits: ExecLimits) => Promise<void>
   status: (callId: string) => Promise<CommandStatus>
+  /** Kills the command of one call, so no process of it keeps running. */
+  kill: (callId: string) => Promise<void>
   readFile: (path: string, maxBytes?: number) => Promise<Uint8Array | undefined>
   writeFile: (path: string, bytes: Uint8Array) => Promise<void>
   /** The repository of the run. Absent in a test with a sandbox alone. */
