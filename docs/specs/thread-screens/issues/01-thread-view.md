@@ -4,7 +4,7 @@ Wave 1. Spec: [the screens of a thread](../spec.md), sections 5.1, 5.2, 5.3 and 
 
 ## What
 
-1. A fake thread source in `web/src/` for tests and for the dev server. It serves the protocol paths from a log in memory. A test adds entries to the log and sets the `session` frame. The desktop shell reuses it: its sidebar issues 05 to 08 depend on this issue and issue 05, which add the thread paths and the list paths. Its issue 04 keeps only fixture summaries for its own unit tests. Each path, with the issue that adds it:
+1. A fake thread source in `web/src/` for tests and for the dev server. It serves the protocol paths from a log in memory. A test adds entries to the log and sets the `session` frame. The desktop shell reuses it: its sidebar issues 05 to 08 depend on this issue and issue 05, which add the thread paths and the list paths. Its issue 04 keeps only fixture summaries for its own unit tests. Its issue 05 adds the gap fields of its section 5.24 to the fixture summaries of this source. Each path, with the issue that adds it:
    - `GET /v1/info`, `GET /v1/threads/:thread/events`, `GET /v1/threads/:thread/history`, and `POST /v1/threads/:thread/commands` with its receipts: this issue. Issues 03, 05 and 07 send their commands through it. The stream takes its cursor from the `Last-Event-ID` header, as protocol section 5.4, runner issue 08 and `chat/server/stream.ts` read it. The desktop shell sends that header.
    - `POST /v1/attachments` and the fixed list of the Claude provider: issue 02.
    - `GET /v1/threads` and `GET /v1/threads/events`: issue 05, for the child threads. Issues 06 and 09 read them too.
