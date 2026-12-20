@@ -81,6 +81,20 @@
   --color-selected: var(--selected);
   --color-merged: var(--merged);
   --color-subtle: var(--subtle);
+  /* The Graphite names that shadcn has no word for (spec section 5.20). */
+  --color-page: var(--page);
+  --color-soft-foreground: var(--soft-fg);
+  --color-fail: var(--fail);
+  --color-fg7: var(--fg7);
+  --color-fg10: var(--fg10);
+  --color-seg-on: var(--seg-on);
+  --color-note: var(--note-bg);
+  --color-note-line: var(--note-line);
+  --color-note-foreground: var(--note-fg);
+  /* The corners --r, --r-lg and --r-xl have no alias: rounded-r means the
+     right corners. Use rounded-(--r). */
+  --shadow-float: var(--float-shadow);
+  --shadow-composer: var(--composer-shadow);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -155,46 +169,85 @@
   }
 }
 
+/* The Graphite tokens (desktop shell spec section 5.20), the look of the
+   settled mocks. The Graphite names hold the values. The shadcn names of the
+   components point at them where they mean the same thing, so one value
+   changes both. Components use these names, never a raw colour. */
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  /* Graphite. The window behind the panes, the main pane, a card on it. */
+  --page: oklch(0.975 0 0);
+  --bg: oklch(1 0 0);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
+  --fg: oklch(0.145 0 0);
+  /* Text between the foreground and the muted text. */
+  --soft-fg: oklch(0.32 0 0);
+  --muted-fg: oklch(0.47 0 0);
+  --muted: oklch(0.965 0 0);
   --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.47 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.55 0.21 27);
+  --on-primary: oklch(0.985 0 0);
   --border: oklch(0.922 0 0);
-  --border-strong: oklch(0.87 0 0);
-  --border-hover: oklch(0.78 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --radius: 0.625rem;
+  --border-strong: oklch(0.86 0 0);
   --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.955 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-
-  --subtle: oklch(0.985 0 0);
-  --pass: oklch(0.56 0.12 155);
-  --pass-fill: oklch(0.63 0.15 155);
+  /* The selected thin row of the sidebar. */
+  --sidebar-accent: oklch(0.948 0 0);
+  /* The segmented control: the pressed segment. */
+  --seg-on: oklch(1 0 0);
+  /* The states: working, needs you, passed, failed. */
   --live: oklch(0.5 0.15 255);
   --live-dot: oklch(0.6 0.17 255);
-  --live-soft: oklch(0.6 0.17 255 / 0.11);
   --attn: oklch(0.52 0.11 80);
   --attn-dot: oklch(0.78 0.16 88);
-  --attn-soft: oklch(0.85 0.15 92 / 0.2);
+  --attn-soft: oklch(0.85 0.15 92 / 0.22);
+  --pass: oklch(0.56 0.12 155);
+  --fail: oklch(0.55 0.21 27);
+  /* The foreground at 7% and 10%: quiet fills and rules. */
+  --fg7: oklch(0.145 0 0 / 0.07);
+  --fg10: oklch(0.145 0 0 / 0.1);
+  /* A note of the owner in the transcript. */
+  --note-bg: oklch(0.93 0.07 95 / 0.75);
+  --note-line: oklch(0.72 0.13 85);
+  --note-fg: oklch(0.45 0.09 80);
+  /* The lightness and chroma of a repository mark, on its own hue. */
+  --mark-l: 0.93;
+  --mark-c: 0.04;
+  --mark-tl: 0.42;
+  --mark-tc: 0.12;
+  /* A floating surface: a menu, a palette, a sheet. */
+  --float-shadow:
+    0 1px 2px oklch(0 0 0 / 0.05), 0 18px 48px -18px oklch(0 0 0 / 0.28);
+  --composer-shadow: 0 4px 20px oklch(0 0 0 / 0.045);
+  /* Corners: a row or a control, a card, a large surface. */
+  --r: 6px;
+  --r-lg: 8px;
+  --r-xl: 10px;
+
+  /* shadcn names on the Graphite values. */
+  --background: var(--bg);
+  --foreground: var(--fg);
+  --card-foreground: var(--fg);
+  --popover: oklch(1 0 0);
+  --popover-foreground: var(--fg);
+  --primary-foreground: var(--on-primary);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted-foreground: var(--muted-fg);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: var(--fail);
+  --border-hover: oklch(0.78 0 0);
+  --input: var(--border);
+  --ring: oklch(0.708 0 0);
+  --radius: 0.625rem;
+  --sidebar-foreground: var(--fg);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--on-primary);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+
+  --subtle: oklch(0.985 0 0);
+  --pass-fill: oklch(0.63 0.15 155);
+  --live-soft: oklch(0.6 0.17 255 / 0.11);
   /* The time bar of a run: the model writes, the tools run. */
   --model: oklch(0.56 0.2 293);
   /* A merged pull request, as GitHub marks it. */
@@ -202,7 +255,8 @@
   --tool: oklch(0.58 0.17 255);
   --track: oklch(0.93 0 0);
   --link: var(--foreground);
-  --selected: oklch(0.955 0 0);
+  /* A selected row: the same fill as the selected thin row. */
+  --selected: var(--sidebar-accent);
 
   /* The agent diagram: the neutral ink of the console, no hue. */
   --dg-paper: oklch(0.985 0 0);
@@ -216,52 +270,61 @@
   --dg-tag: oklch(0.82 0 0);
 }
 
-/* The native controls and scroll bars follow the theme too. */
+/* The native controls and scroll bars follow the theme too. The tokens that
+   point at a Graphite name need no dark value of their own. */
 .dark {
   color-scheme: dark;
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
+  --page: oklch(0.115 0 0);
+  --bg: oklch(0.145 0 0);
   --card: oklch(0.185 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
+  --fg: oklch(0.985 0 0);
+  --soft-fg: oklch(0.86 0 0);
+  --muted-fg: oklch(0.72 0 0);
+  --muted: oklch(0.235 0 0);
   --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.245 0 0);
-  --muted-foreground: oklch(0.72 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.72 0.17 22);
+  --on-primary: oklch(0.205 0 0);
   --border: oklch(1 0 0 / 10%);
-  --border-strong: oklch(1 0 0 / 15%);
-  --border-hover: oklch(1 0 0 / 24%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --border-strong: oklch(1 0 0 / 16%);
   --sidebar: oklch(0.17 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.922 0 0);
-  --sidebar-primary-foreground: oklch(0.205 0 0);
   --sidebar-accent: oklch(0.25 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
-
-  --subtle: oklch(0.17 0 0);
-  --pass: oklch(0.74 0.12 155);
-  --pass-fill: oklch(0.7 0.15 155);
+  --seg-on: oklch(0.36 0 0);
   --live: oklch(0.8 0.11 250);
   --live-dot: oklch(0.72 0.15 250);
-  --live-soft: oklch(0.72 0.15 250 / 0.14);
   --attn: oklch(0.87 0.13 92);
   --attn-dot: oklch(0.85 0.16 92);
   --attn-soft: oklch(0.85 0.16 92 / 0.14);
+  --pass: oklch(0.74 0.12 155);
+  --fail: oklch(0.72 0.17 22);
+  --fg7: oklch(0.985 0 0 / 0.07);
+  --fg10: oklch(0.985 0 0 / 0.1);
+  --note-bg: oklch(0.45 0.08 90 / 0.4);
+  --note-line: oklch(0.8 0.13 90);
+  --note-fg: oklch(0.86 0.11 90);
+  --mark-l: 0.33;
+  --mark-c: 0.06;
+  --mark-tl: 0.86;
+  --mark-tc: 0.08;
+  --float-shadow:
+    0 1px 2px oklch(0 0 0 / 0.3), 0 18px 48px -18px oklch(0 0 0 / 0.7);
+  --composer-shadow: none;
+
+  --popover: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --border-hover: oklch(1 0 0 / 24%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+
+  --subtle: oklch(0.17 0 0);
+  --pass-fill: oklch(0.7 0.15 155);
+  --live-soft: oklch(0.72 0.15 250 / 0.14);
   --model: oklch(0.71 0.16 293);
   --merged: oklch(0.71 0.16 293);
   --tool: oklch(0.71 0.14 255);
   --track: oklch(0.23 0 0);
-  --selected: oklch(0.25 0 0);
 
   --dg-paper: oklch(0.17 0 0);
   --dg-node: oklch(0.205 0 0);
@@ -322,12 +385,8 @@
 @utility repo-mark {
   border-radius: 4px;
   font-size: 7.5px;
-  background: oklch(0.93 0.04 var(--mark-hue));
-  color: oklch(0.42 0.12 var(--mark-hue));
-  &:where(.dark, .dark *) {
-    background: oklch(0.33 0.06 var(--mark-hue));
-    color: oklch(0.86 0.08 var(--mark-hue));
-  }
+  background: oklch(var(--mark-l) var(--mark-c) var(--mark-hue));
+  color: oklch(var(--mark-tl) var(--mark-tc) var(--mark-hue));
 }
 
 /* The 11px of the meta text of the sidebar: the state word and its age. */
