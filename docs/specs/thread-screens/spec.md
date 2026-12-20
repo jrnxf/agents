@@ -634,7 +634,7 @@ The owner settled each question of section 7. Each part with a gap builds on a v
 | 1 | Issue 01: the thread view and the fake source. Issue 04: the open card view model and the owner label. The two do not depend on each other |
 | 2 | Issue 02: the composer, on issue 01. Issue 03: the cards, on issues 01 and 04 |
 | 3 | Issue 05: the thread panel, on issues 01 and 04, and on issue 04 of the desktop shell for the joined list, which lands in the second wave of that spec. Issue 06: the new thread, on issue 02. It reads the settings of issue 10 of the desktop shell through a port, with a fake until that issue lands. Issue 07: the cut turn and delivery lines, on issues 01 and 02. Issue 08: the agent's plan, on issues 01 and 02 |
-| 4 | Issue 09: the phone home list, on issues 03 and 04, and on issues 04 and 07 of the desktop shell. Issue 10: the phone thread, on issues 01, 02, 03, 05 and 06 |
+| 4 | Issue 09: the phone home list, on issues 03 and 04, and on issues 04 and 07 of the desktop shell. Issue 07 of the desktop shell lands in the sixth wave of that spec, so issue 09 starts after it. Issue 10: the phone thread, on issues 01, 02, 03, 05 and 06 |
 | Later | The parts behind each gap of section 5.14, as their specs land. The full-screen review, in a spec of its own |
 
 Issue 04 is in wave 1 so that issue 04 of the desktop shell, in the second wave of that spec, can import `ownerOf`. The open card view model sits in issue 04 for the same reason: `ownerOf` reads it.

@@ -34,4 +34,4 @@ The phone is where the owner answers a card away from the Mac. Round 12 settled 
 
 ## Dependencies
 
-Issues 03 and 04. Issue 04 of the desktop shell, for the joined list. Issue 07 of the desktop shell, for the tail streams.
+Issues 03 and 04. Issue 04 of the desktop shell, for the joined list. Issue 07 of the desktop shell, for the tail streams. That issue is in the sixth wave of the desktop shell, so this issue starts after it.
