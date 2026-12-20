@@ -99,7 +99,8 @@ export type ThreadQueue = {
    * stops the turn only (runner spec, "A cancel and the queue"). A
    * queued message that fails to start stays first in the queue. It waits
    * with no turn until the next `message.send`, which queues its own message
-   * and then starts the first one.
+   * and then starts the first one. The same holds when a log write fails
+   * after the driver stopped a turn.
    */
   ended(turn: string): Promise<Step>
 }

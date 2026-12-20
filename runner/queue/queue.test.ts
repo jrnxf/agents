@@ -1,6 +1,6 @@
-import { REFUSAL } from "@jrnxf/agents/chat/protocol"
 // The tests of the queue of a thread (runner issue 01). No test waits on
 // real time: each one waits on a state.
+import { REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import { makeQueue } from "./queue"
@@ -69,14 +69,18 @@ function remove(queued: string): QueueCommand {
 }
 
 // The log of a thread, which the queue and the driver both write.
-// `failNextWrite` makes the next write throw.
+// `failNextWrite` makes a coming write throw: the next one, or the one after
+// `skip` more writes.
 function fakeLog() {
   const entries: Entry[] = []
-  let failNext = false
+  let failIn: number | null = null
   const append: Append = (turn, event) => {
-    if (failNext) {
-      failNext = false
-      throw new Error("the disk is full")
+    if (failIn !== null) {
+      if (failIn === 0) {
+        failIn = null
+        throw new Error("the disk is full")
+      }
+      failIn -= 1
     }
     const entry = { seq: entries.length + 1, at: 0, turn, event }
     entries.push(entry)
@@ -85,8 +89,8 @@ function fakeLog() {
   return {
     entries,
     append,
-    failNextWrite() {
-      failNext = true
+    failNextWrite(skip = 0) {
+      failIn = skip
     },
   }
 }
@@ -387,6 +391,35 @@ describe("the queue of a thread", () => {
     // "two" started once and left the queue, so "three" waits for its end.
     expect(started()).toEqual(["one", "two"])
     expect(next.state.queued.map((q) => q.text)).toEqual(["three"])
+  })
+
+  test("an interrupt starts its message two times after a failed write", async () => {
+    const { queue, log, started } = setup()
+    await queue.take(send("one"))
+    const now = send("now", "interrupt")
+
+    // The run.cancel entry is written, then the user.message write fails.
+    log.failNextWrite(1)
+    await expect(queue.take(now)).rejects.toThrow("disk")
+    const after = await queue.take(now)
+
+    expect(started()).toEqual(["one", "now"])
+    expect(after.state.queued).toEqual([])
+    expect(after.state.turn).not.toBeNull()
+    await queue.ended(after.state.turn ?? "")
+    expect(started()).toEqual(["one", "now"])
+  })
+
+  test("an interrupt loses its message when the cancel write fails", async () => {
+    const { queue, log, started } = setup()
+    await queue.take(send("one"))
+
+    log.failNextWrite()
+    await expect(queue.take(send("now", "interrupt"))).rejects.toThrow("disk")
+    const next = await queue.take(send("later"))
+
+    expect(started()).toEqual(["one", "now"])
+    expect(next.state.queued.map((q) => q.text)).toEqual(["later"])
   })
 
   test("a retry after a failed log write runs the command again", async () => {

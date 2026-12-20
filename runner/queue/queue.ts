@@ -74,10 +74,8 @@ function receiptOf(
 export function makeQueue(options: {
   driver: Driver
   append: Append
-  /** Makes the id of a new turn. A random UUID by default. */
-  newTurn?: () => string
 }): ThreadQueue {
-  const { append, newTurn = () => crypto.randomUUID() } = options
+  const { append } = options
   const kept = new Map<string, KeptCommand>()
   let turn: string | null = null
   let waiting: Waiting[] = []
@@ -115,10 +113,10 @@ export function makeQueue(options: {
   }
 
   async function start(doing: Doing, next: Waiting, queued: boolean) {
-    const id = newTurn()
+    const id = crypto.randomUUID()
     await request(doing, () => options.driver.start(id, next.draft))
     turn = id
-    if (queued) waiting = waiting.filter((w) => w !== next)
+    waiting = waiting.filter((w) => w !== next)
     const { draft, command } = next
     const event: QueueEvent = {
       type: "user.message",
@@ -137,9 +135,10 @@ export function makeQueue(options: {
     await start(doing, next, true)
   }
 
-  async function cut(doing: Doing, running: string) {
+  async function cut(doing: Doing, running: string, first?: Waiting) {
     await request(doing, () => options.driver.stop(running))
     turn = null
+    if (first) waiting = [first, ...waiting]
     write(
       doing,
       running,
@@ -187,14 +186,10 @@ export function makeQueue(options: {
           write(doing, running, event, true)
           return
         }
-        await cut(doing, turn)
-        try {
-          await start(doing, message, false)
-        } catch (thrown) {
-          // The turn stopped. The message waits first, as after `ended`.
-          waiting = [message, ...waiting]
-          throw thrown
-        }
+        // The message waits first before the stop, so a failed start or a
+        // failed write leaves it queued once, as after `ended`.
+        await cut(doing, turn, message)
+        await start(doing, message, false)
         return
       }
       case "queue.remove": {
