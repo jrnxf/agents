@@ -18,6 +18,7 @@ The name of a file is `<kind>.<what>.<outcome>.jsonl`. The last part says what t
 | `receipts`      | One receipt of a command                                       |
 | `frames-runner` | One frame that the runner sends down the line                  |
 | `frames-hub`    | One frame that the hub sends down the line                     |
+| `summaries`     | One thread summary of the list of threads (spec 5.8)           |
 
 Rules of the files:
 
@@ -25,5 +26,6 @@ Rules of the files:
 - An entry passes with an event of any type. Only `events` files tell a known type from an unknown one.
 - `entries.unknown-event.valid.jsonl` is one log, in order. Its entry 3 has an event type that version 1 does not know. A reader keeps entry 3, skips it, and reads entries 4 and 5. Its cursor ends at entry 5.
 - Some `invalid` frames are valid frames on the wrong line: lines 8 and 9 of `frames-hub.invalid.jsonl` are runner frames, and lines 11 and 12 of `frames-runner.invalid.jsonl` are hub frames.
+- Line 2 of `summaries.valid.jsonl` is a summary of the hub, with `owner` and `waiting`. The other lines are summaries of a runner.
 - The `delta` frame on line 8 of `frames-runner.invalid.jsonl` fails because it lacks `stored: false`.
 - A fixture holds no real host name, path or address.

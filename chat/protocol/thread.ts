@@ -1,11 +1,16 @@
-// The log of a thread and its entries (thread protocol spec 5.1), and the
-// fields that the hub adds to the state of a thread (spec 5.3). New
+// The log of a thread and its entries (thread protocol spec 5.1), the
+// fields that the hub adds to the state of a thread (spec 5.3), and the
+// summary of a thread in the list of threads (spec 5.8). New
 // messages: their types come from these schemas. Each object schema is
 // loose, so a reader keeps the fields that it does not know (rule 7).
 import { z } from "zod"
 
 import { mailboxCommandSchema } from "./mailbox"
-import { sessionInfoSchema } from "./schema"
+import {
+  sessionInfoSchema,
+  sessionStateSchema,
+  threadPlaceSchema,
+} from "./schema"
 
 import type { Cursor } from "./session"
 
@@ -145,3 +150,40 @@ export const threadStateSchema = z.looseObject({
   mailbox: z.array(mailboxCommandSchema).optional(),
 })
 export type ThreadState = z.infer<typeof threadStateSchema>
+
+// --- The summary of a thread (spec 5.8) -------------------------------------
+
+/**
+ * One thread in the list of threads: `GET /v1/threads`, `GET
+ * /v1/threads/events`, and the `index` frame of the line. A runner leaves
+ * out the two fields of the hub.
+ */
+export const threadSummarySchema = z.looseObject({
+  /** The id of the thread. */
+  id: z.uuid(),
+  /** The id of the runner that owns the thread. */
+  runner: z.string(),
+  /** The title. A thread that has no title yet leaves it out. */
+  title: z.string().optional(),
+  /** The state name of the thread (spec 5.3). */
+  state: sessionStateSchema,
+  /** The thread waits for the owner: an approval, a question, a failure. */
+  needsYou: z.boolean(),
+  place: threadPlaceSchema,
+  provider: z.string(),
+  model: z.string(),
+  /** The id of the parent thread, for a child thread. */
+  parent: z.uuid().optional(),
+  /** The `at` of the first entry of the log, or null for a log with no entry. */
+  firstAt: z.number().nullable(),
+  /** The `at` of the last entry of the log, or null for a log with no entry. */
+  lastAt: z.number().nullable(),
+  /** The last `seq` of the log, or 0 for a log with no entry. */
+  seq: z.number().int().nonnegative(),
+  archived: z.boolean(),
+  /** Hub only: the runner of the thread and whether its line is open now. */
+  owner: threadOwnerSchema.optional(),
+  /** Hub only: how many commands of the thread wait in the mailbox. */
+  waiting: z.number().int().nonnegative().optional(),
+})
+export type ThreadSummary = z.infer<typeof threadSummarySchema>

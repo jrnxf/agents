@@ -11,6 +11,7 @@ import {
   lastSeq,
   receiptSchema,
   runnerFrameSchema,
+  threadSummarySchema,
 } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
@@ -26,6 +27,7 @@ const schemas: Record<string, z.ZodType> = {
   receipts: receiptSchema,
   "frames-runner": runnerFrameSchema,
   "frames-hub": hubFrameSchema,
+  summaries: threadSummarySchema,
 }
 
 function lines(file: string): unknown[] {

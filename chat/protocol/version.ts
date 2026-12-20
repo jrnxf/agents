@@ -24,3 +24,68 @@ export const sourceInfoSchema = z.looseObject({
 })
 
 export type SourceInfo = z.infer<typeof sourceInfoSchema>
+
+// --- The version of a request -----------------------------------------------
+
+/**
+ * The header that carries the protocol version of an app on each request
+ * (spec 5.10). A request with no header counts as version 1.
+ */
+export const PROTOCOL_VERSION_HEADER = "Protocol-Version"
+
+/** The versions that a source speaks, from `min` to `max`. */
+export type VersionRange = { min: number; max: number }
+
+/**
+ * The protocol version of a request, or why the source refuses it.
+ *
+ * - `app`: the app is older than the source speaks. The words say "update
+ *   the app".
+ * - `server`: the app is newer than the source speaks. The words say
+ *   "update the server".
+ * - `header`: the header is not a whole number above 0.
+ */
+export type RequestVersion =
+  | { ok: true; version: number }
+  | { ok: false; update: "app" | "server" | "header"; message: string }
+
+/**
+ * Reads the `Protocol-Version` header of a request and checks it against
+ * the versions of the source. Takes the headers of the request, or the
+ * value of the header (null when it is missing).
+ */
+export function readRequestVersion(
+  headers: Headers | string | null,
+  range: VersionRange = { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+): RequestVersion {
+  const value =
+    headers instanceof Headers ? headers.get(PROTOCOL_VERSION_HEADER) : headers
+  if (value === null) return within(1, range)
+  if (!/^[1-9]\d*$/.test(value)) {
+    return {
+      ok: false,
+      update: "header",
+      message: `${PROTOCOL_VERSION_HEADER} must be a whole number above 0.`,
+    }
+  }
+  return within(Number(value), range)
+}
+
+function within(version: number, range: VersionRange): RequestVersion {
+  const speaks = `This source speaks protocol versions ${range.min} to ${range.max}`
+  if (version < range.min) {
+    return {
+      ok: false,
+      update: "app",
+      message: `${speaks}, and the app speaks ${version}: update the app.`,
+    }
+  }
+  if (version > range.max) {
+    return {
+      ok: false,
+      update: "server",
+      message: `${speaks}, and the app speaks ${version}: update the server.`,
+    }
+  }
+  return { ok: true, version }
+}

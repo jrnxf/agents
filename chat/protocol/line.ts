@@ -7,7 +7,7 @@ import { z } from "zod"
 
 import { commandSchema, receiptSchema } from "./commands"
 import { deltaEventSchema, openStateSchema, sessionInfoSchema } from "./schema"
-import { entrySchema, logIdSchema } from "./thread"
+import { entrySchema, logIdSchema, threadSummarySchema } from "./thread"
 
 /** The most entries in one `entries` frame. */
 export const MAX_BATCH_ENTRIES = 500
@@ -40,8 +40,8 @@ export const indexThreadSchema = z.looseObject({
   log: logIdSchema,
   /** The last `seq` of the log, or 0 for a log with no entry. */
   seq,
-  /** The summary of the thread (spec 5.8). Its fields are not fixed here. */
-  summary: z.looseObject({}),
+  /** The summary of the thread (spec 5.8). */
+  summary: threadSummarySchema,
 })
 export type IndexThread = z.infer<typeof indexThreadSchema>
 

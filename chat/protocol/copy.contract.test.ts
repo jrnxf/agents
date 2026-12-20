@@ -19,11 +19,25 @@ import {
   runnerFrameSchema,
 } from "./line"
 import { type Mailbox, moveMailbox, waitingFor } from "./mailbox"
-import { type Entry, type Log, logSchema } from "./thread"
+import { type Entry, type Log, logSchema, type ThreadSummary } from "./thread"
 import { PROTOCOL_VERSION } from "./version"
 
 const thread = "6f1c2b8e-3a4d-4e5f-8a9b-0c1d2e3f4a5b"
 const mac = "mac"
+
+const summary = (seq: number): ThreadSummary => ({
+  id: thread,
+  runner: mac,
+  state: "idle",
+  needsYou: false,
+  place: {},
+  provider: "claude",
+  model: "model",
+  firstAt: seq === 0 ? null : 1000,
+  lastAt: seq === 0 ? null : 1000 + seq,
+  seq,
+  archived: false,
+})
 
 // --- The runner side ----------------------------------------------------------
 
@@ -74,7 +88,12 @@ function runnerGets(runner: RunnerSide, line: Line, frame: HubFrame): void {
       line.toHub({
         type: "index",
         threads: [
-          { thread, log: runner.log.id, seq: lastSeq(runner.log), summary: {} },
+          {
+            thread,
+            log: runner.log.id,
+            seq: lastSeq(runner.log),
+            summary: summary(lastSeq(runner.log)),
+          },
         ],
       })
       return
