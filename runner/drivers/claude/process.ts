@@ -311,12 +311,13 @@ export const psEnv = () => ({ ...process.env, LC_ALL: "C", TZ: "UTC" })
 /**
  * How far two reads of the start time of one process can differ, in ms.
  * macOS keeps the wall time at fork, so each read gives the same second.
- * procps-ng 4.0.4 on Linux counts the start from the boot time, which it
- * takes as now minus the uptime, both cut to whole seconds. So a read
- * there can be 1 second before the wall clock, and two reads of one
- * process can differ by 1 second (measured in CI: 22 of 40 reads of a new
- * process gave the second before the wall clock). Each comparison of a
- * start allows this much.
+ * procps-ng 4.0.4 on Linux gives `btime` of `/proc/stat` plus the whole
+ * seconds since boot, both cut to whole seconds. So a read there can be 1
+ * second before the wall clock (measured in CI: 22 of 40 reads of a new
+ * process). The kernel works out `btime` from the wall clock at each read,
+ * so a clock adjustment can move it by 1 second between two reads of one
+ * process (seen in CI: a shell read as two starts 1 second apart). Each
+ * comparison of a start allows this much.
  */
 export const startSlackMs = 1_000
 
