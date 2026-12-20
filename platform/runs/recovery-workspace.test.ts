@@ -602,9 +602,11 @@ describe("the workspace at a recovery", () => {
     await freshDb()
     const { sandbox } = fakeSandbox()
     const { runId } = await crashedRun(sandbox, "box.run", "toolu_none")
-    // The cut-off stream began ten minutes before its last event.
+    // The cut-off stream began ten minutes before its last event. Count from
+    // that event, not from now(): the event was written before this update.
     await db.query(
-      "UPDATE runs SET running_since = now() - interval '10 minutes' WHERE id = $1",
+      `UPDATE runs SET running_since = (SELECT max(created_at) FROM run_events
+         WHERE run_id = $1) - interval '10 minutes' WHERE id = $1`,
       [runId],
     )
 
