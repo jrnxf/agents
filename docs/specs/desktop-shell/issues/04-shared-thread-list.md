@@ -32,6 +32,7 @@ The phone shows the same list, the same count and the same three parts (decision
 - With a gap field absent, the band model gives the fallback, not an error.
 - With no seen path on the source, opening a thread sends no `PUT`, and the local seen mark moves.
 - A failed runner turn in the state `idle`, with only its summary, gives the band label "Done" and is not in the set (spec section 5.24, the state `failed`).
+- A summary whose fixture carries the last `result` of a cut turn that waits gives "Needs you" with no Retry, also when its state is `failed` (thread screens spec, section 5.8).
 - A Mac thread that needs you and is snoozed for 1h leaves the set and the count. It comes back when the clock passes the hour, or when a new turn starts in it.
 - The new modules have no import of `react-dom` or `electron`, and no `EventSource` (the lint wall).
 - `bun preflight` passes.
