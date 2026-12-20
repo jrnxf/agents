@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test"
 
 import { ownerOf, type OwnerInput } from "../owner-label"
-import { OWNER_FALLBACK_CASES, OWNER_TABLE_CASES } from "../owner-label.cases"
+import {
+  OWNER_FALLBACK_CASES,
+  OWNER_TABLE_CASES,
+} from "../owner-label.fixtures"
 import { bandOf } from "./band"
-import { gapSummary, NOW, summary } from "./fixtures"
+import { gapSummary, NOW, summary } from "./summaries.fixtures"
 
 import type { SessionState } from "../../protocol"
 

@@ -8,6 +8,8 @@
 // The chat wall keeps `chat/` from the types of the service, so the shapes
 // below hold only the fields that the map reads, as the host API gives them
 // (`platform/http/api-types.ts`: `ApiThread`, `ThreadSidebarResponse`).
+import { z } from "zod"
+
 import { sourceUrl, SourceError, type Fetch } from "./wire"
 
 import type { SessionState } from "../../protocol"
@@ -19,47 +21,79 @@ export const HOST_RUNNER = "host"
 /** The provider of the host runs: the host runs the Claude agent SDK. */
 const HOST_PROVIDER = "claude"
 
-export type HostRunState =
-  | "queued"
-  | "running"
-  | "waiting"
-  | "succeeded"
-  | "failed"
-  | "cancelled"
+const hostRunStateSchema = z.enum([
+  "queued",
+  "running",
+  "waiting",
+  "succeeded",
+  "failed",
+  "cancelled",
+])
 
-/** The fields of `ApiThread` that the map reads. */
-export type HostThread = {
+export type HostRunState = z.infer<typeof hostRunStateSchema>
+
+/**
+ * The fields of `ApiThread` that the map reads. The host API is no wire of
+ * the protocol, so the source checks each thread, and leaves out one that
+ * does not fit.
+ */
+const hostThreadSchema = z.object({
   /** The id of the first run, which names the thread. */
-  chain: string
-  title: string
-  needsYou: boolean
-  need: { kind: "answer" | "failed" | "host" | "offer"; since: string } | null
-  snoozedUntil: string | null
-  where:
-    | { kind: "repository"; repository: string; branch: string | null }
-    | { kind: "agent"; agentId: string }
-  run: {
-    state: HostRunState
-    model: string | null
-    createdAt: string
-    startedAt: string | null
-    endedAt: string | null
-  }
+  chain: z.string(),
+  title: z.string(),
+  needsYou: z.boolean(),
+  need: z
+    .object({
+      kind: z.enum(["answer", "failed", "host", "offer"]),
+      since: z.string(),
+    })
+    .nullable(),
+  snoozedUntil: z.string().nullable(),
+  where: z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("repository"),
+      repository: z.string(),
+      branch: z.string().nullable(),
+    }),
+    z.object({ kind: z.literal("agent"), agentId: z.string() }),
+  ]),
+  run: z.object({
+    state: hostRunStateSchema,
+    model: z.string().nullable(),
+    createdAt: z.string(),
+    startedAt: z.string().nullable(),
+    endedAt: z.string().nullable(),
+  }),
   /** How many runs the thread has. */
-  runs: number
-}
+  runs: z.number(),
+})
+
+export type HostThread = z.infer<typeof hostThreadSchema>
+
+/** The threads of a list of the host API that fit the schema. */
+const hostThreadsSchema = z
+  .array(z.unknown())
+  .catch([])
+  .transform((items) => {
+    const threads: HostThread[] = []
+    for (const item of items) {
+      const parsed = hostThreadSchema.safeParse(item)
+      if (parsed.success) threads.push(parsed.data)
+    }
+    return threads
+  })
 
 /** The fields of `ThreadSidebarResponse` that the source reads. */
-export type HostSidebar = {
-  needsYou: HostThread[]
-  working: HostThread[]
-  snoozed: HostThread[]
-  settled: HostThread[]
-  settledCursor: string | null
-}
+const hostSidebarSchema = z.object({
+  needsYou: hostThreadsSchema,
+  working: hostThreadsSchema,
+  snoozed: hostThreadsSchema,
+  settled: hostThreadsSchema,
+  settledCursor: z.string().nullable().catch(null),
+})
 
 /** The fields of `ThreadSectionResponse` that the source reads. */
-export type HostSection = { threads: HostThread[]; nextCursor: string | null }
+const hostSectionSchema = z.object({ threads: hostThreadsSchema })
 
 /**
  * The state name of a host thread, from its newest run: a queued run counts
@@ -149,6 +183,14 @@ export function hostSummaries(threads: readonly HostThread[]): ThreadRow[] {
 /** How many settled threads the source reads past the 5 of the sidebar. */
 export const HOST_SETTLED_PAGE = 50
 
+function hostRefusal(response: Response): SourceError {
+  return new SourceError(
+    response.status,
+    `http_${response.status}`,
+    `The host answered ${response.status}.`,
+  )
+}
+
 async function hostGet(
   fetch: Fetch,
   url: string,
@@ -159,14 +201,17 @@ async function hostGet(
     cache: "no-store",
     ...(signal === undefined ? {} : { signal }),
   })
-  if (!response.ok) {
-    throw new SourceError(
-      response.status,
-      `http_${response.status}`,
-      `The host answered ${response.status}.`,
-    )
-  }
+  if (!response.ok) throw hostRefusal(response)
   return response.json()
+}
+
+/** An answer of the host API that fits a schema, or a `SourceError`. */
+function parseHost<T>(schema: z.ZodType<T>, body: unknown): T {
+  const parsed = schema.safeParse(body)
+  if (!parsed.success) {
+    throw new SourceError(200, "host_invalid", "The host gave no thread list.")
+  }
+  return parsed.data
 }
 
 /**
@@ -178,11 +223,10 @@ export async function readHostThreads(
   base: string,
   signal?: AbortSignal,
 ): Promise<ThreadRow[]> {
-  const sidebar = (await hostGet(
-    fetch,
-    sourceUrl(base, "/api/threads/sidebar"),
-    signal,
-  )) as HostSidebar
+  const sidebar = parseHost(
+    hostSidebarSchema,
+    await hostGet(fetch, sourceUrl(base, "/api/threads/sidebar"), signal),
+  )
   const threads = [
     ...sidebar.needsYou,
     ...sidebar.working,
@@ -195,11 +239,10 @@ export async function readHostThreads(
       limit: String(HOST_SETTLED_PAGE),
       before: sidebar.settledCursor,
     })
-    const page = (await hostGet(
-      fetch,
-      sourceUrl(base, `/api/threads?${query}`),
-      signal,
-    )) as HostSection
+    const page = parseHost(
+      hostSectionSchema,
+      await hostGet(fetch, sourceUrl(base, `/api/threads?${query}`), signal),
+    )
     threads.push(...page.threads)
   }
   return hostSummaries(threads)
@@ -227,11 +270,21 @@ export async function writeHostSnooze(
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ until: new Date(until).toISOString() }),
         })
-  if (!response.ok) {
-    throw new SourceError(
-      response.status,
-      `http_${response.status}`,
-      `The host answered ${response.status}.`,
-    )
-  }
+  if (!response.ok) throw hostRefusal(response)
+}
+
+/**
+ * Marks a host thread as seen: a failed thread then leaves "needs you" on
+ * the host too, for each tab and device that reads it.
+ */
+export async function writeHostSeen(
+  fetch: Fetch,
+  base: string,
+  thread: string,
+): Promise<void> {
+  const response = await fetch(
+    sourceUrl(base, `/api/threads/${encodeURIComponent(thread)}/seen`),
+    { method: "POST" },
+  )
+  if (!response.ok) throw hostRefusal(response)
 }

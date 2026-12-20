@@ -56,13 +56,16 @@ export type LocalMarks = {
 
 export const NO_MARKS: LocalMarks = { seen: {}, snoozes: {} }
 
-/** The marks in the port, or none when it holds none or holds junk. */
-export function readMarks(storage: StoragePort): LocalMarks {
+/**
+ * The marks in the port: none when it holds none or holds junk, and null
+ * when the port throws.
+ */
+function storedMarks(storage: StoragePort): LocalMarks | null {
   let text: string | null = null
   try {
     text = storage.get(MARKS_KEY)
   } catch {
-    return NO_MARKS
+    return null
   }
   if (text === null) return NO_MARKS
   try {
@@ -71,6 +74,30 @@ export function readMarks(storage: StoragePort): LocalMarks {
   } catch {
     return NO_MARKS
   }
+}
+
+/** The marks in the port, or none when it holds none or holds junk. */
+export function readMarks(storage: StoragePort): LocalMarks {
+  return storedMarks(storage) ?? NO_MARKS
+}
+
+/**
+ * The marks of the port again, before a write: another tab or window may
+ * have written them since. The larger seen mark of each thread wins, and
+ * the snoozes are those of the port. A port that throws keeps the marks of
+ * this session.
+ */
+export function freshMarks(
+  storage: StoragePort,
+  session: LocalMarks,
+): LocalMarks {
+  const stored = storedMarks(storage)
+  if (stored === null) return session
+  const seen: Record<string, number> = { ...stored.seen }
+  for (const [id, seq] of Object.entries(session.seen)) {
+    seen[id] = Math.max(seen[id] ?? 0, seq)
+  }
+  return { seen, snoozes: stored.snoozes }
 }
 
 export function writeMarks(storage: StoragePort, marks: LocalMarks): void {
@@ -107,19 +134,31 @@ export function withSnooze(
 }
 
 /**
- * Whether a snooze holds now. It ends at its time, or when a new turn starts
- * in the thread (spec 5.17). The summary names no turn, so a `seq` past the
- * one of the snooze counts as one: a thread that needs you gets no entry
- * until a turn starts. This also holds when the app missed the frame of the
- * running turn and sees the thread wait again.
+ * Whether a snooze holds now: until its time. A new turn ends it too (spec
+ * 5.17), and `snoozeEndedBy` says when a summary shows one.
  */
 export function snoozeHolds(
   snooze: Snooze | null | undefined,
-  thread: { seq: number },
   now: number,
 ): boolean {
-  if (snooze == null || snooze.until <= now) return false
-  return thread.seq <= snooze.seq
+  return snooze != null && snooze.until > now
+}
+
+/**
+ * Whether a summary shows a new turn after a snooze, which ends it (spec
+ * 5.17). A rename or a new model also moves the `seq` with no turn, so a
+ * live frame ends a snooze only when it shows the thread running. A frame
+ * of the catch-up after a reconnect ends it at any `seq` past the snooze:
+ * the app may have missed the frame of the running turn, and sees the
+ * thread wait again.
+ */
+export function snoozeEndedBy(
+  snooze: Snooze,
+  summary: { seq: number; state: string },
+  catchUp: boolean,
+): boolean {
+  if (summary.seq <= snooze.seq) return false
+  return catchUp || summary.state === "running"
 }
 
 /** "Snooze until tomorrow": 09:00 of the next day, in the local time zone. */

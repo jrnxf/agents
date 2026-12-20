@@ -1,14 +1,6 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 
 import { ownerOf } from "../owner-label"
-import {
-  fixtureThreads,
-  gapSummary,
-  HUB_RUNNER_ID,
-  NOW,
-  RUNNER_ID,
-  summary,
-} from "./fixtures"
 import { groupByPlace } from "./groups"
 import { readHostThreads, type HostThread } from "./host"
 import { isVisible, joinLists } from "./join"
@@ -19,6 +11,14 @@ import {
   type ThreadList,
   type ThreadListSnapshot,
 } from "./store"
+import {
+  fixtureThreads,
+  gapSummary,
+  HUB_RUNNER_ID,
+  NOW,
+  RUNNER_ID,
+  summary,
+} from "./summaries.fixtures"
 
 import type { ThreadRow } from "./gaps"
 import type { Fetch } from "./wire"
@@ -28,19 +28,71 @@ const RUNNER_BASE = "http://app.test/runner"
 
 type Call = { method: string; path: string }
 
+type Change = { n: number; row: ThreadRow | null }
+
+type StreamPlan = {
+  /** Runs before the stream reads the changes. */
+  before?: () => void
+  /** The stream gives this many frames, then ends before `live`. */
+  cut?: number
+}
+
 /**
- * A runner of the protocol: its info, its list, and a list stream that
- * replays the list, sends `live`, then stays open for `push`.
+ * A runner of the protocol: its info, its list, and a list stream with the
+ * cursor rules of the runner list (`runner/core/list.ts`). Each change gets
+ * the next number, and the cursor is the start of the runner and that
+ * number. From no cursor the stream gives each thread; from a cursor of
+ * this start, each change after it, a delete as `thread.gone`; from a
+ * cursor of another start, `reset` and each thread. Then `live`, and the
+ * stream stays open for each new change.
  */
 function fakeRunner(threads: readonly ThreadRow[]) {
   const calls: Call[] = []
   const encoder = new TextEncoder()
-  let stream: ReadableStreamDefaultController<Uint8Array> | null = null
-  let cursor = 0
-  const frame = (row: ThreadRow) => {
-    cursor += 1
-    return `event: thread\nid: ${cursor}\ndata: ${JSON.stringify({ summary: row })}\n\n`
+  let start = crypto.randomUUID()
+  let last = 0
+  const changes = new Map<string, Change>()
+  const open = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  /** What the next list stream does first, and where it ends. */
+  let nextStream: StreamPlan | null = null
+
+  const message = (thread: string, change: Change) => {
+    const id = `${start}:${change.n}`
+    return change.row === null
+      ? `event: thread.gone\nid: ${id}\ndata: ${JSON.stringify({ thread })}\n\n`
+      : `event: thread\nid: ${id}\ndata: ${JSON.stringify({ summary: change.row })}\n\n`
   }
+  const set = (thread: string, row: ThreadRow | null) => {
+    last += 1
+    const change = { n: last, row }
+    changes.set(thread, change)
+    for (const stream of open)
+      stream.enqueue(encoder.encode(message(thread, change)))
+  }
+  const end = (stream: ReadableStreamDefaultController<Uint8Array>) => {
+    if (open.delete(stream)) stream.close()
+  }
+  const rows = () =>
+    [...changes.values()].flatMap((change) =>
+      change.row === null ? [] : [change.row],
+    )
+  for (const row of threads) set(row.id, row)
+
+  /** The frames of a new list stream from a cursor. */
+  const replay = (cursor: string | null): string[] => {
+    const colon = cursor?.lastIndexOf(":") ?? -1
+    const ours = cursor !== null && cursor.slice(0, colon) === start
+    const after = ours ? Number(cursor.slice(colon + 1)) : null
+    const frames =
+      cursor !== null && !ours ? ["event: reset\ndata: {}\n\n"] : []
+    const sorted = [...changes.entries()].toSorted(([, a], [, b]) => a.n - b.n)
+    for (const [thread, change] of sorted) {
+      if (after === null ? change.row === null : change.n <= after) continue
+      frames.push(message(thread, change))
+    }
+    return frames
+  }
+
   const fetch: Fetch = async (input, init) => {
     const path = new URL(input).pathname.replace("/runner", "")
     calls.push({ method: init?.method ?? "GET", path })
@@ -52,16 +104,26 @@ function fakeRunner(threads: readonly ThreadRow[]) {
         versions: { min: 1, max: 1 },
       })
     }
-    if (path === "/v1/threads") return Response.json({ threads, next: null })
+    if (path === "/v1/threads") {
+      return Response.json({ threads: rows(), next: null })
+    }
     if (path === "/v1/threads/events") {
+      const plan = nextStream
+      nextStream = null
+      plan?.before?.()
+      const frames = replay(new Headers(init?.headers).get("last-event-id"))
+      const cut = plan?.cut ?? null
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
-          stream = controller
-          const replay = threads.map(frame).join("")
-          controller.enqueue(
-            encoder.encode(`${replay}event: live\ndata: {}\n\n`),
-          )
-          init?.signal?.addEventListener("abort", () => controller.close(), {
+          if (cut !== null) {
+            controller.enqueue(encoder.encode(frames.slice(0, cut).join("")))
+            controller.close()
+            return
+          }
+          const text = `${frames.join("")}event: live\ndata: {}\n\n`
+          controller.enqueue(encoder.encode(text))
+          open.add(controller)
+          init?.signal?.addEventListener("abort", () => end(controller), {
             once: true,
           })
         },
@@ -78,9 +140,33 @@ function fakeRunner(threads: readonly ThreadRow[]) {
   return {
     fetch,
     calls,
-    /** Sends a `thread` frame on the open stream. */
-    push(row: ThreadRow) {
-      stream?.enqueue(encoder.encode(frame(row)))
+    /** How many list streams the app opened. */
+    streams: () =>
+      calls.filter((call) => call.path === "/v1/threads/events").length,
+    /** Sets the summary of a thread: a `thread` frame on each open stream. */
+    put(row: ThreadRow) {
+      set(row.id, row)
+    },
+    /** Deletes a thread: a `thread.gone` frame on each open stream. */
+    remove(thread: string) {
+      set(thread, null)
+    },
+    /** Ends each open stream, as a Mac that sleeps or a network that drops. */
+    drop() {
+      for (const stream of open) end(stream)
+    },
+    /** The runner starts again: its cursors are of the old start. */
+    restart() {
+      for (const stream of open) end(stream)
+      const kept = rows()
+      start = crypto.randomUUID()
+      last = 0
+      changes.clear()
+      for (const row of kept) set(row.id, row)
+    },
+    /** Plans the next list stream. */
+    planNextStream(plan: StreamPlan) {
+      nextStream = plan
     },
   }
 }
@@ -108,9 +194,12 @@ function until(
   })
 }
 
-/** A store on a fake runner, read until its stream is live. */
-async function liveList(threads: readonly ThreadRow[]) {
-  const runner = fakeRunner(threads)
+function isLive(snapshot: ThreadListSnapshot): boolean {
+  return snapshot.sources.every((source) => source.connection === "open")
+}
+
+/** A store on a fake runner, started. */
+function startList(runner: ReturnType<typeof fakeRunner>) {
   const storage = memoryStorage()
   const list = createThreadList({
     sources: [{ key: "runner", kind: "runner", baseUrl: RUNNER_BASE }],
@@ -121,12 +210,22 @@ async function liveList(threads: readonly ThreadRow[]) {
   const abort = new AbortController()
   stops.push(() => abort.abort())
   void list.start(abort.signal)
-  // `live` is the last frame of the replay, and the only one that notifies.
-  await until(
-    list,
-    (snapshot) => snapshot.loaded && snapshot.all.length === threads.length,
-  )
+  return { list, storage }
+}
+
+/** A store on a fake runner, read until its stream is live. */
+async function liveList(threads: readonly ThreadRow[]) {
+  const runner = fakeRunner(threads)
+  const { list, storage } = startList(runner)
+  // The source is open at `live`, the last frame of the replay.
+  await until(list, isLive)
   return { list, runner, storage }
+}
+
+/** The ids of the threads of a snapshot, in the order of the fixtures. */
+function idsOf(snapshot: ThreadListSnapshot, order: readonly ThreadRow[]) {
+  const ids = new Set(snapshot.all.map((thread) => thread.summary.id))
+  return order.filter((row) => ids.has(row.id)).map((row) => row.id)
 }
 
 // Bug: a thread showed twice when the hub and the runner both list it.
@@ -278,7 +377,83 @@ test("a snoozed Mac thread leaves the set and comes back at its time or a new tu
   expect(needsYouSet(snoozed.threads, context).has(waiting.id)).toBe(true)
 
   // A new turn starts and waits again, within the hour.
-  runner.push({ ...waiting, seq: 15 })
+  runner.put({ ...waiting, state: "running", seq: 13 })
+  runner.put({ ...waiting, state: "waiting", seq: 15 })
   const back = await until(list, (snapshot) => snapshot.needsYou.size === 1)
   expect(back.counts.needYou).toBe(1)
+})
+
+// Bug: a rename woke a snoozed thread, as the new seq looked like a new turn.
+test("a rename of a snoozed thread keeps it snoozed", async () => {
+  const waiting = gapSummary({ state: "waiting", seq: 12, lastResult: null })
+  const { list, runner } = await liveList([waiting])
+  await list.snooze(waiting.id, NOW + HOUR)
+
+  runner.put({ ...waiting, title: "Renamed", seq: 13 })
+  const renamed = await until(
+    list,
+    (snapshot) => snapshot.all[0]?.summary.title === "Renamed",
+  )
+  expect(renamed.needsYou.size).toBe(0)
+})
+
+// Bug: a snooze past 24.8 days overflowed setTimeout, so the wake timer
+// fired at once and armed itself again, without end.
+test("a snooze of 30 days wakes no listener before its time", async () => {
+  const waiting = gapSummary({ state: "waiting", seq: 12, lastResult: null })
+  const { list } = await liveList([waiting])
+  await list.snooze(waiting.id, NOW + 30 * 24 * HOUR)
+  jest.useFakeTimers()
+  try {
+    let calls = 0
+    stops.push(list.subscribe(() => (calls += 1)))
+    jest.advanceTimersByTime(60_000)
+    expect(calls).toBe(0)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+// Bug: a thread deleted while the app was away stayed in the list.
+test("a thread deleted while the app was away leaves the list when it reads again", async () => {
+  const kept = summary()
+  const deleted = summary()
+  const last = summary()
+  const threads = [kept, deleted, last]
+  const { list, runner } = await liveList(threads)
+
+  // The Mac sleeps. The owner deletes a thread on the runner meanwhile, and
+  // the app reads on from its cursor.
+  runner.drop()
+  runner.remove(deleted.id)
+  const back = await until(list, (s) => runner.streams() === 2 && isLive(s))
+  expect(idsOf(back, threads)).toEqual([kept.id, last.id])
+
+  // The runner starts again with a thread fewer: the cursor of the app is
+  // of the old start, so it reads the whole list.
+  runner.remove(last.id)
+  runner.restart()
+  const reset = await until(list, (s) => runner.streams() === 3 && isLive(s))
+  expect(idsOf(reset, threads)).toEqual([kept.id])
+})
+
+// Bug: a stream that dropped in its replay left a deleted thread in the list.
+test("a list stream cut before live leaves no deleted thread behind", async () => {
+  const kept = summary()
+  const deleted = summary()
+  const threads = [kept, deleted]
+  const runner = fakeRunner(threads)
+  // The thread goes after the app reads the list, and the other one changes
+  // after that. The replay gives that change, then the stream drops: its
+  // cursor is past the delete.
+  runner.planNextStream({
+    before: () => {
+      runner.remove(deleted.id)
+      runner.put({ ...kept, seq: kept.seq + 1 })
+    },
+    cut: 1,
+  })
+  const { list } = startList(runner)
+  const live = await until(list, (s) => runner.streams() === 2 && isLive(s))
+  expect(idsOf(live, threads)).toEqual([kept.id])
 })

@@ -15,13 +15,13 @@ import {
   pr,
   SIX_PM,
   type Shown,
-} from "./owner-label.cases"
+} from "./owner-label.fixtures"
 
 import type { Entry, SessionState } from "../protocol"
 
 // The texts and the actions of the owner label are a contract: the table of
 // thread screens spec 5.8 fixes them. The case inputs of the two tables
-// live in owner-label.cases.ts, which the band model test reads too.
+// live in owner-label.fixtures.ts, which the band model test reads too.
 
 function shown(input: OwnerInput): Shown {
   const owner = ownerOf({ timeZone: "UTC", ...input })

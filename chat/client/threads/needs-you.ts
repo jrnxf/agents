@@ -66,7 +66,7 @@ export function isSnoozed(
   if (thread.place === "host") {
     return summary.snoozedUntil != null && summary.snoozedUntil > now
   }
-  return snoozeHolds(marks.snoozes[summary.id], summary, now)
+  return snoozeHolds(marks.snoozes[summary.id], now)
 }
 
 /** The ids of the threads that need you, from the visible threads. */

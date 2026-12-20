@@ -26,11 +26,12 @@ export type SourceConfig = {
 }
 
 /**
- * - `connecting`: the first read has not answered yet.
- * - `open`: the list is read, and its stream is open.
+ * - `connecting`: the stream has not reached `live` yet.
+ * - `open`: the list is read, and its stream is live.
  * - `retrying`: a read failed, and the app tries again.
- * - `refused`: the source refused the version of the app. A new try does
- *   not help, so the app stops and shows `problem`.
+ * - `refused`: the source refused the version of the app, or answered a
+ *   4xx that a new try does not change (such as 401 or 404). The app stops
+ *   and shows `problem`.
  */
 export type SourceConnection = "connecting" | "open" | "retrying" | "refused"
 

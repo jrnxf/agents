@@ -4,12 +4,15 @@
 // and holds the local marks. A screen reads `snapshot()` and listens with
 // `subscribe()`, so React can use it through `useSyncExternalStore`. No DOM
 // and no `EventSource` (desktop shell rule 5).
+import { isGoneStatus } from "../status"
 import { bandOf, type Band } from "./band"
 import { groupByPlace, type ThreadGroup } from "./groups"
-import { readHostThreads, writeHostSnooze } from "./host"
+import { readHostThreads, writeHostSeen, writeHostSnooze } from "./host"
 import { isVisible, joinLists, type ListThread } from "./join"
 import {
+  freshMarks,
   readMarks,
+  snoozeEndedBy,
   withSeen,
   withSnooze,
   writeMarks,
@@ -55,7 +58,12 @@ export type ThreadListSnapshot = {
   marks: LocalMarks
   /** The open card of each thread with a tail stream (spec 5.10). */
   openCards: ReadonlyMap<string, OpenCard>
-  /** Each source gave its whole list once: the rows leave their skeleton. */
+  /**
+   * Each source settled: it gave its whole list once, or it failed once
+   * (it retries, or it refused the app). The rows leave their skeleton,
+   * and a source that is down shows its banner. `sources` has the state of
+   * each one.
+   */
   loaded: boolean
   /** The time of the snapshot, in ms. */
   now: number
@@ -105,6 +113,8 @@ export function bandIn(
 
 const FIRST_RETRY_MS = 1000
 const MAX_RETRY_MS = 15_000
+/** The longest delay of `setTimeout`: a longer one fires at once. */
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -116,6 +126,15 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     const timer = setTimeout(done, ms)
     signal.addEventListener("abort", done, { once: true })
   })
+}
+
+/** A source gave its list once, or failed once: it holds no skeleton. */
+function isSettled(state: SourceState): boolean {
+  return (
+    state.loaded ||
+    state.connection === "retrying" ||
+    state.connection === "refused"
+  )
 }
 
 function messageOf(error: unknown): string {
@@ -178,7 +197,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       counts: countsOf(threads, needsYou),
       marks,
       openCards,
-      loaded: sources.every((state) => state.loaded),
+      loaded: sources.every(isSettled),
       now: at,
     }
   }
@@ -194,7 +213,10 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     wakeTimer = null
     const at = nextSnoozeEnd(snap.all, snap.marks, snap.now)
     if (at === null || listeners.size === 0) return
-    wakeTimer = setTimeout(changed, Math.max(0, at - now()) + 1)
+    // A snooze can end weeks away: past the longest delay, the timer wakes
+    // the list early, and the next snapshot arms it again.
+    const delay = Math.max(0, at - now()) + 1
+    wakeTimer = setTimeout(changed, Math.min(delay, MAX_TIMEOUT_MS))
   }
 
   function changed() {
@@ -238,16 +260,34 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     if (row !== undefined) list.set(thread, { ...row, ...patch })
   }
 
-  function saveMarks(next: LocalMarks) {
+  /**
+   * Changes the marks, on top of those in the port: another window may
+   * have written them since this one read them.
+   */
+  function saveMarks(change: (base: LocalMarks) => LocalMarks) {
+    const base = freshMarks(storage, marks)
+    const next = change(base)
+    if (next !== base) writeMarks(storage, next)
     if (next === marks) return
     marks = next
-    writeMarks(storage, marks)
     changed()
+  }
+
+  /** A summary that shows a new turn ends the snooze of a Mac thread. */
+  function endSnooze(summary: ThreadRow, catchUp: boolean) {
+    const snooze = marks.snoozes[summary.id]
+    if (snooze === undefined || !snoozeEndedBy(snooze, summary, catchUp)) {
+      return
+    }
+    saveMarks((base) => withSnooze(base, summary.id, null, now()))
   }
 
   /** Follows a source of the protocol: its info, its list and its stream. */
   async function follow(config: SourceConfig, signal: AbortSignal) {
     const { key, baseUrl: base } = config
+    // The cursor of the last list that reached `live`. A cut replay leaves
+    // it null, so the next try reads the whole list again: a cursor from
+    // the middle of a replay would skip a thread that was gone before it.
     let cursor: string | null = null
     let delay = FIRST_RETRY_MS
     while (!signal.aborted) {
@@ -262,37 +302,53 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           }
           setState(key, { info })
           replaceList(key, await readThreads(fetch, base, signal))
-          setState(key, { connection: "open", loaded: true, problem: null })
+          setState(key, { loaded: true })
           changed()
         }
-        // From no cursor, the stream gives each thread, then `live`. A
-        // thread that it did not give is gone.
-        let replay: Set<string> | null = cursor === null ? new Set() : null
+        // From no cursor, the stream gives each thread, then `live`. The
+        // replay goes to a list of its own, which takes the place of the
+        // list at `live`: a thread that it did not give is gone, and a cut
+        // replay paints nothing.
+        let replay: Map<string, ThreadRow> | null =
+          cursor === null ? new Map() : null
+        let replayCursor: string | null = null
+        // Each frame before `live` catches up on what the app missed.
+        let catchUp = true
         for await (const frame of listFrames(fetch, base, cursor, signal)) {
           if (signal.aborted) return
-          const list = listOf(key)
           switch (frame.type) {
             case "thread":
-              list.set(frame.summary.id, frame.summary)
-              replay?.add(frame.summary.id)
-              if (frame.cursor !== null) cursor = frame.cursor
+              endSnooze(frame.summary, catchUp)
+              if (replay === null) {
+                listOf(key).set(frame.summary.id, frame.summary)
+                if (frame.cursor !== null) cursor = frame.cursor
+              } else {
+                replay.set(frame.summary.id, frame.summary)
+                if (frame.cursor !== null) replayCursor = frame.cursor
+              }
               break
             case "thread.gone":
-              list.delete(frame.thread)
-              if (frame.cursor !== null) cursor = frame.cursor
+              if (replay === null) {
+                listOf(key).delete(frame.thread)
+                if (frame.cursor !== null) cursor = frame.cursor
+              } else {
+                replay.delete(frame.thread)
+                if (frame.cursor !== null) replayCursor = frame.cursor
+              }
               break
             case "reset":
               cursor = null
-              list.clear()
-              replay = new Set()
+              replay = new Map()
+              replayCursor = null
+              catchUp = true
               break
             case "live":
               if (replay !== null) {
-                for (const id of list.keys()) {
-                  if (!replay.has(id)) list.delete(id)
-                }
+                lists.set(key, replay)
+                cursor = replayCursor
                 replay = null
               }
+              catchUp = false
               delay = FIRST_RETRY_MS
               setState(key, { connection: "open", loaded: true, problem: null })
               break
@@ -303,7 +359,10 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         if (signal.aborted) return
       } catch (error) {
         if (signal.aborted) return
-        if (error instanceof SourceError && error.isVersion) {
+        if (
+          error instanceof SourceError &&
+          (error.isVersion || isGoneStatus(error.status))
+        ) {
           setState(key, { connection: "refused", problem: error.message })
           changed()
           return
@@ -389,8 +448,10 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       const found = find(thread)
       if (found === null) return
       const { seq } = found.list.summary
-      saveMarks(withSeen(marks, thread, seq))
-      if (found.config.seenPath === true) {
+      saveMarks((base) => withSeen(base, thread, seq))
+      if (found.list.place === "host") {
+        await writeHostSeen(fetch, found.config.baseUrl, thread)
+      } else if (found.config.seenPath === true) {
         await writeSeen(fetch, found.config.baseUrl, thread, seq)
       }
     },
@@ -405,7 +466,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         return
       }
       const { seq } = found.list.summary
-      saveMarks(withSnooze(marks, thread, { until, seq }, now()))
+      saveMarks((base) => withSnooze(base, thread, { until, seq }, now()))
     },
 
     async wake(thread) {
@@ -417,7 +478,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         changed()
         return
       }
-      saveMarks(withSnooze(marks, thread, null, now()))
+      saveMarks((base) => withSnooze(base, thread, null, now()))
     },
 
     setOpenCards(cards) {
