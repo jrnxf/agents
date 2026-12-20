@@ -22,11 +22,14 @@ export type QueueCommand = Extract<
 /**
  * The part that runs a turn of the agent. Each call resolves when the
  * driver took the request, not when the turn ends: the runner calls
- * `ended` of the queue when the turn ends.
+ * `ended` of the queue when the turn ends. A request must not wait on
+ * `ended`, because the queue does one call at a time and would wait on itself.
  *
  * A request does not reject: a turn that fails to start or to run comes
- * back through `ended`. When a request rejects all the same, the call of the
- * queue rejects and leaves the state as it was before the call.
+ * back through `ended`. When a request rejects all the same, it did nothing:
+ * a start that rejects started no turn, so no turn runs that the queue
+ * cannot stop. The queue keeps each effect of the requests before it, with
+ * its entry, so the state matches the agent.
  */
 export type Driver = {
   /** Start a turn with a message. */
@@ -36,6 +39,18 @@ export type Driver = {
   /** Stop a turn. */
   stop(turn: string): Promise<void>
 }
+
+/**
+ * The refusals that only the queue gives. They stay out of the protocol list
+ * until the runner and the real drivers land.
+ */
+export const QUEUE_REFUSAL = {
+  /**
+   * The first driver request of the command rejected, and the command
+   * changed nothing. A retry of the command gets this receipt again.
+   */
+  agentFailed: "agent_failed",
+} as const
 
 /** The events that the queue writes. The driver writes the rest of a turn. */
 export type QueueEvent =
@@ -59,8 +74,18 @@ export type QueueState = {
   queued: QueuedDraft[]
 }
 
-/** What a call to the queue did. */
-export type Step = { entries: Entry[]; state: QueueState }
+/**
+ * Writes one event to the log of the thread, and gives back its entry. It
+ * owns `seq` and the time, because the driver writes to the same log.
+ */
+export type Append = (turn: string, event: QueueEvent) => Entry
+
+/**
+ * What a call to the queue did. `error` is the rejection of a driver
+ * request, when one rejected. A command whose later request rejected is
+ * accepted all the same, with the effects before the failure.
+ */
+export type Step = { entries: Entry[]; state: QueueState; error?: unknown }
 
 export type Taken = Step & { receipt: Receipt }
 
@@ -71,16 +96,11 @@ export type ThreadQueue = {
    * The driver says that a turn ended. The next queued message starts the
    * next turn. The end of a turn that the queue cut already does nothing.
    * An accepted `turn.cancel` also starts the next queued message: a cancel
-   * stops the turn only (runner spec, "A cancel and the queue").
+   * stops the turn only (runner spec, "A cancel and the queue"). A
+   * queued message that fails to start stays first in the queue. It waits
+   * with no turn until the next `message.send`, which queues its own message
+   * and then starts the first one. The same holds when a log write fails
+   * after the driver stopped a turn.
    */
   ended(turn: string): Promise<Step>
 }
-
-/**
- * The refusals of the queue that the protocol does not list yet. They move
- * to `REFUSAL` of the protocol when the runner lands.
- */
-export const QUEUE_REFUSAL = {
-  /** The queued message has started a turn, or was removed. */
-  queuedUnknown: "queued_unknown",
-} as const

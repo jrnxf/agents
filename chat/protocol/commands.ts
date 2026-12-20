@@ -123,7 +123,7 @@ export const refusalSchema = z.looseObject({
 })
 export type Refusal = z.infer<typeof refusalSchema>
 
-/** The codes of the refusals that this file decides. */
+/** The codes of the refusals of a thread. This file decides the first five. */
 export const REFUSAL = {
   /** The id of a known command came again with another body. */
   idReused: "id_reused",
@@ -135,6 +135,8 @@ export const REFUSAL = {
   turnEnded: "turn_ended",
   /** The command type is not one that this runner knows. */
   commandUnknown: "command_unknown",
+  /** The queued message has started a turn, or was removed. */
+  queuedUnknown: "queued_unknown",
 } as const
 
 /**
