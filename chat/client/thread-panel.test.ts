@@ -3,7 +3,12 @@
 // context is (thread screens issue 05, "Tests").
 import { describe, expect, test } from "bun:test"
 
-import { contextUse, pullRequestPanel, threadSpent } from "./thread-panel"
+import {
+  contextUse,
+  fixBox,
+  pullRequestPanel,
+  threadSpent,
+} from "./thread-panel"
 
 import type { PullRequestCheck, PullRequestView } from "./owner-label"
 
@@ -70,24 +75,45 @@ describe("the open card", () => {
     // Bug: the owner opens the thread and sees a merged pull request, while
     // the one that waits on them hides in a row.
     const failing = pr(33, { checks: [check("test", "failed")], tries: 3 })
-    const panel = pullRequestPanel([pr(31, { state: "merged" }), failing])
-    expect(panel.open?.number).toBe(33)
-    expect(panel.merged.map((p) => p.number)).toEqual([31])
+    const panel = pullRequestPanel([pr(31, { state: "merged" }), failing], {
+      turnRuns: true,
+    })
+    expect(panel.open?.pr.number).toBe(33)
+    expect(panel.merged.map((p) => p.pr.number)).toEqual([31])
   })
 
   test("takes the order of spec 5.7 for five pull requests", () => {
-    const panel = pullRequestPanel([
-      pr(209, { state: "merged" }),
-      pr(211, { state: "merged" }),
-      pr(214, { checks: [check("e2e", "failed")], fixer: "agent", tries: 2 }),
-      pr(215, { checks: [check("test", "running")] }),
-      pr(216),
-    ])
+    const panel = pullRequestPanel(
+      [
+        pr(209, { state: "merged" }),
+        pr(211, { state: "merged" }),
+        pr(214, { checks: [check("e2e", "failed")], fixer: "agent", tries: 2 }),
+        pr(215, { checks: [check("test", "running")] }),
+        pr(216),
+      ],
+      { turnRuns: true },
+    )
     // No failed check waits on the owner, so the fix of the agent opens.
-    expect(panel.open?.number).toBe(214)
-    expect(panel.rows.map((p) => p.number)).toEqual([215, 216])
+    expect(panel.open?.pr.number).toBe(214)
+    // The open card keeps its place in the list (round 12).
+    expect(panel.items.map((p) => p.pr.number)).toEqual([214, 215, 216])
     expect(panel.merged).toHaveLength(2)
     expect(panel.mergedOpen).toBe(false)
+  })
+})
+
+describe("the fix box", () => {
+  test("waits on the owner once the agent stopped its fix", () => {
+    // Bug: after "Stop the fix" no turn runs, but the box still says that
+    // the agent fixes it now, so the owner leaves a failed check alone.
+    const failing = pr(214, {
+      checks: [check("e2e", "failed")],
+      fixer: "agent",
+      tries: 2,
+    })
+    const panel = pullRequestPanel([failing], { turnRuns: false })
+    expect(panel.open?.state).toBe("waits-on-you")
+    expect(fixBox(failing, "waits-on-you")?.who).toBe("you")
   })
 })
 
@@ -145,7 +171,7 @@ describe("Spent", () => {
   test("counts the query cost of each result, not the running total", () => {
     // Three queries of $1: the running totals are $1, $2 and $3, and a sum
     // of them would say $6.
-    const spent = threadSpent([cost(1, 1), cost(1, 2), cost(1, 3)])
+    const spent = threadSpent([cost(1, 1), cost(1, 2), cost(1, 3)], [])
     expect(spent.usd).toBe(3)
   })
 })

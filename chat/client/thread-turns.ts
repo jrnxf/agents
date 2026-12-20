@@ -281,12 +281,36 @@ function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
   return turns
 }
 
-function isEnded(entries: readonly ThreadEntry[]): boolean {
-  return entries.some(
-    ({ event }) =>
-      event.type === "run.cancel" ||
-      (event.type === "result" && field(event, "status") !== "deferred"),
+/** The event ends its turn: a stop, or a result that the runner did not defer. */
+function endsTurn(event: { type: string }): boolean {
+  return (
+    event.type === "run.cancel" ||
+    (event.type === "result" && field(event, "status") !== "deferred")
   )
+}
+
+function isEnded(entries: readonly ThreadEntry[]): boolean {
+  return entries.some(({ event }) => endsTurn(event))
+}
+
+/**
+ * The turn that runs now: the turn of the last `user.message`, while no
+ * stop and no result that was not deferred ended it. Null when none runs.
+ * A cut turn can write entries (a cost, an approval update) after the
+ * next message, so only a message starts a turn. The fake source and the
+ * thread panel share this rule.
+ */
+export function runningTurnOf(
+  entries: Iterable<{ turn?: string | null; event: { type: string } }>,
+): string | null {
+  const ended = new Set<string>()
+  let last: string | null = null
+  for (const { event, turn } of entries) {
+    if (turn === undefined || turn === null) continue
+    if (event.type === "user.message") last = turn
+    if (endsTurn(event)) ended.add(turn)
+  }
+  return last !== null && !ended.has(last) ? last : null
 }
 
 /** The turns of a thread, oldest first. */

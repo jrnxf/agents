@@ -336,7 +336,10 @@ export function ThreadView({
   const now = useRunnerNow(working, log.clockOffsetMs)
   const turns = React.useMemo(() => threadTurns({ log, now }), [log, now])
   const [panelOpen, togglePanel] = usePanelOpen(threadId)
-  const context = React.useMemo(() => ({ log, info }), [log, info])
+  const context = React.useMemo(
+    () => ({ log, info, now, turns }),
+    [log, info, now, turns],
+  )
 
   const start = threadStartOf(log.entries)
   const title = threadTitle(log.entries) ?? (log.live ? "New thread" : "")

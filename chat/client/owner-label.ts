@@ -278,16 +278,24 @@ function failedCheckName(pr: PullRequestView): string {
   return pr.checks.find((check) => check.state === "failed")?.name ?? "check"
 }
 
+/** The message of "Ask to fix #33": it names the check and the pull request. */
+export function askToFixCommand(pr: PullRequestView): {
+  type: "message.send"
+  text: string
+} {
+  return {
+    type: "message.send",
+    text: `Fix the failed ${failedCheckName(pr)} check on #${pr.number}.`,
+  }
+}
+
 /** "Ask to fix #33": a message to the agent that names the check and the pull request. */
 function askToFix(pr: PullRequestView): OwnerAction {
   return {
     kind: "ask-to-fix",
     label: `Ask to fix #${pr.number}`,
     primary: true,
-    command: {
-      type: "message.send",
-      text: `Fix the failed ${failedCheckName(pr)} check on #${pr.number}.`,
-    },
+    command: askToFixCommand(pr),
     pullRequest: pr.number,
   }
 }

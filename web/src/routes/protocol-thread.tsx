@@ -22,7 +22,9 @@ export function ProtocolThreadPage({
 }) {
   const { data: info } = useSuspenseQuery(protocolInfoQuery)
   // The summaries give the panel the pull requests (a gap field) and the
-  // child threads. The loader of the route fetched them.
+  // child threads. The loader of the route fetched them once: this read
+  // does not follow `thread` frames, so a pull request that changes shows
+  // on the next load only, until the page mounts the thread list store.
   const { data: summaries } = useSuspenseQuery(protocolThreadsQuery)
   const source = React.useMemo(
     () => client.thread(threadId),
@@ -36,6 +38,9 @@ export function ProtocolThreadPage({
       slots={{
         panel: (
           <ThreadPanel
+            // A child-thread link keeps the page: the key drops the pick
+            // and the failure of the thread before.
+            key={threadId}
             client={client}
             threadId={threadId}
             summaries={summaries}

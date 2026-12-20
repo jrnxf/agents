@@ -3,13 +3,17 @@
 // reads it here, so it opens no second stream of the thread.
 import * as React from "react"
 
-import type { ThreadLog } from "@jrnxf/agents/chat/client"
+import type { ThreadLog, ThreadTurn } from "@jrnxf/agents/chat/client"
 import type { SourceInfo } from "@jrnxf/agents/chat/protocol"
 
 export type ThreadViewContext = {
   log: ThreadLog
   /** The source that serves the view, for "This Mac". */
   info: SourceInfo | null
+  /** The time now on the clock of the runner, as the view ticks it. */
+  now: number
+  /** The turns of the view, for the steps that Spent counts. */
+  turns: readonly ThreadTurn[]
 }
 
 const Context = React.createContext<ThreadViewContext | null>(null)

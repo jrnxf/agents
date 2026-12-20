@@ -18,21 +18,27 @@ export type PullRequestPanelState =
   | "merged"
   | "closed"
 
+/**
+ * The state of a pull request. A failed check is "agent-fixing" only while
+ * a turn runs, as `ownerOf` says "Agent fixing" only then: once the fix
+ * stops, the failed check waits on the owner.
+ */
 export function pullRequestPanelState(
   pr: PullRequestView,
+  turnRuns: boolean,
 ): PullRequestPanelState {
   if (pr.state === "merged") return "merged"
   if (pr.state === "closed") return "closed"
   const status = pullRequestStatus(pr)
   if (status === "failed") {
-    return pr.fixer === "agent" ? "agent-fixing" : "waits-on-you"
+    return pr.fixer === "agent" && turnRuns ? "agent-fixing" : "waits-on-you"
   }
   return status
 }
 
 /** The short state of a compact row: "Agent fixing", "Waits on you". */
-export function pullRequestRowWord(pr: PullRequestView): string {
-  switch (pullRequestPanelState(pr)) {
+export function pullRequestRowWord(state: PullRequestPanelState): string {
+  switch (state) {
     case "waits-on-you":
       return "Waits on you"
     case "agent-fixing":
@@ -60,6 +66,12 @@ const PICK_ORDER: readonly PullRequestPanelState[] = [
   "running",
 ]
 
+/** A pull request of the panel with its state. */
+export type PullRequestItem = {
+  pr: PullRequestView
+  state: PullRequestPanelState
+}
+
 export type PullRequestPanel = {
   /** Each pull request of the thread, merged ones too. */
   count: number
@@ -68,11 +80,14 @@ export type PullRequestPanel = {
   checking: number
   ready: number
   /** The pull request of the open card, or null with no open one. */
-  open: PullRequestView | null
-  /** The other open pull requests, as compact rows, in their order. */
-  rows: PullRequestView[]
+  open: PullRequestItem | null
+  /**
+   * The open pull requests in their order. The one of the open card keeps
+   * its place here (round 12): the panel draws it as the card.
+   */
+  items: PullRequestItem[]
   /** The merged pull requests, which fold into "N merged". */
-  merged: PullRequestView[]
+  merged: PullRequestItem[]
   /**
    * The merged ones show open: no open pull request is left, so the fold
    * would hide the whole list.
@@ -83,73 +98,100 @@ export type PullRequestPanel = {
 /**
  * The pull requests of a thread as the panel lists them. `picked` is the
  * number that the owner opened with a click; it wins while it is open.
- * A closed pull request that was not merged leaves the list.
+ * `turnRuns` says whether a turn of the thread runs now. A closed pull
+ * request that was not merged leaves the list.
  */
 export function pullRequestPanel(
   prs: readonly PullRequestView[],
-  picked: number | null = null,
+  { picked = null, turnRuns }: { picked?: number | null; turnRuns: boolean },
 ): PullRequestPanel {
-  const open = prs.filter((pr) => pr.state === "open")
-  const merged = prs.filter((pr) => pr.state === "merged")
-  const states = open.map(pullRequestPanelState)
-  let card: PullRequestView | null =
-    picked === null ? null : (open.find((pr) => pr.number === picked) ?? null)
+  const items = (state: PullRequestView["state"]) =>
+    prs
+      .filter((pr) => pr.state === state)
+      .map((pr) => ({ pr, state: pullRequestPanelState(pr, turnRuns) }))
+  const open = items("open")
+  const merged = items("merged")
+  let card: PullRequestItem | null =
+    picked === null
+      ? null
+      : (open.find((item) => item.pr.number === picked) ?? null)
   for (const state of PICK_ORDER) {
     if (card !== null) break
-    card = open.find((_, index) => states[index] === state) ?? null
+    card = open.find((item) => item.state === state) ?? null
   }
   const count = (...which: PullRequestPanelState[]) =>
-    states.filter((state) => which.includes(state)).length
+    open.filter((item) => which.includes(item.state)).length
   return {
     count: open.length + merged.length,
     failing: count("waits-on-you", "agent-fixing"),
     checking: count("running"),
     ready: count("ready"),
     open: card,
-    rows: open.filter((pr) => pr !== card),
+    items: open,
     merged,
     mergedOpen: open.length === 0,
   }
 }
 
-/** "1 failing · 1 checking · 1 ready", the sum at the end of the head. */
-export function pullRequestSum(panel: PullRequestPanel): string {
-  return [
-    panel.failing > 0 ? `${panel.failing} failing` : "",
-    panel.checking > 0 ? `${panel.checking} checking` : "",
-    panel.ready > 0 ? `${panel.ready} ready` : "",
-  ]
-    .filter((part) => part !== "")
-    .join(" · ")
+/** The color of a part of a line: a failed, a passed or a running thing. */
+export type Tone = "fail" | "pass" | "live" | null
+
+/** A part of a line with its color. */
+export type TonedPart = { text: string; tone: Tone }
+
+/** The sum at the end of the head: "1 failing", "1 checking", "1 ready". */
+export function pullRequestSum(panel: PullRequestPanel): TonedPart[] {
+  const parts: TonedPart[] = []
+  if (panel.failing > 0) {
+    parts.push({ text: `${panel.failing} failing`, tone: "fail" })
+  }
+  if (panel.checking > 0) {
+    parts.push({ text: `${panel.checking} checking`, tone: null })
+  }
+  if (panel.ready > 0) parts.push({ text: `${panel.ready} ready`, tone: null })
+  return parts
 }
 
 /**
- * The line that sums the checks of a pull request: "e2e failed · 3 of 4
- * pass", "3 of 4 pass · e2e runs", "All 4 checks pass", or null with no
- * check.
+ * The line that sums the checks of a pull request, in parts with a color:
+ * "e2e failed" and "3 of 4 pass", "3 of 4 pass" and "e2e runs", "All 4
+ * checks pass", or null with no check. The panel joins the parts with " · ".
  */
-export function checkLine(pr: PullRequestView): string | null {
+export function checkLine(pr: PullRequestView): TonedPart[] | null {
   const { checks } = pr
   if (checks.length === 0) return null
   const passed = checks.filter((check) => check.state === "passed").length
   const failed = checks.find((check) => check.state === "failed")
   const running = checks.find((check) => check.state === "running")
-  const of = `${passed} of ${checks.length} pass`
-  if (failed !== undefined) return `${failed.name} failed · ${of}`
-  if (running !== undefined) return `${of} · ${running.name} runs`
-  return checks.length === 1
-    ? "The check passes"
-    : `All ${checks.length} checks pass`
+  const of: TonedPart = {
+    text: `${passed} of ${checks.length} pass`,
+    tone: null,
+  }
+  if (failed !== undefined) {
+    return [{ text: `${failed.name} failed`, tone: "fail" }, of]
+  }
+  if (running !== undefined) {
+    return [of, { text: `${running.name} runs`, tone: null }]
+  }
+  return [
+    {
+      text:
+        checks.length === 1
+          ? "The check passes"
+          : `All ${checks.length} checks pass`,
+      tone: "pass",
+    },
+  ]
 }
 
 /**
- * The owner box of the open card (spec 5.7), from who fixes a failed check.
- * Null for a pull request with no failed check.
+ * The owner box of the open card (spec 5.7), from its state. Null for a
+ * pull request with no failed check.
  */
 export function fixBox(
   pr: PullRequestView,
+  state: PullRequestPanelState,
 ): { who: "agent" | "you"; lead: string; text: string } | null {
-  const state = pullRequestPanelState(pr)
   if (state === "agent-fixing") {
     const of = pr.triesLimit === null ? "" : ` of ${pr.triesLimit}`
     const tries = pr.tries > 0 ? ` Try ${pr.tries}${of}.` : ""
@@ -253,21 +295,20 @@ function isStepUsage(event: { type: string }): event is StepUsageEvent {
 /**
  * What the thread spent: the sum of `cost.queryCostUsd` over the thread,
  * and its count of steps. `totalCostUsd` is a running total of a session,
- * so a sum of it would count each cost again (spec 5.7). A step of a
- * subagent does not count as a step of the thread.
+ * so a sum of it would count each cost again (spec 5.7). The steps are
+ * the steps that the turns show, so Spent says what the folds say: a step
+ * of a subagent and the answer do not count.
  */
-export function threadSpent(entries: readonly PanelEntry[]): {
-  usd: number
-  steps: number
-} {
+export function threadSpent(
+  entries: readonly PanelEntry[],
+  turns: readonly { steps: readonly unknown[] }[],
+): { usd: number; steps: number } {
   let usd = 0
-  let steps = 0
   for (const { event } of entries) {
     if (isCost(event)) usd += event.queryCostUsd
-    else if (isStepStart(event) && event.parentToolUseId === undefined) {
-      steps += 1
-    }
   }
+  let steps = 0
+  for (const turn of turns) steps += turn.steps.length
   return { usd, steps }
 }
 
@@ -349,8 +390,8 @@ export function contextUse(
 /** "412k", "1M", "950": a count of tokens, short. */
 export function formatTokens(tokens: number): string {
   if (tokens >= 999_500) {
-    const m = tokens / 1_000_000
-    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`
+    // 999 500 rounds to "1M", not "1.0M".
+    return `${Number((tokens / 1_000_000).toFixed(1))}M`
   }
   if (tokens >= 1000) return `${Math.round(tokens / 1000)}k`
   return String(tokens)
