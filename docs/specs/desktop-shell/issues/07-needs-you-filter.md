@@ -17,7 +17,7 @@ Wave 6. Spec: [the desktop shell](../spec.md), sections 5.10 and 5.23.
 
 ## Why
 
-The owner's main job in the app is to answer what blocks an agent. The filter puts those threads in one place, with the answer one click away. A stream for each of many rows would use up the 6 connections that a browser opens to one origin over HTTP/1.1, so the streams have a cap. The cap counts the stream of the open thread, so the list stream keeps the sixth connection (spec section 2).
+The owner's main job in the app is to answer what blocks an agent. The filter puts those threads in one place, with the answer one click away. A stream for each of many rows would use up the 6 connections that a browser opens to one origin over HTTP/1.1, so the streams have a cap. The cap counts the stream of the open thread. Over HTTP/1.1, 5 thread streams and the list stream use all 6 connections, so a hub must serve HTTP/2 (spec section 8).
 
 ## Acceptance check
 

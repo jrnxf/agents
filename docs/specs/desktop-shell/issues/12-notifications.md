@@ -12,6 +12,7 @@ Wave 3. Spec: [the desktop shell](../spec.md), sections 5.1 and 5.18. The owner'
 6. One alert for each change. A reconnect that replays the summaries does not alert again.
 7. The window is hidden, not closed, when the owner closes it (issue 01). So alerts and the badge go on with no window in view.
 8. The fake runner of issue 02 takes a script of summaries from the test. It writes each one on `GET /v1/threads/events`, and replays the last set after a restart. So a test can move a thread into `waiting`. Issue 07 reuses the script.
+9. The main process listens for the `failed` event of each `Notification` and logs it. Since Electron 42, an unsigned app gets `failed` and shows no alert (spec section 2).
 
 ## Why
 
@@ -24,6 +25,7 @@ The owner leaves the app while agents work. An alert brings them back when a thr
 - With the window closed, a thread that starts to need you still shows one alert, and the badge counts it.
 - A restart of the fake runner that replays the same summaries shows no new alert.
 - The Dock badge reads the needs-you count of the shared core (issue 04), and clears at 0. A unit test of the main process reads `app.dock.getBadge()`. The unit test mocks the `electron` module, as issue 01 does, and runs on Linux. Record the macOS check on a Mac in the pull request.
+- On a Mac, record in the pull request whether an alert shows from the dev build (`bun run desktop`), and whether the main process logs `failed`. Issue 14 records the same for the unsigned package.
 - `bun preflight` passes.
 
 ## Tests

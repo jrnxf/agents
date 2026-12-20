@@ -20,6 +20,7 @@ The UI build needs a package to test the bundled runner, the start at login and 
 - The `Info.plist` of the `.app` lists the link scheme.
 - With the fake feed in the ready state, the foot row and the app menu show "Restart to update".
 - A restart to update with the fake feed leaves the fake runner running. Its log shows no closed stream other than the window's own.
+- On a Mac, the unsigned `.app` raises an alert of issue 12. Record in the pull request whether it shows, and whether the main process logs `failed` (spec section 2). If it does not show, the Mac alerts wait on the signature (spec section 8).
 - The size of the `.app` is in the pull request. Decision 0010 lists the size as not verified.
 - No CI job on a macOS runner is added.
 - `bun preflight` passes.
@@ -31,4 +32,4 @@ The UI build needs a package to test the bundled runner, the start at login and 
 
 ## Dependencies
 
-Issues 01 and 05. The update row sits in the foot of the sidebar of issue 05.
+Issues 01, 05 and 12 (the alert check). The update row sits in the foot of the sidebar of issue 05.

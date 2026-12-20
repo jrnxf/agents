@@ -34,6 +34,7 @@ The runner spec gives the screens of the keep-awake, "resume a cut turn" and the
 - With no host runner that speaks the protocol, neither setting offers "Host".
 - With the fake of `runner/launchd/` of issue 15, "Stop the runner" calls `stop()` once, and the row then shows "Start the runner". "Remove the runner" calls `uninstall()` only after the confirm. A fake update that waits shows "Update now", and a click calls `updateRunnerNow()` once.
 - A default mode set for a repository goes with the next `thread.create` of that repository. With no driver list, `thread.create` carries the provider's default mode by name.
+- After the switch "Open the app at login" turns on, `app.getLoginItemSettings().openAtLogin` reads `true`. Record in the pull request the result from the unsigned package of issue 14, as issue 15 does for the install. When the app is not signed, the call "may silently fail" (spec section 2). If it fails, the switch waits on the signature (spec section 8).
 - A change of the theme to Dark changes the window and the menus of issue 11 at once.
 - A shortcut set to a key opens the window on a new thread from another app. Clearing it frees the key.
 - A shortcut set to a key that a test helper holds shows "This key is in use by another app." and stays off.
