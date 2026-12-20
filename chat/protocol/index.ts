@@ -1,10 +1,13 @@
 // The chat protocol: the events of a run, the rules of the stream (spec
 // 5.4), the commands that change a thread with their receipts, the mailbox
-// of the hub, and the log of a thread with its entries. Plain types, a few
+// of the hub, the log of a thread with its entries, and the frames of the
+// line of a runner with the rules of the copy. Plain types, a few
 // pure functions, and the run-time schemas. The only import from outside
 // `chat/` is `zod`, a peer dependency, for the schemas.
 export * from "./commands"
+export * from "./copy"
 export * from "./events"
+export * from "./line"
 export * from "./mailbox"
 export * from "./schema"
 export * from "./session"
