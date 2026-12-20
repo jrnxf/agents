@@ -22,7 +22,7 @@ The owner leaves the app while agents work. An alert brings them back when a thr
 - With the window in front on that thread, no alert shows.
 - With the window closed, a thread that starts to need you still shows one alert, and the badge counts it.
 - A restart of the fake runner that replays the same summaries shows no new alert.
-- The Dock badge reads the needs-you count of the shared core (issue 04), and clears at 0. A unit test of the main process reads `app.dock.getBadge()`. The unit test mocks the `electron` module, as issue 15 does, and runs on Linux. Record the macOS check on a Mac in the pull request.
+- The Dock badge reads the needs-you count of the shared core (issue 04), and clears at 0. A unit test of the main process reads `app.dock.getBadge()`. The unit test mocks the `electron` module, as issue 01 does, and runs on Linux. Record the macOS check on a Mac in the pull request.
 - `bun preflight` passes.
 
 ## Tests

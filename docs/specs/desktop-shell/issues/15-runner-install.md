@@ -30,7 +30,7 @@ The owner decided that the runner starts at login (runner spec section 6, item 2
 - A package with a newer runner, while a turn of the fake driver runs, shows "A runner update waits for the running turns to end." The runner restarts only after the turn ends. In a second run, "Update now" restarts it at once.
 - A package with the same runner restarts nothing.
 - "Show in Finder" shows the log file of the runner.
-- The tests of the main process run on Linux, with a fake of the functions of `runner/launchd/` and the fake runner of issue 02. Record the macOS version of the checks on a Mac in the pull request. No CI job on a macOS runner is added.
+- The tests of the main process run on Linux, with the `electron` mock of issue 01, a fake of the functions of `runner/launchd/` and the fake runner of issue 02. Record the macOS version of the checks on a Mac in the pull request. No CI job on a macOS runner is added.
 - `bun preflight` passes.
 
 ## Tests

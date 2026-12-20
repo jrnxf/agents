@@ -9,12 +9,12 @@ Wave 4. Spec: [the desktop shell](../spec.md), sections 5.4, 5.7, 5.15 and 5.20.
 3. The top row: the title "Threads", and the buttons "Show the full list" and "Hide the sidebar". The thin top row has no count line. Issue 06 builds it in the full list.
 4. The search row with `⌘K`, and the "New thread" icon button.
 5. The "Needs you" row with its count badge. The filter itself is issue 07.
-6. The groups by repository: the mark, the name, the count, and a fold. The fold state is local and kept per device.
-7. The thin row: line 1 with the place ("Mac" or "Host"), the provider and model, and the status of section 5.9. Line 2 with the title and the child count. The selected row has the `--sidebar-accent` background and a title of weight 500.
+6. The groups by repository: the mark, the name, the count, and a fold. The fold state is local and kept per device. The mark comes from the host API with a hub (spec section 5.3, item 7). With no hub, the mark component sends no request to `/api/repository-marks`, and shows the two letters and the hue of `markLetters` and `markHue`.
+7. The thin row: line 1 with the place ("Mac" or "Host"), the provider and model, and the status of section 5.9. Line 2 with the title and the child count. A summary with no title shows "New thread" (spec section 5.7). The selected row has the `--sidebar-accent` background and a title of weight 500.
 8. The foot: the "Workspace" row. Issue 09 puts the quota at its right, in the same row.
 9. The Graphite tokens of section 5.20 on `:root`, `--sidebar-accent` among them, with the dark values under the class `dark` that `web/src/lib/theme.ts` toggles today.
 10. Skeleton rows in the shape of thin rows while the list loads. No "Loading..." text.
-11. The gap fields of section 5.24, added to the fixture summaries of the fake source of the thread screens (its issues 01 and 05). Those issues add the paths, not the gap fields. The last `result` with the `run.cancel` of its turn is one of them, so the checks of issues 04 and 07 can feed each case of the owner label.
+11. The gap fields of section 5.24, added to the fixture summaries of the fake source of the thread screens (its issues 01 and 05). Those issues add the paths, not the gap fields. The last `result` with the `run.cancel` and the last card answer of its turn is one of them, so the checks of issues 04 and 07 can feed each case of the owner label.
 12. The routes of the table of section 5.15: `/overview` goes to `/agents`, and `/machine` goes to `/machines`. The new routes `/agents`, `/machines` and `/repositories` exist, with an empty screen until issue 09.
 
 ## Why
@@ -24,6 +24,8 @@ The sidebar is the first thing the owner sees. The owner's mocks replace the two
 ## Acceptance check
 
 - The fake source of the thread screens (its issues 01 and 05) serves fixture summaries with the gap fields of spec section 5.24. A `chrome-devtools-axi` screenshot of it at 1512 × 945, in light and in dark, matches the thin sidebar of the owner's mocks. The screenshot shows the top row, the search row, the "Needs you" row, two repository groups and the foot.
+- A fixture summary with no title shows "New thread" on line 2.
+- With no hub, each group header shows the two letters of its mark, and the network log of the window holds no request to `/api/repository-marks`.
 - The selected row shows the `--sidebar-accent` background and a title of weight 500, with no outline.
 - The browser build at `/`, served by the fake service, lists the host threads of today in their repository groups. It shows no runner banner and no "Mac" row.
 - An archived thread and a thread in the state `ended` do not show.

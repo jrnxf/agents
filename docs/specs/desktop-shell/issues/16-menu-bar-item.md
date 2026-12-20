@@ -20,7 +20,7 @@ The owner picked a setting with the Dock, the menu bar, or both. ChatGPT offers 
 - A fresh profile shows the Dock icon and no menu bar item.
 - A unit test of the main process sets each value. It spies on `app.setActivationPolicy`, because Electron has no getter for the policy, and it reads whether a `Tray` exists: Dock gives `regular` and no `Tray`, Menu bar gives `accessory` and a `Tray`, Both gives `regular` and a `Tray`.
 - With the fake runner and 3 threads that need you, `tray.getTitle()` reads "3". At 0 it reads "".
-- The unit tests of this issue mock the `electron` module, as issue 15 does, and run on Linux. Record the macOS check on a Mac in the pull request.
+- The unit tests of this issue mock the `electron` module, as issue 01 does, and run on Linux. Record the macOS check on a Mac in the pull request.
 - The `Tray` menu that the main process builds lists New thread, the 3 threads, "Show the window" and "Quit". A test calls the click of a thread item, and `chrome-devtools-axi` reads the URL of that thread in the window.
 - With Menu bar, after the window closes, a call of the "Show the window" item of the `Tray` menu shows the window again. The `Tray` sets no `click` handler that shows the window.
 - The value survives a restart of the app.
