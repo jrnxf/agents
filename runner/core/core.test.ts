@@ -40,6 +40,7 @@ import type {
 
 import type { ApprovalAsk, Driver, DriverSink } from "../queue/types"
 import type { MakeDriver } from "../thread/host"
+import type { ListFrame } from "./list"
 
 const done: ResultEvent = {
   ...stoppedResult,
@@ -803,6 +804,16 @@ describe("the runner core", () => {
     const runner = h.start()
     await runner.ready
     await driver(h).held()
+    // The list shows the failure of the delete, and never a `gone`.
+    const list = runner.followThreads(null)
+    const frames: ListFrame[] = []
+    void (async () => {
+      for await (const frame of list.frames) frames.push(frame)
+    })()
+    await waitFor(
+      () => frames.some((f) => f.type === "live"),
+      "the list is live",
+    )
     const command: Command = {
       id: crypto.randomUUID(),
       thread: h.thread,
@@ -820,6 +831,12 @@ describe("the runner core", () => {
       "resume",
       "stop",
     ])
+    const after = frames.slice(frames.findIndex((f) => f.type === "live") + 1)
+    expect(after.some((f) => f.type === "gone")).toBe(false)
+    expect(
+      after.some((f) => f.type === "thread" && f.summary.state === "failed"),
+    ).toBe(true)
+    list.close()
   })
 
   test("a failed restart check lets a new turn start", async () => {

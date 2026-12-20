@@ -1,0 +1,347 @@
+// The server of the runner on a Unix socket (runner issue 08, runner spec
+// 5.7). The app on the same Mac reads and steers threads through it. The
+// file mode of the socket is the check of the owner: the socket has mode
+// 0600 in a folder of mode 0700, so only the processes of the owner reach
+// it. It serves the paths of protocol 5.11 that a runner serves today.
+import {
+  commandSchema,
+  formatCursor,
+  parseCursor,
+  PROTOCOL_VERSION,
+  readRequestVersion,
+  refuseUnknownCommand,
+  type SourceInfo,
+} from "@jrnxf/agents/chat/protocol"
+import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
+import { join } from "node:path"
+
+import { HostStopped, type Runner } from "../core/core"
+
+import type { ListFrame } from "../core/list"
+import type { StreamFrame } from "../thread/follow"
+
+/** The name of the socket file in the data folder (issue 08, pick 1). */
+export const SOCKET_FILE = "runner.sock"
+
+/**
+ * The longest socket path that the app can reach, in bytes. macOS gives a
+ * socket path at most 104 bytes (`sun_path[104]`) with its last byte for
+ * the end, and Node refuses a longer one.
+ */
+export const MAX_SOCKET_PATH_BYTES = 103
+
+export type ServerOptions = {
+  /** The data folder of the runner. The core opened its store there first. */
+  folder: string
+  core: Runner
+  /** The name of the runner: the computer name of the Mac. */
+  name: string
+}
+
+export type RunnerServer = {
+  /** The path of the socket. */
+  readonly path: string
+  /**
+   * Stops the server at once: it ends each open stream and resets each
+   * request that a handler still serves. It leaves the core running.
+   */
+  stop(): Promise<void>
+}
+
+/** The socket cannot start. The message names the path and why. */
+export class SocketError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "SocketError"
+  }
+}
+
+/**
+ * Makes the data folder private: it must belong to the user who runs the
+ * runner, and a wider mode becomes 0700. The runner calls it before the
+ * store opens there, and the server again before it binds the socket.
+ */
+export function guardFolder(folder: string) {
+  const stat = statSync(folder)
+  if (!stat.isDirectory()) {
+    throw new SocketError(`The data folder ${folder} is not a folder.`)
+  }
+  const uid = process.getuid?.()
+  if (uid !== undefined && stat.uid !== uid) {
+    throw new SocketError(
+      `The data folder ${folder} belongs to another user. Give it to this user before you start the runner.`,
+    )
+  }
+  if ((stat.mode & 0o777) !== 0o700) chmodSync(folder, 0o700)
+}
+
+/**
+ * Removes a socket that a runner left behind. The store lock proves that no
+ * runner serves it. Any other kind of file stops the start, and stays.
+ */
+function clearPath(path: string) {
+  let stat
+  try {
+    stat = lstatSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return
+    throw error
+  }
+  if (!stat.isSocket()) {
+    throw new SocketError(
+      `${path} is not a socket. Move it away before you start the runner.`,
+    )
+  }
+  unlinkSync(path)
+}
+
+/** One SSE message. */
+function sse(name: string, data: unknown, id?: string): string {
+  const line = id === undefined ? "" : `id: ${id}\n`
+  return `event: ${name}\n${line}data: ${JSON.stringify(data)}\n\n`
+}
+
+/** The SSE message of a frame of the stream of a thread, or null at its end. */
+function threadMessage(frame: StreamFrame): string | null {
+  switch (frame.type) {
+    case "entry": {
+      const { entry } = frame
+      // The event, with its `seq`, its time in the log and its turn, as
+      // protocol 5.4 gives an entry frame. `id:` is its cursor. `turnId`,
+      // not `turn`: a `step.start` has a `turn` of its own.
+      return sse(
+        entry.event.type,
+        {
+          ...entry.event,
+          seq: entry.seq,
+          loggedAt: entry.at,
+          ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
+        },
+        formatCursor(frame.cursor),
+      )
+    }
+    case "state":
+      return sse("session", { ...frame.state, type: "session" })
+    case "delta":
+      return sse(frame.delta.type, frame.delta)
+    case "live":
+      return sse("live", { type: "live" })
+    case "reset":
+      return sse("reset", { type: "reset" })
+    case "gone":
+      return null
+  }
+}
+
+function listMessage(frame: ListFrame): string {
+  switch (frame.type) {
+    case "thread":
+      return sse(
+        "thread",
+        { type: "thread", summary: frame.summary },
+        frame.cursor,
+      )
+    case "gone":
+      return sse(
+        "thread.gone",
+        { type: "thread.gone", thread: frame.thread },
+        frame.cursor,
+      )
+    case "live":
+      return sse("live", { type: "live" })
+    case "reset":
+      return sse("reset", { type: "reset" })
+  }
+}
+
+/**
+ * An SSE answer from frames. `first` goes before the frames. A reader that
+ * leaves closes the source, through the signal of the request and the
+ * cancel of the body.
+ */
+function stream<F>(
+  request: Request,
+  source: { frames: AsyncIterable<F>; close(): void },
+  message: (frame: F) => string | null,
+  first = "",
+): Response {
+  const encoder = new TextEncoder()
+  const frames = source.frames[Symbol.asyncIterator]()
+  // The abort, the cancel and the end of the frames each close it, once.
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    source.close()
+  }
+  request.signal.addEventListener("abort", close, { once: true })
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (first !== "") controller.enqueue(encoder.encode(first))
+    },
+    async pull(controller) {
+      const next = await frames.next()
+      const text = next.done === true ? null : message(next.value)
+      if (text === null) {
+        close()
+        controller.close()
+        return
+      }
+      controller.enqueue(encoder.encode(text))
+    },
+    cancel: close,
+  })
+  return new Response(body, {
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+    },
+  })
+}
+
+function problem(status: number, code: string, message: string): Response {
+  return Response.json({ code, message }, { status })
+}
+
+/** The cursor of a stream: `after=`, else the `Last-Event-ID` header. */
+function cursorOf(request: Request, url: URL): string | null {
+  return url.searchParams.get("after") ?? request.headers.get("last-event-id")
+}
+
+const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
+
+export function startServer(options: ServerOptions): RunnerServer {
+  const { folder, core } = options
+  const path = join(folder, SOCKET_FILE)
+  if (Buffer.byteLength(path) > MAX_SOCKET_PATH_BYTES) {
+    throw new SocketError(
+      `The socket path ${path} is ${Buffer.byteLength(path)} bytes. The app reaches a path of at most ${MAX_SOCKET_PATH_BYTES} bytes, so pick a shorter data folder.`,
+    )
+  }
+  guardFolder(folder)
+  clearPath(path)
+
+  const info: SourceInfo = {
+    kind: "runner",
+    id: core.id,
+    name: options.name,
+    versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+  }
+
+  async function command(request: Request, thread: string) {
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return problem(400, "body_invalid", "The body is not JSON.")
+    }
+    const head =
+      typeof body === "object" && body !== null && "thread" in body
+        ? body.thread
+        : undefined
+    if (head !== thread) {
+      return problem(
+        400,
+        "thread_mismatch",
+        "The thread of the body is not the thread of the path.",
+      )
+    }
+    const unknown = refuseUnknownCommand(body)
+    if (unknown !== null) return Response.json(unknown)
+    const parsed = commandSchema.safeParse(body)
+    if (!parsed.success) {
+      return problem(400, "command_invalid", parsed.error.message)
+    }
+    try {
+      return Response.json(await core.command(parsed.data))
+    } catch (error) {
+      if (error instanceof HostStopped) {
+        return problem(503, "host_stopped", error.message)
+      }
+      return problem(
+        500,
+        "runner_failed",
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+
+  function events(request: Request, url: URL, thread: string) {
+    const text = cursorOf(request, url)
+    const cursor = text === null ? null : parseCursor(text)
+    if (text !== null && cursor === null) {
+      return problem(
+        400,
+        "cursor_invalid",
+        "The cursor is not one of this runner.",
+      )
+    }
+    const source = core.follow(thread, cursor)
+    if (source === null) {
+      return problem(404, "thread_unknown", "This runner holds no such thread.")
+    }
+    const clock = sse("clock", { type: "clock", now: Date.now() })
+    return stream(request, source, threadMessage, clock)
+  }
+
+  async function handle(request: Request): Promise<Response> {
+    const url = new URL(request.url)
+    const method = request.method
+    // The app reads the versions here, so this path takes any version.
+    if (url.pathname === "/v1/info" && method === "GET") {
+      return Response.json(info)
+    }
+    if (!url.pathname.startsWith("/v1/")) {
+      return problem(404, "path_unknown", "No such path.")
+    }
+    const version = readRequestVersion(request.headers)
+    if (!version.ok) {
+      return problem(400, `version_${version.update}`, version.message)
+    }
+    if (url.pathname === "/v1/threads" && method === "GET") {
+      return Response.json({ threads: core.threads(), next: null })
+    }
+    if (url.pathname === "/v1/threads/events" && method === "GET") {
+      const source = core.followThreads(cursorOf(request, url))
+      return stream(request, source, listMessage)
+    }
+    const match = THREAD_PATH.exec(url.pathname)
+    if (match !== null) {
+      let thread: string
+      try {
+        thread = decodeURIComponent(match[1] ?? "")
+      } catch {
+        // A bad escape such as `%E0`.
+        return problem(404, "path_unknown", "No such path.")
+      }
+      if (match[2] === "events" && method === "GET") {
+        return events(request, url, thread)
+      }
+      if (match[2] === "commands" && method === "POST") {
+        return command(request, thread)
+      }
+    }
+    return problem(404, "path_unknown", "No such path.")
+  }
+
+  // `idleTimeout: 0`: the idle timer would close a quiet stream after about
+  // 10s, and a per-request timeout does nothing on a Unix socket (issue 08,
+  // facts). Only the processes of the owner reach the socket. The types of
+  // Bun 1.4 give `idleTimeout` only to a server on a port, but a Unix
+  // server takes it too (the quiet stream test proves it).
+  const idle = { idleTimeout: 0 } as object
+  const server = Bun.serve({ unix: path, fetch: handle, ...idle })
+  // Bun binds the socket with mode 0755. The folder of mode 0700 guards the
+  // window until this call, which runs before the first request.
+  try {
+    chmodSync(path, 0o600)
+  } catch (error) {
+    void server.stop(true)
+    throw error
+  }
+
+  return {
+    path,
+    stop: () => server.stop(true),
+  }
+}

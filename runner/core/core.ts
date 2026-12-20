@@ -11,6 +11,7 @@ import {
   type ThreadHost,
 } from "../thread/host"
 import { makeSystemProcesses, type ProcessTable } from "../thread/process"
+import { makeThreadList, type ListFollow } from "./list"
 
 // The runner core (runner issue 06, item 3). It opens the store, makes a
 // thread host for each thread, and runs the restart rule on each one before
@@ -22,6 +23,7 @@ import type {
   Receipt,
   ThreadPlace,
   ThreadState,
+  ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 
 import type { Driver } from "../queue/types"
@@ -45,6 +47,8 @@ export type RunnerOptions = {
 }
 
 export type Runner = {
+  /** The id of the runner, from the store (runner spec 5.2). */
+  readonly id: string
   /** Resolves when the restart rule has decided for each thread. */
   readonly ready: Promise<void>
   /** Does one command of a thread, after the restart rule of that thread. */
@@ -53,6 +57,10 @@ export type Runner = {
   state(thread: string): ThreadState | null
   /** The source of the stream of a thread, or null. */
   follow(thread: string, cursor: LogCursor | null): Follow | null
+  /** The summary of each thread (protocol 5.8), the newest first. */
+  threads(): ThreadSummary[]
+  /** The summaries after a cursor of the list, then each change. */
+  followThreads(cursor: string | null): ListFollow
   /** Stops each thread host, the keep-awake and the store. It writes nothing. */
   stop(): void
 }
@@ -89,7 +97,48 @@ export function startRunner(options: RunnerOptions): Runner {
    * the next start of the runner.
    */
   const hosts = new Map<string, ThreadHost>()
+  const id = store.runnerId()
+  const list = makeThreadList()
   let stopped = false
+
+  /**
+   * The summary of a thread now. A host that stopped shows as `failed`
+   * until a new host takes the thread. Null before `thread.start` is in
+   * the log, and while a delete stops the host: the list gives `gone` next.
+   */
+  function summaryOf(host: ThreadHost): ThreadSummary | null {
+    if (host.deleting) return null
+    const facts = host.facts()
+    if (facts.seq === 0) return null
+    const state = host.closed ? "failed" : host.state().state
+    return {
+      id: host.thread,
+      runner: id,
+      ...(facts.title === undefined ? {} : { title: facts.title }),
+      state,
+      needsYou: state === "waiting" || state === "failed",
+      place: facts.place,
+      provider: facts.provider,
+      model: facts.model,
+      ...(facts.parent === undefined ? {} : { parent: facts.parent }),
+      firstAt: facts.firstAt,
+      lastAt: facts.lastAt,
+      seq: facts.seq,
+      archived: facts.archived,
+    }
+  }
+
+  /** Puts the summary of a thread in the list, or takes it out. */
+  function show(thread: string) {
+    if (stopped) return
+    const host = hosts.get(thread)
+    if (host === undefined) {
+      list.set(thread, null)
+      return
+    }
+    const summary = summaryOf(host)
+    if (summary !== null) list.set(thread, summary)
+  }
 
   function countTurns() {
     let turns = 0
@@ -100,14 +149,18 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   function makeHost(thread: string): ThreadHost {
-    return makeThreadHost({
+    const host = makeThreadHost({
       store,
       thread,
       makeDriver: (input) => options.makeDriver({ ...input, records }),
       processes,
-      onChange: countTurns,
+      onChange() {
+        countTurns()
+        if (hosts.get(thread) === host) show(thread)
+      },
       onFail({ stopped: agentStopped, recovering, resume }) {
         countTurns()
+        if (hosts.get(thread) === host) show(thread)
         // A failed step starts the thread again from the store, as after a
         // crash, once the agent of the failed host stopped. A failed create
         // left no thread to start. A failure inside the restart check
@@ -120,18 +173,23 @@ export function startRunner(options: RunnerOptions): Runner {
         })
       },
     })
+    return host
   }
 
   /** Makes the host of a thread in the store, and runs the restart rule. */
   function open(thread: string, { resume = true } = {}): Promise<void> {
     const host = makeHost(thread)
     hosts.set(thread, host)
+    show(thread)
     const place = store.threads().find((row) => row.id === thread)?.place ?? {}
     // The rule is the first job of the lane: a command waits behind it.
-    return host.recover({ resumeCutTurn: resume && resumeCutTurn(place) }).then(
-      () => countTurns(),
-      () => countTurns(),
-    )
+    const settle = () => {
+      countTurns()
+      if (hosts.get(thread) === host) show(thread)
+    }
+    return host
+      .recover({ resumeCutTurn: resume && resumeCutTurn(place) })
+      .then(settle, settle)
   }
 
   /**
@@ -165,6 +223,7 @@ export function startRunner(options: RunnerOptions): Runner {
       if (command.type === "thread.delete" && receipt.state === "accepted") {
         hosts.delete(thread)
         countTurns()
+        show(thread)
       }
       return receipt
     }
@@ -189,8 +248,11 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   return {
+    id,
     ready,
     command,
+    threads: () => list.summaries(),
+    followThreads: (cursor) => list.follow(cursor),
     state: (thread) => {
       const host = hosts.get(thread)
       return host === undefined || host.closed ? null : host.state()

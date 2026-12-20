@@ -88,3 +88,22 @@ The owner answered the three open questions of this issue, so the builder builds
 1. **The id and the name of the runner.** The owner's answer, 2026-12-20: a UUID that the runner makes at its first start, kept in a new table `runner` of the store, as step 2 of its schema (spec section 5.2). The name is the computer name of the Mac (`scutil --get ComputerName`), read at each start. A change of the id after a pairing breaks the pairing. An owner who deletes `store.db` to start fresh also gets a new id, so the pairing breaks then too.
 2. **The schema of a thread summary.** The owner's answer, 2026-12-20: `threadSummarySchema` in `chat/protocol`, with the fields of protocol section 5.8, in a protocol change of its own before the two list paths (protocol section 6, item 7). A field is additive (protocol rule 7). A wrong field is not.
 3. **How an app sends its version.** The owner's answer, 2026-12-20: a header `Protocol-Version: <n>` (protocol section 5.10 and section 6, item 8). The SSE stream and a `fetch` both take a header, and `EventSource` does not need it here (no browser reaches the socket). A request with no header counts as version 1. `readRequestVersion` and `PROTOCOL_VERSION_HEADER` in `chat/protocol/version.ts` read it, so the hub reads the same header with the same words.
+
+## Built
+
+Built on 2026-12-20. Each item of "What" is in `runner/server/server.ts`, `runner/core/list.ts` and `runner/main.ts`, and the eight tests, the acceptance check and a test of the list paths are in `runner/server/server.test.ts`.
+
+- [x] Item 1: `startServer({ folder, core, name })` serves a core on `runner.sock` in its folder.
+- [x] Item 2: the start steps in their order. `main.ts` makes the data folder with mode `0700` and sets `0700` on a wider folder that exists, before the core opens the store. A socket path of 104 bytes or more stops the start.
+- [x] Item 3: `GET /v1/info`, `GET /v1/threads/:thread/events`, `POST /v1/threads/:thread/commands`, `GET /v1/threads` and `GET /v1/threads/events`. `follow` gives a `live` frame after the replay. The thread host gives the facts of its summary (`facts()`), and the core keeps the list (`threads()`, `followThreads()`).
+- [x] Item 4: each path but `GET /v1/info` reads `Protocol-Version` with `readRequestVersion`. `GET /v1/info` takes any version, because the app reads the versions there.
+- [x] Item 5: `runner/main.ts`, with `AGENTS_RUNNER_DATA` and `AGENTS_RUNNER_FAKE_SCRIPT`.
+
+The shapes that this issue picked are now in the protocol spec:
+
+- The entry frame (protocol 5.4): `event: <event type>`, `id: <cursor>`, and its data is the event with `seq`, `loggedAt` (the `at` of the entry) and `turnId` (the `turn` of the entry).
+- `GET /v1/threads` answers `{ threads, next }` (protocol 5.11), the newest last entry first, all in one page, so `next` is null.
+- The frames of `GET /v1/threads/events` (protocol 5.8). Its cursor is the id of the start of the runner and a count of changes, kept in memory: a reader after a restart of the runner gets `reset` and the whole list. A delete sends only `thread.gone`, with no `failed` summary before it.
+- An error answers `{ code, message }` with the codes of protocol 5.11.
+
+Gaps: `snapshot` (item 3), and the types of Bun 1.4 give `idleTimeout` only to a server on a port, so the server passes it through a cast. Test 5 proves that Bun takes it on a Unix socket.

@@ -117,12 +117,19 @@ export type ThreadHost = {
   turn(): string | null
   /** Adds a reader. It gives back the call that removes it. */
   subscribe(reader: HostReader): () => void
+  /** What the list of threads shows of this thread (protocol 5.8). */
+  facts(): ThreadFacts
   /**
    * Stops the host and the turn of its driver. Later calls throw. It
    * resolves when the turn stopped.
    */
   close(): Promise<void>
   readonly closed: boolean
+  /**
+   * A `thread.delete` stops the host. The thread is not failed, so the list
+   * shows no change of it until `gone`.
+   */
+  readonly deleting: boolean
 }
 
 export type HostOptions = {
@@ -147,6 +154,25 @@ export type HostOptions = {
   onChange?: () => void
 }
 
+/**
+ * The facts of the log of a thread that its summary shows (protocol 5.8).
+ * `seq` is 0 until `thread.start` is in the log.
+ */
+export type ThreadFacts = {
+  title?: string
+  archived: boolean
+  provider: string
+  place: ThreadPlace
+  model: string
+  parent?: string
+  /** The `at` of the first entry, or null for a log with no entry. */
+  firstAt: number | null
+  /** The `at` of the last entry, or null for a log with no entry. */
+  lastAt: number | null
+  /** The last `seq` of the log, or 0. */
+  seq: number
+}
+
 /** The host stopped: after a failed step, a failed restart check, a delete or a close. */
 export class HostStopped extends Error {
   constructor(thread: string) {
@@ -168,6 +194,10 @@ type Facts = {
   place: ThreadPlace
   title?: string
   archived: boolean
+  parent?: string
+  firstAt: number | null
+  lastAt: number | null
+  seq: number
   settings: ThreadSettings
   /** Turns with an entry in the log. */
   turns: Set<string>
@@ -185,6 +215,9 @@ function emptyFacts(): Facts {
     provider: "",
     place: {},
     archived: false,
+    firstAt: null,
+    lastAt: null,
+    seq: 0,
     settings: { model: "", permissionMode: "" },
     turns: new Set(),
     ended: new Set(),
@@ -201,11 +234,15 @@ function observe(facts: Facts, entry: Entry) {
     | UserMessageEvent
   const { turn } = entry
   if (turn !== undefined) facts.turns.add(turn)
+  facts.firstAt ??= entry.at
+  facts.lastAt = entry.at
+  facts.seq = entry.seq
   switch (event.type) {
     case "thread.start":
       facts.provider = event.provider
       facts.place = event.place
       facts.title = event.title
+      facts.parent = event.parent
       facts.settings = {
         model: event.model,
         permissionMode: event.permissionMode,
@@ -273,6 +310,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const kept = new Map<string, KeptCommand>()
   const readers = new Set<HostReader>()
   let closed = false
+  let deleting = false
   let last: Promise<unknown> = Promise.resolve()
   let batch: SinkItem[] | null = null
   /**
@@ -787,11 +825,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       case "thread.delete": {
         // The turn, the kept process group and each wait for an approval
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
+        deleting = true
         await halt({ group: true })
         const receipt: Receipt = { command: command.id, state: "accepted" }
         try {
           store.deleteThread(thread, { command, receipt })
         } catch (error) {
+          deleting = false
           // The rows stay, so the thread opens again from the store, as
           // after a failed commit, and a retry of the delete can run. The
           // owner asked to end the thread, so its cut turn does not resume.
@@ -995,6 +1035,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     create: (command) => serial(() => create(command)),
     state,
     turn: () => queueState.turn,
+    facts: () => ({
+      ...(facts.title === undefined ? {} : { title: facts.title }),
+      archived: facts.archived,
+      provider: facts.provider,
+      place: facts.place,
+      model: facts.settings.model,
+      ...(facts.parent === undefined ? {} : { parent: facts.parent }),
+      firstAt: facts.firstAt,
+      lastAt: facts.lastAt,
+      seq: facts.seq,
+    }),
     subscribe(reader) {
       readers.add(reader)
       return () => readers.delete(reader)
@@ -1004,6 +1055,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     close: () => halt({ group: false }),
     get closed() {
       return closed
+    },
+    get deleting() {
+      return deleting
     },
   }
 }

@@ -124,6 +124,8 @@ So a message from the phone has states that the owner can see, with the fields t
 
 An app reads a thread from a source with one call, as today: `GET /v1/threads/:thread/events`, an SSE stream. The frames are the session frames of today: `clock`, `session`, each entry as an `event` frame with its cursor, `snapshot`, `live`, the deltas, and `reset`.
 
+- An entry frame: `event:` is the type of the event, and `id:` is the cursor of the entry. Its data is the event with three more fields: `seq`, `loggedAt` (the `at` of the entry) and `turnId` (the `turn` of the entry). An entry that belongs to no turn, such as `thread.start` or a `thread.update` sent during a turn, has no `turnId`. The name is not `turn`, because a `step.start` has a `turn` field of its own. A delta frame keeps its field `turn` for the same id. An app names the turn of `turn.cancel` (its field `turn`) with the `turnId` of an entry.
+
 - `after=<cursor>`, or the `Last-Event-ID` header: all entries after the cursor, then live.
 - No cursor: the whole log, then live.
 - `tail=<n>`: the log from the start of the turn that is `n` turns before the last one, then live. The source sends one new frame first, `gap`, with the cursor before the first entry that it sends.
@@ -204,6 +206,12 @@ These rules are pure functions in `chat/protocol`, and one contract test proves 
 ### 5.8 The list of threads
 
 - Each source gives its threads as summaries: `GET /v1/threads`, a page of JSON, and `GET /v1/threads/events`, an SSE stream of the summaries that change, with a cursor of its own.
+- The frames of `GET /v1/threads/events`, each with `event:` the same as the `type` of its data:
+  - `thread`: `{ type, summary }`, with the cursor of the change as `id:`. It gives a new thread or a change of a thread.
+  - `thread.gone`: `{ type, thread }`, with a cursor as `id:`. The owner deleted the thread. A delete sends no other summary of the thread before it.
+  - `live`: `{ type }`, no `id:`. The list after the cursor is complete, and each frame after it is live.
+  - `reset`: `{ type }`, no `id:`. The cursor is not one of this source (for a runner, one of an earlier start). The app drops its list, and the whole list follows.
+- With no cursor, the stream gives each thread, then `live`. With a cursor (`after=` or `Last-Event-ID`), it gives the changes after it, then `live`.
 - A summary holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq` and the archived mark.
 - The hub adds whether the line of the owner is open, and how many commands wait in the mailbox.
 - The schema is `threadSummarySchema` in `chat/protocol/thread.ts` (the owner's decision 7, 2026-12-20). Its fields: `id`, `runner`, `title` (optional), `state` (the state names of section 5.3), `needsYou`, `place`, `provider`, `model`, `parent` (optional), `firstAt` and `lastAt` (the `at` of the first and the last entry, null for a log with no entry), `seq` (0 for a log with no entry) and `archived`. The hub adds `owner` (the same object as in the state of section 5.3, with `open`) and `mailboxWaiting` (the count of the commands that wait in the mailbox). A runner leaves the two out. The `index` frame of section 5.7 carries the same summary.
@@ -249,6 +257,24 @@ Each source serves the same paths. An app has one client code and a base URL for
 | `PUT /v1/threads/:thread/seen` | The seen mark | Yes | Yes |
 | `POST /v1/attachments`, `GET /v1/attachments/:id` | The bytes of a file | Yes | Yes |
 | `GET /v1/runner/line` | The line of a runner | No | Yes |
+
+- `GET /v1/threads` answers `{ threads, next }`. `threads` is the page of summaries, and `next` is the cursor of the next page, or null on the last page. An app reads pages until `next` is null. A runner gives all its threads on one page today.
+- An error answers with a 4xx or 5xx status and the body `{ code, message }`, the shape of `refusalSchema` in `chat/protocol/commands.ts`. `code` is for a program and `message` is a sentence for the owner. The list of codes only grows (rule 7):
+
+  | Code | Status | When |
+  |---|---|---|
+  | `version_app`, `version_server`, `version_header` | 400 | The `Protocol-Version` check of section 5.10 refuses the request |
+  | `path_unknown` | 404 | No such path |
+  | `thread_unknown` | 404 | The source holds no such thread |
+  | `cursor_invalid` | 400 | The cursor is not a cursor of a log |
+  | `body_invalid` | 400 | The body of a command is not JSON |
+  | `thread_mismatch` | 400 | The thread of the body is not the thread of the path |
+  | `command_invalid` | 400 | The body does not pass `commandSchema` |
+  | `host_stopped` | 503 | The thread stopped after a failure. It opens again from the store at once, or at the next start of the runner after a failed restart check. A client sends the command again |
+  | `runner_failed` | 500 | The runner failed to do the command |
+
+- A client reads `code` before it treats a 4xx answer of a stream as "the thread is gone". A version error is a 400 too.
+- A command that the runner refuses is no error: the answer is 200 with a receipt in the state `refused` (section 5.5).
 
 The paths of the host runs of today stay as they are. The sign-in spec says what each request carries.
 
