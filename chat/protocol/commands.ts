@@ -118,7 +118,7 @@ export type Command = z.infer<typeof commandSchema>
 export type CommandType = Command["type"]
 
 /** Why the runner refused a command. */
-export const refusalSchema = z.object({
+export const refusalSchema = z.looseObject({
   /** A code that a program reads. The list only grows (rule 7). */
   code: z.string(),
   /** A sentence for the owner. */
@@ -145,12 +145,12 @@ export const REFUSAL = {
  * command wrote, when it wrote one.
  */
 export const receiptSchema = z.discriminatedUnion("state", [
-  z.object({
+  z.looseObject({
     command: z.uuid(),
     state: z.literal("accepted"),
     seq: z.number().int().positive().optional(),
   }),
-  z.object({
+  z.looseObject({
     command: z.uuid(),
     state: z.literal("refused"),
     reason: refusalSchema,
