@@ -4,14 +4,14 @@ Wave 2. Spec: [the runner](../spec.md), section 5.3.
 
 ## What
 
-1. The sink of spec section 5.3 as a type in `runner/queue/types.ts` or next to it: `event`, `live`, `ended`, `approval` and `saved`. Add `modes` and `resume` to the type of a driver.
+1. The sink of spec section 5.3 as a type in `runner/queue/types.ts` or next to it: `event`, `live`, `ended`, `approval` and `saved`. Add `modes` and `resume(turn, data, note)` to the type of a driver.
 2. A fake driver that plays a script of events, for the tests of the runner.
 3. The Claude driver in `runner/drivers/claude/`, over `@anthropic-ai/claude-agent-sdk`:
    - One `query()` in streaming input mode for each live turn. `steer` pushes a user message with priority `next`. `stop` calls `Query.interrupt()`.
-   - The events come from the event mapper of `platform/runtime/map-events.ts`. Move the mapper to a shared folder only if an import rule needs that.
+   - The events come from `createEventMapper` of `@jrnxf/agents/chat/server`. The driver imports nothing from `platform/` and passes no `costWeight`, so each weight is 0 (spec section 5.3).
    - The session id goes out through `saved`. A later turn and `resume` start on that session.
    - The permission mode of the thread goes in the options when the owner set one. Else no mode goes in, and Claude decides (spec rule 5).
-   - `settingSources` holds `user`, `project` and `local`.
+   - `settingSources` holds `user`, `project` and `local`, the default of the SDK (spec section 5.3). The trust step belongs to the spec of the thread screens.
    - The effort goes on each query.
    - `canUseTool` sends each question through `approval` and waits for the answer.
    - `modes` lists the permission modes of the pinned SDK, and its default.
@@ -37,7 +37,7 @@ Claude is the first provider (decision 0014, decision 2). The host drives Claude
 
 ## Dependencies
 
-None. The sink type touches `runner/queue/types.ts`: wait for the pull request with the fixes of the queue to land first.
+PR 436, the fixes of the queue. The sink type touches `runner/queue/types.ts`, so wait for PR 436 to land first.
 
 ## Note
 

@@ -4,21 +4,26 @@ Wave 2. Spec: [the runner](../spec.md), sections 4 and 5.2. Protocol: [thread pr
 
 ## What
 
-1. A module in `runner/store/` that opens one SQLite database through `bun:sqlite`, in WAL mode with `synchronous=FULL`. Write each query with Drizzle and its `bun-sqlite` driver (the `agents/no-raw-sql` rule). Its folder comes from an argument. The runner gives it the data folder of spec section 5.2. A test gives it a temporary folder.
+1. A module in `runner/store/` that opens one SQLite database through `bun:sqlite`. Set WAL mode, `synchronous=FULL`, `fullfsync=ON` and `checkpoint_fullfsync=ON` through `exec` (spec section 5.2, durability). Write each query with Drizzle and its `bun-sqlite` driver. Its folder comes from an argument. The runner gives it the data folder of spec section 5.2. A test gives it a temporary folder.
 2. The tables of spec section 5.2: `threads`, `entries`, `receipts`, `queued` and `driver`. A schema version in the database, and a step that creates the tables of version 1.
-3. One write for one command (spec rule 2): a function that takes the entries, the receipt, the new queue and the driver data of one command, and writes them in one transaction. The store gives each entry its `seq`: the last `seq` of the thread plus one, with no gap. This is the append that the queue calls (spec rule 3).
-4. The reads: the entries after a cursor, the whole log, the kept receipts of a thread, the queue of a thread, the driver data of a thread, and the list of threads with their last `seq`.
+3. One write for one command (spec rule 2): a function that takes the entries, the receipt, the new queue and the driver data of one command, and writes them in one transaction. The store gives each entry its `seq`: the last `seq` of the thread plus one, with no gap. All writes of one thread come through one serial lane in the thread host: the queue's entries and the driver's events (spec rule 3).
+4. The reads: the entries after a cursor, the whole log, and the kept receipts of a thread. Also the queue and the driver data of a thread, and the list of threads with their last `seq`.
 5. `thread.delete`: one transaction that removes each row of the thread.
-6. A script that measures an append of 5,000 entries and a read after a cursor on them, with entries of the sizes in `tests/fixtures/protocol`. Put the numbers in the pull request.
+6. A script in the repository that measures an append of 5,000 entries and a read after a cursor on them. The entries have the sizes in `tests/fixtures/protocol`. Run it on the Bun version that the repository needs. Put the numbers in the pull request. The numbers of spec section 2 came from Bun 1.4.3 and a script outside the repository, so this run replaces them.
+7. The lint rules of the queries for `runner/**`. These changes are outside `docs/specs/runner/`, so the builder of this issue makes them:
+   - Add `runner/**/*.ts` to the block of `agents/no-raw-sql` in `.oxlintrc.json`.
+   - Give `runner/store` its own `run()`, or make the message of `agents/drizzle-run` in `scripts/lint/agents-plugin.ts` fit both helpers. Today it names `run()` from `platform/db/pool`, the Postgres helper.
+   - Change the Database line of `AGENTS.md` to say "`platform/db/` for the service, `runner/store/` for the runner".
+   - A PRAGMA through `exec` does not trip either rule.
 
 ## Why
 
-Rule 1 of the protocol says that only the runner writes the log, and rule 6 says that the runner keeps each receipt for the life of the thread. The store keeps both on the Mac. One transaction for each command means that a crash never leaves entries with no receipt, so a retry never runs a command two times.
+Rule 1 of the protocol says that only the runner writes the log. Rule 6 says that the runner keeps each receipt for the life of the thread. The store keeps both on the Mac. One transaction for each command means that a crash never leaves entries with no receipt, so a retry never runs a command two times.
 
 ## Acceptance check
 
 - An entry that the store gives back passes `entrySchema` of `chat/protocol/thread.ts`.
-- A read after each cursor of a log of 5,000 entries gives the same entries as the whole log cut at that cursor (spec section 9, item 5).
+- Fill a log with 5,000 entries. A read after each cursor gives the same entries as the whole log cut there (spec section 9, item 5).
 - A transaction that does not commit leaves no entry, no receipt and no queue change (spec section 9, item 2).
 - `bun preflight` passes.
 
@@ -31,4 +36,4 @@ Rule 1 of the protocol says that only the runner writes the log, and rule 6 says
 
 ## Dependencies
 
-None. The fixes of the queue (an append that owns `seq`) land in a separate pull request. This store gives that append.
+PR 436, the fixes of the queue (an append that owns `seq`). This store gives that append.

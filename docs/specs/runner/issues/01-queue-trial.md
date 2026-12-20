@@ -8,7 +8,7 @@ Wave 1 of the runner. Spec: [the runner](../spec.md). Protocol: [thread protocol
 
 1. The queue of one thread, as a module with no I/O and no socket. It takes commands of [the protocol](../../thread-protocol/issues/02-commands-and-receipts.md), one at a time, in the order in which they came (spec rule 2). It gives back a receipt for each one, and the entries and the state that the command makes.
 2. Its behavior:
-   - `message.send` while no turn runs starts a turn. While a turn runs, `auto` puts it in the queue, `steer` sends it into the turn, and `interrupt` cuts the turn and starts a new one with it.
+   - `message.send` while no turn runs starts a turn. While a turn runs, `auto` puts it in the queue, and `steer` sends it into the turn. `interrupt` cuts the turn and starts a new one with it.
    - At the end of a turn, the next queued message starts the next turn.
    - `queue.remove` takes a queued message out. `turn.cancel` ends the turn that it names, and the next queued message starts (spec, "A cancel and the queue").
    - The same command id again gives the first receipt and no second effect.
