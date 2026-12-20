@@ -1,7 +1,9 @@
 // The Claude driver (runner spec 5.3, runner issue 03). It runs one turn of
 // a thread as one query() of the Agent SDK in streaming input mode: the
 // prompt is an input that stays open, so a steer reaches the live turn as a
-// user message with priority "next". A stop calls Query.interrupt().
+// user message with priority "next". A stop calls Query.interrupt(), and
+// resolves only when the turn has ended and its Claude Code process exited,
+// so a new driver of the thread never resumes the session beside it.
 //
 // The turn ends at the last result of the query: one with no queued turn.
 // The driver then closes the input, so Claude Code exits, and reads the
@@ -46,7 +48,7 @@ import {
 import { randomUUID, type UUID } from "node:crypto"
 
 import { makeInput, type Input } from "./input"
-import { spawnInGroup } from "./process"
+import { killGroup, spawnInGroup, type SpawnedGroup } from "./process"
 
 import type {
   ApprovalAsk,
@@ -111,6 +113,11 @@ export type ClaudeDriverOptions = {
    * query, which kills the process group.
    */
   stopGraceMs?: number
+  /**
+   * How long the process may run after its stream ended before the driver
+   * kills its group. The turn ends only when the process is gone.
+   */
+  exitGraceMs?: number
 }
 
 type Turn = {
@@ -123,9 +130,17 @@ type Turn = {
   grace: ReturnType<typeof setTimeout> | undefined
   /** The step of each tool call, for the step of an approval. */
   steps: Map<string, number>
+  /** The processes that the SDK started for the query of the turn. */
+  groups: SpawnedGroup[]
+  /** Resolves when run() is over: the turn ended and its process exited. */
+  done: Promise<void>
 }
 
 const defaultStopGraceMs = 10_000
+const defaultExitGraceMs = 5_000
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 export function isClaudeData(data: DriverData): data is ClaudeData {
   return (
@@ -235,6 +250,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   const query = config.query ?? sdkQuery
   const now = config.now ?? Date.now
   const graceMs = config.stopGraceMs ?? defaultStopGraceMs
+  const exitGraceMs = config.exitGraceMs ?? defaultExitGraceMs
   const turns = new Map<string, Turn>()
   let session: ClaudeData | null = config.data ?? null
   // The turn that takes a steer: the last one that started and was not
@@ -294,7 +310,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       includePartialMessages: true,
       abortController: turn.abort,
       canUseTool: canUseTool(turn),
-      spawnClaudeCodeProcess: spawnInGroup((pgid) => sink.process(pgid)),
+      spawnClaudeCodeProcess: spawnInGroup((group) => {
+        turn.groups.push(group)
+        sink.process(group.pgid)
+      }),
       ...(thread.mode === undefined ? {} : { permissionMode: thread.mode }),
       ...(thread.mode === "bypassPermissions"
         ? { allowDangerouslySkipPermissions: true }
@@ -307,6 +326,19 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         ? {}
         : { pathToClaudeCodeExecutable: config.pathToClaudeCodeExecutable }),
     }
+  }
+
+  // Claude Code exits when its input closes. A process that still runs
+  // after the grace time gets killed with its group, and the wait after the
+  // kill has the same limit.
+  async function exitOf(group: SpawnedGroup) {
+    const exited = await Promise.race([
+      group.exited.then(() => true),
+      sleep(exitGraceMs).then(() => false),
+    ])
+    if (exited) return
+    killGroup(group.pgid)
+    await Promise.race([group.exited, sleep(exitGraceMs)])
   }
 
   // `resumed` is the saved data of a resume. It becomes the session only
@@ -381,6 +413,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       session = { ...session, nextStep: mapper.state().nextStep }
       sink.saved({ ...session })
     }
+    await Promise.all(turn.groups.map(exitOf))
     const last: ResultEvent | null = result
     if (last !== null && (final || turn.stopped)) {
       finish(turn, last)
@@ -419,12 +452,15 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       finished: false,
       grace: undefined,
       steps: new Map(),
+      groups: [],
+      done: Promise.resolve(),
     }
     turn.input.push(userMessage(message.text))
     turns.set(id, turn)
     live = turn
     const before = last
-    last = before.then(() => run(turn, resumed)).catch(() => undefined)
+    turn.done = before.then(() => run(turn, resumed)).catch(() => undefined)
+    last = turn.done
   }
 
   return {
@@ -454,21 +490,24 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       const uuid: UUID = randomUUID()
       turn.input.push(userMessage(message.text, { priority: "next", uuid }))
     },
+    // It resolves when the turn has ended and its process exited, also
+    // for a second stop of a turn that still ends.
     async stop(id) {
       const turn = turns.get(id)
-      if (turn === undefined || turn.stopped) return
-      turn.stopped = true
-      if (live === turn) live = null
-      turn.grace = setTimeout(() => turn.abort.abort(), graceMs)
-      const running = turn.query
-      // Not started yet: run() ends it with no query.
-      if (running === null) return
-      // An interrupt while Claude Code is idle writes no result, so the
-      // input closes after it, and the process exits.
-      void running.interrupt().then(
-        () => turn.input.close(),
-        () => turn.input.close(),
-      )
+      if (turn === undefined) return
+      if (!turn.stopped) {
+        turn.stopped = true
+        if (live === turn) live = null
+        turn.grace = setTimeout(() => turn.abort.abort(), graceMs)
+        // With no query yet, run() ends the turn with no query.
+        // An interrupt while Claude Code is idle writes no result, so the
+        // input closes after it, and the process exits.
+        void turn.query?.interrupt().then(
+          () => turn.input.close(),
+          () => turn.input.close(),
+        )
+      }
+      await turn.done
     },
   }
 }

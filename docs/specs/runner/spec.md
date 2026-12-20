@@ -122,7 +122,7 @@ Its tables:
 
 - A torn write cannot happen in SQLite: a transaction that did not commit before a crash is gone after it (rule 2). So the runner needs no repair of a last line.
 - A read after a cursor is one query on the key. A cursor with another log id gets a `reset`, as protocol section 5.1 says.
-- `thread.delete` removes the rows of the thread in one transaction.
+- `thread.delete` removes the rows of the thread in one transaction. The receipt of the delete stays, in the same transaction, so a retry of the delete gets it (protocol rule 6).
 - The host of today uses Postgres. The runner on the Mac has no Postgres, so the store does not use the `platform/db` layer. It writes its queries with Drizzle and its `bun-sqlite` driver (`drizzle-orm` 0.45.4 has it). The PRAGMAs go through `exec`.
 - The lint rules of the queries cover `platform/**` today, and their messages name the Postgres helper (section 2). Issue 02 extends them to `runner/**`.
 
@@ -130,7 +130,7 @@ Why SQLite, not a JSON lines file for each thread: the speed does not decide it 
 
 ### 5.3 The driver
 
-The interface of `runner/queue/types.ts` stays: `start(turn, message)`, `steer(turn, message)` and `stop(turn)`. Each call resolves when the driver took the request. The spec adds `resume(turn, data, note)`: start a turn on the saved session of a thread, with a note to the agent. The restart rule uses it.
+The interface of `runner/queue/types.ts` stays: `start(turn, message)`, `steer(turn, message)` and `stop(turn)`. `start` and `steer` resolve when the driver took the request. `stop` resolves only when the turn ended and the agent process exited, so two agents never run on one session. The spec adds `resume(turn, data, note)`: start a turn on the saved session of a thread, with a note to the agent. The restart rule uses it.
 
 The spec adds what a driver gives back, through a sink that the thread host gives it when it makes the driver:
 
@@ -145,7 +145,7 @@ A driver also lists `modes`: the permission modes of its provider, with the defa
 
 **The Claude driver** runs the Agent SDK:
 
-- One `query()` in streaming input mode for each live turn, as the host does. `steer` pushes a user message with priority `next`. `stop` calls `Query.interrupt()`.
+- One `query()` in streaming input mode for each live turn, as the host does. `steer` pushes a user message with priority `next`. `stop` calls `Query.interrupt()`, waits for the end of the query and the exit of Claude Code, and ends the process group of a process that still runs after a grace time.
 - It makes its event mapper with `createEventMapper` from `@jrnxf/agents/chat/server`. It imports nothing from `platform/`.
 - It passes no `costWeight`, so each weight is 0. The weights serve the budget of the host. The cost of a thread on the Mac belongs to the limits of a subscription, which the drivers spec owns.
 - It gives the session id to the thread host through the sink (`saved(data)`). The thread host keeps it in the `driver` table (rule 4). A later turn resumes that session.
@@ -191,7 +191,7 @@ A crash between `driver.stop` and the commit of a `turn.cancel` leaves a second 
 
 - The store holds no `run.cancel` of the turn. So the restart rule gives `resume`, and the cancelled turn goes on.
 - A retry of the `turn.cancel` names the old turn. That turn now has a `result`, so the retry is refused.
-- The window is short, and the owner can cancel the resumed turn.
+- The window lasts as long as the stop: it waits for the agent to exit, up to about 20s. The owner can cancel the resumed turn.
 
 These gaps are known. A fix needs a write before the driver call and a check of the session at start. No driver gives such a check today. Recommendation: accept both gaps for this spec, and look at them again in the drivers spec. A reversible pick of the coordinator. The owner may change it.
 

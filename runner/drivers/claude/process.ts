@@ -15,13 +15,21 @@ import type {
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk"
 
+/** A Claude Code process that the driver started. */
+export type SpawnedGroup = {
+  /** The id of the process, which is the id of its group. */
+  pgid: number
+  /** Resolves when the process exited. */
+  exited: Promise<void>
+}
+
 /**
  * The `spawnClaudeCodeProcess` of the driver: it starts the process as the
  * leader of a new process group, so the id of the process is the id of the
- * group. `onGroup` gets that id before the SDK writes to the process.
+ * group. `onGroup` gets the group before the SDK writes to the process.
  */
 export function spawnInGroup(
-  onGroup: (pgid: number) => void,
+  onGroup: (group: SpawnedGroup) => void,
 ): (options: SpawnOptions) => SpawnedProcess {
   return ({ command, args, cwd, env, signal }) => {
     // `detached` makes the child the leader of a new session and group.
@@ -35,7 +43,13 @@ export function spawnInGroup(
     if (stdin === null || stdout === null) {
       throw new Error("The Claude Code process has no pipes.")
     }
-    if (pid !== undefined) onGroup(pid)
+    if (pid !== undefined) {
+      const exited = new Promise<void>((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) resolve()
+        else child.once("exit", () => resolve())
+      })
+      onGroup({ pgid: pid, exited })
+    }
     // The SDK aborts the signal after its own grace time. The tools of the
     // process are in its group, so they end with it.
     const end = () => {
@@ -48,7 +62,7 @@ export function spawnInGroup(
   }
 }
 
-function killGroup(pgid: number) {
+export function killGroup(pgid: number) {
   try {
     process.kill(-pgid, "SIGKILL")
   } catch {

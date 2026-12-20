@@ -182,6 +182,9 @@ export function driverContract(name: string, make: DriverMaker) {
           ),
       ).toBe(true)
       await made.driver.stop("turn-1")
+      // Bug: the stop resolves while the agent still runs, so the thread
+      // host opens a new driver that resumes the session beside it.
+      expect(record.endsOf("turn-1")).toHaveLength(1)
       const outcome = await record.ended("turn-1")
       await settle()
 

@@ -90,3 +90,42 @@ test("a tool process lives on after its process group is killed", async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 }, 15_000)
+
+// Bug: the stop of a turn resolves while its Claude Code process still
+// runs, so a new driver of the thread resumes the session beside it.
+test("a stopped turn ends while its process still runs", async () => {
+  const record = recordingSink()
+  const fake = fakeQuery([{ messages: load("text"), holdAt: 0 }])
+  const driver = makeClaudeDriver({
+    sink: record.sink,
+    cwd: tmpdir(),
+    options: () => ({}),
+    query: fake.query,
+    exitGraceMs: 50,
+  })
+  await driver.start("turn-1", { id: "d1", text: "Run it." })
+  await fake.held()
+  const spawn = fake.calls[0]?.options.spawnClaudeCodeProcess
+  if (spawn === undefined) throw new Error("The driver passed no spawn.")
+  // A Claude Code that does not exit when its input closes.
+  spawn({
+    command: "sleep",
+    args: ["300"],
+    env: { ...process.env },
+    signal: new AbortController().signal,
+  })
+  const group = record.calls.find((call) => call.kind === "process")
+  if (group?.kind !== "process") throw new Error("The driver gave no group.")
+  const { pid } = group
+  try {
+    await driver.stop("turn-1")
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+    expect(await running(pid)).toBe(false)
+  } finally {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {
+      // It ended.
+    }
+  }
+})
