@@ -379,6 +379,8 @@ export function openStore(options: StoreOptions): Store {
       if (cursor.log !== row.logId || cursor.seq > row.lastSeq) {
         return { kind: "reset" }
       }
+      // Lint cannot follow a builder held in a variable, so run it only
+      // inside run(), as below.
       const query = orm
         .select({ body: entries.body })
         .from(entries)

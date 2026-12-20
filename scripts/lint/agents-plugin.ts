@@ -75,6 +75,15 @@ type Handlers = Record<string, (node: Node) => void>
 
 function runnerQueries(context: Context): Handlers {
   return {
+    // An awaited builder runs its query too, outside run().
+    [`AwaitExpression > ${drizzleQuery}`](node) {
+      if (insideRun(node)) return
+      context.report({
+        node,
+        message:
+          "Run a Drizzle query of the runner inside run() from runner/store/run.",
+      })
+    },
     "CallExpression[callee.type='MemberExpression']"(node) {
       const name = node.callee?.property?.name
       if (!name || !RUNS_QUERY.test(name)) return
