@@ -6,7 +6,9 @@
 // Each turn plays the steps that the script gives for it, one step for each
 // task of the event loop, so a test can act between two steps. A `hold` step
 // stands still until `release()` or a stop. A stop during an `approval` step
-// stops the wait, as the Claude driver denies the call on a stop.
+// stops the wait, as the Claude driver denies the call on a stop. A draft
+// with attachments rejects, as in the Claude driver, so a thread host test
+// on the fake sees what the real driver does with one.
 
 import type {
   DeltaEvent,
@@ -22,6 +24,14 @@ import type {
   DriverSink,
   Driver,
 } from "../queue/types"
+
+function noAttachments(message: Draft) {
+  if ((message.attachments?.length ?? 0) > 0) {
+    throw new Error(
+      "The driver sends no attachments yet (thread protocol 5.9).",
+    )
+  }
+}
 
 export type FakeStep =
   | { kind: "event"; event: StoredEventBody }
@@ -161,6 +171,7 @@ export function makeFakeDriver(options: {
     modes: options.modes ?? fakeModes,
     requests,
     async start(turn, message) {
+      noAttachments(message)
       begin(turn, "start", message.text)
       requests.push({ kind: "start", turn, message })
     },
@@ -169,6 +180,7 @@ export function makeFakeDriver(options: {
       requests.push({ kind: "resume", turn, data, note })
     },
     async steer(turn, message) {
+      noAttachments(message)
       if (live?.id !== turn) throw new Error(`The turn ${turn} does not run.`)
       requests.push({ kind: "steer", turn, message })
     },
