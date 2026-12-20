@@ -1,0 +1,316 @@
+// A fake runner for the checks of the shell (desktop shell issue 02, item
+// 11): a small HTTP server on a Unix socket of mode 0600 in a temp folder of
+// mode 0700, as the real runner (runner/server/server.ts) binds its own. It
+// logs each request and each closed connection, so a check can prove that a
+// refused request never reached the socket.
+//
+// A later task adds a path in one place: a route in ROUTES below, or the
+// `routes` option of one check. Each answer that names a wire shape goes
+// through the schema of chat/protocol, so the fake cannot drift from it.
+
+import {
+  PROTOCOL_VERSION,
+  readRequestVersion,
+  receiptSchema,
+  sourceInfoSchema,
+  threadSummarySchema,
+  type ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
+import { chmod, mkdtemp, rm } from "node:fs/promises"
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http"
+import { type Socket } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+/** One request that reached the socket. */
+export type FakeRequest = {
+  method: string
+  /** The path and the query, as the runner got them. */
+  path: string
+  headers: IncomingMessage["headers"]
+  /** The whole body, as text. */
+  body: string
+  at: number
+}
+
+/** One connection that closed, by the path of its request. */
+export type FakeClose = { path: string; at: number }
+
+/** What a route gets. */
+export type FakeCall = {
+  request: FakeRequest
+  response: ServerResponse
+  /** The match of the path of the route. */
+  match: RegExpExecArray
+  runner: FakeRunner
+}
+
+export type FakeRoute = {
+  method: string
+  /** Matches the path with no query. */
+  path: RegExp
+  handle(call: FakeCall): void
+}
+
+export type FakeRunner = {
+  /** The path of the socket. */
+  readonly path: string
+  /** Each request that reached the socket, in order. */
+  readonly requests: FakeRequest[]
+  /** Each connection that closed, in order. */
+  readonly closed: FakeClose[]
+  /** The threads of `GET /v1/threads`. A check may change them. */
+  threads: ThreadSummary[]
+  /** Stops the server, ends each open connection and removes the folder. */
+  stop(): Promise<void>
+}
+
+/** The id of the fake runner. */
+export const FAKE_RUNNER_ID = "runner-fake"
+
+/** The first thread of the fake runner. */
+export const FAKE_THREAD = "00000000-0000-4000-8000-000000000001"
+
+/** The id of the HTML attachment of the fake runner. */
+export const HTML_ATTACHMENT = "attachment-html"
+
+/** The gap between two frames of a stream, in ms (issue 02, item 11). */
+export const FRAME_GAP_MS = 100
+
+/**
+ * The page of the HTML attachment. Its script marks the title and calls the
+ * runner. So a check sees it run two ways: the title of the document that
+ * shows it, and a request with `from=attachment` in the log.
+ */
+export const ATTACHMENT_HTML = `<!doctype html>
+<title>attachment</title>
+<p id="agent">agent html</p>
+<script>
+document.title = "attachment ran"
+fetch("app://app/runner/v1/info?from=attachment")
+</script>
+`
+
+function summary(more: Partial<ThreadSummary> = {}): ThreadSummary {
+  return threadSummarySchema.parse({
+    id: FAKE_THREAD,
+    runner: FAKE_RUNNER_ID,
+    title: "Fix the login form",
+    state: "idle",
+    needsYou: false,
+    place: { repository: "acme/web", branch: "fix/login" },
+    provider: "claude",
+    model: "claude-opus-5-5",
+    firstAt: Date.UTC(2026, 11, 20, 9),
+    lastAt: Date.UTC(2026, 11, 20, 11),
+    seq: 12,
+    archived: false,
+    ...more,
+  })
+}
+
+function json(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { "content-type": "application/json" })
+  response.end(JSON.stringify(body))
+}
+
+function problem(
+  response: ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+): void {
+  json(response, status, { code, message })
+}
+
+/** One SSE message, as the real runner writes it. */
+export function sse(name: string, data: unknown, id?: string): string {
+  const line = id === undefined ? "" : `id: ${id}\n`
+  return `event: ${name}\n${line}data: ${JSON.stringify(data)}\n\n`
+}
+
+/**
+ * Writes one message each FRAME_GAP_MS until the reader leaves. `frame(n)`
+ * gives message n, from 1.
+ */
+function everyGap(
+  response: ServerResponse,
+  frame: (n: number) => string,
+): void {
+  response.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-store",
+  })
+  // The head goes out now, so the window gets the answer before frame 1.
+  response.flushHeaders()
+  let n = 0
+  const timer = setInterval(() => {
+    n += 1
+    response.write(frame(n))
+  }, FRAME_GAP_MS)
+  response.on("close", () => clearInterval(timer))
+}
+
+/** The paths of the fake runner. Add a path here. */
+export const ROUTES: FakeRoute[] = [
+  {
+    method: "GET",
+    path: /^\/v1\/info$/,
+    handle: ({ response }) =>
+      json(
+        response,
+        200,
+        sourceInfoSchema.parse({
+          kind: "runner",
+          id: FAKE_RUNNER_ID,
+          name: "Fake Mac",
+          versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+        }),
+      ),
+  },
+  {
+    method: "GET",
+    path: /^\/v1\/threads$/,
+    handle: ({ response, runner }) =>
+      json(response, 200, { threads: runner.threads, next: null }),
+  },
+  {
+    // A `thread` frame of the first thread each FRAME_GAP_MS, its `seq` one
+    // more each time.
+    method: "GET",
+    path: /^\/v1\/threads\/events$/,
+    handle: ({ response, runner }) => {
+      const first = runner.threads[0] ?? summary()
+      everyGap(response, (n) =>
+        sse(
+          "thread",
+          { type: "thread", summary: { ...first, seq: first.seq + n } },
+          String(n),
+        ),
+      )
+    },
+  },
+  {
+    // Takes any command and accepts it. The check reads the body in the log.
+    method: "POST",
+    path: /^\/v1\/threads\/([^/]+)\/commands$/,
+    handle: ({ request, response }) => {
+      let id: unknown
+      try {
+        id = (JSON.parse(request.body) as { id?: unknown }).id
+      } catch {
+        problem(response, 400, "body_invalid", "The body is not JSON.")
+        return
+      }
+      json(
+        response,
+        200,
+        receiptSchema.parse({ command: id, state: "accepted" }),
+      )
+    },
+  },
+  {
+    method: "GET",
+    path: /^\/v1\/attachments\/([^/]+)$/,
+    handle: ({ response, match }) => {
+      if (match[1] !== HTML_ATTACHMENT) {
+        problem(response, 404, "attachment_unknown", "No such attachment.")
+        return
+      }
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      response.end(ATTACHMENT_HTML)
+    },
+  },
+]
+
+function readBody(request: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    request.on("data", (chunk: Buffer) => chunks.push(chunk))
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")))
+    request.on("error", reject)
+  })
+}
+
+function listen(server: Server, path: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(path, () => {
+      server.off("error", reject)
+      resolve()
+    })
+  })
+}
+
+/**
+ * Starts a fake runner on a socket in a new temp folder. `routes` go before
+ * ROUTES, so a check can add a path or answer one of them its own way.
+ */
+export async function startFakeRunner(
+  options: { routes?: FakeRoute[] } = {},
+): Promise<FakeRunner> {
+  const routes = [...(options.routes ?? []), ...ROUTES]
+  // mkdtemp makes the folder with mode 0700.
+  const folder = await mkdtemp(join(tmpdir(), "agents-fake-runner-"))
+  const path = join(folder, "runner.sock")
+
+  const sockets = new Set<Socket>()
+  const runner: FakeRunner = {
+    path,
+    requests: [],
+    closed: [],
+    threads: [summary()],
+    async stop() {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await rm(folder, { recursive: true, force: true })
+    },
+  }
+
+  const server = createServer(async (incoming, response) => {
+    const target = incoming.url ?? "/"
+    response.on("close", () => {
+      runner.closed.push({ path: target, at: Date.now() })
+    })
+    const request: FakeRequest = {
+      method: incoming.method ?? "GET",
+      path: target,
+      headers: incoming.headers,
+      body: await readBody(incoming),
+      at: Date.now(),
+    }
+    runner.requests.push(request)
+
+    const pathname = new URL(target, "http://runner").pathname
+    // As the real runner: `/v1/info` takes any version.
+    if (pathname !== "/v1/info") {
+      const version = readRequestVersion(
+        (incoming.headers["protocol-version"] as string | undefined) ?? null,
+      )
+      if (!version.ok) {
+        problem(response, 400, `version_${version.update}`, version.message)
+        return
+      }
+    }
+    for (const route of routes) {
+      const match = route.path.exec(pathname)
+      if (match === null || route.method !== request.method) continue
+      route.handle({ request, response, match, runner })
+      return
+    }
+    problem(response, 404, "path_unknown", "No such path.")
+  })
+  server.on("connection", (socket) => {
+    sockets.add(socket)
+    socket.on("close", () => sockets.delete(socket))
+  })
+
+  await listen(server, path)
+  await chmod(path, 0o600)
+  return runner
+}

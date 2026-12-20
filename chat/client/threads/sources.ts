@@ -2,7 +2,7 @@
 // each with its base URL, its kind, its info from `GET /v1/info` and its
 // connection state. The shell has the runner of this Mac, and a hub once
 // one is paired. The browser build has one host-thread source (spec 5.4).
-import type { SourceInfo } from "../../protocol"
+import { BRIDGE_PATH, type SourceInfo } from "../../protocol"
 
 /**
  * - `runner`: the runner of this Mac, through the bridge.
@@ -55,9 +55,6 @@ export function initialSourceState(config: SourceConfig): SourceState {
     problem: null,
   }
 }
-
-/** The path of the bridge in the window of the shell (spec 5.3). */
-export const BRIDGE_PATH = "/runner"
 
 /**
  * The sources of the shell: the runner through the bridge of the app

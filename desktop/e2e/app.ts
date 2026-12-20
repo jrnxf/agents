@@ -1,0 +1,71 @@
+// Starts the built shell for a hidden Electron check: the window never
+// shows, the app has no Dock icon, and the data folder is new. Each spec
+// file starts one app and keeps it for its tests.
+
+import {
+  _electron,
+  type ElectronApplication,
+  type Page,
+} from "@playwright/test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { electronBinary } from "../scripts/electron-binary"
+
+const desktop = join(import.meta.dirname, "..")
+
+export type HiddenApp = {
+  app: ElectronApplication
+  /** The window, on the app origin. */
+  page: Page
+  /** The lines that the main process wrote. */
+  logs: string[]
+  /** Quits the app and removes its data folder. */
+  close(): Promise<void>
+}
+
+/**
+ * Starts the app. `env` adds to the environment, such as the socket of a
+ * fake runner. `beforeWindow` runs in the main process before the window
+ * is read, such as a stub of `shell.openExternal`.
+ */
+export async function startHiddenApp(
+  options: {
+    env?: Record<string, string>
+    beforeWindow?: (app: ElectronApplication) => Promise<void>
+  } = {},
+): Promise<HiddenApp> {
+  const dataDir = await mkdtemp(join(tmpdir(), "agents-desktop-"))
+  const app = await _electron.launch({
+    executablePath: await electronBinary(),
+    args: [desktop],
+    env: {
+      ...process.env,
+      AGENTS_DESKTOP_HIDDEN: "1",
+      AGENTS_DESKTOP_DATA: dataDir,
+      // No check reaches the real runner of the Mac: with no fake runner,
+      // the bridge points at a socket that does not exist.
+      AGENTS_DESKTOP_RUNNER_SOCKET: join(dataDir, "no-runner.sock"),
+      ...options.env,
+    },
+  })
+  const logs: string[] = []
+  for (const stream of [app.process().stdout, app.process().stderr]) {
+    stream?.on("data", (chunk: Buffer) =>
+      logs.push(...String(chunk).split("\n")),
+    )
+  }
+  await options.beforeWindow?.(app)
+  const page = await app.firstWindow()
+  await page.waitForURL("app://app/**")
+  return {
+    app,
+    page,
+    logs,
+    async close() {
+      await app.close()
+      await rm(dataDir, { recursive: true, force: true })
+    },
+  }
+}

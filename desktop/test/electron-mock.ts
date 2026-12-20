@@ -99,6 +99,8 @@ export const electron = {
   opened: [] as string[],
   permissionRequest: null as PermissionRequest | null,
   permissionCheck: null as PermissionCheck | null,
+  /** The listener of `webRequest.onBeforeRequest`. */
+  beforeRequest: null as Listener | null,
   nativeTheme,
   reset() {
     electron.windows.length = 0
@@ -107,6 +109,7 @@ export const electron = {
     electron.opened.length = 0
     electron.permissionRequest = null
     electron.permissionCheck = null
+    electron.beforeRequest = null
     nativeTheme.themeSource = "system"
     nativeTheme.systemDark = false
     nativeTheme.listeners.clear()
@@ -156,6 +159,11 @@ const fake = {
       },
       setPermissionCheckHandler(handler: PermissionCheck) {
         electron.permissionCheck = handler
+      },
+      webRequest: {
+        onBeforeRequest(_filter: unknown, listener: Listener) {
+          electron.beforeRequest = listener
+        },
       },
     },
   },
