@@ -9,6 +9,7 @@ Wave 3. Spec: [the runner](../spec.md), sections 4 and 5.4. Protocol: [thread pr
    - At start, the turn of the queue comes from the restart outcome, never from the saved state.
    - A `resume(turn, data, note)` entry point. It runs in the serial lane of the queue, calls `resume` of the driver, and sets the turn that runs. So a `message.send` during a resumed turn goes to the queue.
    - `resume` gives back the first entry of the new turn: a `run.start` that the runner writes, with `resumed` true. Its `model` and `tools` come from the last `run.start` of the log, and its `sessionId` from the `driver` table. The note goes to the driver only. No `user.message` holds it (spec section 5.5).
+   - `QueueEvent` in `runner/queue/types.ts` takes `RunStartEvent` too, so `Append` can stage the runner's `run.start`.
    - The doc comment of `Append` in `runner/queue/types.ts`: the append stages an entry and writes nothing. It takes the `seq` from the last `seq` of the lane (spec rule 3).
 2. A module in `runner/thread/` that holds one thread, with no socket:
    - `thread.create`: write the thread row and `thread.start`, make the driver of the provider, and send the first message.

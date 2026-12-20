@@ -230,13 +230,15 @@ Each output that ends a turn writes its `result`, with the status `error` and th
 | `wait` with an open approval | `runner_restart_approval` |
 | `wait` after 3 restart recoveries | `runner_restart_limit` |
 | `wait` with the setting off | `runner_restart_setting` |
+| `wait` with no saved session or no `run.start` | `runner_restart_no_session` |
 
 Each output is one step of rule 2, so its writes commit in one transaction. Each write of a `result` also writes an `approval.update` in the state `cancelled` for each pending approval of that turn. This holds for the normal end of a turn too (section 5.3). So an approval that stays open after a cancel never makes a later cut turn wait.
 
 - For `end`, the runner writes the `result`. It does not call `ended` of the queue. The cancel already started the next queued message, in the same write as the `run.cancel`.
 - For `resume`, the runner first writes the count plus 1, in a write of its own (rule 2). So a crash inside the resume step still counts toward the limit. Then it calls `resume(turn, data, note)` of the queue. It passes a new turn id, the saved driver data and the note. The note says: "Your last turn was cut by a restart of the runner. Go on from where you stopped." Then the runner commits three things in one transaction: the `result` of the old turn, the first entry of the new turn and the new queue state.
-- The first entry of the new turn is a `run.start` that the runner writes, with `resumed` true. It takes `model` and `tools` from the last `run.start` of the log, and `sessionId` from the `driver` table. The note goes to the driver only, as the prompt of the resume. The runner writes no `user.message` for it. So the note never shows as the owner's words, and `turn.retry` still starts the owner's last message. The `run.start` of the driver for that turn follows it, as on any resume. A reversible pick of the coordinator. The owner may change it.
+- The first entry of the new turn is a `run.start` that the runner writes, with `resumed` true. It takes `model` and `tools` from the last `run.start` of the log, and `sessionId` from the `driver` table. The note goes to the driver only, as the prompt of the resume. The runner writes no `user.message` for it. So the note never shows as the owner's words, and `turn.retry` still starts the owner's last message. The `run.start` of the driver for that turn follows it, as on any resume. The driver picks the `resumed` value of its own `run.start`, because the client handles both. A reversible pick of the coordinator. The owner may change it.
 - For `wait`, the runner commits the `result`.
+- A crash can come before the driver saves its session or writes its first `run.start`, most often in the first turn of a thread. Then the runner has no data for a resume and no fields for its `run.start`. The rule gives `wait` with the subtype `runner_restart_no_session`.
 - After a `wait`, the thread waits for the next command of the owner. The queued messages stay. A `message.send` of the owner starts the first queued message and queues its own, as PR 436 makes it.
 - A turn that ends with its own `result` sets the count to 0.
 - For `resume`, the queued messages start after the resumed turn, as at the end of any turn.
