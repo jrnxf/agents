@@ -24,7 +24,7 @@ The owner's mocks move the dashboard screens to one foot row, so the sidebar sta
 - A screenshot of each of the five screens at 1512 × 945 in light and in dark, with the fake service, matches the owner's mocks.
 - In the shell with no hub, the quota does not show, and Agents and `/runs` say "Pair a hub to see this."
 - In the browser build, Agents and `/runs` show the data of the fake service.
-- With no hub, the Repositories table lists the repositories of the summaries, and no "Add a repository" button shows.
+- With no hub, the Repositories table has one row for each folder of the summaries, labelled by the repository, else the last part of the folder path. No "Add a repository" button shows.
 - "Open" on a repository row opens the full list on that group.
 - Each route of the table of section 5.15 opens what the table says.
 - `bun preflight` passes.
