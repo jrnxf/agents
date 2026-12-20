@@ -123,6 +123,7 @@
     ],
 
     "agents/chat-wall": "error",
+    "agents/desktop-wall": "error",
     "agents/drizzle-run": "error",
     "agents/podman-boundary": "error"
   },

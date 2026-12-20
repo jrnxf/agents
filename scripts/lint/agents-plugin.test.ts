@@ -11,6 +11,57 @@ import { basename, dirname, join, relative, resolve } from "node:path"
 
 const root = resolve(import.meta.dirname, "../..")
 
+// A temp folder that the rules take for this package, with the oxlint config
+// of the repository.
+async function tempPackage(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  const config = JSON.parse(
+    await readFile(join(root, ".oxlintrc.json"), "utf8"),
+  ) as { jsPlugins: string[] }
+  config.jsPlugins = config.jsPlugins.map((plugin) =>
+    plugin.startsWith(".") ? join(root, plugin) : Bun.resolveSync(plugin, root),
+  )
+  await writeFile(join(dir, ".oxlintrc.json"), JSON.stringify(config))
+  // The rule finds the root by this name, not by the working folder.
+  await writeFile(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "@jrnxf/agents" }),
+  )
+  return dir
+}
+
+/** Each finding of one rule, as `<path>:<line>`, sorted. */
+async function findings(
+  dir: string,
+  folders: string[],
+  rule: string,
+): Promise<string[]> {
+  const bin = join(root, "node_modules/.bin/oxlint")
+  // From the folder above, as an editor opened on a parent folder does.
+  const name = basename(dir)
+  const paths = folders.map((p) => join(name, p))
+  const out =
+    await $`${bin} -c ${join(name, ".oxlintrc.json")} --format json ${paths}`
+      .cwd(dirname(dir))
+      .nothrow()
+      .text()
+  return (
+    JSON.parse(out) as {
+      diagnostics: {
+        code: string
+        filename: string
+        labels: { span: { line: number } }[]
+      }[]
+    }
+  ).diagnostics
+    .filter((d) => d.code === `agents(${rule})`)
+    .map(
+      (d) =>
+        `${relative(dir, resolve(dirname(dir), d.filename))}:${d.labels[0]?.span.line}`,
+    )
+    .toSorted()
+}
+
 const inside = `import { a } from "./turns"
 import type { B } from "../protocol"
 export * from "../protocol/events"
@@ -105,22 +156,8 @@ const outside = [
 ]
 
 test("chat-wall reports each import across the wall of chat/ or out of a registry item, and no other", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "chat-wall-"))
+  const dir = await tempPackage("chat-wall-")
   try {
-    const config = JSON.parse(
-      await readFile(join(root, ".oxlintrc.json"), "utf8"),
-    ) as { jsPlugins: string[] }
-    config.jsPlugins = config.jsPlugins.map((plugin) =>
-      plugin.startsWith(".")
-        ? join(root, plugin)
-        : Bun.resolveSync(plugin, root),
-    )
-    await writeFile(join(dir, ".oxlintrc.json"), JSON.stringify(config))
-    // The rule finds the root by this name, not by the working folder.
-    await writeFile(
-      join(dir, "package.json"),
-      JSON.stringify({ name: "@jrnxf/agents" }),
-    )
     await mkdir(join(dir, "chat/client"), { recursive: true })
     await writeFile(join(dir, "chat/client/inside.ts"), inside)
     await writeFile(join(dir, "chat/client/outside.ts"), outside.join("\n"))
@@ -138,30 +175,8 @@ test("chat-wall reports each import across the wall of chat/ or out of a registr
     await writeFile(join(dir, "web/src/components/chat/stray.ts"), "")
     await mkdir(join(dir, "platform/runs"), { recursive: true })
     await writeFile(join(dir, "platform/runs/into.ts"), intoChat.join("\n"))
-    const bin = join(root, "node_modules/.bin/oxlint")
-    // From the folder above, as an editor opened on a parent folder does.
-    const name = basename(dir)
-    const paths = ["chat", "web", "platform"].map((p) => join(name, p))
-    const out =
-      await $`${bin} -c ${join(name, ".oxlintrc.json")} --format json ${paths}`
-        .cwd(dirname(dir))
-        .nothrow()
-        .text()
-    const found = (
-      JSON.parse(out) as {
-        diagnostics: {
-          code: string
-          filename: string
-          labels: { span: { line: number } }[]
-        }[]
-      }
-    ).diagnostics
-      .filter((d) => d.code === "agents(chat-wall)")
-      .map(
-        (d) =>
-          `${relative(dir, resolve(dirname(dir), d.filename))}:${d.labels[0]?.span.line}`,
-      )
-    expect(found.toSorted()).toEqual(
+    const found = await findings(dir, ["chat", "web", "platform"], "chat-wall")
+    expect(found).toEqual(
       [
         ...outside.map((_, i) => `chat/client/outside.ts:${i + 1}`),
         ...intoChat.map((_, i) => `platform/runs/into.ts:${i + 1}`),
@@ -170,6 +185,67 @@ test("chat-wall reports each import across the wall of chat/ or out of a registr
             `web/src/components/chat/part.tsx:${partAllowed.split("\n").length + i}`,
         ),
         "web/src/components/chat/stray.ts:1",
+      ].toSorted(),
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// The wall around desktop/: if the rule stops reporting, the web UI can
+// import Electron or main-process code and break in a browser, or the shell
+// can pull service code into the app.
+const desktopInside = `import { app } from "electron"
+import { join } from "node:path"
+import { a } from "./scheme"
+import type { B } from "../contract"
+import { c } from "@jrnxf/agents/chat/protocol"
+`
+
+const desktopOut = [
+  `import { f } from "../../platform/config"`,
+  `import { g } from "@/web/src/lib/theme"`,
+  `import { h } from "@platform/http/server"`,
+  `import { i } from "@jrnxf/agents/define"`,
+  `const j = import("../../runner/main")`,
+]
+
+const intoDesktop = [
+  `import { app } from "electron"`,
+  `import { scheme } from "../../../desktop/main/scheme"`,
+  `export * from "../../../desktop/preload"`,
+  `type B = import("electron").BrowserWindow`,
+]
+
+test("desktop-wall reports each import across the wall of desktop/, and no other", async () => {
+  const dir = await tempPackage("desktop-wall-")
+  try {
+    await mkdir(join(dir, "desktop/main"), { recursive: true })
+    await writeFile(
+      join(dir, "desktop/main/inside.ts"),
+      desktopInside + desktopOut.join("\n"),
+    )
+    await writeFile(
+      join(dir, "desktop/contract.ts"),
+      `import type { A } from "./main/inside"`,
+    )
+    await mkdir(join(dir, "web/src/lib"), { recursive: true })
+    await writeFile(
+      join(dir, "web/src/lib/shell.ts"),
+      [
+        `import { SHELL_GLOBAL, type ShellApi } from "../../../desktop/contract"`,
+        ...intoDesktop,
+      ].join("\n"),
+    )
+    const found = await findings(dir, ["desktop", "web"], "desktop-wall")
+    expect(found).toEqual(
+      [
+        ...desktopOut.map(
+          (_, i) =>
+            `desktop/main/inside.ts:${desktopInside.split("\n").length + i}`,
+        ),
+        "desktop/contract.ts:1",
+        ...intoDesktop.map((_, i) => `web/src/lib/shell.ts:${i + 2}`),
       ].toSorted(),
     )
   } finally {

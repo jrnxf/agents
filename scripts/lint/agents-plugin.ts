@@ -445,10 +445,76 @@ const chatWall: Rule = {
   },
 }
 
+// The desktop shell (desktop/) is a package of its own (decision 0012), and
+// its main process runs with Node and Electron. The wall has two sides:
+// - A file under desktop/ imports only other files under desktop/ by a
+//   relative path, npm packages (Electron among them), `node:` modules and
+//   the chat doors. A path out of desktop/, a path alias of this repository,
+//   or another door of the package would pull service code into the app.
+// - A file outside desktop/ imports only desktop/contract.ts, the type of the
+//   preload object, and never `electron`. So the web UI stays a web page
+//   that also runs in a browser.
+// desktop/contract.ts imports nothing, so the web UI pulls in no shell code
+// through it.
+
+function desktopWallMessage(specifier: string, file: string): string | null {
+  const root = packageRoot(dirname(file))
+  if (root === null) return null
+  const desktop = resolve(root, "desktop")
+  const contract = resolve(desktop, "contract")
+  const target = importTarget(specifier, file, root)
+  if (inside(desktop, file)) {
+    if (withoutExtension(file) === contract) {
+      return "desktop/contract.ts imports nothing: the web UI imports it."
+    }
+    const out =
+      (target !== null && !inside(desktop, target)) ||
+      // An alias works only with the tsconfig of this repository.
+      specifier.startsWith("@/") ||
+      specifier.startsWith("@platform/") ||
+      specifier.startsWith("#") ||
+      ((specifier === PACKAGE || specifier.startsWith(`${PACKAGE}/`)) &&
+        !specifier.startsWith(CHAT_DOOR))
+    return out
+      ? `desktop/ imports only desktop/ by a relative path, npm packages, node: modules and the chat doors, not "${specifier}".`
+      : null
+  }
+  if (packageOf(specifier) === "electron") {
+    return "Import electron only in desktop/. The web UI reaches the shell through the preload object (desktop/contract.ts)."
+  }
+  return target !== null &&
+    inside(desktop, target) &&
+    withoutExtension(target) !== contract
+    ? `Outside desktop/, import only desktop/contract, not "${specifier}".`
+    : null
+}
+
+const desktopWall: Rule = {
+  meta: { type: "problem" },
+  create(context) {
+    const check = (node: Node) => {
+      const specifier = moduleName(node)
+      if (typeof specifier !== "string") return
+      const message = desktopWallMessage(specifier, context.filename)
+      if (message !== null) context.report({ node, message })
+    }
+    return {
+      ImportDeclaration: check,
+      ExportNamedDeclaration: check,
+      ExportAllDeclaration: check,
+      ImportExpression: check,
+      TSImportType: check,
+      TSExternalModuleReference: check,
+      CallExpression: check,
+    }
+  },
+}
+
 export default {
   meta: { name: "agents" },
   rules: {
     "chat-wall": chatWall,
+    "desktop-wall": desktopWall,
     "drizzle-run": drizzleRun,
     "no-raw-sql": noRawSql,
     "podman-boundary": podmanBoundary,
