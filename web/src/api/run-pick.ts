@@ -13,18 +13,6 @@ export function defaultPick(agent: ApiAgent): RunPick {
   return { model: agent.models[0] ?? agent.model, effort: null }
 }
 
-// claude-opus-5-5 and claude-haiku-4-5-20251001. A dated id shows as its
-// family, as the price table reads it.
-const MODEL_ID = /^claude-([a-z]+)-(\d+(?:-\d{1,2})?)(?:-\d{8})?$/
-
-/** The name of a model id for a menu: "Opus 5.5". Any other name stays. */
-export function modelLabel(id: string): string {
-  const match = MODEL_ID.exec(id)
-  if (match === null) return id
-  const [, family = "", version = ""] = match
-  return `${family.charAt(0).toUpperCase()}${family.slice(1)} ${version.replace("-", ".")}`
-}
-
 /**
  * The skills whose name holds the query, the names that start with it first.
  * A name of a plugin, `shared:tdd`, also starts with `tdd`. The query is the

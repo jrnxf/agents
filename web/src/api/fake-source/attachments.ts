@@ -9,6 +9,7 @@
 import { attachmentRefSchema } from "@jrnxf/agents/chat/protocol"
 
 import { problem, type FakeModule } from "./http"
+import { attachmentKind } from "@/api/attachments"
 
 const FILE_PATH = /^\/v1\/attachments\/([^/]+)$/
 
@@ -28,7 +29,7 @@ async function upload(request: Request, url: URL): Promise<Response> {
   const attachment = attachmentRefSchema.parse({
     id,
     name,
-    kind: type.startsWith("image/") ? "image" : "file",
+    kind: attachmentKind(type),
     bytes: bytes.byteLength,
   })
   return Response.json({ attachment }, { status: 201 })

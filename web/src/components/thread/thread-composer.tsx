@@ -24,7 +24,7 @@ import { ChevronDownIcon, ShieldIcon } from "lucide-react"
 import * as React from "react"
 
 import { useThreadView } from "./thread-view"
-import { sizeLabel } from "@/api/attachments"
+import { attachmentKind, sizeLabel } from "@/api/attachments"
 import { PromptInputAttachment } from "@/components/ai/prompt-input"
 import { ComposerShell } from "@/components/chat/composer"
 import {
@@ -223,7 +223,12 @@ export function ThreadComposer({
     setSent((all) => ({ ...all, [option]: value }))
     const reason = await run(optionCommand(threadId, option, value))
     if (reason === null) return
-    setSent(({ [option]: _, ...rest }) => rest)
+    // A later pick may be on its way: only this pick stops waiting.
+    setSent((all) => {
+      if (all[option] !== value) return all
+      const { [option]: _, ...rest } = all
+      return rest
+    })
     setError(reason)
   }
 
@@ -232,7 +237,7 @@ export function ThreadComposer({
     if (limits === false) return
     setError(null)
     for (const file of picked) {
-      const kind = file.type.startsWith("image/") ? "image" : "file"
+      const kind = attachmentKind(file.type)
       if (!limits.kinds.includes(kind)) {
         setError(`${file.name}: this thread takes no ${kind}s.`)
         continue
@@ -298,6 +303,16 @@ export function ThreadComposer({
           key={message.command.draft.id}
           message={message}
           onRetry={() => void dispatch(retryOutgoing(message))}
+          onRemove={() => {
+            const { draft } = message.command
+            setOutgoing((all) =>
+              all.filter((o) => o.command.draft.id !== draft.id),
+            )
+            // The text comes back to the field, unless the owner wrote
+            // there since.
+            if (text.trim() === "") setText(draft.text)
+            field.current?.focus()
+          }}
         />
       ))}
       <ComposerShell
@@ -428,7 +443,9 @@ function Pick({
           <DropdownMenuRadioGroup
             value={pick.waiting ?? pick.value}
             onValueChange={(value: string) => {
-              if (value !== pick.value) onPick(value)
+              // A pick on its way can be taken back: the current value goes
+              // again, so the last pick wins.
+              if (value !== pick.value || pick.waiting !== null) onPick(value)
             }}
           >
             {pick.choices.map((choice) => (
@@ -450,14 +467,16 @@ function Pick({
 
 /**
  * A message on its way: faded until the stream returns it. A refused one
- * shows its reason under it, with a retry.
+ * shows its reason under it, with a retry and a remove.
  */
 function PendingMessage({
   message,
   onRetry,
+  onRemove,
 }: {
   message: Outgoing
   onRetry: () => void
+  onRemove: () => void
 }) {
   const { draft } = message.command
   const refused = message.state === "refused"
@@ -489,6 +508,9 @@ function PendingMessage({
           {message.reason}
           <Button size="xs" variant="outline" onClick={onRetry}>
             Retry
+          </Button>
+          <Button size="xs" variant="ghost" onClick={onRemove}>
+            Remove
           </Button>
         </p>
       )}

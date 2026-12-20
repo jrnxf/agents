@@ -134,11 +134,10 @@ export function ComposerShell({
   // A sent message clears the field, so the button stays Send until the
   // send is in. A second tap must not cancel the turn.
   const stop = cancel !== undefined && empty && !send.pending
-  const idle =
-    disabled !== undefined ||
-    (stop
-      ? cancel.pending || !cancel.can
-      : send.pending || !send.ready || empty)
+  // An off field turns off Send only: a turn that runs can still stop.
+  const idle = stop
+    ? cancel.pending || !cancel.can
+    : disabled !== undefined || send.pending || !send.ready || empty
   const stopLabel = cancel?.label ?? "Cancel the run"
   const sendLabel = send.label ?? "Send"
 
@@ -156,6 +155,10 @@ export function ComposerShell({
           data-dragging={dragging || undefined}
           className={cn(
             "data-dragging:*:data-[slot=input-group]:border-foreground/30 data-dragging:*:data-[slot=input-group]:bg-muted/40",
+            // Input Group fades as a whole around a disabled field. An off
+            // field fades alone here: Stop and the picks still work.
+            disabled !== undefined &&
+              "*:data-[slot=input-group]:opacity-100! [&_textarea]:opacity-50",
             className,
           )}
           onDragOver={(event) => {

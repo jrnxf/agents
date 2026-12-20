@@ -27,10 +27,9 @@ export type Provider = {
 /**
  * The Claude provider of the runner (runner spec 5.3). The models are the
  * four that the pinned Claude Code lists in `supportedModels()`. The modes
- * are the keys of `claudeModes` in `runner/drivers/claude/driver.ts`. The
- * default mode is `default` ("Ask"): the driver names `auto`, but the SDK
- * gives `auto` only where auto mode is available, and round 12 of the mocks
- * opens on "Ask".
+ * and the default mode are those of `claudeModes` in
+ * `runner/drivers/claude/driver.ts`: the runner owns the default, so the app
+ * names the same one. A runner test keeps the two in step.
  */
 export const CLAUDE_PROVIDER: Provider = {
   id: "claude",
@@ -49,7 +48,7 @@ export const CLAUDE_PROVIDER: Provider = {
     "dontAsk",
     "bypassPermissions",
   ],
-  defaultMode: "default",
+  defaultMode: "auto",
 }
 
 /** The providers that the app knows. The runner has the Claude driver only. */
@@ -73,11 +72,26 @@ export function modeName(mode: string): string {
   return MODE_NAMES[mode] ?? mode
 }
 
-/** The name of a model: "Opus 5.5". A model that no list knows shows as is. */
+// claude-opus-5-5 and claude-haiku-4-5-20251001. A dated id shows as its
+// family, as the price table reads it.
+const MODEL_ID = /^claude-([a-z]+)-(\d+(?:-\d{1,2})?)(?:-\d{8})?$/
+
+/** The name of a model id for a menu: "Opus 5.5". Any other name stays. */
+export function modelLabel(id: string): string {
+  const match = MODEL_ID.exec(id)
+  if (match === null) return id
+  const [, family = "", version = ""] = match
+  return `${family.charAt(0).toUpperCase()}${family.slice(1)} ${version.replace("-", ".")}`
+}
+
+/**
+ * The name of a model: the label of a provider list, and else the name that
+ * `modelLabel` makes of its id.
+ */
 export function modelLabelOf(id: string): string {
   for (const provider of PROVIDERS) {
     const model = provider.models.find((m) => m.id === id)
     if (model !== undefined) return model.label
   }
-  return id
+  return modelLabel(id)
 }

@@ -1,3 +1,4 @@
+import { modelLabel } from "@jrnxf/agents/chat/client"
 // The model and effort menu of the composer (interactive session spec 5.6).
 // It lists the models and efforts that the agent allows and returns a pick.
 // The parent keeps the pick and sends it with the start, the follow-up or the
@@ -5,7 +6,7 @@
 import { ChevronDownIcon } from "lucide-react"
 
 import { useSuspenseAgent } from "@/api/queries"
-import { DEFAULT_EFFORT, modelLabel, type RunPick } from "@/api/run-pick"
+import { DEFAULT_EFFORT, type RunPick } from "@/api/run-pick"
 import { formatCost } from "@/api/view"
 import {
   DropdownMenu,

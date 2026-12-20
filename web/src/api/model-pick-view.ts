@@ -1,7 +1,7 @@
 // What the model pick screens show (model pick spec 10): the count line of an
 // approval card, the changed picks of an approval, and the retry menu of a
 // ticket. Pure, so the components only draw what these return.
-import { modelLabel } from "@/api/run-pick"
+import { modelLabel } from "@jrnxf/agents/chat/client"
 
 import type { Effort } from "@platform/http/api-types"
 

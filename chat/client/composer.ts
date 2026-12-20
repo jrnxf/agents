@@ -5,6 +5,7 @@
 // the latest `session` frame, and a sent message shows as pending until the
 // stream returns it. Pure, so `bun test` covers it.
 import { CLAUDE_PROVIDER, modeName, modelLabelOf } from "./providers"
+import { isSentDraft } from "./session-stream"
 
 import type {
   Command,
@@ -235,23 +236,33 @@ export function retryOutgoing(
 }
 
 /**
- * True once the stream returned the message: as a `user.message` with its
- * draft id, or in the queue of the `session` frame.
+ * True once the stream returned the message: as a `user.message` of its
+ * draft (by its draft id, or by its text when the event has no id), as a
+ * `steer` event with the draft id (runner queue), or in the queue of the
+ * `session` frame.
  */
 export function outgoingLanded(
   outgoing: Outgoing,
   entries: readonly ThreadEntry[],
   state: SessionInfo | null,
 ): boolean {
-  const draft = outgoing.command.draft.id
-  if (state?.queued.some((queued) => queued.draftId === draft) === true) {
+  const { draft } = outgoing.command
+  if (state?.queued.some((queued) => queued.draftId === draft.id) === true) {
     return true
   }
-  return entries.some(
-    ({ event }) =>
-      event.type === "user.message" &&
-      (event as { draftId?: unknown }).draftId === draft,
-  )
+  return entries.some(({ event }) => {
+    if (event.type === "steer")
+      return (event as { id?: unknown }).id === draft.id
+    if (event.type !== "user.message") return false
+    const { text, draftId } = event as { text?: unknown; draftId?: unknown }
+    return (
+      typeof text === "string" &&
+      isSentDraft(draft, {
+        text,
+        ...(typeof draftId === "string" ? { draftId } : {}),
+      })
+    )
+  })
 }
 
 /** The turn that a stop cancels: the last turn that runs. */

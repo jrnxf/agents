@@ -1,4 +1,5 @@
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
+import { modelLabel } from "@jrnxf/agents/chat/client"
 import { useQueryClient } from "@tanstack/react-query"
 import { CatchBoundary } from "@tanstack/react-router"
 import {
@@ -32,7 +33,6 @@ import {
   useTicketClaimAnswer,
   useTicketPause,
 } from "@/api/queries"
-import { modelLabel } from "@/api/run-pick"
 import {
   approveLabel,
   causeOf,

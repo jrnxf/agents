@@ -13,7 +13,7 @@ Wave 2. Spec: [the screens of a thread](../spec.md), sections 5.6 and 5.14.
 7. The mode pick reads the option `permissionMode` of the `session` frame. The model pick reads the option `model`. A change sends `option.set` with that id. Each pick shows the `value` of its option in the latest `session` frame, so a change shows only when the stream returns it. Do not read `thread.update` for the picks.
 8. The runner lists only the current model in the option `model`, and gives no effort option (section 5.14). Until that gap closes, the model pick lists the models of one fixed list in `chat/client/`: the Claude provider, its models, its modes and its default mode (section 5.13). The fake source uses the same list in the option `model` of its `session` frame. The pick shows no effort. Issue 06 reuses the list.
 9. The draft stays when the owner leaves the thread and comes back.
-10. A refused command shows its reason under the message, with a retry. A retry sends a new command with a new id, because the same id gets the same refusal again (protocol rule 6).
+10. A refused command shows its reason under the message, with a retry and a remove. A remove drops the message and puts its text back in the field when the field is empty. A retry sends a new command with a new id, because the same id gets the same refusal again (protocol rule 6).
 
 ## Why
 
@@ -33,6 +33,10 @@ The composer is how the owner acts on a thread. Each action is a command of the 
 1. "a message sent while the turn runs is lost" (a browser test: send, queue, remove, cancel. Score it in the pull request)
 2. "the mode pick shows the new mode before the runner took it" (a unit test of the pick state)
 3. "a retry of a refused message is refused again" (a unit test: the retry has a new command id)
+
+## Left for later
+
+- The browser test of test 1 ("a message sent while the turn runs is lost"). Score: 65 of 100. It guards the whole command path of the composer (send, queue, remove, cancel) against the fake source, and no unit test covers that join. It waits for the first e2e that serves the thread view: no e2e serves it yet, and the fake source runs only in the page. Write it there. It takes one control state too: the fake source threads "Move the timer to a worker" (`can.send: false` with a reason while a turn runs) and "Check the start list on a phone" (`can.cancel: false`) show the stop button on and off.
 
 ## Dependencies
 

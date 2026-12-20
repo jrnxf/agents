@@ -2,7 +2,13 @@
 // names come from the composer issue (thread screens, issue 02).
 import { describe, expect, test } from "bun:test"
 
-import { modePick, retryOutgoing, sendCommand, type Outgoing } from "./composer"
+import {
+  modePick,
+  outgoingLanded,
+  retryOutgoing,
+  sendCommand,
+  type Outgoing,
+} from "./composer"
 
 import type { SessionInfo } from "../protocol"
 
@@ -66,5 +72,34 @@ describe("a refused message", () => {
     expect(retry.command.draft).toEqual(refused.command.draft)
     expect(retry.state).toBe("sending")
     expect(retry.reason).toBeNull()
+  })
+})
+
+describe("a sent message", () => {
+  test("a steered message stays pending for good", () => {
+    const thread = "11111111-1111-4111-8111-111111111111"
+    const steered: Outgoing = {
+      command: sendCommand(
+        thread,
+        { id: "draft-2", text: "Use the worker" },
+        "steer",
+      ),
+      state: "accepted",
+      reason: null,
+    }
+    // The runner queue writes a steer into the live turn as a `steer`
+    // event with the draft id, not as a `user.message`.
+    const entry = {
+      seq: 4,
+      at: null,
+      turn: "turn-1",
+      event: {
+        type: "steer",
+        id: "draft-2",
+        text: "Use the worker",
+        command: steered.command.id,
+      },
+    }
+    expect(outgoingLanded(steered, [entry], session("auto"))).toBe(true)
   })
 })

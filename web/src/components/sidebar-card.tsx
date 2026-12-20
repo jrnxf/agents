@@ -1,9 +1,9 @@
 import { PreviewCard } from "@base-ui/react/preview-card"
+import { modelLabel } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
 import { ClockIcon, GitBranchIcon } from "lucide-react"
 import * as React from "react"
 
-import { modelLabel } from "@/api/run-pick"
 import {
   leftLabel,
   markHue,
