@@ -19,6 +19,7 @@ import {
   LaptopIcon,
   PanelRightIcon,
   ShieldIcon,
+  WifiOffIcon,
 } from "lucide-react"
 import * as React from "react"
 
@@ -116,12 +117,46 @@ function StatePill({ status }: { status: ThreadStatus }) {
   }
 }
 
+/**
+ * The mark of the repository or the folder of the thread. The mark draws
+ * letters only, so a tooltip and the accessible name give the whole name:
+ * the repository, or the last part of the folder path.
+ */
+function PlaceMark({
+  label,
+  repository,
+}: {
+  label: string
+  repository: string | undefined
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={label}
+            data-slot="thread-place-mark"
+            className="inline-flex shrink-0"
+          />
+        }
+      >
+        <RepoMark name={label} repository={repository} />
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="start">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 function TopBar({
   title,
   repository,
   label,
   place,
   status,
+  reconnecting,
   panel,
 }: {
   title: string
@@ -129,6 +164,8 @@ function TopBar({
   label: string | null
   place: string
   status: ThreadStatus | null
+  /** The stream dropped, and the view shows the turns it had. */
+  reconnecting: boolean
   panel: { open: boolean; toggle: () => void } | null
 }) {
   return (
@@ -137,7 +174,7 @@ function TopBar({
       className="flex h-[52px] shrink-0 items-center gap-2.5 border-b pr-4 pl-5"
     >
       <SidebarButton />
-      {label !== null && <RepoMark name={label} repository={repository} />}
+      {label !== null && <PlaceMark label={label} repository={repository} />}
       <h1 className="min-w-0 truncate text-sm font-semibold">{title}</h1>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {/* The agent pill waits on the gap of the agent (spec 5.14). */}
@@ -145,7 +182,19 @@ function TopBar({
           <LaptopIcon />
           {place}
         </Pill>
-        {status !== null && <StatePill status={status} />}
+        {/* While the stream is down, the state of the thread is old. */}
+        {reconnecting ? (
+          <Pill
+            data-slot="thread-reconnecting"
+            role="status"
+            className="text-attn [&_svg]:text-attn"
+          >
+            <WifiOffIcon />
+            Reconnecting
+          </Pill>
+        ) : (
+          status !== null && <StatePill status={status} />
+        )}
         {panel !== null && (
           <Tooltip>
             <TooltipTrigger
@@ -171,8 +220,11 @@ function TopBar({
   )
 }
 
-/** The column of the conversation: 540px, as round 12 draws it. */
-const COLUMN = "max-w-[540px] gap-3 pt-5 pb-5 md:pt-6"
+/**
+ * The column of the conversation: 540px, as round 12 draws it, with 28px
+ * between two turns. A turn keeps 12px between its own parts.
+ */
+const COLUMN = "max-w-[540px] gap-7 pt-5 pb-5 md:pt-6"
 
 /** A short thread sits at the bottom, by the composer, as in round 12. */
 const AT_END = "justify-end"
@@ -206,10 +258,17 @@ export function ThreadTurnsSkeleton() {
   )
 }
 
-/** The view of a thread before its stream says anything. */
+/**
+ * The view of a thread before its stream says anything. The thread route
+ * shows it while it loads too, so the owner sees one skeleton.
+ */
 export function ThreadViewSkeleton() {
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div
+      data-slot="thread-view-skeleton"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
       <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b pr-4 pl-5">
         <SidebarButton />
         <Shape className="size-4 rounded" />
@@ -222,6 +281,21 @@ export function ThreadViewSkeleton() {
       <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
         <ThreadTurnsSkeleton />
       </div>
+    </div>
+  )
+}
+
+/** The view of a thread that its source does not hold (any more). */
+function ThreadGone() {
+  return (
+    <div data-slot="thread-gone" className="flex h-full min-h-0 flex-col">
+      <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b pr-4 pl-5">
+        <SidebarButton />
+        <h1 className="min-w-0 truncate text-sm font-semibold">Thread</h1>
+      </header>
+      <p className="px-6 py-5 text-ui text-muted-foreground">
+        This thread is gone. Its runner no longer holds it.
+      </p>
     </div>
   )
 }
@@ -252,7 +326,7 @@ export function ThreadView({
   info: SourceInfo | null
   slots?: ThreadSlots
 }) {
-  const { log } = useThreadLog(source)
+  const { log, connection } = useThreadLog(source)
   const working =
     log.state?.state === "running" || log.state?.state === "waiting"
   const now = useRunnerNow(working, log.clockOffsetMs)
@@ -269,7 +343,11 @@ export function ThreadView({
       ? "This Mac"
       : "Mac"
 
+  if (connection === "not_found") return <ThreadGone />
   if (!log.live && log.entries.length === 0) return <ThreadViewSkeleton />
+  // The follow subscribes again from its cursor after a drop. Until then
+  // the turns stay, with a notice in place of the state pill.
+  const reconnecting = connection === "connecting"
 
   return (
     <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
@@ -279,6 +357,7 @@ export function ThreadView({
         label={repositoryLabel(start?.place)}
         place={place}
         status={log.state === null ? null : threadStatus(log, turns)}
+        reconnecting={reconnecting}
         panel={
           slots.panel === undefined
             ? null

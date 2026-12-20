@@ -1,22 +1,48 @@
-// The page of a thread of the protocol source (decision 5 of the thread
-// screens: one route, `/threads/$threadId`). The thread route opens it when
-// the protocol source holds the id, and the run page for any other id.
-import { useSuspenseQuery } from "@tanstack/react-query"
+// The page of a thread of the protocol source. One route,
+// `/threads/$threadId`, serves each thread: the thread source decides if an
+// id opens the thread view or the run page (thread screens spec 6.3, item
+// 8). The thread route opens this page when the source holds the id.
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import * as React from "react"
 
-import { protocolClient, protocolInfoQuery } from "@/api/protocol-source"
-import { ThreadView } from "@/components/thread/thread-view"
+import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
+import { RunSkeleton } from "@/app/skeletons"
+import { ThreadView, ThreadViewSkeleton } from "@/components/thread/thread-view"
 
-export function ProtocolThreadPage({ threadId }: { threadId: string }) {
-  // The loader loaded the client, so this promise has settled.
-  const client = React.use(protocolClient())
+import type { ProtocolClient } from "@/api/protocol-client"
+
+export function ProtocolThreadPage({
+  client,
+  threadId,
+}: {
+  /** The client that the loader of the route loaded. */
+  client: ProtocolClient
+  threadId: string
+}) {
   const { data: info } = useSuspenseQuery(protocolInfoQuery)
   const source = React.useMemo(
-    () => client?.thread(threadId) ?? null,
+    () => client.thread(threadId),
     [client, threadId],
   )
-  if (source === null) {
-    throw new Error("The protocol source has gone.")
-  }
   return <ThreadView source={source} info={info} />
+}
+
+/**
+ * The pending page of the thread route, in the shape of the page that will
+ * open: the thread view for a thread of the protocol source, else the run
+ * page. Until the list of the source is known, the page stays blank, so the
+ * owner never sees one skeleton swap for another.
+ */
+export function ThreadPending({ threadId }: { threadId: string }) {
+  // The loader fetches the list. This reads the cache only.
+  const { data: threads } = useQuery({
+    ...protocolThreadsQuery,
+    enabled: false,
+  })
+  if (threads === undefined) return <div aria-busy className="h-full" />
+  return threads.some((thread) => thread.id === threadId) ? (
+    <ThreadViewSkeleton />
+  ) : (
+    <RunSkeleton />
+  )
 }

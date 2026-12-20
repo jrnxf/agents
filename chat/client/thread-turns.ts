@@ -13,7 +13,9 @@ import {
   type ThreadStartEvent,
   type UserMessageEvent,
 } from "../protocol"
+import { openCardOf } from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
+import { limitWindowName, resetClockTime } from "./owner-label"
 import {
   activeMs,
   buildTurns,
@@ -94,13 +96,9 @@ function field(event: SessionEvent, name: string): unknown {
   return (event as Record<string, unknown>)[name]
 }
 
-/** "18:00", in the local time zone. */
-export function clockTime(ms: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(ms)
+/** "18:00", in the local time zone, as the owner label writes it. */
+function clockTime(ms: number): string {
+  return resetClockTime(ms / 1000)
 }
 
 /**
@@ -201,13 +199,6 @@ export function splitAnswer(text: string): { lead: string; body: string } {
   }
 }
 
-/** "5h", "weekly", or the raw name of the window. */
-export function windowLabel(window: string): string {
-  if (window === "five_hour") return "5h"
-  if (window.startsWith("seven_day")) return "weekly"
-  return window
-}
-
 /**
  * The limit line of a turn that a usage limit stopped: the last
  * `rate_limit.sample` with the status `rejected` before its `result`.
@@ -227,10 +218,9 @@ function limitLine(
         field(event, "status") === "rejected",
     )
   if (sample === undefined) return null
+  const name = limitWindowName(sample.window)
   const hit =
-    sample.window === null
-      ? "You hit a usage limit."
-      : `You hit the ${windowLabel(sample.window)} limit.`
+    name === null ? "You hit a usage limit." : `You hit the ${name} limit.`
   const reset =
     sample.resetsAt === null
       ? ""
@@ -264,11 +254,16 @@ function stoppedLine(
 function refusalLines(entries: readonly ThreadEntry[]): ThreadLine[] {
   return entries.flatMap(({ event }) => {
     if (event.type !== "model.refusal") return []
-    const message = String(field(event, "message") ?? "").replace(/\.+$/, "")
+    // The message of the proxy is a sentence of its own ("The spend cap
+    // of this run is used up."), so it follows a full stop, not a colon.
+    const message = String(field(event, "message") ?? "")
+      .trim()
+      .replace(/\.+$/, "")
+    const head = "The model proxy refused a request."
     return [
       {
         kind: "refusal" as const,
-        text: `The model proxy refused a request: ${message}.`,
+        text: message === "" ? head : `${head} ${message}.`,
       },
     ]
   })
@@ -431,22 +426,10 @@ export function threadStatus(
   log: Pick<ThreadLog, "entries" | "state">,
   turns: readonly ThreadTurn[],
 ): ThreadStatus {
-  const pending = new Map<string, string>()
-  for (const { event } of log.entries) {
-    const id = field(event, "id")
-    if (typeof id !== "string") continue
-    if (event.type === "approval" && field(event, "state") === "pending") {
-      pending.set(id, String(field(event, "toolName") ?? ""))
-    } else if (
-      event.type === "approval.update" &&
-      field(event, "state") !== "pending"
-    ) {
-      pending.delete(id)
-    }
-  }
-  const asking = [...pending.values()].at(-1)
-  if (asking !== undefined) {
-    return asking === QUESTION_TOOL
+  // The same open card as the owner label and the cards (spec 5.4).
+  const card = openCardOf(log.entries)
+  if (card !== null) {
+    return card.toolName === QUESTION_TOOL
       ? { kind: "question" }
       : { kind: "approval" }
   }

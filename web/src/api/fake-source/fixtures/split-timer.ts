@@ -4,6 +4,7 @@
 import {
   ago,
   block,
+  callEnd,
   edit,
   message,
   read,
@@ -98,8 +99,9 @@ export const splitTimer: FakeFixture = {
       ago(43, 40),
       ago(43, 35),
     ),
-    // The run waits 40s for the owner before it runs.
-    ...run("t2", 9, "bun test split-clock", ago(43, 30), ago(42, 40)),
+    // The run waits 40s for the owner before it runs: the approval and its
+    // answer come between the input of the call and its result.
+    ...run("t2", 9, "bun test split-clock", ago(43, 30)),
     {
       turn: "t2",
       ago: ago(43, 29),
@@ -129,6 +131,7 @@ export const splitTimer: FakeFixture = {
         note: null,
       },
     },
+    ...callEnd("t2", 9, ago(43, 30), ago(42, 40), "ok"),
     ...block(
       "t2",
       10,

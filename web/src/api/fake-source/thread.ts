@@ -21,6 +21,9 @@ import { playReply, resultEvent, runningTurn, stopReply } from "./reply"
 
 import type { FakeStore, FakeThread, ThreadFrame } from "./store"
 
+/** The refusal code of the runner for a thread it does not hold (`CORE_REFUSAL`). */
+const THREAD_UNKNOWN = "thread_unknown"
+
 const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
 
 function entryMessage(thread: FakeThread, entry: Entry): string {
@@ -107,6 +110,16 @@ function refused(command: Command, code: string, message: string): Receipt {
     state: "refused",
     reason: { code, message },
   })
+}
+
+/** The refusal of a command that the fake source does not take yet. */
+function notYet(command: Command): Receipt {
+  // A later issue adds each such command to the fake source.
+  return refused(
+    command,
+    REFUSAL.commandUnknown,
+    `The fake source does not take the command ${command.type} yet.`,
+  )
 }
 
 /** Starts a turn for a message, and the next queued one after it. */
@@ -261,19 +274,21 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
     case "turn.retry":
     case "option.set":
     case "thread.delete":
-      // A later issue adds each of these to the fake source.
-      return refused(
-        command,
-        REFUSAL.commandUnknown,
-        `The fake source does not take the command ${command.type} yet.`,
-      )
+      return notYet(command)
   }
 }
 
+/**
+ * A command, as `runner/server/server.ts` and `runner/core/core.ts` take it:
+ * the body checks first, then a refused `thread_unknown` receipt for a
+ * thread that the source does not hold. A `thread.create` to a new id
+ * passes, and `run` refuses it, as the fake source does not create yet.
+ */
 async function commands(
   request: Request,
+  id: string,
   store: FakeStore,
-  thread: FakeThread,
+  thread: FakeThread | undefined,
 ): Promise<Response> {
   let body: unknown
   try {
@@ -285,7 +300,7 @@ async function commands(
     typeof body === "object" && body !== null && "thread" in body
       ? body.thread
       : undefined
-  if (head !== thread.id) {
+  if (head !== id) {
     return problem(
       400,
       "thread_mismatch",
@@ -299,6 +314,13 @@ async function commands(
     return problem(400, "command_invalid", parsed.error.message)
   }
   const command = parsed.data
+  if (thread === undefined) {
+    return Response.json(
+      command.type === "thread.create"
+        ? notYet(command)
+        : refused(command, THREAD_UNKNOWN, "This runner holds no such thread."),
+    )
+  }
   const receipt = run(store, thread, command)
   if (!thread.kept.has(command.id))
     thread.kept.set(command.id, { command, receipt })
@@ -328,14 +350,7 @@ export const threadModule: FakeModule = {
       return events(request, url, store, thread)
     }
     if (match[2] === "commands" && request.method === "POST") {
-      if (thread === undefined) {
-        return problem(
-          404,
-          "thread_unknown",
-          "This runner holds no such thread.",
-        )
-      }
-      return commands(request, store, thread)
+      return commands(request, id, store, thread)
     }
     return null
   },

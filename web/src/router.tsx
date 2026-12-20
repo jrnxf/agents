@@ -13,7 +13,11 @@ import * as React from "react"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import { chipAgents } from "@/api/new-thread-view"
-import { isProtocolThread, protocolInfoQuery } from "@/api/protocol-source"
+import {
+  isProtocolThread,
+  protocolClient,
+  protocolInfoQuery,
+} from "@/api/protocol-source"
 import {
   agentQuery,
   agentsQuery,
@@ -61,7 +65,7 @@ import { KnownIssuesScreen } from "@/routes/known-issues"
 import { MachineScreen } from "@/routes/machine"
 import { NewThreadScreen } from "@/routes/new-thread"
 import { OverviewScreen } from "@/routes/overview"
-import { ProtocolThreadPage } from "@/routes/protocol-thread"
+import { ProtocolThreadPage, ThreadPending } from "@/routes/protocol-thread"
 import { RepositoryProfileScreen } from "@/routes/repository-profile"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
@@ -326,11 +330,15 @@ const threadRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/threads/$threadId",
   loader: async ({ params: { threadId } }) => {
-    // A thread of the protocol source gets the thread view (decision 5).
-    // A production build has no such source yet, so this answers at once.
+    // The thread source decides: a thread that it holds gets the thread
+    // view, any other id the run page (thread screens spec 6.3, item 8). A
+    // production build has no such source yet, so this answers at once.
     if (await isProtocolThread(queryClient, threadId)) {
-      await queryClient.ensureQueryData(protocolInfoQuery)
-      return { protocol: true }
+      const [client] = await Promise.all([
+        protocolClient(),
+        queryClient.ensureQueryData(protocolInfoQuery),
+      ])
+      if (client !== null) return { protocol: client }
     }
     const [first] = await Promise.all([
       queryClient.ensureQueryData(runQuery(threadId)),
@@ -340,9 +348,12 @@ const threadRoute = createRoute({
     if (shown !== threadId) {
       await queryClient.ensureQueryData(runQuery(shown))
     }
-    return { protocol: false }
+    return { protocol: null }
   },
-  pendingComponent: RunSkeleton,
+  pendingComponent: function ThreadRoutePending() {
+    const { threadId } = threadRoute.useParams()
+    return <ThreadPending threadId={threadId} />
+  },
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Thread" />
@@ -356,8 +367,14 @@ const threadRoute = createRoute({
   component: function ThreadRoute() {
     const { threadId } = threadRoute.useParams()
     const { protocol } = threadRoute.useLoaderData()
-    if (protocol) {
-      return <ProtocolThreadPage key={threadId} threadId={threadId} />
+    if (protocol !== null) {
+      return (
+        <ProtocolThreadPage
+          key={threadId}
+          client={protocol}
+          threadId={threadId}
+        />
+      )
     }
     // One page per thread, so the run that a thread shows stays its own.
     return <ThreadPage key={threadId} threadId={threadId} />

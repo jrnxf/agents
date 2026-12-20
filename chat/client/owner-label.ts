@@ -228,7 +228,11 @@ export function limitWindowName(window: string | null): string | null {
   return window
 }
 
-function clockTime(unixSeconds: number, timeZone: string | undefined): string {
+/**
+ * "18:00", the time of a limit reset: 24 hours, in `timeZone`, else in the
+ * local zone. The owner label and the limit line of a turn share it.
+ */
+export function resetClockTime(unixSeconds: number, timeZone?: string): string {
   const format = (zone: string | undefined): string =>
     new Intl.DateTimeFormat("en-GB", {
       hour: "2-digit",
@@ -250,7 +254,7 @@ function limitText(limit: LimitStop, timeZone: string | undefined): string {
   const reset =
     limit.resetsAt === null
       ? ""
-      : ` · resets ${clockTime(limit.resetsAt, timeZone)}`
+      : ` · resets ${resetClockTime(limit.resetsAt, timeZone)}`
   return `${head} limit${reset}`
 }
 

@@ -4,7 +4,7 @@
 // runs the same client code as with a real runner. Only a dev or test
 // build loads this module: `../protocol-source.ts` imports it behind
 // `import.meta.env.DEV`, and the package check proves that the production
-// bundle leaves it out (FAKE_SOURCE_MARK).
+// bundle leaves it out (`FAKE_SOURCE_MARK`, in `./mark`).
 //
 // Each path family is one module. A later issue adds its module to
 // `modules` with one line, and its fixtures as files of `./fixtures`.
@@ -17,16 +17,13 @@ import { untitled } from "./fixtures/untitled"
 import { problem, type FakeModule } from "./http"
 import { infoModule } from "./info"
 import { listModule } from "./list"
+import { FAKE_SOURCE_MARK } from "./mark"
 import { makeFakeStore, runnerState, type FakeStore } from "./store"
 import { threadModule } from "./thread"
 
 import type { FakeFixture } from "./fixtures/lines"
 
-/**
- * A text that only this module holds. The package check looks for it in
- * the production bundle, and fails when it is there.
- */
-export const FAKE_SOURCE_MARK = "fake-thread-source:7d1f"
+export { FAKE_SOURCE_MARK }
 
 /** The path families, in the order the source asks them. */
 const modules: FakeModule[] = [infoModule, listModule, threadModule]

@@ -5,7 +5,8 @@
 // `user.message` of the next turn. So the log keeps one run view per turn,
 // and routes each delta to the turn of its step. The steps of a thread
 // never repeat a number (the driver saves `nextStep`), so a step names one
-// turn. No React and no DOM, so `bun test` covers it.
+// turn. The reducer is pure (no React, no DOM), so `bun test` covers it.
+// `useThreadLog` at the end is the React hook that feeds it from a source.
 import * as React from "react"
 
 import {

@@ -106,8 +106,22 @@ export function call(
     },
   ]
   if (end === undefined) return lines
+  return [...lines, ...callEnd(turn, step, from, end, output)]
+}
+
+/**
+ * The end of a call that `call` started with no `end`: its result and its
+ * step end. A fixture puts an approval between the start and the end.
+ */
+export function callEnd(
+  turn: string,
+  step: number,
+  from: number,
+  end: number,
+  output = "",
+): Line[] {
+  const toolUseId = `toolu_${turn}_${step}`
   return [
-    ...lines,
     {
       turn,
       ago: end,

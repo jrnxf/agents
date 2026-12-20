@@ -16,6 +16,8 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 
+import { FAKE_SOURCE_MARK } from "../web/src/api/fake-source/mark"
+
 const root = resolve(import.meta.dir, "..")
 const packageName = "@jrnxf/agents"
 
@@ -181,11 +183,12 @@ try {
   })
 
   await step("the console leaves out the fake thread source", async () => {
-    // Decision 6 of the thread screens: the fake source runs in dev and
-    // test builds only. Its mark in a built file means a production import.
-    const mark = "fake-thread-source:7d1f"
+    // The fake source runs in dev and test builds only (thread screens spec
+    // 6.3, item 9). Its mark in a built file means a production import.
     for (const file of await inventory("web/dist")) {
-      if ((await Bun.file(join(root, file)).text()).includes(mark)) {
+      if (
+        (await Bun.file(join(root, file)).text()).includes(FAKE_SOURCE_MARK)
+      ) {
         fail(`${file} holds the fake thread source`)
       }
     }

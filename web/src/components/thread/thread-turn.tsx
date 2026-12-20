@@ -123,7 +123,8 @@ function Fold({
           // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
           <button
             type="button"
-            className="group/fold -mx-2.5 flex h-[30px] items-center gap-2 rounded-lg px-2.5 text-left text-xs text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+            // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
+            className="group/fold -mx-2.5 flex h-[30px] items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
           />
         }
       >
@@ -203,7 +204,8 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           // A message has no id of its own, and the messages never reorder.
           key={index}
           data-slot="thread-message"
-          className="max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-ui/[21px] wrap-break-word whitespace-pre-wrap"
+          // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
+          className="max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
         >
           {message.text}
         </div>
@@ -216,7 +218,8 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
       {turn.answer !== null && (
         <div
           data-slot="thread-answer"
-          className="flex flex-col gap-2 text-ui/[22px] text-foreground [&_p]:my-0"
+          // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
+          className="flex flex-col gap-2 text-[13.5px]/[22px] text-foreground [&_p]:my-0"
         >
           <MarkdownText text={turn.answer.lead} className="font-semibold" />
           {turn.answer.body !== "" && <MarkdownText text={turn.answer.body} />}

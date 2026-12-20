@@ -260,8 +260,11 @@ export function makeFakeStore(options: { runner: string }) {
     } {
       const colon = cursor?.lastIndexOf(":") ?? -1
       const same = cursor !== null && cursor.slice(0, colon) === start
-      const after = same ? Number(cursor.slice(colon + 1)) : 0
-      const known = same && Number.isInteger(after) && after <= last
+      // A whole number with no sign and no leading zero, as
+      // `runner/core/list.ts` reads it: else the list starts again.
+      const text = same ? cursor.slice(colon + 1) : ""
+      const after = /^(0|[1-9]\d*)$/.test(text) ? Number(text) : null
+      const known = after !== null && after <= last
       const from = known ? after : 0
       const list: { n: number; summary: ThreadSummary }[] = []
       for (const thread of threads.values()) {

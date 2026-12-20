@@ -1,7 +1,8 @@
 // The thread source of the page that speaks the thread protocol. A dev or
 // test build serves the fake source in the page. A production build in the
 // browser has none yet: the desktop shell gives its runner here later.
-// Without a source, each thread opens on the run page (decision 5).
+// Without a source, each thread opens on the run page (thread screens spec
+// 6.3, item 8).
 import { queryOptions, type QueryClient } from "@tanstack/react-query"
 
 import { makeProtocolClient, type ProtocolClient } from "./protocol-client"
@@ -54,7 +55,17 @@ export async function isProtocolThread(
   queries: QueryClient,
   threadId: string,
 ): Promise<boolean> {
-  // A fresh list, so a thread that started since the last list counts.
-  const threads = await queries.fetchQuery(protocolThreadsQuery)
-  return threads.some((thread) => thread.id === threadId)
+  try {
+    // A fresh list, so a thread that started since the last list counts.
+    // A source that fails does not hold the thread: the run page opens,
+    // at once, with no retry.
+    const threads = await queries.fetchQuery({
+      ...protocolThreadsQuery,
+      staleTime: 0,
+      retry: false,
+    })
+    return threads.some((thread) => thread.id === threadId)
+  } catch {
+    return false
+  }
 }
