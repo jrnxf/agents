@@ -15,6 +15,7 @@ type Node = {
   literal?: Node
   expression?: Node
   arguments?: Node[]
+  parent?: Node
 }
 
 type Context = {
@@ -31,12 +32,87 @@ type Rule = {
 // and a route logs it. `run` throws the driver error. The rule knows a query by
 // `db.orm`, or by a Drizzle instance in a variable named `orm` or `tx`, in a
 // method call. A plain call such as run() or inTransaction() is not checked.
+// The service has run() in platform/db/pool (Postgres). The runner has its
+// own in runner/store/run (SQLite), which takes the query as a function.
 const drizzleQuery =
   "CallExpression[callee.type='MemberExpression'] :matches(MemberExpression[property.name='orm'], MemberExpression[object.name=/^(orm|tx)$/])"
+
+// Runner files: the bun-sqlite driver runs a query at once, so nobody awaits
+// it. The rule reports each call that runs a query (`.all()`, `.get()`,
+// `.run()`, `.values()`) on a chain that starts at `orm` or `tx`, unless it
+// sits in a function given to a `run(...)` call.
+// A file under runner/ of this repository. The test reads the path from the
+// package root, so a checkout under a folder named runner (as on a CI
+// machine) does not make every file a runner file.
+function isRunnerFile(file: string): boolean {
+  const root = packageRoot(dirname(file))
+  return root !== null && inside(resolve(root, "runner"), file)
+}
+const RUNS_QUERY = /^(all|get|run|values)$/
+
+function chainRoot(node: Node | undefined): Node | undefined {
+  let at = node
+  while (at) {
+    if (at.type === "CallExpression") at = at.callee
+    else if (at.type === "MemberExpression") at = at.object
+    else return at
+  }
+  return undefined
+}
+
+function insideRun(node: Node): boolean {
+  for (let at = node.parent; at; at = at.parent) {
+    const fn =
+      at.type === "ArrowFunctionExpression" || at.type === "FunctionExpression"
+    const call = at.parent
+    if (
+      fn &&
+      call?.type === "CallExpression" &&
+      call.callee?.type === "Identifier" &&
+      call.callee.name === "run"
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+type Handlers = Record<string, (node: Node) => void>
+
+function runnerQueries(context: Context): Handlers {
+  return {
+    // An awaited builder runs its query too, outside run().
+    [`AwaitExpression > ${drizzleQuery}`](node) {
+      if (insideRun(node)) return
+      context.report({
+        node,
+        message:
+          "Run a Drizzle query of the runner inside run() from runner/store/run.",
+      })
+    },
+    "CallExpression[callee.type='MemberExpression']"(node) {
+      const name = node.callee?.property?.name
+      if (!name || !RUNS_QUERY.test(name)) return
+      // `.values(rows)` of an insert builds the query. Only `.values()`
+      // with no argument runs one.
+      if (name === "values" && (node.arguments?.length ?? 0) > 0) return
+      const root = chainRoot(node.callee)
+      if (root?.type !== "Identifier" || !/^(orm|tx)$/.test(root.name ?? ""))
+        return
+      if (insideRun(node)) return
+      context.report({
+        node,
+        message:
+          "Run a Drizzle query of the runner inside run() from runner/store/run.",
+      })
+    },
+  }
+}
 
 const drizzleRun: Rule = {
   meta: { type: "problem" },
   create(context) {
+    if (isRunnerFile(context.filename)) return runnerQueries(context)
     return {
       [`AwaitExpression > ${drizzleQuery}`](node) {
         context.report({
@@ -62,16 +138,15 @@ const drizzleRun: Rule = {
 const noRawSql: Rule = {
   meta: { type: "problem" },
   create(context) {
+    const message = isRunnerFile(context.filename)
+      ? "Write this query with Drizzle in runner/store/. If Drizzle cannot write it, disable this rule on the line and say why."
+      : "Write this query with Drizzle (db.orm) in platform/db/. If Drizzle cannot write it, disable this rule on the line and say why."
     return {
       "CallExpression[callee.type='MemberExpression']:matches([callee.property.name='query'], [callee.property.value='query'])"(
         node,
       ) {
         if (node.callee?.object?.name === "graphql") return
-        context.report({
-          node,
-          message:
-            "Write this query with Drizzle (db.orm) in platform/db/. If Drizzle cannot write it, disable this rule on the line and say why.",
-        })
+        context.report({ node, message })
       },
     }
   },
