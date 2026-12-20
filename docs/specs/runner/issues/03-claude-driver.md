@@ -1,5 +1,7 @@
 # The Claude driver
 
+Status: built in PR 440.
+
 Wave 2. Spec: [the runner](../spec.md), section 5.3.
 
 ## What
