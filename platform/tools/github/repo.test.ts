@@ -51,6 +51,7 @@ function sandboxOf(network: NetworkLevel): ToolSandbox {
     commandSec: 60,
     exec: () => Promise.reject(new Error("no command in this test")),
     status: () => Promise.reject(new Error("no command in this test")),
+    kill: () => Promise.resolve(),
     readFile: () => Promise.resolve(undefined),
     writeFile: () => Promise.resolve(),
     repository: { name: runRepo } as ToolRepository,
