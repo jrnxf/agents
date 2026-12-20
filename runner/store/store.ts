@@ -6,7 +6,7 @@
 // receipt, the queue and the driver data in one transaction. After a crash,
 // the store holds all of them or none.
 import { Database } from "bun:sqlite"
-import { and, asc, eq, gt } from "drizzle-orm"
+import { and, asc, eq, gt, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
@@ -24,6 +24,7 @@ import type {
   Receipt,
   ThreadPlace,
 } from "@jrnxf/agents/chat/protocol"
+import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The name of the database file in the data folder. */
 export const STORE_FILE = "store.db"
@@ -151,6 +152,30 @@ class LaneStopped extends Error {
   }
 }
 
+// The value that each durability PRAGMA must read back. A PRAGMA that SQLite
+// cannot apply does not throw: `journal_mode` gives the mode that it kept.
+const DURABILITY = {
+  journal_mode: "wal",
+  synchronous: 2, // FULL
+  fullfsync: 1,
+  checkpoint_fullfsync: 1,
+} as const
+
+/** Throws when a durability PRAGMA of the connection has another value. */
+function checkDurability(orm: BunSQLiteDatabase): void {
+  for (const [name, want] of Object.entries(DURABILITY)) {
+    const [row] = run(() =>
+      orm.all<Record<string, unknown>>(sql.raw(`PRAGMA ${name}`)),
+    )
+    const value = row?.[name]
+    if (value !== want) {
+      throw new Error(
+        `The store needs PRAGMA ${name} = ${want}, and SQLite gives ${String(value)}.`,
+      )
+    }
+  }
+}
+
 export function openStore(options: StoreOptions): Store {
   const now = options.now ?? Date.now
   mkdirSync(options.folder, { recursive: true })
@@ -165,6 +190,7 @@ export function openStore(options: StoreOptions): Store {
   client.exec("PRAGMA fullfsync = ON")
   client.exec("PRAGMA checkpoint_fullfsync = ON")
   const orm = drizzle({ client })
+  checkDurability(orm)
   migrate(client, orm)
 
   const lanes = new Map<string, Lane & { stop(): void }>()
@@ -307,7 +333,9 @@ export function openStore(options: StoreOptions): Store {
           ...(turn === undefined ? {} : { turn }),
           event,
         }
-        staged.push(entry)
+        // The lane keeps a copy, so a change of the returned entry before the
+        // commit does not change what the commit writes.
+        staged.push({ ...entry })
         return entry
       },
       commit(step = {}) {
@@ -342,6 +370,10 @@ export function openStore(options: StoreOptions): Store {
     },
 
     readAfter(thread, cursor, limit) {
+      // In SQLite a negative LIMIT means no limit.
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+        throw new Error(`The limit must be a positive whole number: ${limit}.`)
+      }
       const row = threadRow(thread)
       if (!row) return null
       if (cursor.log !== row.logId || cursor.seq > row.lastSeq) {

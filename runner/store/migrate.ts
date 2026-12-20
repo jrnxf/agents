@@ -40,7 +40,9 @@ CREATE TABLE queued (
   place INTEGER NOT NULL,
   turn TEXT,
   message TEXT,
-  PRIMARY KEY (thread, place)
+  PRIMARY KEY (thread, place),
+  CHECK ((place = 0) = (turn IS NOT NULL)),
+  CHECK ((place = 0) = (message IS NULL))
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE driver (
   thread TEXT PRIMARY KEY NOT NULL,
@@ -57,18 +59,24 @@ CREATE TABLE driver (
  */
 export function migrate(client: Database, orm: BunSQLiteDatabase): void {
   // `get` of a raw query gives the values of the row, so read it with `all`.
-  const [row] = run(() =>
-    orm.all<{ user_version: number }>(sql`PRAGMA user_version`),
-  )
-  const version = row?.user_version ?? 0
-  if (version === SCHEMA_VERSION) return
-  if (version > SCHEMA_VERSION) {
-    throw new Error(
-      `The store has schema version ${version}, and this runner knows ${SCHEMA_VERSION}.`,
+  function version(): number {
+    const [row] = run(() =>
+      orm.all<{ user_version: number }>(sql`PRAGMA user_version`),
     )
+    const found = row?.user_version ?? 0
+    if (found > SCHEMA_VERSION) {
+      throw new Error(
+        `The store has schema version ${found}, and this runner knows ${SCHEMA_VERSION}.`,
+      )
+    }
+    return found
   }
+  if (version() === SCHEMA_VERSION) return
   client
     .transaction(() => {
+      // Read again under the write lock: another process can open the same
+      // fresh file and write version 1 first.
+      if (version() === SCHEMA_VERSION) return
       client.exec(VERSION_1)
       client.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })

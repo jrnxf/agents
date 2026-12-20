@@ -69,6 +69,9 @@ export const driver = sqliteTable("driver", {
   data: text("data"),
   /** The process group id of the agent process that runs. */
   processGroup: integer("process_group"),
-  /** The start time of that process, in ms. */
+  /**
+   * The start time of that process, in ms, from the same source and with the
+   * same rounding as the check before a resume.
+   */
   processStartedAt: integer("process_started_at"),
 })

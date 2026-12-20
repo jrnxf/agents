@@ -1,6 +1,6 @@
-import { entrySchema } from "@jrnxf/agents/chat/protocol"
 // The tests of the store (runner issue 02). Each test opens a store in a
 // folder of its own.
+import { entrySchema } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
@@ -82,15 +82,20 @@ describe("the store", () => {
       state: "accepted",
       seq: entry.seq,
     }
-    // The receipt write fails after the entry write, in the same commit.
+    // The driver write is the last write of the commit, so a failure there
+    // proves that each earlier write of the step rolls back with it.
     const side = new Database(join(at, STORE_FILE))
     side.exec(
-      "CREATE TRIGGER crash BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT, 'crash'); END",
+      "CREATE TRIGGER crash BEFORE INSERT ON driver BEGIN SELECT RAISE(ABORT, 'crash'); END",
     )
     expect(() =>
       lane.commit({
         receipt: { command, receipt },
         queue: { turn: "t1", queued: [] },
+        driver: {
+          data: { sessionId: "sess-1" },
+          process: { group: 4242, startedAt: 1_700_000_000_000 },
+        },
       }),
     ).toThrow("crash")
     expect(() => lane.append("t1", { type: "step.start" })).toThrow()
@@ -103,6 +108,7 @@ describe("the store", () => {
     ])
     expect(again.receipts(THREAD)).toEqual([])
     expect(again.queue(THREAD)).toEqual({ turn: null, queued: [] })
+    expect(again.driver(THREAD)).toBeNull()
 
     // A retry of the command runs one time.
     const retry = again.lane(THREAD)
