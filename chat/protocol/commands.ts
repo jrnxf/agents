@@ -6,51 +6,12 @@
 // receipts of a thread and calls them for each command that it takes.
 import { z } from "zod"
 
-import type { AttachmentRef } from "./events"
-import type { Draft } from "./session"
-
-// True only when A and B are the same type, in both directions.
-type Equal<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-    ? true
-    : false
-
-// A loose schema adds an index signature for the fields it does not know.
-// Drop it, at each depth, to compare the known fields only.
-type Known<T> =
-  T extends ReadonlyArray<infer U>
-    ? Known<U>[]
-    : T extends object
-      ? { [K in keyof T as string extends K ? never : K]: Known<T[K]> }
-      : T
-
-// The type checker fails here when a local schema and the type that exists
-// drift apart.
-type Assert<T extends true> = T
+import { draftSchema } from "./schema"
 
 // A reader keeps the fields it does not know (rule 7), so an older hub that
 // stores a parsed command keeps a newer optional field. Each schema of a
-// command, and each object in one, is loose.
-const attachmentRefSchema = z.looseObject({
-  id: z.string(),
-  name: z.string(),
-  kind: z.enum(["image", "file"]),
-  bytes: z.number(),
-})
-
-/** A message that the page sends. The page makes its id. */
-export const draftSchema = z.looseObject({
-  id: z.string(),
-  text: z.string(),
-  attachments: z.array(attachmentRefSchema).optional(),
-  // The notes on parts of the output come with the notes spec.
-})
-
-export type DraftChecks = [
-  Assert<Equal<Known<z.infer<typeof attachmentRefSchema>>, AttachmentRef>>,
-  Assert<Equal<Known<z.infer<typeof draftSchema>>, Draft>>,
-]
-
+// command, and each object in one, is loose. The draft and its attachments
+// come from `./schema`, which proves them against their types.
 const base = {
   /** The id of the command. The sender makes it. */
   id: z.uuid(),
