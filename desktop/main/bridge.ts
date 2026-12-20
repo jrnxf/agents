@@ -10,24 +10,26 @@
 // AGENTS_DESKTOP_RUNNER_SOCKET sets another socket path, for the hidden
 // Electron check and its fake runner (desktop/test/fake-runner.ts).
 
+import {
+  BRIDGE_PATH,
+  RUNNER_DATA_FOLDER,
+  RUNNER_SOCKET_FILE,
+} from "@jrnxf/agents/chat/protocol"
 import { request as httpRequest, type IncomingMessage } from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 
-import { APP_ORIGIN, RUNNER_PATH } from "../contract"
+import { APP_ORIGIN } from "../contract"
 
 /**
- * The socket of the runner: `runner.sock` in the data folder of the runner
- * (runner spec, section 5.7, and runner/server/server.ts).
+ * The socket of the runner in its data folder (runner spec, section 5.7).
+ * The runner reads the same parts (runner/launchd/paths.ts).
  */
 export const RUNNER_SOCKET = join(
   homedir(),
-  "Library",
-  "Application Support",
-  "agents",
-  "runner",
-  "runner.sock",
+  ...RUNNER_DATA_FOLDER,
+  RUNNER_SOCKET_FILE,
 )
 
 /** The socket path that the shell reads: the env override, or the constant. */
@@ -37,22 +39,28 @@ export function runnerSocket(): string {
 }
 
 /**
- * The values of `Sec-Fetch-Dest` that load an answer as a page, a frame, a
- * script, a style or a worker. An answer of the runner, such as an HTML
- * attachment, must never load as one of those in the app origin.
+ * The values of `Sec-Fetch-Dest` that may load an answer of the runner: a
+ * fetch, an image or a media file. Each other value, such as a page, a
+ * frame, a script, a style or a worker, is refused: an answer of the
+ * runner, such as an HTML attachment, must never load as one of those in
+ * the app origin. An allow-list, so a new value of a later Chromium is
+ * refused too. The list matches the load lock (runner-loads.ts).
  */
-export const REFUSED_DESTINATIONS: ReadonlySet<string> = new Set([
-  "document",
-  "iframe",
-  "frame",
-  "object",
-  "embed",
-  "script",
-  "style",
-  "worker",
-  "sharedworker",
-  "serviceworker",
+export const ALLOWED_DESTINATIONS: ReadonlySet<string> = new Set([
+  "empty",
+  "image",
+  "audio",
+  "video",
+  "track",
 ])
+
+/**
+ * How long the runner has to start its answer. A runner that accepts the
+ * connection and then hangs must not hang the window: the bridge answers
+ * 504. The timer stops at the first byte of the answer, so a stream stays
+ * open for as long as it runs.
+ */
+export const ANSWER_TIMEOUT_MS = 10_000
 
 /**
  * The headers of each answer under /runner/. `sandbox` gives an HTML answer
@@ -77,8 +85,9 @@ const HOP_HEADERS = new Set([
   "host",
 ])
 
-// A status that has no body (the Fetch standard, "null body status").
-const NO_BODY = new Set([101, 103, 204, 205, 304])
+// A final status that has no body (the Fetch standard, "null body status").
+// Node gives no 1xx status as the answer, so 101 and 103 never come here.
+const NO_BODY = new Set([204, 205, 304])
 
 /** The request of `protocol.handle`. Electron adds `initiatorOrigin`. */
 type SchemeRequest = Request & { initiatorOrigin?: string }
@@ -101,7 +110,7 @@ export function refusal(request: SchemeRequest): string | null {
     return `the initiator is ${origin === undefined ? "absent" : origin}`
   }
   const destination = request.headers.get("sec-fetch-dest")
-  if (destination !== null && REFUSED_DESTINATIONS.has(destination)) {
+  if (destination !== null && !ALLOWED_DESTINATIONS.has(destination)) {
     return `the destination is ${destination}`
   }
   return null
@@ -115,9 +124,9 @@ export function refusal(request: SchemeRequest): string | null {
  */
 export function runnerPath(url: URL): string | null {
   const { pathname, search } = url
-  if (pathname === RUNNER_PATH) return `/${search}`
-  if (!pathname.startsWith(`${RUNNER_PATH}/`)) return null
-  return `${pathname.slice(RUNNER_PATH.length)}${search}`
+  if (pathname === BRIDGE_PATH) return `/${search}`
+  if (!pathname.startsWith(`${BRIDGE_PATH}/`)) return null
+  return `${pathname.slice(BRIDGE_PATH.length)}${search}`
 }
 
 function forwardHeaders(request: Request): Record<string, string> {
@@ -192,6 +201,7 @@ function forward(
   socketPath: string,
   request: Request,
   path: string,
+  timeoutMs: number,
 ): Promise<Response> {
   return new Promise((resolve) => {
     const upstream = httpRequest({
@@ -203,12 +213,24 @@ function forward(
       agent: false,
     })
     let closed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     const close = () => {
       if (closed) return
       closed = true
+      clearTimeout(timer)
       upstream.destroy()
     }
     request.signal.addEventListener("abort", close, { once: true })
+
+    // Until the first byte of the answer. The answer clears it, so an SSE
+    // stream stays open.
+    timer = setTimeout(() => {
+      console.warn(`[bridge] the runner did not answer in ${timeoutMs}ms`)
+      resolve(
+        problem(504, "runner_timeout", "The runner did not answer in time."),
+      )
+      close()
+    }, timeoutMs)
 
     // Before an answer: the socket is missing or refused the connect, or
     // the window left first. After an answer, the body stream ends it.
@@ -228,6 +250,7 @@ function forward(
       )
     })
     upstream.on("response", (answer) => {
+      clearTimeout(timer)
       const status = answer.statusCode ?? 502
       const headers = answerHeaders(answer)
       if (NO_BODY.has(status)) {
@@ -254,7 +277,11 @@ function forward(
  * request that does not come from the page of the app, with no call to the
  * socket, and passes each other one to the runner.
  */
-export function runnerBridge(socketPath: string) {
+export function runnerBridge(
+  socketPath: string,
+  options: { answerTimeoutMs?: number } = {},
+) {
+  const timeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS
   return async (raw: Request): Promise<Response> => {
     const request = raw as SchemeRequest
     const why = refusal(request)
@@ -264,6 +291,6 @@ export function runnerBridge(socketPath: string) {
     }
     const path = runnerPath(new URL(request.url))
     if (path === null) return problem(404, "path_unknown", "No such path.")
-    return forward(socketPath, request, path)
+    return forward(socketPath, request, path, timeoutMs)
   }
 }

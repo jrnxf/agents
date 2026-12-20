@@ -9,19 +9,21 @@
 // uses this part until it does.
 
 import {
+  BRIDGE_PATH,
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
 } from "@jrnxf/agents/chat/protocol"
 import { useQuery } from "@tanstack/react-query"
 
-import { AGENT_FRAME_SANDBOX, RUNNER_PATH } from "../../../desktop/contract"
+import { AGENT_FRAME_SANDBOX } from "../../../desktop/contract"
+import { keys } from "@/api/keys"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
 import type React from "react"
 
 async function fetchHtml(path: string, signal: AbortSignal): Promise<string> {
-  const answer = await fetch(`${RUNNER_PATH}${path}`, {
+  const answer = await fetch(`${BRIDGE_PATH}${path}`, {
     headers: { [PROTOCOL_VERSION_HEADER]: String(PROTOCOL_VERSION) },
     signal,
   })
@@ -45,7 +47,7 @@ export function AgentHtml({
   className?: string
 }): React.ReactElement {
   const html = useQuery({
-    queryKey: ["runner", "agent-html", path],
+    queryKey: keys.agentHtml(path),
     queryFn: ({ signal }) => fetchHtml(path, signal),
     staleTime: Infinity,
   })

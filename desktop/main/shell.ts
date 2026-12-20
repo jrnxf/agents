@@ -9,6 +9,7 @@ import { features } from "./features"
 import { registerHandlers } from "./ipc"
 import { lockNavigation } from "./links"
 import { lockPermissions } from "./permissions"
+import { lockRunnerLoads } from "./runner-loads"
 import { APP_SCHEME, appScheme } from "./scheme"
 import { applyTheme, readTheme } from "./theme"
 import { createWindow } from "./window"
@@ -49,6 +50,7 @@ export async function start(options: ShellOptions): Promise<BrowserWindow> {
     appScheme(options.webRoot, runnerBridge(runnerSocket())),
   )
   lockPermissions(session.defaultSession)
+  lockRunnerLoads(session.defaultSession)
   // Each web contents gets the navigation lock as it is made: the window of
   // today, and any web contents that a later change adds.
   app.on("web-contents-created", (_event, contents) => {

@@ -51,6 +51,9 @@ export const keys = {
   // The changed files of one approval. Apart from the run keys: they are
   // fixed when the approval opens, so a refresh of the run skips them.
   approvalChanges: (id: string) => ["approval-changes", id] as const,
+  // One page of agent HTML through the bridge to the runner (desktop shell
+  // spec 5.3). An attachment does not change, so it is read once.
+  agentHtml: (path: string) => ["runner", "agent-html", path] as const,
   machine: ["machine"] as const,
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,

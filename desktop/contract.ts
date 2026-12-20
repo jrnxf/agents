@@ -83,12 +83,6 @@ export const SHELL_GLOBAL = "agentsShell"
 export const APP_ORIGIN = "app://app"
 
 /**
- * The path of the bridge to the runner (spec section 5.3). The window reads
- * the runner at `${APP_ORIGIN}${RUNNER_PATH}`.
- */
-export const RUNNER_PATH = "/runner"
-
-/**
  * The `sandbox` attribute of each frame of agent HTML (spec section 5.3): no
  * token, so no `allow-same-origin` and no `allow-scripts`. The frame has an
  * opaque origin, which the bridge refuses, and runs no script. The agent

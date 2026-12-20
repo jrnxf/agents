@@ -124,3 +124,52 @@ test("a command of the page reaches the runner whole, and a missing socket answe
   expect(gone.status).toBe(503)
   expect(await gone.json()).toMatchObject({ code: "runner_unreachable" })
 })
+
+// A runner that takes the connection and then hangs (stuck on a lock, or
+// paused) must not hang the window for good: the bridge answers 504 and
+// drops the connection. The timer must stop at the answer, or it would cut
+// each live stream at the same time.
+test("a runner that never answers gives a 504 in time, and a stream outlives the timer", async () => {
+  const hung = await startFakeRunner({
+    routes: [{ method: "GET", path: /^\/v1\/hang$/, handle: () => {} }],
+  })
+  try {
+    const timeoutMs = 200
+    const bridge = runnerBridge(hung.path, { answerTimeoutMs: timeoutMs })
+    const started = performance.now()
+    const answer = await bridge(
+      schemeRequest("/runner/v1/hang", { initiator: "app://app" }),
+    )
+    expect(performance.now() - started).toBeLessThan(timeoutMs + 1_000)
+    expect(answer.status).toBe(504)
+    expect(await answer.json()).toMatchObject({ code: "runner_timeout" })
+    await waitFor(() => hung.closed.some((one) => one.path === "/v1/hang"))
+
+    const stream = await bridge(
+      schemeRequest("/runner/v1/threads/events", { initiator: "app://app" }),
+    )
+    expect(stream.status).toBe(200)
+    const reader = stream.body?.getReader()
+    if (reader === undefined) throw new Error("The stream has no body.")
+    const decoder = new TextDecoder()
+    let text = ""
+    const until = performance.now() + timeoutMs * 3
+    while (performance.now() < until) {
+      const { value, done } = await reader.read()
+      if (done) throw new Error("The stream ended at the timer.")
+      text += decoder.decode(value)
+    }
+    await reader.cancel()
+    expect(text).toContain("event: thread")
+  } finally {
+    await hung.stop()
+  }
+})
+
+async function waitFor(check: () => boolean): Promise<void> {
+  const until = performance.now() + 2_000
+  while (!check()) {
+    if (performance.now() > until) throw new Error("The wait timed out.")
+    await Bun.sleep(10)
+  }
+}
