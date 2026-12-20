@@ -232,7 +232,9 @@ Each output that ends a turn writes its `result`, with the status `error` and th
 | `wait` with the setting off | `runner_restart_setting` |
 | `wait` with no saved session or no `run.start` | `runner_restart_no_session` |
 
-Each output is one step of rule 2, so its writes commit in one transaction. Each write of a `result` also writes an `approval.update` in the state `cancelled` for each pending approval of that turn. This holds for the normal end of a turn too (section 5.3). So an approval that stays open after a cancel never makes a later cut turn wait.
+When more than one reason to wait holds, the first in this order names the subtype: approval, no session, limit, setting. No session comes before the limit and the setting, because with no session no count and no setting can resume the turn.
+
+Each output is one step of rule 2, so its writes commit in one transaction. Each write of a `result` also writes an `approval.update` in the state `cancelled` for each pending approval of that turn, before the `result`, so the `result` stays the last event of the turn. This holds for the normal end of a turn too (section 5.3). So an approval that stays open after a cancel never makes a later cut turn wait.
 
 - For `end`, the runner writes the `result`. It does not call `ended` of the queue. The cancel already started the next queued message, in the same write as the `run.cancel`.
 - For `resume`, the runner first writes the count plus 1, in a write of its own (rule 2). So a crash inside the resume step still counts toward the limit. Then it calls `resume(turn, data, note)` of the queue. It passes a new turn id, the saved driver data and the note. The note says: "Your last turn was cut by a restart of the runner. Go on from where you stopped." Then the runner commits three things in one transaction: the `result` of the old turn, the first entry of the new turn and the new queue state.

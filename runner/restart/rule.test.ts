@@ -8,7 +8,13 @@ import { RESTART_SUBTYPE, restartRule } from "./rule"
 
 import type { Entry } from "@jrnxf/agents/chat/protocol"
 
-import type { RestartInput } from "./rule"
+import type { RestartInput, RestartPlan } from "./rule"
+
+// The subtype of the result that the plan writes for a turn.
+function subtypeOf(plan: RestartPlan, turn: string) {
+  const end = plan.writes.find((write) => write.turn === turn)
+  return resultEventSchema.parse(end?.events.at(-1)).subtype
+}
 
 // A log of one thread. Each helper adds one entry, with the next seq.
 function log() {
@@ -99,7 +105,11 @@ describe("the restart rule", () => {
   })
 
   test("a cancelled turn with no result keeps no result after a restart", () => {
-    const entries = log().message("t1").runStart("t1").cancel("t1").entries
+    const entries = log()
+      .message("t1")
+      .runStart("t1")
+      .approval("t1", "a1")
+      .cancel("t1").entries
 
     const plan = restartRule(input(entries))
 
@@ -107,7 +117,10 @@ describe("the restart rule", () => {
     expect(plan.writes).toHaveLength(1)
     const [end] = plan.writes
     expect(end?.turn).toBe("t1")
-    const result = resultEventSchema.parse(end?.events[0])
+    expect(end?.events.slice(0, -1)).toEqual([
+      { type: "approval.update", id: "a1", state: "cancelled", note: null },
+    ])
+    const result = resultEventSchema.parse(end?.events.at(-1))
     expect(result).toMatchObject({
       status: "error",
       terminalReason: "runner_restart",
@@ -128,10 +141,22 @@ describe("the restart rule", () => {
       turn: "t1",
       reason: RESTART_SUBTYPE.approval,
     })
-    // The result closes the approval, so no answer can reach a dead turn.
-    expect(plan.writes[0]?.events.slice(1)).toEqual([
+    // The approval closes before the result, so no answer can reach a dead
+    // turn, and the result stays the last event of the turn.
+    expect(plan.writes[0]?.events.slice(0, -1)).toEqual([
       { type: "approval.update", id: "a1", state: "cancelled", note: null },
     ])
+    expect(subtypeOf(plan, "t1")).toBe(RESTART_SUBTYPE.approval)
+
+    // An approval entry of an older shape, with only its id, still waits.
+    const old = log().message("t2").runStart("t2").entries
+    old.push({
+      seq: old.length + 1,
+      at: old.length,
+      turn: "t2",
+      event: { type: "approval", id: "a2", state: "pending" } as Entry["event"],
+    })
+    expect(restartRule(input(old)).ran).toMatchObject({ kind: "wait" })
   })
 
   test("an approval that got its answer counts as open", () => {
@@ -144,6 +169,7 @@ describe("the restart rule", () => {
     const plan = restartRule(input(entries))
 
     expect(plan.ran).toEqual({ kind: "resume", turn: "t1" })
+    expect(subtypeOf(plan, "t1")).toBe(RESTART_SUBTYPE.resume)
   })
 
   test("an approval left open by a cancelled turn makes a later cut turn wait", () => {
@@ -169,11 +195,13 @@ describe("the restart rule", () => {
       kind: "resume",
       turn: "t1",
     })
-    expect(restartRule(input(entries, { recoveries: 3 })).ran).toEqual({
+    const plan = restartRule(input(entries, { recoveries: 3 }))
+    expect(plan.ran).toEqual({
       kind: "wait",
       turn: "t1",
       reason: RESTART_SUBTYPE.limit,
     })
+    expect(subtypeOf(plan, "t1")).toBe(RESTART_SUBTYPE.limit)
   })
 
   test("a turn cut with the setting off resumes by itself", () => {
@@ -218,5 +246,10 @@ describe("the restart rule", () => {
       turn: "t1",
       reason: RESTART_SUBTYPE.noSession,
     })
+    // With no session, the setting is not why it waits: no setting resumes it.
+    const off = restartRule(
+      input(entries, { hasDriverData: false, resumeCutTurn: false }),
+    )
+    expect(subtypeOf(off, "t1")).toBe(RESTART_SUBTYPE.noSession)
   })
 })

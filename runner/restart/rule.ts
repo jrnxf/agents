@@ -13,6 +13,11 @@ export type CutTurn = {
   cancelled: boolean
   /** The ids of the approvals of the turn with no `approval.update`. */
   pendingApprovals: string[]
+  /**
+   * The turn has an `approval` entry with no id. No update can close it, so
+   * the turn counts as one that waits for an answer.
+   */
+  unreadApproval: boolean
 }
 
 /** What the rule reads from the log of the thread (see `readLog`). */
@@ -49,7 +54,10 @@ export type RanDecision =
 /** The events that end one turn, in the order in which the runner writes them. */
 export type TurnEnd = {
   turn: string
-  /** The `result`, then an `approval.update` for each pending approval. */
+  /**
+   * An `approval.update` for each pending approval, then the `result`. The
+   * last event of a turn is its `result` (thread protocol 5.2).
+   */
   events: (ResultEvent | ApprovalUpdateEvent)[]
 }
 
@@ -122,8 +130,8 @@ export function restartResult(
 }
 
 /**
- * The events that end a turn: its `result`, and an `approval.update` in the
- * state `cancelled` for each pending approval of the turn. So an approval
+ * The events that end a turn: an `approval.update` in the state `cancelled`
+ * for each pending approval of the turn, then its `result`. So an approval
  * that stays open never makes a later cut turn wait.
  */
 export function endTurn(
@@ -133,21 +141,21 @@ export function endTurn(
   return {
     turn: cut.turn,
     events: [
-      restartResult(subtype),
       ...cut.pendingApprovals.map((id): ApprovalUpdateEvent => ({
         type: "approval.update",
         id,
         state: "cancelled",
         note: null,
       })),
+      restartResult(subtype),
     ],
   }
 }
 
 /**
  * What the runner does with the turns of one thread that have no `result`.
- * When several reasons to wait hold, the first one of the table of spec 5.5
- * names the wait.
+ * When several reasons to wait hold, the order of spec 5.5 names the wait:
+ * approval, no session, limit, setting.
  */
 export function restartRule(input: RestartInput): RestartPlan {
   const cancelled = input.cut.filter((cut) => cut.cancelled)
@@ -169,11 +177,15 @@ export function restartRule(input: RestartInput): RestartPlan {
 }
 
 function waitReason(ran: CutTurn, input: RestartInput): WaitReason | null {
-  if (ran.pendingApprovals.length > 0) return RESTART_SUBTYPE.approval
-  if (input.recoveries >= RESTART_LIMIT) return RESTART_SUBTYPE.limit
-  if (!input.resumeCutTurn) return RESTART_SUBTYPE.setting
+  if (ran.pendingApprovals.length > 0 || ran.unreadApproval) {
+    return RESTART_SUBTYPE.approval
+  }
+  // No session comes before the limit and the setting: with no session, no
+  // count and no setting can resume the turn.
   if (!input.hasDriverData || !input.hasRunStart) {
     return RESTART_SUBTYPE.noSession
   }
+  if (input.recoveries >= RESTART_LIMIT) return RESTART_SUBTYPE.limit
+  if (!input.resumeCutTurn) return RESTART_SUBTYPE.setting
   return null
 }

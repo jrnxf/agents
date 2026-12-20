@@ -1,10 +1,5 @@
 // Reads the log of a thread into the facts that the restart rule needs
 // (runner issue 04, item 4). Pure, like the rule.
-import {
-  approvalEventSchema,
-  approvalUpdateEventSchema,
-} from "@jrnxf/agents/chat/protocol"
-
 import type { Entry } from "@jrnxf/agents/chat/protocol"
 
 import type { CutTurn, LogFacts } from "./rule"
@@ -14,6 +9,16 @@ type TurnSeen = {
   cancelled: boolean
   /** The ids of its approvals, in the order of the log. */
   approvals: string[]
+  /** An `approval` entry of the turn has no id. */
+  unreadApproval: boolean
+}
+
+/**
+ * The id of an approval entry. The rule needs only the id, so an entry of an
+ * older shape still counts.
+ */
+function idOf(event: object): string | null {
+  return "id" in event && typeof event.id === "string" ? event.id : null
 }
 
 /**
@@ -32,21 +37,28 @@ export function readLog(entries: readonly Entry[]): LogFacts {
     const { event } = entry
     if (event.type === "run.start") hasRunStart = true
     if (event.type === "approval.update") {
-      const update = approvalUpdateEventSchema.safeParse(event)
-      if (update.success) answered.add(update.data.id)
+      const id = idOf(event)
+      if (id !== null) answered.add(id)
     }
     if (entry.turn === undefined) continue
 
     let seen = turns.get(entry.turn)
     if (seen === undefined) {
-      seen = { hasResult: false, cancelled: false, approvals: [] }
+      seen = {
+        hasResult: false,
+        cancelled: false,
+        approvals: [],
+        unreadApproval: false,
+      }
       turns.set(entry.turn, seen)
     }
     if (event.type === "result") seen.hasResult = true
     if (event.type === "run.cancel") seen.cancelled = true
     if (event.type === "approval") {
-      const approval = approvalEventSchema.safeParse(event)
-      if (approval.success) seen.approvals.push(approval.data.id)
+      // An approval with no id fails safe: its turn waits.
+      const id = idOf(event)
+      if (id === null) seen.unreadApproval = true
+      else seen.approvals.push(id)
     }
   }
 
@@ -57,6 +69,7 @@ export function readLog(entries: readonly Entry[]): LogFacts {
       turn,
       cancelled: seen.cancelled,
       pendingApprovals: seen.approvals.filter((id) => !answered.has(id)),
+      unreadApproval: seen.unreadApproval,
     })
   }
   return { cut, hasRunStart }
