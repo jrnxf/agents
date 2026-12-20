@@ -184,6 +184,6 @@ export const threadSummarySchema = z.looseObject({
   /** Hub only: the runner of the thread and whether its line is open now. */
   owner: threadOwnerSchema.optional(),
   /** Hub only: how many commands of the thread wait in the mailbox. */
-  waiting: z.number().int().nonnegative().optional(),
+  mailboxWaiting: z.number().int().nonnegative().optional(),
 })
 export type ThreadSummary = z.infer<typeof threadSummarySchema>
