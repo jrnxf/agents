@@ -90,7 +90,7 @@ The spec is a success when all of these are true:
 | Host | `sandbox`, `sandbox.network`, `sandbox.profile`, `model.refusal`, `model.spend`, `check`, `chat.show`, `rate_limit.sample`, `mirror_error` | The host service | All exist |
 | Live | The deltas of text, thinking, tool output and a command | The runner | All exist. They have no entry |
 
-A turn of a runner thread is a segment, as a run of a host chat is today. Its first event is `run.start` and its last is `result`. So the client shows a runner thread with the reducers that it has. A field that only one provider has is optional. The spec of the drivers gives the map from the output of Codex and of ACP to these events.
+A turn of a runner thread is a segment, as a run of a host chat is today. Its first event is `run.start` and its last is `result`. A turn that the runner resumes after a restart starts with two `run.start` entries: one that the runner writes, with `resumed` true, and one of the driver ([the runner spec](../runner/spec.md)). So the client shows a runner thread with the reducers that it has. A field that only one provider has is optional. The spec of the drivers gives the map from the output of Codex and of ACP to these events.
 
 The new events:
 
