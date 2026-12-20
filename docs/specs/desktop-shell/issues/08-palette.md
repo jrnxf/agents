@@ -1,18 +1,18 @@
 # The palette and the search
 
-Wave 2. Spec: [the desktop shell](../spec.md), section 5.11.
+Wave 3. Spec: [the desktop shell](../spec.md), section 5.11.
 
 ## What
 
 1. ⌘K and the search row open the palette (Base UI). It replaces the command menu of today.
-2. Three groups: "Go to" (Full list, Needs you, New thread, Agents, Machines, Usage, Repositories, Settings), then threads, then agents. At most 12 items.
+2. Three groups: "Go to" (Full list of threads, Needs you, New thread, Agents, Machines, Usage, Repositories, Settings), then threads, then agents. At most 12 items.
 3. The search runs in the shared core over the summaries: title, repository, branch, agent. No request.
 4. ↑ and ↓ move, Enter opens, Esc closes.
 5. The items of "Go to" and their keys read the key table of issue 11. Until that lands, they read a table in this issue that issue 11 then takes over.
 
 ## Why
 
-⌘K is the search key of Codex, Slack and Linear (spec section 2). The palette is also the way to the screens that left the sidebar: Runs, Known issues and Schedule.
+Codex opens its command menu on ⌘K, and Slack starts a search on ⌘K (spec section 2). The palette is also the way to the screens that left the sidebar: Runs, Known issues, Tickets and Schedule.
 
 ## Acceptance check
 

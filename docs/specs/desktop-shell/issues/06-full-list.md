@@ -1,18 +1,19 @@
 # The full list
 
-Wave 3. Spec: [the desktop shell](../spec.md), sections 5.8 and 5.9.
+Wave 4. Spec: [the desktop shell](../spec.md), sections 5.8 and 5.9.
 
 ## What
 
 1. "Show the full list" and ⌘⇧L grow the sidebar over the window in 280ms with `cubic-bezier(0.32, 0.72, 0, 1)`. The thread stays under it.
 2. Each row keeps its place. Its band opens below its two lines: `grid-template-rows` from `0fr` to `1fr` in 300ms, and the text fades in over 220ms after 140ms.
 3. In the full list a row is a card: a 1px border, a 6px radius, the card background, no shadow, padding 12px 12px 12px 14px, 4px between cards, 88px to 104px tall from its content.
-4. The three parts of section 5.9, from the row view model of issue 04. The main column holds part 1. The side column is 55% of the card, in two columns of 1.75fr and 1fr with a 24px gap.
-5. Part 2 and the gap parts of part 3 draw from the fake source in tests. With a real source they show the fallback of section 5.24.
-6. ↑ and ↓ (or j and k) move the keyboard mark, a 1.5px outline at 28% of the text color. Enter opens. Esc shrinks the list.
-7. A click on a card shrinks the list first, then opens the thread.
-8. With reduced motion, no transition.
-9. The grow can be stopped in the middle: a second press shrinks from where it is.
+4. The three parts of section 5.9, from the band model of issue 04. Part 3 draws the output of `ownerOf`. The main column holds part 1. The side column is 55% of the card, in two columns of 1.75fr and 1fr with a 24px gap.
+5. Part 2: one line with 1 pull request, a summary line and one chip for each pull request with 2 or more.
+6. Part 2 and the gap cases of part 3 draw from the fake source in tests. With a real source they show the fallback of section 5.24.
+7. ↑ and ↓ (or j and k) move the keyboard mark, a 1.5px outline at 28% of the text color. Enter opens. Esc shrinks the list.
+8. A click on a card shrinks the list first, then opens the thread.
+9. With reduced motion, no transition.
+10. The grow can be stopped in the middle: a second press shrinks from where it is.
 
 ## Why
 
@@ -34,4 +35,4 @@ The full list is where the owner reads what each thread did and what it waits fo
 
 ## Dependencies
 
-Issue 05.
+Issue 05, and the thread screens issue `04-owner-label.md`.

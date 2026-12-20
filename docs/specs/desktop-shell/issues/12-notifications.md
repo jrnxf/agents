@@ -4,9 +4,9 @@ Wave 4. Spec: [the desktop shell](../spec.md), section 5.18. Open question: 7.2.
 
 ## What
 
-1. The shared core gives an event when a thread gets the "needs you" mark, and when a turn ends (the state name goes from working to idle).
+1. The shared core gives an event when a thread gets the "needs you" mark, and when a turn ends (the state name goes from `running` to `idle`).
 2. The window decides: "needs you" alerts unless the window has focus and that thread is open. A turn end alerts only when the app is not in front, by default. The switches of issue 10 can change both.
-3. The window asks the main process through the preload. The main process shows an Electron `Notification` with the title of the thread and one line ("Wants to push to main", "Asks a question", "Failed", "Done").
+3. The window asks the main process through the preload. The main process shows an Electron `Notification` with the title of the thread and one line: "Wants to push to main" for an approval, "Failed", or "Done". A question from the agent is a gap. Its line "Asks a question" comes when the drivers spec adds the question.
 4. A click on an alert opens the window on that thread.
 5. The Dock badge is the "needs you" count, with no badge at 0.
 6. One alert for each change. A reconnect that replays the summaries does not alert again.
