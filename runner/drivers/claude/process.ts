@@ -3,12 +3,39 @@
 // that the process of the SDK ends with its parent. So a later start of the
 // runner ends the group that the driver gave out (runner spec 5.5).
 //
-// A tool of Claude Code can start a process in a new group or session of its
-// own, and no source says that the Bash tool keeps its children in the group
-// of Claude Code. So the end of a group also walks the process tree from its
-// leader and ends each process under it.
+// Claude Code 2.1.322 starts each shell of its Bash tool in a new session
+// (setsid), and leaves the background jobs of a shell running after it
+// exits (runner issue 06, the measure). The shell exits at once, so a job
+// such as `sleep 300 &` is in no group of Claude Code and under no process
+// of it. macOS also hides the environment of an Apple binary such as
+// /bin/sleep from `ps -E`, so a mark in the environment cannot find it.
+//
+// So the driver gives Claude Code a shell of its own (`CLAUDE_CODE_SHELL`):
+// a small script that records the id of its process, which is the id of its
+// session and group, with the start time of the process, in the record
+// folder of the Claude Code process that started it (`$PPID`). Then it runs
+// the real shell in the same process. The end of a group also ends each
+// process in a group of that record, and each process under one of them in
+// the process tree. The start time tells the shell apart from a later
+// process that took its id after it exited.
 
 import { spawn } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
 
 import type {
   SpawnedProcess,
@@ -19,8 +46,152 @@ import type {
 export type SpawnedGroup = {
   /** The id of the process, which is the id of its group. */
   pgid: number
+  /**
+   * A time in ms at or before the start of the process, in whole seconds as
+   * `ps -o lstart=` gives it. Each process of the group starts after it.
+   */
+  since: number
   /** Resolves when the process exited. */
   exited: Promise<void>
+}
+
+/**
+ * The margin after the start of a shell of the Bash tool in which a job of
+ * it can start, in ms. A shell lives for one Bash call. A
+ * `run_in_background` call runs up to 2 hours (the Bash tool schema of the
+ * SDK), and `BASH_MAX_TIMEOUT_MS` in the environment of the runner raises it
+ * for a foreground call. It is a margin, not a proof. It is false in three
+ * cases, and in each a job that starts later runs on after the end: a leak,
+ * never the end of another process.
+ *
+ * - A child of the shell starts the job after a delay, and its own parent
+ *   exits first (`( (sleep 3h; cmd &) & )`).
+ * - At a restart after a crash, no Claude Code enforces the Bash timeout,
+ *   so the shell can live longer.
+ * - `BASH_MAX_TIMEOUT_MS` is set in the settings files of Claude Code,
+ *   which the runner does not read.
+ */
+export function shellLifeMs(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const foreground = Number(env["BASH_MAX_TIMEOUT_MS"])
+  return Math.max(2 * 3_600_000, Number.isFinite(foreground) ? foreground : 0)
+}
+
+/**
+ * The margin after the last start that the runner knows of an agent, at a
+ * restart when Claude Code exited at an unknown time: 10 minutes, the
+ * default limit of one foreground Bash call. It is a margin, not a proof. A
+ * tool that Claude Code started later than that, in its own group, runs on
+ * after the restart: a leak, never the end of another process.
+ */
+export const restartMarginMs = 10 * 60_000
+
+/**
+ * The default folder of the shell records: one folder for each Claude Code
+ * process, named by its id. In it, one file for each shell that it started,
+ * named by the id of the shell, holds the start time of the shell from
+ * `ps -o lstart=` in UTC. The runner core passes a folder in its data folder
+ * in place of it.
+ */
+export function shellRecords(): string {
+  const user = process.getuid?.() ?? "user"
+  return join(tmpdir(), `agents-runner-shells-${user}`)
+}
+
+/**
+ * Whether the records folder is safe to use: a real folder (not a link) of
+ * the current user, which no group or other user can write. Another user
+ * could otherwise swap the shell script, which Claude Code runs, or add an
+ * id to a record. With `make`, it first makes the folder with mode 0700.
+ */
+export function trustRecords(records: string, { make = false } = {}): boolean {
+  try {
+    if (make) mkdirSync(records, { recursive: true, mode: 0o700 })
+    const stat = lstatSync(records)
+    const uid = process.getuid?.()
+    return (
+      stat.isDirectory() &&
+      (uid === undefined || stat.uid === uid) &&
+      (stat.mode & 0o077) === 0
+    )
+  } catch {
+    return false
+  }
+}
+
+const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+
+/** Whether the path is a file that the current user can run. */
+function canRun(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The shell that Claude Code would pick from the environment: the first of
+ * `CLAUDE_CODE_SHELL`, `SHELL`, /bin/zsh and /bin/bash that names zsh or
+ * bash and can run. Claude Code ignores a shell that does not work, so a
+ * wrapper of it would break each Bash call. Null when none works.
+ */
+export function realShell(
+  env: Record<string, string | undefined>,
+): string | null {
+  const candidates = [
+    env["CLAUDE_CODE_SHELL"],
+    env["SHELL"],
+    "/bin/zsh",
+    "/bin/bash",
+  ]
+  for (const shell of candidates) {
+    if (shell === undefined || !/bash|zsh/.test(basename(shell))) continue
+    if (canRun(shell)) return shell
+  }
+  return null
+}
+
+/**
+ * Writes the shell script that records each shell of a Claude Code process
+ * and runs `real` in its place. Its name is the name of the real shell,
+ * because Claude Code reads the kind of shell from the path. The caller
+ * checks the records folder first (`trustRecords`).
+ */
+export function shellWrapper(real: string, records: string): string {
+  const hash = createHash("sha256").update(real).digest("hex").slice(0, 12)
+  const folder = join(records, "bin", hash)
+  const path = join(folder, basename(real).includes("bash") ? "bash" : "zsh")
+  const script = [
+    "#!/bin/sh",
+    "# The agents runner records the session of this shell, to end what it",
+    "# leaves running at the end of the turn. A failed write prints nothing",
+    "# into the output of the command.",
+    `{ LC_ALL=C TZ=UTC ps -o lstart= -p "$$" > ${quote(records)}/"$PPID"/"$$"; } 2>/dev/null`,
+    `exec ${quote(real)} "$@"`,
+    "",
+  ].join("\n")
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const now = existsSync(path) ? readFileSync(path, "utf8") : null
+  if (now !== script) {
+    // A rename replaces the file in one step, so a Claude Code that runs
+    // the script now never reads a half-written one.
+    const temp = join(folder, `.${basename(path)}.${randomUUID()}`)
+    writeFileSync(temp, script, { mode: 0o700 })
+    renameSync(temp, path)
+  }
+  return path
+}
+
+/** Each reason that the driver gave no shell script, logged once. */
+const warned = new Set<string>()
+
+function warnOnce(log: (line: string) => void, line: string) {
+  if (warned.has(line)) return
+  warned.add(line)
+  log(line)
 }
 
 /**
@@ -30,12 +201,33 @@ export type SpawnedGroup = {
  */
 export function spawnInGroup(
   onGroup: (group: SpawnedGroup) => void,
+  options: { records?: string; log?: (line: string) => void } = {},
 ): (options: SpawnOptions) => SpawnedProcess {
+  const records = options.records ?? shellRecords()
+  const log = options.log ?? ((line: string) => console.warn(line))
   return ({ command, args, cwd, env, signal }) => {
+    const real = realShell(env)
+    const safe = trustRecords(records, { make: true })
+    // Without a script, Claude Code picks its own shell, and the background
+    // jobs of a turn run on after it, as before the script.
+    if (real === null) {
+      warnOnce(
+        log,
+        "runner: no bash or zsh can run, so background shells are not recorded",
+      )
+    } else if (!safe) {
+      warnOnce(
+        log,
+        `runner: the shell records folder ${records} is not private, so background shells are not recorded`,
+      )
+    }
+    const shell = real !== null && safe ? shellWrapper(real, records) : null
+    // The start of the process is after this time, at whole seconds.
+    const since = Math.floor(Date.now() / 1_000) * 1_000
     // `detached` makes the child the leader of a new session and group.
     const child = spawn(command, args, {
       ...(cwd === undefined ? {} : { cwd }),
-      env,
+      env: shell === null ? env : { ...env, CLAUDE_CODE_SHELL: shell },
       stdio: ["pipe", "pipe", "inherit"],
       detached: true,
     })
@@ -44,14 +236,23 @@ export function spawnInGroup(
       throw new Error("The Claude Code process has no pipes.")
     }
     if (pid !== undefined) {
+      // A record of an older process with the same id names no shell of
+      // this one. The script writes into this folder only, so a shell of a
+      // process with no folder is not recorded.
+      if (shell !== null) {
+        const folder = join(records, String(pid))
+        rmSync(folder, { recursive: true, force: true })
+        mkdirSync(folder, { mode: 0o700 })
+      }
       const exited = new Promise<void>((resolve) => {
         if (child.exitCode !== null || child.signalCode !== null) resolve()
         else child.once("exit", () => resolve())
       })
-      onGroup({ pgid: pid, exited })
+      onGroup({ pgid: pid, since, exited })
     }
     // The SDK aborts the signal after its own grace time. The tools of the
-    // process are in its group, so they end with it.
+    // process are in its group, so they end with it. The driver ends the
+    // shells of the record when the process exited.
     const end = () => {
       if (pid !== undefined) killGroup(pid)
     }
@@ -59,6 +260,36 @@ export function spawnInGroup(
     else signal.addEventListener("abort", end, { once: true })
     child.once("exit", () => signal.removeEventListener("abort", end))
     return Object.assign(child, { stdin, stdout })
+  }
+}
+
+/**
+ * Removes each record whose Claude Code process no longer runs, or that is
+ * from before the last boot: a process that has the id now is not its own.
+ * The runner calls it at start, after the restart rule ended what the
+ * records name.
+ */
+export async function sweepShellRecords(records: string) {
+  if (!trustRecords(records)) return
+  const booted = await bootedAt().catch(() => null)
+  for (const name of readdirSync(records)) {
+    if (!/^\d+$/.test(name)) continue
+    const folder = join(records, name)
+    if (
+      booted !== null &&
+      (statSync(folder, { throwIfNoEntry: false })?.mtimeMs ?? booted) < booted
+    ) {
+      rmSync(folder, { recursive: true, force: true })
+      continue
+    }
+    try {
+      process.kill(Number(name), 0)
+    } catch (error) {
+      // EPERM: a process of another user has the id now. It still runs.
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+        rmSync(folder, { recursive: true, force: true })
+      }
+    }
   }
 }
 
@@ -70,38 +301,215 @@ export function killGroup(pgid: number) {
   }
 }
 
-type Row = { pid: number; ppid: number; pgid: number }
+/**
+ * The environment of each `ps` call: the C locale keeps the format that
+ * `Date.parse` reads, and UTC gives a time that a change of the clock for
+ * summer time cannot repeat.
+ */
+export const psEnv = () => ({ ...process.env, LC_ALL: "C", TZ: "UTC" })
+
+/**
+ * How far two reads of the start time of one process can differ, in ms.
+ * macOS keeps the wall time at fork, so each read gives the same second.
+ * procps-ng 4.0.4 on Linux gives `btime` of `/proc/stat` plus the whole
+ * seconds since boot, both cut to whole seconds. So a read there can be 1
+ * second before the wall clock (measured in CI: 22 of 40 reads of a new
+ * process). The kernel works out `btime` from the wall clock at each read,
+ * so a clock adjustment can move it by 1 second between two reads of one
+ * process (seen in CI: a shell read as two starts 1 second apart). Each
+ * comparison of a start allows this much.
+ */
+export const startSlackMs = 1_000
+
+/** Whether two reads of a start time can be the same process. */
+export const sameStart = (a: number, b: number) =>
+  Math.abs(a - b) <= startSlackMs
+
+/**
+ * Reads the start time of `ps -o lstart=` in the C locale and in UTC
+ * (`psEnv`), in ms, or null.
+ */
+export function parseStart(text: string): number | null {
+  const trimmed = text.trim()
+  if (trimmed === "") return null
+  const at = Date.parse(`${trimmed} UTC`)
+  return Number.isNaN(at) ? null : at
+}
+
+type Row = { pid: number; ppid: number; pgid: number; startedAt: number }
 
 async function processTable(): Promise<Row[]> {
-  const ps = Bun.spawn(["ps", "-A", "-o", "pid=,ppid=,pgid=,stat="], {
+  const ps = Bun.spawn(["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,lstart="], {
     stdout: "pipe",
     stderr: "ignore",
+    env: psEnv(),
   })
   const text = await new Response(ps.stdout).text()
   await ps.exited
   const rows: Row[] = []
   for (const line of text.split("\n")) {
-    const [pidText, ppidText, pgidText, stat] = line.trim().split(/\s+/)
+    const [pidText, ppidText, pgidText, stat, ...start] = line
+      .trim()
+      .split(/\s+/)
     const [pid, ppid, pgid] = [pidText, ppidText, pgidText].map(Number)
     if (pid === undefined || ppid === undefined || pgid === undefined) continue
     if (Number.isNaN(pid) || Number.isNaN(ppid) || Number.isNaN(pgid)) continue
     // A zombie has ended: only its parent has still to read its status.
     if (stat?.startsWith("Z")) continue
-    rows.push({ pid, ppid, pgid })
+    const startedAt = parseStart(start.join(" "))
+    if (startedAt === null) continue
+    rows.push({ pid, ppid, pgid, startedAt })
   }
   return rows
 }
 
 /**
- * The processes of a group, and each process under one of them in the
- * process tree, also in another group.
+ * The time of the last boot, in ms at whole seconds, or null when it cannot
+ * be read: `sysctl -n kern.boottime` on macOS, `btime` of /proc/stat on Linux.
  */
-function members(pgid: number, rows: Row[]): number[] {
-  const found = new Set(rows.filter((r) => r.pgid === pgid).map((r) => r.pid))
+export async function bootedAt(): Promise<number | null> {
+  if (process.platform === "linux") {
+    try {
+      const line = readFileSync("/proc/stat", "utf8").match(/^btime (\d+)$/m)
+      return line?.[1] === undefined ? null : Number(line[1]) * 1_000
+    } catch {
+      return null
+    }
+  }
+  const sysctl = Bun.spawn(["sysctl", "-n", "kern.boottime"], {
+    stdout: "pipe",
+    stderr: "ignore",
+  })
+  const text = await new Response(sysctl.stdout).text()
+  await sysctl.exited
+  const sec = text.match(/sec = (\d+)/)?.[1]
+  return sec === undefined ? null : Number(sec) * 1_000
+}
+
+/** A shell in the record of a Claude Code process, with its start time. */
+type Shell = { pid: number; startedAt: number }
+
+/**
+ * The shells in the record folder of a Claude Code process. A file with no
+ * start time that can be read names no shell: its group runs on.
+ */
+function recordedShells(records: string, pgid: number): Shell[] {
+  const folder = join(records, String(pgid))
+  if (!trustRecords(records)) return []
+  let names: string[]
+  try {
+    names = readdirSync(folder)
+  } catch {
+    // No record: Claude Code started no shell, or the driver gave no script.
+    return []
+  }
+  const shells: Shell[] = []
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      const startedAt = parseStart(readFileSync(join(folder, name), "utf8"))
+      if (startedAt !== null) shells.push({ pid: Number(name), startedAt })
+    } catch {
+      // The file went away.
+    }
+  }
+  return shells
+}
+
+/**
+ * The last change of the record folder of a Claude Code process, in ms, or
+ * 0: the driver makes it at the start of the process, and each new shell id
+ * adds a file to it.
+ */
+function recordMadeAt(records: string, pgid: number): number {
+  try {
+    if (!trustRecords(records)) return 0
+    return statSync(join(records, String(pgid))).mtimeMs
+  } catch {
+    return 0
+  }
+}
+
+/** A group, and the time span in which a root of it started. */
+type Span = { group: number; from: number; to: number }
+
+/**
+ * The spans of the roots at one read of the process table. The group of
+ * Claude Code counts from `since` to `until`. A shell group counts only
+ * from the start of its shell, and only while it can be that shell's:
+ *
+ * - The shell runs (a process with its id and its start): up to now.
+ * - Another process has its id: up to the start of that process. The
+ *   kernel gives out a group id only when the group is empty, so the shell
+ *   left no process in the group, and each member is the new process's.
+ * - No process has its id: up to the end of the shell's longest life, and
+ *   no later than `until` when the caller knows the end of the agent.
+ *
+ * Each lower bound is `startSlackMs` earlier, and the bound before another
+ * process is `startSlackMs` earlier too, because a read of a start can be
+ * that early. A lower bound that is earlier adds no process of another
+ * owner: the group did not exist before the agent or the shell started.
+ */
+function spans(
+  pgid: number,
+  shells: Shell[],
+  bounds: { since: number; until: number; known: boolean; life: number },
+  rows: Row[],
+): Span[] {
+  const byPid = new Map(rows.map((row) => [row.pid, row]))
+  const result: Span[] = [
+    { group: pgid, from: bounds.since - startSlackMs, to: bounds.until },
+  ]
+  for (const shell of shells) {
+    const row = byPid.get(shell.pid)
+    const from = shell.startedAt - startSlackMs
+    if (row !== undefined && sameStart(row.startedAt, shell.startedAt)) {
+      result.push({ group: shell.pid, from, to: Infinity })
+    } else if (row !== undefined) {
+      const to = row.startedAt - startSlackMs - 1
+      result.push({ group: shell.pid, from, to })
+    } else {
+      const end = shell.startedAt + bounds.life
+      const to = bounds.known ? Math.min(end, bounds.until) : end
+      result.push({ group: shell.pid, from, to })
+    }
+  }
+  return result
+}
+
+/**
+ * The processes that the agent left. A root is a process in a group of
+ * `spans` that started inside the span of that group. Each process under a
+ * root in the process tree also counts, also in another group and with no
+ * upper bound, so a later child of a job ends too. A process that started
+ * before `since` is not the agent's.
+ */
+function members(
+  pgid: number,
+  shells: Shell[],
+  bounds: { since: number; until: number; known: boolean; life: number },
+  rows: Row[],
+): number[] {
+  const young = rows.filter(
+    (row) => row.startedAt >= bounds.since - startSlackMs,
+  )
+  const roots = spans(pgid, shells, bounds, rows)
+  const found = new Set(
+    young
+      .filter((row) =>
+        roots.some(
+          (span) =>
+            span.group === row.pgid &&
+            row.startedAt >= span.from &&
+            row.startedAt <= span.to,
+        ),
+      )
+      .map((row) => row.pid),
+  )
   let grew = true
   while (grew) {
     grew = false
-    for (const row of rows) {
+    for (const row of young) {
       if (!found.has(row.pid) && found.has(row.ppid)) {
         found.add(row.pid)
         grew = true
@@ -113,22 +521,49 @@ function members(pgid: number, rows: Row[]): number[] {
 }
 
 /**
- * Ends the process group of a Claude Code process and each process under
- * it, and waits until each one is gone. It reads the tree before the kill,
- * because a child whose parent died moves to the init process. It resolves
- * with the ids that still ran at the deadline: an empty list when all ended.
+ * Ends the process group of a Claude Code process, the group of each shell
+ * in its record, and each process under them, and waits until each one is
+ * gone. The leader may have exited already. It reads the tree before the
+ * kill, because a child whose parent died moves to the init process. It
+ * resolves with the ids that still ran at the deadline: an empty list when
+ * all ended. Then it removes the record.
  *
- * The caller checks first that the group is the one it started: macOS reuses
- * a process id (runner spec 5.5).
+ * It ends only the processes that `members` names (runner spec 5.5).
+ * `until` is the latest start of a process in the group of Claude Code: its
+ * exit, or now while it runs. With none, it is the last start that the
+ * record knows plus `restartMarginMs`. The caller checks first that the
+ * start was after the last boot, and that no other process has the id of
+ * the leader now: macOS reuses a process id.
  */
 export async function endProcessGroup(
   pgid: number,
-  options: { timeoutMs?: number } = {},
+  options: {
+    since?: number
+    until?: number
+    timeoutMs?: number
+    records?: string
+  } = {},
 ): Promise<number[]> {
   const deadline = Date.now() + (options.timeoutMs ?? 5_000)
-  let left = members(pgid, await processTable())
+  const since = options.since ?? 0
+  const records = options.records ?? shellRecords()
+  const shells = recordedShells(records, pgid)
+  const last = Math.max(
+    since,
+    recordMadeAt(records, pgid),
+    ...shells.map((shell) => shell.startedAt),
+  )
+  // `ps` gives whole seconds, rounded down.
+  const until =
+    Math.ceil((options.until ?? last + restartMarginMs) / 1_000) * 1_000
+  const bounds = {
+    since,
+    until,
+    known: options.until !== undefined,
+    life: shellLifeMs(),
+  }
+  let left = members(pgid, shells, bounds, await processTable())
   while (true) {
-    killGroup(pgid)
     for (const pid of left) {
       try {
         process.kill(pid, "SIGKILL")
@@ -139,9 +574,15 @@ export async function endProcessGroup(
     // A process can start a child between the read and the kill.
     const rows = await processTable()
     const running = new Set(rows.map((row) => row.pid))
-    const now = members(pgid, rows)
+    const now = members(pgid, shells, bounds, rows)
     left = [...new Set([...left, ...now])].filter((pid) => running.has(pid))
-    if (left.length === 0 || Date.now() > deadline) return left
+    if (left.length === 0) {
+      if (trustRecords(records)) {
+        rmSync(join(records, String(pgid)), { recursive: true, force: true })
+      }
+      return left
+    }
+    if (Date.now() > deadline) return left
     await Bun.sleep(20)
   }
 }

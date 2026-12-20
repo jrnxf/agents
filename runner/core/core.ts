@@ -1,4 +1,7 @@
+import { join } from "node:path"
+
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
+import { sweepShellRecords } from "../drivers/claude/process"
 import { openStore, type Store } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
@@ -7,7 +10,7 @@ import {
   type MakeDriver,
   type ThreadHost,
 } from "../thread/host"
-import { systemProcesses, type ProcessTable } from "../thread/process"
+import { makeSystemProcesses, type ProcessTable } from "../thread/process"
 
 // The runner core (runner issue 06, item 3). It opens the store, makes a
 // thread host for each thread, and runs the restart rule on each one before
@@ -21,11 +24,17 @@ import type {
   ThreadState,
 } from "@jrnxf/agents/chat/protocol"
 
+import type { Driver } from "../queue/types"
+
 export type RunnerOptions = {
   /** The data folder of the store (runner spec 5.2). */
   folder: string
-  /** Makes the driver of a thread, for the provider that it names. */
-  makeDriver: MakeDriver
+  /**
+   * Makes the driver of a thread, for the provider that it names. `records`
+   * is the folder of the shell records of the Claude driver, in the data
+   * folder.
+   */
+  makeDriver: (input: Parameters<MakeDriver>[0] & { records: string }) => Driver
   processes?: ProcessTable
   /** The keep-awake. The default holds the Mac awake while a turn runs. */
   keepAwake?: Pick<KeepAwake, "setTurns" | "stop">
@@ -65,7 +74,9 @@ function unknown(command: Command): Receipt {
 }
 
 export function startRunner(options: RunnerOptions): Runner {
-  const processes = options.processes ?? systemProcesses
+  // Private to the runner, not in a shared temp folder (runner spec 5.3).
+  const records = join(options.folder, "shells")
+  const processes = options.processes ?? makeSystemProcesses(records)
   const keepAwake = options.keepAwake ?? makeKeepAwake()
   const resumeCutTurn = options.resumeCutTurn ?? (() => true)
   const store: Store = openStore({
@@ -92,7 +103,7 @@ export function startRunner(options: RunnerOptions): Runner {
     return makeThreadHost({
       store,
       thread,
-      makeDriver: options.makeDriver,
+      makeDriver: (input) => options.makeDriver({ ...input, records }),
       processes,
       onChange: countTurns,
       onFail({ stopped: agentStopped, recovering, resume }) {
@@ -123,8 +134,10 @@ export function startRunner(options: RunnerOptions): Runner {
     )
   }
 
+  // The restart rule ended what the old records name, so a record of a
+  // Claude Code that no longer runs goes.
   const ready = Promise.all(store.threads().map((row) => open(row.id))).then(
-    () => undefined,
+    () => sweepShellRecords(records),
   )
 
   async function command(command: Command): Promise<Receipt> {

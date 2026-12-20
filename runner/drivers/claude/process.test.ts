@@ -19,6 +19,21 @@ console.log(JSON.stringify({ same: same.pid, own: own.pid }))
 setInterval(() => {}, 1000)
 `
 
+// A fake Claude Code whose Bash tool runs a background job, as Claude Code
+// 2.1.322 does: the shell leads a new session and exits at once, and so does
+// Claude Code.
+const fakeClaudeWithShell = `
+import { spawn } from "node:child_process"
+const shell = process.env.CLAUDE_CODE_SHELL ?? "/bin/sh"
+const bash = spawn(shell, ["-c", "sleep 300 >/dev/null 2>&1 & echo $!"], {
+  stdio: ["ignore", "pipe", "ignore"],
+  detached: true,
+})
+let out = ""
+bash.stdout.on("data", (chunk) => (out += chunk))
+bash.once("exit", () => console.log(JSON.stringify({ job: Number(out) })))
+`
+
 async function ps(pid: number): Promise<string> {
   const run = Bun.spawn(["ps", "-o", "pgid=,stat=", "-p", String(pid)], {
     stdout: "pipe",
@@ -47,6 +62,7 @@ test("a tool process lives on after its process group is killed", async () => {
     cwd: dir,
     options: () => ({}),
     query: fake.query,
+    records: dir,
   })
   const pids: number[] = []
   try {
@@ -75,7 +91,7 @@ test("a tool process lives on after its process group is killed", async () => {
     expect((await ps(pgid.pid)).split(/\s+/)[0]).toBe(String(pgid.pid))
     expect((await ps(tools.same)).split(/\s+/)[0]).toBe(String(pgid.pid))
 
-    expect(await endProcessGroup(pgid.pid)).toEqual([])
+    expect(await endProcessGroup(pgid.pid, { records: dir })).toEqual([])
     for (const pid of pids) expect(await running(pid)).toBe(false)
   } finally {
     for (const pid of pids) {
@@ -94,14 +110,16 @@ test("a tool process lives on after its process group is killed", async () => {
 // Bug: the stop of a turn resolves while its Claude Code process still
 // runs, so a new driver of the thread resumes the session beside it.
 test("a stopped turn ends while its process still runs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-stop-"))
   const record = recordingSink()
   const fake = fakeQuery([{ messages: load("text"), holdAt: 0 }])
   const driver = makeClaudeDriver({
     sink: record.sink,
-    cwd: tmpdir(),
+    cwd: dir,
     options: () => ({}),
     query: fake.query,
     exitGraceMs: 50,
+    records: dir,
   })
   await driver.start("turn-1", { id: "d1", text: "Run it." })
   await fake.held()
@@ -127,5 +145,53 @@ test("a stopped turn ends while its process still runs", async () => {
     } catch {
       // It ended.
     }
+    rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// Bug: Claude Code exits at the end of the turn, and the background job of
+// its Bash tool runs on with the parent 1, in no group of Claude Code.
+test("a background shell of a Claude Code that exited still runs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-shell-"))
+  const script = join(dir, "claude.ts")
+  writeFileSync(script, fakeClaudeWithShell)
+  const record = recordingSink()
+  const fake = fakeQuery([{ messages: load("text"), holdAt: 0 }])
+  const driver = makeClaudeDriver({
+    sink: record.sink,
+    cwd: dir,
+    options: () => ({}),
+    query: fake.query,
+    records: dir,
+  })
+  let job = 0
+  try {
+    await driver.start("turn-1", { id: "d1", text: "Run it." })
+    await fake.held()
+    const spawn = fake.calls[0]?.options.spawnClaudeCodeProcess
+    if (spawn === undefined) throw new Error("The driver passed no spawn.")
+    const child = spawn({
+      command: process.execPath,
+      args: [script],
+      cwd: dir,
+      env: { ...process.env },
+      signal: new AbortController().signal,
+    })
+    const line = await new Promise<string>((resolve) =>
+      child.stdout.once("data", (chunk: Buffer) => resolve(String(chunk))),
+    )
+    job = (JSON.parse(line) as { job: number }).job
+    await new Promise((resolve) => child.once("exit", resolve))
+    expect(await running(job)).toBe(true)
+
+    await driver.stop("turn-1")
+    expect(await running(job)).toBe(false)
+  } finally {
+    try {
+      if (job > 0) process.kill(job, "SIGKILL")
+    } catch {
+      // It ended.
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 15_000)

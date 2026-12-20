@@ -1,6 +1,6 @@
 # The thread host
 
-Status: built in PR 442. The thread host is in `runner/thread/`, and the runner core is in `runner/core/`. The measure and the store lock are below. The background shells of Claude Code are still open: see "The measure".
+Status: built in PR 442. The thread host is in `runner/thread/`, and the runner core is in `runner/core/`. The measure and the store lock are below. A follow-up ends the background shells of Claude Code: see "The measure".
 
 Wave 3. Spec: [the runner](../spec.md), sections 4 and 5.4. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.3 and 5.5.
 
@@ -80,6 +80,8 @@ Claude Code 2.1.322 does not end its own background shells at exit. A Bash call 
 Claude Code starts each Bash shell as the leader of a new process group. The `perl` process was in the group of its shell, not in the group of Claude Code. The shell exits at once, so a walk of the process tree from Claude Code does not find the `perl` process either.
 
 The thread host ends the process group of the turn when the turn ends, as item 2 says. That kill does not reach a background shell. To reach it, the driver must know the group of each shell, for example from a mark in the environment of each process that it starts. That change is in the driver, outside this issue.
+
+Follow-up: done in the driver. A mark in the environment does not work on macOS: the kernel hides the environment of an Apple binary such as `/bin/sleep` or `perl`. A walk of the tree misses the job, and the shell leads a new session too, not only a new group. So the driver gives Claude Code a shell script through `CLAUDE_CODE_SHELL` that records the session of each shell (spec section 5.3, "Its background shells"). Measured again with Claude Code 2.1.322 and the real driver: `perl -e 'sleep 363' &` ran on after the turn without the script, and was gone at the end of the turn with it. The review of the follow-up found that the end could kill a process of the owner that took a freed id, after a reboot or a wrap of the ids. The end now skips a start from before the last boot, and counts a process only when it started inside the time of the agent (spec section 5.5). The re-check found that a shell of a Bash call exits at once and frees its id, so an owner process could take that id in the same turn. The script now records the start time of each shell, and a shell id counts only while it is that shell's (spec section 5.5). On Linux, `ps` can give a start 1 second before the wall clock, and two reads of one process can differ by 1 second, so each check of a start allows 1 second (spec section 5.5).
 
 ## The store lock
 

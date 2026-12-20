@@ -329,7 +329,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     },
     process(pid) {
       if (closed) return
-      void serial(() => keepProcess(pid)).catch(() => undefined)
+      // The turn that runs at the call, not when the job runs: the turn can
+      // end in between, and the next one has a process of its own.
+      const turn = queue.turn()
+      void serial(() => keepProcess(pid, turn)).catch(() => undefined)
     },
   }
 
@@ -475,7 +478,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       const own = group ? (agent?.process ?? null) : null
       if (own !== null) {
         agent = null
-        await endIfSame(processes, own).catch(() => false)
+        // The stop above waited for the exit of the agent.
+        await endIfSame(processes, own, { until: Date.now() }).catch(
+          () => false,
+        )
       }
     })()
     return halting
@@ -580,7 +586,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const own = agent !== null && agent.turn === turn ? agent.process : null
     if (own !== null) {
       agent = null
-      await endIfSame(processes, own).catch(() => false)
+      // The driver ends a turn only after its agent process exited.
+      await endIfSame(processes, own, { until: Date.now() }).catch(() => false)
     }
     // Staged after the result, so the next turn's `user.message` has a
     // higher seq. One write holds both (rule 2).
@@ -617,11 +624,19 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (approval) approval.reply = reply
   }
 
-  async function keepProcess(pid: number) {
+  async function keepProcess(pid: number, turn: string | null) {
     const startedAt = await processes.startedAt(pid)
     if (startedAt === null) return
-    agent = { process: { group: pid, startedAt }, turn: queueState.turn }
-    commit({ driver: { process: agent.process } }, [])
+    const process = { group: pid, startedAt }
+    // The end of its turn did not see it, so it ends now.
+    if (turn === null || facts.ended.has(turn)) {
+      await endIfSame(processes, process, { until: Date.now() }).catch(
+        () => false,
+      )
+      return
+    }
+    agent = { process, turn }
+    commit({ driver: { process } }, [])
   }
 
   function view() {
