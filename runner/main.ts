@@ -1,9 +1,11 @@
+import { extractFromBunfs } from "@anthropic-ai/claude-agent-sdk/extract"
 // The start of the runner (runner issue 08, item 5). It opens the core on
 // the data folder, then serves it on the Unix socket. `bun runner/main.ts`
-// runs a runner by hand. Issue 07 adds the stop, the binary and the launch
-// agent.
+// runs a runner by hand. launchd runs the compiled binary of
+// `scripts/build-runner.ts` (issue 07), and stops it with `SIGTERM`.
 //
 // - AGENTS_RUNNER_DATA: another data folder, for tests.
+// - AGENTS_RUNNER_LOGS: another log folder, for tests.
 // - AGENTS_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
 //   FakeTurn }`. The core then plays it with the fake driver instead of
 //   Claude Code, so a test needs no agent and no account.
@@ -15,7 +17,6 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 import { mkdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
 import { z } from "zod"
 
 import { startRunner, type Runner, type RunnerOptions } from "./core/core"
@@ -27,14 +28,47 @@ import {
 } from "./drivers/claude/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { runnerName } from "./identity"
-import { guardFolder, startServer } from "./server/server"
+import { openRunnerLog, type RunnerLog } from "./launchd/log"
+import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
+import { readShellPath } from "./launchd/shell-path"
+import { guardFolder, startServer, type RunnerServer } from "./server/server"
 
-/** The data folder of runner spec 5.2. */
+/** The build of the binary, set by `scripts/build-runner.ts`. */
+declare const RUNNER_BUILD: string | undefined
+
 function dataFolder(): string {
-  return (
-    process.env.AGENTS_RUNNER_DATA ??
-    join(homedir(), "Library", "Application Support", "agents", "runner")
-  )
+  return process.env.AGENTS_RUNNER_DATA ?? defaultDataFolder()
+}
+
+function logFolder(): string {
+  return process.env.AGENTS_RUNNER_LOGS ?? defaultLogFolder()
+}
+
+/**
+ * Sends `console` to the log file, and to stdout. launchd sends stdout
+ * nowhere (the plist has no `StandardOutPath`), and a runner that runs by
+ * hand prints there. stderr keeps only what a crash prints before the log
+ * opens, so the `StandardErrorPath` file stays small.
+ */
+function useLog(log: RunnerLog) {
+  const write = (...parts: unknown[]) => {
+    const text = parts.map((part) => describe(part)).join(" ")
+    log.line(text)
+    process.stdout.write(`${text}\n`)
+  }
+  console.log = write
+  console.error = write
+  console.warn = write
+}
+
+function describe(part: unknown): string {
+  if (typeof part === "string") return part
+  if (part instanceof Error) return part.stack ?? part.message
+  try {
+    return JSON.stringify(part)
+  } catch {
+    return String(part)
+  }
 }
 
 const fakeStepSchema = z.discriminatedUnion("kind", [
@@ -83,6 +117,21 @@ function isClaudeMode(
   return claudeModes.modes.includes(mode)
 }
 
+/**
+ * The Claude Code CLI that `scripts/build-runner.ts` embeds, extracted to a
+ * real file, or null when the runner runs from source. The SDK cannot find
+ * its CLI inside a compiled binary (issue 07, item 2).
+ */
+function embeddedCli(): string | null {
+  const file = Bun.embeddedFiles.find(
+    (blob) => (blob as Blob & { name?: string }).name === "claude",
+  )
+  if (file === undefined) return null
+  const cli = extractFromBunfs("/$bunfs/root/claude")
+  console.log(`The runner starts Claude Code from ${cli}.`)
+  return cli
+}
+
 function makeDriver(): RunnerOptions["makeDriver"] {
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
   if (scriptFile !== undefined && scriptFile !== "") {
@@ -90,11 +139,13 @@ function makeDriver(): RunnerOptions["makeDriver"] {
     return ({ sink }) =>
       makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
   }
+  const cli = embeddedCli()
   return ({ sink, place, data, settings, records }) =>
     makeClaudeDriver({
       sink,
       cwd: place.folder ?? homedir(),
       records,
+      ...(cli === null ? {} : { pathToClaudeCodeExecutable: cli }),
       options: () => {
         const { model, permissionMode } = settings()
         return {
@@ -106,7 +157,51 @@ function makeDriver(): RunnerOptions["makeDriver"] {
     })
 }
 
+/**
+ * The clean stop of issue 07, item 1. `server.stop` ends the open streams at
+ * once: a plain stop would wait for the stream that the shell holds, until
+ * the `SIGKILL` of launchd. The core then stops each thread and writes no
+ * result, so the restart rule resumes a cut turn at the next start (spec
+ * 5.5). A second signal does nothing more: launchd sends `SIGKILL` after
+ * `ExitTimeOut`.
+ */
+function stopOn(server: RunnerServer, core: Runner, log: RunnerLog) {
+  let stopping = false
+  const stop = (signal: string) => {
+    if (stopping) return
+    stopping = true
+    const started = Date.now()
+    console.log(`The runner stops on ${signal}.`)
+    void (async () => {
+      let status = 0
+      try {
+        await server.stop()
+        await core.stop()
+      } catch (error) {
+        console.error(error)
+        status = 1
+      }
+      console.log(`The runner stopped in ${Date.now() - started}ms.`)
+      log.close()
+      process.exit(status)
+    })()
+  }
+  process.on("SIGTERM", () => stop("SIGTERM"))
+  process.on("SIGINT", () => stop("SIGINT"))
+}
+
 async function main() {
+  const log = openRunnerLog(logFolder())
+  useLog(log)
+  const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
+  console.log(`The runner ${build} starts, pid ${process.pid}.`)
+  // Before any driver starts an agent: each driver passes `process.env` on.
+  const path = await readShellPath()
+  if (path === null) {
+    console.log("The PATH of the login shell could not be read. It stays.")
+  } else {
+    process.env.PATH = path
+  }
   const folder = dataFolder()
   // Private before the store opens in it: `mode` does not change a folder
   // that exists, so the guard sets 0700 on one that is wider.
@@ -115,13 +210,15 @@ async function main() {
   const driver = makeDriver()
   const name = await runnerName()
   const core: Runner = startRunner({ folder, makeDriver: driver })
+  let server: RunnerServer
   try {
-    const server = startServer({ folder, core, name })
-    console.log(`The runner serves ${server.path}.`)
+    server = startServer({ folder, core, name })
   } catch (error) {
-    core.stop()
+    await core.stop()
     throw error
   }
+  stopOn(server, core, log)
+  console.log(`The runner serves ${server.path}.`)
 }
 
 try {

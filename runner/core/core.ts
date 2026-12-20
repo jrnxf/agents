@@ -61,8 +61,12 @@ export type Runner = {
   threads(): ThreadSummary[]
   /** The summaries after a cursor of the list, then each change. */
   followThreads(cursor: string | null): ListFollow
-  /** Stops each thread host, the keep-awake and the store. It writes nothing. */
-  stop(): void
+  /**
+   * Stops each thread host in parallel, then the keep-awake and the store.
+   * It writes no result: a cut turn resumes at the next start (spec 5.5).
+   * A second call gets the same promise.
+   */
+  stop(): Promise<void>
 }
 
 export const CORE_REFUSAL = {
@@ -100,6 +104,7 @@ export function startRunner(options: RunnerOptions): Runner {
   const id = store.runnerId()
   const list = makeThreadList()
   let stopped = false
+  let stopping: Promise<void> | null = null
 
   /**
    * The summary of a thread now. A host that stopped shows as `failed`
@@ -263,12 +268,21 @@ export function startRunner(options: RunnerOptions): Runner {
       return follow({ store, host, cursor })
     },
     stop() {
-      if (stopped) return
-      stopped = true
-      for (const host of hosts.values()) void host.close()
-      hosts.clear()
-      keepAwake.stop()
-      store.close()
+      stopping ??= (async () => {
+        stopped = true
+        const open = [...hosts.values()]
+        hosts.clear()
+        // Each close waits for its driver, up to about 20s (spec 5.4). In
+        // parallel, so several threads fit in the `ExitTimeOut` of launchd.
+        // The store closes only after each lane drained.
+        try {
+          await Promise.all(open.map((host) => host.close()))
+        } finally {
+          keepAwake.stop()
+          store.close()
+        }
+      })()
+      return stopping
     },
   }
 }

@@ -136,3 +136,31 @@ These are cheap to undo, so the builder builds them as written.
 The owner answered the open question of this issue, so the builder builds it as written.
 
 1. **How the launch agent is installed.** The owner's answer, 2026-12-20: a plist in `~/Library/LaunchAgents` with `launchctl bootstrap`, as item 4 says. The plist names a binary outside the app, as spec section 6, item 2 says. Not `SMAppService`, through Electron's `setLoginItemSettings`. It is the newer API of Apple, and it shows the agent under the app in the Login Items. But `BundleProgram` needs a path inside the app, so if the plist names its binary that way, an update of the app replaces the binary of the running runner. No source read here says whether such a plist can name an absolute `Program` outside the app. It also works reliably only in an app that is signed and notarized. A later change of the way moves the plist and the binary on each Mac.
+
+## Built
+
+Built on 2026-12-20. The functions of the shell are in `runner/launchd/` (`agent.ts`, `plist.ts`, `link.ts`, `paths.ts`), the log and the read of `PATH` are in `runner/launchd/log.ts` and `runner/launchd/shell-path.ts`, and the build script is `scripts/build-runner.ts` (`bun run runner:build`). Tests 1, 2, 9 and 11 are in `runner/core/core.test.ts`, and tests 3 to 8, 10 and 12 are in `runner/launchd/agent.test.ts`, with a fake launchd that gives the statuses of section "Facts". The acceptance check is `runner/launchd/launchd.real.test.ts`. It runs only on macOS with `AGENTS_LAUNCHD_TEST=1`, and loads only a label `com.github.jrnxf.agents.runner.test-<random>` from a temporary folder.
+
+- [x] Item 1: `SIGTERM` (and `SIGINT`) stops the server, then the core, and exits with status 0. `stop` of the core returns a promise, closes the hosts in parallel, and a second call gets the same promise. `close` of a host awaits `halt` and the lane. The driver adapter refuses `start` and `resume` after the close, and `recover` writes nothing after a refused resume.
+- [x] Item 2: `scripts/build-runner.ts` builds `agents-runner-darwin-arm64` and `agents-runner-darwin-x64`.
+- [x] Item 3: `makePlist` in `runner/launchd/plist.ts`.
+- [x] Item 4: `makeLaunchAgent` gives `install`, `start`, `ensure`, `stop`, `uninstall` and `watch`. It takes the command runner, the line to the socket, the clock and each folder as options.
+- [x] Item 5: `update({ asked })`, with the marker `bin/update-pending`.
+- [x] Item 6: `runner/launchd/log.ts`. The runner writes each `console` line to `runner.log` with its time, and to stdout.
+- [x] Item 7: `runner/launchd/shell-path.ts`, with `$SHELL -l -i -c 'printenv PATH'`.
+
+### Measures
+
+- **The CLI of the Agent SDK (item 2).** The compiled binary threw "Native CLI binary for darwin-arm64 not found": the SDK finds its CLI with `require.resolve`, which fails inside the binary. So the build embeds the CLI of the SDK's platform package with `--asset` (the SDK's README, "Compiled binaries"), and `main.ts` extracts it with `extractFromBunfs` and passes `pathToClaudeCodeExecutable`. The first extract took 1174ms and a later one 183ms, and the CLI started. A package that `bun install` skipped for the other CPU comes from the npm registry, checked against the hash of `bun.lock`. Each binary is about 440 MB (arm64 438 MB, x64 456 MB).
+- **The first start of a new binary.** The first start of a new copy of the arm64 binary took 6.94s before it served, and the next two starts 0.63s each. The time is before `main` runs, so macOS seems to check the new file at its first start. The binary is not signed yet (the desktop shell spec owns the signing).
+- **`ProcessType` (item 3).** `bun test runner chat` of this repository, under a test label, 3 rounds each on an idle Mac: no `ProcessType` 57.58s, 57.35s and 57.60s, `Interactive` 57.55s, 56.70s and 57.66s. No difference on an idle Mac, so the plist keeps `Interactive`, which has no limits (`launchd.plist(5)`). Both runs exited with status 1, because some tests fail with the environment of `launchd`. That does not change the comparison.
+- **`PATH` (item 7).** On the owner's zsh, with the environment of `launchd`: `-l -c` found 12 entries in 0.28s, and `-l -i -c` found 24 entries in 0.63s. Only `-i` found `~/.local/bin`, `~/.bun/bin`, `~/.cargo/bin`, `~/go/bin`, pnpm and volta.
+- **The acceptance check**, one run on 2026-12-20 on macOS 26.6, arm64: the install answered in 8093ms, a new runner answered 2689ms after a `kill -9`, the clean stop of a live turn of the fake driver took 7ms, the next runner resumed the turn and ended it with its `result` 10634ms after the `kickstart -k`, and the update answered in 17018ms. `print` of the test label after the `bootout` gave 113.
+
+### Gaps
+
+- `close` of a host also stops a turn that a driver call in flight started after `halt` read the turn. The issue does not ask for it. The guard of item 1 covers each call that comes after the close.
+- The stop time of a live turn of the Claude driver was not measured, only that of the fake driver (7ms). `ExitTimeOut` stays 30, from the 20s of spec section 5.4.
+- The update answered in 17s. The wait for `GET /v1/info` has a limit of 20s (the throttle time plus 10s), and a new binary pays the time of its first start. On a slower Mac the update can report `down` while the runner still starts. The watch then sees it on its next poll, and the marker restarts it once more at the next start of the shell.
+- `APP_BUNDLE_ID` is `com.github.jrnxf.agents` until the desktop shell spec fixes the bundle id.
+- Whether macOS asks the owner to allow the launch agent (Background Task Management) was not seen: the acceptance check ran from a terminal, with no screen check.
