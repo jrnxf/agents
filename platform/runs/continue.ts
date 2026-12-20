@@ -142,10 +142,11 @@ export const stateCheckSec = 30
 /**
  * What the state check found in the workspace of a continue (spec 3.3,
  * guard 1). `lock`: `removed` for a stale `.git/index.lock`, `held` when a
- * process still holds it, `none` with no lock.
+ * process still holds it, `failed` when `rm` could not remove it, `none`
+ * with no lock.
  */
 export type StateCheck = {
-  lock: "removed" | "held" | "none"
+  lock: "removed" | "held" | "failed" | "none"
   /** The lines of `git status --porcelain`, at most 50. */
   status: string[]
   /** True when the status had more lines than it keeps. */
@@ -163,6 +164,11 @@ const sessionIdShape = /^[\w-]{1,128}$/
  * The fixed shell of the state check. A memory kill can leave a stale
  * `.git/index.lock`, and every later git command then fails. The lock goes
  * only when no process holds it open: a scan of /proc finds a holder.
+ *
+ * The scan is safe only in a new container with no earlier processes, as
+ * the container of a continue is today. Git can hold `index.lock` with no
+ * open file, for example while a pre-commit hook runs, so in a container
+ * where git may still run the scan would miss that holder.
  */
 export function stateCheckScript(paths: {
   repo: string
@@ -181,7 +187,7 @@ export function stateCheckScript(paths: {
     `  for fd in /proc/[0-9]*/fd/*; do`,
     `    if [ "$(readlink "$fd" 2>/dev/null)" = "$lock" ]; then held=1; break; fi`,
     `  done`,
-    `  if [ -n "$held" ]; then echo "lock held"; elif rm -f "$lock"; then echo "lock removed"; else echo "lock held"; fi`,
+    `  if [ -n "$held" ]; then echo "lock held"; elif rm -f "$lock"; then echo "lock removed"; else echo "lock failed"; fi`,
     `else`,
     `  echo "lock none"`,
     `fi`,
@@ -216,8 +222,17 @@ export function parseStateCheck(output: string): StateCheck {
   let index = 0
   for (; index < lines.length; index += 1) {
     const line = lines[index] ?? ""
-    if (line === "lock removed" || line === "lock held") {
-      result.lock = line === "lock removed" ? "removed" : "held"
+    if (
+      line === "lock removed" ||
+      line === "lock held" ||
+      line === "lock failed"
+    ) {
+      result.lock =
+        line === "lock removed"
+          ? "removed"
+          : line === "lock held"
+            ? "held"
+            : "failed"
     } else if (line.startsWith("session ")) {
       const bytes = Number(line.slice("session ".length))
       result.sessionBytes = Number.isSafeInteger(bytes) ? bytes : null
@@ -242,7 +257,9 @@ export function describeStateCheck(check: StateCheck): string {
       ? "removed a stale .git/index.lock"
       : check.lock === "held"
         ? ".git/index.lock is held by a process"
-        : "no .git/index.lock"
+        : check.lock === "failed"
+          ? "could not remove .git/index.lock"
+          : "no .git/index.lock"
   const status =
     check.statusError !== null
       ? `git status failed: ${check.statusError}`

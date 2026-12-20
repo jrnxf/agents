@@ -876,6 +876,12 @@ type StreamState = {
    * shows it as its reason, as the model often says there why it stopped.
    */
   lastText: string | null
+  /**
+   * The session that this stream forks, or null when it starts a new
+   * session or resumes its own. A continue forks only at its first stream:
+   * a later resume of it (after a pause) goes on from its own session.
+   */
+  forkOf: string | null
   budget: BudgetStream | null
   /** The approval view of each call that the decider deferred, by call id. */
   views: ReadonlyMap<string, ApprovalView>
@@ -2117,15 +2123,21 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             return
           }
         }
-        // A continued attempt that failed before its first own step: the
-        // session did not resume (retry from a workspace spec 3.3). The
-        // reused steps never reach the stream, so none of them counts.
+        // A continued attempt whose fork failed before its first own step:
+        // the session did not resume (retry from a workspace spec 3.3). The
+        // reused steps never reach the stream, so none of them counts. Only
+        // a failure of the child counts: an error result, or a child that
+        // exited before its system:init (the session is still the one it
+        // forks). A start failure is the service's, so it keeps its own
+        // message: a wrong "retry fresh" throws away the kept workspace.
         if (
           isContinue(run) &&
+          stream.forkOf !== null &&
           stream.lastStep === null &&
-          (failure.kind === "start" ||
-            failure.kind === "process" ||
-            failure.kind === "result")
+          (failure.kind === "result" ||
+            (failure.kind === "process" &&
+              (outcome.sessionId === null ||
+                outcome.sessionId === stream.forkOf)))
         ) {
           await fail(run, continueResumeFailedMessage(run), null, {
             kind: failure.kind,
@@ -2840,15 +2852,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // and its row names them. A new volume has none, and a session that
       // `claude` made on the host is not there, so that session cannot go on.
       if (container !== undefined && resume !== null && kept === null) {
+        // A paused continue resumes its own session, so only its fork says
+        // which attempt to retry fresh.
+        const forked = resume.forkSession === true && isContinue(run)
         await fail(
           run,
-          isContinue(run)
-            ? continueResumeFailedMessage(run)
-            : sandboxSessionLostMessage,
+          forked ? continueResumeFailedMessage(run) : sandboxSessionLostMessage,
           null,
           {
             kind: "start",
-            ...(isContinue(run) ? { detail: sandboxSessionLostMessage } : {}),
+            ...(forked ? { detail: sandboxSessionLostMessage } : {}),
           },
         )
         return
@@ -3034,9 +3047,12 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           resume.sessionId,
           scope.signal,
         ).catch((error: unknown) => {
-          log(
-            `The state check of the run ${runId} failed: ${describeError(error)}`,
-          )
+          // A stop or a limit aborts the check: that is no failure of it.
+          if (!scope.signal.aborted) {
+            log(
+              `The state check of the run ${runId} failed: ${describeError(error)}`,
+            )
+          }
           return null
         })
         if (checked !== null) {
@@ -3044,8 +3060,14 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             `The state check of the run ${runId}: ${describeStateCheck(checked)}`,
           )
         }
+        if (suspending) return
+        // A limit that passed while the check ran.
+        const late = breached.get(runId)
+        if (late !== undefined) {
+          await fail(run, late, null)
+          return
+        }
       }
-      if (suspending) return
       // The slash rule (interactive session spec 5.4). The list of the run
       // is known after the open. A first message that `claude` must not run
       // as a command is stored as text before the first query.
@@ -3113,6 +3135,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         lastStep: null,
         subagentSteps: new Set(),
         lastText: null,
+        forkOf: resume?.forkSession === true ? resume.sessionId : null,
         budget,
         views,
         proxied,
