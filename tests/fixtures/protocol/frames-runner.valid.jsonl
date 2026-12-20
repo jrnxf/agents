@@ -1,0 +1,11 @@
+{"type":"hello","version":1,"runner":"mac-1","name":"Mac"}
+{"type":"index","threads":[{"thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","log":"log-1","seq":5,"summary":{"title":"Fix the login test"}}]}
+{"type":"index","threads":[]}
+{"type":"entries","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","log":"log-1","entries":[{"seq":1,"at":1000,"event":{"type":"user.message","text":"Hi."}},{"seq":2,"at":1010,"event":{"type":"thread.fork"}}]}
+{"type":"state","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","seq":5,"state":{"state":"idle","can":{"send":{"whileBusy":"queue","interrupt":true},"cancel":true,"approvals":true,"attachments":false},"options":[],"queued":[]}}
+{"type":"delta","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","turn":"t1","event":{"type":"text.delta","step":1,"text":"Hel","stored":false}}
+{"type":"snapshot","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","open":{"block":{"step":1,"kind":"text","text":"Hel"},"toolOutputs":[]}}
+{"type":"receipt","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","receipt":{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","state":"accepted","seq":3}}
+{"type":"gone","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10"}
+{"type":"ping"}
+{"type":"pong"}

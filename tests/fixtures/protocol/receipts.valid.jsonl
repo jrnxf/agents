@@ -1,0 +1,4 @@
+{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","state":"accepted"}
+{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","state":"accepted","seq":12}
+{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","state":"refused","reason":{"code":"turn_ended","message":"The turn has ended."}}
+{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","state":"refused","reason":{"code":"a_code_from_a_newer_runner","message":"A newer runner wrote this.","hint":"extra"}}

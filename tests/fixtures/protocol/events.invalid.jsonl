@@ -1,0 +1,13 @@
+{"type":"run.start","tools":[],"sessionId":"sess-1","resumed":false}
+{"type":"step.start","step":2,"kind":"tool"}
+{"type":"step.start","step":1,"kind":"video"}
+{"type":"tool.result","step":2,"toolUseId":"toolu_01","isError":"no","output":"x"}
+{"type":"tool.input","step":2,"toolName":"Bash","toolUseId":"toolu_01","input":"bun test"}
+{"type":"thread.start","title":"No runner","place":{},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":"default"}
+{"type":"thread.start","runner":"mac-1","place":{},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":"default","parent":"not-a-uuid"}
+{"type":"user.message","text":42}
+{"type":"result","status":"ok","subtype":"success"}
+{"type":7}
+{"text":"An event with no type."}
+"a string is not an event"
+null

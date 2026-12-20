@@ -1,0 +1,15 @@
+{"type":"thread.start","title":"Fix the login test","runner":"mac-1","place":{"repository":"example/app","branch":"fix-login","folder":"/home/user/app"},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":"default"}
+{"type":"thread.start","runner":"mac-1","place":{},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":"default","parent":"d1e5f8a3-6c92-4a7b-9e04-2b8f6c1a3d57"}
+{"type":"thread.update","title":"Fix the flaky login test"}
+{"type":"thread.update","archived":true,"fromNewerRunner":{"why":"a field that version 1 does not know"}}
+{"type":"user.message","text":"Run the tests.","draftId":"d1","command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60"}
+{"type":"run.start","model":"claude-sonnet-5-5","tools":["Bash","Read"],"sessionId":"sess-1","resumed":false}
+{"type":"step.start","step":1,"kind":"text"}
+{"type":"step.start","step":2,"kind":"tool","toolName":"Bash","toolUseId":"toolu_01"}
+{"type":"tool.input","step":2,"toolName":"Bash","toolUseId":"toolu_01","input":{"command":"bun test"}}
+{"type":"tool.result","step":2,"toolUseId":"toolu_01","isError":false,"output":"3 pass\n0 fail"}
+{"type":"approval.request","step":3,"toolName":"Bash","toolUseId":"toolu_02","input":{"command":"rm -rf build"}}
+{"type":"step.end","step":1,"kind":"text","status":"done","durationMs":1200,"text":"I will run the tests."}
+{"type":"step.usage","step":1,"inputTokens":120,"outputTokens":40,"cacheReadTokens":0,"cacheCreationTokens":0,"thinkingTokens":0}
+{"type":"steer","id":"s1","text":"Use bun, not node."}
+{"type":"result","status":"success","subtype":"success","stopReason":"end_turn","terminalReason":"completed","totalCostUsd":0.01,"costIsEstimate":true,"usage":{"inputTokens":120,"outputTokens":40,"cacheReadTokens":0,"cacheCreationTokens":0,"thinkingTokens":0},"text":"Done.","structuredOutput":null,"errors":[]}

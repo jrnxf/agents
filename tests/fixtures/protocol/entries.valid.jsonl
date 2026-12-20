@@ -1,0 +1,5 @@
+{"seq":1,"at":1000,"event":{"type":"thread.start","runner":"mac-1","place":{},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":"default"}}
+{"seq":2,"at":1010,"turn":"t1","event":{"type":"user.message","text":"Run the tests."}}
+{"seq":3,"at":1020,"turn":"t1","event":{"type":"step.start","step":1,"kind":"text"},"fromNewerRunner":true}
+{"seq":4,"at":1030,"event":{"type":"thread.fork","at":{"seq":3}}}
+{"seq":5,"at":1040.5,"event":{"type":"anything.at.all"}}
