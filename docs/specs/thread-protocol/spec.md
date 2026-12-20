@@ -7,7 +7,7 @@ This is the first of eight specs for threads that a person drives. The layout is
 
 ## 1. Objective
 
-Decision 0007 (the runner owns its threads) says that the runner owns the log of its threads and that the hub has a copy. Decision 0011 (a plain event wire) says that the wire is plain events with a cursor. This spec makes both exact: what a thread is, what crosses each line between two parts, and which part may write what.
+The owner's decision that the runner owns its threads (decision record 0007, not yet in `docs/decisions/`) says that the runner owns the log of its threads and that the hub has a copy. The decision for a plain event wire (decision record 0011, not yet in `docs/decisions/`) says that the wire is plain events with a cursor. This spec makes both exact: what a thread is, what crosses each line between two parts, and which part may write what.
 
 The build of this spec changes `chat/protocol` and `chat/client` only. It adds no runner and no hub route. Each later spec builds on its types.
 
@@ -151,12 +151,12 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 
 A receipt is `{ command, state, reason?, seq? }`. The state is `accepted` or `refused`. A refusal has a code and a message. `seq` is the last entry that the command wrote, when it wrote one.
 
-- The runner answers the request with the receipt. The hub answers with `waiting`, and the receipt comes later through the mailbox (section 5.6).
+- The runner answers the request with the receipt. The hub answers with the mailbox state `waiting` (section 5.6), which is not a receipt. The receipt comes later through the mailbox.
 - The runner keeps each receipt with its thread, for the life of the thread. The same id again gets the same receipt. The same id with another body is refused.
 - A command that depends on a state names it. `approval.answer` names its approval, and `turn.cancel` names its turn. The runner refuses a command whose approval has an answer already or whose turn has ended. So an old command from the mailbox cannot hit a new state.
 - `message.send` with `steer` or `interrupt` falls back to `auto` when no turn runs.
 
-The client keeps the seven functions of the session seam. Each one sends a command.
+The client keeps the seven functions of the session seam. Six of them send a command. `upload` sends a file with `POST /v1/attachments`.
 
 ### 5.6 The mailbox
 
@@ -261,7 +261,7 @@ Decided in reviews on 2026-12-19:
 5. The wire is frozen while the specs are built. Work on the chat UI goes on. A change to `chat/protocol` goes through this spec.
 6. The host runner moves to rule 1 last, in a spec of its own. Until then the hub serves the host runs of today through the session seam, as now.
 
-The wire option that the owner picked on the architecture page says, in its own words: "Typed events. An app reads a stream (SSE) and sends commands with HTTP POST. A runner holds one WebSocket. Add runtime schemas and a version number." The same page says: "A command carries an id, so a retry does not run twice." So the runtime schemas, the version number and the rule of one effect are part of the pick, not of this draft alone. The text of the pick also names a WebSocket for the line of the runner (question 7.1).
+The wire option that the owner picked in the architecture review says, in its own words: "Typed events. An app reads a stream (SSE) and sends commands with HTTP POST. A runner holds one WebSocket. Add runtime schemas and a version number." The same review says: "A command carries an id, so a retry does not run twice." So the runtime schemas, the version number and the rule of one effect are part of the pick, not of this draft alone. The text of the pick also names a WebSocket for the line of the runner (question 7.1).
 
 ## 7. Open questions
 
@@ -302,11 +302,11 @@ These parts wait for the owner's answers:
 
 | Wave | Issues |
 |---|---|
-| 1 | The version, `GET /v1/info` as a type, and a schema for each event and frame that exists |
-| 2 | The entry, the thread events and the state fields. The commands and the receipt, with the rule of one effect as a pure function |
-| 3 | The mailbox states as a pure function. The rules of the copy as pure functions, with the contract test that uses no socket |
-| 4 | The client: the seven functions send commands, the `gap` frame and the history pages, the mailbox states of a sent message |
-| 5 | The fixtures, and the measurement of the check on 5,000 entries |
+| 1 | Issue 01: the version, `GET /v1/info` as a type, and a schema for each event and frame that exists. Issue 02: the commands and the receipt, with the rule of one effect as a pure function |
+| 2 | Issue 03: the entry, the thread events and the state fields. Issue 04: the mailbox states as a pure function |
+| 3 | Issue 05: the rules of the copy as pure functions, with the contract test that uses no socket |
+| 4 | Issue 06: the fixtures, and the measurement of the check on 5,000 entries |
+| Later | The client: the seven functions send commands, the `gap` frame and the history pages, the mailbox states of a sent message. It waits on the questions in the table above |
 
 ## 9. Done when
 
