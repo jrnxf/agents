@@ -18,7 +18,7 @@ The owner leaves the app while agents work. An alert brings them back when a thr
 
 ## Acceptance check
 
-- With the fake runner and the window in the background, a thread that starts to need you shows one alert. A click opens the window on that thread.
+- With the fake runner and the window in the background, a thread that starts to need you shows one alert. A click opens the window on the thread route, and the URL holds the thread id. Before the thread view of the thread screens lands, the check reads the URL only.
 - With the window in front on that thread, no alert shows.
 - With the window closed, a thread that starts to need you still shows one alert, and the badge counts it.
 - A restart of the fake runner that replays the same summaries shows no new alert.
