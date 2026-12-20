@@ -1,6 +1,6 @@
 # Spec: the screens of a thread
 
-Status: a draft. The owner's review of it is open. Section 6 holds the decisions that are made. Section 7 holds the questions that the owner settled and the questions that are open. Each open question has a recommendation, and the text of this spec already follows it. The parts that hold under every open option are built from the issue files in `issues/`. Each issue file names its pull request when it lands.
+Status: a draft that carries the owner's answers of 2026-12-20. Section 6 holds the decisions that are made. Section 7 holds the questions, and the owner settled each one. The issue files in `issues/` build the spec. Each issue file names its pull request when it lands.
 Date: 2026-12-20.
 
 This spec covers everything inside one thread, on the desktop and on the phone. It builds on [the thread protocol](../thread-protocol/spec.md) and [the runner](../runner/spec.md). The window, the sidebar, the Workspace list and the workspace bar belong to the spec of the desktop shell (`docs/specs/desktop-shell/spec.md`). The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -48,7 +48,7 @@ The spec is a success when all of these are true:
 | A turn cut by a restart of the runner ends with a `result` of status `error` and terminal reason `runner_restart`. Its subtype says why: `runner_restart_resume`, `_cancel`, `_approval`, `_limit`, `_setting` or `_no_session` | Runner spec section 5.5, `runner/restart/` (PR 438) |
 | The hub serves the state of a thread with `mailbox`. A command in the mailbox is `waiting`, `sent`, `accepted`, `refused` or `taken_back`. The hub refuses to take back a command that it sent | `chat/protocol/thread.ts` (`threadStateSchema`), `chat/protocol/mailbox.ts` |
 | A command with an id that the runner knows gets its first receipt again and has no second effect | Protocol rule 6, `chat/protocol/commands.ts` |
-| A summary of a thread holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq` and the archived mark | Protocol spec section 5.8. No schema exists for it yet |
+| A summary of a thread holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq` and the archived mark. The protocol does not say when the "needs you" mark is set | Protocol spec section 5.8. No schema exists for it yet |
 | An SDK session of Claude shows no trust dialog, so the hooks and the MCP servers of a repository run on its first turn. The runner does not close this gap: this spec adds the trust step | Runner spec sections 2 and 5.3 |
 | The web app installs to the Home Screen. Until the Expo app exists, the phone shows the web UI | Decision 0009 |
 | "Until the hub copy is built, a thread on the Mac shows only in the app on that Mac." The host runner moves to the protocol last, in a spec of its own | Decision 0014, its consequences and item 4 |
@@ -69,6 +69,9 @@ The owner's rule for a choice of product behavior: do what most comparable produ
 | Claude Agent SDK | An opt-in `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` resumes a session that ended mid-turn | [Environment variables](https://code.claude.com/docs/en/env-vars) |
 | T3 Code | After a restart, it sends the prompt of a cut turn again by itself, up to 3 times (`MAX_RESENDS = 3`) | Runner spec section 2, [t3code `ProviderRuntimeRecoveryService.ts`, line 63](https://github.com/pingdotgg/t3code/blob/7a8c9769b6a87673479416f132cff03956553441/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L63) |
 | Claude Code | `--continue` and `--resume` open a past session. Nothing is sent: the owner types the next message | [Sessions](https://code.claude.com/docs/en/sessions) |
+| Codex CLI | `codex resume` opens a past session by its id, or the last one with `--last`. The owner types the next message. The reference lists no control for a cut turn | [Command line options](https://developers.openai.com/codex/cli/reference) |
+| Cursor | After the agent stopped on a dropped connection, "Retry" on the message, or Review and then "Resume", "continues from the last saved state". This is a staff reply on its forum, not its docs | [Forum, post 10](https://forum.cursor.com/t/bug-agent-stopped-retrying-repeatedly-on-windows-standalone-desktop-app/169376/10) |
+| ChatGPT | When an answer hangs, the owner clicks "Stop generating" and then "Regenerate", which writes the answer again | [Troubleshooting error messages](https://help.openai.com/en/articles/7996703) |
 | Claude Code | A background session stops at a shutdown. It starts again from its saved conversation when the owner replies | [Agent view](https://code.claude.com/docs/en/agent-view) |
 | Claude | The limit warnings are "Approaching session limit", "Approaching weekly limit" and "5-hour limit reached - resets [time]". The usage is in Settings > Usage | [Error messages](https://support.claude.com/en/articles/12466728), [Usage](https://support.claude.com/en/articles/11647753) |
 | ChatGPT | The usage is in Settings > Usage. At a limit, a notice says so, with the reset time | [Choosing a model in ChatGPT](https://help.openai.com/en/articles/11909943-gpt-5-5-in-chatgpt) |
@@ -85,7 +88,7 @@ The owner's rule for a choice of product behavior: do what most comparable produ
 No primary source was found for these:
 
 - The place of the plan in Codex.
-- The "Continue generating" of ChatGPT, the retry of the Claude apps, and what Cursor sends after a cut turn.
+- The "Continue generating" of ChatGPT, the retry of the Claude apps, and what the Retry and Resume of Cursor send to the model.
 - Where the phone apps of Claude, ChatGPT and Codex show a limit.
 - The review of Cursor, and the mode pick of Cursor and of the Codex app.
 - Four picks of this spec: the first `allow_once` option is the primary answer (section 5.4), the last repository comes first (section 5.13), the usage line starts at 80% (section 5.12), and Enter sends (section 5.6).
@@ -134,7 +137,7 @@ The terms of the protocol spec (section 3) and the runner spec (section 3) hold.
 │  ┌ you: the message ┐                         │  Pull requests (n)      │
 │  ▸ Worked 3m 40s · 9 steps                    │   one open card         │
 │  The lead of the answer.                      │   rows, merged folded   │
-│  The body of the answer.                      │  Changes  +n −n  Review │
+│  The body of the answer.                      │  Changes  +n −n Open PR │
 │  ┌ approval or question card ┐                │  Child threads (n)      │
 │  ┌ Agent's plan · 3 of 7 ┐                    │  Details                │
 │  composer: message · + · mode · model · send  │   runs on, branch,      │
@@ -171,7 +174,7 @@ Classic: one column, the newest turn at the bottom. A thread opens scrolled to i
 **System lines.** Some lines in the conversation are not turns:
 
 - "You approved `pr.open`. It runs now." and "You denied this step." after the answer to a card. A deny does not end the turn: the Claude driver sends it with no `interrupt`, so the agent goes on (section 2.1).
-- The line of a cut turn, with its action (section 5.9).
+- The line of a cut turn (section 5.9). A cut turn that waits for the owner has no button: the composer takes focus.
 - "You stopped this turn." after a `turn.cancel` of the owner, and "You stopped the fix of #214." when the turn was the fix of a pull request.
 
 Section 5.14 says how each other event of a turn shows, or why it does not.
@@ -208,7 +211,7 @@ The agent's plan is the todo list that the agent keeps for itself. Round 12 keep
 - The plan hides when the thread has no plan, and when each item is done and the turn ended.
 - The steps of the turn still show each `TodoWrite` call as a step in the fold.
 
-Question 7.5 holds the place of the plan.
+The owner settled the place of the plan in the owner's answers of 2026-12-20 (question 7.5).
 
 ### 5.6 The composer
 
@@ -247,7 +250,7 @@ The right column. The toggle in the top bar shows or hides it. From top to botto
 - The merged pull requests fold into one row: "2 merged". A click opens them. A thread whose pull requests are all merged shows them open.
 - A thread with no pull request shows one quiet card: "No pull request yet", with why ("It opens one when the work is done.", "Waits for your approval to open one.").
 
-**Changes.** A head with the count of lines added and removed, and the Review entry (section 5.11). Then one row for each changed file: the name, a "new" mark for a new file, the folder, and its counts. With no change: "No changes yet."
+**Changes.** A head with the count of lines added and removed, and the Review entry, "Open PR" (section 5.11). Then one row for each changed file: the name, a "new" mark for a new file, the folder, and its counts. With no change: "No changes yet."
 
 **Child threads (n).** One row for each child thread: a state mark, the title, the model when it differs, and its age. A click opens the child thread. `GET /v1/threads` has no filter by parent. The panel reads the joined list of summaries that the desktop shell keeps (it reads each page, then follows `GET /v1/threads/events`), and takes the summaries whose `parent` is this thread.
 
@@ -269,6 +272,7 @@ This section is the one source of the owner label: its cases, its texts and its 
 One pure function, `ownerOf(input)`, in `chat/client` (issue 04). Its input:
 
 - the state of the session (`idle`, `running`, `waiting`, `ended` or `failed`)
+- whether the thread has entries past the seen mark (protocol section 5.8): its last `seq` is larger than the seen mark
 - its open card, from the open card view model of issue 04
 - its last `result`
 - the last answer of the owner to a card, and whether a `result` came after it
@@ -280,8 +284,10 @@ Each input but the state is optional. Its output: who (`you`, `agent`, `ci`, `re
 |---|---|---|---|---|---|
 | An approval card is open | `waiting` | you | Needs you | The `question` of the approval ("Approve the push and the pull request") | Approve, Deny |
 | A question card is open | `waiting` | you | Needs you | The short form of the question ("Answer: now, or tonight?") | One per choice |
-| The turn failed, and a pull request has a failed check that no agent fixes | `failed` | you | Needs you | "The agent gave up on #33 after 3 tries" | Ask to fix #33, Open |
-| The turn failed | `failed` | you | Needs you | "The run failed" | Ask to fix |
+| The session waits, with no open card | `waiting` | you | Needs you | "Waits for you" | Open |
+| The turn failed, it has entries past the seen mark, and a pull request has a failed check that no agent fixes | `failed` | you | Needs you | "The agent gave up on #33 after 3 tries" | Ask to fix #33, Open |
+| The turn failed, and it has entries past the seen mark | `failed` | you | Needs you | "The run failed" | Ask to fix |
+| The turn failed, and the owner saw it | `failed` | none | Failed | "The run failed" | Ask to fix |
 | A turn runs, and the agent fixes a failed check | `running` | agent | Agent fixing | "e2e on #214 · try 2 of 3" | Merge #216, when one is ready |
 | A turn runs | `running` | agent | Agent working | "Nothing for you yet" | Merge #n, when one is ready |
 | The last turn ended after the owner denied its card | `idle` | none | Stopped | "You denied `pr.open`" | — |
@@ -290,26 +296,35 @@ Each input but the state is optional. Its output: who (`you`, `agent`, `ci`, `re
 | A pull request has checks that run | `idle` | ci | Waiting for CI | "e2e runs on #218 · 2m" | Merge when green |
 | Else | `idle` or `ended` | none | Done | "Nothing left to do" | — |
 
+- A failed thread needs the owner until the owner sees it. When the seen mark reaches its last `seq`, the label becomes "Failed", with no attention color, and the thread leaves the "needs you" count. The action stays.
 - "Stopped" comes after the two rows of a running turn. A deny does not end the turn (section 5.3), so the case holds only when a `result` came after the deny.
 - The mock returns "Done" early for a thread that is done. In the mock, a thread that is done has no open pull request, so the "Else" row gives the same result. A thread whose turn ended with open pull requests goes on to the pull request rows.
 - "Ask to fix #33" sends `message.send` with the text "Fix the failed test check on #33." The text names the check and the pull request. "Ask to fix", with no pull request, sends "Fix the failed tests.", as the mock does. The phone home list and the rows of the shell use the same two buttons (`needFix` of the mock).
 - "Merge #421" and "Merge when green" act on GitHub, not on the thread. They need the pull request tools (section 5.14). "Merge when green" becomes "Merges when green" when it is set.
 - "Stop the fix" sends `turn.cancel` for the turn of the fix.
 
-**A row with no stream.** A row of the shell or of the phone home list has a summary of the thread, not its stream (section 5.14). It gives `ownerOf` only the state and the "needs you" mark. Then the function falls back:
+**A row with no stream.** A row of the shell or of the phone home list has a summary of the thread, not its stream (section 5.14). It gives `ownerOf` only the state, the last `seq` of the summary and the seen mark. Then the function falls back:
 
 | Summary | Who | Label | Text | Actions |
 |---|---|---|---|---|
-| The "needs you" mark is set | you | Needs you | "Waits for you" | Open |
-| The state is `failed` | you | Needs you | "The run failed" | Ask to fix |
+| The state is `waiting` | you | Needs you | "Waits for you" | Open |
+| The state is `failed`, and the last `seq` is past the seen mark | you | Needs you | "The run failed" | Ask to fix |
+| The state is `failed` | none | Failed | "The run failed" | Ask to fix |
 | The state is `running` | agent | Agent working | "Nothing for you yet" | — |
 | Else | none | Done | "Nothing left to do" | — |
 
-So a row with no stream can show "Needs you", "Agent working" and "Done". It cannot show "Agent fixing", "Stopped", the pull request cases or the answers of a card in place. A row that must answer a card in place reads the stream of that thread (section 5.12).
+So a row with no stream can show "Needs you", "Failed", "Agent working" and "Done". It cannot show "Agent fixing", "Stopped", the pull request cases or the answers of a card in place. A row that must answer a card in place reads the stream of that thread (section 5.12).
 
 The color: the attention color for `you`, a spinner for `agent` and `ci`, a check mark for `ready`, none for `none`. Rule 5 holds: the rows of the shell read the same function.
 
-### 5.9 Resume a cut turn
+**The "needs you" rule.** This is the one rule for this spec and for the desktop shell spec, which links here for it. A thread counts as "needs you" when `ownerOf` gives `you`. Each count of "needs you" uses this rule: the "Needs you" group of the phone home list (section 5.12), and each count of the desktop shell. The protocol summary has a "needs you" mark, but the protocol does not say when the mark is set (protocol section 5.8). Until it does, `ownerOf` works the mark out in `chat/client` and does not read it:
+
+- The state is `waiting`.
+- Or the state is `failed`, and the thread has entries past the seen mark.
+
+With a stream, the pull request case of the table also gives `you`: a failed check that no agent fixes. A row with no stream cannot see it. The rule of the protocol for its mark is a gap (section 5.14). When the protocol gives that rule, `ownerOf` reads the mark in place of the two lines above, and the count follows with no change to a screen.
+
+### 5.9 A cut turn
 
 A turn that a restart of the runner cut ends with a `result` whose terminal reason is `runner_restart`. The conversation shows one system line in its place, by the subtype:
 
@@ -317,16 +332,17 @@ A turn that a restart of the runner cut ends with a `result` whose terminal reas
 |---|---|---|
 | `runner_restart_resume` | "The runner restarted. The agent goes on from where it stopped." | None: the next turn already runs |
 | `runner_restart_cancel` | "The runner restarted after you stopped this turn." | None |
-| `runner_restart_approval` | "The runner restarted while this turn waited for you. Send a message to go on." | Resume |
-| `runner_restart_limit` | "The runner restarted 3 times in this turn, so it waits for you." | Resume |
-| `runner_restart_setting` | "The runner restarted. "Resume a cut turn" is off for this repository." | Resume |
+| `runner_restart_approval` | "The runner restarted while this turn waited for you." | The composer takes focus |
+| `runner_restart_limit` | "The runner restarted 3 times in this turn, so it waits for you." | The composer takes focus |
+| `runner_restart_setting` | "The runner restarted. "Resume a cut turn" is off for this repository." | The composer takes focus |
 | `runner_restart_no_session` | "The runner restarted before the turn saved its session." | Retry |
 
-- **Resume** sends `message.send` with the text "Go on from where you stopped.", the last sentence of the note that the runner gives on a resume by itself (runner spec section 5.5). It shows as a message of the owner. Question 7.2 holds this pick.
-- **The queue goes first.** After a `wait`, the queued messages stay. A `message.send` of the owner starts the first queued message, and its own message goes to the end of the queue (runner spec section 5.5). So with a queue, "Resume" runs after the queued messages. The line says so: "Resume runs after the 2 queued messages."
+- **The owner types to go on.** A turn that waits for the owner has no button. The line shows, and the composer takes focus when the thread is open and the line is the last part of the conversation. The owner types a message, and the send button sends it with `message.send`, as any message. The app sends no text of its own. The owner settled this in the owner's answers of 2026-12-20 (question 7.2).
+- **The queue goes first.** After a `wait`, the queued messages stay. A `message.send` of the owner starts the first queued message, and its own message goes to the end of the queue (runner spec section 5.5). So with a queue, the message of the owner runs after the queued messages. The line says so: "Your next message runs after the 2 queued messages."
 - **Retry** sends `turn.retry`. With no saved session, the runner starts the last message of the owner again.
 - A turn of the runner that the runner resumed starts with a `run.start` whose `resumed` is true. The fold of the old turn stays. The new turn shows below the line, with no message of the owner, because the runner writes no `user.message` for the note.
 - The setting "Resume a cut turn" and its override for each repository are screens of the shell spec. This spec only names the setting in the line.
+- The focus does not move when the owner types in another field, or when the owner scrolled up in the conversation (section 5.3).
 
 ### 5.10 The delivery line
 
@@ -348,9 +364,9 @@ Round 12 shows "From your phone · taken by the Mac 14:02" under a message that 
 
 Round 11 notes that the review of changes should be a full screen. Round 12 gives it no UI. This spec places only its entry:
 
-- A "Review" button in the head of the Changes section of the thread panel, with an expand mark.
-- A click on a file row opens the review at that file.
-- Until the full-screen review exists, the button opens the pull request on GitHub, at its files tab. A thread with no pull request hides the button. The owner settled this on 2026-12-20 (question 7.3).
+- An "Open PR" button in the head of the Changes section of the thread panel, with an external link mark. The agents app of today links a pull request the same way: an external link mark, and the name "Open PR #n" (`web/src/api/view.ts`).
+- It opens the pull request on GitHub, in a new tab. A thread with no pull request hides the button. A thread with more than one open pull request opens the pull request of the open card (section 5.7). The owner settled this in the owner's answers of 2026-12-20 (question 7.3, and the owner's note on the label).
+- When the full-screen review exists, a click on a file row opens the review at that file. Until then, a file row opens nothing.
 - The full-screen review is later work, in a spec of its own.
 
 ### 5.12 The phone
@@ -361,7 +377,7 @@ The phone is the web UI at phone width (rule 7). This section holds the phone sc
 
 **The home list.** One header row: "Threads", search, and more. Then three groups, in this order:
 
-1. **Needs you**, with a count. One card for each thread whose owner label is `you`. The card: its kind ("Approval", "Question", "Check failed" or "Failed") with its mark, the agent and the repository, the age, then the title or the question, then the actions in place: "Approve" and "Open" for an approval, one button for each choice of a question, "Ask to fix #33" and "Open" for a failed check, "Ask to fix" and "Open" for a failed run with no failed check. The answers in place need the open card, which a summary does not hold. So the home list reads the stream of each thread in "Needs you": with `tail=1` when the source has the tail read (protocol question 7.3), else the whole log.
+1. **Needs you**, with a count. One card for each thread whose owner label is `you`. The card: its kind ("Approval", "Question", "Check failed", "Failed" or "Waits") with its mark, the agent and the repository, the age, then the title or the question, then the actions in place: "Approve" and "Open" for an approval, one button for each choice of a question, "Ask to fix #33" and "Open" for a failed check, "Ask to fix" and "Open" for a failed run with no failed check, "Open" for a thread that waits with no open card. The answers in place need the open card, which a summary does not hold. So the home list reads the stream of each thread in "Needs you": with `tail=1` when the source has the tail read (protocol question 7.3), else the whole log.
 2. **Working**, with a count. One row for each thread with a running turn.
 3. **Recent.** The other threads that are not archived, newest last entry first.
 
@@ -431,13 +447,13 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | The mode pick | `options` of the `session` frame (its `value`), `option.set` | Gap: the runner spec names no option id for the mode. The screens need the id of the mode, the model and the effort options |
 | The model pick | `options` of the `session` frame (its `value`), `option.set` | On the wire, with the same gap of the ids |
 | The cut turn line | `result` (`terminalReason`, `subtype`) | On the wire |
-| Resume, retry | `message.send`, `turn.retry` | On the wire |
+| The focus on the composer after a cut turn that waits, and retry | The `result` of the cut turn, `turn.retry`. The message of the owner is a plain `message.send` | On the wire |
 | The delivery line on the sender | `mailbox` of the state, `user.message` (`draftId`, `command`), the mailbox `DELETE` path | On the wire. The hub copy builds it |
 | "From your phone" on the other device | — | Gap: `user.message` names no device |
 | Pull requests, their checks, who fixes a check, the try count | — | Gap: the pull request tools of the tools for threads spec. The `check` event covers the host sandbox only |
 | Merge, merge when green, ask to fix | `message.send` for "Ask to fix". Merge acts on GitHub | Gap for the two merges: the tools for threads spec |
 | Changes: files and counts | — | Gap: no event gives the changes of the worktree |
-| The Review entry | The pull request link | Gap: as the pull requests |
+| The Review entry ("Open PR") | The pull request link | Gap: as the pull requests |
 | Commits to push | — | Gap: as the changes |
 | Child threads | The summaries of the joined list of the desktop shell, with `parent` | On the wire. `GET /v1/threads` has no filter by parent |
 | Model | `thread.start`, `thread.update` (`model`), the options of the `session` frame | On the wire |
@@ -445,9 +461,10 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | Spent | The sum of `result.totalCostUsd` over the thread, the count of steps | On the wire. The cost of a subscription turn waits on the drivers spec |
 | Context used | `step.usage` of the last step | On the wire |
 | Context window | — | Gap: the drivers spec owns the list of models and their limits |
-| The owner label | The open card, the `session` state, the last `result`, the last card answer, and the pull requests | On the wire, except the pull request cases. A row with only a summary uses the fallback of section 5.8 |
+| The owner label | The open card, the `session` state, the seen mark, the last `seq`, the last `result`, the last card answer, and the pull requests | On the wire, except the pull request cases. A row with only a summary uses the fallback of section 5.8 |
+| The "needs you" count | `ownerOf` gives `you`: the state `waiting`, or the state `failed` with entries past the seen mark (section 5.8) | Gap: the protocol does not say when the "needs you" mark of a summary is set. Until it does, `ownerOf` works it out |
 | Seen and unseen | `PUT /v1/threads/:thread/seen` | The desktop shell spec owns the write (its issue 04). Protocol question 7.5 |
-| The home list groups | `GET /v1/threads`, `GET /v1/threads/events` (state, "needs you" mark, last entry time) | On the wire. No schema of a summary exists yet |
+| The home list groups | `GET /v1/threads`, `GET /v1/threads/events` (state, last `seq`, last entry time), the seen mark | On the wire. No schema of a summary exists yet |
 | An answer in place on the home list | The open card of the thread, from its stream: `tail=1`, else the whole log | On the wire with the whole log. The tail read is protocol question 7.3. A summary holds no card |
 | The usage limit | `GET /api/usage` of the host, as the desktop shell reads it | Host API, not the protocol. Gap for a thread of the runner: the drivers spec owns the limits of a subscription |
 | The repository list of a new thread | — | Gap: a runner lists no repository and no folder |
@@ -475,6 +492,7 @@ The gaps, by the spec that can close them:
 | The isolation of a place ("worktree", "sandbox") | The runner spec, or the protocol spec |
 | The repository list, the trust mark | The runner spec |
 | The tail read, the seen mark | The protocol spec (questions 7.3 and 7.5) |
+| When the "needs you" mark of a summary is set | The protocol spec (section 5.8). Until then, the rule of section 5.8 here |
 
 Each gap is additive under protocol rule 7. Each issue file builds its part on a view model in `chat/client`, so a gap that closes later fills the part with no change to the screen.
 
@@ -526,54 +544,43 @@ Each item is a reversible pick of the coordinator. The owner may change it.
 3. **A question card takes a text answer of the owner's own.** Beside the buttons of the choices (section 5.4). The Agent SDK tells a host app to add an "Other" choice that takes text.
 4. **The usage limit shows in a Usage page always, and near the prompt only when it is close.** Claude and ChatGPT keep the usage in Settings > Usage. Claude and Codex CLI warn when a limit is close. Claude and ChatGPT say so when a limit is reached, with the reset time. So two of the three products back each part. No primary source says where a phone app shows it, and no source gives 80%: Codex CLI starts at 50%. The owner settled the pick on 2026-12-20 (question 7.1).
 5. **The review of changes is in the app.** The Codex app, Claude desktop, Claude Code in VS Code and GitHub Desktop each show the diff in the app. Claude desktop opens it from its "Changes" card, as section 5.11 opens it from the Changes section. So the full-screen review is the target. The entry links to GitHub only until it exists (question 7.3).
-6. **A cut step goes on, not again.** The products split, and no majority exists. Two go on: Claude Code in VS Code continues a step that a reload cut, by default, and the Agent SDK can resume a cut turn, opt-in. One starts again: T3 Code sends the prompt of the cut turn again, up to 3 times. Two leave it to the owner: Claude Code `--resume` and a stopped background session wait for the next message of the owner. Four of the five are products of one vendor. So "Resume" asks the agent to go on, and does not start the message again (question 7.2). The question stays open.
-7. **The agent's plan sits by the composer.** Claude Code shows its checklist in the status area. Claude desktop puts a Plan pane in its side panel. Cursor shows the list in the chat. No majority exists. Round 12 keeps the plan in the thread with no column of its own, so the pick is the place of Claude Code (question 7.5).
+6. **A cut turn that waits for the owner has no button: the owner types.** The owner picked (c) in the owner's answers of 2026-12-20 (question 7.2). Of the three coding agents with a source for a cut or reopened session, two let the owner type: Claude Code (`--continue` and `--resume`) and Codex CLI (`codex resume`). Cursor shows "Retry" and "Resume" buttons, by a staff reply on its forum. ChatGPT, a chat product, writes the answer again with "Regenerate". A turn that the runner resumes by itself still goes on with no word from the owner (`runner_restart_resume`, section 5.9).
+7. **The agent's plan sits by the composer.** Claude Code shows its checklist in the status area. Claude desktop puts a Plan pane in its side panel. Cursor shows the list in the chat. No majority exists. Round 12 keeps the plan in the thread with no column of its own, so the pick is the place of Claude Code. The owner settled it in the owner's answers of 2026-12-20 (question 7.5).
 
 ## 7. Questions
 
-The same questions are on the owner's question page for this build. The numbers stay as they were, so a link to a question still holds.
+The same questions were on the owner's question page for this build. The numbers stay as they were, so a link to a question still holds.
 
 ### Settled
 
-The owner answered these on 2026-12-20. Each answer is the choice that this spec recommended, and the text of the spec follows it.
+The owner answered each question on 2026-12-20 (the owner's answers of 2026-12-20). No question is open. The text of the spec follows each answer.
 
-- **7.1. Where does the usage limit show on the phone?** Answer: (d). "Usage" of the Workspace list always, plus a line at the top of the home list from 80% of the limit, plus a line in the thread when a limit stops a turn. The other options were: (a) only in "Usage". (b) A meter in the Workspace button of the bottom bar, always. (c) A line at the top of the home list, always.
-- **7.3. What does the Review entry open before the full-screen review exists?** Answer: (a). The files tab of the pull request on GitHub, and no button with no pull request. The other options were: (b) the panel grows over the conversation into a diff of each file, as the round 12 prototype does. (c) No button until the full-screen review exists.
-- **7.4. Can the phone start a thread in a folder that the Mac does not trust yet?** Answer: (a). No: the phone lists such a folder with "Trust it on the Mac first". The other options were: (b) yes, the phone shows the trust step itself. (c) Yes, the thread waits on the Mac until the owner trusts the folder there.
+- **7.1. Where does the usage limit show on the phone?** Settled on 2026-12-20. Answer: (d). "Usage" of the Workspace list always, plus a line at the top of the home list from 80% of the limit, plus a line in the thread when a limit stops a turn (section 5.12). The other options were: (a) only in "Usage". (b) A meter in the Workspace button of the bottom bar, always. (c) A line at the top of the home list, always.
+- **7.2. What does the owner do to go on from a cut turn that waits?** Settled on 2026-12-20. Answer: (c). No button. The cut turn shows its line, the composer takes focus, and the owner types a message (section 5.9). The other options were: (a) a button that sends a fixed text as a message of the owner. (b) A button that sends `turn.retry`, which starts the last message of the owner again. This answer differs from the recommendation of the draft, which was (a). Section 6.3, item 6, gives the sources.
+- **7.3. What does the Review entry open before the full-screen review exists?** Settled on 2026-12-20. Answer: (a). The pull request on GitHub, and no button with no pull request. The owner's note on the label: the entry says "Open PR" with an external link mark, as the agents app does today (section 5.11). The other options were: (b) the panel grows over the conversation into a diff of each file, as the round 12 prototype does. (c) No button until the full-screen review exists.
+- **7.4. Can the phone start a thread in a folder that the Mac does not trust yet?** Settled on 2026-12-20. Answer: (a). No: the phone lists such a folder with "Trust it on the Mac first" (section 5.13). The other options were: (b) yes, the phone shows the trust step itself. (c) Yes, the thread waits on the Mac until the owner trusts the folder there.
+- **7.5. Where does the agent's plan sit?** Settled on 2026-12-20. Answer: (a). Pinned above the composer, folded to one line (section 5.5). The other options were: (b) inline in the turn, at each change of the plan. (c) In the thread panel.
 
 ### Open
 
-Each one has a recommendation, and the text of the spec follows it.
-
-- **7.2. What does "Resume" send for a cut turn that waits?** Options:
-  - (a) `message.send` with the text "Go on from where you stopped.", shown as a message of the owner.
-  - (b) `turn.retry`, which starts the last message of the owner again.
-  - (c) No button: the owner types a message.
-
-  Recommendation: (a). It needs no change to the wire. The text is the last sentence of the note that the runner gives on a resume by itself. (b) can do the work of the turn two times. The products split with no majority (section 6.3, item 6): two go on, one starts again, and two leave it to the owner. With a queue, each option runs after the queued messages (section 5.9).
-- **7.5. Where does the agent's plan sit?** Options:
-  - (a) Pinned above the composer, folded to one line.
-  - (b) Inline in the turn, at each change of the plan.
-  - (c) In the thread panel.
-
-  Recommendation: (a). Claude Code shows its checklist in the status area. Claude desktop uses a side pane and Cursor the chat, so no majority exists. Round 12 keeps the plan in the thread with no column, and (a) keeps it in sight without a new step at each change.
+None.
 
 ## 8. Waves
 
 No time is given: no measured base exists for one.
 
-The owner's review of this spec is open. So the issue files cover the parts that no open question changes, and each part with a gap builds on a view model with no stream behind the gap.
+The owner settled each question of section 7. Each part with a gap builds on a view model with no stream behind the gap.
 
-| Issue | What it builds | Why no open question changes it |
+| Issue | What it builds | What settles it |
 |---|---|---|
 | [01](issues/01-thread-view.md) | The thread view on a thread source: the top bar, the turns, the fold, the live step, the answer, the system lines. A fake thread source for the tests | Settled by round 12 |
 | [02](issues/02-composer.md) | The composer: send, queue, steer, send now, stop, attachments, the mode and the model picks | Settled by round 12, on the commands of the protocol |
 | [03](issues/03-cards.md) | The approval card and the question card, answered in place | Settled by round 12 |
 | [04](issues/04-owner-label.md) | The open card view model, and the owner label as a pure function with its view model of pull requests. No screen of its own: issues 03, 05 and 09 and the rows of the desktop shell show it | Settled by round 12 and by the coordinator: one function, one table, in this spec |
-| [05](issues/05-thread-panel.md) | The thread panel: pull requests, changes, child threads, details, context | Settled by round 12. The Review entry follows question 7.3, settled on 2026-12-20 |
+| [05](issues/05-thread-panel.md) | The thread panel: pull requests, changes, child threads, details, context | Settled by round 12. The Review entry ("Open PR") follows question 7.3, settled on 2026-12-20 |
 | [06](issues/06-new-thread.md) | The new thread page, the repository and place chips, the default mode, the trust step dialog | The runner spec asks for the trust step. The phone part is in issue 10 |
-| [07](issues/07-cut-turn-and-delivery.md) | The line of a cut turn with its action, and the delivery line on the device that sent | The runner spec fixes the subtypes. The text that "Resume" sends is one constant, so an answer to question 7.2 changes one line |
-| [08](issues/08-agents-plan.md) | The agent's plan | Its place waits for question 7.5 |
+| [07](issues/07-cut-turn-and-delivery.md) | The line of a cut turn, the focus on the composer, and the delivery line on the device that sent | The runner spec fixes the subtypes. Question 7.2, settled on 2026-12-20, removes the button |
+| [08](issues/08-agents-plan.md) | The agent's plan, pinned above the composer | Settled by round 12. Its place follows question 7.5, settled on 2026-12-20 |
 | [09](issues/09-phone-home.md) | The phone home list, the push stack and the bottom bar | Settled by round 12. The usage line follows question 7.1, settled on 2026-12-20 |
 | [10](issues/10-phone-thread.md) | The phone thread screen and the new thread screen | Settled by round 12. Its list of folders follows question 7.4, settled on 2026-12-20 |
 
@@ -581,9 +588,9 @@ The owner's review of this spec is open. So the issue files cover the parts that
 |---|---|
 | 1 | Issue 01: the thread view and the fake source. Issue 04: the open card view model and the owner label. The two do not depend on each other |
 | 2 | Issue 02: the composer, on issue 01. Issue 03: the cards, on issues 01 and 04. Issue 07: the cut turn and delivery lines, on issue 01 |
-| 3 | Issue 05: the thread panel, on issues 01 and 04, and on issue 04 of the desktop shell for the joined list. Issue 06: the new thread, on issue 02. It reads the settings of issue 10 of the desktop shell through a port, with a fake until that issue lands |
+| 3 | Issue 05: the thread panel, on issues 01 and 04, and on issue 04 of the desktop shell for the joined list. Issue 06: the new thread, on issue 02. It reads the settings of issue 10 of the desktop shell through a port, with a fake until that issue lands. Issue 08: the agent's plan, on issues 01 and 02 |
 | 4 | Issue 09: the phone home list, on issues 03 and 04, and on issue 04 of the desktop shell. Issue 10: the phone thread, on issues 01, 02, 03, 05 and 06 |
-| Later | Issue 08 after question 7.5. The parts behind each gap of section 5.14, as their specs land. The full-screen review, in a spec of its own |
+| Later | The parts behind each gap of section 5.14, as their specs land. The full-screen review, in a spec of its own |
 
 Issue 04 is in wave 1 so that issue 04 of the desktop shell, in the first wave of that spec, can import `ownerOf`. The open card view model sits in issue 04 for the same reason: `ownerOf` reads it.
 

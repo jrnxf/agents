@@ -1,6 +1,6 @@
 # The agent's plan
 
-Later: after question 7.5. Spec: [the screens of a thread](../spec.md), section 5.5.
+Wave 3. Spec: [the screens of a thread](../spec.md), section 5.5. Its place follows question 7.5, settled in the owner's answers of 2026-12-20: pinned above the composer, one line.
 
 ## What
 
@@ -24,4 +24,4 @@ Round 12 keeps the plan of the agent in the thread, with no column of its own. T
 
 ## Dependencies
 
-Issues 01 and 02. Question 7.5.
+Issues 01 and 02.
