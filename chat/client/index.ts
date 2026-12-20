@@ -14,3 +14,6 @@ export * from "./turns"
 // the pull request view model.
 export * from "./open-card"
 export * from "./owner-label"
+// The shared thread list (desktop shell issue 04): the sources, the joined
+// list, the needs-you set, the band model and the local marks.
+export * from "./threads"
