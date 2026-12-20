@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { openStore, STORE_FILE } from "./store"
+import { openStore, STORE_FILE, StoreLocked } from "./store"
 
 import type { Command, Receipt } from "@jrnxf/agents/chat/protocol"
 
@@ -68,8 +68,18 @@ const COMMAND = "3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60"
 describe("the store", () => {
   test("a crash in the middle of a command keeps its entries and loses its receipt", () => {
     const at = folder()
+    const made = store(at)
+    create(made)
+    made.close()
+    // The driver write is the last write of the commit, so a failure there
+    // proves that each earlier write of the step rolls back with it. The
+    // store holds its file locked, so the trigger goes in while it is closed.
+    const side = new Database(join(at, STORE_FILE))
+    side.exec(
+      "CREATE TRIGGER crash BEFORE INSERT ON driver BEGIN SELECT RAISE(ABORT, 'crash'); END",
+    )
+    side.close()
     const first = store(at)
-    create(first)
     const command = send(COMMAND, "Run the tests.")
     const lane = first.lane(THREAD)
     const entry = lane.append("t1", {
@@ -82,12 +92,6 @@ describe("the store", () => {
       state: "accepted",
       seq: entry.seq,
     }
-    // The driver write is the last write of the commit, so a failure there
-    // proves that each earlier write of the step rolls back with it.
-    const side = new Database(join(at, STORE_FILE))
-    side.exec(
-      "CREATE TRIGGER crash BEFORE INSERT ON driver BEGIN SELECT RAISE(ABORT, 'crash'); END",
-    )
     expect(() =>
       lane.commit({
         receipt: { command, receipt },
@@ -99,8 +103,10 @@ describe("the store", () => {
       }),
     ).toThrow("crash")
     expect(() => lane.append("t1", { type: "step.start" })).toThrow()
-    side.exec("DROP TRIGGER crash")
-    side.close()
+    first.close()
+    const cleanup = new Database(join(at, STORE_FILE))
+    cleanup.exec("DROP TRIGGER crash")
+    cleanup.close()
 
     const again = store(at)
     expect(again.log(THREAD)?.entries.map((e) => e.event.type)).toEqual([
@@ -142,10 +148,47 @@ describe("the store", () => {
     queue.commit()
     expect(events.append("t1", { type: "steer", text: "c" }).seq).toBe(4)
     events.commit()
+    first.close()
 
     const again = store(at)
     expect(again.lane(THREAD).append("t1", { type: "result" }).seq).toBe(5)
     expect(again.log(THREAD)?.entries.map((e) => e.seq)).toEqual([1, 2, 3, 4])
+  })
+
+  // Two runners on one store give the same seq to two entries of a thread.
+  // The holder is a second process, as a second runner is, and a kill of it
+  // must let the lock go: a crash leaves no stale lock.
+  test("a second runner opens the store and both write", async () => {
+    const at = folder()
+    const holder = Bun.spawn(
+      [
+        "bun",
+        "-e",
+        `const { openStore } = await import(${JSON.stringify(join(import.meta.dir, "store.ts"))})
+        openStore({ folder: ${JSON.stringify(at)} })
+        console.log("held")
+        setInterval(() => {}, 1000)`,
+      ],
+      { stdout: "pipe", stderr: "inherit" },
+    )
+    try {
+      const { value } = await holder.stdout.getReader().read()
+      expect(new TextDecoder().decode(value)).toContain("held")
+      let second: Store | undefined
+      try {
+        second = openStore({ folder: at })
+      } catch (error) {
+        expect(error).toBeInstanceOf(StoreLocked)
+      }
+      second?.close()
+      expect(second).toBeUndefined()
+    } finally {
+      holder.kill("SIGKILL")
+      await holder.exited
+    }
+    const after = store(at)
+    create(after)
+    expect(after.threads().map((t) => t.id)).toEqual([THREAD])
   })
 
   test("a read after a cursor of another log gives entries in place of a reset", () => {
@@ -190,6 +233,7 @@ describe("the store", () => {
     }
 
     s.deleteThread(THREAD)
+    s.close()
 
     const side = new Database(join(at, STORE_FILE), { readonly: true })
     for (const table of [
@@ -206,9 +250,10 @@ describe("the store", () => {
       expect({ table, n: rows.n }).toEqual({ table, n: 0 })
     }
     side.close()
-    expect(s.threads().map((t) => t.id)).toEqual([OTHER])
-    expect(s.receipts(OTHER)).toHaveLength(1)
-    expect(s.driver(OTHER)?.process).toEqual({
+    const again = store(at)
+    expect(again.threads().map((t) => t.id)).toEqual([OTHER])
+    expect(again.receipts(OTHER)).toHaveLength(1)
+    expect(again.driver(OTHER)?.process).toEqual({
       group: 4242,
       startedAt: 1_700_000_000_000,
     })

@@ -8,10 +8,12 @@ import type {
   Command,
   DeltaEvent,
   Draft,
+  KeptCommand,
   QueuedDraft,
   Receipt,
   ResultEvent,
   RunCancelEvent,
+  RunStartEvent,
   SteerEvent,
   StoredEventBody,
   UserMessageEvent,
@@ -117,11 +119,15 @@ export const QUEUE_REFUSAL = {
   agentFailed: "agent_failed",
 } as const
 
-/** The events that the queue writes. The driver writes the rest of a turn. */
+/**
+ * The events that the queue writes. The driver writes the rest of a turn.
+ * The `run.start` is the one that the runner writes for a resumed turn.
+ */
 export type QueueEvent =
   | (UserMessageEvent & { command: string })
   | (SteerEvent & { command: string })
   | RunCancelEvent
+  | RunStartEvent
 
 /** An entry of the log (thread protocol spec 5.1). */
 export type Entry = {
@@ -140,8 +146,10 @@ export type QueueState = {
 }
 
 /**
- * Writes one event to the log of the thread, and gives back its entry. It
- * owns `seq` and the time, because the driver writes to the same log.
+ * Stages one event in the serial lane of the thread, writes nothing, and
+ * gives back its entry. Its `seq` is the last `seq` of the lane plus one,
+ * staged or committed (runner spec rule 3). The thread host commits the
+ * staged entries with the receipt and the queue change in one write.
  */
 export type Append = (turn: string, event: QueueEvent) => Entry
 
@@ -153,6 +161,25 @@ export type Append = (turn: string, event: QueueEvent) => Entry
 export type Step = { entries: Entry[]; state: QueueState; error?: unknown }
 
 export type Taken = Step & { receipt: Receipt }
+
+/** The fields of the `run.start` that the runner writes for a resume. */
+export type ResumeFrom = Pick<RunStartEvent, "model" | "tools" | "sessionId">
+
+/**
+ * Where a queue starts: from the store, after the restart rule (runner spec
+ * 5.4). A new thread leaves each field out.
+ */
+export type QueueStart = {
+  /**
+   * The turn that runs, from the restart outcome. Never the turn of the
+   * saved queue: it and the log can disagree after a cancel.
+   */
+  turn?: string | null
+  /** The messages that wait, in order, as the store keeps them. */
+  queued?: readonly QueuedDraft[]
+  /** Each command that the thread took, with its receipt. */
+  kept?: readonly KeptCommand[]
+}
 
 export type ThreadQueue = {
   /** Do one command. A command with a known id gets its first receipt. */
@@ -168,4 +195,17 @@ export type ThreadQueue = {
    * after the driver stopped a turn.
    */
   ended(turn: string): Promise<Step>
+  /**
+   * Start a turn on the saved session of the thread (runner spec 5.5), in
+   * the serial lane of the queue. A `message.send` during that turn goes to
+   * the queue, as during any turn. The step holds the first entry of the
+   * new turn: a `run.start` with `resumed` true. The note goes to the driver
+   * only: no `user.message` holds it. It throws when a turn runs.
+   */
+  resume(
+    turn: string,
+    data: DriverData,
+    note: string,
+    from: ResumeFrom,
+  ): Promise<Step>
 }

@@ -17,6 +17,7 @@ import type {
   Entry,
   QueueCommand,
   QueueEvent,
+  QueueStart,
   QueueState,
   Step,
   Taken,
@@ -74,11 +75,23 @@ function receiptOf(
 export function makeQueue(options: {
   driver: Driver
   append: Append
+  /** The state from the store. A new thread leaves it out. */
+  from?: QueueStart
 }): ThreadQueue {
   const { append } = options
-  const kept = new Map<string, KeptCommand>()
-  let turn: string | null = null
-  let waiting: Waiting[] = []
+  const from = options.from ?? {}
+  const kept = new Map<string, KeptCommand>(
+    (from.kept ?? []).map((one) => [one.command.id, one]),
+  )
+  let turn: string | null = from.turn ?? null
+  let waiting: Waiting[] = (from.queued ?? []).map((queued) => ({
+    command: queued.id,
+    draft: {
+      id: queued.draftId ?? queued.id,
+      text: queued.text,
+      ...(queued.attachments ? { attachments: queued.attachments } : {}),
+    },
+  }))
   let last: Promise<unknown> = Promise.resolve()
 
   // One call at a time, in the order of the calls (rule 2). A call that
@@ -269,6 +282,27 @@ export function makeQueue(options: {
             error: thrown.reason,
           }
         }
+        return { entries: doing.entries, state: state() }
+      }),
+    resume: (id, data, note, resumed) =>
+      serial(async (): Promise<Step> => {
+        if (turn !== null) {
+          throw new Error(`The turn ${turn} runs, so no turn can resume.`)
+        }
+        const doing: Doing = { entries: [], called: false }
+        try {
+          await request(doing, () => options.driver.resume(id, data, note))
+        } catch (thrown) {
+          if (!(thrown instanceof DriverFailed)) throw thrown
+          return { entries: [], state: state(), error: thrown.reason }
+        }
+        turn = id
+        write(
+          doing,
+          id,
+          { type: "run.start", ...resumed, resumed: true },
+          false,
+        )
         return { entries: doing.entries, state: state() }
       }),
   }

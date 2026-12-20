@@ -1,5 +1,7 @@
 # The thread host
 
+Status: built. The thread host is in `runner/thread/`, and the runner core is in `runner/core/`. The measure and the store lock are below. The background shells of Claude Code are still open: see "The measure".
+
 Wave 3. Spec: [the runner](../spec.md), sections 4 and 5.4. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.3 and 5.5.
 
 ## What
@@ -58,3 +60,17 @@ The store, the queue and the driver each work alone. The thread host is where th
 ## Dependencies
 
 Issue 02 (the store), issue 03 (the sink type and the fake driver) and issue 04 (the restart rule). PR 436, the fixes of the queue.
+
+## The measure
+
+Claude Code 2.1.322 does not end its own background shells at exit. A Bash call ran `perl -e 'sleep 307' &` in `claude -p`. After Claude Code exited, the `perl` process still ran, with the parent process 1.
+
+Claude Code starts each Bash shell as the leader of a new process group. The `perl` process was in the group of its shell, not in the group of Claude Code. The shell exits at once, so a walk of the process tree from Claude Code does not find the `perl` process either.
+
+The thread host ends the process group of the turn when the turn ends, as item 2 says. That kill does not reach a background shell. To reach it, the driver must know the group of each shell, for example from a mark in the environment of each process that it starts. That change is in the driver, outside this issue.
+
+## The store lock
+
+The store opens its file with `PRAGMA locking_mode = EXCLUSIVE` and takes the lock with a write at open. A second runner on the same folder fails at open with `StoreLocked`. The operating system lets the lock go when the process dies, so a crash leaves no stale lock. WAL mode stays on.
+
+The cost: no other process can read the file while the runner runs, also not a `sqlite3` shell for a debug read. The runner reads only through its own connection. A lock file is the other way, and it can go stale after a crash.
