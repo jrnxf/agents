@@ -8,7 +8,6 @@
 // - AGENTS_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
 //   FakeTurn }`. The core then plays it with the fake driver instead of
 //   Claude Code, so a test needs no agent and no account.
-import { extractFromBunfs } from "@anthropic-ai/claude-agent-sdk/extract"
 import {
   approvalEventSchema,
   deltaEventSchema,
@@ -26,6 +25,7 @@ import {
   makeClaudeDriver,
   type ClaudeThreadOptions,
 } from "./drivers/claude/driver"
+import { extractCli } from "./drivers/claude/extract"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
@@ -35,6 +35,9 @@ import { guardFolder, startServer, type RunnerServer } from "./server/server"
 
 /** The build of the binary, set by `scripts/build-runner.ts`. */
 declare const RUNNER_BUILD: string | undefined
+/** The SHA-256 (hex) and the size of the embedded CLI, set by the build. */
+declare const RUNNER_CLI_SHA256: string | undefined
+declare const RUNNER_CLI_SIZE: number | undefined
 
 function dataFolder(): string {
   return process.env.AGENTS_RUNNER_DATA ?? defaultDataFolder()
@@ -122,24 +125,39 @@ function isClaudeMode(
  * real file, or null when the runner runs from source. The SDK cannot find
  * its CLI inside a compiled binary (issue 07, item 2).
  */
-function embeddedCli(): string | null {
-  const file = Bun.embeddedFiles.find(
-    (blob) => (blob as Blob & { name?: string }).name === "claude",
+async function embeddedCli(): Promise<string | null> {
+  const blob = Bun.embeddedFiles.find(
+    (file) => (file as Blob & { name?: string }).name === "claude.zst",
   )
-  if (file === undefined) return null
-  const cli = extractFromBunfs("/$bunfs/root/claude")
-  console.log(`The runner starts Claude Code from ${cli}.`)
-  return cli
+  if (
+    blob === undefined ||
+    typeof RUNNER_CLI_SHA256 !== "string" ||
+    typeof RUNNER_CLI_SIZE !== "number"
+  ) {
+    return null
+  }
+  const started = Date.now()
+  const { path, wrote, removed } = await extractCli({
+    blob,
+    sha256: RUNNER_CLI_SHA256,
+    size: RUNNER_CLI_SIZE,
+  })
+  const how = wrote ? "wrote" : "checked"
+  console.log(
+    `The runner ${how} Claude Code at ${path} in ${Date.now() - started}ms.`,
+  )
+  for (const name of removed) console.log(`It removed the old CLI ${name}.`)
+  return path
 }
 
-function makeDriver(): RunnerOptions["makeDriver"] {
+async function makeDriver(): Promise<RunnerOptions["makeDriver"]> {
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
   if (scriptFile !== undefined && scriptFile !== "") {
     const script = readFakeScript(scriptFile)
     return ({ sink }) =>
       makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
   }
-  const cli = embeddedCli()
+  const cli = await embeddedCli()
   return ({ sink, place, data, settings, records }) =>
     makeClaudeDriver({
       sink,
@@ -207,7 +225,7 @@ async function main() {
   // that exists, so the guard sets 0700 on one that is wider.
   mkdirSync(folder, { recursive: true, mode: 0o700 })
   guardFolder(folder)
-  const driver = makeDriver()
+  const driver = await makeDriver()
   const name = await runnerName()
   const core: Runner = startRunner({ folder, makeDriver: driver })
   let server: RunnerServer

@@ -15,12 +15,19 @@
 // binaries"), and `runner/main.ts` extracts it at start. A package that
 // `bun install` skipped for this CPU comes from the npm registry, checked
 // against the integrity hash of `bun.lock`.
+//
+// The embed is zstd-compressed, as the vendor ships the same CLI
+// (`claude.zst`). Level 19 gives the vendor's size: 125 MiB for the 366 MiB
+// arm64 CLI, so the binary is 196 MiB, not 438 MiB. The compress takes
+// about 86s for each CPU, so the build keeps it in
+// `node_modules/.cache/agents-runner-cli/`, by the hash of the CLI.
 import { createHash } from "node:crypto"
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -97,6 +104,36 @@ async function cliFile(cpu: Cpu, scratch: string): Promise<string> {
   return join(folder, "package", "claude")
 }
 
+/** The zstd level of the embed: the vendor's `claude.zst` has its size. */
+const zstdLevel = 19
+
+/**
+ * The CLI zstd-compressed, as a file named `claude.zst` (the name of the
+ * embed), with the SHA-256 and the size of the plain CLI.
+ */
+async function compressedCli(
+  cli: string,
+): Promise<{ file: string; sha256: string; size: number }> {
+  const plain = await Bun.file(cli).bytes()
+  const sha256 = createHash("sha256").update(plain).digest("hex")
+  const folder = join(
+    root,
+    "node_modules",
+    ".cache",
+    "agents-runner-cli",
+    `${sha256}-${zstdLevel}`,
+  )
+  const file = join(folder, "claude.zst")
+  if (!existsSync(file)) {
+    mkdirSync(folder, { recursive: true })
+    const packed = await Bun.zstdCompress(plain, { level: zstdLevel })
+    const temp = `${file}.${process.pid}.tmp`
+    await Bun.write(temp, packed)
+    renameSync(temp, file)
+  }
+  return { file, sha256, size: plain.length }
+}
+
 /** Builds one binary. It gives back its path. */
 export async function buildRunner(options: {
   out: string
@@ -119,6 +156,7 @@ async function compile(
   cli: string,
   scratch: string,
 ): Promise<string> {
+  const packed = await compressedCli(cli)
   const run = Bun.spawn(
     [
       process.execPath,
@@ -128,7 +166,9 @@ async function compile(
       `--target=${targets[options.cpu]}`,
       `--outfile=${file}`,
       `--define=RUNNER_BUILD=${JSON.stringify(options.build)}`,
-      `--asset=${cli}`,
+      `--define=RUNNER_CLI_SHA256=${JSON.stringify(packed.sha256)}`,
+      `--define=RUNNER_CLI_SIZE=${packed.size}`,
+      `--asset=${packed.file}`,
     ],
     // `--compile` leaves a copy of the Bun runtime (`.<hash>.bun-build`) in
     // its working folder, so it runs in the scratch folder.
