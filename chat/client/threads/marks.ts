@@ -57,8 +57,8 @@ export type LocalMarks = {
 export const NO_MARKS: LocalMarks = { seen: {}, snoozes: {} }
 
 /**
- * The marks in the port: none when it holds none or holds junk, and null
- * when the port throws.
+ * The marks in the port: none when it holds junk, and null when it holds
+ * nothing or throws.
  */
 function storedMarks(storage: StoragePort): LocalMarks | null {
   let text: string | null = null
@@ -67,7 +67,7 @@ function storedMarks(storage: StoragePort): LocalMarks | null {
   } catch {
     return null
   }
-  if (text === null) return NO_MARKS
+  if (text === null) return null
   try {
     const parsed = marksSchema.safeParse(JSON.parse(text))
     return parsed.success ? parsed.data : NO_MARKS
@@ -84,8 +84,8 @@ export function readMarks(storage: StoragePort): LocalMarks {
 /**
  * The marks of the port again, before a write: another tab or window may
  * have written them since. The larger seen mark of each thread wins, and
- * the snoozes are those of the port. A port that throws keeps the marks of
- * this session.
+ * the snoozes are those of the port. A port that throws or holds nothing
+ * (as after a failed write) keeps the marks of this session.
  */
 export function freshMarks(
   storage: StoragePort,

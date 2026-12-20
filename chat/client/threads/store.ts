@@ -268,7 +268,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     const base = freshMarks(storage, marks)
     const next = change(base)
     if (next !== base) writeMarks(storage, next)
-    if (next === marks) return
+    if (sameMarks(next, marks)) return
     marks = next
     changed()
   }
@@ -392,6 +392,14 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         return
       } catch (error) {
         if (signal.aborted) return
+        if (error instanceof SourceError && isGoneStatus(error.status)) {
+          setState(config.key, {
+            connection: "refused",
+            problem: error.message,
+          })
+          changed()
+          return
+        }
         setState(config.key, {
           connection: "retrying",
           problem: messageOf(error),
@@ -486,4 +494,10 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       changed()
     },
   }
+}
+
+/** Whether two sets of marks hold the same seen marks and snoozes. */
+function sameMarks(a: LocalMarks, b: LocalMarks): boolean {
+  if (a === b) return true
+  return JSON.stringify(a) === JSON.stringify(b)
 }

@@ -71,17 +71,14 @@ const hostThreadSchema = z.object({
 export type HostThread = z.infer<typeof hostThreadSchema>
 
 /** The threads of a list of the host API that fit the schema. */
-const hostThreadsSchema = z
-  .array(z.unknown())
-  .catch([])
-  .transform((items) => {
-    const threads: HostThread[] = []
-    for (const item of items) {
-      const parsed = hostThreadSchema.safeParse(item)
-      if (parsed.success) threads.push(parsed.data)
-    }
-    return threads
-  })
+const hostThreadsSchema = z.array(z.unknown()).transform((items) => {
+  const threads: HostThread[] = []
+  for (const item of items) {
+    const parsed = hostThreadSchema.safeParse(item)
+    if (parsed.success) threads.push(parsed.data)
+  }
+  return threads
+})
 
 /** The fields of `ThreadSidebarResponse` that the source reads. */
 const hostSidebarSchema = z.object({
