@@ -7,7 +7,13 @@ import { firstGap } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -836,6 +842,59 @@ describe("the runner core", () => {
     await runner.ready
     await expect(runner.command(send(h, "b"))).rejects.toThrow(HostStopped)
     expect(driver(h).requests).toEqual([])
+  })
+
+  test("the start sweep removes the shell records that a reopened thread reads", async () => {
+    // The id of a Claude Code that exited: a child that ran and ended.
+    const exited = Bun.spawnSync(["true"]).pid
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return request.kind === "resume"
+        ? { ...turn, steps: [{ kind: "process", pid: exited }, ...turn.steps] }
+        : turn
+    }
+    await cutTurn(h)
+    breakReceipts(h)
+    fake.alive.set(exited, 1_000)
+    // The resumed Claude Code recorded one shell.
+    const shells = join(h.folder, "shells")
+    const record = join(shells, String(exited))
+    mkdirSync(shells, { mode: 0o700 })
+    mkdirSync(record, { mode: 0o700 })
+    writeFileSync(join(record, "4343"), "Sun Dec 20 10:00:00 2026\n")
+
+    // The sweep of the start waits until the host failed.
+    let open: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const seen: boolean[] = []
+    let ends = 0
+    h.processes = {
+      ...fake.table,
+      async bootedAt() {
+        await gate
+        return 0
+      },
+      async end(kept) {
+        ends += 1
+        // The stop of the failed host cannot end the shells.
+        if (ends === 1) throw new Error(`The group ${kept.group} still runs.`)
+        // The restart rule of the host that opens again reads the record.
+        await runner.ready
+        seen.push(existsSync(record))
+        fake.alive.delete(kept.group)
+      },
+    }
+    const runner = h.start()
+    await driver(h).held()
+    // The commit of "b" fails in the start window, so the thread opens again.
+    await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
+    open()
+    await waitFor(() => seen.length === 1, "the restart rule reads the record")
+    expect(seen).toEqual([true])
   })
 
   test("a wait after a restart leaves its approval pending", async () => {

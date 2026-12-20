@@ -268,12 +268,29 @@ export function spawnInGroup(
  * from before the last boot: a process that has the id now is not its own.
  * The runner calls it at start, after the restart rule ended what the
  * records name.
+ *
+ * `keep` gives the groups whose records stay: the agent processes that the
+ * store still names. A restart rule that runs again after a failure reads
+ * the record of such a process, also when its Claude Code exited, and it
+ * removes the record itself once it ended what the record names. `keep`
+ * runs after the last await, so no step can name a process between its
+ * read and the removal. With null, the sweep removes nothing. `booted`
+ * reads the time of the last boot, as the restart rule does.
  */
-export async function sweepShellRecords(records: string) {
+export async function sweepShellRecords(
+  records: string,
+  options: {
+    keep?: () => ReadonlySet<number> | null
+    booted?: () => Promise<number | null>
+  } = {},
+) {
   if (!trustRecords(records)) return
-  const booted = await bootedAt().catch(() => null)
+  const booted = await (options.booted ?? bootedAt)().catch(() => null)
+  const kept = (options.keep ?? (() => new Set<number>()))()
+  if (kept === null) return
   for (const name of readdirSync(records)) {
     if (!/^\d+$/.test(name)) continue
+    if (kept.has(Number(name))) continue
     const folder = join(records, name)
     if (
       booted !== null &&

@@ -8,6 +8,9 @@
 // interrupt result of claude 2.1.332, or nothing when Claude Code was idle.
 // A play can also ask canUseTool at one message. An interrupt aborts the
 // signal of that question, as the SDK does on the cancel request of the CLI.
+// Measured on 2026-12-20 with the claude 2.1.332 of the pinned SDK: an
+// interrupt during an open canUseTool aborted its signal within 10 ms, and
+// the turn ended with the interrupt result (`aborted_tools`).
 // A play can take a few tasks to stop after an interrupt, as Claude Code
 // does, and `most` counts the queries that ran at the same time.
 

@@ -299,6 +299,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         calls: 1,
       }
       try {
+        // An interrupt aborts the signal of an open question (measured on
+        // claude 2.1.332, `./fake-query.ts`), so an ask that waits in the
+        // lane of the thread behind a stop gets a deny at once.
         const reply = await untilAborted(
           sink.approval(turn.id, ask),
           options.signal,
