@@ -271,6 +271,36 @@ describe("the store", () => {
     })
   })
 
+  test("the runner id stays the same after the store opens again", () => {
+    const at = folder()
+    const id = store(at).runnerId()
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
+    open.pop()?.close()
+    expect(store(at).runnerId()).toBe(id)
+  })
+
+  // A store of schema version 1, from a runner of before the runner table,
+  // keeps its threads and gets an id at its next open.
+  test("a store of version 1 keeps its threads and gets a runner id", () => {
+    const at = folder()
+    create(store(at))
+    open.pop()?.close()
+    const side = new Database(join(at, STORE_FILE))
+    side.exec("DROP TABLE runner")
+    side.exec("PRAGMA user_version = 1")
+    side.close()
+
+    const again = store(at)
+    expect(again.threads().map((t) => t.id)).toEqual([THREAD])
+    expect(again.log(THREAD)?.entries.map((e) => e.event.type)).toEqual([
+      "thread.start",
+    ])
+    const id = again.runnerId()
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
+    open.pop()?.close()
+    expect(store(at).runnerId()).toBe(id)
+  })
+
   test("a log of 5,000 entries reads the same after each cursor as the whole log cut there", () => {
     const s = store(folder())
     create(s)

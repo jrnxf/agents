@@ -75,3 +75,14 @@ export const driver = sqliteTable("driver", {
    */
   processStartedAt: integer("process_started_at"),
 })
+
+/**
+ * The one row of the runner: its id, made at the first open of the store.
+ * The `key` is always 1, so the table holds one row.
+ */
+export const runner = sqliteTable("runner", {
+  key: integer("key").primaryKey(),
+  id: text("id").notNull(),
+  /** When the store made the id, in ms. */
+  createdAt: integer("created_at").notNull(),
+})

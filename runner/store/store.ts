@@ -13,7 +13,7 @@ import { join } from "node:path"
 
 import { migrate } from "./migrate"
 import { run } from "./run"
-import { driver, entries, queued, receipts, threads } from "./schema"
+import { driver, entries, queued, receipts, runner, threads } from "./schema"
 
 import type {
   Command,
@@ -117,6 +117,11 @@ export type ReadAfter =
   | { kind: "reset" }
 
 export type Store = {
+  /**
+   * The id of this runner: a UUID that the store makes at its first open and
+   * keeps. Each later open of the same file gives the same id.
+   */
+  runnerId(): string
   /** The lane of a thread. Each call for one thread gives the same lane. */
   lane(thread: string): Lane
   /**
@@ -238,6 +243,31 @@ function openLocked(file: string): Database {
   return client
 }
 
+/** Reads the id of the runner, and makes and saves it when the row is missing. */
+function runnerRow(orm: BunSQLiteDatabase, now: () => number): string {
+  return orm.transaction(
+    (tx) => {
+      run(() =>
+        tx
+          .insert(runner)
+          .values({ key: 1, id: crypto.randomUUID(), createdAt: now() })
+          .onConflictDoNothing()
+          .run(),
+      )
+      const row = run(() =>
+        tx
+          .select({ id: runner.id })
+          .from(runner)
+          .where(eq(runner.key, 1))
+          .get(),
+      )
+      if (!row) throw new Error("The store holds no runner id.")
+      return row.id
+    },
+    { behavior: "immediate" },
+  )
+}
+
 export function openStore(options: StoreOptions): Store {
   const now = options.now ?? Date.now
   mkdirSync(options.folder, { recursive: true })
@@ -246,6 +276,14 @@ export function openStore(options: StoreOptions): Store {
   try {
     checkDurability(orm)
     migrate(client, orm)
+  } catch (error) {
+    client.close()
+    throw error
+  }
+
+  let id: string
+  try {
+    id = runnerRow(orm, now)
   } catch (error) {
     client.close()
     throw error
@@ -423,6 +461,8 @@ export function openStore(options: StoreOptions): Store {
   }
 
   return {
+    runnerId: () => id,
+
     lane(thread) {
       const known = lanes.get(thread)
       if (known) return known
