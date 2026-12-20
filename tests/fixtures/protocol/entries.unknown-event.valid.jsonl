@@ -1,0 +1,5 @@
+{"seq":1,"at":1000,"event":{"type":"thread.start","runner":"mac-1","place":{},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":"default"}}
+{"seq":2,"at":1010,"turn":"t1","event":{"type":"user.message","text":"Fork this thread."}}
+{"seq":3,"at":1020,"turn":"t1","event":{"type":"thread.fork","at":{"seq":2},"to":"d1e5f8a3-6c92-4a7b-9e04-2b8f6c1a3d57"}}
+{"seq":4,"at":1030,"turn":"t1","event":{"type":"run.start","model":"claude-sonnet-5-5","tools":[],"sessionId":"sess-1","resumed":false}}
+{"seq":5,"at":1040,"turn":"t1","event":{"type":"step.start","step":1,"kind":"text"}}

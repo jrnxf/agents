@@ -1,0 +1,7 @@
+{"state":"accepted"}
+{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60"}
+{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","state":"pending"}
+{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","state":"accepted","seq":0}
+{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","state":"refused"}
+{"command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","state":"refused","reason":"no"}
+{"command":"not-a-uuid","state":"accepted"}

@@ -1,0 +1,29 @@
+# Protocol fixtures
+
+Messages of the thread protocol as JSON lines: one message on each line. A client in any language can run each line through its own check and compare the result with the name of the file.
+
+The name of a file is `<kind>.<what>.<outcome>.jsonl`. The last part says what the check must give for each line of the file.
+
+| Outcome   | What the check must give                                           |
+| --------- | ------------------------------------------------------------------ |
+| `valid`   | The message passes.                                                |
+| `invalid` | The message fails.                                                 |
+| `unknown` | Events only: the type is not known. A reader keeps it and skips it. |
+
+| Kind            | What each line is                                              |
+| --------------- | -------------------------------------------------------------- |
+| `events`        | One event, as a stored event or an `event` of a frame          |
+| `entries`       | One entry of a log: `seq`, `at`, an optional `turn`, an `event` |
+| `commands`      | One command of an app                                          |
+| `receipts`      | One receipt of a command                                       |
+| `frames-runner` | One frame that the runner sends down the line                  |
+| `frames-hub`    | One frame that the hub sends down the line                     |
+
+Rules of the files:
+
+- A `valid` line may hold a field that version 1 does not know. It still passes (rule 7).
+- An entry passes with an event of any type. Only `events` files tell a known type from an unknown one.
+- `entries.unknown-event.valid.jsonl` is one log, in order. Its entry 3 has an event type that version 1 does not know. A reader keeps entry 3, skips it, and reads entries 4 and 5. Its cursor ends at entry 5.
+- Some `invalid` frames are valid frames on the wrong line: lines 8 and 9 of `frames-hub.invalid.jsonl` are runner frames, and lines 11 and 12 of `frames-runner.invalid.jsonl` are hub frames.
+- The `delta` frame on line 8 of `frames-runner.invalid.jsonl` fails because it lacks `stored: false`.
+- A fixture holds no real host name, path or address.

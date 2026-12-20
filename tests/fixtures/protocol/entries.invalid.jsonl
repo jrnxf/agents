@@ -1,0 +1,6 @@
+{"seq":0,"at":1000,"event":{"type":"user.message","text":"seq starts at 1"}}
+{"seq":1.5,"at":1000,"event":{"type":"user.message","text":"seq is a whole number"}}
+{"seq":1,"event":{"type":"user.message","text":"no time"}}
+{"seq":1,"at":1000}
+{"seq":1,"at":1000,"event":{"text":"an event has a type"}}
+{"seq":1,"at":1000,"turn":7,"event":{"type":"user.message","text":"a turn is text"}}
