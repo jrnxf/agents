@@ -159,6 +159,51 @@
     {
       "files": ["**/*.test.ts", "**/*.sandbox.ts", "platform/testing/**"],
       "rules": { "agents/no-raw-sql": "off" }
+    },
+    {
+      "files": ["chat/client/threads/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "cn",
+                "message": "Import cn from @/lib/utils. Its tables know the tokens of the theme."
+              },
+              {
+                "name": "react-dom",
+                "message": "The shared thread list has no DOM: the phone reads it too."
+              },
+              {
+                "name": "electron",
+                "message": "The shared thread list runs outside the shell too."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["react-dom/*", "electron/*"],
+                "message": "The shared thread list has no DOM and no Electron."
+              }
+            ]
+          }
+        ],
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "EventSource",
+            "message": "Read a stream with fetch and sseMessages: EventSource sends no Protocol-Version header (desktop shell rule 5)."
+          },
+          {
+            "name": "window",
+            "message": "The shared thread list has no DOM."
+          },
+          {
+            "name": "document",
+            "message": "The shared thread list has no DOM."
+          }
+        ]
+      }
     }
   ]
 }

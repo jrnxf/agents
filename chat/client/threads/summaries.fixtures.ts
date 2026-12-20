@@ -1,0 +1,123 @@
+// Fixture summaries for the unit tests of the shared thread list (desktop
+// shell issue 04, item 11), with each gap field of spec 5.24 filled. They
+// are no fake source: the screens use the fake source of the thread screens.
+// Test data only: no screen imports it.
+import type { ThreadRow } from "./gaps"
+
+export const RUNNER_ID = "runner-mac"
+export const HUB_RUNNER_ID = "runner-other-mac"
+
+/** 12:00 UTC on 2026-12-20. */
+export const NOW = Date.UTC(2026, 11, 20, 12)
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+
+let next = 0
+/** A uuid that is new for each call. */
+export function threadId(): string {
+  next += 1
+  return `00000000-0000-4000-8000-${String(next).padStart(12, "0")}`
+}
+
+/** A summary of the runner of this Mac, with no gap field. */
+export function summary(more: Partial<ThreadRow> = {}): ThreadRow {
+  return {
+    id: threadId(),
+    runner: RUNNER_ID,
+    title: "Fix the login form",
+    state: "idle",
+    needsYou: false,
+    place: { repository: "acme/web", branch: "fix/login" },
+    provider: "claude",
+    model: "claude-opus-5-5",
+    firstAt: NOW - 3 * HOUR,
+    lastAt: NOW - HOUR,
+    seq: 12,
+    archived: false,
+    ...more,
+  }
+}
+
+/** A summary with each gap field filled, on top of `more`. */
+export function gapSummary(more: Partial<ThreadRow> = {}): ThreadRow {
+  return summary({
+    seenSeq: 12,
+    latestEvent: "Ran bun test: 41 passed",
+    stateSince: NOW - HOUR,
+    lastResult: { status: "success", subtype: "success", cancelled: false },
+    lastCardAnswer: null,
+    limit: null,
+    pullRequests: [],
+    uncommitted: null,
+    toPush: null,
+    snoozedUntil: null,
+    ...more,
+  })
+}
+
+/**
+ * One thread of each kind the list shows, each gap field filled. Four of
+ * them need you: the approval, the unseen failed turn, the cut turn and the
+ * limit.
+ */
+export function fixtureThreads(): ThreadRow[] {
+  return [
+    gapSummary({
+      title: "Add the export button",
+      state: "waiting",
+      stateSince: NOW - 22 * MINUTE,
+      lastAt: NOW - 22 * MINUTE,
+      latestEvent: "Asks to run pr.open",
+      lastResult: null,
+      toPush: { commits: 2, branch: "feat/export" },
+    }),
+    gapSummary({
+      title: "Run the nightly import",
+      state: "running",
+      stateSince: NOW - 4 * MINUTE,
+      lastAt: NOW - 10_000,
+      lastResult: null,
+      uncommitted: { files: 3, added: 42, removed: 8 },
+    }),
+    gapSummary({
+      title: "Bump the parser",
+      state: "idle",
+      seq: 20,
+      seenSeq: 14,
+      lastResult: {
+        status: "error",
+        subtype: "error_during_execution",
+        cancelled: false,
+      },
+    }),
+    gapSummary({
+      title: "Move the cron to UTC",
+      state: "idle",
+      lastResult: {
+        status: "error",
+        subtype: "runner_restart_approval",
+        cancelled: false,
+      },
+    }),
+    gapSummary({
+      title: "Rewrite the docs index",
+      state: "idle",
+      lastResult: {
+        status: "error",
+        subtype: "error_during_execution",
+        cancelled: false,
+      },
+      limit: { window: "five_hour", resetsAt: NOW / 1000 + 6 * 3600 },
+    }),
+    gapSummary({
+      title: "Tidy the README",
+      state: "idle",
+      place: { folder: "/home/user/notes" },
+    }),
+    gapSummary({
+      title: "Old experiment",
+      state: "idle",
+      archived: true,
+    }),
+  ]
+}
