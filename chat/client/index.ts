@@ -10,3 +10,7 @@ export * from "./session-stream"
 export * from "./steps"
 export * from "./transcript"
 export * from "./turns"
+// The owner label (thread screens issue 04): the open card, `ownerOf` and
+// the pull request view model.
+export * from "./open-card"
+export * from "./owner-label"
