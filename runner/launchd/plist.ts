@@ -79,7 +79,8 @@ export function makePlist(options: PlistOptions): string {
     // launchd may throttle the CPU and the I/O of the job
     // (`launchd.plist(5)`). Measured on 2026-12-20 with `bun test runner
     // chat` of this repo, 3 rounds on an idle Mac: none 57.51s, Interactive
-    // 57.30s. No cost, so the job runs as an app does.
+    // 57.30s. No cost on an idle Mac, and the throttle matters under load,
+    // so the job runs as an app does.
     `<key>ProcessType</key>${string("Interactive")}`,
     `<key>StandardErrorPath</key>${string(join(options.logFolder, STDERR_FILE))}`,
     `<key>AssociatedBundleIdentifiers</key><array>${string(options.bundleId ?? APP_BUNDLE_ID)}</array>`,

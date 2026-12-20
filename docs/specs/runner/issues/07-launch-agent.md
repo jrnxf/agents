@@ -161,6 +161,6 @@ Built on 2026-12-20. The functions of the shell are in `runner/launchd/` (`agent
 
 - `close` of a host also stops a turn that a driver call in flight started after `halt` read the turn. The issue does not ask for it. The guard of item 1 covers each call that comes after the close.
 - The stop time of a live turn of the Claude driver was not measured, only that of the fake driver (7ms). `ExitTimeOut` stays 30, from the 20s of spec section 5.4.
-- The update answered in 17s. The wait for `GET /v1/info` has a limit of 20s (the throttle time plus 10s), and a new binary pays the time of its first start. On a slower Mac the update can report `down` while the runner still starts. The watch then sees it on its next poll, and the marker restarts it once more at the next start of the shell.
+- The whole update took 17s. The 20s limit of the wait for `GET /v1/info` starts after `kickstart -k` returns (8s to 9s), so the wait used about 7s of it: the first start of the new binary (6.9s). Only a first start of more than 20s reports `down` while the runner still starts. The watch then sees it on its next poll, and the marker restarts it once more at the next start of the shell.
 - `APP_BUNDLE_ID` is `com.github.jrnxf.agents` until the desktop shell spec fixes the bundle id.
 - Whether macOS asks the owner to allow the launch agent (Background Task Management) was not seen: the acceptance check ran from a terminal, with no screen check.

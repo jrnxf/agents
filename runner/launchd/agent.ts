@@ -191,6 +191,8 @@ type Watching = {
   ended: boolean
   close: (() => void) | null
   wake: (() => void) | null
+  /** The loop, which ends after the `ensure()` it runs. */
+  done: Promise<void>
 }
 
 export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
@@ -249,7 +251,11 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
   }
 
   async function claim(kind: "stopping" | "updating") {
-    await idle()
+    // No `await` between the check and the set when no act runs: an
+    // `await idle()` here would let a second act pass the same check.
+    while (act !== null) {
+      await new Promise<void>((resolve) => actWaiters.push(resolve))
+    }
     act = kind
   }
 
@@ -349,6 +355,9 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
 
   async function ensure(): Promise<AgentStatus> {
     if (await link.info()) return report("up")
+    // An uninstall can remove the files during the `link.info()` above.
+    // `start()` clears the flag first, so only an owner's start installs.
+    if (removed.get()) return report("down")
     if (!existsSync(plistPath) || !existsSync(binPath)) return install()
     const printed = await print()
     if (printed === 0) {
@@ -360,6 +369,9 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
   }
 
   async function start(): Promise<AgentStatus> {
+    // A `kickstart` while a `bootout` still stops the job starts nothing
+    // (status 37), so a start waits for a stop or an update to end.
+    await idle()
     removed.set(false)
     const status = await launchctl(["enable", service])
     if (status !== 0) {
@@ -403,11 +415,13 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
   async function uninstall() {
     // First, so an update that wakes in its wait sees it.
     removed.set(true)
+    // Else the stream that the bootout ends makes the watch call
+    // `ensure()`, which copies the files back. The wait for the loop also
+    // lets an `ensure()` in flight end before the files go. The loop can
+    // wait in `idle()`, so this wait comes before the claim.
+    await endWatch()
     await claim("stopping")
     try {
-      // Else the stream that the bootout ends makes the watch call
-      // `ensure()`, which copies the files back.
-      endWatch()
       await takeDown()
       await rm(plistPath, { force: true })
       await rm(binPath, { force: true })
@@ -471,25 +485,33 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
 
   function openWatch() {
     if (watching !== null) return
-    const own: Watching = { ended: false, close: null, wake: null }
+    const own: Watching = {
+      ended: false,
+      close: null,
+      wake: null,
+      done: Promise.resolve(),
+    }
     watching = own
-    void loop(own)
+    own.done = loop(own)
   }
 
-  function endWatch() {
+  /** Ends the watch, and gives the end of its loop. */
+  async function endWatch(): Promise<void> {
     const own = watching
     if (own === null) return
     watching = null
     own.ended = true
     own.close?.()
     own.wake?.()
+    // The loop reports its own errors through the calls it makes.
+    await own.done.catch(() => undefined)
   }
 
   function watch(onChange: (status: AgentStatus) => void) {
     listener = onChange
     openWatch()
     return () => {
-      endWatch()
+      void endWatch()
       listener = null
     }
   }

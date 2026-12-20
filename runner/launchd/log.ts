@@ -4,6 +4,7 @@
 // launchd opened for `StandardOutPath` stays open in the job, so the runner
 // does not use one. No data exists for the size.
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -30,6 +31,9 @@ export function openRunnerLog(
   { limit = LOG_LIMIT_BYTES }: { limit?: number } = {},
 ): RunnerLog {
   mkdirSync(folder, { recursive: true, mode: 0o700 })
+  // `mkdirSync` keeps the mode of a folder that exists, as one that launchd
+  // made with mode 0744.
+  chmodSync(folder, 0o700)
   const path = join(folder, LOG_FILE)
   let fd = -1
   let size = 0

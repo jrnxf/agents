@@ -151,6 +151,8 @@ describe.skipIf(!enabled)("the launch agent on this Mac", () => {
 
   test("install, crash, restart with a live turn, and update", async () => {
     expect(label.startsWith("com.github.jrnxf.agents.runner.test-")).toBe(true)
+    // A killed `bun test` runs no `afterAll`, and the agent stays loaded.
+    note(`If this test is killed, run: launchctl bootout ${service}`)
     const cpu = process.arch === "arm64" ? "arm64" : "x64"
     const app = join(root, "app")
     mkdirSync(app)

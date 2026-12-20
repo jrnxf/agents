@@ -1,4 +1,3 @@
-import { extractFromBunfs } from "@anthropic-ai/claude-agent-sdk/extract"
 // The start of the runner (runner issue 08, item 5). It opens the core on
 // the data folder, then serves it on the Unix socket. `bun runner/main.ts`
 // runs a runner by hand. launchd runs the compiled binary of
@@ -9,6 +8,7 @@ import { extractFromBunfs } from "@anthropic-ai/claude-agent-sdk/extract"
 // - AGENTS_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
 //   FakeTurn }`. The core then plays it with the fake driver instead of
 //   Claude Code, so a test needs no agent and no account.
+import { extractFromBunfs } from "@anthropic-ai/claude-agent-sdk/extract"
 import {
   approvalEventSchema,
   deltaEventSchema,

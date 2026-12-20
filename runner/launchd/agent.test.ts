@@ -60,6 +60,8 @@ function fakeLaunchd() {
     threads: [] as { state: string }[],
     /** Called after each `kickstart -k`. */
     onKick: () => {},
+    /** While set, `info()` waits for it. */
+    infoHold: null as Promise<void> | null,
   }
   const asks = { info: 0, threads: 0, follow: 0 }
   /** Each command with its status, as `bootout=0` or `kickstart -k=0`. */
@@ -126,6 +128,7 @@ function fakeLaunchd() {
   const link: RunnerLink = {
     async info() {
       asks.info += 1
+      if (state.infoHold !== null) await state.infoHold
       return up()
     },
     async threads() {
@@ -412,6 +415,42 @@ describe("the launch agent", () => {
     expect(await updating).toBe("removed")
     expect(existsSync(s.binary)).toBe(false)
     expect(existsSync(s.marker)).toBe(false)
+  })
+
+  test("an uninstall during an ensure of the watch puts the files back", async () => {
+    const s = setup()
+    await s.agent.install()
+    const seen = watched(s)
+    await waitFor(() => seen.includes("up"), "the watch holds the stream")
+
+    // The runner crashes, and the `ensure()` of the watch waits in
+    // `link.info()` while the owner removes the runner.
+    const hold = deferred()
+    s.launchd.state.infoHold = hold.promise
+    const asked = s.launchd.asks.info
+    s.launchd.crash()
+    await waitFor(() => s.launchd.asks.info > asked, "the watch runs ensure")
+    s.launchd.state.infoHold = null
+    // Time for an uninstall that does not wait for the watch to remove
+    // the files before the `ensure()` goes on.
+    const removing = s.agent.uninstall()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    hold.resolve()
+    await removing
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(existsSync(s.plist)).toBe(false)
+    expect(existsSync(s.binary)).toBe(false)
+  })
+
+  test("a start right after a stop leaves the runner down", async () => {
+    const s = setup()
+    await s.agent.install()
+    s.launchd.state.lingers = 3
+    const stopping = s.agent.stop()
+    expect(await s.agent.start()).toBe("up")
+    await stopping
+    expect(s.launchd.state.running).toBe(true)
+    expect(s.launchd.state.disabled).toBe(false)
   })
 
   test("an update after a stop waits for ever", async () => {
