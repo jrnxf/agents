@@ -1,5 +1,7 @@
 # The store
 
+Status: built in PR 439. The store is in `runner/store/`.
+
 Wave 2. Spec: [the runner](../spec.md), sections 4 and 5.2. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.1 and 5.5.
 
 ## What
