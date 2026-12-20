@@ -1,6 +1,6 @@
 # The palette and the search
 
-Wave 4. Spec: [the desktop shell](../spec.md), sections 5.11 and 5.15.
+Wave 5. Spec: [the desktop shell](../spec.md), sections 5.11 and 5.15.
 
 ## What
 
@@ -22,7 +22,7 @@ Codex opens its command menu on ⌘K, and Slack starts a search on ⌘K (spec se
 - A click on the search row opens the palette.
 - Each route that the table of section 5.15 marks as "Kept" or "Moved", outside `/approve/$runId`, opens from a palette item. A test walks each one and reads the URL.
 - Enter on "Settings" opens Settings. Enter on a thread opens it.
-- With 200 fixture summaries, a key press updates the list within one frame (16ms), measured through `chrome-devtools-axi`.
+- With 200 fixture summaries in the fake source of the thread screens, a key press updates the list within one frame (16ms), measured through `chrome-devtools-axi`.
 - `bun preflight` passes.
 
 ## Tests
@@ -33,4 +33,4 @@ Codex opens its command menu on ⌘K, and Slack starts a search on ⌘K (spec se
 
 ## Dependencies
 
-Issues 04 and 05.
+Issues 04 and 05. The thread screens issue 05, for the list paths of the fake source.

@@ -1,6 +1,6 @@
 # The Workspace
 
-Wave 5. Spec: [the desktop shell](../spec.md), sections 5.4, 5.12, 5.13 and 5.15. The owner picked the section sidebar on 2026-12-20 (spec section 7).
+Wave 6. Spec: [the desktop shell](../spec.md), sections 5.4, 5.12, 5.13 and 5.15. The owner picked the section sidebar on 2026-12-20 (spec section 7).
 
 ## What
 

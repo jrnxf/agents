@@ -1,6 +1,6 @@
 # The local package and the update row
 
-Wave 4. Spec: [the desktop shell](../spec.md), sections 5.6, 5.19 and 5.21.
+Wave 5. Spec: [the desktop shell](../spec.md), sections 5.6, 5.19 and 5.21.
 
 ## What
 

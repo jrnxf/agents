@@ -1,6 +1,6 @@
 # The runner at login
 
-Wave 5. Spec: [the desktop shell](../spec.md), sections 5.5 and 5.6. Runner: [section 6, item 2](../../runner/spec.md).
+Wave 6. Spec: [the desktop shell](../spec.md), sections 5.5 and 5.6. Runner: [section 6, item 2](../../runner/spec.md).
 
 ## What
 

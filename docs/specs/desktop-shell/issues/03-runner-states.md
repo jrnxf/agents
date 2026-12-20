@@ -1,12 +1,12 @@
 # The runner states
 
-Wave 4. Spec: [the desktop shell](../spec.md), section 5.5.
+Wave 5. Spec: [the desktop shell](../spec.md), section 5.5.
 
 ## What
 
 1. The main process tracks the socket: starting, not running, restarting. It answers `GET app://app/runner/v1/info` with 503 and a JSON body `{ "reason": … }` when the socket does not answer. The reason is `starting` or `not-running`. Issue 15 adds `requires-approval` from the login item.
 2. The shared core turns the answer of `/v1/info`, the 503 reason and each failed request into a connection state of the source.
-3. The window shows the states of the table of section 5.5: skeleton rows and "Starting the runner…", the banner "The runner is not running." with "Start the runner", the banner for the reason `requires-approval` with "Open Login Items", "Reconnecting…" after 5s of a dropped stream, and the version banners. No state shows a blank list.
+3. The window shows the states of the table of section 5.5. Starting shows skeleton rows and "Starting the runner…". Not running shows the banner "The runner is not running." with "Start the runner". The reason `requires-approval` shows its banner with "Open Login Items". A dropped stream shows "Reconnecting…" after 5s. A version that does not match shows its banner. No state shows a blank list.
 4. On a drop, each stream starts again from its cursor with `Last-Event-ID`.
 5. "Start the runner" calls `startRunner()` of the preload (spec section 5.1). In this issue the call only logs. Issue 15 makes it start the agent. "Open Login Items" calls `openLoginItems()`, which issue 15 adds. Until then, the button is drawn from a fake reason in tests only.
 6. The browser build shows none of these states (spec section 5.4).

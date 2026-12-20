@@ -56,6 +56,8 @@ The facts of other products were read on 2026-12-20. "No primary source found" m
 | `app.setAsDefaultProtocolClient` registers a link scheme. On macOS, the scheme must be in the `Info.plist` of the app | The same page |
 | `globalShortcut.register` returns `false` and fails with no sign when another app holds the key | [Electron `globalShortcut`](https://www.electronjs.org/docs/latest/api/global-shortcut) |
 | An IPC handler must check `event.senderFrame.origin` at once. An app must limit navigation (`will-navigate`) and the creation of new windows (`setWindowOpenHandler`) | [Electron security](https://www.electronjs.org/docs/latest/tutorial/security), read through Context7 |
+| `shell.openExternal` with untrusted content can start another app or open a file. With no permission handler, Electron approves each permission request of a page, such as `media` or `openExternal`. `setPermissionRequestHandler` and `setPermissionCheckHandler` of a session decide them | The same page, and [Electron `session`](https://www.electronjs.org/docs/latest/api/session), read through Context7 |
+| `new Tray(image)` needs an image. `nativeImage.createEmpty()` gives an empty one. `setTemplateImage(true)` marks an image as a macOS template image, which follows the light or dark menu bar | [Electron `Tray`](https://www.electronjs.org/docs/latest/api/tray) and [Electron `nativeImage`](https://www.electronjs.org/docs/latest/api/native-image), read through Context7 |
 | A browser opens at most 6 connections to one origin over HTTP/1.1, so a stream for each of many rows can block other requests | [MDN `EventSource`](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) |
 | Codex: a turn-end alert can be never, only in the background, or always. Approval and question alerts each have an on/off. The defaults are not stated | [learn.chatgpt.com/docs/notifications.md](https://learn.chatgpt.com/docs/notifications.md) |
 | ChatGPT desktop: an alert when a reply ends while the app is in the background. "Launch at Login" is off by default. The app can show in the menu bar, the Dock, or both. Option+Space opens a chat | [ChatGPT desktop release notes](https://help.openai.com/en/articles/9703738-desktop-app-release-notes) |
@@ -170,9 +172,11 @@ The window cannot open a Unix socket. So the main process serves the paths of th
 
 Three rules keep agent HTML and runner answers away from the app origin:
 
-- Agent HTML renders only in a sandboxed `iframe` without `allow-same-origin`, and never as a document of `app://app`. So its origin is opaque, and the bridge refuses it. Each screen that shows agent HTML follows this rule, the screens of the thread screens spec too.
+- Agent HTML renders only in a sandboxed `iframe` without `allow-same-origin`, and never as a document of `app://app`. So its origin is opaque, and the bridge refuses it. Each screen that shows agent HTML follows this rule, the screens of the thread screens spec too. The component fetches the HTML through the bridge, and passes it to the frame as `srcdoc`. It never sets `src` to a runner URL, because the bridge and the navigation lock refuse that load.
 - The main process denies each `will-navigate` and each `will-frame-navigate` to a URL under `app://app/runner/`, in any frame. A link in the text of an agent to a runner path then opens nothing. The text of an agent is not trusted.
-- The main process denies each `will-navigate` to an origin other than `app://app`, and opens that link in the browser. `setWindowOpenHandler` denies each new window, and opens its link in the browser.
+- The main process denies each `will-navigate` to an origin other than `app://app`. `setWindowOpenHandler` denies each new window. Both paths hand the link to the same check as `openExternal` of the preload: only an `https:` or a `mailto:` link opens in the browser. The main process refuses and logs each other scheme, such as `file:`, `smb:` or the scheme of another app. Such a link can mount a share or start another app (section 2).
+
+The main process also sets `setPermissionRequestHandler` and `setPermissionCheckHandler` on the default session. Both deny each permission. With no handler, Electron approves each request, `media` and `openExternal` among them (section 2). The alerts need no permission: they go through `notify` of the preload to the Electron `Notification` of the main process, not through the web `Notification` API.
 
 Issue 01 pins Electron 45 or later, because the origin check needs `initiatorOrigin` (section 2). If a pinned Electron does not give it, the fallback is an IPC bridge through the preload. It uses a `MessagePort` for each stream and checks `event.senderFrame.origin`. Issue 02 proves which one holds.
 
@@ -185,7 +189,7 @@ A port on `127.0.0.1` is not an option. The owner picked the socket (section 6, 
 - When a hub is paired, the window reads it over HTTPS at its URL, with the same client code.
 - The hub is another origin than `app://app`, so it must allow that origin in its CORS answer. The pairing, the sign-in and the request headers of the hub are the sign-in spec. The shell keeps a place for the hub URL in the source list and sends nothing to it before that spec exists.
 - The app joins the two lists by thread id. For a thread of its own runner, it shows the runner, not the copy (protocol section 5.8).
-- In the shell, until the sign-in spec lands, each screen that reads the host API shows one line: "Pair a hub to see this." That covers Agents, Usage, the Host card of Machines, the image column of Repositories, the quota bar, the host rows of Settings, and the routes `/runs`, `/known-issues`, `/tickets` and `/schedule`.
+- In the shell, until the sign-in spec lands, each screen that reads the host API shows one line: "Pair a hub to see this." That covers the screens Agents and Usage, and the routes `/runs`, `/known-issues`, `/tickets` and `/schedule`. It also covers four parts: the Host card of Machines, the image column of Repositories, the quota bar and the host rows of Settings.
 
 **The browser build.** Decision 0008 makes the same web build the browser app that the service serves. The service serves no `/v1/threads` yet. So, until the hub copy of threads exists, the browser build works as follows:
 
@@ -233,7 +237,7 @@ Not verified: that `bun build --compile` makes a runner binary that runs under t
 
 The thin sidebar is 232px wide. From top to bottom:
 
-1. **The top row.** The traffic lights and the title "Threads". Under it, one muted line: "4 open · 2 new · 1 need you · 3 working". A count of 0 does not show, as in the owner's mocks. The count of threads that need you always reads "N need you". At its right, two icon buttons: "Show the full list" and "Hide the sidebar".
+1. **The top row.** The traffic lights and the title "Threads". At its right, two icon buttons: "Show the full list" and "Hide the sidebar". The thin sidebar shows no count line, as in the owner's mocks. The count line shows only in the full list (section 5.8).
 2. **The search row.** "Search" with the key `⌘K`, and an icon button "New thread" (a pen).
 3. **The "Needs you" row.** A link with a count badge. It filters the list (section 5.10).
 4. **The list.** Rows grouped by repository. Each group has a header with the repository mark, the name and a count, and it folds. An archived thread and a thread in the state `ended` leave the list.
@@ -246,14 +250,17 @@ A thin row has two lines:
 
 The place name: a row says "Mac", as in the owner's mocks, for its width. Each other place (Settings, Machines, the place chip) says "This Mac".
 
-A click opens the thread in the main area. The selected row has a 1.5px outline at 60% of the text color.
+A click opens the thread in the main area. The selected row has the `--sidebar-accent` background and a title of weight 500, as in the owner's mocks.
 
 ### 5.8 The full list
 
 "Show the full list" grows the sidebar over the window. The thread stays under it.
 
 - The sidebar grows in width in 280ms with `cubic-bezier(0.32, 0.72, 0, 1)`. Each row keeps its place in the list. Its band opens below its two lines: `grid-template-rows` from `0fr` to `1fr` in 300ms, and the text of the band fades in over 220ms after 140ms.
+- The count line sits on the title line of the top row, after "Threads": "4 open · 2 new · 1 need you · 3 working". A count of 0 does not show, as in the owner's mocks. The count of threads that need you always reads "N need you". The count line shows only in the full list.
+- The status at the right of line 1 of a row fades out in 120ms, because part 1 of the band holds the same label. It fades back in when the list shrinks.
 - In the full list, each row is a card: a 1px border, a 6px radius, the card background, no shadow, padding 12px 12px 12px 14px, and 4px between cards. A card is 88px to 104px tall. Its height follows its content.
+- The selected card has a 1.5px outline at 60% of the text color, on the card background.
 - The band has three parts side by side (section 5.9). The main column holds part 1. The side column is 55% of the card, in two columns of 1.75fr and 1fr with a 24px gap, for parts 2 and 3.
 - Keys: ↑ and ↓ (or j and k) move a keyboard mark. Enter opens the marked row. Esc goes back to the thin sidebar. The keyboard mark is a 1.5px outline at 28% of the text color.
 - A click on a card first shrinks the list, then opens the thread.
@@ -303,10 +310,11 @@ Issue 04 builds the band model around `ownerOf`: the band label with its age (pa
 ### 5.10 Needs you
 
 - A thread needs you when `ownerOf` gives `you`. The thread screens spec holds the rule (its section 5.8, and its issue `04-owner-label.md`). That includes how the shared core works it out until the protocol defines the "needs you" mark. This spec links to the rule and does not copy it. The gap table lists the protocol rule (section 5.24).
-- The row "Needs you" shows the number of threads that need you. The shared core holds one count. The top line, the Dock badge, the Dock menu and the menu bar item read the same count.
+- A snoozed thread leaves the set until its snooze ends (section 5.17).
+- The row "Needs you" shows the number of threads that need you. The shared core holds one count. The count line of the full list, the Dock badge, the Dock menu and the menu bar item read the same count.
 - A click filters the list (thin and full) to those threads, as a view with the empty text "Nothing needs you." A second click, or Esc, clears the filter.
-- For each thread that needs you, the shared core opens `GET /v1/threads/:thread/events?tail=0`, which reads the last turn (section 2). It reads the open approval, its id and its options from it. The filter and the full list both use these streams, so part 3 works with the filter off too.
-- At most 5 tail streams are open at once: the 5 threads with the newest last entry. Another row opens its stream when it scrolls into view, and the oldest stream out of view closes. A stream closes when its thread no longer needs you. The cap leaves room for the list stream on a hub over HTTP/1.1 (section 2).
+- For each thread in the state `waiting`, the shared core opens `GET /v1/threads/:thread/events?tail=0`, which reads the last turn (section 2). It reads the open approval, its id and its options from it. The filter and the full list both use these streams, so part 3 works with the filter off too. A failed thread gets no tail stream: it has no open card, and its part 3 comes from the summary.
+- At most 5 tail streams are open at once: the 5 threads with the newest last entry. Another row opens its stream when it scrolls into view, and the oldest stream out of view closes. A stream closes when its thread leaves the state `waiting`. The cap leaves room for the list stream on a hub over HTTP/1.1 (section 2).
 - Until the tail read exists (protocol question 7.3), the shared core reads the log with no cursor, which gives the whole log.
 - A thread that needs you shows its part 3 with its buttons in place. An approval answers with `approval.answer`. "Ask to fix" on a failed turn sends `message.send`. The buttons that need a gap ("Ask to fix #n", "Merge #n", "Merge when green") are hidden until their data exists.
 
@@ -366,7 +374,7 @@ The owner answered on 2026-12-20 that the runner settings live on the runner, be
 | This Mac | Resume a cut turn after a restart | On (the default) | The runner, through its settings path (gap) |
 | Repository | New threads run on | Use the default, This Mac, Host | The shared core settings, stored by the app. It overrides "Where a new thread runs" for one repository. The thread screens spec reads it for the default of the place chip |
 | Repository | Resume a cut turn: an override | Use the default, On, Off | The runner, through its settings path (gap) |
-| Repository | Default mode for new threads | "The default of the provider", then the modes of the driver | The shared core settings, stored by the app. The app sends the mode with `thread.create`. The list of modes of a driver is a gap: until it exists, the pick holds only "The default of the provider", and the app sends no mode |
+| Repository | Default mode for new threads | "The default of the provider", then the modes of the provider | The shared core settings, stored by the app. `thread.create` requires a mode (protocol section 5.5), so the app always sends one by name. "The default of the provider" sends the default mode of the provider. The list of modes of a driver is a gap. Until it exists, the pick reads the fixed provider list of the thread screens (its issue 06) |
 | Notifications | Alert on this Mac when a thread needs you | On (the default) | Local, in the window. The window decides when to alert (section 5.18) |
 | Notifications | Alert on this Mac when a turn ends | Only when the app is in the background (the default), Always, Never | Local, in the window |
 | Notifications | Push to the phone, push when a thread ends, mail a daily digest | As today | The host API of today |
@@ -389,7 +397,7 @@ Decision [0013](../../decisions/0013-product-scope.md) cuts themes and a large s
 | Needs you sidebar (2026-12-16) | Sections Needs you, Working, Snoozed, Settled | Replaced by groups by repository, the "Needs you" filter and part 3 of a row. Archived and ended threads leave the list. Archived threads show in the Archived view (section 5.17) |
 | Needs you sidebar | The needs Answer, Offer, Failed and New host | Answer and Failed map to cases of the owner label. Offer and New host are dropped in the first build (section 5.10) |
 | Needs you sidebar | The hover card | Replaced by the band of the full list, which shows the same words |
-| Needs you sidebar | The ⋯ menu and the right-click menu: rename, copy a link, snooze, dismiss | Kept on both the thin row and the band (section 5.17). Snooze and dismiss write to the host API for a host thread. For a Mac thread they wait on the wire (gap) |
+| Needs you sidebar | The ⋯ menu and the right-click menu: rename, copy a link, snooze, dismiss | Kept on both the thin row and the band, for both kinds of thread (section 5.17). For a host thread, snooze and dismiss write to the host API. For a Mac thread, snooze is a state of the shared core, and dismiss archives the thread |
 | Needs you sidebar | Generated titles and repository marks | Kept. The title comes from the summary. The mark is drawn from the repository of the place |
 
 Each route of `web/src/router.tsx` today, and what the shell does with it:
@@ -442,10 +450,12 @@ The new routes are `/agents`, `/machines` and `/repositories`, one for each Work
 - **View.** Hide the sidebar (⌘B), Full list (⌘⇧L), Needs you (⌘⌥A), Reload (only in a dev build), Toggle developer tools (only in a dev build), Actual size, Zoom in, Zoom out.
 - **Go.** Next thread, Previous thread, the five Workspace screens.
 - **Window** and **Help**, with the standard roles. Help opens the key list.
-- **A row menu** (⋯ and right-click on a row or a band): Open, Rename, Copy link, Archive (`thread.update` with `archived`), Delete (`thread.delete`, after a confirm dialog). Snooze and Dismiss as section 5.15 says.
+- **A row menu** (⋯ and right-click on a row or a band): Open, Rename, Copy link, Snooze, Dismiss, Archive (`thread.update` with `archived`), Delete (`thread.delete`, after a confirm dialog). The menu is the same on both kinds of thread.
+- **Snooze.** The choices are "For 1h", "Until tomorrow" (09:00) and "Until Monday" (09:00), as in the needs-you sidebar spec. A snoozed thread leaves the needs-you set until its time ends, or until a new turn starts in it. A snoozed row has the item "Wake now". For a host thread, snooze writes to the host API (`/api/threads/:chain/snooze`). For a Mac thread, snooze is a state of the shared core that the app stores, as the local seen mark is: one mark for each device, behind the same storage port. The wire has no snooze, and the protocol spec leaves it to the screens (its section 10).
+- **Dismiss.** For a host thread, it writes to the host API (`/api/threads/:chain/settle`). For a Mac thread, it archives the thread: `thread.update` with `archived`, the same command as Archive.
 - **The Archived view.** The palette entry "Archived threads" opens the list of archived threads. Its row menu has Unarchive (`thread.update` with `archived` off) in place of Archive. Esc goes back to the list.
 - **The Dock menu.** New thread, and the threads that need you, at most 5.
-- **The menu bar item.** It shows when "Show the app in" is Menu bar or Both (section 5.14). The main process draws it with a `Tray`. Its title is the needs-you count, with no title at 0. Its menu holds what the Dock menu holds: New thread and the threads that need you, at most 5. Then "Show the window" and "Quit". A click on a thread opens the window on it. ChatGPT offers the Dock, the menu bar, or both (section 2).
+- **The menu bar item.** It shows when "Show the app in" is Menu bar or Both (section 5.14). The main process draws it with a `Tray`. A `Tray` needs an image (section 2), so the bundle holds a template image for it. The icon stays in view at a count of 0. Its title is the needs-you count, with no title at 0. Its menu holds what the Dock menu holds: New thread and the threads that need you, at most 5. Then "Show the window" and "Quit". A click on a thread opens the window on it. ChatGPT offers the Dock, the menu bar, or both (section 2).
 
 With "Show the app in" at Menu bar, the main process sets the policy `accessory`. Then the app has no Dock icon and no menu bar of its own (section 2). The keys of section 5.16 still work, because the web key table handles them in the window. Not verified: that the Edit keys (⌘C, ⌘V) and ⌘Q work in the window with no menu bar. Issue 16 proves it, or names the fix.
 
@@ -482,6 +492,7 @@ The shell uses the Graphite tokens of the base page of the owner's mocks. The se
 | `--fg` | `oklch(0.145 0 0)` | `oklch(0.985 0 0)` |
 | `--border` | `oklch(0.922 0 0)` | white at 10% |
 | `--sidebar` | `oklch(0.985 0 0)` | `oklch(0.17 0 0)` |
+| `--sidebar-accent` (the selected thin row) | `oklch(0.948 0 0)` | `oklch(0.25 0 0)` |
 | `--live` (working) | `oklch(0.5 0.15 255)` | `oklch(0.8 0.11 250)` |
 | `--attn` (needs you) | `oklch(0.52 0.11 80)` | `oklch(0.87 0.13 92)` |
 | `--pass` | `oklch(0.56 0.12 155)` | `oklch(0.74 0.12 155)` |
@@ -510,8 +521,9 @@ Decision 0008 shares the protocol and the stream state with the later phone UI. 
 | The source list: each source, its base URL, its kind and version from `/v1/info`, its connection state. The host-thread source of the browser build (section 5.4) | The phone reads the hub as one source |
 | The joined thread list: the summaries of all sources, joined by id, the runner before the copy | The phone shows the same list |
 | The set of threads that need you, from `ownerOf`, its count, and the filter | The phone shows the same count, and push opens the same view. The phone home list uses the same rule (thread screens spec, section 5.12) |
-| The tail streams of the threads that need you, at most 5 (section 5.10) | The phone answers a card in place too |
+| The tail streams of the threads in the state `waiting`, at most 5 (section 5.10) | The phone answers a card in place too |
 | The seen mark: the larger of the two sources, and "new" from it. Until the seen path exists, a local mark for each device | The phone and the Mac must agree on what is new |
+| The snooze of a Mac thread: a local mark for each device, behind the storage port of the seen mark (section 5.17) | The needs-you set of the phone leaves out a snoozed thread by the same rule |
 | The band model: the label with its age (part 1) and the lines of part 2. Part 3 is `ownerOf` of the thread screens spec | The phone shows the same parts in a narrow form |
 | The search over the summaries | The phone has the same search |
 | The settings of the app that are not about one device: where a new thread runs, and for each repository where its new threads run and its default mode | The same choices on the phone |
@@ -537,12 +549,12 @@ Each part maps to a wire path or event, a runner call, the host API of today, or
 | Thin row line 1: place, agent, status | The runner and the place, the provider and model, the state name, the time of the last entry (wire). "Question 4m": gap |
 | Thin row line 2: title, child count | The title, and the count of summaries whose parent is this thread (wire) |
 | Archived and ended threads leave the list | The archived mark and the state name `ended` (wire) |
-| Top line: open, new, need you, working | Open: not archived and not `ended`. Need you: the needs-you count. Working: the state name `running`. New: the last `seq` against the seen mark (gap: the summary has no seen mark) |
+| Count line of the full list: open, new, need you, working | Open: not archived and not `ended`. Need you: the needs-you count. Working: the state name `running`. New: the last `seq` against the seen mark (gap: the summary has no seen mark) |
 | Part 1: label | The state name, through the table of section 5.9 (wire). Its age: the time the state began (gap). Fallback: the time of the last entry. "Fixing", "Ready", "Merged", "Denied": gap |
 | Part 1: latest event | Gap. Fallback: the title on 2 lines |
 | Part 2: work produced | Gap. Fallback: the part is empty. "No changes yet" is not shown |
 | Part 3: owner, label, text | `ownerOf` (thread screens spec) from the summary and, for a thread that needs you, the open approval (wire) |
-| Part 3: Approve and Deny | `GET /v1/threads/:thread/events?tail=0`, opened for each thread that needs you, at most 5 (section 5.10). The tail read is a gap until protocol question 7.3. Fallback: a read with no cursor. The answer: `POST /v1/threads/:thread/commands` with `approval.answer` (wire) |
+| Part 3: Approve and Deny | `GET /v1/threads/:thread/events?tail=0`, opened for each thread in the state `waiting`, at most 5 (section 5.10). The tail read is a gap until protocol question 7.3. Fallback: a read with no cursor. The answer: `POST /v1/threads/:thread/commands` with `approval.answer` (wire) |
 | Part 3: "Ask to fix" on a failed turn | `message.send` (wire) |
 | Part 3: a question and its buttons | Gap |
 | Part 3: "Agent fixing", "Ready for you", "Waiting for CI", "Merge #n", "Merge when green", "Ask to fix #n" | Gap |
@@ -550,7 +562,7 @@ Each part maps to a wire path or event, a runner call, the host API of today, or
 | Seen: a row is no longer new | `PUT /v1/threads/:thread/seen` when the thread opens. A gap until protocol question 7.5. Fallback: a local mark for each device, and no seen write |
 | Search | The summaries in the shared core (local). Log text: gap |
 | Row menu: rename, archive, unarchive, delete | `thread.update`, `thread.delete` (wire) |
-| Row menu: snooze, dismiss | Host API for a host thread. Gap for a Mac thread |
+| Row menu: snooze, dismiss | Host API for a host thread. For a Mac thread: snooze is a state of the shared core (local), and dismiss is `thread.update` with `archived` (wire) |
 | Archived view | The summaries with the archived mark (wire). Whether `GET /v1/threads` lists them: gap |
 | Runner states | The socket state in the main process (local), `GET /v1/info` (wire), `getLoginItemSettings` (local) |
 | Weekly quota | `GET /api/usage` of the host (host API). The Mac account: gap |
@@ -559,7 +571,7 @@ Each part maps to a wire path or event, a runner call, the host API of today, or
 | Machines: other Macs, CPU, memory, disk | Gap. Host card: `/api/machine` (host API) |
 | Repositories: open count | The summaries (wire). Image: host API |
 | Settings: keep-awake, resume a cut turn | The settings path of the runner: gap (section 5.14) |
-| Settings: where new threads run, default mode of a repository | The shared core settings (local), sent with `thread.create` (wire). The list of modes: gap |
+| Settings: where new threads run, default mode of a repository | The shared core settings (local), sent with `thread.create` (wire). The list of modes of a driver: gap. Fallback: the fixed provider list of the thread screens (its issue 06) |
 | Settings: theme, notifications on this Mac, open at login, shortcut, show the app in | Local |
 | Notifications | The summary stream (wire), shown by the main process (local) |
 | Links into a thread | The main process (local). The scheme waits on the name task |
@@ -568,7 +580,7 @@ Each part maps to a wire path or event, a runner call, the host API of today, or
 
 ### 5.24 The gaps
 
-The wire is frozen. Each gap below is not in the protocol or the runner spec. Each has a fallback, so the UI build does not wait. The UI build draws each gap part with a fake source in tests, so its layout is real.
+The wire is frozen. Each gap below is not in the protocol or the runner spec. Each has a fallback, so the UI build does not wait. The UI build draws each gap part in tests with one fake source: the fake source of the thread screens (its issues 01 and 05), with each gap field below in its fixture summaries. So its layout is real, and one fake serves both specs.
 
 | Gap | Parts | Fallback in the first build | Where it could come from |
 |---|---|---|---|
@@ -587,10 +599,9 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | The quota of the Mac account | Quota bar, Usage | The host week only | A Mac quota event, through the drivers spec. Today `rate_limit.sample` is a host event |
 | The list of runners on the hub, and the numbers of a Mac | Machines | This Mac and Host only | The spec of the hub copy |
 | A search of log text | Search | Titles, repositories, branches, agents only | A path of a source, through the protocol spec |
-| Snooze and dismiss for a Mac thread | Row menu | Hidden for a Mac thread | The protocol spec |
 | Whether `GET /v1/threads` lists archived threads | The Archived view | The archived threads that the list gives, and the threads archived in this session | The protocol spec |
 | A settings path on the runner: keep-awake, resume a cut turn and its override for each repository | Settings | The screens show, and their switches are off and read "Needs a newer runner" | The protocol spec must add the path (the owner's answers of 2026-12-20) |
-| The list of modes of a driver | The default mode of a repository | Only "The default of the provider". The app sends no mode | The drivers spec, through the protocol spec |
+| The list of modes of a driver | The default mode of a repository | Only the fixed provider list of the thread screens (its issue 06). The app sends the provider's default mode by name | The drivers spec, through the protocol spec |
 | The name of the link scheme | Links | A placeholder constant | The task of the final name (decision 0014, item 7) |
 
 ## 6. Decisions
@@ -602,7 +613,7 @@ The owner decided items 1 and 2 on 2026-12-20, for this build. The runner spec r
 
 Items 3 to 12 are each a reversible pick of this draft under the product rule. The owner may change each one.
 
-3. **The bridge is a path of the app origin with an origin check, not IPC and not a second scheme.** It keeps one client code and a base URL for each source (protocol section 5.11), and the fetch stream works as it is. A second scheme is another origin, which needs `corsEnabled`, CORS headers and an answer to each preflight (section 5.3). The IPC bridge is the fallback. No product data. This is a security choice. The origin check, the `Sec-Fetch-Dest` check, the `sandbox` header and the navigation lock make it hold.
+3. **The bridge is a path of the app origin with an origin check, not IPC and not a second scheme.** It keeps one client code and a base URL for each source (protocol section 5.11). The fetch stream works as it is. A second scheme is another origin, which needs `corsEnabled`, CORS headers and an answer to each preflight (section 5.3). The IPC bridge is the fallback. No product data. This is a security choice. The origin check, the `Sec-Fetch-Dest` check, the `sandbox` header and the navigation lock make it hold.
 4. **The web UI loads from inside the app, not from the hub.** The app must work with no hub (decision 0007, item 7).
 5. **The app registers the runner at first start, through `SMAppService`.** The three products found (Docker Desktop, Tailscale, Ollama) each install their service from the app and show an approval of macOS.
 6. **The window does not open at login.** ChatGPT and Docker Desktop have it off by default. Ollama is the exception.
@@ -618,7 +629,7 @@ Items 3 to 12 are each a reversible pick of this draft under the product rule. T
 The owner answered all five questions on 2026-12-20. The source is the owner's answers of 2026-12-20. The spec is written with each answer in place.
 
 1. **Where the runner settings live: a settings path on the runner.** The protocol spec adds the path. Until it does, the path is a gap (section 5.24), and the screens read "Needs a newer runner". The phone can read a path through the hub. A file in the data folder would work only on the Mac and only from the shell. T3 Code keeps the same two settings in its settings contract (runner spec section 2). The default mode of a repository is not part of this answer: the app stores it and sends it with `thread.create` (section 5.14).
-2. **Which events alert on the Mac by default: "needs you", plus a turn end while the app is in the background.** Codex offers the background choice for a turn end and keeps approvals on their own switch. ChatGPT alerts when a reply ends in the background (section 2).
+2. **Which events alert on the Mac by default: "needs you", plus a turn end while the app is in the background.** Codex offers the background choice for a turn end. It keeps approvals on their own switch. ChatGPT alerts when a reply ends in the background (section 2).
 3. **The global shortcut: off, with a key picker in Settings.** Claude and ChatGPT both use Option+Space, so a default would clash. Electron fails with no sign when another app holds a key. The picker shows "This key is in use by another app." (section 5.14).
 4. **The Workspace layout: a section sidebar of the five screens.** It is the default of the owner's mocks, and the open count stays in view (section 5.12).
 5. **The menu bar icon: a setting "Show the app in", with Dock, Menu bar and Both.** The default is Dock. The menu bar item shows the needs-you count and the threads that need you, as the Dock menu does. ChatGPT offers this setting (section 2). Sections 5.14 and 5.17 hold it, and issue 16 builds it.
@@ -633,30 +644,31 @@ No time is given: no measured base exists for one.
 | [02](issues/02-runner-bridge.md) | The bridge: `app://app/runner/` to the socket, the origin and `Sec-Fetch-Dest` checks, the `sandbox` header, the stream with no buffer, the close on cancel | 01 |
 | [03](issues/03-runner-states.md) | The runner states and the banners | 02, 04, 05 |
 | [04](issues/04-shared-thread-list.md) | The shared core: the source list with the host-thread source, the joined list, the needs-you set from `ownerOf`, the band model, the search | The thread screens issue 04 |
-| [05](issues/05-thin-sidebar.md) | The thin sidebar on the runner list, the browser build on the host list, the routes | 04 |
-| [06](issues/06-full-list.md) | The full list: the grow in 280ms, the bands, the three parts, the keyboard mark | 05, the thread screens issue 04 |
-| [07](issues/07-needs-you-filter.md) | The "Needs you" filter, the tail streams with their cap, the answer of an approval in place | 02, 05, 06, the thread screens issue 04 |
-| [08](issues/08-palette.md) | The palette and the search | 04, 05 |
+| [05](issues/05-thin-sidebar.md) | The thin sidebar on the runner list, the browser build on the host list, the routes | 04, the thread screens issues 01 and 05 (the fake source) |
+| [06](issues/06-full-list.md) | The full list: the grow in 280ms, the bands, the three parts, the count line, the keyboard mark | 05, the thread screens issues 04 and 05 |
+| [07](issues/07-needs-you-filter.md) | The "Needs you" filter, the tail streams with their cap, the answer of an approval in place | 02, 05, 06, the thread screens issues 04 and 05 |
+| [08](issues/08-palette.md) | The palette and the search | 04, 05, the thread screens issue 05 |
 | [09](issues/09-workspace.md) | The Workspace row, the quota, the section sidebar and the five screens | 05, 06 |
-| [10](issues/10-settings.md) | The settings screens, with the runner group behind a port and a fake | 09, 11 |
-| [11](issues/11-keys-and-menus.md) | The keyboard map, the app menu, the row menu, the Archived view, the Dock menu | 02, 05, 06 |
+| [10](issues/10-settings.md) | The settings screens, with the runner group behind a port and a fake | 09, 11, 12, the thread screens issue 06 |
+| [11](issues/11-keys-and-menus.md) | The keyboard map, the app menu, the row menu with the snooze, the Archived view, the Dock menu | 02, 05, 06, 08, 12 |
 | [12](issues/12-notifications.md) | The alerts and the Dock badge | 02, 04 |
 | [13](issues/13-thread-links.md) | Links into a thread, with the scheme in one constant | 01, 12, 14 |
 | [14](issues/14-local-package-and-update-row.md) | The dev command, the unsigned package, the "Restart to update" row | 01, 05 |
 | [15](issues/15-runner-login-item.md) | The bundled runner, its install outside the bundle, and the launchd agent through `SMAppService` | 03, 14 |
 | [16](issues/16-menu-bar-item.md) | The setting "Show the app in" and the menu bar item | 10, 11, 12 |
 
-The thread screens issue `04-owner-label.md` has no dependency. It runs in wave 1 beside issue 01.
+Four issues of the thread screens sit in these waves. Its issues 01 (the fake source) and 04 (the owner label) have no dependency, and run in wave 1 beside issue 01. Its issue 05 adds the list paths to the fake source. It needs issue 04 of this spec, so it runs in wave 3. Its issue 06 holds the fixed provider list of modes, and runs in wave 3 too. It reads the settings of issue 10 through a port, with a fake until issue 10 lands.
 
 | Wave | Issues |
 |---|---|
-| 1 | 01. The thread screens issue 04 (the owner label) runs beside it |
+| 1 | 01. The thread screens issues 01 and 04 run beside it |
 | 2 | 02, 04 |
-| 3 | 05, 12 |
-| 4 | 03, 06, 08, 14 |
-| 5 | 07, 09, 11, 13, 15 |
-| 6 | 10 |
-| 7 | 16 |
+| 3 | 12. The thread screens issues 05 and 06 run beside it |
+| 4 | 05 |
+| 5 | 03, 06, 08, 14 |
+| 6 | 07, 09, 11, 13, 15 |
+| 7 | 10 |
+| 8 | 16 |
 
 These parts wait:
 

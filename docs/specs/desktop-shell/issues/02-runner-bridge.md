@@ -13,7 +13,7 @@ Wave 2. Spec: [the desktop shell](../spec.md), section 5.3. Runner: [section 5.7
 7. The main process denies each `will-navigate` and each `will-frame-navigate` to a URL under `app://app/runner/`, in any frame.
 8. The path of the socket is one constant of the shell, in the data folder of the runner (runner spec section 5.7). A test passes another path.
 9. The web UI reads the runner at the base URL `app://app/runner`, through the same client code as the hub. Its stream reader is the fetch reader of `chat/client/session-stream.ts`.
-10. Agent HTML renders only in a sandboxed `iframe` without `allow-same-origin`. A small component in `web/` does this, and each screen that shows agent HTML uses it.
+10. Agent HTML renders only in a sandboxed `iframe` without `allow-same-origin`. A small component in `web/` does this, and each screen that shows agent HTML uses it. The component fetches the HTML through the bridge, and passes it to the frame as `srcdoc`. It never sets `src` to a runner URL, because the bridge and the navigation lock refuse that load.
 11. A fake runner for tests: a small HTTP server on a temporary Unix socket of mode `0600`. It serves `GET /v1/info`, `GET /v1/threads`, `GET /v1/threads/events` (SSE that writes one frame each 100ms), `POST /v1/threads/:thread/commands`, and `GET /v1/attachments/:id`, which serves an HTML page for the tests. It logs each request and each closed connection.
 12. If the pinned Electron does not give `initiatorOrigin`, build the fallback of section 5.3 (an IPC bridge with a `MessagePort` for each stream and a check of `event.senderFrame.origin`) and say so in the pull request.
 
@@ -30,7 +30,7 @@ The runner listens only on a socket that the window cannot open. The origin chec
 - A markdown link in the window to `app://app/runner/v1/attachments/<id>` of an HTML attachment opens nothing when clicked. The window stays on its page, and no script of the attachment runs.
 - `location.href = 'app://app/runner/v1/attachments/<id>'` in the window leaves the window on its page.
 - A fetch of an attachment from the page carries `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`.
-- The agent HTML component renders a page whose script reads `document.domain` and posts it up. The value is empty, and the page cannot call the bridge.
+- The agent HTML component fetches an HTML attachment of the fake runner and renders it through `srcdoc`. Its script reads `document.domain` and posts it up. The value is empty, and the page cannot call the bridge. The frame has no `src` attribute.
 - The SSE frames of the fake runner reach the window each 100ms, not in one batch at the end. The test reads the time of each frame.
 - A test aborts a fetch of the stream. The fake runner logs the closed connection within 1s.
 - `bun preflight` passes.

@@ -1,6 +1,6 @@
 # Links into a thread
 
-Wave 5. Spec: [the desktop shell](../spec.md), section 5.19.
+Wave 6. Spec: [the desktop shell](../spec.md), section 5.19.
 
 ## What
 
