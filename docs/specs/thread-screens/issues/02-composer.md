@@ -6,7 +6,7 @@ Wave 2. Spec: [the screens of a thread](../spec.md), sections 5.6 and 5.14.
 
 1. The composer of the thread view: the field, the plus button, the mode pick, the model pick and the send button, in one row under the field. Reuse `web/src/components/chat/composer.tsx` and `composer-queue.tsx`. Do not fork them.
 2. Send: `message.send` with a draft id that the app makes. The message shows as pending until the stream gives it back, as a `user.message` with its draft id or in `queued`.
-3. While a turn runs, the composer follows `can.send`: the queue (`queue`), steer (`steer`), and "Send now" (`interrupt`). The queue list sits above the field, each message with a remove button that sends `queue.remove`.
+3. While a turn runs, the composer follows `can.send`: the queue (`queue`), steer (`steer`), send off (`none`), and "Send now" (`interrupt`). With `none` and `interrupt` true, only "Send now" shows. The queue list sits above the field, each message with a remove button that sends `queue.remove`. The runner gives `whileBusy: "queue"` and `interrupt: true`, so a runner thread queues and does not steer. Its "Send now" writes `run.cancel` and then the `user.message` of the interrupt, with no `queuedId`, in one write. It writes no `steer.now` (spec section 2.1). The old turn keeps its fold, and no "You stopped this turn." line shows (section 5.3).
 4. The stop button replaces send while the field is empty. It sends `turn.cancel` with the id of the turn.
 5. On the desktop, the plus button shows only when `can.attachments` is set. It checks the kinds and the size limit, and it sends the file with `POST /v1/attachments`.
 6. The mode pick reads the option `permissionMode` of the `session` frame. The model pick reads the option `model`. A change sends `option.set` with that id. Each pick shows the `value` of its option in the latest `session` frame, so a change shows only when the stream gives it back. Do not read `thread.update` for the picks.
@@ -31,6 +31,7 @@ The composer is how the owner acts on a thread. Each action is a command of the 
 1. "a message sent while the turn runs is lost" (a browser test: send, queue, remove, cancel. Score it in the pull request)
 2. "the mode pick shows the new mode before the runner took it" (a unit test of the pick state)
 3. "a retry of a refused message is refused again" (a unit test: the retry has a new command id)
+4. "send now shows you stopped this turn" (a unit test of the turn view model: it plays a `run.cancel` and then the `user.message` of the interrupt, and checks that no stop line shows)
 
 ## Dependencies
 
