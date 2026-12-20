@@ -176,7 +176,14 @@ import {
   isStepRetry,
 } from "./chain"
 import { runCheckOf } from "./check"
-import { causeOfContinue, continuePrompt, isContinue } from "./continue"
+import {
+  causeOfContinue,
+  continuePrompt,
+  continueResumeFailedMessage,
+  describeStateCheck,
+  isContinue,
+  stateCheckOf,
+} from "./continue"
 import {
   credentialApproval,
   credentialHoldCause,
@@ -869,6 +876,12 @@ type StreamState = {
    * shows it as its reason, as the model often says there why it stopped.
    */
   lastText: string | null
+  /**
+   * The session that this stream forks, or null when it starts a new
+   * session or resumes its own. A continue forks only at its first stream:
+   * a later resume of it (after a pause) goes on from its own session.
+   */
+  forkOf: string | null
   budget: BudgetStream | null
   /** The approval view of each call that the decider deferred, by call id. */
   views: ReadonlyMap<string, ApprovalView>
@@ -2110,6 +2123,31 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             return
           }
         }
+        // A continued attempt whose fork failed before its first own step:
+        // the session did not resume (retry from a workspace spec 3.3). The
+        // reused steps never reach the stream, so none of them counts. Only
+        // a failure of the child counts: an error result, or a child that
+        // exited before its system:init (the session is still the one it
+        // forks). A start failure is the service's, so it keeps its own
+        // message: a wrong "retry fresh" throws away the kept workspace.
+        if (
+          isContinue(run) &&
+          stream.forkOf !== null &&
+          stream.lastStep === null &&
+          // A result with an API error status is a model API fault (an
+          // older CLI ends a 429 or 529 so): the session did resume.
+          ((failure.kind === "result" && (failure.status ?? null) === null) ||
+            (failure.kind === "process" &&
+              (outcome.sessionId === null ||
+                outcome.sessionId === stream.forkOf)))
+        ) {
+          await fail(run, continueResumeFailedMessage(run), null, {
+            kind: failure.kind,
+            detail: [failure.message, detail].filter(Boolean).join("\n\n"),
+            facts: runFailureFacts(failure),
+          })
+          return
+        }
         // moveRun gives the failure message as the sentence of the run.
         await fail(
           run,
@@ -2595,7 +2633,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       const resume = isResume ? await resumeOf(run) : forkOf(run)
       if (typeof resume === "string") {
-        await fail(run, `The run could not resume: ${resume}`, null)
+        // A continued ticket attempt says which attempt to retry fresh
+        // (retry from a workspace spec 3.3), and keeps the reason as detail.
+        if (!isResume && isContinue(run)) {
+          await fail(run, continueResumeFailedMessage(run), null, {
+            kind: "start",
+            detail: resume,
+          })
+        } else {
+          await fail(run, `The run could not resume: ${resume}`, null)
+        }
         return null
       }
       return { run, entry, resume, usageBase }
@@ -2807,7 +2854,18 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // and its row names them. A new volume has none, and a session that
       // `claude` made on the host is not there, so that session cannot go on.
       if (container !== undefined && resume !== null && kept === null) {
-        await fail(run, sandboxSessionLostMessage, null, { kind: "start" })
+        // A paused continue resumes its own session, so only its fork says
+        // which attempt to retry fresh.
+        const forked = resume.forkSession === true && isContinue(run)
+        await fail(
+          run,
+          forked ? continueResumeFailedMessage(run) : sandboxSessionLostMessage,
+          null,
+          {
+            kind: "start",
+            ...(forked ? { detail: sandboxSessionLostMessage } : {}),
+          },
+        )
         return
       }
       // The skills of the agent project go into the skill folder of the run
@@ -2977,6 +3035,42 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, early, null)
         return
       }
+      // The state check of a continue (retry from a workspace spec 3.3),
+      // before the first model call: a memory kill can leave a stale git
+      // lock. A check that fails goes to the log, and the run goes on: the
+      // first message tells the model to check `git status` itself.
+      if (
+        sandbox !== undefined &&
+        resume?.forkSession === true &&
+        isContinue(run)
+      ) {
+        const checked = await stateCheckOf(
+          sandbox,
+          resume.sessionId,
+          scope.signal,
+        ).catch((error: unknown) => {
+          // A pause or a limit aborts the check, and a stop kills its
+          // command: neither is a failure of the check.
+          if (!scope.signal.aborted && !stopRequested.has(runId)) {
+            log(
+              `The state check of the run ${runId} failed: ${describeError(error)}`,
+            )
+          }
+          return null
+        })
+        if (checked !== null) {
+          log(
+            `The state check of the run ${runId}: ${describeStateCheck(checked)}`,
+          )
+        }
+        if (suspending) return
+        // A limit that passed while the check ran.
+        const late = breached.get(runId)
+        if (late !== undefined) {
+          await fail(run, late, null)
+          return
+        }
+      }
       // The slash rule (interactive session spec 5.4). The list of the run
       // is known after the open. A first message that `claude` must not run
       // as a command is stored as text before the first query.
@@ -3044,6 +3138,7 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         lastStep: null,
         subagentSteps: new Set(),
         lastText: null,
+        forkOf: resume?.forkSession === true ? resume.sessionId : null,
         budget,
         views,
         proxied,

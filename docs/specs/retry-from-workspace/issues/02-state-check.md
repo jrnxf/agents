@@ -31,3 +31,9 @@ Each test carries its bug name:
 ## Dependencies
 
 [The continue](01-continue-retry.md).
+
+## State of the build
+
+- Parts 1 and 3 are built. The check runs before the first model call of each continue. A failed check goes to the service log, and the run goes on.
+- Part 2 waits on a decision. No service line type of the chat protocol fits a workspace state, so the transcript line needs a new event type in `chat/protocol/events.ts` and a row in the web transcript. Until then, the result goes to the service log as one line.
+- Part 4 waits on a live `claude`: it needs a real `claude` and a session file with a cut last line.
