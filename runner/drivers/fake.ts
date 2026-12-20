@@ -1,0 +1,203 @@
+// A driver that plays a script of events instead of an agent (runner issue
+// 03), for the tests of the runner. It keeps the same contract as the Claude
+// driver (./contract.ts), so a test of the thread host on the fake holds for
+// the real driver.
+//
+// Each turn plays the steps that the script gives for it, one step for each
+// task of the event loop, so a test can act between two steps. A `hold` step
+// stands still until `release()` or a stop. A stop during an `approval` step
+// stops the wait, as the Claude driver denies the call on a stop. A draft
+// with attachments rejects, as in the Claude driver, so a thread host test
+// on the fake sees what the real driver does with one.
+
+import type {
+  DeltaEvent,
+  Draft,
+  ResultEvent,
+  StoredEventBody,
+} from "@jrnxf/agents/chat/protocol"
+
+import type {
+  ApprovalAsk,
+  DriverData,
+  DriverModes,
+  DriverSink,
+  Driver,
+} from "../queue/types"
+
+function noAttachments(message: Draft) {
+  if ((message.attachments?.length ?? 0) > 0) {
+    throw new Error(
+      "The driver sends no attachments yet (thread protocol 5.9).",
+    )
+  }
+}
+
+export type FakeStep =
+  | { kind: "event"; event: StoredEventBody }
+  | { kind: "live"; delta: DeltaEvent }
+  | { kind: "saved"; data: DriverData }
+  | { kind: "process"; pid: number }
+  /** Asks the sink, and waits for the answer, the close or a stop. */
+  | { kind: "approval"; request: ApprovalAsk }
+  /** Stands still until `release()` or a stop. */
+  | { kind: "hold" }
+
+/** What one turn plays, and the result that ends it when nothing stops it. */
+export type FakeTurn = { steps: FakeStep[]; result: ResultEvent }
+
+/** What a driver request asked for, in the order of the calls. */
+export type FakeRequest =
+  | { kind: "start"; turn: string; message: Draft }
+  | { kind: "resume"; turn: string; data: DriverData; note: string }
+  | { kind: "steer"; turn: string; message: Draft }
+  | { kind: "stop"; turn: string }
+
+export type FakeDriver = Driver & {
+  /** Each request that the driver took. A rejected request is not here. */
+  readonly requests: FakeRequest[]
+  /** Lets the turn that stands still at a `hold` step go on. */
+  release(): void
+  /** Resolves when the turn stands still at a `hold` step. */
+  held(): Promise<void>
+}
+
+/** The result of a turn that a stop ended. */
+export const stoppedResult: ResultEvent = {
+  type: "result",
+  status: "error",
+  subtype: "error_during_execution",
+  stopReason: null,
+  terminalReason: "aborted_streaming",
+  totalCostUsd: null,
+  costIsEstimate: true,
+  usage: {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    thinkingTokens: 0,
+  },
+  text: null,
+  structuredOutput: null,
+  errors: [],
+}
+
+export const fakeModes: DriverModes = {
+  modes: ["ask", "allow"],
+  default: "ask",
+}
+
+type Playing = {
+  id: string
+  stopped: boolean
+  wake: (() => void) | null
+  /** Ends the wait of an `approval` step. */
+  cancelAsk: (() => void) | null
+}
+
+const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+export function makeFakeDriver(options: {
+  sink: DriverSink
+  /** The steps of each turn. `text` is the message, or the note of a resume. */
+  script: (request: {
+    turn: string
+    kind: "start" | "resume"
+    text: string
+  }) => FakeTurn
+  modes?: DriverModes
+}): FakeDriver {
+  const { sink } = options
+  const requests: FakeRequest[] = []
+  let live: Playing | null = null
+  let holding: Playing | null = null
+  let heldWaiters: (() => void)[] = []
+
+  async function play(turn: Playing, script: FakeTurn) {
+    for (const step of script.steps) {
+      await nextTask()
+      if (turn.stopped) break
+      switch (step.kind) {
+        case "event":
+          sink.event(turn.id, step.event)
+          break
+        case "live":
+          sink.live(turn.id, step.delta)
+          break
+        case "saved":
+          sink.saved(step.data)
+          break
+        case "process":
+          sink.process(step.pid)
+          break
+        case "approval":
+          await Promise.race([
+            sink.approval(turn.id, step.request).catch(() => undefined),
+            new Promise<void>((resolve) => {
+              turn.cancelAsk = resolve
+            }),
+          ])
+          turn.cancelAsk = null
+          break
+        case "hold":
+          await new Promise<void>((resolve) => {
+            turn.wake = resolve
+            holding = turn
+            for (const waiter of heldWaiters) waiter()
+            heldWaiters = []
+          })
+          holding = null
+          break
+      }
+    }
+    await nextTask()
+    if (live === turn) live = null
+    sink.ended(turn.id, {
+      result: turn.stopped ? stoppedResult : script.result,
+    })
+  }
+
+  function begin(id: string, kind: "start" | "resume", text: string) {
+    if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
+    // The script first: a script that throws leaves no turn behind.
+    const script = options.script({ turn: id, kind, text })
+    const turn: Playing = { id, stopped: false, wake: null, cancelAsk: null }
+    live = turn
+    void play(turn, script)
+  }
+
+  return {
+    modes: options.modes ?? fakeModes,
+    requests,
+    async start(turn, message) {
+      noAttachments(message)
+      begin(turn, "start", message.text)
+      requests.push({ kind: "start", turn, message })
+    },
+    async resume(turn, data, note) {
+      begin(turn, "resume", note)
+      requests.push({ kind: "resume", turn, data, note })
+    },
+    async steer(turn, message) {
+      noAttachments(message)
+      if (live?.id !== turn) throw new Error(`The turn ${turn} does not run.`)
+      requests.push({ kind: "steer", turn, message })
+    },
+    async stop(turn) {
+      if (live?.id !== turn) return
+      requests.push({ kind: "stop", turn })
+      live.stopped = true
+      live.wake?.()
+      live.cancelAsk?.()
+      live = null
+    },
+    release() {
+      holding?.wake?.()
+    },
+    held() {
+      if (holding !== null) return Promise.resolve()
+      return new Promise<void>((resolve) => heldWaiters.push(resolve))
+    },
+  }
+}

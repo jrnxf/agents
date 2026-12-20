@@ -19,6 +19,7 @@ function fakeDriver() {
   let held: Promise<void> | null = null
   let failNext = false
   const driver: Driver = {
+    modes: { modes: ["ask"], default: "ask" },
     start: async (turn, message) => {
       if (failNext) {
         failNext = false
@@ -34,6 +35,10 @@ function fakeDriver() {
     },
     stop: async (turn) => {
       calls.push({ kind: "stop", turn })
+    },
+    // The queue calls no resume until the thread host issue.
+    resume: async () => {
+      throw new Error("The queue calls no resume yet.")
     },
   }
   return {

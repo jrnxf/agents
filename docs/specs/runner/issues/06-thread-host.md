@@ -22,6 +22,8 @@ Wave 3. Spec: [the runner](../spec.md), sections 4 and 5.4. Protocol: [thread pr
    - `approval` of the sink: append an `approval` event with an id and the state `pending`.
    - `process` of the sink: read the start time of that process (`proc_pidinfo`, or `ps -o lstart=`). Keep the process group id and the start time in the `driver` table.
    - After each change, the whole state goes to the readers (protocol section 5.3).
+   - The attachments of a draft reach the driver (protocol section 5.9). Until then both drivers reject a draft with attachments, and the thread host refuses a command with attachments before the queue sees it. A queued draft that the driver rejects stays at the head of the queue and jams the thread.
+   - Measure whether Claude Code ends its own background shells at exit. If it does not, kill the process group at the end of the turn, while the group can still exist.
 3. A runner core that opens the store and makes a thread host for each thread. It runs the restart rule on each one (spec rule 6). Each output is one write, as spec section 5.5 says:
    - Before any resume, read each process group id and start time in the `driver` table. End the group only when a process with that id runs and its start time matches. Wait until it is gone.
    - `end`: write only the `result`.

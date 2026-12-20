@@ -4,12 +4,16 @@
 //
 // The queue does no I/O. It talks to the agent only through the driver.
 import type {
+  ApprovalEvent,
   Command,
+  DeltaEvent,
   Draft,
   QueuedDraft,
   Receipt,
+  ResultEvent,
   RunCancelEvent,
   SteerEvent,
+  StoredEventBody,
   UserMessageEvent,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -32,12 +36,73 @@ export type QueueCommand = Extract<
  * its entry, so the state matches the agent.
  */
 export type Driver = {
+  /** The permission modes of the provider (runner spec 5.3). */
+  readonly modes: DriverModes
   /** Start a turn with a message. */
   start(turn: string, message: Draft): Promise<void>
+  /**
+   * Start a turn on the saved session of the thread, with a note to the
+   * agent as its prompt (runner spec 5.5). It resolves as `start` does.
+   */
+  resume(turn: string, data: DriverData, note: string): Promise<void>
   /** Send a message into the turn that runs. */
   steer(turn: string, message: Draft): Promise<void>
   /** Stop a turn. */
   stop(turn: string): Promise<void>
+}
+
+/**
+ * How a turn ended (runner spec 5.3). The thread host stages `result` as the
+ * last entry of the turn.
+ */
+export type TurnOutcome = { result: ResultEvent }
+
+/**
+ * A question about a tool call. The thread host adds the `id` and the state
+ * `pending`, and appends it as an `approval` event.
+ */
+export type ApprovalAsk = Omit<ApprovalEvent, "type" | "id" | "state">
+
+/** The answer of the owner, as an `approval.answer` command holds it. */
+export type ApprovalReply = {
+  answer: "approve" | "deny" | { option: string }
+  note?: string
+}
+
+/**
+ * What a driver gives back (runner spec 5.3). The thread host gives the sink
+ * to the driver when it makes the driver. A driver writes nothing itself
+ * (runner rule 4): each call goes into the serial lane of the thread.
+ */
+export type DriverSink = {
+  /** A stored event of the turn. It has no `seq`: the append gives one. */
+  event(turn: string, event: StoredEventBody): void
+  /** A delta of the turn. It never reaches the store. */
+  live(turn: string, delta: DeltaEvent): void
+  /**
+   * The end of the turn: the last call of the driver for that turn. A turn
+   * ends one time, also after a stop or a failure.
+   */
+  ended(turn: string, outcome: TurnOutcome): void
+  /**
+   * A question about a tool call. It resolves with the answer to the
+   * approval that the thread host made for it. It rejects when the approval
+   * closed with no answer, as at the end of the turn.
+   */
+  approval(turn: string, request: ApprovalAsk): Promise<ApprovalReply>
+  /** The data that the driver needs to resume the thread later. */
+  saved(data: DriverData): void
+  /** The process group id of the agent process that the driver started. */
+  process(pid: number): void
+}
+
+/** The saved data of a driver. Its shape belongs to each driver. */
+export type DriverData = { [key: string]: unknown }
+
+/** The permission modes of a provider, and the one it starts in. */
+export type DriverModes = {
+  modes: readonly string[]
+  default: string
 }
 
 /**
