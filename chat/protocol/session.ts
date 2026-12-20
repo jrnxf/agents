@@ -87,6 +87,9 @@ export type QueuedDraft = {
  * frame) that a turn took for this message. Leave it out for a message that
  * did not come from the queue. With it, the page tells a queued draft that a
  * turn took from one that was removed on another device.
+ *
+ * `command` is the id of the command that sent the message (thread protocol
+ * spec 5.2). A host run has none.
  */
 export type UserMessageEvent = {
   type: "user.message"
@@ -94,6 +97,7 @@ export type UserMessageEvent = {
   draftId?: string
   queuedId?: string
   attachments?: AttachmentRef[]
+  command?: string
 }
 
 /** The state of the session, as the `session` frame gives it. */

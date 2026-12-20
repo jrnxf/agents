@@ -346,6 +346,23 @@ export type ApprovalPullRequest = {
   number: number | null
 }
 
+/**
+ * How an option of an approval answers it (thread protocol spec 5.2). Codex
+ * and ACP both give such a list.
+ */
+export type ApprovalOptionKind =
+  | "allow_once"
+  | "allow_always"
+  | "reject_once"
+  | "reject_always"
+
+/** One answer that an approval offers. `approval.answer` names it by `id`. */
+export type ApprovalOption = {
+  id: string
+  label: string
+  kind: ApprovalOptionKind
+}
+
 /** The size of the changes of a card. */
 export type ChangeSummary = { files: number; added: number; removed: number }
 
@@ -399,6 +416,11 @@ export type ApprovalEvent = {
   /** The calls of the turn that this one answer covers. */
   calls: number
   state: "pending"
+  /**
+   * The answers that the approval offers. With no list, the two answers of
+   * today (approve and deny) stand.
+   */
+  options?: ApprovalOption[]
 }
 
 /** An approval got an answer, or the end of its run marked it. */
