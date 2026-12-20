@@ -4,8 +4,10 @@ import {
   checkRepeat,
   type Command,
   commandSchema,
+  decide,
   type KeptCommand,
-  refuseForState,
+  refuseUnknownCommand,
+  type ThreadView,
 } from "./commands"
 
 const thread = "6f1c2b8e-3a4d-4e5f-8a9b-0c1d2e3f4a5b"
@@ -47,6 +49,26 @@ test("the same command sent two times runs once and gets the first receipt", () 
   expect(again.receipt).toEqual(first.receipt)
 })
 
+// Bug: a retried approval answer, after the first one ran, gets
+// approval_answered instead of its first receipt.
+test("an approval answer sent again after it ran gets its first receipt", () => {
+  const answer = commandSchema.parse({
+    id,
+    thread,
+    type: "approval.answer",
+    approval: "approval-1",
+    answer: "approve",
+  })
+  const receipt = { command: id, state: "accepted" as const, seq: 9 }
+  const kept = new Map([[id, { command: answer, receipt }]])
+  const view: ThreadView = {
+    turn: "turn-1",
+    approvals: new Map([["approval-1", "answered"]]),
+  }
+
+  expect(decide(kept, view, answer)).toEqual({ kind: "again", receipt })
+})
+
 // Bug: a command that reuses an id with another body takes the first receipt.
 test("the same id with another body is refused, and the first receipt stays", () => {
   const kept = new Map<string, KeptCommand>()
@@ -67,13 +89,14 @@ test("the same id with another body is refused, and the first receipt stays", ()
 
 // Bug: an old approval answer from the mailbox answers a new approval.
 test("an answer to an approval that has an answer is refused, and the new approval stays open", () => {
-  const view = {
+  const view: ThreadView = {
     turn: "turn-2",
     approvals: new Map([
-      ["approval-old", "answered" as const],
-      ["approval-new", "open" as const],
+      ["approval-old", "answered"],
+      ["approval-new", "open"],
     ]),
   }
+  const kept = new Map<string, KeptCommand>()
   const answer = (approval: string): Command =>
     commandSchema.parse({
       id,
@@ -83,9 +106,24 @@ test("an answer to an approval that has an answer is refused, and the new approv
       answer: "approve",
     })
 
-  expect(refuseForState(view, answer("approval-old"))).toMatchObject({
-    state: "refused",
-    reason: { code: "approval_answered" },
+  expect(decide(kept, view, answer("approval-old"))).toMatchObject({
+    kind: "refused",
+    receipt: { state: "refused", reason: { code: "approval_answered" } },
   })
-  expect(refuseForState(view, answer("approval-new"))).toBeNull()
+  expect(decide(kept, view, answer("approval-new"))).toBeNull()
+})
+
+// Bug: an older runner drops a newer field, or throws on a newer command.
+test("a command from a newer app keeps its unknown fields, and an unknown type gets a refused receipt", () => {
+  expect(commandSchema.parse({ ...send, newer: 1 })).toMatchObject({
+    newer: 1,
+  })
+  expect(
+    refuseUnknownCommand({ id, thread, type: "thread.fork", from: 3 }),
+  ).toMatchObject({
+    command: id,
+    state: "refused",
+    reason: { code: "command_unknown" },
+  })
+  expect(refuseUnknownCommand(send)).toBeNull()
 })
