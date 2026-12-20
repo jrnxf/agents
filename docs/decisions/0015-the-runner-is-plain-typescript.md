@@ -8,7 +8,7 @@ Decision 0014 set a trial before the runner build: write the queue of one thread
 
 ## The data
 
-The trial, in PR 429, on 2026-12-20. Both versions passed the same 11 tests.
+The trial, in PR 429, on 2026-12-20, measured before the Effect version was removed. Both versions passed the same 11 tests.
 
 | | Plain | Effect 4.2.1 |
 |---|---|---|

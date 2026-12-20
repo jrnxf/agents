@@ -216,15 +216,43 @@ describe("the queue of a thread", () => {
   })
 
   test("a cancelled turn leaves the queue stuck", async () => {
-    const { queue, started } = setup()
+    const { queue, calls } = setup()
     const first = await queue.take(send("one"))
-    await queue.take(send("two"))
+    const old = first.state.turn ?? ""
+    const queued = await queue.take(send("two"))
+    const queuedId = queued.state.queued[0]?.id
+
+    const cancelled = await queue.take(cancel(old))
+
+    // The cancel stops this turn only, and the next queued message starts.
+    expect(calls.map((c) => c.kind)).toEqual(["start", "stop", "start"])
+    expect(cancelled.state.queued).toEqual([])
+    expect(cancelled.state.turn).not.toBeNull()
+    expect(cancelled.state.turn).not.toBe(old)
+    const rows: unknown[] = cancelled.entries.map((e) => [
+      e.event.type,
+      e.turn,
+      e.seq,
+    ])
+    expect(rows).toEqual([
+      ["run.cancel", old, 2],
+      ["user.message", cancelled.state.turn, 3],
+    ])
+    expect(cancelled.entries[1]?.event).toMatchObject({ queuedId })
+    expect(cancelled.receipt).toMatchObject({ state: "accepted", seq: 3 })
+    // The late end of the cancelled turn leaves the new turn running.
+    const late = await queue.ended(old)
+    expect(late.state.turn).toBe(cancelled.state.turn)
+  })
+
+  test("a cancel with an empty queue leaves a turn running", async () => {
+    const { queue } = setup()
+    const first = await queue.take(send("one"))
 
     const cancelled = await queue.take(cancel(first.state.turn ?? ""))
 
-    expect(cancelled.receipt.state).toBe("accepted")
-    expect(started()).toEqual(["one", "two"])
-    expect(cancelled.state.queued).toEqual([])
+    expect(cancelled.state.turn).toBeNull()
+    expect(cancelled.entries.map((e) => e.event.type)).toEqual(["run.cancel"])
   })
 
   test("a driver that fails once blocks every later command", async () => {
@@ -241,6 +269,8 @@ describe("the queue of a thread", () => {
     expect(started()).toEqual(["two"])
   })
 
+  // This test pins the behavior of today after a failure halfway: the state
+  // goes back to the turn that the driver stopped. The queue fixes change it.
   test("a command that fails halfway leaves a gap in the log", async () => {
     const { queue, failNextStart } = setup()
     const first = await queue.take(send("one"))
