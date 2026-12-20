@@ -96,6 +96,23 @@ function approvals(thread: FakeThread): Map<string, "open" | "answered"> {
   return map
 }
 
+/** A deny, or an option of a `reject_*` kind, denies the approval. */
+function answerDenies(
+  thread: FakeThread,
+  approval: string,
+  answer: "approve" | "deny" | { option: string },
+): boolean {
+  if (answer === "approve") return false
+  if (answer === "deny") return true
+  const event = thread.entries.find(
+    (entry) =>
+      entry.event.type === "approval" &&
+      (entry.event as { id?: unknown }).id === approval,
+  )?.event as { options?: { id: string; kind: string }[] } | undefined
+  const kind = event?.options?.find((o) => o.id === answer.option)?.kind
+  return kind?.startsWith("reject") === true
+}
+
 function accepted(command: Command, seq?: number): Receipt {
   return receiptSchema.parse({
     command: command.id,
@@ -230,13 +247,14 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       return accepted(command, entry.seq)
     }
     case "approval.answer": {
-      const answer = command.answer
       const entry = store.append(
         thread.id,
         {
           type: "approval.update",
           id: command.approval,
-          state: answer === "deny" ? "denied" : "approved",
+          state: answerDenies(thread, command.approval, command.answer)
+            ? "denied"
+            : "approved",
           note: command.note ?? null,
         },
         { turn: turn ?? undefined },

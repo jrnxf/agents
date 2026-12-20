@@ -10,6 +10,7 @@
 // `modules` with one line, and its fixtures as files of `./fixtures`.
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
+import { cards } from "./fixtures/cards"
 import { folderOnly } from "./fixtures/folder-only"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
@@ -29,7 +30,13 @@ export { FAKE_SOURCE_MARK }
 const modules: FakeModule[] = [infoModule, listModule, threadModule]
 
 /** The fixture threads. */
-export const fixtures: FakeFixture[] = [splitTimer, folderOnly, untitled, stops]
+export const fixtures: FakeFixture[] = [
+  splitTimer,
+  folderOnly,
+  untitled,
+  stops,
+  ...cards,
+]
 
 /** The id of the fake runner. */
 export const FAKE_RUNNER_ID = "runner-fake-01"

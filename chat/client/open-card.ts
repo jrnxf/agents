@@ -4,8 +4,11 @@
 // view model. Pure: no React, no DOM, no clock.
 import type {
   ApprovalEvent,
+  ApprovalField,
   ApprovalOption,
+  ApprovalPullRequest,
   ApprovalUpdateEvent,
+  ChangeSummary,
   Entry,
 } from "../protocol"
 
@@ -24,6 +27,15 @@ export type OpenApprovalCard = {
   effect: string
   /** The answers of the approval. Absent: Approve and Deny. */
   options?: ApprovalOption[]
+  /**
+   * The fields of the card. A runner approval of a Claude tool has none.
+   * Absent in a card that a source builds by hand.
+   */
+  fields?: ApprovalField[]
+  /** The pull request of a `pr.open` card of the host. */
+  pullRequest?: ApprovalPullRequest | null
+  /** The size of the changes of the card. */
+  changes?: ChangeSummary | null
 }
 
 /**
@@ -86,6 +98,10 @@ export function openCardOf(
         question: event.question,
         effect: event.effect,
         ...(event.options === undefined ? {} : { options: event.options }),
+        // An older or a runner event can leave these out (rule 7).
+        fields: Array.isArray(event.fields) ? event.fields : [],
+        pullRequest: event.pullRequest ?? null,
+        changes: event.changes ?? null,
       })
     } else if (isApprovalUpdateEvent(event)) {
       open.delete(event.id)
