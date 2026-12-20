@@ -21,7 +21,7 @@ The panel answers "can I leave the rest running" without a scroll through the co
 - The fake source lists two fixture summaries on `GET /v1/threads`, and `GET /v1/threads/events` streams one change to one of them.
 - A thread with five pull requests (one fixed by the agent, one ready, two merged, one with checks that run) shows one open card, two rows and "2 merged".
 - A thread with two `cost` entries shows the sum of their query costs in Spent.
-- The context bar shows "412k / 1m" for a last step with that use, and the warning color from 80%.
+- The context bar shows "412k / 1M" for a last step with that use, and the warning color from 80%.
 - A call with two steps shows the use of its first step.
 - A thread with a pull request shows "Open PR" in the head of Changes, and its link goes to that pull request on GitHub with `target="_blank"`. A thread with no pull request shows no "Open PR".
 - Each part that is a gap shows its empty state, with no "Loading..." text.
