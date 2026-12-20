@@ -23,7 +23,7 @@ import {
 } from "../define"
 import { GitHubError } from "../github/error"
 import { SandboxError } from "../sandbox/types"
-import { follow, REPO } from "../tools/sandbox"
+import { followOrKill, REPO } from "../tools/sandbox"
 import { bundleLimits, checkBundle } from "./intake"
 import {
   canList,
@@ -589,7 +589,9 @@ async function cloneBundle(
     ].join("\n"),
     { timeoutSeconds: CLONE_TIMEOUT_SEC },
   )
-  const status = await follow(sandbox, callId, CLONE_TIMEOUT_SEC, { signal })
+  const status = await followOrKill(sandbox, callId, CLONE_TIMEOUT_SEC, {
+    signal,
+  })
   if (status.state === "ended" && status.exitCode === 0) {
     return status.output.trim() !== KEPT
   }
@@ -622,7 +624,9 @@ async function fetchBundle(
     ].join("\n"),
     { timeoutSeconds: CLONE_TIMEOUT_SEC },
   )
-  const status = await follow(sandbox, callId, CLONE_TIMEOUT_SEC, { signal })
+  const status = await followOrKill(sandbox, callId, CLONE_TIMEOUT_SEC, {
+    signal,
+  })
   if (status.state === "ended" && status.exitCode === 0) return
   const how =
     status.state === "ended" ? `exit code ${status.exitCode}` : "it was lost"
