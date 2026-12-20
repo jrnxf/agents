@@ -13,6 +13,8 @@
 
 Run `bun preflight` before each commit. It runs lint, format check, typecheck and the tests in parallel, then the package check and the browser tests. Do not commit while it fails. Fix the issues first. CI runs the same command (`bun run check`).
 
+`bun preflight` does not start Electron. After a change in `desktop/`, or in the web UI that the shell loads, run `bun run test:desktop` too: the hidden Electron check of the shell. No window shows. CI runs it in the `desktop` job.
+
 ## Lint and format
 
 - Format with `bun run format` (oxfmt). Never run prettier: it reflows files into a different style.

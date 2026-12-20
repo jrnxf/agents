@@ -1,0 +1,9 @@
+{
+  "name": "@jrnxf/agents-desktop",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "devDependencies": {
+    "electron": "45.7.0"
+  }
+}

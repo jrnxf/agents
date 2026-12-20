@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    // DOM for the code that the hidden check runs in the page.
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["bun"]
+  },
+  "files": [],
+  "include": ["./**/*"],
+  "exclude": ["./dist", "./node_modules"]
+}

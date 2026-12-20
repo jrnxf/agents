@@ -1,0 +1,66 @@
+// The navigation lock and the one check for links that leave the app
+// (desktop shell spec, section 5.3). Only an `https:` or a `mailto:` link
+// opens in the browser. A link of any other scheme, such as `file:`, `smb:`
+// or the scheme of another app, can mount a share or start another app, so
+// it opens nothing and the main process logs it.
+
+import { shell, type WebContents } from "electron"
+
+import { isAppUrl, isRunnerUrl } from "./scheme"
+
+const OPENS = new Set(["https:", "mailto:"])
+
+/** The scheme of a link, or null when it does not parse. */
+function schemeOf(raw: string): string | null {
+  try {
+    return new URL(raw).protocol
+  } catch {
+    return null
+  }
+}
+
+/** True when a link of this scheme may open in the browser. */
+export function opensOutside(raw: string): boolean {
+  const scheme = schemeOf(raw)
+  return scheme !== null && OPENS.has(scheme)
+}
+
+/**
+ * Hands a link to the browser, or refuses it. True when it went to the
+ * browser. `openExternal` of the preload, a navigation and a new window all
+ * come here.
+ */
+export async function openOutside(raw: unknown): Promise<boolean> {
+  if (typeof raw !== "string" || !opensOutside(raw)) {
+    const scheme = typeof raw === "string" ? schemeOf(raw) : null
+    console.warn(`[links] refused a link with the scheme ${scheme ?? "(none)"}`)
+    return false
+  }
+  console.log(`[links] sent a link to the browser: ${raw}`)
+  try {
+    await shell.openExternal(raw)
+    return true
+  } catch (error) {
+    console.warn(`[links] the browser did not open the link: ${String(error)}`)
+    return false
+  }
+}
+
+/** Locks the window to the app origin. */
+export function lockNavigation(contents: WebContents): void {
+  // The main frame leaves the app origin: the link goes to the check.
+  contents.on("will-navigate", (event) => {
+    if (isAppUrl(event.url)) return
+    event.preventDefault()
+    void openOutside(event.url)
+  })
+  // No frame loads a runner answer as a page.
+  contents.on("will-frame-navigate", (event) => {
+    if (isRunnerUrl(event.url)) event.preventDefault()
+  })
+  // No new window. A link that asks for one goes to the check.
+  contents.setWindowOpenHandler(({ url }) => {
+    void openOutside(url)
+    return { action: "deny" }
+  })
+}
