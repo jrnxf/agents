@@ -91,19 +91,19 @@ The owner answered the three open questions of this issue, so the builder builds
 
 ## Built
 
-Built on 2026-12-20. Each item of "What" is in `runner/server/server.ts`, `runner/core/list.ts` and `runner/main.ts`, and the eight tests and the acceptance check are in `runner/server/server.test.ts`.
+Built on 2026-12-20. Each item of "What" is in `runner/server/server.ts`, `runner/core/list.ts` and `runner/main.ts`, and the eight tests, the acceptance check and a test of the list paths are in `runner/server/server.test.ts`.
 
 - [x] Item 1: `startServer({ folder, core, name })` serves a core on `runner.sock` in its folder.
-- [x] Item 2: the start steps in their order. `main.ts` makes the data folder with mode `0700` before the core opens the store. A socket path of 104 bytes or more stops the start.
+- [x] Item 2: the start steps in their order. `main.ts` makes the data folder with mode `0700` and sets `0700` on a wider folder that exists, before the core opens the store. A socket path of 104 bytes or more stops the start.
 - [x] Item 3: `GET /v1/info`, `GET /v1/threads/:thread/events`, `POST /v1/threads/:thread/commands`, `GET /v1/threads` and `GET /v1/threads/events`. `follow` gives a `live` frame after the replay. The thread host gives the facts of its summary (`facts()`), and the core keeps the list (`threads()`, `followThreads()`).
 - [x] Item 4: each path but `GET /v1/info` reads `Protocol-Version` with `readRequestVersion`. `GET /v1/info` takes any version, because the app reads the versions there.
 - [x] Item 5: `runner/main.ts`, with `AGENTS_RUNNER_DATA` and `AGENTS_RUNNER_FAKE_SCRIPT`.
 
-The shapes that this issue picked, cheap to change while no app reads them:
+The shapes that this issue picked are now in the protocol spec:
 
-- An entry goes as `event: <event type>`, `id: <cursor>`, and its data is the event with `seq` and `loggedAt` (the `at` of the entry), as the run stream gives a stored event. The turn id of the entry is not in the frame yet, so an app cannot name the turn of `turn.cancel` from the stream. A later change picks its field name: `turn` is taken by `step.start`.
-- `GET /v1/threads` answers `{ "threads": [ThreadSummary] }`, the newest last entry first, all in one page. Protocol 5.8 names a page but no page size.
-- `GET /v1/threads/events` sends `event: thread` with `{ type: "thread", summary }`, `event: thread.gone` with `{ type: "thread.gone", thread }`, then `live`, and `reset` for a cursor of another start. Its cursor is the id of the start of the runner and a count of changes, kept in memory: a reader after a restart of the runner gets `reset` and the whole list.
-- An error answers `{ code, message }`: `400` for a bad body, a thread that differs from the path, a bad cursor or a version that the runner does not speak (`version_app`, `version_server`, `version_header`), `404` for an unknown thread of a stream, `503` for a stopped thread host and `500` for any other throw.
+- The entry frame (protocol 5.4): `event: <event type>`, `id: <cursor>`, and its data is the event with `seq`, `loggedAt` (the `at` of the entry) and `turnId` (the `turn` of the entry).
+- `GET /v1/threads` answers `{ threads, next }` (protocol 5.11), the newest last entry first, all in one page, so `next` is null.
+- The frames of `GET /v1/threads/events` (protocol 5.8). Its cursor is the id of the start of the runner and a count of changes, kept in memory: a reader after a restart of the runner gets `reset` and the whole list. A delete sends only `thread.gone`, with no `failed` summary before it.
+- An error answers `{ code, message }` with the codes of protocol 5.11.
 
 Gaps: `snapshot` (item 3), and the types of Bun 1.4 give `idleTimeout` only to a server on a port, so the server passes it through a cast. Test 5 proves that Bun takes it on a Unix socket.

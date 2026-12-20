@@ -1,7 +1,11 @@
 // The tests of the server on the Unix socket (runner issue 08). Each test
 // starts the core with the fake driver in a folder of its own, serves it on
 // a socket there, and talks to it with `fetch` and `unix`, as the app does.
-import { firstGap, type Command } from "@jrnxf/agents/chat/protocol"
+import {
+  firstGap,
+  threadSummarySchema,
+  type Command,
+} from "@jrnxf/agents/chat/protocol"
 import { afterEach, describe, expect, test } from "bun:test"
 import {
   chmodSync,
@@ -136,7 +140,7 @@ function send(thread: string, text: string): Command {
 type Message = {
   name: string
   id: string | null
-  data: { type: string; seq?: number }
+  data: { type: string; seq?: number; turnId?: string }
 }
 
 /** The SSE messages of a body, as they come. */
@@ -222,6 +226,10 @@ describe("the server on the Unix socket", () => {
     expect(await sent.json()).toMatchObject({ state: "accepted" })
     const rest = await readUntil(live, (m) => m.name === "result")
     expect(rest.some((m) => m.name === "user.message")).toBe(true)
+    // The app cancels or retries a turn by the id that its entries carry.
+    const turnIds = new Set(entries(rest).map((m) => m.data.turnId))
+    expect(turnIds.size).toBe(1)
+    expect([...turnIds][0]).toEqual(expect.any(String))
     await live.return(undefined)
 
     const all = entries(
@@ -454,5 +462,52 @@ describe("the server on the Unix socket", () => {
     expect(open).toBe(1)
     leave.abort()
     await waitFor(() => open === 0, "the follow closed")
+  })
+  test("the list gives each thread, then a delete as thread.gone with no failed summary", async () => {
+    const h = harness()
+    const stream = messages(await h.get("/v1/threads/events"))
+    expect((await stream.next()).value?.name).toBe("live")
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    const made = await readUntil(stream, (m) => {
+      const summary = (m.data as { summary?: { state?: string } }).summary
+      return m.name === "thread" && summary?.state === "idle"
+    })
+    for (const m of made) {
+      threadSummarySchema.parse((m.data as { summary?: unknown }).summary)
+    }
+    const page = await h.get("/v1/threads")
+    const body = (await page.json()) as { threads: unknown[]; next: unknown }
+    expect(body.next).toBeNull()
+    expect(
+      body.threads.map((one) => threadSummarySchema.parse(one).id),
+    ).toEqual([thread])
+
+    const deleted = await h.post(`/v1/threads/${thread}/commands`, {
+      id: crypto.randomUUID(),
+      thread,
+      type: "thread.delete",
+    })
+    expect(await deleted.json()).toMatchObject({ state: "accepted" })
+    // A delete is no failure: no summary comes before `thread.gone`.
+    const gone = await readUntil(stream, (m) => m.name === "thread.gone")
+    expect(gone.map((m) => m.name)).toEqual(["thread.gone"])
+    await stream.return(undefined)
+
+    // A reader of an earlier start of the runner drops its list.
+    const other = messages(
+      await h.get("/v1/threads/events", {
+        headers: { "last-event-id": `${crypto.randomUUID()}:1` },
+      }),
+    )
+    const again = await readUntil(other, (m) => m.name === "live")
+    expect(again.map((m) => m.name)).toEqual(["reset", "live"])
+    await other.return(undefined)
+
+    const newer = await h.get("/v1/threads", {
+      headers: { "Protocol-Version": "2" },
+    })
+    expect(newer.status).toBe(400)
+    expect(await newer.json()).toMatchObject({ code: "version_server" })
   })
 })

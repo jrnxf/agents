@@ -58,9 +58,10 @@ export class SocketError extends Error {
 
 /**
  * Makes the data folder private: it must belong to the user who runs the
- * runner, and a wider mode becomes 0700.
+ * runner, and a wider mode becomes 0700. The runner calls it before the
+ * store opens there, and the server again before it binds the socket.
  */
-function guardFolder(folder: string) {
+export function guardFolder(folder: string) {
   const stat = statSync(folder)
   if (!stat.isDirectory()) {
     throw new SocketError(`The data folder ${folder} is not a folder.`)
@@ -105,11 +106,17 @@ function threadMessage(frame: StreamFrame): string | null {
   switch (frame.type) {
     case "entry": {
       const { entry } = frame
-      // The event, with its `seq` and its time in the log, as the run
-      // stream gives a stored event. `id:` is its cursor.
+      // The event, with its `seq`, its time in the log and its turn, as
+      // protocol 5.4 gives an entry frame. `id:` is its cursor. `turnId`,
+      // not `turn`: a `step.start` has a `turn` of its own.
       return sse(
         entry.event.type,
-        { ...entry.event, seq: entry.seq, loggedAt: entry.at },
+        {
+          ...entry.event,
+          seq: entry.seq,
+          loggedAt: entry.at,
+          ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
+        },
         formatCursor(frame.cursor),
       )
     }
@@ -292,7 +299,7 @@ export function startServer(options: ServerOptions): RunnerServer {
       return problem(400, `version_${version.update}`, version.message)
     }
     if (url.pathname === "/v1/threads" && method === "GET") {
-      return Response.json({ threads: core.threads() })
+      return Response.json({ threads: core.threads(), next: null })
     }
     if (url.pathname === "/v1/threads/events" && method === "GET") {
       const source = core.followThreads(cursorOf(request, url))
@@ -300,7 +307,13 @@ export function startServer(options: ServerOptions): RunnerServer {
     }
     const match = THREAD_PATH.exec(url.pathname)
     if (match !== null) {
-      const thread = decodeURIComponent(match[1] ?? "")
+      let thread: string
+      try {
+        thread = decodeURIComponent(match[1] ?? "")
+      } catch {
+        // A bad escape such as `%E0`.
+        return problem(404, "path_unknown", "No such path.")
+      }
       if (match[2] === "events" && method === "GET") {
         return events(request, url, thread)
       }

@@ -125,6 +125,11 @@ export type ThreadHost = {
    */
   close(): Promise<void>
   readonly closed: boolean
+  /**
+   * A `thread.delete` stops the host. The thread is not failed, so the list
+   * shows no change of it until `gone`.
+   */
+  readonly deleting: boolean
 }
 
 export type HostOptions = {
@@ -305,6 +310,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const kept = new Map<string, KeptCommand>()
   const readers = new Set<HostReader>()
   let closed = false
+  let deleting = false
   let last: Promise<unknown> = Promise.resolve()
   let batch: SinkItem[] | null = null
   /**
@@ -819,11 +825,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       case "thread.delete": {
         // The turn, the kept process group and each wait for an approval
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
+        deleting = true
         await halt({ group: true })
         const receipt: Receipt = { command: command.id, state: "accepted" }
         try {
           store.deleteThread(thread, { command, receipt })
         } catch (error) {
+          deleting = false
           // The rows stay, so the thread opens again from the store, as
           // after a failed commit, and a retry of the delete can run. The
           // owner asked to end the thread, so its cut turn does not resume.
@@ -1047,6 +1055,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     close: () => halt({ group: false }),
     get closed() {
       return closed
+    },
+    get deleting() {
+      return deleting
     },
   }
 }

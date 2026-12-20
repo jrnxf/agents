@@ -27,7 +27,7 @@ import {
 } from "./drivers/claude/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { runnerName } from "./identity"
-import { startServer } from "./server/server"
+import { guardFolder, startServer } from "./server/server"
 
 /** The data folder of runner spec 5.2. */
 function dataFolder(): string {
@@ -108,8 +108,10 @@ function makeDriver(): RunnerOptions["makeDriver"] {
 
 async function main() {
   const folder = dataFolder()
-  // Private from the start: the store goes in it before the server checks it.
+  // Private before the store opens in it: `mode` does not change a folder
+  // that exists, so the guard sets 0700 on one that is wider.
   mkdirSync(folder, { recursive: true, mode: 0o700 })
+  guardFolder(folder)
   const driver = makeDriver()
   const name = await runnerName()
   const core: Runner = startRunner({ folder, makeDriver: driver })

@@ -104,9 +104,10 @@ export function startRunner(options: RunnerOptions): Runner {
   /**
    * The summary of a thread now. A host that stopped shows as `failed`
    * until a new host takes the thread. Null before `thread.start` is in
-   * the log.
+   * the log, and while a delete stops the host: the list gives `gone` next.
    */
   function summaryOf(host: ThreadHost): ThreadSummary | null {
+    if (host.deleting) return null
     const facts = host.facts()
     if (facts.seq === 0) return null
     const state = host.closed ? "failed" : host.state().state
