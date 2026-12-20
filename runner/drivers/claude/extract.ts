@@ -54,7 +54,9 @@ export type EmbeddedCli = {
  * `$TMPDIR`), then `claude-agent-sdk-<uid>`.
  */
 export function sdkTempBase(): string {
-  const tmp = process.env.CLAUDE_CODE_TMPDIR ?? "/tmp"
+  // An empty value counts as unset, or the folder is relative to the cwd.
+  const set = process.env.CLAUDE_CODE_TMPDIR
+  const tmp = set === undefined || set === "" ? "/tmp" : set
   return join(tmp, `claude-agent-sdk-${process.getuid?.() ?? 0}`)
 }
 
@@ -165,11 +167,14 @@ export function removeOldCopies(base: string, keep: string): string[] {
 
 /**
  * Gives back the path of a real copy of the CLI under `base`, and removes
- * the copies of other CLI versions.
+ * the copies of other CLI versions unless `clean` is false.
  */
 export async function extractCli(
   cli: EmbeddedCli,
-  base: string = sdkTempBase(),
+  {
+    base = sdkTempBase(),
+    clean = true,
+  }: { base?: string; clean?: boolean } = {},
 ): Promise<{ path: string; wrote: boolean; removed: string[] }> {
   ownFolder(base)
   const name = `${prefix}${cli.sha256.slice(0, 16)}`
@@ -196,5 +201,5 @@ export async function extractCli(
       }
     }
   }
-  return { path, wrote, removed: removeOldCopies(base, name) }
+  return { path, wrote, removed: clean ? removeOldCopies(base, name) : [] }
 }

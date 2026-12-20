@@ -193,6 +193,9 @@ type Watching = {
   wake: (() => void) | null
   /** The loop, which ends after the `ensure()` it runs. */
   done: Promise<void>
+  /** Resolves when the watch ends, so the loop stops waiting for a stream. */
+  stopped: Promise<null>
+  stop: () => void
 }
 
 export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
@@ -452,9 +455,10 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
         if (act !== null || !down) continue
         if (!(await link.info())) continue
       }
-      const stream = await link.follow()
+      const following = link.follow()
+      const stream = await Promise.race([following, own.stopped])
       if (own.ended) {
-        stream?.close()
+        void following.then((late) => late?.close())
         return
       }
       if (stream === null) {
@@ -462,7 +466,7 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
         // The runner did not take the stream. After the `ensure()`, the
         // next try waits a moment, so a runner that answers `GET /v1/info`
         // but not the stream makes no tight loop.
-        if (act === null && !removed.get()) await ensure()
+        if (act === null && !removed.get()) await tryEnsure()
         await nap(own, DOWN_FIRST_MS)
         continue
       } else {
@@ -479,20 +483,37 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
         down = true
         continue
       }
+      await tryEnsure()
+    }
+  }
+
+  /** An `ensure()` of the watch: a failed one reports `down`, and the poll goes on. */
+  async function tryEnsure() {
+    try {
       await ensure()
+    } catch (error) {
+      console.error("The watch could not start the runner.", error)
+      report("down")
     }
   }
 
   function openWatch() {
     if (watching !== null) return
+    const stopped = Promise.withResolvers<null>()
     const own: Watching = {
       ended: false,
       close: null,
       wake: null,
       done: Promise.resolve(),
+      stopped: stopped.promise,
+      stop: () => stopped.resolve(null),
     }
     watching = own
-    own.done = loop(own)
+    own.done = loop(own).catch((error: unknown) => {
+      console.error("The watch of the runner ended.", error)
+      if (watching === own) watching = null
+      report("down")
+    })
   }
 
   /** Ends the watch, and gives the end of its loop. */
@@ -501,10 +522,10 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     if (own === null) return
     watching = null
     own.ended = true
+    own.stop()
     own.close?.()
     own.wake?.()
-    // The loop reports its own errors through the calls it makes.
-    await own.done.catch(() => undefined)
+    await own.done
   }
 
   function watch(onChange: (status: AgentStatus) => void) {

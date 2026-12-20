@@ -62,6 +62,10 @@ function fakeLaunchd() {
     onKick: () => {},
     /** While set, `info()` waits for it. */
     infoHold: null as Promise<void> | null,
+    /** A hung runner: `follow()` never answers. */
+    followHangs: false,
+    /** The status of the next `bootstrap`, in place of its own. */
+    bootstrapFails: null as number | null,
   }
   const asks = { info: 0, threads: 0, follow: 0 }
   /** Each command with its status, as `bootout=0` or `kickstart -k=0`. */
@@ -87,6 +91,7 @@ function fakeLaunchd() {
         }
         return state.loaded ? 0 : 113
       case "bootstrap":
+        if (state.bootstrapFails !== null) return state.bootstrapFails
         if (state.disabled || state.loaded || state.stopping > 0) return 5
         state.loaded = true
         startJob()
@@ -137,6 +142,7 @@ function fakeLaunchd() {
     },
     async follow() {
       asks.follow += 1
+      if (state.followHangs) return new Promise<never>(() => {})
       if (!up()) return null
       const own = deferred()
       void job.promise.then(own.resolve)
@@ -440,6 +446,35 @@ describe("the launch agent", () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(existsSync(s.plist)).toBe(false)
     expect(existsSync(s.binary)).toBe(false)
+  })
+
+  test("an uninstall hangs while the watch waits for a hung runner", async () => {
+    const s = setup()
+    await s.agent.install()
+    const seen = watched(s)
+    await waitFor(() => seen.includes("up"), "the watch holds the stream")
+    s.launchd.state.followHangs = true
+    const asked = s.launchd.asks.follow
+    s.launchd.crash()
+    await waitFor(() => s.launchd.asks.follow > asked, "the watch follows")
+    expect(await ends(s.agent.uninstall())).toBe(true)
+    expect(existsSync(s.plist)).toBe(false)
+  })
+
+  test("a failed ensure of the watch ends the watch", async () => {
+    const s = setup()
+    await s.agent.install()
+    const seen = watched(s)
+    await waitFor(() => seen.includes("up"), "the watch holds the stream")
+    // The runner dies, and the service is gone: the watch must bootstrap,
+    // and launchd refuses it.
+    s.launchd.state.bootstrapFails = 1
+    s.launchd.crash()
+    s.launchd.state.loaded = false
+    await waitFor(() => seen.at(-1) === "down", "the watch reports down")
+    s.launchd.state.bootstrapFails = null
+    expect(await s.agent.start()).toBe("up")
+    await waitFor(() => seen.at(-1) === "up", "the watch reports up")
   })
 
   test("a start right after a stop leaves the runner down", async () => {

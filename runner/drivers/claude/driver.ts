@@ -111,6 +111,11 @@ export type ClaudeDriverOptions = {
   /** The query of the SDK. The tests pass a fake that plays recordings. */
   query?: typeof sdkQuery
   pathToClaudeCodeExecutable?: string
+  /**
+   * Runs before each query. The runner puts back a CLI copy that another
+   * runner of this user removed (`runner/drivers/claude/extract.ts`).
+   */
+  beforeQuery?: () => Promise<void>
   /** Milliseconds. The tests pass a fake clock. */
   now?: () => number
   /**
@@ -411,6 +416,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
 
     try {
+      await config.beforeQuery?.()
       const running = query({
         prompt: turn.input.iterable,
         options: queryOptions(turn, session?.sessionId ?? null),

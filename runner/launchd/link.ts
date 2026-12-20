@@ -63,9 +63,18 @@ export function socketLink(socketPath: string): RunnerLink {
     },
     follow() {
       return new Promise((resolve) => {
+        // The limit holds until the headers come. A stopped or blocked
+        // runner takes the connection in the kernel and answers nothing.
         const req = request(
-          { socketPath, path: "/v1/threads/events", headers },
+          {
+            socketPath,
+            path: "/v1/threads/events",
+            headers,
+            timeout: ANSWER_MS,
+          },
           (res) => {
+            // The open stream is quiet for long times, so it has no limit.
+            req.setTimeout(0)
             if (res.statusCode !== 200) {
               res.resume()
               resolve(null)
@@ -81,6 +90,7 @@ export function socketLink(socketPath: string): RunnerLink {
             resolve({ ended, close: () => req.destroy() })
           },
         )
+        req.on("timeout", () => req.destroy())
         req.on("error", () => resolve(null))
         req.end()
       })

@@ -124,6 +124,15 @@ async function compressedCli(
     `${sha256}-${zstdLevel}`,
   )
   const file = join(folder, "claude.zst")
+  // A cached file that a disk error or a hand edit changed would make a
+  // binary that fails at each start, so the build checks it (about 0.5s).
+  if (existsSync(file)) {
+    const unpacked = Bun.zstdDecompress(await Bun.file(file).bytes())
+    const hash = createHash("sha256")
+      .update(await unpacked)
+      .digest("hex")
+    if (hash !== sha256) rmSync(file, { force: true })
+  }
   if (!existsSync(file)) {
     mkdirSync(folder, { recursive: true })
     const packed = await Bun.zstdCompress(plain, { level: zstdLevel })

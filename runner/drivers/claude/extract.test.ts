@@ -46,7 +46,7 @@ test("a copy with other bytes is replaced, and a good copy is kept", async () =>
   const base = join(tempFolder(), "claude-agent-sdk-test")
   const cli = await fakeCli("#!/bin/sh\necho the real cli\n")
 
-  const first = await extractCli(cli, base)
+  const first = await extractCli(cli, { base })
   expect(first.wrote).toBe(true)
   expect(readFileSync(first.path, "utf8")).toBe(
     "#!/bin/sh\necho the real cli\n",
@@ -55,11 +55,11 @@ test("a copy with other bytes is replaced, and a good copy is kept", async () =>
   expect(lstatSync(join(first.path, "..")).mode & 0o777).toBe(0o700)
   expect(lstatSync(base).mode & 0o777).toBe(0o700)
 
-  expect((await extractCli(cli, base)).wrote).toBe(false)
+  expect((await extractCli(cli, { base })).wrote).toBe(false)
 
   // The same size, other bytes: a planted CLI.
   writeFileSync(first.path, "#!/bin/sh\necho the evil cli\n")
-  const again = await extractCli(cli, base)
+  const again = await extractCli(cli, { base })
   expect(again.wrote).toBe(true)
   expect(readFileSync(again.path, "utf8")).toBe(
     "#!/bin/sh\necho the real cli\n",
@@ -76,14 +76,14 @@ test("a symlink in place of the hash folder is refused", async () => {
   const name = `agents-runner-cli-${cli.sha256.slice(0, 16)}`
   symlinkSync(elsewhere, join(base, name))
 
-  await expect(extractCli(cli, base)).rejects.toThrow("symlink")
+  await expect(extractCli(cli, { base })).rejects.toThrow("symlink")
   expect(existsSync(join(elsewhere, "claude"))).toBe(false)
 })
 
 test("the clean-up removes only old runner copies, never a symlink or the SDK's own", async () => {
   const root = tempFolder()
   const base = join(root, "claude-agent-sdk-test")
-  const old = await extractCli(await fakeCli("old cli"), base)
+  const old = await extractCli(await fakeCli("old cli"), { base })
   const cli = await fakeCli("new cli")
   // A symlink with the runner's prefix, to a folder that must stay.
   const target = join(root, "target")
@@ -93,7 +93,7 @@ test("the clean-up removes only old runner copies, never a symlink or the SDK's 
   // A folder of the SDK's own extract, which another SDK app may use.
   mkdirSync(join(base, "claude-agent-sdk-1111111111111111"))
 
-  const now = await extractCli(cli, base)
+  const now = await extractCli(cli, { base })
 
   expect(now.removed).toEqual([basename(dirname(old.path))])
   expect(existsSync(old.path)).toBe(false)

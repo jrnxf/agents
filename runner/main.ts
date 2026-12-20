@@ -14,7 +14,7 @@ import {
   resultEventSchema,
   storedEventBodySchema,
 } from "@jrnxf/agents/chat/protocol"
-import { mkdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { z } from "zod"
 
@@ -125,7 +125,10 @@ function isClaudeMode(
  * real file, or null when the runner runs from source. The SDK cannot find
  * its CLI inside a compiled binary (issue 07, item 2).
  */
-async function embeddedCli(): Promise<string | null> {
+async function embeddedCli(): Promise<{
+  path: string
+  restore: () => Promise<void>
+} | null> {
   const blob = Bun.embeddedFiles.find(
     (file) => (file as Blob & { name?: string }).name === "claude.zst",
   )
@@ -136,18 +139,32 @@ async function embeddedCli(): Promise<string | null> {
   ) {
     return null
   }
+  const cli = { blob, sha256: RUNNER_CLI_SHA256, size: RUNNER_CLI_SIZE }
   const started = Date.now()
-  const { path, wrote, removed } = await extractCli({
-    blob,
-    sha256: RUNNER_CLI_SHA256,
-    size: RUNNER_CLI_SIZE,
-  })
+  const { path, wrote, removed } = await extractCli(cli)
   const how = wrote ? "wrote" : "checked"
   console.log(
     `The runner ${how} Claude Code at ${path} in ${Date.now() - started}ms.`,
   )
   for (const name of removed) console.log(`It removed the old CLI ${name}.`)
-  return path
+  // A second runner of this user with another CLI removes this copy as an
+  // old one, so a query first puts a missing copy back (about 1s).
+  let restoring: Promise<void> | null = null
+  const restore = async () => {
+    if (existsSync(path)) return
+    restoring ??= extractCli(cli, { clean: false }).then(
+      () => {
+        console.log(`The runner wrote Claude Code at ${path} again.`)
+        restoring = null
+      },
+      (error: unknown) => {
+        restoring = null
+        throw error
+      },
+    )
+    await restoring
+  }
+  return { path, restore }
 }
 
 async function makeDriver(): Promise<RunnerOptions["makeDriver"]> {
@@ -163,7 +180,9 @@ async function makeDriver(): Promise<RunnerOptions["makeDriver"]> {
       sink,
       cwd: place.folder ?? homedir(),
       records,
-      ...(cli === null ? {} : { pathToClaudeCodeExecutable: cli }),
+      ...(cli === null
+        ? {}
+        : { pathToClaudeCodeExecutable: cli.path, beforeQuery: cli.restore }),
       options: () => {
         const { model, permissionMode } = settings()
         return {
