@@ -25,9 +25,9 @@ const TIMEOUT_MS = {
   // The connection and the query of a CREATE DATABASE each have this limit.
   create: 10_000,
   // The connection and the query of a DROP DATABASE each have this limit.
-  // Both together stay under 5s, the default timeout of the `afterAll` hook
-  // that calls `stop`.
-  drop: 2_000,
+  // `stop` does not wait for its drops, so this is not bound by the 5s
+  // default timeout of an `afterAll` hook.
+  drop: 10_000,
   stop: 4_000,
 }
 
@@ -60,6 +60,8 @@ export type TestPostgres = {
   /**
    * Drops `url` and each database from `createDatabase` that is not dropped
    * yet. The cluster stays up for the next test file. Safe to call twice.
+   * It returns at once and does not wait for the drops: they run one at a time
+   * in the background, and the next `createDatabase` queues behind them.
    * Never throws: it warns about a database it cannot drop, which stays until
    * the cluster stops at the end of the run.
    */
@@ -267,10 +269,30 @@ function cleanUpSync(folder: string): void {
   }
 }
 
+/**
+ * Runs one task after the earlier ones end. A test file that makes many
+ * databases (the budget tests make 44) would else send all its DROP DATABASE
+ * statements at once. Each one forces a checkpoint, so the server works
+ * through them in line, and the client gives up while the work is still in
+ * the line. The next file then waits for its CREATE DATABASE behind the rest
+ * of the line and times out.
+ */
+function serialQueue() {
+  let tail: Promise<unknown> = Promise.resolve()
+  return <T>(task: () => Promise<T>): Promise<T> => {
+    const result = tail.then(task)
+    tail = result.catch(() => undefined)
+    return result
+  }
+}
+
 /** The databases of the server at `port`. */
 function clusterAt(port: number): Cluster {
   const adminUrl = `postgres://postgres@127.0.0.1:${port}/postgres`
-  const admin = async (step: string, query: string, timeoutMs: number) => {
+  const inLine = serialQueue()
+  const admin = (step: string, query: string, timeoutMs: number) =>
+    inLine(() => adminNow(step, query, timeoutMs))
+  const adminNow = async (step: string, query: string, timeoutMs: number) => {
     const client = new Client({
       connectionString: adminUrl,
       connectionTimeoutMillis: timeoutMs,
@@ -454,15 +476,10 @@ export async function startPostgres(): Promise<TestPostgres> {
     createDatabase,
     dropDatabase,
     stop: async () => {
-      const urls = [...made]
-      const results = await Promise.allSettled(urls.map(dropDatabase))
-      for (const [index, result] of results.entries()) {
-        if (result.status === "rejected") {
-          console.warn(
-            `Could not drop the test database ${urls[index]}:`,
-            result.reason,
-          )
-        }
+      for (const url of made) {
+        dropDatabase(url).catch((error: unknown) => {
+          console.warn(`Could not drop the test database ${url}:`, error)
+        })
       }
     },
   }
