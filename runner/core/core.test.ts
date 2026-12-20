@@ -78,9 +78,9 @@ function fakeProcesses() {
     async startedAt(pid) {
       return alive.get(pid) ?? null
     },
-    async end(group) {
-      ended.push(group)
-      alive.delete(group)
+    async end(kept) {
+      ended.push(kept.group)
+      alive.delete(kept.group)
     },
   }
   return { alive, ended, table }
@@ -341,6 +341,30 @@ describe("the thread host", () => {
     }
     expect(h.turns).toContain(1)
     expect(h.turns.at(-1)).toBe(0)
+  })
+
+  // Bug: Claude Code exits at the end of the turn, and the background
+  // shells of its Bash tool still run (runner issue 06, the measure). The
+  // end of the turn ended the group only when its leader still ran.
+  test("a background shell outlives its turn", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+    }
+    fake.alive.set(4242, 1_000)
+    const runner = h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await settle(h)
+
+    // Claude Code exits. A shell that it started still runs in a group of
+    // its own.
+    fake.alive.delete(4242)
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "the end")
+    expect(fake.ended).toEqual([4242])
   })
 
   test("a queued draft with attachments jams the thread", async () => {
@@ -778,8 +802,8 @@ describe("the runner core", () => {
     // The group of the cut turn cannot be ended.
     h.processes = {
       ...fake.table,
-      async end(group) {
-        throw new Error(`The group ${group} still runs.`)
+      async end(kept) {
+        throw new Error(`The group ${kept.group} still runs.`)
       },
     }
     const runner = h.start()

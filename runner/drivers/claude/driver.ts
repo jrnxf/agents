@@ -48,7 +48,12 @@ import {
 import { randomUUID, type UUID } from "node:crypto"
 
 import { makeInput, type Input } from "./input"
-import { killGroup, spawnInGroup, type SpawnedGroup } from "./process"
+import {
+  endProcessGroup,
+  killGroup,
+  spawnInGroup,
+  type SpawnedGroup,
+} from "./process"
 
 import type {
   ApprovalAsk,
@@ -139,8 +144,21 @@ type Turn = {
 const defaultStopGraceMs = 10_000
 const defaultExitGraceMs = 5_000
 
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms))
+/**
+ * Resolves with true when the promise settled within `ms`, and else with
+ * false. It clears its timer, so no timer keeps the event loop alive.
+ */
+async function within(promise: Promise<void>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms)
+  })
+  try {
+    return await Promise.race([promise.then(() => true as const), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export function isClaudeData(data: DriverData): data is ClaudeData {
   return (
@@ -330,15 +348,17 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
   // Claude Code exits when its input closes. A process that still runs
   // after the grace time gets killed with its group, and the wait after the
-  // kill has the same limit.
+  // kill has the same limit. Then the background shells that Claude Code
+  // left (runner issue 06, the measure) and the rest of its group end.
   async function exitOf(group: SpawnedGroup) {
-    const exited = await Promise.race([
-      group.exited.then(() => true),
-      sleep(exitGraceMs).then(() => false),
-    ])
-    if (exited) return
-    killGroup(group.pgid)
-    await Promise.race([group.exited, sleep(exitGraceMs)])
+    if (!(await within(group.exited, exitGraceMs))) {
+      killGroup(group.pgid)
+      await within(group.exited, exitGraceMs)
+    }
+    await endProcessGroup(group.pgid, {
+      since: group.since,
+      timeoutMs: exitGraceMs,
+    })
   }
 
   // `resumed` is the saved data of a resume. It becomes the session only

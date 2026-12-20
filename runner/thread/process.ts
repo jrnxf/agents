@@ -1,9 +1,10 @@
 // The agent processes of the runner (runner spec 5.5). A driver gives the
 // process group id of its agent process. The thread host keeps it with the
 // start time of that process. macOS reuses a process id, so a later start
-// ends a group only when a process with that id still runs and its start
-// time matches: the id alone can name a process of the owner.
-import { endProcessGroup } from "../drivers/claude/process"
+// ends a group only when no other process has that id now, and only the
+// processes that started at or after the kept start time: the id alone can
+// name a process of the owner.
+import { endProcessGroup, parseStart } from "../drivers/claude/process"
 
 import type { AgentProcess } from "../store/store"
 
@@ -15,8 +16,13 @@ export type ProcessTable = {
    * rounding, as the time that the thread host kept.
    */
   startedAt(pid: number): Promise<number | null>
-  /** Ends a process group and each process under it, and waits until each one is gone. */
-  end(group: number): Promise<void>
+  /**
+   * Ends what an agent process leaves: its group, each shell group that it
+   * started (`runner/drivers/claude/process.ts`) and each process under
+   * them, also when the leader exited. It ends only processes that started
+   * at or after the kept start time, and waits until each one is gone.
+   */
+  end(kept: AgentProcess): Promise<void>
 }
 
 /**
@@ -32,34 +38,32 @@ async function psStartedAt(pid: number): Promise<number | null> {
   })
   const text = (await new Response(ps.stdout).text()).trim()
   await ps.exited
-  if (text === "") return null
-  const at = Date.parse(text)
-  return Number.isNaN(at) ? null : at
+  return text === "" ? null : parseStart(text)
 }
 
 export const systemProcesses: ProcessTable = {
   startedAt: psStartedAt,
-  async end(group) {
-    const left = await endProcessGroup(group)
+  async end(kept) {
+    const left = await endProcessGroup(kept.group, { since: kept.startedAt })
     if (left.length > 0) {
       throw new Error(
-        `The processes ${left.join(", ")} of group ${group} still run.`,
+        `The processes ${left.join(", ")} of group ${kept.group} still run.`,
       )
     }
   },
 }
 
 /**
- * Ends a group that the thread host kept, only when its leader still runs
- * with the start time that the host kept. It resolves with true when it
- * ended the group.
+ * Ends what a kept agent process leaves, unless another process has its id
+ * now. The leader may have exited: its background shells can still run
+ * (runner issue 06, the measure). It resolves with true when it ended them.
  */
 export async function endIfSame(
   processes: ProcessTable,
   kept: AgentProcess,
 ): Promise<boolean> {
   const startedAt = await processes.startedAt(kept.group)
-  if (startedAt === null || startedAt !== kept.startedAt) return false
-  await processes.end(kept.group)
+  if (startedAt !== null && startedAt !== kept.startedAt) return false
+  await processes.end(kept)
   return true
 }
