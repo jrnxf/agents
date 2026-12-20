@@ -34,11 +34,11 @@ Wave 3. Spec: [the runner](../spec.md), sections 4 and 5.4. Protocol: [thread pr
    - A resume that the driver refuses runs no turn. The `result` gets the subtype `runner_restart_no_session`, and the thread waits for the owner.
    - `wait`: commit the `result`, with the `approval.update` of each pending approval of that turn. The subtype of the `result` gives the reason.
    - It counts the restart recoveries in the `threads` table, and sets the count to 0 when a turn ends with its own `result`.
-4. A function that gives the entries after a cursor and then the live frames, for one thread, as the source of a stream. The server that serves it waits on spec question 7.2.
+4. A function that gives the entries after a cursor and then the live frames, for one thread, as the source of a stream. The server that serves it is a later issue: spec question 7.2 is answered (a Unix socket of mode 0600, section 5.7).
 
 ## Why
 
-The store, the queue and the driver each work alone. The thread host is where they meet, and where rule 2 and rule 6 of the spec hold. It has no socket, so it is the same under each answer of spec questions 7.1 and 7.2, and each line calls it.
+The store, the queue and the driver each work alone. The thread host is where they meet, and where rule 2 and rule 6 of the spec hold. It has no socket, so the answers to spec questions 7.1 and 7.2 do not change it.
 
 ## Acceptance check
 
