@@ -239,10 +239,15 @@ test("a permission other than the clipboard write of the app is refused", async 
 
   // The clipboard of the machine: keep a copy in the main process, and put
   // it back after. The copy is written back once first, so a copy that does
-  // not write stops the test before the clipboard changes.
+  // not write stops the test before the clipboard changes. An empty
+  // clipboard (as on CI) gives an item with no types, which no ClipboardItem
+  // takes: it is kept as an empty list, and put back with clear().
   await app.evaluate(async ({ clipboard, ClipboardItem }) => {
+    const items = (await clipboard.read()).filter(
+      (item) => item.types.length > 0,
+    )
     const kept = await Promise.all(
-      (await clipboard.read()).map(
+      items.map(
         async (item) =>
           new ClipboardItem(
             Object.fromEntries(
@@ -256,7 +261,7 @@ test("a permission other than the clipboard write of the app is refused", async 
           ),
       ),
     )
-    await clipboard.write(kept)
+    if (kept.length > 0) await clipboard.write(kept)
     Object.assign(globalThis, { keptClipboard: kept })
   })
   const clipboardText = () =>
@@ -302,6 +307,7 @@ test("a permission other than the clipboard write of the app is refused", async 
       const { keptClipboard } = globalThis as unknown as {
         keptClipboard: Parameters<typeof clipboard.write>[0]
       }
+      if (keptClipboard.length === 0) return clipboard.clear()
       return clipboard.write(keptClipboard)
     })
   }
