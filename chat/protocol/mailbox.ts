@@ -177,7 +177,9 @@ export function moveMailbox(
       const { receipt } = event
       const held = find(mailbox, receipt.command)
       // A receipt that came again, as after a drop, finds its command gone
-      // (accepted) or refused already. It changes nothing.
+      // (accepted) or refused already. It changes nothing. A waiting command
+      // can take a late receipt too: the runner had it before the drop, so
+      // the receipt settles it and it is not sent again.
       if (!held || held.state === "refused") return moved(mailbox, [])
       if (receipt.state === "accepted") {
         return moved(
@@ -187,15 +189,7 @@ export function moveMailbox(
       }
       return moved(
         mailbox.map((h) =>
-          h === held
-            ? {
-                command: h.command,
-                runner: h.runner,
-                at: h.at,
-                state: "refused",
-                reason: receipt.reason,
-              }
-            : h,
+          h === held ? { ...h, state: "refused", reason: receipt.reason } : h,
         ),
         [{ command: receipt.command, state: "refused" }],
       )
