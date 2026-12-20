@@ -1,6 +1,6 @@
 # Spec: threads and the dashboard, one app with two views
 
-Status: the shape and the motion are decided (section 5). Section 6 lists the questions that are still open. Nothing in it is built.
+Status: built and shipped (PRs 366 to 383). Replaced in part by the [desktop shell spec](../desktop-shell/spec.md): its section 5.15 lists what this spec loses and what it keeps.
 Date: 2026-12-15.
 
 Each task has its own file in [issues/](issues/). The layout is in [the issue tracker note](../../agents/issue-tracker.md).
