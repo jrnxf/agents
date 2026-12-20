@@ -11,6 +11,7 @@ import {
   endProcessGroup,
   parseStart,
   psEnv,
+  sameStart,
   shellRecords,
 } from "../drivers/claude/process"
 
@@ -21,7 +22,8 @@ export type ProcessTable = {
   /**
    * The start time of a process, in ms, or null when no process has that id.
    * The check before an end reads it from the same source, with the same
-   * rounding, as the time that the thread host kept.
+   * rounding, as the time that the thread host kept. On Linux two reads
+   * can still differ by `startSlackMs`, so the check allows that much.
    */
   startedAt(pid: number): Promise<number | null>
   /** The time of the last boot, in ms, or null when it cannot be read. */
@@ -94,7 +96,7 @@ export async function endIfSame(
   const booted = await processes.bootedAt()
   if (booted === null || kept.startedAt < booted) return false
   const startedAt = await processes.startedAt(kept.group)
-  if (startedAt !== null && startedAt !== kept.startedAt) return false
+  if (startedAt !== null && !sameStart(startedAt, kept.startedAt)) return false
   // A leader that still runs can start a process until now.
   const until = startedAt === null ? (options.until ?? null) : Date.now()
   await processes.end(kept, until)

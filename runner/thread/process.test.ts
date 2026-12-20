@@ -100,8 +100,9 @@ test("a stale group row kills an owner process", async () => {
 test("a process older than the agent outlives its end", async () => {
   const processes = makeSystemProcesses(records())
   const { group, member } = await orphanGroup()
-  // `ps` gives whole seconds: the agent starts in a later second.
-  await Bun.sleep(1_100)
+  // `ps` gives whole seconds, and a read on Linux can be 1 second early
+  // (`startSlackMs`): the agent starts 2 seconds later.
+  await Bun.sleep(2_100)
   const kept = { group, startedAt: second(Date.now()) }
   await endIfSame(processes, kept, { until: Date.now() })
   expect(runs(member)).toBe(true)
@@ -139,8 +140,10 @@ test("a reused shell id kills an owner process in the same turn", async () => {
 
   // Later in the turn, an owner process leads a group with the id of the
   // shell. The test cannot pick a process id, so it gives the record the id
-  // of the owner group: the record still holds the start of the shell.
-  await Bun.sleep(1_100)
+  // of the owner group: the record still holds the start of the shell. A
+  // start within `startSlackMs` of the shell counts as the shell, and a
+  // read on Linux can be 1 second early, so the owner starts 3s later.
+  await Bun.sleep(3_100)
   const owner = spawn("/bin/sh", ["-c", "sleep 60 & wait"], {
     stdio: "ignore",
     detached: true,

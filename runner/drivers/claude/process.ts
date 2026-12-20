@@ -309,6 +309,22 @@ export function killGroup(pgid: number) {
 export const psEnv = () => ({ ...process.env, LC_ALL: "C", TZ: "UTC" })
 
 /**
+ * How far two reads of the start time of one process can differ, in ms.
+ * macOS keeps the wall time at fork, so each read gives the same second.
+ * procps-ng 4.0.4 on Linux counts the start from the boot time, which it
+ * takes as now minus the uptime, both cut to whole seconds. So a read
+ * there can be 1 second before the wall clock, and two reads of one
+ * process can differ by 1 second (measured in CI: 22 of 40 reads of a new
+ * process gave the second before the wall clock). Each comparison of a
+ * start allows this much.
+ */
+export const startSlackMs = 1_000
+
+/** Whether two reads of a start time can be the same process. */
+export const sameStart = (a: number, b: number) =>
+  Math.abs(a - b) <= startSlackMs
+
+/**
  * Reads the start time of `ps -o lstart=` in the C locale and in UTC
  * (`psEnv`), in ms, or null.
  */
@@ -427,6 +443,11 @@ type Span = { group: number; from: number; to: number }
  *   left no process in the group, and each member is the new process's.
  * - No process has its id: up to the end of the shell's longest life, and
  *   no later than `until` when the caller knows the end of the agent.
+ *
+ * Each lower bound is `startSlackMs` earlier, and the bound before another
+ * process is `startSlackMs` earlier too, because a read of a start can be
+ * that early. A lower bound that is earlier adds no process of another
+ * owner: the group did not exist before the agent or the shell started.
  */
 function spans(
   pgid: number,
@@ -435,16 +456,19 @@ function spans(
   rows: Row[],
 ): Span[] {
   const byPid = new Map(rows.map((row) => [row.pid, row]))
-  const result: Span[] = [{ group: pgid, from: bounds.since, to: bounds.until }]
+  const result: Span[] = [
+    { group: pgid, from: bounds.since - startSlackMs, to: bounds.until },
+  ]
   for (const shell of shells) {
     const row = byPid.get(shell.pid)
-    const from = shell.startedAt
-    if (row?.startedAt === from) {
+    const from = shell.startedAt - startSlackMs
+    if (row !== undefined && sameStart(row.startedAt, shell.startedAt)) {
       result.push({ group: shell.pid, from, to: Infinity })
     } else if (row !== undefined) {
-      result.push({ group: shell.pid, from, to: row.startedAt - 1 })
+      const to = row.startedAt - startSlackMs - 1
+      result.push({ group: shell.pid, from, to })
     } else {
-      const end = from + bounds.life
+      const end = shell.startedAt + bounds.life
       const to = bounds.known ? Math.min(end, bounds.until) : end
       result.push({ group: shell.pid, from, to })
     }
@@ -465,7 +489,9 @@ function members(
   bounds: { since: number; until: number; known: boolean; life: number },
   rows: Row[],
 ): number[] {
-  const young = rows.filter((row) => row.startedAt >= bounds.since)
+  const young = rows.filter(
+    (row) => row.startedAt >= bounds.since - startSlackMs,
+  )
   const roots = spans(pgid, shells, bounds, rows)
   const found = new Set(
     young
@@ -535,19 +561,7 @@ export async function endProcessGroup(
     known: options.until !== undefined,
     life: shellLifeMs(),
   }
-  const diagRows = await processTable()
-  if (process.env["CI"])
-    console.error(
-      "DIAG2",
-      JSON.stringify({
-        pgid,
-        bounds,
-        shells,
-        now: Date.now(),
-        rows: diagRows.filter((r) => r.startedAt >= since - 5_000),
-      }),
-    )
-  let left = members(pgid, shells, bounds, diagRows)
+  let left = members(pgid, shells, bounds, await processTable())
   while (true) {
     for (const pid of left) {
       try {
