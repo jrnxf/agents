@@ -1,9 +1,11 @@
-// The chat protocol: the events of a run and the rules of the stream (spec
-// 5.4). Plain types and a few pure functions, with no import from outside
-// `chat/`, so any app can use them.
+// The chat protocol: the events of a run, the rules of the stream (spec
+// 5.4), and the commands that change a thread with their receipts. Plain
+// types, a few pure functions, and the run-time schemas. The only import
+// from outside `chat/` is `zod`, a peer dependency, for the schemas.
+export * from "./commands"
 export * from "./events"
+export * from "./schema"
 export * from "./session"
 export * from "./stream"
 export * from "./tool-names"
-export * from "./schema"
 export * from "./version"
