@@ -1,0 +1,221 @@
+// The list paths of a source (protocol 5.8 and 5.11), read with `fetch`:
+// `GET /v1/info`, `GET /v1/threads` and the SSE stream `GET
+// /v1/threads/events`. The runner and the hub serve the same paths, so one
+// client code reads both, each with its base URL (desktop shell rule 4). The
+// stream is read from the body of a `fetch`, not with `EventSource`, so it
+// can send the `Protocol-Version` header and read the status of a refusal.
+import {
+  PROTOCOL_VERSION,
+  PROTOCOL_VERSION_HEADER,
+  sourceInfoSchema,
+  threadSummarySchema,
+  type SourceInfo,
+  type ThreadSummary,
+} from "../../protocol"
+import { sseMessages } from "./sse"
+
+/** The `fetch` of the app. The shell passes the one that reaches the bridge. */
+export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
+
+/** A refusal of a source: its status and the `{ code, message }` body. */
+export class SourceError extends Error {
+  readonly status: number
+  readonly code: string
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.name = "SourceError"
+    this.status = status
+    this.code = code
+  }
+
+  /** The source refused the version of the app: a new try will not help. */
+  get isVersion(): boolean {
+    return this.code.startsWith("version_")
+  }
+}
+
+/** The URL of a path of a source, with no double slash. */
+export function sourceUrl(base: string, path: string): string {
+  return `${base.replace(/\/+$/, "")}${path}`
+}
+
+function headers(more: Record<string, string> = {}): Record<string, string> {
+  return { [PROTOCOL_VERSION_HEADER]: String(PROTOCOL_VERSION), ...more }
+}
+
+async function refusal(response: Response): Promise<SourceError> {
+  let code = `http_${response.status}`
+  let message = `The source answered ${response.status}.`
+  try {
+    const body: unknown = await response.json()
+    if (typeof body === "object" && body !== null) {
+      if ("code" in body && typeof body.code === "string") code = body.code
+      if ("message" in body && typeof body.message === "string") {
+        message = body.message
+      }
+    }
+  } catch {
+    // A body that is not JSON keeps the words of the status.
+  }
+  return new SourceError(response.status, code, message)
+}
+
+async function getJson(
+  fetch: Fetch,
+  url: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const response = await fetch(url, {
+    headers: headers({ accept: "application/json" }),
+    cache: "no-store",
+    ...(signal === undefined ? {} : { signal }),
+  })
+  if (!response.ok) throw await refusal(response)
+  return response.json()
+}
+
+/** `GET /v1/info`: the kind, the id and the versions of a source. */
+export async function readInfo(
+  fetch: Fetch,
+  base: string,
+  signal?: AbortSignal,
+): Promise<SourceInfo> {
+  const body = await getJson(fetch, sourceUrl(base, "/v1/info"), signal)
+  const parsed = sourceInfoSchema.safeParse(body)
+  if (!parsed.success) {
+    throw new SourceError(200, "info_invalid", "The source gave no info.")
+  }
+  return parsed.data
+}
+
+/**
+ * Whether the app speaks a version of the source, or the words of the
+ * banner: "update the app" or "update the runner".
+ */
+export function versionProblem(info: SourceInfo): string | null {
+  const { min, max } = info.versions
+  if (PROTOCOL_VERSION < min) {
+    return `${info.name} speaks protocol ${min} to ${max}, and this app speaks ${PROTOCOL_VERSION}: update the app.`
+  }
+  if (PROTOCOL_VERSION > max) {
+    return `${info.name} speaks protocol ${min} to ${max}, and this app speaks ${PROTOCOL_VERSION}: update the ${info.kind}.`
+  }
+  return null
+}
+
+/** Each summary that passes the schema. A summary that does not is left out. */
+function summariesOf(list: unknown): ThreadSummary[] {
+  if (!Array.isArray(list)) return []
+  const out: ThreadSummary[] = []
+  for (const item of list) {
+    const parsed = threadSummarySchema.safeParse(item)
+    if (parsed.success) out.push(parsed.data)
+  }
+  return out
+}
+
+/**
+ * `GET /v1/threads`: the first page of summaries. A runner gives all its
+ * threads on one page (`next: null`). The protocol names no query for the
+ * next page yet, and the stream with no cursor gives each thread, so the
+ * app reads one page and lets the stream fill the rest.
+ */
+export async function readThreads(
+  fetch: Fetch,
+  base: string,
+  signal?: AbortSignal,
+): Promise<ThreadSummary[]> {
+  const body = await getJson(fetch, sourceUrl(base, "/v1/threads"), signal)
+  return typeof body === "object" && body !== null && "threads" in body
+    ? summariesOf(body.threads)
+    : []
+}
+
+/** One frame of `GET /v1/threads/events` (protocol 5.8). */
+export type ListFrame =
+  | { type: "thread"; summary: ThreadSummary; cursor: string | null }
+  | { type: "thread.gone"; thread: string; cursor: string | null }
+  | { type: "live" }
+  | { type: "reset" }
+
+function listFrameOf(
+  event: string,
+  id: string | null,
+  data: unknown,
+): ListFrame | null {
+  if (typeof data !== "object" || data === null) return null
+  switch (event) {
+    case "thread": {
+      if (!("summary" in data)) return null
+      const parsed = threadSummarySchema.safeParse(data.summary)
+      return parsed.success
+        ? { type: "thread", summary: parsed.data, cursor: id }
+        : null
+    }
+    case "thread.gone":
+      return "thread" in data && typeof data.thread === "string"
+        ? { type: "thread.gone", thread: data.thread, cursor: id }
+        : null
+    case "live":
+      return { type: "live" }
+    case "reset":
+      return { type: "reset" }
+    default:
+      // A frame of a newer protocol: the app keeps reading (rule 7).
+      return null
+  }
+}
+
+/**
+ * The frames of one request of `GET /v1/threads/events`, from a cursor
+ * (sent as `Last-Event-ID`) or from the start. The frames end with the
+ * body. A refusal throws a `SourceError`.
+ */
+export async function* listFrames(
+  fetch: Fetch,
+  base: string,
+  cursor: string | null,
+  signal: AbortSignal,
+): AsyncGenerator<ListFrame> {
+  const response = await fetch(sourceUrl(base, "/v1/threads/events"), {
+    headers: headers({
+      accept: "text/event-stream",
+      ...(cursor === null ? {} : { "last-event-id": cursor }),
+    }),
+    cache: "no-store",
+    signal,
+  })
+  if (!response.ok) throw await refusal(response)
+  if (response.body === null) return
+  for await (const message of sseMessages(response.body)) {
+    let data: unknown
+    try {
+      data = JSON.parse(message.data)
+    } catch {
+      continue
+    }
+    const frame = listFrameOf(message.event, message.id, data)
+    if (frame !== null) yield frame
+  }
+}
+
+/**
+ * `PUT /v1/threads/:thread/seen` with the seen mark. Only a source whose
+ * config says it serves the seen path gets it (protocol question 7.5).
+ */
+export async function writeSeen(
+  fetch: Fetch,
+  base: string,
+  thread: string,
+  seq: number,
+): Promise<void> {
+  const response = await fetch(
+    sourceUrl(base, `/v1/threads/${encodeURIComponent(thread)}/seen`),
+    {
+      method: "PUT",
+      headers: headers({ "content-type": "application/json" }),
+      body: JSON.stringify({ seq }),
+    },
+  )
+  if (!response.ok) throw await refusal(response)
+}

@@ -16,6 +16,7 @@
     "platform/",
     "chat/",
     "!chat/**/*.test.ts",
+    "!chat/**/*.fixtures.ts",
     "!chat/tsconfig.json",
     "!platform/**/*.test.ts",
     "!platform/**/*.sandbox.ts",

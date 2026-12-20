@@ -28,6 +28,9 @@ import {
   type RunView,
   type StoredFrame,
 } from "./run-stream"
+import { isGoneStatus } from "./status"
+
+export { isGoneStatus } from "./status"
 
 /* ------------------------------------------------------------------
    The session view
@@ -605,14 +608,6 @@ export function parseSseFrame(
     default:
       return null
   }
-}
-
-/**
- * A 4xx will not change on a new try. 408 and 429 do, and so does a 5xx.
- */
-export function isGoneStatus(status: number): boolean {
-  if (status === 408 || status === 429) return false
-  return status >= 400 && status < 500
 }
 
 /**
