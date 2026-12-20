@@ -14,8 +14,12 @@
 // weight is 0: the cost of a thread on the Mac belongs to the limits of a
 // subscription, which the drivers spec owns.
 //
-// The attachments of a draft are not sent: the files of a thread belong to
-// the thread host and protocol section 5.9. Only the text goes to Claude.
+// When steers start queued turns in Claude Code, the driver keeps only the
+// last result, so its usage and cost cover only the last of those turns.
+//
+// A draft with attachments rejects: the files of a thread belong to the
+// thread host and protocol section 5.9, which the driver does not reach yet.
+// A rejection keeps the log from showing a file that the agent never saw.
 
 import {
   query as sdkQuery,
@@ -29,6 +33,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk"
 import {
   isStored,
+  type Draft,
   type JsonObject,
   type ResultEvent,
   type StoredEvent,
@@ -49,7 +54,7 @@ import type {
   DriverData,
   DriverModes,
   DriverSink,
-  ThreadDriver,
+  Driver,
 } from "../../queue/types"
 
 // Each mode of the pinned SDK, one time: the type refuses a missing mode
@@ -65,7 +70,8 @@ const modeSet: Record<PermissionMode, true> = {
 
 /**
  * The permission modes of the pinned SDK. With no mode, Claude Code starts
- * in `auto` where auto mode is available (sdk.d.ts of 0.3.332, `permissionMode`).
+ * in `permissions.defaultMode` of the loaded settings, and else in `auto`
+ * where auto mode is available (sdk.d.ts of 0.3.332, `permissionMode`).
  */
 export const claudeModes: DriverModes = {
   modes: Object.keys(modeSet),
@@ -192,6 +198,16 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal) {
   })
 }
 
+function noAttachments(message: Draft) {
+  if ((message.attachments?.length ?? 0) > 0) {
+    throw new Error(
+      "The Claude driver sends no attachments yet (thread protocol 5.9).",
+    )
+  }
+}
+
+// The note of an approve goes nowhere yet: the SDK allow result has no
+// message. The options work of the drivers spec owns it.
 function permission(
   reply: ApprovalReply,
   input: Record<string, unknown>,
@@ -214,7 +230,7 @@ function permission(
   }
 }
 
-export function makeClaudeDriver(config: ClaudeDriverOptions): ThreadDriver {
+export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   const { sink } = config
   const query = config.query ?? sdkQuery
   const now = config.now ?? Date.now
@@ -293,7 +309,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): ThreadDriver {
     }
   }
 
-  async function run(turn: Turn, resume: () => string | null) {
+  // `resumed` is the saved data of a resume. It becomes the session only
+  // here, after the query before it ended, so the tail of a stopped turn
+  // cannot write its own step count into it.
+  async function run(turn: Turn, resumed: ClaudeData | null) {
+    if (resumed !== null) session = { ...resumed }
     if (turn.stopped) {
       finish(turn, endResult("driver_stopped", "The turn was stopped."))
       return
@@ -327,7 +347,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): ThreadDriver {
     try {
       const running = query({
         prompt: turn.input.iterable,
-        options: queryOptions(turn, resume()),
+        options: queryOptions(turn, session?.sessionId ?? null),
       })
       turn.query = running
       for await (const message of running) {
@@ -338,11 +358,16 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): ThreadDriver {
           }
           sink.saved({ ...session })
         }
+        const kept: ResultEvent | null = result
         for (const event of mapper.map(message)) take(event)
         if (message.type === "result") {
           const reason = message.terminal_reason ?? message.stop_reason
-          // The replay of a defer at the start of a resumed stream.
-          if (reason === "tool_deferred_unavailable") continue
+          // The replay of a defer at the start of a resumed stream. Its
+          // result is not the result of this turn.
+          if (reason === "tool_deferred_unavailable") {
+            result = kept
+            continue
+          }
           final = (message.queued_turn_count ?? 0) === 0
           // No new steer from here: the process exits after its queue.
           if (final) turn.input.close()
@@ -380,7 +405,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): ThreadDriver {
     }
   }
 
-  function begin(id: string, text: string, resume: () => string | null) {
+  // It throws before it changes any state, so a rejected request did nothing.
+  function begin(id: string, message: Draft, resumed: ClaudeData | null) {
+    noAttachments(message)
     if (turns.has(id)) throw new Error(`The turn ${id} exists already.`)
     if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
     const turn: Turn = {
@@ -393,31 +420,36 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): ThreadDriver {
       grace: undefined,
       steps: new Map(),
     }
-    turn.input.push(userMessage(text))
+    turn.input.push(userMessage(message.text))
     turns.set(id, turn)
     live = turn
     const before = last
-    last = before.then(() => run(turn, resume)).catch(() => undefined)
+    last = before.then(() => run(turn, resumed)).catch(() => undefined)
   }
 
   return {
     modes: claudeModes,
     async start(turn, message) {
-      // The session of the turn before, which may still end now.
-      begin(turn, message.text, () => session?.sessionId ?? null)
+      // The query goes on in the session of the turn before, which may
+      // still end now: run() reads the session after that end.
+      begin(turn, message, null)
     },
     async resume(turn, data, note) {
       if (!isClaudeData(data)) {
         throw new Error("The saved data names no Claude session.")
       }
-      session = { sessionId: data.sessionId, nextStep: data.nextStep }
-      begin(turn, note, () => data.sessionId)
+      begin(
+        turn,
+        { id: turn, text: note },
+        { sessionId: data.sessionId, nextStep: data.nextStep },
+      )
     },
     async steer(id, message) {
       const turn = turns.get(id)
       if (turn === undefined || turn.stopped || !turn.input.open) {
         throw new Error(`The turn ${id} takes no more input.`)
       }
+      noAttachments(message)
       // A fresh uuid for each push: a frame of the CLI names it.
       const uuid: UUID = randomUUID()
       turn.input.push(userMessage(message.text, { priority: "next", uuid }))

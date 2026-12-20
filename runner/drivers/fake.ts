@@ -5,7 +5,8 @@
 //
 // Each turn plays the steps that the script gives for it, one step for each
 // task of the event loop, so a test can act between two steps. A `hold` step
-// stands still until `release()` or a stop.
+// stands still until `release()` or a stop. A stop during an `approval` step
+// stops the wait, as the Claude driver denies the call on a stop.
 
 import type {
   DeltaEvent,
@@ -19,7 +20,7 @@ import type {
   DriverData,
   DriverModes,
   DriverSink,
-  ThreadDriver,
+  Driver,
 } from "../queue/types"
 
 export type FakeStep =
@@ -27,7 +28,7 @@ export type FakeStep =
   | { kind: "live"; delta: DeltaEvent }
   | { kind: "saved"; data: DriverData }
   | { kind: "process"; pid: number }
-  /** Asks the sink, and waits for the answer or the close. */
+  /** Asks the sink, and waits for the answer, the close or a stop. */
   | { kind: "approval"; request: ApprovalAsk }
   /** Stands still until `release()` or a stop. */
   | { kind: "hold" }
@@ -42,7 +43,7 @@ export type FakeRequest =
   | { kind: "steer"; turn: string; message: Draft }
   | { kind: "stop"; turn: string }
 
-export type FakeDriver = ThreadDriver & {
+export type FakeDriver = Driver & {
   /** Each request that the driver took. A rejected request is not here. */
   readonly requests: FakeRequest[]
   /** Lets the turn that stands still at a `hold` step go on. */
@@ -81,6 +82,8 @@ type Playing = {
   id: string
   stopped: boolean
   wake: (() => void) | null
+  /** Ends the wait of an `approval` step. */
+  cancelAsk: (() => void) | null
 }
 
 const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -119,7 +122,13 @@ export function makeFakeDriver(options: {
           sink.process(step.pid)
           break
         case "approval":
-          await sink.approval(turn.id, step.request).catch(() => undefined)
+          await Promise.race([
+            sink.approval(turn.id, step.request).catch(() => undefined),
+            new Promise<void>((resolve) => {
+              turn.cancelAsk = resolve
+            }),
+          ])
+          turn.cancelAsk = null
           break
         case "hold":
           await new Promise<void>((resolve) => {
@@ -141,9 +150,11 @@ export function makeFakeDriver(options: {
 
   function begin(id: string, kind: "start" | "resume", text: string) {
     if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
-    const turn: Playing = { id, stopped: false, wake: null }
+    // The script first: a script that throws leaves no turn behind.
+    const script = options.script({ turn: id, kind, text })
+    const turn: Playing = { id, stopped: false, wake: null, cancelAsk: null }
     live = turn
-    void play(turn, options.script({ turn: id, kind, text }))
+    void play(turn, script)
   }
 
   return {
@@ -166,6 +177,7 @@ export function makeFakeDriver(options: {
       requests.push({ kind: "stop", turn })
       live.stopped = true
       live.wake?.()
+      live.cancelAsk?.()
       live = null
     },
     release() {

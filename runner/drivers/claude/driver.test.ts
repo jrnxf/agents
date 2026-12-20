@@ -4,6 +4,7 @@ import {
   deltaEventSchema,
   resultEventSchema,
   storedEventBodySchema,
+  type AttachmentRef,
 } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
@@ -13,14 +14,18 @@ import { fakeQuery, load, recordings, type Play } from "./fake-query"
 
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 
-import type { DriverSink } from "../../queue/types"
+import type { ApprovalReply, DriverSink } from "../../queue/types"
 
+// The session of the recordings, and a saved one that differs from it.
 const fixtureSession = "00000000-0000-4000-8000-000000000001"
-const savedData = { sessionId: fixtureSession, nextStep: 3 }
+const savedSession = "00000000-0000-4000-8000-000000000009"
+const savedData = { sessionId: savedSession, nextStep: 3 }
 
 const toolCall = load("tool-call")
 // The tool runs between its call and the first tool result.
 const toolHeldAt = toolCall.findIndex((message) => message.type === "user")
+const toolUseID = "toolu_fixture_01"
+const toolName = "mcp__demo__read_note"
 const toolResultAt = toolCall.findIndex((message) => message.type === "result")
 
 function playOf(scenario: DriverScenario): Play {
@@ -32,6 +37,11 @@ function playOf(scenario: DriverScenario): Play {
       return { messages: toolCall, holdAt: toolHeldAt }
     case "silent":
       return { messages: load("text"), holdAt: 0, quiet: true }
+    case "approval":
+      return {
+        messages: toolCall,
+        ask: { at: toolHeldAt, toolName, toolUseID },
+      }
   }
 }
 
@@ -88,6 +98,78 @@ describe("the Claude driver", () => {
     expect((await record.ended("turn-1")).result.status).toBe("success")
   })
 
+  // Bug: a tool call that the owner denied runs all the same, or an abort
+  // of the question while the approval waits lets the call run.
+  test("a denied tool call runs the tool", async () => {
+    const answers: ((reply: ApprovalReply) => void)[] = []
+    const record = recordingSink(
+      () => new Promise((resolve) => answers.push(resolve)),
+    )
+    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Read the note." })
+    await fake.held()
+    const canUseTool = fake.calls[0]?.options.canUseTool
+    if (canUseTool === undefined)
+      throw new Error("The query has no canUseTool.")
+    const step = record
+      .eventsOf("turn-1")
+      .find((event) => event.type === "step.start" && event.kind === "tool")
+    const ask = (signal: AbortSignal) =>
+      canUseTool(
+        toolName,
+        { name: "groceries" },
+        { signal, toolUseID, requestId: "request-1" },
+      )
+
+    const denied = ask(new AbortController().signal)
+    await record.asked()
+    answers[0]?.({ answer: "deny", note: "Not that note." })
+    expect(await denied).toEqual({
+      behavior: "deny",
+      message: "Not that note.",
+      toolUseID,
+    })
+    expect(record.calls.find((call) => call.kind === "approval")).toMatchObject(
+      {
+        turn: "turn-1",
+        request: {
+          toolUseId: toolUseID,
+          step: step?.type === "step.start" ? step.step : -1,
+          input: { name: "groceries" },
+        },
+      },
+    )
+
+    // The CLI cancels the question: the call is denied with no answer.
+    const abort = new AbortController()
+    const waiting = ask(abort.signal)
+    abort.abort()
+    expect(await waiting).toMatchObject({ behavior: "deny", toolUseID })
+    expect(answers).toHaveLength(2)
+    fake.release()
+    await record.ended("turn-1")
+  })
+
+  // Bug: a file of the draft is dropped, so the log shows a file that the
+  // agent never saw.
+  test("a draft with attachments starts a turn with no files", async () => {
+    const record = recordingSink()
+    const { fake, driver } = make([{ messages: load("text") }], record.sink)
+    const attachments: AttachmentRef[] = [
+      { id: "file-1", name: "a.png", kind: "image", bytes: 1 },
+    ]
+    await expect(
+      driver.start("turn-1", { id: "d1", text: "See this.", attachments }),
+    ).rejects.toThrow("attachments")
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    await expect(
+      driver.steer("turn-1", { id: "d2", text: "And this.", attachments }),
+    ).rejects.toThrow("attachments")
+    await record.ended("turn-1")
+    expect(fake.calls).toHaveLength(1)
+    expect(fake.calls[0]?.prompts).toHaveLength(1)
+  })
+
   // Bug: the runner forces a permission mode, so a thread does not run in
   // the mode that Claude gives it (runner rule 5).
   test("a thread with no mode set runs with a mode of the runner", async () => {
@@ -127,7 +209,8 @@ describe("the Claude driver", () => {
     await record.ended("turn-2")
 
     const [resumed, next] = fake.calls
-    expect(resumed?.options.resume).toBe(fixtureSession)
+    // The resume names the saved session, not the one of the recording.
+    expect(resumed?.options.resume).toBe(savedSession)
     expect(resumed?.options).not.toHaveProperty("forkSession")
     expect(textOf(resumed?.prompts[0])).toBe(note)
     // A later turn goes on in the session that the init named.

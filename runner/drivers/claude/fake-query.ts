@@ -6,6 +6,8 @@
 // messages, and ends when its input ends. A play can stand still at one
 // message until `release()` or an interrupt. An interrupt there gives the
 // interrupt result of claude 2.1.332, or nothing when Claude Code was idle.
+// A play can also ask canUseTool at one message. An interrupt aborts the
+// signal of that question, as the SDK does on the cancel request of the CLI.
 
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -48,6 +50,8 @@ export type Play = {
   holdAt?: number
   /** An interrupt while it stands still gives no result: Claude Code was idle. */
   quiet?: boolean
+  /** Ask canUseTool before the message at `at`, and wait for the answer. */
+  ask?: { at: number; toolName: string; toolUseID: string }
 }
 
 export type FakeCall = {
@@ -95,7 +99,13 @@ export function fakeQuery(plays: Play[]) {
     const next = plays[calls.length]
     if (next === undefined) throw new Error("The test planned no more queries.")
     const play: Play = next
-    const call: FakeCall = { options, prompts: [], interrupts: 0, played: 0 }
+    const call: FakeCall = {
+      options,
+      prompts: [],
+      interrupts: 0,
+      played: 0,
+    }
+    let cancelAsk: (() => void) | null = null
     calls.push(call)
     let inputEnded = false
     let interrupted = false
@@ -124,6 +134,28 @@ export function fakeQuery(plays: Play[]) {
       check()
       if (call.prompts.length === 0) return
       for (let i = 0; i < play.messages.length; i += 1) {
+        const ask = play.ask
+        if (ask !== undefined && i === ask.at) {
+          const asking = new AbortController()
+          cancelAsk = () => asking.abort()
+          const canUseTool = options.canUseTool
+          if (canUseTool === undefined) throw new Error("No canUseTool.")
+          await canUseTool(
+            ask.toolName,
+            {},
+            {
+              signal: asking.signal,
+              toolUseID: ask.toolUseID,
+              requestId: `request-${ask.toolUseID}`,
+            },
+          )
+          cancelAsk = null
+          check()
+          if (interrupted) {
+            yield aborted(play.messages)
+            break
+          }
+        }
         if (i === play.holdAt) {
           holding = { release: () => ((released = true), notify()) }
           for (const resolve of heldWaiters) resolve()
@@ -155,6 +187,7 @@ export function fakeQuery(plays: Play[]) {
       interrupt: async () => {
         call.interrupts += 1
         interrupted = true
+        cancelAsk?.()
         notify()
         return undefined
       },

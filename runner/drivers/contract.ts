@@ -24,7 +24,7 @@ import type {
   ApprovalReply,
   DriverData,
   DriverSink,
-  ThreadDriver,
+  Driver,
   TurnOutcome,
 } from "../queue/types"
 
@@ -44,9 +44,11 @@ export type DriverScenario =
   | "silent"
   /** A text answer on the saved session of an earlier turn. */
   | "resume"
+  /** A tool call that asks for approval, then an answer. */
+  | "approval"
 
 export type MadeDriver = {
-  driver: ThreadDriver
+  driver: Driver
   /** Lets a held stream go on. */
   release(): void
   /** Resolves when the stream stands still. */
@@ -69,10 +71,18 @@ export type SinkCall =
   | { kind: "saved"; data: DriverData }
   | { kind: "process"; pid: number }
 
-/** A sink that keeps each call and approves each question. */
-export function recordingSink() {
+/**
+ * A sink that keeps each call. It approves each question, or with `answer`
+ * gives each question that answer. `answer` may give a promise that never
+ * settles, as an owner who does not answer.
+ */
+export function recordingSink(
+  answer: (request: ApprovalAsk) => Promise<ApprovalReply> = () =>
+    Promise.resolve({ answer: "approve" }),
+) {
   const calls: SinkCall[] = []
   const waiters = new Map<string, ((outcome: TurnOutcome) => void)[]>()
+  let askWaiters: (() => void)[] = []
   const sink: DriverSink = {
     event: (turn, event) => calls.push({ kind: "event", turn, event }),
     live: (turn, delta) => calls.push({ kind: "live", turn, delta }),
@@ -83,7 +93,9 @@ export function recordingSink() {
     },
     approval(turn, request): Promise<ApprovalReply> {
       calls.push({ kind: "approval", turn, request })
-      return Promise.resolve({ answer: "approve" })
+      for (const resolve of askWaiters) resolve()
+      askWaiters = []
+      return answer(request)
     },
     saved: (data) => calls.push({ kind: "saved", data }),
     process: (pid) => calls.push({ kind: "process", pid }),
@@ -100,6 +112,13 @@ export function recordingSink() {
       return new Promise((resolve) => {
         waiters.set(turn, [...(waiters.get(turn) ?? []), resolve])
       })
+    },
+    /** Resolves when the driver asked a question. */
+    asked(): Promise<void> {
+      if (calls.some((call) => call.kind === "approval")) {
+        return Promise.resolve()
+      }
+      return new Promise((resolve) => askWaiters.push(resolve))
     },
     endsOf: (turn: string) =>
       calls.filter((call) => call.kind === "ended" && call.turn === turn),
@@ -173,6 +192,22 @@ export function driverContract(name: string, make: DriverMaker) {
       await made.driver.stop("turn-1")
       await settle()
       expect(record.endsOf("turn-1")).toHaveLength(1)
+    })
+
+    // Bug: a stop while an approval waits never ends the turn, so the
+    // thread host, which closes the approval at the end, waits on itself.
+    test("a stop during an approval ends the turn one time", async () => {
+      const record = recordingSink(() => new Promise(() => {}))
+      const made = make("approval", record.sink)
+      await made.driver.start("turn-1", draft("d1", "Read the note."))
+      await record.asked()
+      await made.driver.stop("turn-1")
+      const outcome = await record.ended("turn-1")
+      await settle()
+
+      expect(outcome.result.status).toBe("error")
+      expect(record.endsOf("turn-1")).toHaveLength(1)
+      expect(record.calls.at(-1)?.kind).toBe("ended")
     })
 
     test("a stop before the first event leaves the turn open", async () => {

@@ -101,11 +101,32 @@ const toolHeld: FakeStep[] = [
   },
 ]
 
+const approvalHeld: FakeStep[] = toolHeld.map((step) =>
+  step.kind === "hold"
+    ? {
+        kind: "approval",
+        request: {
+          step: 1,
+          toolName: "Read",
+          toolUseId: "t1",
+          input: {},
+          reason: null,
+          question: "Claude wants to use Read.",
+          effect: "",
+          fields: [],
+          body: null,
+          calls: 1,
+        },
+      }
+    : step,
+)
+
 const scripts: Record<DriverScenario, FakeTurn> = {
   answer: { steps: answer(false), result: success },
   "tool-held": { steps: toolHeld, result: success },
   silent: { steps: [{ kind: "hold" }], result: success },
   resume: { steps: answer(true), result: success },
+  approval: { steps: approvalHeld, result: success },
 }
 
 driverContract("the fake driver", (scenario, sink) => {

@@ -36,8 +36,15 @@ export type QueueCommand = Extract<
  * its entry, so the state matches the agent.
  */
 export type Driver = {
+  /** The permission modes of the provider (runner spec 5.3). */
+  readonly modes: DriverModes
   /** Start a turn with a message. */
   start(turn: string, message: Draft): Promise<void>
+  /**
+   * Start a turn on the saved session of the thread, with a note to the
+   * agent as its prompt (runner spec 5.5). It resolves as `start` does.
+   */
+  resume(turn: string, data: DriverData, note: string): Promise<void>
   /** Send a message into the turn that runs. */
   steer(turn: string, message: Draft): Promise<void>
   /** Stop a turn. */
@@ -96,19 +103,6 @@ export type DriverData = { [key: string]: unknown }
 export type DriverModes = {
   modes: readonly string[]
   default: string
-}
-
-/**
- * A driver as the thread host holds it: the requests of the queue, and the
- * two parts of runner spec 5.3 that the queue does not call.
- */
-export type ThreadDriver = Driver & {
-  readonly modes: DriverModes
-  /**
-   * Start a turn on the saved session of the thread, with a note to the
-   * agent as its prompt. It resolves as `start` does.
-   */
-  resume(turn: string, data: DriverData, note: string): Promise<void>
 }
 
 /**
