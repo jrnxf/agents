@@ -514,7 +514,9 @@ export async function endProcessGroup(
     known: options.until !== undefined,
     life: shellLifeMs(),
   }
-  let left = members(pgid, shells, bounds, await processTable())
+  const diagRows = await processTable()
+  if (process.env["CI"]) console.error("DIAG2", JSON.stringify({ pgid, bounds, shells, now: Date.now(), rows: diagRows.filter((r) => r.startedAt >= since - 5_000) }))
+  let left = members(pgid, shells, bounds, diagRows)
   while (true) {
     for (const pid of left) {
       try {
