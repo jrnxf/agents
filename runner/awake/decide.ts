@@ -24,7 +24,8 @@ export type DecideInput = {
 
 /** Hold only while a turn runs and the setting allows the power source. */
 export function decide({ turns, source, setting }: DecideInput): Decision {
-  if (turns <= 0) return "let-go"
+  // Written so that NaN lets go too.
+  if (!(turns > 0)) return "let-go"
   if (setting === "always") return "hold"
   if (setting === "power" && source === "power") return "hold"
   return "let-go"

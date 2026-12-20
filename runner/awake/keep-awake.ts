@@ -32,6 +32,7 @@ export function makeKeepAwake(options: KeepAwakeOptions = {}): KeepAwake {
   const holder = makeHolder({
     start: options.start ?? spawnChild,
     pid: options.pid,
+    onLost: () => update(),
   })
   let setting = options.setting ?? DEFAULT_AWAKE_SETTING
   let turns = 0
@@ -63,9 +64,9 @@ export function makeKeepAwake(options: KeepAwakeOptions = {}): KeepAwake {
       return holder.holding
     },
     stop() {
+      stopped = true
       watch.stop()
       holder.apply("let-go")
-      stopped = true
     },
   }
 }

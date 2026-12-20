@@ -27,7 +27,15 @@ export function caffeinateArgv(pid: number): string[] {
 export const spawnChild: Start = (argv) =>
   Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"] })
 
-export function makeHolder(options: { start: Start; pid?: number }): Holder {
+/** A caffeinate that ends sooner than this after its start waits this long before the next start. */
+const RESTART_MS = 1000
+
+export function makeHolder(options: {
+  start: Start
+  pid?: number
+  /** Called when a caffeinate ends by itself, so the caller can hold again. */
+  onLost?: () => void
+}): Holder {
   const pid = options.pid ?? process.pid
   let child: Child | null = null
 
@@ -35,18 +43,27 @@ export function makeHolder(options: { start: Start; pid?: number }): Holder {
     apply(decision) {
       if (decision === "hold") {
         if (child) return
-        const started = options.start(caffeinateArgv(pid))
+        let started: Child
+        try {
+          started = options.start(caffeinateArgv(pid))
+        } catch {
+          // A failed spawn must not fail a turn. The next change tries again.
+          return
+        }
         child = started
-        // A caffeinate that ends by itself holds nothing, so the next hold
-        // starts a new one.
-        void started.exited.then(
-          () => {
-            if (child === started) child = null
-          },
-          () => {
-            if (child === started) child = null
-          },
-        )
+        const at = Date.now()
+        // A caffeinate that ends by itself (killed from outside) holds
+        // nothing. Tell the caller, so a long turn holds again. A caffeinate
+        // that dies at once waits first, so it cannot spin.
+        const lost = () => {
+          if (child !== started) return
+          child = null
+          const onLost = options.onLost
+          if (!onLost) return
+          if (Date.now() - at < RESTART_MS) setTimeout(onLost, RESTART_MS)
+          else onLost()
+        }
+        void started.exited.then(lost, lost)
         return
       }
       if (!child) return

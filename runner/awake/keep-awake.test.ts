@@ -123,10 +123,10 @@ describe.skipIf(process.platform !== "darwin")(
     }
 
     test("the Mac sleeps in a turn while on power, with the real caffeinate", async () => {
-      let started: (Child & { pid: number }) | null = null
+      const seen: { child?: Child & { pid: number } } = {}
       const start: Start = (argv) => {
         const child = Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"] })
-        started = child
+        seen.child = child
         return child
       }
       const awake = makeKeepAwake({
@@ -135,7 +135,7 @@ describe.skipIf(process.platform !== "darwin")(
       })
       try {
         awake.setTurns(1)
-        const child = started as (Child & { pid: number }) | null
+        const child = seen.child
         if (!child) throw new Error("the holder started no process")
         // Wait for the state: caffeinate takes a moment to make its assertion.
         let listed = false

@@ -1,5 +1,5 @@
 // The watch of the power source must see each change that pmset prints.
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 
 import { pmsetPower, type StreamChild } from "./power"
 
@@ -45,4 +45,70 @@ test("the battery drains while a turn runs on a trip: the watch misses a change 
   watch.stop()
 
   expect(seen).toEqual(["power", "battery"])
+})
+
+test("a stopped runner leaves pmset running", () => {
+  let killed = false
+  const child: StreamChild = {
+    stdout: new ReadableStream<Uint8Array>(),
+    exited: new Promise(() => {}),
+    kill() {
+      killed = true
+    },
+  }
+  const watch = pmsetPower(() => child)(() => {})
+  watch.stop()
+
+  expect(killed).toBe(true)
+})
+
+// The real pmset. CI runs on Linux, so this skips there.
+describe.skipIf(process.platform !== "darwin")("the watch on macOS", () => {
+  const childrenOf = async (pid: number) => {
+    const out = await new Response(
+      Bun.spawn(["pgrep", "-P", String(pid)]).stdout,
+    ).text()
+    return out.split("\n").filter(Boolean).map(Number)
+  }
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  test("a runner that crashes leaves pmset running", async () => {
+    const power = `${import.meta.dir}/power.ts`
+    const runner = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `const { pmsetPower } = await import(${JSON.stringify(power)}); pmsetPower()(() => console.log("source")); await new Promise(() => {})`,
+      ],
+      { stdout: "pipe", stderr: "ignore" },
+    )
+    try {
+      // Wait for the first reading, so pmset runs.
+      const reader = runner.stdout.getReader()
+      await reader.read()
+      const [wrapper] = await childrenOf(runner.pid)
+      if (wrapper === undefined) throw new Error("the watch started no process")
+      const [pmset] = await childrenOf(wrapper)
+      if (pmset === undefined) throw new Error("the wrapper started no pmset")
+
+      runner.kill("SIGKILL")
+      await runner.exited
+      // Wait for the state: the wrapper ends pmset a moment after the crash.
+      let alive = true
+      for (let i = 0; i < 100 && alive; i++) {
+        alive = isAlive(pmset)
+        if (alive) await Bun.sleep(20)
+      }
+      expect(alive).toBe(false)
+    } finally {
+      runner.kill("SIGKILL")
+    }
+  })
 })
