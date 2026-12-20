@@ -111,6 +111,11 @@ export type ClaudeDriverOptions = {
   /** The query of the SDK. The tests pass a fake that plays recordings. */
   query?: typeof sdkQuery
   pathToClaudeCodeExecutable?: string
+  /**
+   * Runs before each query. The runner puts back a CLI copy that another
+   * runner of this user removed (`runner/drivers/claude/extract.ts`).
+   */
+  beforeQuery?: () => Promise<void>
   /** Milliseconds. The tests pass a fake clock. */
   now?: () => number
   /**
@@ -339,7 +344,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       spawnClaudeCodeProcess: spawnInGroup(
         (group) => {
           turn.groups.push(group)
-          sink.process(group.pgid)
+          sink.process(turn.id, group.pgid)
         },
         config.records === undefined ? {} : { records: config.records },
       ),
@@ -411,6 +416,12 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
 
     try {
+      await config.beforeQuery?.()
+      // A stop during the restore of the CLI starts no query.
+      if (turn.stopped) {
+        finish(turn, endResult("driver_stopped", "The turn was stopped."))
+        return
+      }
       const running = query({
         prompt: turn.input.iterable,
         options: queryOptions(turn, session?.sessionId ?? null),

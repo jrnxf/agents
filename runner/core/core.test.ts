@@ -8,6 +8,7 @@ import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -100,8 +101,8 @@ const folders: string[] = []
 const runners: Runner[] = []
 const children: ChildProcess[] = []
 
-afterEach(() => {
-  for (const runner of runners.splice(0)) runner.stop()
+afterEach(async () => {
+  await Promise.all(runners.splice(0).map((runner) => runner.stop()))
   for (const child of children.splice(0)) child.kill("SIGKILL")
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true })
 })
@@ -120,8 +121,13 @@ type Harness = {
   make: MakeDriver | null
   resumeCutTurn: boolean
   runner: Runner
-  /** Starts a core on the folder, after a crash of the one before. */
-  start(): Runner
+  /** Starts a core on the folder, after a stop of the one before. */
+  start(): Promise<Runner>
+  /**
+   * Starts a core on a copy of the store files as a kill leaves them. The
+   * old core runs on, because a clean stop waits for its hung driver call.
+   */
+  crash(): Runner
 }
 
 function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
@@ -138,29 +144,47 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
     make: null,
     resumeCutTurn: true,
     runner: undefined as unknown as Runner,
-    start() {
-      h.runner.stop()
-      const makeDriver: MakeDriver = (input) => {
-        if (h.make !== null) return h.make(input)
-        const { sink } = input
-        const fake = makeFakeDriver({ sink, script: (r) => h.script(r) })
-        h.drivers.push(fake)
-        return h.wrap(fake)
-      }
-      const runner = startRunner({
-        folder,
-        makeDriver,
-        processes: h.processes,
-        keepAwake: { setTurns: (n) => h.turns.push(n), stop() {} },
-        resumeCutTurn: () => h.resumeCutTurn,
-      })
-      runners.push(runner)
-      h.runner = runner
-      return runner
+    async start() {
+      await h.runner.stop()
+      return open()
+    },
+    crash() {
+      h.folder = killCopy(h.folder)
+      return open()
     },
   }
-  h.runner = { stop() {} } as Runner
+  function open(): Runner {
+    const makeDriver: MakeDriver = (input) => {
+      if (h.make !== null) return h.make(input)
+      const { sink } = input
+      const fake = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(fake)
+      return h.wrap(fake)
+    }
+    const runner = startRunner({
+      folder: h.folder,
+      makeDriver,
+      processes: h.processes,
+      keepAwake: { setTurns: (n) => h.turns.push(n), stop() {} },
+      resumeCutTurn: () => h.resumeCutTurn,
+    })
+    runners.push(runner)
+    h.runner = runner
+    return runner
+  }
+  h.runner = { stop: async () => {} } as unknown as Runner
   return h
+}
+
+/** A new folder with the store files of `folder`, as a kill leaves them. */
+function killCopy(folder: string): string {
+  const copy = mkdtempSync(join(tmpdir(), "runner-crash-"))
+  folders.push(copy)
+  for (const suffix of ["", "-wal"]) {
+    const file = join(folder, STORE_FILE + suffix)
+    if (existsSync(file)) copyFileSync(file, join(copy, STORE_FILE + suffix))
+  }
+  return copy
 }
 
 function driver(h: Harness): FakeDriver {
@@ -209,8 +233,8 @@ function send(
 }
 
 /** The log of the thread, read from the store after a crash of the core. */
-function storedLog(h: Harness): Entry[] {
-  h.runner.stop()
+async function storedLog(h: Harness): Promise<Entry[]> {
+  await h.runner.stop()
   const store = openStore({ folder: h.folder })
   try {
     return store.log(h.thread)?.entries ?? []
@@ -252,8 +276,8 @@ async function settle(h: Harness) {
  * Makes each later write of a receipt fail. The store holds its file locked,
  * so the trigger goes in while the core is stopped.
  */
-function breakReceipts(h: Harness) {
-  h.runner.stop()
+async function breakReceipts(h: Harness) {
+  await h.runner.stop()
   const side = new Database(join(h.folder, STORE_FILE))
   side.exec(
     "CREATE TRIGGER crash BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT, 'crash'); END",
@@ -290,7 +314,7 @@ const ask: ApprovalAsk = {
 
 /** A thread whose first turn stands still with a saved session. */
 async function cutTurn(h: Harness) {
-  const runner = h.start()
+  const runner = await h.start()
   await runner.command(create(h, "a"))
   await driver(h).held()
   await settle(h)
@@ -299,7 +323,7 @@ async function cutTurn(h: Harness) {
 describe("the thread host", () => {
   test("a run of commands leaves the entries in order with no gap", async () => {
     const h = harness()
-    const runner = h.start()
+    const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
     await runner.command(send(h, "s", "steer"))
@@ -335,7 +359,7 @@ describe("the thread host", () => {
       "the turns end",
     )
 
-    const log = storedLog(h)
+    const log = await storedLog(h)
     expect(firstGap(log)).toBeNull()
     expect(texts(log, "user.message")).toEqual(["a", "b", "c"])
     expect(texts(log, "steer")).toEqual(["s"])
@@ -364,7 +388,7 @@ describe("the thread host", () => {
       return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
     }
     fake.alive.set(4242, 1_000)
-    const runner = h.start()
+    const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
     await settle(h)
@@ -383,26 +407,62 @@ describe("the thread host", () => {
     const fake = fakeProcesses()
     const h = harness({ processes: fake.table })
     const sinks: DriverSink[] = []
+    const turns: string[] = []
     h.make = ({ sink }) => {
       sinks.push(sink)
-      const made = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      const seen: DriverSink = {
+        ...sink,
+        ended: (turn, outcome) => {
+          turns.push(turn)
+          sink.ended(turn, outcome)
+        },
+      }
+      const made = makeFakeDriver({ sink: seen, script: (r) => h.script(r) })
       h.drivers.push(made)
       return made
     }
-    const runner = h.start()
+    const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
     driver(h).release()
     await waitFor(() => runner.state(h.thread)?.state === "idle", "the end")
 
     fake.alive.set(4242, 1_000)
-    sinks[0]?.process(4242)
+    sinks[0]?.process(turns[0] ?? "", 4242)
     await waitFor(() => fake.ended.includes(4242), "the end of the process")
+  })
+
+  // Bug: each turn of Claude Code failed at once with SIGKILL. The query
+  // spawns its process before the queue records the turn, and the host
+  // read the turn from the queue, found none, and ended the process.
+  test("a process that starts before the queue records its turn stays", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.make = ({ sink }) => {
+      const made = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(made)
+      return {
+        ...made,
+        async start(turn, message) {
+          sink.process(turn, 4242)
+          return made.start(turn, message)
+        },
+      }
+    }
+    fake.alive.set(4242, 1_000)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await settle(h)
+    expect(fake.ended).toEqual([])
+
+    driver(h).release()
+    await waitFor(() => fake.ended.includes(4242), "the end with its turn")
   })
 
   test("a queued draft with attachments jams the thread", async () => {
     const h = harness()
-    const runner = h.start()
+    const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
     const command: Command = {
@@ -452,7 +512,7 @@ describe("the thread host", () => {
         await fake.stop(turn)
       },
     })
-    const runner = h.start()
+    const runner = await h.start()
     await runner.command(create(h, "a"))
     const start = driver(h).requests[0]
     if (start === undefined) throw new Error("No turn.")
@@ -464,7 +524,7 @@ describe("the thread host", () => {
     })
     await entryOf(h, (e) => e.turn === start.turn && e.event.type === "result")
 
-    const own = storedLog(h).filter((e) => e.turn === start.turn)
+    const own = (await storedLog(h)).filter((e) => e.turn === start.turn)
     const cancel = own.findIndex((e) => e.event.type === "run.cancel")
     expect(cancel).toBeGreaterThan(0)
     expect(own.slice(cancel + 1).map((e) => e.event.type)).toEqual(["result"])
@@ -551,7 +611,7 @@ describe("the runner core", () => {
     await cutTurn(h)
     await h.runner.command(send(h, "b"))
 
-    const runner = h.start()
+    const runner = await h.start()
     await runner.ready
     // The cut turn waits for the owner, and "b" still waits in the queue.
     expect(runner.state(h.thread)?.queued.map((q) => q.text)).toEqual(["b"])
@@ -568,11 +628,11 @@ describe("the runner core", () => {
     const command = send(h, "b")
     const receipt = await h.runner.command(command)
 
-    const runner = h.start()
+    const runner = await h.start()
     await runner.ready
     expect(await runner.command(command)).toEqual(receipt)
     expect(runner.state(h.thread)?.queued.map((q) => q.text)).toEqual(["b"])
-    expect(texts(storedLog(h), "user.message")).toEqual(["a"])
+    expect(texts(await storedLog(h), "user.message")).toEqual(["a"])
   })
 
   test("a turn starts before the restart rule decides", async () => {
@@ -598,7 +658,7 @@ describe("the runner core", () => {
         return startedAt(pid)
       },
     }
-    const runner = h.start()
+    const runner = await h.start()
     const sent = runner.command(send(h, "b"))
     for (let i = 0; i < 5; i++)
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -613,7 +673,7 @@ describe("the runner core", () => {
     const h = harness()
     await cutTurn(h)
 
-    const runner = h.start()
+    const runner = await h.start()
     await runner.ready
     await driver(h).held()
     await runner.command(send(h, "b"))
@@ -631,26 +691,33 @@ describe("the runner core", () => {
     const first = driver(h)
     const start = first.start.bind(first)
     let hung = false
+    let unhang = () => {}
     first.start = async (turn, message) => {
       if (message.text !== "b") return start(turn, message)
       hung = true
-      return new Promise<void>(() => {})
+      return new Promise<void>((resolve) => {
+        unhang = resolve
+      })
     }
     first.release()
     await waitFor(() => hung, `the start of "b" hangs`)
 
-    const runner = h.start()
-    await runner.ready
-    // The cut turn resumes. When it ends, "b" starts.
-    await driver(h).held()
-    driver(h).release()
-    await waitFor(
-      () =>
-        driver(h).requests.some(
-          (r) => r.kind === "start" && r.message.text === "b",
-        ),
-      `"b" starts`,
-    )
+    const runner = h.crash()
+    try {
+      await runner.ready
+      // The cut turn resumes. When it ends, "b" starts.
+      await driver(h).held()
+      driver(h).release()
+      await waitFor(
+        () =>
+          driver(h).requests.some(
+            (r) => r.kind === "start" && r.message.text === "b",
+          ),
+        `"b" starts`,
+      )
+    } finally {
+      unhang()
+    }
   })
 
   test("a resume after a crash runs two agents on one session", async () => {
@@ -678,7 +745,7 @@ describe("the runner core", () => {
         return fake.resume(turn, data, note)
       },
     })
-    const runner = h.start()
+    const runner = await h.start()
     await runner.ready
     expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
     expect(seen.aliveAtResume).toBe(false)
@@ -691,7 +758,7 @@ describe("the runner core", () => {
     if (pid === undefined) throw new Error("No sleep.")
     const h = harness({ processes: systemProcesses })
     await cutTurn(h)
-    h.runner.stop()
+    await h.runner.stop()
     // The table keeps a process of an older start with the same id.
     const startedAt = await systemProcesses.startedAt(pid)
     if (startedAt === null) throw new Error("No start time.")
@@ -701,7 +768,7 @@ describe("the runner core", () => {
     })
     store.close()
 
-    const runner = h.start()
+    const runner = await h.start()
     await runner.ready
     expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
     expect(await runs(pid)).toBe(true)
@@ -710,7 +777,7 @@ describe("the runner core", () => {
   test("a failed commit leaves two agents on one session", async () => {
     const h = harness()
     await cutTurn(h)
-    breakReceipts(h)
+    await breakReceipts(h)
     // At each resume: the last request of the driver before it. A stop
     // takes a few tasks to reach the agent, as a real stop does.
     const beforeEach: (string | undefined)[] = []
@@ -725,7 +792,7 @@ describe("the runner core", () => {
         await fake.stop(turn)
       },
     })
-    const runner = h.start()
+    const runner = await h.start()
     await runner.ready
     await driver(h).held()
     await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
@@ -749,7 +816,7 @@ describe("the runner core", () => {
       return { ...turn, steps }
     }
     await cutTurn(h)
-    breakReceipts(h)
+    await breakReceipts(h)
     // Each Claude Code stands still, and takes a few tasks to stop after an
     // interrupt, as a real one does.
     const sdk = fakeQuery(
@@ -763,7 +830,7 @@ describe("the runner core", () => {
         query: sdk.query,
         ...(data !== null && isClaudeData(data) ? { data } : {}),
       })
-    const runner = h.start()
+    const runner = await h.start()
     await runner.ready
     await sdk.held()
     // The commit of "b" fails while the resumed Claude Code runs.
@@ -786,11 +853,11 @@ describe("the runner core", () => {
       stop: (turn) => fake.stop(turn),
       resume: () => Promise.reject(new Error("No such session.")),
     })
-    const runner = h.start()
+    const runner = await h.start()
     await runner.ready
     expect(runner.state(h.thread)?.state).toBe("idle")
 
-    const own = storedLog(h).filter((e) => e.turn === cut)
+    const own = (await storedLog(h)).filter((e) => e.turn === cut)
     expect(own.at(-1)?.event).toMatchObject({
       type: "result",
       subtype: RESTART_SUBTYPE.noSession,
@@ -800,8 +867,8 @@ describe("the runner core", () => {
   test("a failed delete resumes the turn of a thread the owner deletes", async () => {
     const h = harness()
     await cutTurn(h)
-    breakReceipts(h)
-    const runner = h.start()
+    await breakReceipts(h)
+    const runner = await h.start()
     await runner.ready
     await driver(h).held()
     // The list shows the failure of the delete, and never a `gone`.
@@ -855,7 +922,7 @@ describe("the runner core", () => {
         throw new Error(`The group ${kept.group} still runs.`)
       },
     }
-    const runner = h.start()
+    const runner = await h.start()
     await runner.ready
     await expect(runner.command(send(h, "b"))).rejects.toThrow(HostStopped)
     expect(driver(h).requests).toEqual([])
@@ -873,7 +940,7 @@ describe("the runner core", () => {
         : turn
     }
     await cutTurn(h)
-    breakReceipts(h)
+    await breakReceipts(h)
     fake.alive.set(exited, 1_000)
     // The resumed Claude Code recorded one shell.
     const shells = join(h.folder, "shells")
@@ -905,7 +972,7 @@ describe("the runner core", () => {
         fake.alive.delete(kept.group)
       },
     }
-    const runner = h.start()
+    const runner = await h.start()
     await driver(h).held()
     // The commit of "b" fails in the start window, so the thread opens again.
     await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
@@ -921,12 +988,14 @@ describe("the runner core", () => {
       const steps = turn.steps.filter((step) => step.kind !== "hold")
       return { ...turn, steps: [...steps, { kind: "approval", request: ask }] }
     }
-    const runner = h.start()
+    const runner = await h.start()
     await runner.command(create(h, "a"))
     const asked = await entryOf(h, (e) => e.event.type === "approval")
 
-    await h.start().ready
-    const own = storedLog(h).filter((e) => e.turn === asked.turn)
+    await (
+      await h.start()
+    ).ready
+    const own = (await storedLog(h)).filter((e) => e.turn === asked.turn)
     expect(own.slice(-2).map((e) => e.event)).toMatchObject([
       { type: "approval.update", id: asked.event.id, state: "cancelled" },
       { type: "result", subtype: RESTART_SUBTYPE.approval },
@@ -935,7 +1004,7 @@ describe("the runner core", () => {
 
   test("a thread.delete retried after a restart is refused as unknown", async () => {
     const h = harness()
-    const runner = h.start()
+    const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
     const command: Command = {
@@ -947,7 +1016,7 @@ describe("the runner core", () => {
     expect(receipt.state).toBe("accepted")
     expect(driver(h).requests.map((r) => r.kind)).toEqual(["start", "stop"])
 
-    const again = h.start()
+    const again = await h.start()
     await again.ready
     expect(await again.command(command)).toEqual(receipt)
   })
@@ -956,6 +1025,7 @@ describe("the runner core", () => {
     const h = harness()
     await cutTurn(h)
     let resuming = false
+    let unhang = () => {}
     h.wrap = (fake) => ({
       modes: fake.modes,
       start: (turn, message) => fake.start(turn, message),
@@ -963,19 +1033,185 @@ describe("the runner core", () => {
       stop: (turn) => fake.stop(turn),
       resume() {
         resuming = true
-        return new Promise<void>(() => {})
+        return new Promise<void>((resolve) => {
+          unhang = resolve
+        })
       },
     })
-    const runner = h.start()
+    await h.start()
     await waitFor(() => resuming, "the resume starts")
-    runner.stop()
+    const folder = killCopy(h.folder)
+    unhang()
 
-    const store = openStore({ folder: h.folder })
+    const store = openStore({ folder })
     try {
       expect(store.threads().map((t) => t.recoveries)).toEqual([1])
     } finally {
       store.close()
     }
+  })
+})
+
+/** A gate that a test opens. */
+function gate() {
+  let open = () => {}
+  const opened = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { opened, open }
+}
+
+function starts(fake: FakeDriver): string[] {
+  return fake.requests.flatMap((r) =>
+    r.kind === "start" ? [r.message.text] : [],
+  )
+}
+
+describe("the clean stop", () => {
+  test("a clean stop writes a result, so the cut turn never resumes", async () => {
+    const h = harness()
+    await cutTurn(h)
+    const cut = driver(h).requests[0]?.turn
+    if (cut === undefined) throw new Error("No turn.")
+    const ends = (await storedLog(h)).filter(
+      (e) => e.turn === cut && e.event.type === "result",
+    )
+    expect(ends).toEqual([])
+
+    const runner = await h.start()
+    await runner.ready
+    expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
+  })
+
+  test("a command in flight during a clean stop commits to a closed store", async () => {
+    const h = harness()
+    const stops = gate()
+    let stopAsked = false
+    h.wrap = (fake) => ({
+      modes: fake.modes,
+      start: (turn, message) => fake.start(turn, message),
+      resume: (turn, data, note) => fake.resume(turn, data, note),
+      steer: (turn, message) => fake.steer(turn, message),
+      async stop(turn) {
+        stopAsked = true
+        await stops.opened
+        await fake.stop(turn)
+      },
+    })
+    await cutTurn(h)
+    const old = driver(h)
+    const command = send(h, "b", "interrupt")
+    const sent = h.runner.command(command)
+    await waitFor(() => stopAsked, "the interrupt stops the first turn")
+    const stopped = h.runner.stop()
+    stops.open()
+    await stopped
+
+    const receipt = await sent
+    expect(receipt.state).toBe("accepted")
+    expect(starts(old)).toEqual(["a"])
+    const runner = await h.start()
+    await runner.ready
+    expect(await runner.command(command)).toEqual(receipt)
+  })
+
+  test("a stop of the runner leaves a new turn running", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "runner-host-"))
+    folders.push(folder)
+    const store = openStore({ folder })
+    const thread = crypto.randomUUID()
+    const drivers: FakeDriver[] = []
+    const stops = gate()
+    let stopAsked = false
+    const host = makeThreadHost({
+      store,
+      thread,
+      processes: fakeProcesses().table,
+      makeDriver({ sink }) {
+        const fake = makeFakeDriver({ sink, script: holdTurn })
+        drivers.push(fake)
+        return {
+          modes: fake.modes,
+          start: (turn, message) => fake.start(turn, message),
+          resume: (turn, data, note) => fake.resume(turn, data, note),
+          steer: (turn, message) => fake.steer(turn, message),
+          async stop(turn) {
+            stopAsked = true
+            await stops.opened
+            await fake.stop(turn)
+          },
+        }
+      },
+    })
+    try {
+      await host.create(create({ thread }, "a"))
+      const fake = drivers[0]
+      if (fake === undefined) throw new Error("No driver.")
+      await fake.held()
+      // The interrupt waits in its cut, on the stop of "a".
+      const sent = host
+        .command(send({ thread }, "b", "interrupt"))
+        .catch(() => undefined)
+      await waitFor(() => stopAsked, "the interrupt stops the first turn")
+      const closing = host.close()
+      stops.open()
+      await closing
+      await sent
+      expect(starts(fake)).toEqual(["a"])
+    } finally {
+      await host.close()
+      store.close()
+    }
+  })
+
+  test("a stop during the restart check drops the resume of a cut turn", async () => {
+    const processes = fakeProcesses()
+    processes.alive.set(4242, 1_000)
+    const ends = gate()
+    let holdEnd = false
+    let endAsked = false
+    const table: ProcessTable = {
+      ...processes.table,
+      async end(kept, until) {
+        if (holdEnd) {
+          endAsked = true
+          await ends.opened
+        }
+        return processes.table.end(kept, until)
+      },
+    }
+    const h = harness({ processes: table })
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return request.kind === "start"
+        ? { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+        : turn
+    }
+    await cutTurn(h)
+    const cut = driver(h).requests[0]?.turn
+    if (cut === undefined) throw new Error("No turn.")
+    await h.runner.stop()
+
+    holdEnd = true
+    const runner = await h.start()
+    await waitFor(() => endAsked, "the restart check ends the old agent")
+    const closing = runner.stop()
+    ends.open()
+    await closing
+    holdEnd = false
+
+    const store = openStore({ folder: h.folder })
+    try {
+      const own = store.log(h.thread)?.entries ?? []
+      expect(
+        own.filter((e) => e.turn === cut && e.event.type === "result"),
+      ).toEqual([])
+    } finally {
+      store.close()
+    }
+    const again = await h.start()
+    await again.ready
+    expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
   })
 })
 
