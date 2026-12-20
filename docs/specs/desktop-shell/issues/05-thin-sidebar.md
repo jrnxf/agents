@@ -27,7 +27,7 @@ The sidebar is the first thing the owner sees. The owner's mocks replace the two
 - The browser build at `/`, served by the fake service, lists the host threads of today in their repository groups. It shows no runner banner and no "Mac" row.
 - An archived thread and a thread in the state `ended` do not show.
 - A slow fake source shows skeleton rows, and the first real rows take their place with no shift. A layout-shift trace through `chrome-devtools-axi` reads 0 for the sidebar.
-- Each route of the table of section 5.15 opens what the table says. `/overview` lands on `/agents`.
+- Each route of the table of section 5.15 opens its screen, or the empty screen of item 11. `/overview` lands on `/agents`.
 - `bun preflight` passes.
 
 ## Tests

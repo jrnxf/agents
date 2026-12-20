@@ -20,7 +20,7 @@ Codex opens its command menu on ⌘K, and Slack starts a search on ⌘K (spec se
 
 - ⌘K opens the palette with focus in its field. Typing a word of a title shows that thread first in the threads group.
 - A click on the search row opens the palette.
-- Each route that the table of section 5.15 marks as "Kept" or "Moved", outside `/approve/$runId`, opens from a palette item. A test walks each one and reads the URL.
+- Each "Go to" item opens its route, a thread item opens `/threads/$threadId`, and an agent item opens `/agents/$agentId`. A test walks each item and reads the URL.
 - Enter on "Settings" opens Settings. Enter on a thread opens it.
 - With 200 fixture summaries in the fake source of the thread screens, a key press updates the list within one frame (16ms), measured through `chrome-devtools-axi`.
 - `bun preflight` passes.
