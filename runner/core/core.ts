@@ -72,9 +72,12 @@ export function startRunner(options: RunnerOptions): Runner {
     folder: options.folder,
     ...(options.now ? { now: options.now } : {}),
   })
+  /**
+   * The host of each thread. A host whose restart check failed stays here,
+   * stopped, so each command of its thread rejects with `HostStopped` until
+   * the next start of the runner.
+   */
   const hosts = new Map<string, ThreadHost>()
-  /** The receipt of each `thread.delete`, for a retry of it. */
-  const deleted = new Map<string, { command: Command; receipt: Receipt }>()
   let stopped = false
 
   function countTurns() {
@@ -86,35 +89,26 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   function makeHost(thread: string): ThreadHost {
-    let recovering = false
-    const host = makeThreadHost({
+    return makeThreadHost({
       store,
       thread,
       makeDriver: options.makeDriver,
       processes,
-      onChange() {
-        if (host.closed && hosts.get(thread) === host) hosts.delete(thread)
+      onChange: countTurns,
+      onFail({ stopped: agentStopped, recovering }) {
         countTurns()
-      },
-      onFail() {
-        if (hosts.get(thread) === host) hosts.delete(thread)
-        countTurns()
-        // A failed commit starts the thread again from the store, as after
-        // a crash. A failure of that start leaves the thread stopped until
-        // the next start of the runner.
-        if (!stopped && !recovering) void open(thread)
+        // A failed step starts the thread again from the store, as after a
+        // crash, once the agent of the failed host stopped. A failed create
+        // left no thread to start. A failure inside the restart check
+        // leaves the thread stopped until the next start of the runner.
+        if (recovering) return
+        void agentStopped.then(() => {
+          if (stopped) return
+          if (!store.threads().some((row) => row.id === thread)) return
+          void open(thread)
+        })
       },
     })
-    const recover = host.recover.bind(host)
-    host.recover = async (input) => {
-      recovering = true
-      try {
-        await recover(input)
-      } finally {
-        recovering = false
-      }
-    }
-    return host
   }
 
   /** Makes the host of a thread in the store, and runs the restart rule. */
@@ -140,16 +134,16 @@ export function startRunner(options: RunnerOptions): Runner {
     if (host !== undefined) {
       const receipt = await host.command(command)
       if (command.type === "thread.delete" && receipt.state === "accepted") {
-        deleted.set(thread, { command, receipt })
         hosts.delete(thread)
         countTurns()
       }
       return receipt
     }
-    const gone = deleted.get(thread)
-    if (gone !== undefined) {
-      return gone.command.id === command.id ? gone.receipt : unknown(command)
-    }
+    // A deleted thread keeps the receipt of its delete (protocol rule 6).
+    const gone = store
+      .receipts(thread)
+      .find((one) => one.command.id === command.id)
+    if (gone !== undefined) return gone.receipt
     if (command.type !== "thread.create") return unknown(command)
     const made = makeHost(thread)
     hosts.set(thread, made)
@@ -180,7 +174,7 @@ export function startRunner(options: RunnerOptions): Runner {
     stop() {
       if (stopped) return
       stopped = true
-      for (const host of hosts.values()) host.close()
+      for (const host of hosts.values()) void host.close()
       hosts.clear()
       keepAwake.stop()
       store.close()

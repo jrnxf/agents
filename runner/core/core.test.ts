@@ -4,6 +4,7 @@
 // starts on the same folder. No test waits on real time: each one waits on
 // a state.
 import { firstGap } from "@jrnxf/agents/chat/protocol"
+import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -16,9 +17,11 @@ import {
   type FakeDriver,
   type FakeTurn,
 } from "../drivers/fake"
-import { openStore } from "../store/store"
+import { RESTART_SUBTYPE } from "../restart/rule"
+import { openStore, STORE_FILE } from "../store/store"
+import { HOST_REFUSAL } from "../thread/host"
 import { systemProcesses, type ProcessTable } from "../thread/process"
-import { startRunner, type Runner } from "./core"
+import { HostStopped, startRunner, type Runner } from "./core"
 
 import type {
   Command,
@@ -27,7 +30,7 @@ import type {
   SendHow,
 } from "@jrnxf/agents/chat/protocol"
 
-import type { Driver } from "../queue/types"
+import type { ApprovalAsk, Driver } from "../queue/types"
 import type { MakeDriver } from "../thread/host"
 
 const done: ResultEvent = {
@@ -221,6 +224,46 @@ async function settle(h: Harness) {
   })
 }
 
+/**
+ * Makes each later write of a receipt fail. The store holds its file locked,
+ * so the trigger goes in while the core is stopped.
+ */
+function breakReceipts(h: Harness) {
+  h.runner.stop()
+  const side = new Database(join(h.folder, STORE_FILE))
+  side.exec(
+    "CREATE TRIGGER crash BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT, 'crash'); END",
+  )
+  side.close()
+}
+
+/** Wraps a fake driver, with a hook before each resume. */
+function beforeResume(fake: FakeDriver, hook: () => void): Driver {
+  return {
+    modes: fake.modes,
+    start: (turn, message) => fake.start(turn, message),
+    steer: (turn, message) => fake.steer(turn, message),
+    stop: (turn) => fake.stop(turn),
+    resume(turn, data, note) {
+      hook()
+      return fake.resume(turn, data, note)
+    },
+  }
+}
+
+const ask: ApprovalAsk = {
+  step: null,
+  toolName: "Bash",
+  toolUseId: "tool-1",
+  input: {},
+  reason: null,
+  question: "Run the tests?",
+  effect: "Runs a command.",
+  fields: [],
+  body: null,
+  calls: 1,
+}
+
 /** A thread whose first turn stands still with a saved session. */
 async function cutTurn(h: Harness) {
   const runner = h.start()
@@ -284,6 +327,35 @@ describe("the thread host", () => {
     }
     expect(h.turns).toContain(1)
     expect(h.turns.at(-1)).toBe(0)
+  })
+
+  test("a queued draft with attachments jams the thread", async () => {
+    const h = harness()
+    const runner = h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const command: Command = {
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "message.send",
+      draft: {
+        id: crypto.randomUUID(),
+        text: "b",
+        attachments: [{ id: "f1", name: "a.png", kind: "image", bytes: 10 }],
+      },
+      how: "auto",
+    }
+    expect(await runner.command(command)).toMatchObject({
+      state: "refused",
+      reason: { code: HOST_REFUSAL.attachments },
+    })
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "a ends")
+    await runner.command(send(h, "c"))
+    const started = driver(h).requests.flatMap((r) =>
+      r.kind === "start" ? [r.message.text] : [],
+    )
+    expect(started).toEqual(["a", "c"])
   })
 
   test("a driver event of a cancelled turn lands after its run.cancel", async () => {
@@ -489,6 +561,95 @@ describe("the runner core", () => {
     await runner.ready
     expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
     expect(await runs(pid)).toBe(true)
+  })
+
+  test("a failed commit leaves two agents on one session", async () => {
+    const h = harness()
+    await cutTurn(h)
+    breakReceipts(h)
+    // At each resume: the last request of the driver before it. A stop
+    // takes a few tasks to reach the agent, as a real stop does.
+    const beforeEach: (string | undefined)[] = []
+    h.wrap = (fake) => ({
+      ...beforeResume(fake, () => {
+        beforeEach.push(h.drivers.at(-2)?.requests.at(-1)?.kind)
+      }),
+      async stop(turn) {
+        for (let i = 0; i < 5; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        }
+        await fake.stop(turn)
+      },
+    })
+    const runner = h.start()
+    await runner.ready
+    await driver(h).held()
+    await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
+    await waitFor(
+      () => beforeEach.length === 2,
+      "the thread starts again from the store",
+    )
+    expect(beforeEach).toEqual(["stop", "stop"])
+  })
+
+  test("a failed restart check lets a new turn start", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+    }
+    fake.alive.set(4242, 1_000)
+    await cutTurn(h)
+    // The group of the cut turn cannot be ended.
+    h.processes = {
+      ...fake.table,
+      async end(group) {
+        throw new Error(`The group ${group} still runs.`)
+      },
+    }
+    const runner = h.start()
+    await runner.ready
+    await expect(runner.command(send(h, "b"))).rejects.toThrow(HostStopped)
+    expect(driver(h).requests).toEqual([])
+  })
+
+  test("a wait after a restart leaves its approval pending", async () => {
+    const h = harness()
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      const steps = turn.steps.filter((step) => step.kind !== "hold")
+      return { ...turn, steps: [...steps, { kind: "approval", request: ask }] }
+    }
+    const runner = h.start()
+    await runner.command(create(h, "a"))
+    const asked = await entryOf(h, (e) => e.event.type === "approval")
+
+    await h.start().ready
+    const own = storedLog(h).filter((e) => e.turn === asked.turn)
+    expect(own.slice(-2).map((e) => e.event)).toMatchObject([
+      { type: "approval.update", id: asked.event.id, state: "cancelled" },
+      { type: "result", subtype: RESTART_SUBTYPE.approval },
+    ])
+  })
+
+  test("a thread.delete retried after a restart is refused as unknown", async () => {
+    const h = harness()
+    const runner = h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const command: Command = {
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "thread.delete",
+    }
+    const receipt = await runner.command(command)
+    expect(receipt.state).toBe("accepted")
+    expect(driver(h).requests.map((r) => r.kind)).toEqual(["start", "stop"])
+
+    const again = h.start()
+    await again.ready
+    expect(await again.command(command)).toEqual(receipt)
   })
 
   test("a crash inside a resume does not count toward the limit", async () => {

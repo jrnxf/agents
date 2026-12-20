@@ -182,6 +182,12 @@ export type QueueStart = {
 }
 
 export type ThreadQueue = {
+  /**
+   * The turn that the driver runs, or null. It changes as soon as a driver
+   * request succeeds, before the step commits. So after a failed commit it
+   * names the turn that the thread host must stop.
+   */
+  turn(): string | null
   /** Do one command. A command with a known id gets its first receipt. */
   take(command: QueueCommand): Promise<Taken>
   /**

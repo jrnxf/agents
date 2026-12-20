@@ -5,8 +5,12 @@
 // driver sink is one job of the lane, in the order in which they came. A
 // job stages its entries and commits them with the rest of its step in one
 // write (rule 2). Only after the commit do the readers see them (rule 1).
-// A failed commit stops the host: the runner core starts the thread again
-// from the store, as after a crash.
+// A failed commit stops the host and the agent of its driver: the runner
+// core starts the thread again from the store, as after a crash. A job that
+// throws after it staged entries counts as a failed commit. A restart check
+// that throws leaves the host stopped: the thread takes no command until the
+// next start of the runner, so no turn starts while its cut turn has no
+// `result` (rule 6).
 import {
   decide,
   type ApprovalEvent,
@@ -29,7 +33,13 @@ import {
 
 import { makeQueue } from "../queue/queue"
 import { readLog } from "../restart/read-log"
-import { RESTART_NOTE, restartRule, type TurnEnd } from "../restart/rule"
+import {
+  RESTART_NOTE,
+  RESTART_SUBTYPE,
+  restartResult,
+  restartRule,
+  type TurnEnd,
+} from "../restart/rule"
 import { endIfSame, type ProcessTable } from "./process"
 
 import type {
@@ -107,8 +117,11 @@ export type ThreadHost = {
   turn(): string | null
   /** Adds a reader. It gives back the call that removes it. */
   subscribe(reader: HostReader): () => void
-  /** Stops the host and the turn of its driver. Later calls throw. */
-  close(): void
+  /**
+   * Stops the host and the turn of its driver. Later calls throw. It
+   * resolves when the turn stopped.
+   */
+  close(): Promise<void>
   readonly closed: boolean
 }
 
@@ -117,13 +130,22 @@ export type HostOptions = {
   thread: string
   makeDriver: MakeDriver
   processes: ProcessTable
-  /** A commit failed, and the host stopped. */
-  onFail?: (error: unknown) => void
+  /**
+   * A step failed, and the host stopped. `stopped` resolves when the agent
+   * of the driver stopped: a new host of the thread waits for it, so two
+   * agents never run on one session. `recovering`: the step was a part of
+   * the restart check, so the thread stays stopped.
+   */
+  onFail?: (failure: {
+    error: unknown
+    stopped: Promise<void>
+    recovering: boolean
+  }) => void
   /** The state or the log changed. */
   onChange?: () => void
 }
 
-/** The host stopped: after a failed commit, a delete or a close. */
+/** The host stopped: after a failed step, a failed restart check, a delete or a close. */
 export class HostStopped extends Error {
   constructor(thread: string) {
     super(`The thread host of ${thread} stopped.`)
@@ -256,8 +278,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * when the driver gave it. Each turn of a driver has a process of its own.
    */
   let agent: { process: AgentProcess; turn: string | null } | null = null
-  /** The `thread.start` of a create, staged before the first entry of the queue. */
-  let prelude: { event: ThreadStartEvent; entry?: Entry } | null = null
+  /**
+   * The entries that a step stages before the first entry of the queue: the
+   * `thread.start` of a create, or the end of the cut turn of a resume. A
+   * step whose queue call wrote nothing stages none of them.
+   */
+  let prelude: {
+    turn?: string
+    events: readonly { type: string }[]
+    entries?: Entry[]
+  } | null = null
+  /** The stop of the agent, once the host stopped. */
+  let halting: Promise<void> | null = null
+  /** The restart check runs. */
+  let recovering = false
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry)
@@ -327,8 +361,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     append(turn, event) {
       // The create stages `thread.start` only when its first message
       // started, so a refused create stages nothing.
-      if (prelude !== null && prelude.entry === undefined) {
-        prelude.entry = append(undefined, prelude.event)
+      if (prelude !== null && prelude.entries === undefined) {
+        const { turn: own, events } = prelude
+        prelude.entries = events.map((event) => append(own, event))
       }
       return store.lane(thread).append(turn, event)
     },
@@ -346,14 +381,26 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   // One job at a time, in the order of the calls (rule 3). A job that
-  // throws does not stop the jobs after it.
+  // throws does not stop the jobs after it, unless it staged entries: then
+  // the step failed, and the host stops as after a failed commit (rule 2).
   function serial<T>(work: () => Promise<T>): Promise<T> {
     // A job after the open batch closes it: a later sink call goes after
     // this job.
     batch = null
-    const result = last.then(() => {
+    const result = last.then(async () => {
       if (closed) throw new HostStopped(thread)
-      return work()
+      try {
+        return await work()
+      } catch (error) {
+        if (!closed) {
+          const lane = store.lane(thread)
+          if (lane.staged > 0) {
+            lane.abort()
+            fail(error)
+          }
+        }
+        throw error
+      }
     })
     last = result.catch(() => undefined)
     return result
@@ -407,12 +454,34 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
   }
 
-  function fail(error: unknown): never {
+  /**
+   * Stops the host and the agent of its driver: the turn that the driver
+   * runs, then the kept process group when `group` is true. The turn comes
+   * from the queue, which knows a turn that a failed commit did not write.
+   */
+  function halt({ group }: { group: boolean }): Promise<void> {
     closed = true
-    for (const approval of facts.approvals.values()) {
-      approval.reply?.reject(new HostStopped(thread))
-    }
-    options.onFail?.(error)
+    halting ??= (async () => {
+      for (const approval of facts.approvals.values()) {
+        approval.reply?.reject(new HostStopped(thread))
+        approval.reply = undefined
+      }
+      const running = queue.turn()
+      if (running !== null && driver !== null) {
+        await driver.stop(running).catch(() => undefined)
+      }
+      const own = group ? (agent?.process ?? null) : null
+      if (own !== null) {
+        agent = null
+        await endIfSame(processes, own).catch(() => false)
+      }
+    })()
+    return halting
+  }
+
+  function fail(error: unknown): never {
+    const stopped = halt({ group: true })
+    options.onFail?.({ error, stopped, recovering })
     throw error
   }
 
@@ -699,13 +768,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         )
       }
       case "thread.delete": {
-        const running = queueState.turn
-        if (running !== null) await driver?.stop(running).catch(() => {})
-        store.deleteThread(thread)
-        closed = true
+        // The turn, the kept process group and each wait for an approval
+        // end first. The receipt stays, so a retry gets it (protocol rule 6).
+        await halt({ group: true })
+        const receipt: Receipt = { command: command.id, state: "accepted" }
+        store.deleteThread(thread, { command, receipt })
         emit({ type: "gone" })
         options.onChange?.()
-        return { command: command.id, state: "accepted" }
+        return receipt
       }
     }
   }
@@ -753,7 +823,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       data: null,
       settings: () => ({ ...facts.settings }),
     })
-    prelude = { event: start }
+    prelude = { events: [start] }
     // The first message is a `message.send` with the id of the create, so
     // its `user.message` names the command that sent it.
     const taken = await queue.take({
@@ -763,7 +833,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       draft: command.message,
       how: "auto",
     })
-    const first = prelude.entry
+    const first = prelude.entries?.[0]
     prelude = null
     if (taken.receipt.state === "refused" || first === undefined) {
       // Nothing ran. The thread does not exist, so a retry runs again.
@@ -846,21 +916,58 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const from = data === null ? null : resumeFrom(data)
     // The rule resumes only with saved data and a `run.start`.
     if (data === null || from === null) throw new Error("No session.")
-    const staged = stage(ends.get(ran.turn))
-    const step = await queue.resume(
-      crypto.randomUUID(),
-      data,
-      RESTART_NOTE,
-      from,
-    )
-    staged.push(...step.entries)
-    commit({ queue: step.state, driver: { process: null } }, staged)
+    // The end of the cut turn goes before the `run.start` of the new one.
+    const end = ends.get(ran.turn)
+    prelude = { turn: ran.turn, events: end?.events ?? [] }
+    let step: Awaited<ReturnType<typeof queue.resume>>
+    let before: Entry[]
+    try {
+      step = await queue.resume(crypto.randomUUID(), data, RESTART_NOTE, from)
+    } finally {
+      before = prelude.entries ?? []
+      prelude = null
+    }
+    if (step.error !== undefined) {
+      // The driver refused the resume, so no turn runs: the cut turn waits
+      // for the owner, as with no session to resume.
+      const events = (end?.events ?? []).map((event) =>
+        event.type === "result"
+          ? restartResult(RESTART_SUBTYPE.noSession)
+          : event,
+      )
+      commit(
+        { queue: step.state, driver: { process: null } },
+        stage(end && { turn: end.turn, events }),
+      )
+      return
+    }
+    commit({ queue: step.state, driver: { process: null } }, [
+      ...before,
+      ...step.entries,
+    ])
   }
 
   return {
     thread,
     command: (command) => serial(() => run(command)),
-    recover: (input) => serial(() => recover(input)),
+    recover: (input) =>
+      serial(async () => {
+        recovering = true
+        try {
+          await recover(input)
+        } catch (error) {
+          // A failed check leaves the host stopped (rule 6). A resume that
+          // started before the throw stops too.
+          if (!closed) {
+            const lane = store.lane(thread)
+            if (lane.staged > 0) lane.abort()
+            await halt({ group: true })
+          }
+          throw error
+        } finally {
+          recovering = false
+        }
+      }),
     create: (command) => serial(() => create(command)),
     state,
     turn: () => queueState.turn,
@@ -868,15 +975,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       readers.add(reader)
       return () => readers.delete(reader)
     },
-    close() {
-      if (closed) return
-      closed = true
-      const running = queueState.turn
-      if (running !== null) void driver?.stop(running).catch(() => {})
-      for (const approval of facts.approvals.values()) {
-        approval.reply?.reject(new HostStopped(thread))
-      }
-    },
+    // The stop of the runner: the restart check of the next start ends the
+    // kept group, as after a crash.
+    close: () => halt({ group: false }),
     get closed() {
       return closed
     },

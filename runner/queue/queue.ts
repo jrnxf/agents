@@ -225,6 +225,7 @@ export function makeQueue(options: {
   }
 
   return {
+    turn: () => turn,
     take: (command) =>
       serial(async (): Promise<Taken> => {
         const decided = decide(kept, { turn, approvals: new Map() }, command)

@@ -102,6 +102,13 @@ export type Lane = {
    * the store, and `Store.lane` gives a new lane.
    */
   commit(step?: StepWrite): void
+  /** The count of staged entries that no commit wrote yet. */
+  readonly staged: number
+  /**
+   * Drops the staged entries and stops the lane, as a failed commit does: a
+   * step that threw after it staged entries writes none of them (rule 2).
+   */
+  abort(): void
 }
 
 /** A read after a cursor. `reset`: the reader starts from the beginning. */
@@ -130,8 +137,12 @@ export type Store = {
    * before the driver call of a resume.
    */
   setRecoveries(thread: string, count: number): void
-  /** Removes each row of a thread in one transaction (`thread.delete`). */
-  deleteThread(thread: string): void
+  /**
+   * Removes each row of a thread in one transaction (`thread.delete`). The
+   * receipt of the delete, when given, stays in the same transaction, so a
+   * retry of the delete gets it, also after a restart (protocol rule 6).
+   */
+  deleteThread(thread: string, receipt?: KeptCommand): void
   close(): void
 }
 
@@ -371,6 +382,10 @@ export function openStore(options: StoreOptions): Store {
 
     const lane: Lane & { stop(): void } = {
       stop,
+      get staged() {
+        return staged.length
+      },
+      abort: stop,
       append(turn, event) {
         if (stopped) throw new LaneStopped(thread)
         const seq = (staged.at(-1)?.seq ?? committed) + 1
@@ -527,13 +542,26 @@ export function openStore(options: StoreOptions): Store {
       }
     },
 
-    deleteThread(thread) {
+    deleteThread(thread, receipt) {
       orm.transaction(
         (tx) => {
           run(() => tx.delete(entries).where(eq(entries.thread, thread)).run())
           run(() =>
             tx.delete(receipts).where(eq(receipts.thread, thread)).run(),
           )
+          if (receipt) {
+            run(() =>
+              tx
+                .insert(receipts)
+                .values({
+                  thread,
+                  command: receipt.command.id,
+                  body: JSON.stringify(receipt.command),
+                  receipt: JSON.stringify(receipt.receipt),
+                })
+                .run(),
+            )
+          }
           run(() => tx.delete(queued).where(eq(queued.thread, thread)).run())
           run(() => tx.delete(driver).where(eq(driver.thread, thread)).run())
           run(() => tx.delete(threads).where(eq(threads.id, thread)).run())

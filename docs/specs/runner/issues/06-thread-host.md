@@ -1,6 +1,6 @@
 # The thread host
 
-Status: built. The thread host is in `runner/thread/`, and the runner core is in `runner/core/`. The measure and the store lock are below. The background shells of Claude Code are still open: see "The measure".
+Status: built in PR 442. The thread host is in `runner/thread/`, and the runner core is in `runner/core/`. The measure and the store lock are below. The background shells of Claude Code are still open: see "The measure".
 
 Wave 3. Spec: [the runner](../spec.md), sections 4 and 5.4. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.3 and 5.5.
 
@@ -17,19 +17,21 @@ Wave 3. Spec: [the runner](../spec.md), sections 4 and 5.4. Protocol: [thread pr
    - `thread.create`: write the thread row and `thread.start`, make the driver of the provider, and send the first message.
    - `message.send`, `queue.remove` and `turn.cancel` go to the queue. The entries, the receipt and the queue change go to the store in one write (spec rule 2).
    - `approval.answer`, `option.set`, `thread.update`, `turn.retry` and `thread.delete` as spec section 5.4 says.
+   - `thread.delete` stops the turn, ends the kept process group and rejects each wait for an approval. The store keeps the receipt of the delete in the same transaction, so a retry gets it, also after a restart.
    - Each event of the driver sink goes to the store, through the same serial lane as the commands (spec rule 3). A delta goes only to the readers.
    - `ended` of the sink: stage the `result` first, then call `ended` of the queue. Commit the `result`, the entries of that step and the new queue state in one write.
    - Each write of a `result` also writes `approval.update` in the state `cancelled` for each pending approval of that turn. It also clears the process group of the turn from the `driver` table.
-   - A failed commit stops the thread host. It starts again from the store, as after a crash.
+   - A failed commit stops the thread host. It starts again from the store, as after a crash. First it stops the turn of the driver and ends the kept process group, so two agents never run on one session. A job that throws after it staged entries counts as a failed commit, and its entries are dropped.
    - `approval` of the sink: append an `approval` event with an id and the state `pending`.
    - `process` of the sink: read the start time of that process (`proc_pidinfo`, or `ps -o lstart=`). Keep the process group id and the start time in the `driver` table.
    - After each change, the whole state goes to the readers (protocol section 5.3).
    - The attachments of a draft reach the driver (protocol section 5.9). Until then both drivers reject a draft with attachments, and the thread host refuses a command with attachments before the queue sees it. A queued draft that the driver rejects stays at the head of the queue and jams the thread.
    - Measure whether Claude Code ends its own background shells at exit. If it does not, kill the process group at the end of the turn, while the group can still exist.
-3. A runner core that opens the store and makes a thread host for each thread. It runs the restart rule on each one (spec rule 6). Each output is one write, as spec section 5.5 says:
+3. A runner core that opens the store and makes a thread host for each thread. It runs the restart rule on each one (spec rule 6). A restart check that fails (a group that cannot end, or a resume that throws) leaves the thread host stopped: the thread takes no command until the next start of the runner. Each output is one write, as spec section 5.5 says:
    - Before any resume, read each process group id and start time in the `driver` table. End the group only when a process with that id runs and its start time matches. Wait until it is gone.
    - `end`: write only the `result`.
    - `resume`: first write the count plus 1 in a write of its own, so a crash inside the resume still counts. Then call `resume` of the queue. Then commit the old `result`, the first entry of the new turn and the queue state in one write.
+   - A resume that the driver refuses runs no turn. The `result` gets the subtype `runner_restart_no_session`, and the thread waits for the owner.
    - `wait`: commit the `result`, with the `approval.update` of each pending approval of that turn. The subtype of the `result` gives the reason.
    - It counts the restart recoveries in the `threads` table, and sets the count to 0 when a turn ends with its own `result`.
 4. A function that gives the entries after a cursor and then the live frames, for one thread, as the source of a stream. The server that serves it waits on spec question 7.2.
@@ -56,6 +58,11 @@ The store, the queue and the driver each work alone. The thread host is where th
 7. "a resume after a crash runs two agents on one session"
 8. "a leftover process group id that a new process reuses gets killed"
 9. "a crash inside a resume does not count toward the limit"
+10. "a failed commit leaves two agents on one session"
+11. "a failed restart check lets a new turn start"
+12. "a queued draft with attachments jams the thread"
+13. "a wait after a restart leaves its approval pending"
+14. "a thread.delete retried after a restart is refused as unknown"
 
 ## Dependencies
 
