@@ -20,7 +20,7 @@ The composer is how the owner acts on a thread. Each action is a command of the 
 
 ## Acceptance check
 
-- A message, a queued message, a removed queued message and a cancel each send the right command to the fake source.
+- A message, a queued message, a removed queued message and a cancel each send the right command to the fake source, through the command path of issue 01.
 - The screen changes only when the stream answers.
 - On the desktop, the plus button hides when `can.attachments` is not set.
 - The model pick lists the models of the fixed list, and a pick sends `option.set` with the id `model`.

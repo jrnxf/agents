@@ -5,7 +5,7 @@ Wave 3. Spec: [the screens of a thread](../spec.md), section 5.13.
 ## What
 
 1. The new thread page in the main area: "New thread" in the top bar, the prompt "What should the agent do?", and the composer with two chips under the field.
-2. The repository chip: a menu with a search, the last used repository first. Until a runner lists its repositories (section 5.14), it reads the list from a view model that the fake source fills.
+2. The repository chip: a menu with a search, the last used repository first. Until a runner lists its repositories (section 5.14), the menu lists the repositories of the threads that the runner already lists, from the place of each summary of `GET /v1/threads`. A pick fills the `repository` and the `folder` of the place of `thread.create`, from the newest thread in that repository, and sends no `branch`. A runner with no thread yet lists no repository. The fake source fills the same list in tests.
 3. The place chip: "This Mac" or "Host". The default comes from the repository setting "New threads run on", else from "Where a new thread runs". Both are settings of the desktop shell (its section 5.14, issue 10). "Host" shows only when a host runner speaks the protocol (decision 0014, item 4).
 4. The mode pick and the model pick, with the lists of issue 02. No thread exists yet, so no `session` frame lists the choices. Until the gap of section 5.14 closes, read the fixed list of issue 02 in `chat/client/`: the Claude provider, its models, its modes and its default mode. The provider of the thread is the provider of the picked model.
 5. The mode default is the setting of the repository. With none, it is the default mode of the provider. `thread.create` requires a mode, so it always names one.
@@ -19,6 +19,7 @@ The new thread is where each thread starts. The trust step closes the gap that t
 
 ## Acceptance check
 
+- The repository chip lists each repository of the threads of the fake source once, the last used first.
 - A send in a trusted folder sends `thread.create` with the repository, the place, the provider, the model and a mode. With no mode set for the repository, the mode is the default mode of the provider.
 - A send in a folder that is not trusted shows the dialog first. "Cancel" keeps the draft and sends nothing.
 - A folder inside a trusted folder shows no dialog.

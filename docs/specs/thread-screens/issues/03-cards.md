@@ -30,4 +30,4 @@ The unit test of the open card view model is in issue 04.
 
 ## Dependencies
 
-Issues 01 and 04.
+Issues 01 and 04. Issue 01 adds the command path of the fake source with its receipts, which `approval.answer` uses.

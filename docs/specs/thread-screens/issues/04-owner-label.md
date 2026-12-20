@@ -5,8 +5,8 @@ Wave 1. Spec: [the screens of a thread](../spec.md), sections 5.4 and 5.8.
 ## What
 
 1. The open card view model in `chat/client/`: from the entries of a thread, the card that waits for the owner now, or none. An `approval` with no `approval.update` of its id is open. A question card joins it when the drivers spec adds the event. Issues 03 and 09 and `ownerOf` read it.
-2. A pure function `ownerOf` in `chat/client/`. Its input: the state of the session (`idle`, `running`, `waiting`, `ended` or `failed`), whether the thread has entries past the seen mark, its open card, its last `result`, the last answer of the owner to a card and whether a `result` came after it, and its open pull requests with their checks and who fixes each failed check. Each input but the state is optional. Its output: who (`you`, `agent`, `ci`, `ready` or `none`), the label, one line of text and the actions.
-3. The cases of the table in section 5.8, in its order. The first case that holds wins. The runner sets no `failed` state (section 5.14), so the function works a failed turn out from the last `result`: the session state `failed`, or a `result` with the status `error` that is not a cut turn with the subtype `runner_restart_resume`, `_cancel`, `_approval`, `_limit` or `_setting`. A cut turn with `_approval`, `_limit` or `_setting` and no running turn gives `you`, "Needs you", and the line of section 5.9.
+2. A pure function `ownerOf` in `chat/client/`. Its input: the state of the session (`idle`, `running`, `waiting`, `ended` or `failed`), whether the thread has entries past the seen mark, its open card, its last `result` and whether the turn of that `result` has a `run.cancel`, the last answer of the owner to a card and the status of the `result` that came after it, and its open pull requests with their checks and who fixes each failed check. Each input but the state is optional. Its output: who (`you`, `agent`, `ci`, `ready` or `none`), the label, one line of text and the actions.
+3. The cases of the table in section 5.8, in its order. The first case that holds wins. The runner sets no `failed` state (section 5.14), so the function works a failed turn out from the last `result`: the session state `failed`, or, when no turn runs, a `result` with the status `error` that is not a cut turn with the subtype `runner_restart_resume`, `_cancel`, `_approval`, `_limit` or `_setting`. A turn with a `run.cancel` of its `turn` id did not fail: the owner stopped it, or "Send now" cut it. It goes on to the next cases, so with no pull request it gives "Done". The "Stopped" case holds only when the `result` after the deny has the status `error`. A failed turn that the owner saw gives "Failed" only when no pull request has a failed check that no agent fixes. A cut turn with `_approval`, `_limit` or `_setting` and no running turn gives `you`, "Needs you", and the line of section 5.9.
 4. The fallback of section 5.8 for a row with no stream: with only the state, the last `seq` and the seen mark, the function gives "Needs you", "Failed", "Agent working" or "Done", and never throws.
 5. A view model type for a pull request in `chat/client/`: number, title, state, checks (name, state, time), the fixer (`agent` or none), the try and the limit of tries. No source fills it yet (section 5.14). The function takes an empty list until the tools for threads spec lands.
 6. The actions of a failure (section 5.8). "Ask to fix #n", for a failed check on a pull request, sends `message.send` with "Fix the failed <check> check on #n.", from the round 12 mock. A failed turn with no failed check gives "Retry", which sends `turn.retry`, in the table and in the fallback of a row with no stream. It does not send the text "Fix the failed tests." of the mock: a failed turn here is any `result` with the status `error`, not only failed tests.
@@ -23,7 +23,9 @@ Round 12 picked the split of "Agent fixing" from "Needs you". One function keeps
 - Each row of the table in section 5.8 has one case in a table test, in its order.
 - Each row of the fallback table has one case in the same test.
 - A thread with a running fix and a ready pull request gives "Agent fixing" with the action "Merge #n".
-- A deny with no `result` after it does not give "Stopped".
+- A deny with no `result` after it does not give "Stopped". A deny with a `result` of the status `success` after it does not give "Stopped" either.
+- A turn that the owner stopped (a `run.cancel`, then a `result` with the status `error` and the subtype `driver_stopped`) gives "Done", not "Failed".
+- A failed turn that the owner saw, with a failed check that no agent fixes, gives "Needs you" and "Ask to fix #n".
 - A failed thread with entries past the seen mark gives `you`. The same thread with its seen mark at its last `seq` gives "Failed" and `none`.
 - A thread in the state `waiting` with no open card gives `you`.
 - A failed turn with no failed check gives the action "Retry", which sends `turn.retry`. Only a failed check on a pull request gives "Ask to fix #n".
@@ -38,6 +40,7 @@ Round 12 picked the split of "Agent fixing" from "Needs you". One function keeps
 3. "a cancelled approval keeps its buttons" (a unit test of the open card view model)
 4. "a failed run that the owner saw still counts as needs you" (the rule of the count)
 5. "a failed runner turn in the state idle shows Done" (a `result` with the status `error` and the state `idle` gives "Failed", or "Needs you" with entries past the seen mark)
+6. "a turn the owner stopped shows as failed" (a `run.cancel`, then a `result` with the status `error` and the subtype `driver_stopped`, gives "Done")
 
 ## Dependencies
 
