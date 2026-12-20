@@ -266,6 +266,7 @@ describe("the server on the Unix socket", () => {
     const env = {
       ...process.env,
       AGENTS_RUNNER_DATA: join(folder, "data"),
+      AGENTS_RUNNER_LOGS: join(folder, "logs"),
       AGENTS_RUNNER_FAKE_SCRIPT: script,
     }
     const socket = join(folder, "data", SOCKET_FILE)

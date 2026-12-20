@@ -120,8 +120,9 @@ export type ThreadHost = {
   /** What the list of threads shows of this thread (protocol 5.8). */
   facts(): ThreadFacts
   /**
-   * Stops the host and the turn of its driver. Later calls throw. It
-   * resolves when the turn stopped.
+   * Stops the host and the turn of its driver, then waits for the jobs of
+   * the lane, so no job writes after it. Later calls throw. It resolves
+   * when the turn stopped and the lane is empty.
    */
   close(): Promise<void>
   readonly closed: boolean
@@ -365,11 +366,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         )
       })
     },
-    process(pid) {
+    process(turn, pid) {
       if (closed) return
-      // The turn that runs at the call, not when the job runs: the turn can
-      // end in between, and the next one has a process of its own.
-      const turn = queue.turn()
+      // The driver names the turn. `queue.turn()` is still null while the
+      // first query of a turn spawns its process: the queue records the
+      // turn only when `start` resolves, so the host ended each new Claude
+      // Code process at once.
       void serial(() => keepProcess(pid, turn)).catch(() => undefined)
     },
   }
@@ -396,8 +398,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       get modes() {
         return needDriver().modes
       },
-      start: (turn, message) => needDriver().start(turn, message),
-      resume: (turn, data, note) => needDriver().resume(turn, data, note),
+      // A job that the close lets drain must start no turn: `halt` read the
+      // turn once, so nothing would stop it (issue 07, item 1).
+      start: async (turn, message) => {
+        if (closed) throw new HostStopped(thread)
+        return needDriver().start(turn, message)
+      },
+      resume: async (turn, data, note) => {
+        if (closed) throw new HostStopped(thread)
+        return needDriver().resume(turn, data, note)
+      },
       steer: (turn, message) => needDriver().steer(turn, message),
       stop: (turn) => needDriver().stop(turn),
     },
@@ -662,12 +672,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (approval) approval.reply = reply
   }
 
-  async function keepProcess(pid: number, turn: string | null) {
+  async function keepProcess(pid: number, turn: string) {
     const startedAt = await processes.startedAt(pid)
     if (startedAt === null) return
     const process = { group: pid, startedAt }
     // The end of its turn did not see it, so it ends now.
-    if (turn === null || facts.ended.has(turn)) {
+    if (facts.ended.has(turn)) {
       await endIfSame(processes, process, { until: Date.now() }).catch(
         () => false,
       )
@@ -991,6 +1001,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       before = prelude.entries ?? []
       prelude = null
     }
+    // A stop came during the check, and the guard refused the resume. The
+    // cut turn stays cut, so the next start resumes it (issue 07, item 1).
+    if (step.error !== undefined && closed) return
     if (step.error !== undefined) {
       // The driver refused the resume, so no turn runs: the cut turn waits
       // for the owner, as with no session to resume.
@@ -1051,8 +1064,19 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       return () => readers.delete(reader)
     },
     // The stop of the runner: the restart check of the next start ends the
-    // kept group, as after a crash.
-    close: () => halt({ group: false }),
+    // kept group, as after a crash. The wait for the lane goes here, not in
+    // `halt`: a delete and a failed check call `halt` from inside a lane
+    // job, which would then wait for itself (issue 07, item 1).
+    close: async () => {
+      await halt({ group: false })
+      await last
+      // A driver call that was in flight at the close can still start a
+      // turn, after `halt` read the turn. It stops here.
+      const late = queue.turn()
+      if (late !== null && driver !== null) {
+        await driver.stop(late).catch(() => undefined)
+      }
+    },
     get closed() {
       return closed
     },

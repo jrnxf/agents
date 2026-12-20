@@ -170,6 +170,31 @@ describe("the Claude driver", () => {
     expect(fake.calls[0]?.prompts).toHaveLength(1)
   })
 
+  // Bug: a stop while the runner restores its CLI still starts Claude Code,
+  // which can call tools until the grace abort.
+  test("a stop during the restore of the CLI starts no query", async () => {
+    const record = recordingSink()
+    const fake = fakeQuery([{ messages: load("text") }])
+    let restored = () => {}
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      options: () => ({}),
+      query: fake.query,
+      now: () => 0,
+      beforeQuery: () =>
+        new Promise<void>((resolve) => {
+          restored = resolve
+        }),
+    })
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    const stopping = driver.stop("turn-1")
+    restored()
+    await stopping
+    expect((await record.ended("turn-1")).result.subtype).toBe("driver_stopped")
+    expect(fake.calls).toHaveLength(0)
+  })
+
   // Bug: the runner forces a permission mode, so a thread does not run in
   // the mode that Claude gives it (runner rule 5).
   test("a thread with no mode set runs with a mode of the runner", async () => {

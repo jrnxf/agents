@@ -100,8 +100,12 @@ export type DriverSink = {
   approval(turn: string, request: ApprovalAsk): Promise<ApprovalReply>
   /** The data that the driver needs to resume the thread later. */
   saved(data: DriverData): void
-  /** The process group id of the agent process that the driver started. */
-  process(pid: number): void
+  /**
+   * The process group id of the agent process that the driver started for
+   * `turn`. The driver names the turn: it can start the process before the
+   * queue records the turn as the one that runs.
+   */
+  process(turn: string, pid: number): void
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */

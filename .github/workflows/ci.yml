@@ -73,3 +73,40 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  # The hidden Electron check of the desktop shell (desktop/e2e), beside the
+  # check job. The check job downloads no Electron binary: the electron
+  # package has no install script, and only this job runs Electron.
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - run: bun install --frozen-lockfile
+
+      # Ubuntu 24.04 stops an app outside its AppArmor profiles from making
+      # the user namespaces of the Chromium sandbox. This lets Electron keep
+      # its sandbox on, in place of --no-sandbox.
+      - name: Allow the Chromium sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # The window stays hidden, but Electron on Linux still needs a display.
+      - run: xvfb-run -a bun run test:desktop
+
+      - name: Upload the Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-traces
+          path: test-results/desktop/
+          if-no-files-found: ignore
+          retention-days: 7

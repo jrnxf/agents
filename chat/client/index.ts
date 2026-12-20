@@ -20,3 +20,7 @@ export * from "./owner-label"
 export * from "./thread-log"
 export * from "./thread-turns"
 export * from "./work-time"
+
+// The shared thread list (desktop shell issue 04): the sources, the joined
+// list, the needs-you set, the band model and the local marks.
+export * from "./threads"

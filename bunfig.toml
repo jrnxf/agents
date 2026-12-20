@@ -1,10 +1,14 @@
 [test]
-# The browser specs run with Playwright (bun run test:e2e). Each example is a
-# project of its own: its tests run against the installed package, in its own
-# CI and in `bun run pack:check`.
-pathIgnorePatterns = ["e2e/**", "examples/**"]
+# The browser specs run with Playwright (bun run test:e2e, and for the shell
+# bun run test:desktop). Each example is a project of its own: its tests run
+# against the installed package, in its own CI and in `bun run pack:check`.
+pathIgnorePatterns = ["e2e/**", "examples/**", "desktop/e2e/**"]
 
 # Bun installs no package version published less than 7 days ago, the same
 # wait as the Dependabot cooldown. A bad release is caught and pulled first.
 [install]
 minimumReleaseAge = 604800
+# The desktop workspace would switch Bun to the isolated linker, which drops
+# the hoisted packages that the web build and the typecheck read (such as
+# @tanstack/history). Keep the layout of a single package.
+linker = "hoisted"

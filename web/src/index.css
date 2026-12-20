@@ -901,3 +901,17 @@
     }
   }
 }
+
+/* The desktop shell (desktop/) hides the title bar. The top row of the
+   sidebar is the drag area, and its first 44px hold the traffic lights
+   (desktop/main/window.ts puts them on the center line of that strip). The
+   band is a stopgap until the thin sidebar (desktop shell issue 05). The
+   controls in the row still take clicks: each element in it opts out, as a
+   wrapper of `display: contents` has no box of its own. */
+:root[data-shell] [data-slot="sidebar-top"] {
+  padding-top: 44px;
+  -webkit-app-region: drag;
+}
+:root[data-shell] [data-slot="sidebar-top"] * {
+  -webkit-app-region: no-drag;
+}

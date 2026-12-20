@@ -1,5 +1,7 @@
 import * as React from "react"
 
+import { shell } from "./shell"
+
 export type Theme = "system" | "light" | "dark"
 
 // public/theme.js reads the same key before the first paint.
@@ -35,8 +37,18 @@ function apply() {
   }
 }
 
+/**
+ * Sends the choice to the desktop shell, which keeps a copy of its own. At
+ * the next start, it paints the window in the right theme before the page
+ * loads (desktop shell spec, section 5.20).
+ */
+function tellShell() {
+  shell?.setTheme(current).catch(() => undefined)
+}
+
 if (typeof window !== "undefined") {
   apply()
+  tellShell()
   // The system theme can change while the page is open.
   window.matchMedia(darkQuery).addEventListener("change", () => {
     if (current === "system") apply()
@@ -46,6 +58,7 @@ if (typeof window !== "undefined") {
     if (event.key !== storageKey) return
     current = read()
     apply()
+    tellShell()
     for (const listener of listeners) listener()
   })
 }
@@ -59,6 +72,7 @@ export function setTheme(next: Theme) {
     // The choice still holds for this page.
   }
   apply()
+  tellShell()
   for (const listener of listeners) listener()
 }
 

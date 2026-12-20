@@ -16,12 +16,12 @@ import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
 
 import { HostStopped, type Runner } from "../core/core"
+import { SOCKET_FILE } from "../launchd/paths"
 
 import type { ListFrame } from "../core/list"
 import type { StreamFrame } from "../thread/follow"
 
-/** The name of the socket file in the data folder (issue 08, pick 1). */
-export const SOCKET_FILE = "runner.sock"
+export { SOCKET_FILE }
 
 /**
  * The longest socket path that the app can reach, in bytes. macOS gives a

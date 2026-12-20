@@ -168,9 +168,11 @@ try {
         fail(`${file} is not in the installed package`)
       }
     }
+    // A fixture file is test data too: no screen imports it.
     const testFiles = (await readdir(installed, { recursive: true })).filter(
       (file) =>
-        file.endsWith(".test.ts") && !file.split("/").includes("node_modules"),
+        (file.endsWith(".test.ts") || file.endsWith(".fixtures.ts")) &&
+        !file.split("/").includes("node_modules"),
     )
     if (testFiles.length > 0) {
       fail(`the package holds test files: ${testFiles.join(", ")}`)
