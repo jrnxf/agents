@@ -1,0 +1,32 @@
+# The thread panel
+
+Wave 3. Spec: [the screens of a thread](../spec.md), sections 5.7, 5.11 and 5.14.
+
+## What
+
+1. The right column of the thread view, with its toggle in the top bar. It keeps its open state for each thread.
+2. "Pull requests (n)": the head with the count and the sum, one open card picked by the order of section 5.7, a compact row for each other open pull request, and the merged ones folded into "N merged". It reads the view model of issue 04. With an empty list, it shows "No pull request yet" with its reason.
+3. The open card: the check bar, the line that sums the checks and opens the list, and the owner box with its action from `ownerOf`. "Stop the fix" sends `turn.cancel`. "Ask to fix #n" sends `message.send`. The two merges show but stay off until the tools for threads spec gives them a command.
+4. Changes: the head, the count of lines, the Review entry and one row for each file. It reads a view model that no source fills yet. With no data, it shows "No changes yet." The Review entry opens the files tab of the pull request on GitHub. It hides with no pull request (question 7.3).
+5. Child threads: one row each, from the `GET /v1/threads` summaries whose `parent` is this thread.
+6. Details: runs on, branch, model and effort, spent, context. The context bar uses the input, cache read and cache creation tokens of the last `step.usage`, and turns to the warning color at 80%. Until the drivers spec gives the window of a model, read it from one constant for each model and say so in the pull request.
+
+## Why
+
+The panel answers "can I leave the rest running" without a scroll through the conversation. Round 12 puts the pull requests, the changes and the context use here.
+
+## Acceptance check
+
+- A thread with five pull requests (one fixed by the agent, one ready, two merged, one with checks that run) shows one open card, two rows and "2 merged".
+- The context bar shows "412k / 1m" for a last step with that use, and the warning color from 80%.
+- Each part that is a gap shows its empty state, with no "Loading..." text.
+- `bun preflight` passes.
+
+## Tests
+
+1. "the open card is a merged pull request while another one fails" (a unit test of the pick order)
+2. "the context use counts only the output tokens" (a unit test of the count)
+
+## Dependencies
+
+Issues 01 and 04.

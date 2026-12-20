@@ -1,0 +1,34 @@
+# The composer
+
+Wave 2. Spec: [the screens of a thread](../spec.md), sections 5.6 and 5.14.
+
+## What
+
+1. The composer of the thread view: the field, the plus button, the mode pick, the model pick and the send button, in one row under the field. Reuse `web/src/components/chat/composer.tsx` and `composer-queue.tsx`. Do not fork them.
+2. Send: `message.send` with a draft id that the app makes. The message shows as pending until the stream gives it back, as a `user.message` with its draft id or in `queued`.
+3. While a turn runs, the composer follows `can.send`: the queue (`queue`), steer (`steer`), and "Send now" (`interrupt`). The queue list sits above the field, each message with a remove button that sends `queue.remove`.
+4. The stop button replaces send while the field is empty. It sends `turn.cancel` with the id of the turn.
+5. The plus button shows only when `can.attachments` is set. It checks the kinds and the size limit, and it sends the file with `POST /v1/attachments`.
+6. The mode pick and the model pick read the `options` of the `session` frame and send `option.set`. Each shows the new value only when `thread.update` comes. Until the runner names the option ids (section 5.14), read them from one constant in `chat/client/` and say so in the pull request.
+7. The draft stays when the owner leaves the thread and comes back.
+8. A refused command shows its reason under the message, with a retry.
+
+## Why
+
+The composer is how the owner acts on a thread. Each action is a command of the protocol, so the screen follows the stream and not the click (rule 6).
+
+## Acceptance check
+
+- A message, a queued message, a removed queued message and a cancel each send the right command to the fake source.
+- The screen changes only when the stream answers.
+- The plus button hides when `can.attachments` is not set.
+- `bun preflight` passes.
+
+## Tests
+
+1. "a message sent while the turn runs is lost" (a browser test: send, queue, remove, cancel; score it in the pull request)
+2. "the mode pick shows the new mode before the runner took it" (a unit test of the pick state)
+
+## Dependencies
+
+Issue 01.

@@ -1,0 +1,27 @@
+# The agent's plan
+
+Later: after question 7.5. Spec: [the screens of a thread](../spec.md), section 5.5.
+
+## What
+
+1. A view model in `chat/client/` that reads the last `TodoWrite` call of a thread (`tool.input` with its `todos`) and gives the items with their state, the count done, and the item that runs now.
+2. The plan pinned above the composer as one folded line: "Agent's plan · 3 of 7", with the item that runs now. A click opens the list in place.
+3. The plan hides when the thread has no plan, and when each item is done and the turn ended.
+
+## Why
+
+Round 12 keeps the plan of the agent in the thread, with no column of its own. The owner sees how far the agent is without a scroll.
+
+## Acceptance check
+
+- A thread with two `TodoWrite` calls shows the items of the last one.
+- The plan hides after the last item is done and the turn ended.
+- `bun preflight` passes.
+
+## Tests
+
+1. "the plan shows the first list after the agent changed it" (a unit test of the view model)
+
+## Dependencies
+
+Issues 01 and 02. Question 7.5.

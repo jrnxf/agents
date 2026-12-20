@@ -1,0 +1,31 @@
+# The phone thread screen
+
+Wave 4. Spec: [the screens of a thread](../spec.md), section 5.12.
+
+## What
+
+1. The thread screen at phone width: a header with back, the title, the repository, the place and the live state, and a more menu.
+2. The conversation of issue 01, opened at its end. A finished turn folds into "Worked 3m 40s · 9 steps". A running turn shows its live step. Cards answer in place, as in issue 03.
+3. The composer: a one-line field, the plus button and the send button. The plus button opens a sheet with the attachment, the mode and the model of issue 02.
+4. The more menu opens a sheet with the pull requests and the details of the thread panel of issue 05.
+5. The new thread screen: back, "New thread", where it runs, the repository chips, and the composer with "What should the agent do?". The phone lists a folder that is not trusted with "Trust it on the Mac first", and does not start a thread there (question 7.4).
+6. The scroll position and the draft of each thread stay when the owner goes back and opens it again (decision 0013).
+
+## Why
+
+The thread screen is the same conversation at phone width, with the panel in a sheet. Decision 0013 lists the scroll position and the draft on the test list of the phone.
+
+## Acceptance check
+
+- At 390px wide, a thread shows its folds, its live step and its composer, with no panel.
+- The sheet of the plus button changes the mode with `option.set`.
+- A draft typed in a thread is still there after back and open.
+- `bun preflight` passes.
+
+## Tests
+
+1. "the draft is gone after the owner opens another thread" (a unit test of the draft store)
+
+## Dependencies
+
+Issues 01, 02 and 03. Issue 05 for the more menu.
