@@ -1,0 +1,305 @@
+// The view of a protocol thread (thread screens spec 5.2 and 5.3, issue 01):
+// the top bar, the conversation, and plain slots for the parts that later
+// issues add (the composer, the cards, the plan line and the panel). It
+// reads the thread through a `SessionSource` of the protocol client, so the
+// fake source of a dev build and a real runner look the same to it.
+import {
+  formatDuration,
+  repositoryLabel,
+  threadStartOf,
+  threadStatus,
+  threadTitle,
+  threadTurns,
+  useThreadLog,
+  type ThreadStatus,
+  type ThreadTurn,
+} from "@jrnxf/agents/chat/client"
+import {
+  CircleHelpIcon,
+  LaptopIcon,
+  PanelRightIcon,
+  ShieldIcon,
+} from "lucide-react"
+import * as React from "react"
+
+import { ThreadTurnView } from "./thread-turn"
+import {
+  Conversation,
+  ConversationContent,
+  ConversationItem,
+  ConversationProvider,
+} from "@/components/ai/conversation"
+import { SidebarButton } from "@/components/page"
+import { RepoMark } from "@/components/repo-mark"
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
+import { cn } from "@/lib/utils"
+
+import type { SessionSource, SourceInfo } from "@jrnxf/agents/chat/protocol"
+
+/**
+ * The parts that later issues give the view. Each is a plain slot: the view
+ * puts it in its place and knows nothing else of it.
+ */
+export type ThreadSlots = {
+  /** The field to write a message (issue 02). */
+  composer?: React.ReactNode
+  /** The approval and question cards, above the composer (issue 03). */
+  cards?: React.ReactNode
+  /** The plan line, above the composer (issue 04). */
+  planLine?: React.ReactNode
+  /** The thread panel, right of the conversation (issue 05). */
+  panel?: React.ReactNode
+}
+
+/** The time now on the clock of the runner. It ticks while `live`. */
+function useRunnerNow(live: boolean, offsetMs: number): number {
+  const [now, setNow] = React.useState(() => Date.now())
+  React.useEffect(() => {
+    if (!live) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [live])
+  return now + offsetMs
+}
+
+/** A pill of the top bar: 24px high, with a hairline border. */
+function Pill({ className, children, ...props }: React.ComponentProps<"span">) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.25 text-xs font-medium whitespace-nowrap text-foreground/80 [&_svg]:size-[13px] [&_svg]:text-muted-foreground",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </span>
+  )
+}
+
+/** The largest unit of a duration: "4m", "12s", "2h". */
+function shortAge(ms: number): string {
+  return formatDuration(Math.floor(ms / 1000)).split(" ")[0] ?? "0s"
+}
+
+function StatePill({ status }: { status: ThreadStatus }) {
+  switch (status.kind) {
+    case "working":
+      return (
+        <Pill data-slot="thread-state" className="text-live">
+          <span
+            aria-hidden
+            className="size-2.5 animate-spin-slow rounded-full border border-dashed border-current motion-reduce:animate-none"
+          />
+          Working
+          <span className="meta-size num">{shortAge(status.ms)}</span>
+        </Pill>
+      )
+    case "approval":
+    case "question":
+      return (
+        <Pill data-slot="thread-state" className="text-attn [&_svg]:text-attn">
+          {status.kind === "approval" ? <ShieldIcon /> : <CircleHelpIcon />}
+          {status.kind === "approval" ? "Approval" : "Question"}
+        </Pill>
+      )
+    case "done":
+      return <Pill data-slot="thread-state">Done</Pill>
+    case "failed":
+      return <Pill data-slot="thread-state">Failed</Pill>
+  }
+}
+
+function TopBar({
+  title,
+  repository,
+  label,
+  place,
+  status,
+  panel,
+}: {
+  title: string
+  repository: string | undefined
+  label: string | null
+  place: string
+  status: ThreadStatus | null
+  panel: { open: boolean; toggle: () => void } | null
+}) {
+  return (
+    <header
+      data-slot="thread-top-bar"
+      className="flex h-[52px] shrink-0 items-center gap-2.5 border-b pr-4 pl-5"
+    >
+      <SidebarButton />
+      {label !== null && <RepoMark name={label} repository={repository} />}
+      <h1 className="min-w-0 truncate text-sm font-semibold">{title}</h1>
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {/* The agent pill waits on the gap of the agent (spec 5.14). */}
+        <Pill data-slot="thread-place">
+          <LaptopIcon />
+          {place}
+        </Pill>
+        {status !== null && <StatePill status={status} />}
+        {panel !== null && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Show or hide the panel"
+                  aria-pressed={panel.open}
+                  onClick={panel.toggle}
+                />
+              }
+            >
+              <PanelRightIcon />
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="end">
+              Show or hide the panel
+            </TooltipContent>
+          </Tooltip>
+        )}
+      </div>
+    </header>
+  )
+}
+
+/** The column of the conversation: 540px, as round 12 draws it. */
+const COLUMN = "max-w-[540px] gap-3 pt-5 pb-5 md:pt-6"
+
+/** A short thread sits at the bottom, by the composer, as in round 12. */
+const AT_END = "justify-end"
+
+/** A skeleton in a shape of its own: the wrapper owns the corners. */
+function Shape({ className }: { className: string }) {
+  return (
+    <div className={cn("overflow-hidden", className)}>
+      <Skeleton className="size-full" />
+    </div>
+  )
+}
+
+/** The shape of three turns while the replay of the log loads. */
+export function ThreadTurnsSkeleton() {
+  return (
+    <div
+      data-slot="thread-skeleton"
+      aria-hidden
+      className={cn("mx-auto flex w-full flex-col justify-end px-7", COLUMN)}
+    >
+      {[0, 1, 2].map((turn) => (
+        <div key={turn} className="flex flex-col gap-3">
+          <Shape className="h-9 w-3/5 self-end rounded-xl" />
+          <Shape className="h-[30px] w-44 rounded-lg" />
+          <Skeleton className="h-4 w-4/5" />
+          <Skeleton className="h-4 w-2/3" />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** The view of a thread before its stream says anything. */
+export function ThreadViewSkeleton() {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b pr-4 pl-5">
+        <SidebarButton />
+        <Shape className="size-4 rounded" />
+        <Skeleton className="h-4 w-64" />
+        <div className="ml-auto flex items-center gap-1.5">
+          <Shape className="h-6 w-20 rounded-full" />
+          <Shape className="h-6 w-24 rounded-full" />
+        </div>
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+        <ThreadTurnsSkeleton />
+      </div>
+    </div>
+  )
+}
+
+function Turns({ turns }: { turns: readonly ThreadTurn[] }) {
+  return (
+    <ConversationProvider autoScroll defaultScrollPosition="end">
+      <Conversation>
+        <ConversationContent className={cn(COLUMN, AT_END)} label="Thread">
+          {turns.map((turn) => (
+            <ConversationItem key={turn.id} id={turn.id}>
+              <ThreadTurnView turn={turn} />
+            </ConversationItem>
+          ))}
+        </ConversationContent>
+      </Conversation>
+    </ConversationProvider>
+  )
+}
+
+export function ThreadView({
+  source,
+  info,
+  slots = {},
+}: {
+  source: SessionSource
+  /** The source that serves the view, for the place pill. */
+  info: SourceInfo | null
+  slots?: ThreadSlots
+}) {
+  const { log } = useThreadLog(source)
+  const working =
+    log.state?.state === "running" || log.state?.state === "waiting"
+  const now = useRunnerNow(working, log.clockOffsetMs)
+  const turns = React.useMemo(() => threadTurns({ log, now }), [log, now])
+  const [panelOpen, setPanelOpen] = React.useState(true)
+  const togglePanel = React.useCallback(() => setPanelOpen((open) => !open), [])
+
+  const start = threadStartOf(log.entries)
+  const title = threadTitle(log.entries) ?? (log.live ? "New thread" : "")
+  // "This Mac" for a thread of the own runner. Else "Mac": each thread of
+  // the protocol runs on a Mac until the host runner moves to it (5.2).
+  const place =
+    start !== null && info !== null && start.runner === info.id
+      ? "This Mac"
+      : "Mac"
+
+  if (!log.live && log.entries.length === 0) return <ThreadViewSkeleton />
+
+  return (
+    <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
+      <TopBar
+        title={title}
+        repository={start?.place.repository}
+        label={repositoryLabel(start?.place)}
+        place={place}
+        status={log.state === null ? null : threadStatus(log, turns)}
+        panel={
+          slots.panel === undefined
+            ? null
+            : { open: panelOpen, toggle: togglePanel }
+        }
+      />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {log.live ? (
+            <Turns turns={turns} />
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+              <ThreadTurnsSkeleton />
+            </div>
+          )}
+          {slots.cards}
+          {slots.planLine}
+          {slots.composer}
+        </div>
+        {panelOpen && slots.panel}
+      </div>
+    </div>
+  )
+}

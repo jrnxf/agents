@@ -1,7 +1,9 @@
-import { buildTurns, type StreamStep } from "@jrnxf/agents/chat/client"
 import { describe, expect, test } from "bun:test"
 
+import { buildTurns } from "./turns"
 import { shownWorkMs, workedMs } from "./work-time"
+
+import type { StreamStep } from "./run-stream"
 
 const HOUR = 3_600_000
 

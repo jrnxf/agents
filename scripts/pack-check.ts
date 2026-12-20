@@ -180,6 +180,17 @@ try {
     }
   })
 
+  await step("the console leaves out the fake thread source", async () => {
+    // Decision 6 of the thread screens: the fake source runs in dev and
+    // test builds only. Its mark in a built file means a production import.
+    const mark = "fake-thread-source:7d1f"
+    for (const file of await inventory("web/dist")) {
+      if ((await Bun.file(join(root, file)).text()).includes(mark)) {
+        fail(`${file} holds the fake thread source`)
+      }
+    }
+  })
+
   await step("agents dev serves the console", async () => {
     const port = await freePort()
     // The bin of the package, as the host doc runs it, with no `bun run`

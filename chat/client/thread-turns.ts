@@ -1,0 +1,457 @@
+// The turns of a protocol thread as plain data, for the thread view (thread
+// screens spec 5.2 and 5.3). A `ThreadTurn` is one message of the owner and
+// the work it started. It is not the `Turn` of ./turns, which is one model
+// call: a thread turn holds the model calls of its turn, built by
+// `buildTurns`. The entries group by their turn id, not by position, as a
+// stopped turn writes its end after the message of the next turn. No React
+// and no DOM, so `bun test` covers it.
+import {
+  threadStartEventSchema,
+  type RateLimitSampleEvent,
+  type SessionEvent,
+  type ThreadPlace,
+  type ThreadStartEvent,
+  type UserMessageEvent,
+} from "../protocol"
+import { classifyCall, shortPath, workFolder } from "./outline"
+import {
+  activeMs,
+  buildTurns,
+  callArgument,
+  firstLine,
+  placeSteps,
+  type Turn,
+} from "./turns"
+import { workedMs } from "./work-time"
+
+import type { RunView, StreamStep } from "./run-stream"
+import type { ThreadEntry, ThreadLog } from "./thread-log"
+
+/** A wait for the owner, from its start to its answer. */
+type Wait = { from: number; to: number | null }
+
+/** One row of the steps of a turn: "Run `bun test`", and its time. */
+export type ThreadStep = {
+  step: StreamStep
+  /** "Read", "Edit", "Run", or the name of the tool. */
+  verb: string
+  /** The path, the command or the first line, as one line. */
+  argument: string
+  /** The time of the step, waits for the owner left out. */
+  ms: number
+}
+
+/** A line of the conversation that is not a message (spec 5.3). */
+export type ThreadLine = {
+  kind: "stopped" | "limit" | "refusal"
+  text: string
+}
+
+export type ThreadTurn = {
+  /** The turn id of the runner. */
+  id: string
+  /** The messages of the owner in the turn, in order. */
+  messages: UserMessageEvent[]
+  /** The model calls of the turn, from `buildTurns`. */
+  calls: Turn[]
+  /** The steps that the fold opens: each step but the answer. */
+  steps: ThreadStep[]
+  /** The turn has no end yet: no result and no stop. */
+  running: boolean
+  /** The work time of the turn, waits for the owner left out. */
+  workMs: number
+  /**
+   * "Worked 3m 40s · 9 steps". Null while the turn runs: a running turn
+   * shows its live step and no fold.
+   */
+  fold: { workMs: number; steps: number } | null
+  /** The step that runs now. Null when the turn does not run. */
+  liveStep: ThreadStep | null
+  /**
+   * The answer: the last text step of the turn, when no call came after it.
+   * The lead is its first paragraph, the body the rest.
+   */
+  answer: { lead: string; body: string } | null
+  /** The stop line, the limit line and the refusal line, in that order. */
+  lines: ThreadLine[]
+}
+
+export type ThreadTurnsInput = {
+  log: Pick<ThreadLog, "entries" | "turns" | "state">
+  /** The time now, on the clock of the runner. */
+  now: number
+  /** Formats a reset time ("18:00"). Unset: the local hour and minute. */
+  clock?: (ms: number) => string
+}
+
+const emptyRun: RunView["steps"] = []
+
+function isUserMessage(event: SessionEvent): event is UserMessageEvent {
+  return event.type === "user.message"
+}
+
+function field(event: SessionEvent, name: string): unknown {
+  return (event as Record<string, unknown>)[name]
+}
+
+/** "18:00", in the local time zone. */
+export function clockTime(ms: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(ms)
+}
+
+/**
+ * The waits of a turn for the owner: from each `approval` to the
+ * `approval.update` that answers it. The runner holds the call while it
+ * waits and writes no deferred result, so the run view has none of these.
+ */
+function approvalWaits(entries: readonly ThreadEntry[]): Wait[] {
+  const waits: Wait[] = []
+  const open = new Map<string, Wait>()
+  for (const { event, at } of entries) {
+    const id = field(event, "id")
+    if (typeof id !== "string" || at === null) continue
+    if (event.type === "approval") {
+      const wait = { from: at, to: null }
+      open.set(id, wait)
+      waits.push(wait)
+    } else if (event.type === "approval.update") {
+      const wait = open.get(id)
+      if (wait !== undefined && field(event, "state") !== "pending") {
+        wait.to = at
+        open.delete(id)
+      }
+    }
+  }
+  return waits
+}
+
+/** The verb of a step: what the row says first. */
+function verbOf(step: StreamStep, folder: string | null): string {
+  if (step.kind === "thinking") return "Thought"
+  if (step.kind === "text") return "Said"
+  switch (classifyCall(step, folder).kind) {
+    case "read":
+      return "Read"
+    case "search":
+      return "Search"
+    case "list":
+      return "List"
+    case "edit":
+      return "Edit"
+    case "delete":
+      return "Delete"
+    case "run":
+      return "Run"
+    case "task":
+      return "Plan"
+    case "skill":
+      return "Skill"
+    case "other":
+      return step.toolName ?? "Call"
+  }
+}
+
+function argumentOf(step: StreamStep, folder: string | null): string {
+  if (step.kind !== "tool") return firstLine(step.text)
+  const argument = callArgument(step)
+  const { paths } = classifyCall(step, folder)
+  const path = paths[0]
+  return path !== undefined && argument === path
+    ? shortPath(path, folder)
+    : argument
+}
+
+function stepEnd(step: StreamStep): number | null {
+  if (step.startedAt !== null && step.durationMs !== null) {
+    return step.startedAt + step.durationMs
+  }
+  return step.resultAt
+}
+
+function threadStep(
+  step: StreamStep,
+  folder: string | null,
+  waits: readonly Wait[],
+  now: number,
+  /** Where an open step ends: now while the turn runs, else its end. */
+  end: number,
+): ThreadStep {
+  const from = step.openedAt ?? step.startedAt
+  const to = step.status === "running" ? end : stepEnd(step)
+  return {
+    step,
+    verb: verbOf(step, folder),
+    argument: argumentOf(step, folder),
+    ms: from === null || to === null ? 0 : activeMs(from, to, waits, now),
+  }
+}
+
+/** The first paragraph of a text, and the rest. */
+export function splitAnswer(text: string): { lead: string; body: string } {
+  const trimmed = text.trim()
+  const cut = /\n[ \t]*\n/.exec(trimmed)
+  if (cut === null) return { lead: trimmed, body: "" }
+  return {
+    lead: trimmed.slice(0, cut.index).trim(),
+    body: trimmed.slice(cut.index + cut[0].length).trim(),
+  }
+}
+
+/** "5h", "weekly", or the raw name of the window. */
+export function windowLabel(window: string): string {
+  if (window === "five_hour") return "5h"
+  if (window.startsWith("seven_day")) return "weekly"
+  return window
+}
+
+/**
+ * The limit line of a turn that a usage limit stopped: the last
+ * `rate_limit.sample` with the status `rejected` before its `result`.
+ */
+function limitLine(
+  entries: readonly ThreadEntry[],
+  clock: (ms: number) => string,
+): ThreadLine | null {
+  const end = entries.findIndex((e) => e.event.type === "result")
+  if (end === -1) return null
+  const sample = entries
+    .slice(0, end)
+    .map((e) => e.event)
+    .findLast(
+      (event): event is RateLimitSampleEvent & SessionEvent =>
+        event.type === "rate_limit.sample" &&
+        field(event, "status") === "rejected",
+    )
+  if (sample === undefined) return null
+  const hit =
+    sample.window === null
+      ? "You hit a usage limit."
+      : `You hit the ${windowLabel(sample.window)} limit.`
+  const reset =
+    sample.resetsAt === null
+      ? ""
+      : ` It resets at ${clock(sample.resetsAt * 1000)}.`
+  return { kind: "limit", text: `${hit}${reset}` }
+}
+
+/**
+ * "You stopped this turn." after a `run.cancel`, unless the entry right
+ * after it is a `user.message` with no `queuedId`: on a runner thread, that
+ * pair is "Send now", which cuts the turn and sends the message (spec 5.3).
+ */
+function stoppedLine(
+  turn: readonly ThreadEntry[],
+  all: readonly ThreadEntry[],
+): ThreadLine | null {
+  const cancel = turn.find((e) => e.event.type === "run.cancel")
+  if (cancel === undefined) return null
+  const at = all.findIndex((e) => e.seq === cancel.seq)
+  const next = all[at + 1]?.event
+  if (
+    next !== undefined &&
+    isUserMessage(next) &&
+    (next.queuedId === undefined || next.queuedId === "")
+  ) {
+    return null
+  }
+  return { kind: "stopped", text: "You stopped this turn." }
+}
+
+function refusalLines(entries: readonly ThreadEntry[]): ThreadLine[] {
+  return entries.flatMap(({ event }) => {
+    if (event.type !== "model.refusal") return []
+    const message = String(field(event, "message") ?? "").replace(/\.+$/, "")
+    return [
+      {
+        kind: "refusal" as const,
+        text: `The model proxy refused a request: ${message}.`,
+      },
+    ]
+  })
+}
+
+/** The entries of each turn, in the order of the first entry of each. */
+function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
+  const turns = new Map<string, ThreadEntry[]>()
+  for (const entry of entries) {
+    if (entry.turn === null) continue
+    const own = turns.get(entry.turn)
+    if (own === undefined) turns.set(entry.turn, [entry])
+    else own.push(entry)
+  }
+  return turns
+}
+
+function isEnded(entries: readonly ThreadEntry[]): boolean {
+  return entries.some(
+    ({ event }) =>
+      event.type === "run.cancel" ||
+      (event.type === "result" && field(event, "status") !== "deferred"),
+  )
+}
+
+/** The turns of a thread, oldest first. */
+export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
+  const { log, now } = input
+  const clock = input.clock ?? clockTime
+  const state = log.state?.state ?? null
+  const working = state === null || state === "running" || state === "waiting"
+  // The folder of the place, so a step shows a path from the repository.
+  const placeFolder = threadStartOf(log.entries)?.place.folder ?? null
+  return [...byTurn(log.entries)].map(([id, entries]): ThreadTurn => {
+    const view = log.turns.get(id)
+    const running = working && !isEnded(entries)
+    const waits = [...(view?.waits ?? []), ...approvalWaits(entries)]
+    const { main, subagentOf } = placeSteps(view?.steps ?? emptyRun)
+    const calls = buildTurns({
+      view: {
+        steps: main,
+        waits,
+        startedAt: view?.startedAt ?? null,
+        endedAt: view?.endedAt ?? null,
+      },
+      subagentOf,
+      live: running,
+      now,
+      finished: null,
+    })
+    const workMs = workedMs(
+      calls.map((turn) => ({ turn, failedStep: null })),
+      now,
+      running,
+    )
+    const folder = placeFolder ?? workFolder(main)
+    // The answer is the last text of the turn, when no call came after it.
+    const last = main.findLast((s) => s.kind !== "thinking")
+    const answerStep =
+      !running && last?.kind === "text" && last.text.trim() !== "" ? last : null
+    const shown = main.filter(
+      (s) =>
+        s !== answerStep &&
+        !(s.kind !== "tool" && s.text.trim() === "" && s.status !== "running"),
+    )
+    // A stopped turn leaves its call open: its time ends with the turn.
+    const end = running
+      ? now
+      : (entries.findLast((e) => e.at !== null)?.at ?? now)
+    const steps = shown.map((s) => threadStep(s, folder, waits, now, end))
+    const open =
+      shown.findLast((s) => s.kind === "tool" && s.status === "running") ??
+      shown.findLast((s) => s.status === "running")
+    const lines = [
+      ...refusalLines(entries),
+      limitLine(entries, clock),
+      stoppedLine(entries, log.entries),
+    ].filter((line): line is ThreadLine => line !== null)
+    return {
+      id,
+      messages: entries.map((e) => e.event).filter(isUserMessage),
+      calls,
+      steps,
+      running,
+      workMs,
+      fold:
+        running || steps.length === 0 ? null : { workMs, steps: steps.length },
+      liveStep:
+        running && open !== undefined
+          ? threadStep(open, folder, waits, now, now)
+          : null,
+      answer: answerStep === null ? null : splitAnswer(answerStep.text),
+      lines,
+    }
+  })
+}
+
+/** The `thread.start` of the log: the first entry of a thread. */
+export function threadStartOf(
+  entries: readonly ThreadEntry[],
+): ThreadStartEvent | null {
+  for (const { event } of entries) {
+    if (event.type !== "thread.start") continue
+    const parsed = threadStartEventSchema.safeParse(event)
+    return parsed.success ? parsed.data : null
+  }
+  return null
+}
+
+/**
+ * The title of a thread: the newest `title` of `thread.start` and
+ * `thread.update`. When it is empty, the first line of the first message of
+ * the owner: the runner writes no title for a thread that the app makes
+ * (spec 5.2). Null when the thread has neither.
+ */
+export function threadTitle(entries: readonly ThreadEntry[]): string | null {
+  let title: string | null = null
+  for (const { event } of entries) {
+    if (event.type !== "thread.start" && event.type !== "thread.update") {
+      continue
+    }
+    const value = field(event, "title")
+    if (typeof value === "string") title = value.trim() === "" ? null : value
+  }
+  if (title !== null) return title
+  const first = entries.find((e) => isUserMessage(e.event))?.event
+  const line =
+    first !== undefined && isUserMessage(first) ? firstLine(first.text) : ""
+  return line === "" ? null : line
+}
+
+/**
+ * The repository label of a place: its `repository`, else the last part of
+ * its `folder` path. A thread that "Choose a folder" started has no
+ * repository (spec 5.2 and 5.13). Null when the place names neither.
+ */
+export function repositoryLabel(place: ThreadPlace | undefined): string | null {
+  const repository = place?.repository?.trim()
+  if (repository !== undefined && repository !== "") return repository
+  const parts = (place?.folder ?? "").split(/[\\/]/).filter((p) => p !== "")
+  return parts.at(-1) ?? null
+}
+
+/** The state pill of the top bar (spec 5.2). */
+export type ThreadStatus =
+  | { kind: "working"; ms: number }
+  | { kind: "approval" }
+  | { kind: "question" }
+  | { kind: "done" }
+  | { kind: "failed" }
+
+/** The tool of a question to the owner. */
+const QUESTION_TOOL = "AskUserQuestion"
+
+/**
+ * The state pill: "Approval" or "Question" while a card waits, "Working"
+ * while a turn runs, else "Done" or "Failed".
+ */
+export function threadStatus(
+  log: Pick<ThreadLog, "entries" | "state">,
+  turns: readonly ThreadTurn[],
+): ThreadStatus {
+  const pending = new Map<string, string>()
+  for (const { event } of log.entries) {
+    const id = field(event, "id")
+    if (typeof id !== "string") continue
+    if (event.type === "approval" && field(event, "state") === "pending") {
+      pending.set(id, String(field(event, "toolName") ?? ""))
+    } else if (
+      event.type === "approval.update" &&
+      field(event, "state") !== "pending"
+    ) {
+      pending.delete(id)
+    }
+  }
+  const asking = [...pending.values()].at(-1)
+  if (asking !== undefined) {
+    return asking === QUESTION_TOOL
+      ? { kind: "question" }
+      : { kind: "approval" }
+  }
+  const running = turns.findLast((t) => t.running)
+  if (running !== undefined) return { kind: "working", ms: running.workMs }
+  if (log.state?.state === "failed") return { kind: "failed" }
+  return { kind: "done" }
+}

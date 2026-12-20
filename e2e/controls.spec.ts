@@ -252,7 +252,7 @@ test("Retry from the failed step opens a new run that reuses the earlier steps",
   // The chat shows the failed run above the retry, so the reused steps show
   // once, as its history, above the marker.
   const earlier = transcript.getByRole("button", {
-    name: /^Worked for .* 4 steps$/,
+    name: /^Worked .* 4 steps$/,
   })
   await expect(earlier).toBeVisible()
   const marker = transcript.getByRole("link", {

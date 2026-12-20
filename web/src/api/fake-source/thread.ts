@@ -1,0 +1,342 @@
+// One thread (protocol 5.4 and 5.5): `GET /v1/threads/:thread/events` and
+// `POST /v1/threads/:thread/commands`, as `runner/server/server.ts` serves
+// them. The stream takes its cursor from `after=` or the `Last-Event-ID`
+// header. A command gets its receipt, and writes its entries to the log.
+import {
+  commandSchema,
+  decide,
+  formatCursor,
+  parseCursor,
+  receiptSchema,
+  refuseUnknownCommand,
+  REFUSAL,
+  sendHow,
+  type Command,
+  type Entry,
+  type Receipt,
+} from "@jrnxf/agents/chat/protocol"
+
+import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
+import { playReply, resultEvent, runningTurn, stopReply } from "./reply"
+
+import type { FakeStore, FakeThread, ThreadFrame } from "./store"
+
+const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
+
+function entryMessage(thread: FakeThread, entry: Entry): string {
+  // `turnId`, not `turn`: a `step.start` has a `turn` of its own.
+  return sse(
+    entry.event.type,
+    {
+      ...entry.event,
+      seq: entry.seq,
+      loggedAt: entry.at,
+      ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
+    },
+    formatCursor({ log: thread.log, seq: entry.seq }),
+  )
+}
+
+function frameMessage(thread: FakeThread, frame: ThreadFrame): string {
+  switch (frame.type) {
+    case "entry":
+      return entryMessage(thread, frame.entry)
+    case "state":
+      return sse("session", { ...frame.state, type: "session" })
+    case "delta":
+      return sse(frame.delta.type, frame.delta)
+  }
+}
+
+function events(
+  request: Request,
+  url: URL,
+  store: FakeStore,
+  thread: FakeThread,
+): Response {
+  const text = cursorOf(request, url)
+  const cursor = text === null ? null : parseCursor(text)
+  if (text !== null && cursor === null) {
+    return problem(
+      400,
+      "cursor_invalid",
+      "The cursor is not one of this runner.",
+    )
+  }
+  // A cursor of another log, or past the end, reads the log again.
+  const known =
+    cursor !== null &&
+    cursor.log === thread.log &&
+    cursor.seq <= thread.entries.length
+  const entries = known ? thread.entries.slice(cursor.seq) : thread.entries
+  const first = [
+    sse("clock", { type: "clock", now: Date.now() }),
+    ...(cursor !== null && !known ? [sse("reset", { type: "reset" })] : []),
+    sse("session", { ...thread.state, type: "session" }),
+    ...entries.map((entry) => entryMessage(thread, entry)),
+    sse("live", { type: "live" }),
+  ]
+  return stream(request, first, (send) =>
+    store.subscribe(thread.id, (frame) => send(frameMessage(thread, frame))),
+  )
+}
+
+/** The approvals of a thread, and whether each has an answer. */
+function approvals(thread: FakeThread): Map<string, "open" | "answered"> {
+  const map = new Map<string, "open" | "answered">()
+  for (const { event } of thread.entries) {
+    const id = (event as { id?: unknown }).id
+    if (typeof id !== "string") continue
+    if (event.type === "approval") map.set(id, "open")
+    if (event.type === "approval.update") map.set(id, "answered")
+  }
+  return map
+}
+
+function accepted(command: Command, seq?: number): Receipt {
+  return receiptSchema.parse({
+    command: command.id,
+    state: "accepted",
+    ...(seq === undefined ? {} : { seq }),
+  })
+}
+
+function refused(command: Command, code: string, message: string): Receipt {
+  return receiptSchema.parse({
+    command: command.id,
+    state: "refused",
+    reason: { code, message },
+  })
+}
+
+/** Starts a turn for a message, and the next queued one after it. */
+function startTurn(
+  store: FakeStore,
+  thread: FakeThread,
+  text: string,
+  extra: Record<string, unknown>,
+): Entry {
+  const turn = crypto.randomUUID()
+  const entry = store.append(
+    thread.id,
+    { type: "user.message", text, ...extra },
+    { turn },
+  )
+  store.setState(thread.id, {
+    state: "running",
+    can: { ...thread.state.can, cancel: true },
+  })
+  playReply(store, thread, turn, text, () => drain(store, thread))
+  return entry
+}
+
+/** Ends the turn: the next queued message starts, else the thread is idle. */
+function drain(store: FakeStore, thread: FakeThread) {
+  const [next, ...rest] = thread.state.queued
+  if (next === undefined) {
+    store.setState(thread.id, {
+      state: "idle",
+      can: { ...thread.state.can, cancel: false },
+    })
+    return
+  }
+  store.setState(thread.id, { queued: rest })
+  startTurn(store, thread, next.text, {
+    queuedId: next.id,
+    ...(next.draftId === undefined ? {} : { draftId: next.draftId }),
+  })
+}
+
+/** Ends a running turn as a stop does: the cancel, each open approval, the result. */
+function cancelTurn(store: FakeStore, thread: FakeThread, turn: string) {
+  stopReply(thread)
+  store.append(
+    thread.id,
+    {
+      type: "run.cancel",
+      from: thread.state.state === "waiting" ? "waiting" : "running",
+      step: null,
+    },
+    { turn },
+  )
+  return () => {
+    for (const [id, state] of approvals(thread)) {
+      if (state === "open") {
+        store.append(
+          thread.id,
+          { type: "approval.update", id, state: "cancelled", note: null },
+          { turn },
+        )
+      }
+    }
+    return store.append(thread.id, resultEvent("error"), { turn })
+  }
+}
+
+function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
+  const turn = runningTurn(thread)
+  const decision = decide(
+    thread.kept,
+    { turn, approvals: approvals(thread) },
+    command,
+  )
+  if (decision !== null && decision.kind !== "new") return decision.receipt
+  switch (command.type) {
+    case "message.send": {
+      const how = sendHow(command.how, turn !== null)
+      const extra = { draftId: command.draft.id, command: command.id }
+      if (turn === null) {
+        return accepted(
+          command,
+          startTurn(store, thread, command.draft.text, extra).seq,
+        )
+      }
+      if (how === "interrupt") {
+        // "Send now": the stop, the message of the next turn, then the end
+        // of the stopped turn (thread screens spec 2.1).
+        const end = cancelTurn(store, thread, turn)
+        const entry = startTurn(store, thread, command.draft.text, extra)
+        end()
+        return accepted(command, entry.seq)
+      }
+      store.setState(thread.id, {
+        queued: [
+          ...thread.state.queued,
+          {
+            id: crypto.randomUUID(),
+            text: command.draft.text,
+            draftId: command.draft.id,
+          },
+        ],
+      })
+      return accepted(command)
+    }
+    case "turn.cancel": {
+      const entry = cancelTurn(store, thread, command.turn)()
+      drain(store, thread)
+      return accepted(command, entry.seq)
+    }
+    case "approval.answer": {
+      const answer = command.answer
+      const entry = store.append(
+        thread.id,
+        {
+          type: "approval.update",
+          id: command.approval,
+          state: answer === "deny" ? "denied" : "approved",
+          note: command.note ?? null,
+        },
+        { turn: turn ?? undefined },
+      )
+      store.setState(thread.id, { state: "running" })
+      return accepted(command, entry.seq)
+    }
+    case "queue.remove": {
+      const queued = thread.state.queued
+      if (!queued.some((q) => q.id === command.queued)) {
+        return refused(
+          command,
+          REFUSAL.queuedUnknown,
+          "The queued message has started a turn, or was removed.",
+        )
+      }
+      store.setState(thread.id, {
+        queued: queued.filter((q) => q.id !== command.queued),
+      })
+      return accepted(command)
+    }
+    case "thread.update": {
+      // The archive rule (issue 05 item 7): the entry changes the summary,
+      // and the list path sends the new summary.
+      const entry = store.append(thread.id, {
+        type: "thread.update",
+        ...(command.title === undefined ? {} : { title: command.title }),
+        ...(command.archived === undefined
+          ? {}
+          : { archived: command.archived }),
+      })
+      return accepted(command, entry.seq)
+    }
+    case "thread.create":
+    case "turn.retry":
+    case "option.set":
+    case "thread.delete":
+      // A later issue adds each of these to the fake source.
+      return refused(
+        command,
+        REFUSAL.commandUnknown,
+        `The fake source does not take the command ${command.type} yet.`,
+      )
+  }
+}
+
+async function commands(
+  request: Request,
+  store: FakeStore,
+  thread: FakeThread,
+): Promise<Response> {
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch {
+    return problem(400, "body_invalid", "The body is not JSON.")
+  }
+  const head =
+    typeof body === "object" && body !== null && "thread" in body
+      ? body.thread
+      : undefined
+  if (head !== thread.id) {
+    return problem(
+      400,
+      "thread_mismatch",
+      "The thread of the body is not the thread of the path.",
+    )
+  }
+  const unknown = refuseUnknownCommand(body)
+  if (unknown !== null) return Response.json(receiptSchema.parse(unknown))
+  const parsed = commandSchema.safeParse(body)
+  if (!parsed.success) {
+    return problem(400, "command_invalid", parsed.error.message)
+  }
+  const command = parsed.data
+  const receipt = run(store, thread, command)
+  if (!thread.kept.has(command.id))
+    thread.kept.set(command.id, { command, receipt })
+  return Response.json(receipt)
+}
+
+export const threadModule: FakeModule = {
+  name: "thread",
+  handle(request, url, store) {
+    const match = THREAD_PATH.exec(url.pathname)
+    if (match === null) return null
+    let id: string
+    try {
+      id = decodeURIComponent(match[1] ?? "")
+    } catch {
+      return problem(404, "path_unknown", "No such path.")
+    }
+    const thread = store.thread(id)
+    if (match[2] === "events" && request.method === "GET") {
+      if (thread === undefined) {
+        return problem(
+          404,
+          "thread_unknown",
+          "This runner holds no such thread.",
+        )
+      }
+      return events(request, url, store, thread)
+    }
+    if (match[2] === "commands" && request.method === "POST") {
+      if (thread === undefined) {
+        return problem(
+          404,
+          "thread_unknown",
+          "This runner holds no such thread.",
+        )
+      }
+      return commands(request, store, thread)
+    }
+    return null
+  },
+}

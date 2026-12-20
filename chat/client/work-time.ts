@@ -1,4 +1,4 @@
-import { activeMs, type ReplyTurn } from "@jrnxf/agents/chat/client"
+import { activeMs, type ReplyTurn } from "./turns"
 
 /**
  * How far the live work count may lead the final one and still hold at the

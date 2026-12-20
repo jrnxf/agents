@@ -1,0 +1,346 @@
+// Each test name is the bug that it guards, as docs/testing.md asks. The
+// names come from the thread view issue (thread screens, issue 01).
+import { describe, expect, test } from "bun:test"
+
+import { initialThreadLog, reduceThreadLog, type ThreadLog } from "./thread-log"
+import { threadTurns } from "./thread-turns"
+
+type Body = { type: string } & Record<string, unknown>
+
+/** One entry frame as the runner sends it: seq, loggedAt and turnId. */
+type Line = { turn: string | null; at: number; body: Body }
+
+const s = 1000
+
+function entry(body: Body, seq: number, at: number, turn: string | null): Body {
+  return {
+    ...body,
+    seq,
+    loggedAt: at,
+    ...(turn === null ? {} : { turnId: turn }),
+  }
+}
+
+function play(lines: Line[]): ThreadLog {
+  return lines.reduce(
+    (log, { turn, at, body }, index) =>
+      reduceThreadLog(log, {
+        type: "frame",
+        frame: {
+          type: "event",
+          cursor: `log:${index + 1}`,
+          event: entry(body, index + 1, at, turn),
+        },
+      }),
+    initialThreadLog(),
+  )
+}
+
+const tokens = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  thinkingTokens: 0,
+}
+
+function message(text: string, extra: Record<string, unknown> = {}): Body {
+  return { type: "user.message", text, ...extra }
+}
+
+function runStart(resumed = false): Body {
+  return {
+    type: "run.start",
+    model: "claude-sonnet-5-5",
+    tools: [],
+    sessionId: "session-1",
+    resumed,
+  }
+}
+
+function result(status: "success" | "error" | "deferred"): Body {
+  return {
+    type: "result",
+    status,
+    subtype: status === "error" ? "error_during_execution" : "success",
+    stopReason: null,
+    terminalReason: null,
+    totalCostUsd: null,
+    costIsEstimate: true,
+    usage: tokens,
+    text: null,
+    structuredOutput: null,
+    errors: [],
+  }
+}
+
+/** A Bash call: its start, its input and, with `end`, its result. */
+function bash(
+  turn: string,
+  step: number,
+  command: string,
+  from: number,
+  end?: number,
+): Line[] {
+  const toolUseId = `tool-${step}`
+  const lines: Line[] = [
+    {
+      turn,
+      at: from,
+      body: {
+        type: "step.start",
+        step,
+        kind: "tool",
+        toolName: "Bash",
+        toolUseId,
+      },
+    },
+    {
+      turn,
+      at: from,
+      body: {
+        type: "tool.input",
+        step,
+        toolUseId,
+        toolName: "Bash",
+        input: { command },
+      },
+    },
+  ]
+  if (end === undefined) return lines
+  return [
+    ...lines,
+    {
+      turn,
+      at: end,
+      body: {
+        type: "tool.result",
+        step,
+        toolUseId,
+        output: "ok",
+        isError: false,
+      },
+    },
+    {
+      turn,
+      at: end,
+      body: {
+        type: "step.end",
+        step,
+        kind: "tool",
+        status: "done",
+        durationMs: end - from,
+      },
+    },
+  ]
+}
+
+/** A text step, whole. */
+function say(turn: string, step: number, text: string, at: number): Line[] {
+  return [
+    { turn, at, body: { type: "step.start", step, kind: "text" } },
+    {
+      turn,
+      at: at + s,
+      body: {
+        type: "step.end",
+        step,
+        kind: "text",
+        status: "done",
+        durationMs: s,
+        text,
+      },
+    },
+  ]
+}
+
+const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16)
+
+describe("threadTurns", () => {
+  test("the fold counts the time the turn waited for the owner", () => {
+    // The call waits 60s for an approval of the owner: from 10s to 70s.
+    const log = play([
+      { turn: "a", at: 0, body: message("Deploy it") },
+      { turn: "a", at: 0, body: runStart() },
+      ...bash("a", 1, "bun run deploy", 5 * s, 75 * s),
+      {
+        turn: "a",
+        at: 10 * s,
+        body: {
+          type: "approval",
+          id: "ap-1",
+          step: 1,
+          toolName: "Bash",
+          state: "pending",
+        },
+      },
+      {
+        turn: "a",
+        at: 70 * s,
+        body: {
+          type: "approval.update",
+          id: "ap-1",
+          state: "approved",
+          note: null,
+        },
+      },
+      ...say("a", 2, "Deployed.", 76 * s),
+      { turn: "a", at: 80 * s, body: result("success") },
+    ])
+    const [turn] = threadTurns({ log, now: 90 * s, clock })
+    expect(turn?.fold).toEqual({ workMs: 20 * s, steps: 1 })
+    // The row of the call leaves the wait out too: 70s less 60s.
+    expect(turn?.steps[0]?.ms).toBe(10 * s)
+  })
+
+  test("a running turn shows a fold before it ends", () => {
+    const log = play([
+      { turn: "a", at: 0, body: message("Run the tests") },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "I will run the tests.", 1 * s),
+      ...bash("a", 2, "bun test split-timer", 4 * s),
+    ])
+    const [turn] = threadTurns({ log, now: 12 * s, clock })
+    expect(turn?.running).toBe(true)
+    expect(turn?.fold).toBeNull()
+    expect(turn?.answer).toBeNull()
+    expect(turn?.liveStep).toMatchObject({
+      verb: "Run",
+      argument: "bun test split-timer",
+      ms: 8 * s,
+    })
+  })
+
+  test("the answer lead is the first paragraph of a step, not of the answer", () => {
+    const log = play([
+      { turn: "a", at: 0, body: message("Fix the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      ...say(
+        "a",
+        1,
+        "I will read the timer first.\n\nThen I will fix it.",
+        1 * s,
+      ),
+      ...bash("a", 2, "bun test", 3 * s, 5 * s),
+      ...say(
+        "a",
+        3,
+        "The timer is fixed.\n\nIt now stops at zero.\nThe test passes.",
+        6 * s,
+      ),
+      { turn: "a", at: 8 * s, body: result("success") },
+    ])
+    const [turn] = threadTurns({ log, now: 9 * s, clock })
+    expect(turn?.answer).toEqual({
+      lead: "The timer is fixed.",
+      body: "It now stops at zero.\nThe test passes.",
+    })
+    // The fold holds the steps before the answer, and not the answer.
+    expect(turn?.steps.map((step) => step.verb)).toEqual(["Said", "Run"])
+  })
+
+  test("a resumed turn splits into two turns", () => {
+    const log = play([
+      { turn: "a", at: 0, body: message("Open a PR") },
+      { turn: "a", at: 0, body: runStart() },
+      ...bash("a", 1, "git push", 1 * s, 2 * s),
+      { turn: "a", at: 3 * s, body: result("deferred") },
+      { turn: "a", at: 30 * s, body: runStart(true) },
+      ...say("a", 2, "The PR is open.", 31 * s),
+      { turn: "a", at: 33 * s, body: result("success") },
+    ])
+    const turns = threadTurns({ log, now: 40 * s, clock })
+    expect(turns).toHaveLength(1)
+    expect(turns[0]?.messages.map((m) => m.text)).toEqual(["Open a PR"])
+    expect(turns[0]?.answer?.lead).toBe("The PR is open.")
+  })
+
+  test("send now puts the next message in the old turn", () => {
+    // "Send now" cuts turn a: the runner writes the message of turn b, then
+    // the end of turn a.
+    const log = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      ...bash("a", 1, "bun test", 1 * s),
+      {
+        turn: "a",
+        at: 5 * s,
+        body: { type: "run.cancel", from: "running", step: 1 },
+      },
+      { turn: "b", at: 5 * s, body: message("Stop, fix the test first") },
+      { turn: "a", at: 6 * s, body: result("error") },
+      { turn: "b", at: 6 * s, body: runStart() },
+      ...say("b", 2, "The test is fixed.", 7 * s),
+      { turn: "b", at: 9 * s, body: result("success") },
+    ])
+    const turns = threadTurns({ log, now: 10 * s, clock })
+    expect(turns.map((t) => t.id)).toEqual(["a", "b"])
+    expect(turns.map((t) => t.messages.map((m) => m.text))).toEqual([
+      ["Refactor the timer"],
+      ["Stop, fix the test first"],
+    ])
+    expect(turns.map((t) => t.running)).toEqual([false, false])
+    expect(turns[0]?.answer).toBeNull()
+    expect(turns[1]?.answer?.lead).toBe("The test is fixed.")
+  })
+
+  test("send now shows you stopped this turn", () => {
+    const interrupted = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 5 * s,
+        body: { type: "run.cancel", from: "running", step: null },
+      },
+      { turn: "b", at: 5 * s, body: message("Fix the test first") },
+      { turn: "a", at: 6 * s, body: result("error") },
+    ])
+    expect(
+      threadTurns({ log: interrupted, now: 7 * s, clock })[0]?.lines,
+    ).toEqual([])
+    // A plain stop, or a stop that a queued draft follows, shows the line.
+    const stopped = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 5 * s,
+        body: { type: "run.cancel", from: "running", step: null },
+      },
+      {
+        turn: "b",
+        at: 5 * s,
+        body: message("Then the docs", { queuedId: "q-1" }),
+      },
+    ])
+    expect(threadTurns({ log: stopped, now: 7 * s, clock })[0]?.lines).toEqual([
+      { kind: "stopped", text: "You stopped this turn." },
+    ])
+  })
+
+  test("the limit line names the window and the reset time in seconds", () => {
+    // 2026-12-20 18:00 UTC, in Unix seconds as the event holds it.
+    const resetsAt = Date.UTC(2026, 11, 20, 18, 0) / 1000
+    const log = play([
+      { turn: "a", at: 0, body: message("Go on") },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 1 * s,
+        body: {
+          type: "rate_limit.sample",
+          window: "five_hour",
+          utilization: 1,
+          resetsAt,
+          status: "rejected",
+        },
+      },
+      { turn: "a", at: 2 * s, body: result("error") },
+    ])
+    const [turn] = threadTurns({ log, now: 3 * s, clock })
+    expect(turn?.lines).toEqual([
+      { kind: "limit", text: "You hit the 5h limit. It resets at 18:00." },
+    ])
+  })
+})
