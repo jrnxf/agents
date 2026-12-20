@@ -134,10 +134,26 @@ export function startRunner(options: RunnerOptions): Runner {
     )
   }
 
+  /**
+   * The agent processes that the store names. A host that failed in the
+   * start window opens again, and its restart rule reads the records of
+   * such a process after the sweep started, so the sweep keeps them.
+   */
+  function named(): ReadonlySet<number> | null {
+    if (stopped) return null
+    const groups = new Set<number>()
+    for (const row of store.threads()) {
+      const group = store.driver(row.id)?.process?.group
+      if (group !== undefined) groups.add(group)
+    }
+    return groups
+  }
+
   // The restart rule ended what the old records name, so a record of a
   // Claude Code that no longer runs goes.
   const ready = Promise.all(store.threads().map((row) => open(row.id))).then(
-    () => sweepShellRecords(records),
+    () =>
+      sweepShellRecords(records, { keep: named, booted: processes.bootedAt }),
   )
 
   async function command(command: Command): Promise<Receipt> {
