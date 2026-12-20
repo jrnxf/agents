@@ -41,7 +41,13 @@ const drizzleQuery =
 // it. The rule reports each call that runs a query (`.all()`, `.get()`,
 // `.run()`, `.values()`) on a chain that starts at `orm` or `tx`, unless it
 // sits in a function given to a `run(...)` call.
-const RUNNER_FILE = /(^|[\\/])runner[\\/]/
+// A file under runner/ of this repository. The test reads the path from the
+// package root, so a checkout under a folder named runner (as on a CI
+// machine) does not make every file a runner file.
+function isRunnerFile(file: string): boolean {
+  const root = packageRoot(dirname(file))
+  return root !== null && inside(resolve(root, "runner"), file)
+}
 const RUNS_QUERY = /^(all|get|run|values)$/
 
 function chainRoot(node: Node | undefined): Node | undefined {
@@ -106,7 +112,7 @@ function runnerQueries(context: Context): Handlers {
 const drizzleRun: Rule = {
   meta: { type: "problem" },
   create(context) {
-    if (RUNNER_FILE.test(context.filename)) return runnerQueries(context)
+    if (isRunnerFile(context.filename)) return runnerQueries(context)
     return {
       [`AwaitExpression > ${drizzleQuery}`](node) {
         context.report({
@@ -132,7 +138,7 @@ const drizzleRun: Rule = {
 const noRawSql: Rule = {
   meta: { type: "problem" },
   create(context) {
-    const message = RUNNER_FILE.test(context.filename)
+    const message = isRunnerFile(context.filename)
       ? "Write this query with Drizzle in runner/store/. If Drizzle cannot write it, disable this rule on the line and say why."
       : "Write this query with Drizzle (db.orm) in platform/db/. If Drizzle cannot write it, disable this rule on the line and say why."
     return {
