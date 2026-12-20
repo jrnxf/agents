@@ -66,7 +66,7 @@ The store, the queue and the driver each work alone. The thread host is where th
 15. "a failed commit during a resume spawn runs two agents on one session"
 16. "a refused resume says the turn goes on"
 17. "a job that throws after staging leaks its entries into the next commit"
-18. "a failed delete leaves the thread stopped for good"
+18. "a failed delete resumes the turn of a thread the owner deletes"
 19. "a stopped turn ends while its process still runs" (the Claude driver)
 
 ## Dependencies

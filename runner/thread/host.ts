@@ -134,12 +134,14 @@ export type HostOptions = {
    * A step failed, and the host stopped. `stopped` resolves when the agent
    * of the driver stopped: a new host of the thread waits for it, so two
    * agents never run on one session. `recovering`: the step was a part of
-   * the restart check, so the thread stays stopped.
+   * the restart check, so the thread stays stopped. `resume`: false when the
+   * thread must open again without its cut turn (a failed delete).
    */
   onFail?: (failure: {
     error: unknown
     stopped: Promise<void>
     recovering: boolean
+    resume: boolean
   }) => void
   /** The state or the log changed. */
   onChange?: () => void
@@ -479,9 +481,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return halting
   }
 
-  function fail(error: unknown): never {
+  function fail(error: unknown, { resume = true } = {}): never {
     const stopped = halt({ group: true })
-    options.onFail?.({ error, stopped, recovering })
+    options.onFail?.({ error, stopped, recovering, resume })
     throw error
   }
 
@@ -776,8 +778,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           store.deleteThread(thread, { command, receipt })
         } catch (error) {
           // The rows stay, so the thread opens again from the store, as
-          // after a failed commit, and a retry of the delete can run.
-          fail(error)
+          // after a failed commit, and a retry of the delete can run. The
+          // owner asked to end the thread, so its cut turn does not resume.
+          fail(error, { resume: false })
         }
         emit({ type: "gone" })
         options.onChange?.()

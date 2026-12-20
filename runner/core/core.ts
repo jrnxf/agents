@@ -95,7 +95,7 @@ export function startRunner(options: RunnerOptions): Runner {
       makeDriver: options.makeDriver,
       processes,
       onChange: countTurns,
-      onFail({ stopped: agentStopped, recovering }) {
+      onFail({ stopped: agentStopped, recovering, resume }) {
         countTurns()
         // A failed step starts the thread again from the store, as after a
         // crash, once the agent of the failed host stopped. A failed create
@@ -105,19 +105,19 @@ export function startRunner(options: RunnerOptions): Runner {
         void agentStopped.then(() => {
           if (stopped) return
           if (!store.threads().some((row) => row.id === thread)) return
-          void open(thread)
+          void open(thread, { resume })
         })
       },
     })
   }
 
   /** Makes the host of a thread in the store, and runs the restart rule. */
-  function open(thread: string): Promise<void> {
+  function open(thread: string, { resume = true } = {}): Promise<void> {
     const host = makeHost(thread)
     hosts.set(thread, host)
     const place = store.threads().find((row) => row.id === thread)?.place ?? {}
     // The rule is the first job of the lane: a command waits behind it.
-    return host.recover({ resumeCutTurn: resumeCutTurn(place) }).then(
+    return host.recover({ resumeCutTurn: resume && resumeCutTurn(place) }).then(
       () => countTurns(),
       () => countTurns(),
     )

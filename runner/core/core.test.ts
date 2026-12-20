@@ -740,7 +740,7 @@ describe("the runner core", () => {
     })
   })
 
-  test("a failed delete leaves the thread stopped for good", async () => {
+  test("a failed delete resumes the turn of a thread the owner deletes", async () => {
     const h = harness()
     await cutTurn(h)
     breakReceipts(h)
@@ -757,6 +757,13 @@ describe("the runner core", () => {
       () => runner.state(h.thread) !== null,
       "the thread opens again from the store",
     )
+    await runner.ready
+    expect(h.drivers.flatMap((d) => d.requests.map((r) => r.kind))).toEqual([
+      "start",
+      "stop",
+      "resume",
+      "stop",
+    ])
   })
 
   test("a failed restart check lets a new turn start", async () => {
