@@ -25,8 +25,10 @@ export type QueueCommand = Extract<
  * `ended` of the queue when the turn ends.
  *
  * A request does not reject: a turn that fails to start or to run comes
- * back through `ended`. When a request rejects all the same, the call of the
- * queue rejects and leaves the state as it was before the call.
+ * back through `ended`. When a request rejects all the same, the queue keeps
+ * each effect that the driver did before it, with its entry, so the state
+ * matches the agent. A command then gets the refusal `command_failed`, and
+ * a retry of it gets that refusal again with no second request (rule 6).
  */
 export type Driver = {
   /** Start a turn with a message. */
@@ -59,8 +61,17 @@ export type QueueState = {
   queued: QueuedDraft[]
 }
 
-/** What a call to the queue did. */
-export type Step = { entries: Entry[]; state: QueueState }
+/**
+ * Writes one event to the log of the thread, and gives back its entry. It
+ * owns `seq` and the time, because the driver writes to the same log.
+ */
+export type Append = (turn: string, event: QueueEvent) => Entry
+
+/**
+ * What a call to the queue did. `error` is the rejection of a driver
+ * request, when one rejected.
+ */
+export type Step = { entries: Entry[]; state: QueueState; error?: unknown }
 
 export type Taken = Step & { receipt: Receipt }
 
@@ -71,16 +82,9 @@ export type ThreadQueue = {
    * The driver says that a turn ended. The next queued message starts the
    * next turn. The end of a turn that the queue cut already does nothing.
    * An accepted `turn.cancel` also starts the next queued message: a cancel
-   * stops the turn only (runner spec, "A cancel and the queue").
+   * stops the turn only (runner spec, "A cancel and the queue"). A
+   * queued message that fails to start stays first in the queue, and the
+   * next `message.send` starts it before it queues its own message.
    */
   ended(turn: string): Promise<Step>
 }
-
-/**
- * The refusals of the queue that the protocol does not list yet. They move
- * to `REFUSAL` of the protocol when the runner lands.
- */
-export const QUEUE_REFUSAL = {
-  /** The queued message has started a turn, or was removed. */
-  queuedUnknown: "queued_unknown",
-} as const

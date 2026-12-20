@@ -1,15 +1,13 @@
 import { REFUSAL } from "@jrnxf/agents/chat/protocol"
 // The tests of the queue of a thread (runner issue 01). No test waits on
-// real time: each one waits on a state, and the one test that reads the clock
-// sets a test clock.
+// real time: each one waits on a state.
 import { describe, expect, test } from "bun:test"
 
 import { makeQueue } from "./queue"
-import { QUEUE_REFUSAL } from "./types"
 
 import type { Draft, SendHow } from "@jrnxf/agents/chat/protocol"
 
-import type { Driver, QueueCommand } from "./types"
+import type { Append, Driver, Entry, QueueCommand } from "./types"
 
 type Call = { kind: "start" | "steer" | "stop"; turn: string; text?: string }
 
@@ -69,19 +67,23 @@ function remove(queued: string): QueueCommand {
   return { id: crypto.randomUUID(), thread, type: "queue.remove", queued }
 }
 
+// The log of a thread, which the queue and the driver both write.
+function fakeLog() {
+  const entries: Entry[] = []
+  const append: Append = (turn, event) => {
+    const entry = { seq: entries.length + 1, at: 0, turn, event }
+    entries.push(entry)
+    return entry
+  }
+  return { entries, append }
+}
+
 describe("the queue of a thread", () => {
   function setup() {
     const fake = fakeDriver()
-    let time = 0
-    const queue = makeQueue({ driver: fake.driver, now: () => time })
-    return {
-      ...fake,
-      queue,
-      /** Set the clock of the runner. */
-      setTime(ms: number) {
-        time = ms
-      },
-    }
+    const log = fakeLog()
+    const queue = makeQueue({ driver: fake.driver, append: log.append })
+    return { ...fake, log, queue }
   }
 
   test("a message sent while a turn runs is lost when the turn ends", async () => {
@@ -209,7 +211,7 @@ describe("the queue of a thread", () => {
     expect(removed.receipt.state).toBe("accepted")
     expect(again.receipt).toMatchObject({
       state: "refused",
-      reason: { code: QUEUE_REFUSAL.queuedUnknown },
+      reason: { code: REFUSAL.queuedUnknown },
     })
     expect(end.state).toEqual({ turn: null, queued: [] })
     expect(started()).toEqual(["one"])
@@ -261,7 +263,10 @@ describe("the queue of a thread", () => {
     const failed = queue.take(send("one"))
     const after = queue.take(send("two"))
 
-    await expect(failed).rejects.toThrow()
+    expect((await failed).receipt).toMatchObject({
+      state: "refused",
+      reason: { code: REFUSAL.commandFailed },
+    })
     const taken = await after
 
     // The failed command left no turn, so the next one starts.
@@ -269,31 +274,92 @@ describe("the queue of a thread", () => {
     expect(started()).toEqual(["two"])
   })
 
-  // This test pins the behavior of today after a failure halfway: the state
-  // goes back to the turn that the driver stopped. The queue fixes change it.
-  test("a command that fails halfway leaves a gap in the log", async () => {
-    const { queue, failNextStart } = setup()
+  test("a retry of an interrupt that failed halfway stops the turn again", async () => {
+    const { queue, failNextStart, calls, log } = setup()
     const first = await queue.take(send("one"))
+    const old = first.state.turn ?? ""
     // The driver stops the turn, then fails to start the new one.
     failNextStart()
-    await expect(
-      queue.take(send("stop, do this", "interrupt")),
-    ).rejects.toThrow()
+    const cut = send("stop, do this", "interrupt")
+    const failed = await queue.take(cut)
+    const again = await queue.take(cut)
 
-    const end = await queue.ended(first.state.turn ?? "")
-    await queue.take(send("two"))
-    const next = await queue.take(send("three", "steer"))
-
-    expect(end.state.turn).toBeNull()
-    expect(next.entries.map((e) => e.seq)).toEqual([3])
+    // The stop stays, with its entry, and the retry gets the first receipt.
+    expect(failed.state).toEqual({ turn: null, queued: [] })
+    expect(failed.receipt).toMatchObject({
+      state: "refused",
+      reason: { code: REFUSAL.commandFailed },
+    })
+    expect(again.receipt).toEqual(failed.receipt)
+    expect(calls.map((c) => c.kind)).toEqual(["start", "stop"])
+    expect(log.entries.map((e) => [e.seq, e.turn, e.event.type])).toEqual([
+      [1, old, "user.message"],
+      [2, old, "run.cancel"],
+    ])
+    // The stopped turn is not alive again: a cancel of it is refused.
+    const late = await queue.take(cancel(old))
+    expect(late.receipt).toMatchObject({ reason: { code: REFUSAL.turnEnded } })
+    expect(calls.map((c) => c.kind)).toEqual(["start", "stop"])
   })
 
-  test("an entry has the time of the runner clock", async () => {
-    const { queue, setTime } = setup()
-    setTime(1_700_000_000_000)
+  test("a failed start of the next queued message leaves the ended turn running", async () => {
+    const { queue, failNextStart, calls, started } = setup()
+    const first = await queue.take(send("one"))
+    const old = first.state.turn ?? ""
+    const later = send("two")
+    await queue.take(later)
 
-    const taken = await queue.take(send("one"))
+    failNextStart()
+    const end = await queue.ended(old)
 
-    expect(taken.entries.map((e) => e.at)).toEqual([1_700_000_000_000])
+    expect(end.error).toBeInstanceOf(Error)
+    expect(end.state).toMatchObject({ turn: null, queued: [{ id: later.id }] })
+    const late = await queue.take(cancel(old))
+    expect(late.receipt).toMatchObject({ reason: { code: REFUSAL.turnEnded } })
+    expect(calls.filter((c) => c.kind === "stop")).toEqual([])
+    // The queue is not stuck: the next message starts the queued one first.
+    const next = await queue.take(send("three"))
+    expect(started()).toEqual(["one", "two"])
+    expect(next.state.queued.map((q) => q.text)).toEqual(["three"])
+  })
+
+  test("a queue numbers its entries apart from the driver", async () => {
+    const log = fakeLog()
+    const fake = fakeDriver()
+    // The driver writes the entries of a turn to the same log.
+    const driver: Driver = {
+      ...fake.driver,
+      start: async (turn, message) => {
+        await fake.driver.start(turn, message)
+        log.append(turn, { type: "run.cancel", from: "running", step: null })
+      },
+    }
+    const before = makeQueue({ driver, append: log.append })
+    const first = await before.take(send("one"))
+    await before.take(send("look", "steer"))
+    // The runner opens the thread again after a restart.
+    const after = makeQueue({ driver, append: log.append })
+    const again = await after.take(send("two"))
+
+    const seqs = log.entries.map((e) => e.seq)
+    expect(seqs).toEqual([1, 2, 3, 4, 5])
+    expect(first.receipt).toMatchObject({ seq: 2 })
+    expect(again.receipt).toMatchObject({ seq: 5 })
+  })
+
+  test("a cancel from before a restart stops a turn of the new queue", async () => {
+    const fake = fakeDriver()
+    const log = fakeLog()
+    const before = makeQueue({ driver: fake.driver, append: log.append })
+    const old = (await before.take(send("one"))).state.turn ?? ""
+    // The runner restarts, and the thread starts a turn again.
+    const after = makeQueue({ driver: fake.driver, append: log.append })
+    const now = (await after.take(send("two"))).state.turn
+
+    const late = await after.take(cancel(old))
+
+    expect(late.receipt).toMatchObject({ reason: { code: REFUSAL.turnEnded } })
+    expect(fake.calls.filter((c) => c.kind === "stop")).toEqual([])
+    expect(late.state.turn).toBe(now)
   })
 })
