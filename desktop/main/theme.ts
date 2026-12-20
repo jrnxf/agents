@@ -8,7 +8,7 @@
 
 import { nativeTheme } from "electron"
 import { readFileSync } from "node:fs"
-import { writeFile } from "node:fs/promises"
+import { rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { type Theme } from "../contract"
@@ -19,6 +19,11 @@ const FILE = "theme.json"
 // `--page` of the Graphite tokens: oklch(0.975 0 0) and oklch(0.115 0 0),
 // in sRGB.
 export const PAGE_COLOR = { light: "#f7f7f7", dark: "#050505" } as const
+
+/** The page color of the scheme that shows now. */
+function pageColor(): string {
+  return nativeTheme.shouldUseDarkColors ? PAGE_COLOR.dark : PAGE_COLOR.light
+}
 
 export function isTheme(value: unknown): value is Theme {
   return value === "system" || value === "light" || value === "dark"
@@ -41,13 +46,31 @@ export function readTheme(dataDir: string): Theme {
 /** Sets the theme of the menus and the title area. Gives the page color. */
 export function applyTheme(theme: Theme): string {
   nativeTheme.themeSource = theme
-  return nativeTheme.shouldUseDarkColors ? PAGE_COLOR.dark : PAGE_COLOR.light
+  return pageColor()
+}
+
+// The writes go one after another through one chain, so two quick changes
+// cannot land out of order. Each write goes to a temp file first and then
+// takes the place of the copy, so a crash mid-write leaves the old copy
+// whole.
+let writes: Promise<void> = Promise.resolve()
+
+function writeTheme(dataDir: string, theme: Theme): Promise<void> {
+  const file = join(dataDir, FILE)
+  const temp = `${file}.tmp`
+  const write = writes.then(async () => {
+    await writeFile(temp, JSON.stringify({ theme }))
+    await rename(temp, file)
+  })
+  // A failed write must not stop the next one.
+  writes = write.catch(() => undefined)
+  return write
 }
 
 async function setTheme(context: ShellContext, theme: unknown): Promise<void> {
   if (!isTheme(theme)) throw new Error("A theme is system, light or dark.")
   context.window()?.setBackgroundColor(applyTheme(theme))
-  await writeFile(join(context.dataDir, FILE), JSON.stringify({ theme }))
+  await writeTheme(context.dataDir, theme)
 }
 
 export const themeFeature: Feature = {
@@ -56,11 +79,7 @@ export const themeFeature: Feature = {
   start(context) {
     // The system scheme can change while the app runs.
     nativeTheme.on("updated", () => {
-      context
-        .window()
-        ?.setBackgroundColor(
-          nativeTheme.shouldUseDarkColors ? PAGE_COLOR.dark : PAGE_COLOR.light,
-        )
+      context.window()?.setBackgroundColor(pageColor())
     })
   },
 }
