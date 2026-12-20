@@ -9,7 +9,7 @@ Wave 6. Spec: [the desktop shell](../spec.md), sections 5.10 and 5.23.
 3. At most 5 tail streams are open at once: the 5 threads with the newest last entry. Another row opens its stream when it scrolls into view, and the oldest stream out of view closes. A stream closes when its thread leaves the state `waiting`. A failed thread gets no tail stream.
 4. Until a source has the tail read (protocol question 7.3), the core reads the log of that thread with no cursor.
 5. Part 3 shows the output of `ownerOf` for every case of the owner label table and of its fallback table (thread screens spec, section 5.8). This issue hides no case. An approval shows Approve and Deny. A click sends `approval.answer` with a new command id, and shows the receipt. A refusal shows its reason in the row.
-6. A failed turn shows "The run failed" with "Ask to fix". A click sends `message.send` to the thread.
+6. A failed turn with no failed check shows "The run failed" with "Retry". A click sends `turn.retry` to the thread.
 7. A question from the agent is a gap. With a real source no question card exists, so `ownerOf` gives the next case that holds.
 8. The buttons that need a gap ("Ask to fix #n", "Merge #n", "Merge when green") do not show with a real source, because their case of `ownerOf` does not hold.
 9. The count of the row and the count line of the full list come from the one count of issue 04. Issue 12 draws the Dock badge from the same count.
@@ -28,7 +28,7 @@ The owner's main job in the app is to answer what blocks an agent. The filter pu
 - With 8 threads in the state `waiting`, the fake runner logs 5 open tail streams. A scroll to the oldest row opens its stream and closes one out of view.
 - A fake runner with no tail read gets one read with no cursor for each thread in the state `waiting`.
 - A fixture thread in the state `failed` that needs you opens no tail stream.
-- The same thread shows "Ask to fix". A click sends one `message.send`.
+- The same thread shows "Retry". A click sends one `turn.retry`.
 - No row shows "Merge" or "Ask to fix #n" with a real source.
 - For each case of the owner label table and of its fallback table (thread screens spec, section 5.8), a row with that input in the fake source of the thread screens shows the output of `ownerOf` in part 3.
 - With no thread that needs you, the filter says "Nothing needs you."

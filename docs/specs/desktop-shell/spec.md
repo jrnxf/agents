@@ -311,7 +311,7 @@ Issue 04 builds the band model around `ownerOf`: the band label with its age (pa
 - The runner sets no `failed` (section 2). A failed runner turn ends in `idle`, so its row shows "Done", it does not need you, and it sends no alert. A cut turn waits in `idle` too (thread screens spec, section 5.8, case "A cut turn waits"). So it opens no tail stream, and it is not in the filter. Both wait on the gap "The state `failed` of a runner thread" (section 5.24).
 - At most 5 tail streams are open at once: the 5 threads with the newest last entry. Another row opens its stream when it scrolls into view, and the oldest stream out of view closes. A stream closes when its thread leaves the state `waiting`. The cap leaves room for the list stream on a hub over HTTP/1.1 (section 2).
 - Until the tail read exists (protocol question 7.3), the shared core reads the log with no cursor, which gives the whole log.
-- A thread that needs you shows its part 3 with its buttons in place. An approval answers with `approval.answer`. "Ask to fix" on a failed turn sends `message.send`. The buttons that need a gap ("Ask to fix #n", "Merge #n", "Merge when green") do not show while their data is absent, because their case of `ownerOf` does not hold (section 5.9).
+- A thread that needs you shows its part 3 with its buttons in place. An approval answers with `approval.answer`. "Retry" on a failed turn with no failed check sends `turn.retry` (thread screens spec, section 5.8). The buttons that need a gap ("Ask to fix #n", "Merge #n", "Merge when green") do not show while their data is absent, because their case of `ownerOf` does not hold (section 5.9).
 
 The needs-you sidebar spec decided which threads need the owner, and why. It had four needs: Answer, Offer, Failed and New host.
 
@@ -553,7 +553,7 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | Part 2: work produced | Gap. Fallback: the part is empty. "No changes yet" is not shown |
 | Part 3: owner, label, text | `ownerOf` (thread screens spec) from the summary and, for a thread that needs you, the open approval (wire) |
 | Part 3: Approve and Deny | `GET /v1/threads/:thread/events?tail=0`, opened for each thread in the state `waiting`, at most 5 (section 5.10). The tail read is a gap until protocol question 7.3. Fallback: a read with no cursor. The answer: `POST /v1/threads/:thread/commands` with `approval.answer` (wire) |
-| Part 3: "Ask to fix" on a failed turn | `message.send` (wire) |
+| Part 3: "Retry" on a failed turn | `turn.retry` (wire) |
 | Part 3: a question and its buttons | Gap |
 | Part 3: "Agent fixing", "Ready for you", "Waiting for CI", "Merge #n", "Merge when green", "Ask to fix #n" | Gap |
 | Needs you count, filter, Dock badge, Dock menu, menu bar item | `ownerOf` in the shared core (local). The protocol rule of the mark: gap |
