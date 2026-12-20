@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -52,10 +52,24 @@ CREATE TABLE driver (
 ) STRICT;
 `
 
+// Version 2: the `runner` table. It holds one row, the id of this runner,
+// which the store makes at its first open. The fixed key keeps it one row.
+const VERSION_2 = `
+CREATE TABLE runner (
+  key INTEGER PRIMARY KEY NOT NULL CHECK (key = 1),
+  id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+`
+
+// The step to each version, in order: STEPS[n] takes version n to n + 1.
+const STEPS = [VERSION_1, VERSION_2]
+
 /**
- * Brings the database to `SCHEMA_VERSION`, in one transaction. A database of
- * a newer version stays as it is, and the call throws: this code would
- * write rows that the newer one does not expect.
+ * Brings the database to `SCHEMA_VERSION`, in one transaction, through each
+ * step after its version. A database of a newer version stays as it is, and
+ * the call throws: this code would write rows that the newer one does not
+ * expect.
  */
 export function migrate(client: Database, orm: BunSQLiteDatabase): void {
   // `get` of a raw query gives the values of the row, so read it with `all`.
@@ -75,9 +89,8 @@ export function migrate(client: Database, orm: BunSQLiteDatabase): void {
   client
     .transaction(() => {
       // Read again under the write lock: another process can open the same
-      // fresh file and write version 1 first.
-      if (version() === SCHEMA_VERSION) return
-      client.exec(VERSION_1)
+      // file and migrate it first.
+      for (const step of STEPS.slice(version())) client.exec(step)
       client.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
     .immediate()
