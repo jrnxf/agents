@@ -267,7 +267,7 @@ Section 6, item 3 holds the pick.
 
 The runner serves the paths of protocol section 5.11 for a runner: `GET /v1/threads/:thread/events` (SSE) and `POST /v1/threads/:thread/commands`, with the rest of that table. The same client code reads the runner and the hub.
 
-How the app reaches the runner, and how the runner knows that the app is the owner, is open (question 7.2). It is a security boundary: a person who can send a command to the runner can run code on the Mac.
+The app reaches the runner over a Unix socket in the data folder of the runner, with file mode `0600` (the owner's answer to question 7.2, 2026-12-20). The file mode is the check of the owner. It is a security boundary: a person who can send a command to the runner can run code on the Mac. HTTP and SSE run over the socket as over a port: `Bun.serve` and `fetch` take a `unix` path. A renderer of Electron cannot open the socket, so the main process of the shell (decision 0010) passes its requests on.
 
 ### 5.8 The line to the hub
 
@@ -305,7 +305,7 @@ The run page of today does the other thing: its `stop()` takes the queue back an
 Items 1 to 4 are each a reversible pick of the coordinator under the owner's rule. The owner may change each one. The owner's rule: do what most comparable products do. The behavior of the agents app of today is not a reason.
 
 1. **The permission mode of a new thread.** A new thread starts in the default mode of its provider. The runner adds no permission rule of its own (rule 5). Each driver lists the modes of its provider. The app can change the mode of each thread, and set a default for each repository. The majority starts guarded, not with full access. Claude Code starts in `auto`, and Codex CLI in workspace-write with `on-request` approvals. Gemini CLI asks before a tool call, and Cursor asks before a terminal command. T3 Code alone starts with full access. Section 2 gives the source of each.
-2. *(Item 2 is open: question 7.1.)*
+2. **The runner is a program of its own, started at login (a launchd agent).** The owner's answer to question 7.1, 2026-12-20. A thread goes on when the desktop app quits, and an update of the app does not cut a turn. The phone reads and steers a Mac thread through the hub while the app is closed.
 3. **Keep the Mac awake while a turn runs.** On, on power only. A closed lid still sleeps. The majority holds an idle-sleep assertion only while a turn runs (T3 Code `caffeinate -i -w`, Codex `PreventUserIdleSystemSleep`, Conductor "Caffeinate while agents are running"). No majority exists for the default. T3 Code is on and Codex is off. For Conductor, no primary source for the default was found. Power only avoids a drained battery on a trip. Conductor also gates on power: its setting shuts off below 10% battery, and its remote control keeps only a plugged-in Mac awake.
 4. **A turn cut by a runner restart.** It resumes by itself, with a note to the agent that its last turn was cut. Never for a turn that the owner cancelled or that waits for an answer. One known gap: a crash between the stop and the commit of a cancel resumes the turn (section 5.4). After 3 restart recoveries in a row, the thread waits for the owner. No majority exists. T3 Code resumes by itself and stops after 3 tries. Claude Code background sessions wait for a reply. The Claude SDK has an opt-in `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`. With this pick, an update of the runner costs the owner no click. The limit and the two exceptions follow T3 Code.
    - **The owner setting "resume a cut turn".** It is on by default. Each repository can override it. With the setting off, a cut turn waits for the owner. T3 Code has the same setting, on by default, with an override for each project (section 2). A reversible pick of the coordinator. The owner may change it.
@@ -313,7 +313,7 @@ Items 1 to 4 are each a reversible pick of the coordinator under the owner's rul
 
 ## 7. Open questions
 
-Each one has a recommendation.
+The owner answered both on 2026-12-20: question 1 with a launchd agent (section 6, item 2), and question 2 with a Unix socket of mode `0600` (section 5.7). The text below keeps the options and the data.
 
 1. **Does a thread go on when the desktop app quits?** Two answers exist. The runner is a program of its own that starts at login. Or the runner is a child of the app. No majority exists. Claude Code's `claude agents` uses a separate supervisor process. The Claude desktop app interrupts a local turn on quit. T3 Code runs its server as a child of the app. An optional launchd service of T3 Code starts the server at login. This choice is costly to undo: it sets how the runner installs, updates and starts. Recommendation: a program of its own, started at login (a launchd agent). The phone reads and steers a Mac thread through the hub only while the runner runs.
 2. **How does the app on the same Mac reach the runner, and how does the runner know the owner?** Two answers exist. One is a Unix socket in the data folder of the runner. The other is a port on `127.0.0.1` with a token. A Unix socket with file mode `0600` lets only the user of the Mac connect. A web page in a browser cannot open it. A localhost port is open to each process of the Mac, and to a web page through DNS rebinding. So it needs a token and a check of the `Host` and `Origin` headers. Public advisories on DNS rebinding against local servers exist. An example is the report of Google Project Zero on the Transmission client in 2018. The cost of a socket: a renderer of Electron cannot fetch from it. So the main process of the shell (decision 0010) passes the requests on. Recommendation: a Unix socket, because the file mode is the check of the owner and no web page can reach it. No measurement exists for either choice. This question stays out of each issue file.
@@ -333,12 +333,12 @@ The owner's review of this spec is open. So the issue files cover only the parts
 | [05](issues/05-keep-awake.md) | The keep-awake: the decision as a pure function, and the holder | It runs inside the runner, however the runner starts |
 | [06](issues/06-thread-host.md) | The thread host: queue, store and driver for one thread, the routes of the other commands, the start from the store | It has no socket. Each line calls it |
 
-These parts wait for the owner's answers:
+These parts wait:
 
 | Part | It waits for |
 |---|---|
-| How the runner starts and stops: a launchd agent, or a child of the app, and the update of the runner | Question 7.1 |
-| The server of the paths of protocol section 5.11 on the same Mac, and the check of the owner | Question 7.2 |
+| How the runner starts and stops as a launchd agent, and the update of the runner | An issue file (question 7.1 is answered) |
+| The server of the paths of protocol section 5.11 on the Unix socket | An issue file (question 7.2 is answered) |
 | The line to the hub | The spec of the hub copy, the sign-in spec, and protocol question 7.1 |
 | The default mode of each repository, and the setting screens of the keep-awake and of "resume a cut turn". The trust step before the first thread in a new folder (section 5.3) | The screens of a thread |
 | The Codex and ACP drivers, a question from the agent, and the cost of a turn | The drivers spec |
