@@ -22,7 +22,7 @@ Counted on 2026-12-19.
 | One round trip from another continent to the region of the hub | 0.13 s to 0.18 s |
 | The client runtime of T3 Code at `v0.1.17`, which joins the lists of many servers | 113,392 lines |
 
-Most of the owner's work starts at the Mac. The agents that run alone start on the host.
+The owner drives threads from the Mac and from the phone. The agents that run alone start on the host.
 
 ## Decision
 
@@ -42,7 +42,7 @@ Scheduled agents, webhook agents and ticket agents start work on the host only, 
 
 | Option | Why it lost, or won |
 |---|---|
-| The runner owns its threads, the hub has a copy | Picked. The Mac path carries most of the work, and no step of it crosses the network to the hub. A restart of the hub cuts no Mac thread. One writer for each thread, so the two copies cannot disagree |
+| The runner owns its threads, the hub has a copy | Picked. The Mac path is the main path, and no step of it crosses the network to the hub. A restart of the hub cuts no Mac thread. One writer for each thread, so the two copies cannot disagree |
 | One hub holds all threads, with a runner on each machine | The Mac cannot run a thread when it cannot reach the hub. Each step of a Mac thread goes to the hub and back. Each release of the hub would cut the stream of each Mac thread |
 | A full server on each machine, as T3 Code has | The phone must then reach a laptop that sleeps, through a relay. That link is the top source of issues in the trackers of such tools. The host would be one more machine in a list, with a database of its own. For a product with many users who own no server, this is the right choice. The owner owns one |
 | The Mac first, with the hub as a copy that also takes writes | Two copies of each thread must then agree on one order. Each bug in those rules loses or repeats a message |

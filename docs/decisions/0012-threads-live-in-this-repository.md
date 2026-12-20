@@ -4,7 +4,7 @@ Status: the owner picked the option on 2026-12-19, in a review of two options. T
 
 ## Question
 
-agents grew to about 141,000 lines in its first 22 days. The owner worries that it grows as an earlier project of the owner's did. Do threads that a person drives join this repository, or do they get a new one?
+agents grew to about 141,000 lines in its first 22 days. The owner worries that a large repository slows the work. Do threads that a person drives join this repository, or do they get a new one?
 
 ## The data
 
@@ -13,7 +13,7 @@ agents grew to about 141,000 lines in its first 22 days. The owner worries that 
 | The hub parts exist here: runs, approvals, push, Postgres and the runner of the sandbox, in 82,057 lines | `platform/`, TypeScript without tests, counted on 2026-12-19 |
 | The chat protocol, the chat client and the chat parts are here | `chat/`, `web/src/components/chat` |
 | The repository is public, with the MIT license | `LICENSE` |
-| No data shows that size alone ended the earlier project | - |
+| No public data links the size of a repository to its quality | - |
 
 ## Decision
 

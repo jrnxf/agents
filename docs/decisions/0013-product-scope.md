@@ -18,9 +18,9 @@ Fixed by the owner before the picks:
 | # | Decision | Options that lost | The data |
 |---|---|---|---|
 | 1 | **Providers.** Claude and Codex are full drivers. One generic ACP driver covers the others. One driver interface from the first day. Each driver runs the provider's own CLI with the sign-in that the CLI holds. The app never reads a token | A full driver for each of many providers. ACP only, for each provider and for Claude too | The owner's own work runs on Claude and on GPT models, so two full drivers cover it. The provider code of T3 Code at `v0.1.17` is 135,950 lines for 10 drivers. 28 of its 80 most-reacted open issues name a provider that is not Claude |
-| 2 | **Left out of the first build.** A browser preview panel and a device panel. Code hosts and ticket tools other than GitHub. A second scheduler in the app. Themes and a large settings screen. A code editor and a language server | Each of the five as a part of the first build | The owner's own use of each of the five is rare or none, and the hub has triggers for a schedule. No data on the editor |
-| 3 | **Code and tasks.** GitHub for pull requests. Specs and tickets are markdown files in the repository (`docs/agents/issue-tracker.md`). The app has no ticket integration: a ticket is a file that a thread can open | Integrations with other code hosts and ticket tools | The owner works through GitHub and on pull requests most days, so a diff view stays |
-| 4 | **Notes on output.** One mechanic for all output: select a part of a message, a diagram, a diff or a rendered page, and write a note on it. Several notes go in one send. Pages and diagrams use a page layer that exists in a review tool of the owner | The same mechanic written new. Cite for text only, with a rendered page for viewing. A reply to a whole message | The owner reviews rendered pages with notes far more often than HTML in a thread. The page layer is 1,518 lines with no dependency, and its browser tests are 2,806 lines |
+| 2 | **Left out of the first build.** A browser preview panel and a device panel. Code hosts and ticket tools other than GitHub. A second scheduler in the app. Themes and a large settings screen. A code editor and a language server | Each of the five as a part of the first build | The hub has triggers for a schedule. No public data on the other four |
+| 3 | **Code and tasks.** GitHub for pull requests. Specs and tickets are markdown files in the repository (`docs/agents/issue-tracker.md`). The app has no ticket integration: a ticket is a file that a thread can open | Integrations with other code hosts and ticket tools | The owner's work is on GitHub pull requests, so a diff view stays |
+| 4 | **Notes on output.** One mechanic for all output: select a part of a message, a diagram, a diff or a rendered page, and write a note on it. Several notes go in one send. Pages and diagrams use a page layer that the owner built | The same mechanic written new. Cite for text only, with a rendered page for viewing. A reply to a whole message | The owner reviews rendered pages with notes. The page layer is 1,518 lines with no dependency, and its browser tests are 2,806 lines |
 | 5 | **Voice.** None. The owner dictates with the keyboard of the device, in a normal text field | An own voice button with its own transcription. Two-way voice | 4 issues of T3 Code say that its own voice input hears the wrong language |
 | 6 | **The open project.** Self-host only: no hosted relay, no account, no telemetry | Self-host plus a hosted relay. A hosted service first | The relay is where three tools get their connection issues. Telemetry is where one tool lost trust (an issue with 37 reactions). The cost: another person needs a server that is always on |
 | 7 | **The first sentence of the README.** Set aside. The owner liked none of the three lines | - | - |
@@ -52,7 +52,7 @@ Each line is a detail that broke in a phone app of another tool:
 ## Limits of the data
 
 - A reaction count shows people who clicked. It is not a share of users.
-- The owner's own use was counted from tool calls and the shape of prompts, never the text. Those counts stay out of the repository.
+- The owner's own use shaped the picks. The record gives no counts of it.
 
 ## What can reverse a line
 

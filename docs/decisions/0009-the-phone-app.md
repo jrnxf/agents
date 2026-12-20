@@ -16,7 +16,7 @@ Counted on 2026-12-19.
 | The Apple Developer Program | 99 USD a year |
 | A TestFlight build works for | 90 days |
 
-The phone is a companion for the owner: read, answer, steer, approve. Most of the owner's typing is not on the phone.
+The phone is a companion for the owner: read, answer, steer, approve.
 
 Other facts:
 
@@ -36,7 +36,7 @@ Other facts:
 
 | Option | Why it lost, or won |
 |---|---|
-| The installed web app now, an Expo app later | Picked. Most of the owner's typing is not on the phone, and a web app with push covers the phone today |
+| The installed web app now, an Expo app later | Picked. The phone is a companion, and a web app with push covers it today |
 | An Expo app from the start | The protocol must stay stable while the hub still changes each day. The cost of the app comes before the Mac path works |
 | The web UI in a native shell, such as Capacitor | The same yearly cost and the same 90 days as a native app, for a screen that is still a web page. A third kind of app to keep |
 | A Swift app, later | Swift cannot run the TypeScript core. The protocol and the state of a thread then exist two times, and each change lands two times. iPhone only |
@@ -53,4 +53,4 @@ Other facts:
 
 ## What can reverse it
 
-Phone use that grows far past its share of today, before the Mac path is done. The Expo app then starts next to the Mac runner.
+Phone use that grows to the main path, before the Mac path is done. The Expo app then starts next to the Mac runner.
