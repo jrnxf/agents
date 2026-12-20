@@ -5,7 +5,7 @@ Wave 6. Spec: [the desktop shell](../spec.md), sections 5.16 and 5.17.
 ## What
 
 1. One key table in `web/` with each key of section 5.16. The palette, the key list (⌘/) and the menus read it. It takes over the keys that issues 06 (⌘⇧L), 07 (⌘⌥A) and 08 bound themselves.
-2. One-key keys (j, k) work only outside a text field and with no layer open, through `isShortcut` of today. No product source gives j and k for a list of chats. They are a pick of the spec.
+2. One-key keys (j, k, S) work only outside a text field and with no layer open, through `isShortcut` of today. No product source gives j, k and S for a list of chats. They are a pick of the spec.
 3. Esc closes the top layer, in the order of section 5.16: dialog, menu, palette, full list, the "Needs you" filter, Workspace screen.
 4. The menu bar of the main process: the app menu, File, Edit, View, Go, Window, Help, as section 5.17 says. View holds "Needs you" with ⌘⌥A. A menu item that the web UI does sends one message to the window through `onMenu` of the preload. The Go items open the routes that issue 05 made. Reload and the developer tools show only in a dev build.
 5. The row menu (Base UI `Menu`), on ⋯ and on right-click, on a thin row and a band: Open, Rename, Copy link, Snooze, Dismiss, Archive (`thread.update`), Delete (`thread.delete`, after a confirm dialog). The menu is the same on both kinds of thread.

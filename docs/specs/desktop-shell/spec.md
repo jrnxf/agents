@@ -173,13 +173,21 @@ The window cannot open a Unix socket. So the main process serves the paths of th
 1. At start, the main process registers the scheme `app` as privileged: `standard`, `secure`, `supportFetchAPI` and `stream`. It does not set `corsEnabled`. The page and the runner paths share one origin. So each fetch of the page is same-origin: no CORS header and no `OPTIONS` preflight, also for a JSON `POST`.
 2. `protocol.handle('app', handler)` takes each request of the scheme. A path under `/runner/` goes to the runner. Each other path serves a file of the web build. The handler decodes the path first and then checks that it stays inside the build folder.
 3. For `/runner/`, the handler checks `request.initiatorOrigin` first. It refuses (403) each request whose initiator is not exactly `app://app`. A sandboxed frame has the origin `null`, so it is refused. A request with no initiator, which the browser started itself, is refused too. The check holds on one origin as well: a frame of another origin can still send a `no-cors` `POST`, and only the handler stops it.
-4. The handler also refuses (403) a `/runner/` request whose `Sec-Fetch-Dest` header is `document`, `iframe` or `frame`. So an answer of the runner never loads as a page. Issue 02 records whether Chromium sends this header on the `app` scheme. If it does not, the navigation lock below carries the rule alone.
+4. The handler also refuses (403) a `/runner/` request whose `Sec-Fetch-Dest` header is `document`, `iframe`, `frame`, `object` or `embed`. So an answer of the runner never loads as a page. Issue 02 records whether Chromium sends this header on the `app` scheme. If it does not, the navigation lock below carries the rule alone.
 5. The handler strips `/runner` from the path and opens `http.request({ socketPath })` to the socket of the runner. It sends the method, the path, the headers and the body. It passes the answer back as a stream, with no buffer, so an SSE frame reaches the window when the runner writes it.
 6. Each `/runner/` answer gets the headers `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`. So an HTML answer, such as an attachment, has an opaque origin even if it loads.
-7. When the window cancels a fetch, or the answer stream closes, the handler destroys the request to the socket. So the runner sees the close and ends its stream.
-8. The window reads the runner at the base URL `app://app/runner`. The client code is the same as for the hub.
-9. The runner source reads streams with the fetch reader of `chat/client/session-stream.ts`, not with `EventSource` (rule 5).
-10. The fetch reader sends the cursor of a stream in the `Last-Event-ID` header, in place of the `lastEventId` query parameter of today. Protocol section 5.4 names the header, and runner issue 08 reads it (section 2). The fetch reader is not `EventSource`, so it can set the header. The bridge is same-origin, so the header needs no preflight. `chat/server/stream.ts` reads the header first, so the host threads of today keep their cursor.
+7. Each answer outside `/runner/` (the pages and files of the web build) gets a Content Security Policy from the protocol handler, so no `<meta>` tag is needed:
+   `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'`.
+   - `script-src 'self'` runs only the script files of the build. No inline script, no `eval` and no script of another origin runs. So a script that a rendered message or a bad dependency injects does not run, and it cannot send a runner command through the origin check of item 3. The theme script of today (`web/index.html`) is a file, `/theme.js`, so it runs.
+   - `connect-src 'self'` covers the runner path and nothing else. The sign-in spec adds the hub origin when it pairs a hub (section 5.4).
+   - `img-src` adds `blob:` for the image previews of an upload (`URL.createObjectURL` in `web/src/hooks/use-uploads.ts`). The repository marks and the attachments come from the app origin.
+   - `frame-src 'none'` loads no frame by URL. The agent HTML component uses `srcdoc`. Not verified: that `frame-src 'none'` lets a `srcdoc` frame load. Issue 01 checks it, and uses `frame-src 'self'` if Chromium blocks the frame. A `srcdoc` document takes the policy of its parent, so a script in agent HTML does not run either.
+   - The fonts, the icons and the manifest of the build come from the app origin, through `default-src 'self'`.
+   - React sets a `style` prop through the DOM, which the policy allows. Issue 01 loads each screen and reads the console for a refusal. If a part of the web build needs `'unsafe-inline'` for styles, issue 01 adds it to `style-src` only and names the part in the pull request. A style cannot run code.
+8. When the window cancels a fetch, or the answer stream closes, the handler destroys the request to the socket. So the runner sees the close and ends its stream.
+9. The window reads the runner at the base URL `app://app/runner`. The client code is the same as for the hub.
+10. The runner source reads streams with the fetch reader of `chat/client/session-stream.ts`, not with `EventSource` (rule 5).
+11. The fetch reader sends the cursor of a stream in the `Last-Event-ID` header, in place of the `lastEventId` query parameter of today. Protocol section 5.4 names the header, and runner issue 08 reads it (section 2). The fetch reader is not `EventSource`, so it can set the header. The bridge is same-origin, so the header needs no preflight. `chat/server/stream.ts` reads the header first, so the host threads of today keep their cursor.
 
 Three rules keep agent HTML and runner answers away from the app origin:
 
@@ -200,7 +208,7 @@ A port on `127.0.0.1` is not an option. The owner picked the socket (section 6, 
 - When a hub is paired, the window reads it over HTTPS at its URL, with the same client code.
 - The hub is another origin than `app://app`, so it must allow that origin in its CORS answer. The pairing, the sign-in and the request headers of the hub are the sign-in spec. The shell keeps a place for the hub URL in the source list and sends nothing to it before that spec exists.
 - The app joins the two lists by thread id. For a thread of its own runner, it shows the runner, not the copy (protocol section 5.8).
-- In the shell, until the sign-in spec lands, each screen that reads the host API shows one line: "Pair a hub to see this." That covers the screens Agents and Usage, and the routes `/runs`, `/known-issues`, `/tickets` and `/schedule`. It also covers four parts: the Host card of Machines, the image column of Repositories, the quota bar and the host rows of Settings.
+- In the shell, until the sign-in spec lands, each screen that reads the host API shows one line: "Pair a hub to see this." That covers the screens Agents and Usage, and the routes `/runs`, `/known-issues`, `/tickets` and `/schedule`. It also covers three parts: the Host card of Machines, the image column of Repositories and the host rows of Settings. The quota bar does not show (section 5.12).
 
 **The browser build.** Decision 0008 makes the same web build the browser app that the service serves. The service serves no `/v1/threads` yet. So, until the hub copy of threads exists, the browser build works as follows:
 
@@ -224,6 +232,8 @@ The main process knows the state of the runner from `ensure()` and `watch()` of 
 | Removed | The owner removed the runner, and the flag of runner issue 07 holds (section 5.6). Reason `removed` | A banner over the list: "The runner is removed from this Mac." with the button "Install the runner", which calls `startRunner()` |
 | Restarting | An open stream drops, and the socket answers again within 30s | Each Mac row keeps its last state with a muted mark. No banner for the first 5s. After 5s, a line "Reconnecting…". Each stream starts again from its cursor, in the `Last-Event-ID` header (section 5.3) |
 | Version | `GET /v1/info` gives a range that does not hold the version of the app. Or a request answers "update the app", once the app sends its version (the gap "How an app sends its version", section 5.24) | A banner: "Update the app to read this runner." or "Update the runner." The list keeps the last data, read only |
+
+Once the runner has answered `GET /v1/info` one time, a `starting` from `watch()` shows as Restarting, not as Starting. So a crash of the runner keeps the Mac rows, and the list does not flash to skeleton rows. Starting holds only until the first answer of `/v1/info`.
 
 Docker Desktop shows a page of its own while its engine starts, and an error with the reason when it fails (section 2). The shell follows that: it names the state and gives one button. Tailscale shows "Loading Backend..." in its menu with no reason. No source for Codex or Claude desktop was found.
 
@@ -274,7 +284,7 @@ A click opens the thread in the main area. The selected row has the `--sidebar-a
 
 - The sidebar grows in width in 280ms with `cubic-bezier(0.32, 0.72, 0, 1)`. Each row keeps its place in the list. Its band opens below its two lines: `grid-template-rows` from `0fr` to `1fr` in 300ms, and the text of the band fades in over 220ms after 140ms.
 - The count line sits on the title line of the top row, after "Threads": "4 open · 2 new · 1 need you · 3 working". A count of 0 does not show, as in the owner's mocks. The count of threads that need you always reads "N need you". The count line shows only in the full list.
-- The status at the right of line 1 of a row fades out in 120ms, because part 1 of the band holds the same label. It fades back in when the list shrinks.
+- The status at the right of line 1 of a row fades out in 120ms, because part 1 of the band holds the same state. It fades back in when the list shrinks.
 - In the full list, each row is a card: a 1px border, a 6px radius, the card background, no shadow, padding 12px 12px 12px 14px, and 4px between cards. A card is 88px to 104px tall. Its height follows its content.
 - The selected card has a 1.5px outline at 60% of the text color, on the card background.
 - The band has three parts side by side (section 5.9). The main column holds part 1. The side column is 55% of the card, in two columns of 1.75fr and 1fr with a 24px gap, for parts 2 and 3.
@@ -323,7 +333,7 @@ Issue 04 builds the band model around `ownerOf`: the band label with its age (pa
 - The row "Needs you" shows the number of threads that need you. The shared core holds one count. The count line of the full list, the Dock badge, the Dock menu and the menu bar item read the same count.
 - A click filters the list (thin and full) to those threads, as a view with the empty text "Nothing needs you." A second click, or Esc, clears the filter.
 - For each thread in the state `waiting`, the shared core opens `GET /v1/threads/:thread/events?tail=0`, which reads the last turn (section 2). It reads the open approval, its id and its options from it. The filter and the full list both use these streams, so part 3 works with the filter off too. A failed thread gets no tail stream: it has no open card, and its part 3 comes from the summary.
-- The runner sets no `failed` (section 2). A failed runner turn ends in `idle`, so its row shows "Done", it does not need you, and it sends no alert. A cut turn waits in `idle` too (thread screens spec, section 5.8, case "A cut turn waits"). So it opens no tail stream, and it is not in the filter. Both wait on the gap "The state `failed` of a runner thread" (section 5.24).
+- The runner sets no `failed` (section 2). A failed runner turn ends in `idle`, so its row shows "Done", it does not need you, and it sends no alert. A cut turn waits in `idle` too (thread screens spec, section 5.8, case "A cut turn waits"). So it opens no tail stream, and it is not in the filter. A failed turn waits on the gap "The state `failed` of a runner thread" or on the gap "The last `result` of a thread" (section 5.24). A cut turn waits on the last one only.
 - At most 5 tail streams are open at once: the 5 threads with the newest last entry. Another row opens its stream when it scrolls into view (the web layer passes the ids of the rows in view to the core, which has no DOM), and the oldest stream out of view closes. A stream closes when its thread leaves the state `waiting`. The cap leaves room for the list stream on a hub over HTTP/1.1 (section 2).
 - Until the tail read exists (protocol question 7.3), the shared core reads the log with no cursor, which gives the whole log.
 - A thread that needs you shows its part 3 with its buttons in place. An approval answers with `approval.answer`. "Retry" on a failed turn with no failed check sends `turn.retry` (thread screens spec, section 5.8). The buttons that need a gap ("Ask to fix #n", "Merge #n", "Merge when green") do not show while their data is absent, because their case of `ownerOf` does not hold (section 5.9).
@@ -361,7 +371,7 @@ The screens hold the level of detail of the owner's mocks. Their data:
 | Screen | What it shows | Where the data comes from |
 |---|---|---|
 | Agents | The agents grouped as Running, Idle and Not set up yet. The cost of the week. "Start a run". An agent page with the tabs Runs, Store and Source, and Pause or Resume | The host API of today (`/api/agents`, `/api/runs`). Not the thread protocol. With no hub: "Pair a hub to see this." |
-| Machines | A card for each machine: This Mac (runner, git worktrees), Host (hub and runner, Podman sandboxes), and each other paired Mac with its last time seen. Each card: live runs out of the limit, CPU, memory, disk, "Pause new runs". "Pair a machine" | This Mac: `GET /v1/info` of the runner. Host: the host API (`/api/machine`). The list of runners on the hub and the numbers of a Mac are gaps |
+| Machines | A card for each machine: This Mac (runner, git worktrees), Host (hub and runner, Podman sandboxes), and each other paired Mac with its last time seen. Each card: live runs, CPU, memory, disk, "Pause new runs". "Pair a machine" | This Mac: `GET /v1/info` of the runner. Host: the host API (`/api/machine`). The list of runners on the hub and the numbers of a Mac are gaps |
 | Usage | Meters for the 5-hour window and the week of the plan, the API spend of the week out of its budgets, runs per day, API spend by agent | The host API (`/api/usage`). The Mac account is a gap |
 | Repositories | A table: repository, "New threads run on" (This Mac, or Host once a host runner speaks the protocol, section 5.14), image (Ready, Building), open count, and the default mode. "Add a repository" | The rows: the repositories in the places of the summaries, plus the host list when a hub is paired. "Add a repository" is hidden (a gap, section 5.24). The open count: the summaries. The image: the host API. "New threads run on" and the default mode: settings of the app in the shared core, one of each per repository (section 5.14) |
 | Settings | Section 5.14 below | |
@@ -447,12 +457,13 @@ The new routes are `/agents`, `/machines` and `/repositories`, one for each Work
 | ⌘⇧] and ⌘⇧[ | Next and previous thread in the list | Anywhere | Codex |
 | ⌘⌥A | Show the "Needs you" filter | Anywhere | Codex: the next chat that needs attention. ChatGPT takes ⌘⇧N for a temporary chat, so this spec does not use ⌘⇧N |
 | ⌘/ | Show the list of keys | Anywhere | Codex |
+| S | Snooze the open or marked thread until tomorrow (section 5.17) | A thread, full list | No product found. A pick of this draft |
 | ↑ ↓ | Move the keyboard mark | Full list, palette | All |
 | j k | Move the keyboard mark | Full list | No product found. A pick of this draft |
 | Enter | Open the marked row | Full list, palette | All |
 | Esc | Close the top layer: dialog, menu, palette, full list, the "Needs you" filter, Workspace screen, in that order | Anywhere | All |
 
-- One-key keys (j, k) work only outside a text field and with no layer open (`isShortcut` of today).
+- One-key keys (j, k, S) work only outside a text field and with no layer open (`isShortcut` of today).
 - The composer keys (Enter to send) are the spec of the thread screens.
 - One table in `web/` holds the map. The menus, the key list (⌘/) and the palette read it.
 
@@ -610,10 +621,10 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | The seen mark in the summary | "New" count, bold rows | No "new" count. Bold only after a seen mark in this session | A field of the summary, through the protocol spec |
 | The latest event as one line in the summary | Part 1 | The title on 2 lines | A field of the summary, through the protocol spec |
 | The time the state began | Part 1 age, thin row status | The time of the last entry | A field of the summary, through the protocol spec |
-| The state `failed` of a runner thread | The band label "Failed", the thin status "Failed", part 3 "The run failed", the needs-you count, the alert "Failed", and a cut turn that waits in the filter | A failed or cut runner turn ends in `idle`. Its row shows "Done", it does not need you, and it sends no alert. This holds until the runner sets `failed`, or the summary carries the last `result` | The runner spec, as in the thread screens spec (its section 5.14, row "The state `failed` of a runner thread") |
+| The state `failed` of a runner thread | The band label "Failed", the thin status "Failed", part 3 "The run failed", the needs-you count, and the alert "Failed" | A failed or cut runner turn ends in `idle`. Its row shows "Done", it does not need you, and it sends no alert. This holds until the runner sets `failed`, or the summary carries the last `result` | The runner spec, as in the thread screens spec (its section 5.14, row "The state `failed` of a runner thread") |
 | A question from the agent and its answer | Part 3, the status "Question 4m", the alert "Asks a question" | Hidden. The thread shows the last text | The drivers spec (protocol question 6) |
 | Pull requests of a thread, their checks, and who fixes them | Part 2, the cases of part 3 that need them, the labels "Fixing", "Ready" and "Merged" | Hidden | A summary field, or an event of the spec of the drivers or the hub copy |
-| The last `result` of a thread, with the `run.cancel` of its turn, in the summary | Part 3: a cut turn that waits, a failed turn in the state `idle`, and "Stopped" | Absent: `ownerOf` gives the fallback of a row with no stream (thread screens spec, section 5.8) | A field of the summary, through the protocol spec |
+| The last `result` of a thread, with the `run.cancel` of its turn, in the summary | A cut turn that waits in the filter. Part 3: a cut turn that waits, a failed turn in the state `idle`, and "Stopped" | Absent: `ownerOf` gives the fallback of a row with no stream (thread screens spec, section 5.8) | A field of the summary, through the protocol spec |
 | The last answer of the owner to a card | The label "Denied", the case "Stopped" of the owner label | The next case of the owner label that holds | A field of the summary, through the protocol spec |
 | Files not committed and commits to push | Part 2 | Hidden | The runner reads git in the place. Protocol spec |
 | Offer and New host as reasons of "needs you" | Part 3, the filter | Dropped | The spec of the hub copy |
@@ -681,7 +692,7 @@ No time is given: no measured base exists for one.
 | [15](issues/15-runner-install.md) | The bundled runner, and the calls of the main process to the install, start, stop, remove, update and watch of runner issue 07 | 03, 14, runner issue 07 |
 | [16](issues/16-menu-bar-item.md) | The setting "Show the app in" and the menu bar item | 10, 11, 12 |
 
-Five issues of the thread screens sit in these waves. Its issues 01 (the fake source) and 04 (the owner label) have no dependency, and run in wave 1 beside issue 01. Its issue 02 (the composer, with the fixed provider list of modes) has no dependency on this spec. It runs in wave 2, after its issue 01. Issue 10 of this spec, and the thread screens issue 06, need it. Its issue 05 adds the list paths to the fake source. It needs issue 04 of this spec, so it runs in wave 3. Its issue 06 (the new thread) runs in wave 3 too. It reads the settings of issue 10 through a port, with a fake until issue 10 lands.
+Five issues of the thread screens sit in these waves. Its issues 01 (the fake source) and 04 (the owner label) have no dependency, and run in wave 1 beside issue 01. Its issue 02 (the composer, with the fixed provider list of modes) has no dependency on this spec. It runs in wave 2, after its issue 01. Issue 10 of this spec, and the thread screens issue 06, need it. Its issue 05 adds the list paths to the fake source. It needs issue 04 of this spec, so it runs in wave 3. Its issue 06 (the new thread) runs in wave 4, beside issue 05 of this spec. It reads the settings of issue 10 through a port, with a fake until issue 10 lands.
 
 | Wave | Issues |
 |---|---|

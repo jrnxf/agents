@@ -7,7 +7,7 @@ Wave 6. Spec: [the desktop shell](../spec.md), sections 5.5, 5.6 and 5.14. Runne
 The runner build owns the code of the install, the start, the stop, the remove, the update and the watch (runner issue 07, items 4 and 5). This issue wires the main process to those functions and builds the preload calls. It runs no `launchctl` of its own.
 
 1. The package of issue 14 carries the runner binary that runner issue 07 builds (its item 2). The main process passes its path to `install` as the bundled binary.
-2. At each start of a package, the main process calls `ensure()`, then `watch(onChange)`. It maps their reports to the 503 reasons of the bridge (issue 03): `starting` and `not-running`. While "the owner removed the runner" holds, it calls neither, and the reason is `removed`. A dev build calls neither (spec section 5.6).
+2. At each start of a package, the main process calls `ensure()`, then `watch(onChange)`. It maps their reports to the 503 reasons of the bridge (issue 03): `starting` and `not-running`. After a crash, `watch()` reports `starting` while launchd starts the runner again. The window shows that as Restarting, because the runner has answered `/v1/info` before (issue 03, item 3). While "the owner removed the runner" holds, it calls neither, and the reason is `removed`. A dev build calls neither (spec section 5.6).
 3. `startRunner()` calls `start()`. It replaces the log of issue 03.
 4. `stopRunner()` calls `stop()`. The reason is `stopping` until it ends, then `not-running`.
 5. `removeRunner()` calls `uninstall()`. The reason is then `removed`.

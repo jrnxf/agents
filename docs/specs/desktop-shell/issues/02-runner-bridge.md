@@ -6,7 +6,7 @@ Wave 2. Spec: [the desktop shell](../spec.md), section 5.3. Runner: [section 5.7
 
 1. The handler of the `app` scheme of issue 01 sends each path under `/runner/` to the runner. The scheme keeps its privileges of issue 01, with no `corsEnabled`: the page and the runner paths share one origin.
 2. For `/runner/`, the handler checks `request.initiatorOrigin` first. It answers 403, with no call to the socket, when the initiator is not exactly `app://app`. That covers `null` (a sandboxed frame) and an absent initiator (a request that the browser started itself).
-3. The handler also answers 403 when the `Sec-Fetch-Dest` header is `document`, `iframe` or `frame`. Record in the pull request whether Chromium sends this header on the `app` scheme.
+3. The handler also answers 403 when the `Sec-Fetch-Dest` header is `document`, `iframe`, `frame`, `object` or `embed`. Record in the pull request whether Chromium sends this header on the `app` scheme.
 4. An allowed request loses the `/runner` prefix and goes to the socket of the runner with `http.request({ socketPath })`: the method, the path, the headers and the body. The answer streams back with no buffer.
 5. Each `/runner/` answer gets `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`.
 6. When the window cancels a fetch, or the answer stream closes, the handler destroys the request to the socket.
@@ -25,12 +25,12 @@ The runner listens only on a socket that the window cannot open. The origin chec
 
 - With the fake runner, the window reads `/v1/info` and the thread list through `app://app/runner`.
 - A `POST` with a JSON body from the page to `app://app/runner/v1/threads/:thread/commands` gets a 2xx, with no CORS error in the console. The fake runner gets the body whole.
-- A sandboxed `iframe` (`sandbox="allow-scripts"`) in the window calls `fetch('app://app/runner/v1/info')`. It gets no 2xx (403 or a network error), and the fake runner logs no request.
+- A sandboxed `iframe` (`sandbox="allow-scripts"`) in the window calls `fetch('app://app/runner/v1/info')`. The Content Security Policy of issue 01 blocks an inline script in the frame, so the test runs each call of a frame in the context of that frame through the DevTools protocol. It gets no 2xx (403 or a network error), and the fake runner logs no request.
 - The same frame sends a `no-cors` `POST` to the commands path. The fake runner logs no request.
 - A markdown link in the window to `app://app/runner/v1/attachments/<id>` of an HTML attachment opens nothing when clicked. The window stays on its page, and no script of the attachment runs.
 - `location.href = 'app://app/runner/v1/attachments/<id>'` in the window leaves the window on its page.
 - A fetch of an attachment from the page carries `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`.
-- The agent HTML component fetches an HTML attachment of the fake runner and renders it through `srcdoc`. Its script reads `document.domain` and posts it up. The value is empty, and the page cannot call the bridge. The frame has no `src` attribute.
+- The agent HTML component fetches an HTML attachment of the fake runner and renders it through `srcdoc`. The script of the attachment does not run, and the console shows a refusal of the Content Security Policy. `document.domain`, read in the context of the frame through the DevTools protocol, is empty. A fetch to the bridge from that context gets no 2xx. The frame has no `src` attribute.
 - The SSE frames of the fake runner reach the window each 100ms, not in one batch at the end. The test reads the time of each frame.
 - A test aborts a fetch of the stream. The fake runner logs the closed connection within 1s.
 - `bun preflight` passes.
