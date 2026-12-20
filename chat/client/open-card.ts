@@ -1,0 +1,86 @@
+// The card that waits for the owner now (thread screens spec 5.4, issue 04):
+// an approval with no answer yet, or a question. The owner label, the cards
+// in the thread and the rows that answer a card in place all read this one
+// view model. Pure: no React, no DOM, no clock.
+import type {
+  ApprovalEvent,
+  ApprovalOption,
+  ApprovalUpdateEvent,
+  Entry,
+} from "../protocol"
+
+/** An approval that has no `approval.update` yet. */
+export type OpenApprovalCard = {
+  kind: "approval"
+  /** The id of the approval, for `approval.answer`. */
+  id: string
+  /** The `seq` of the `approval` entry. */
+  seq: number
+  /** The turn of the approval, when its entry names one. */
+  turn: string | null
+  /** The platform name of the tool, as `pr.open`. */
+  toolName: string
+  question: string
+  effect: string
+  /** The answers of the approval. Absent: Approve and Deny. */
+  options?: ApprovalOption[]
+}
+
+/**
+ * A question of the agent. The wire has no question event yet (protocol
+ * question 7.6, the drivers spec), so no stream fills it. A source that has
+ * one passes it to `ownerOf` as the open card.
+ */
+export type OpenQuestionCard = {
+  kind: "question"
+  id: string
+  /** The question, in its short form ("Answer: now, or tonight?"). */
+  question: string
+  /** The choices that the agent gave, in their order. */
+  choices: string[]
+}
+
+export type OpenCard = OpenApprovalCard | OpenQuestionCard
+
+export function isApprovalEvent(event: {
+  type: string
+}): event is ApprovalEvent {
+  return event.type === "approval"
+}
+
+export function isApprovalUpdateEvent(event: {
+  type: string
+}): event is ApprovalUpdateEvent {
+  return event.type === "approval.update"
+}
+
+/**
+ * The card that waits for the owner now, from the entries of a thread in
+ * their order, or null. An `approval` with no `approval.update` of its id is
+ * open, and the last such one wins. An update in any state closes the card,
+ * `cancelled` too: the turn ended before the owner answered.
+ */
+export function openCardOf(entries: readonly Entry[]): OpenApprovalCard | null {
+  const open = new Map<string, OpenApprovalCard>()
+  for (const entry of entries) {
+    const { event } = entry
+    if (isApprovalEvent(event)) {
+      open.delete(event.id)
+      open.set(event.id, {
+        kind: "approval",
+        id: event.id,
+        seq: entry.seq,
+        turn: entry.turn ?? null,
+        toolName: event.toolName,
+        question: event.question,
+        effect: event.effect,
+        ...(event.options === undefined ? {} : { options: event.options }),
+      })
+    } else if (isApprovalUpdateEvent(event)) {
+      open.delete(event.id)
+    }
+  }
+  let last: OpenApprovalCard | null = null
+  for (const card of open.values()) last = card
+  return last
+}
