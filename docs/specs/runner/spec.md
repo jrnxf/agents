@@ -337,7 +337,7 @@ These parts wait:
 
 | Part | It waits for |
 |---|---|
-| How the runner starts and stops as a launchd agent, and the update of the runner | [Issue 07](issues/07-launch-agent.md) and the owner's answers to its open questions |
+| How the runner starts and stops as a launchd agent, and the update of the runner | [Issue 07](issues/07-launch-agent.md), the owner's answer to its open question, and issue 08's open question 2 (the schema of a thread summary) |
 | The server of the paths of protocol section 5.11 on the Unix socket | [Issue 08](issues/08-socket-server.md) and the owner's answers to its open questions |
 | The line to the hub | The spec of the hub copy, the sign-in spec, and protocol question 7.1 |
 | The default mode of each repository, and the setting screens of the keep-awake and of "resume a cut turn". The trust step before the first thread in a new folder (section 5.3) | The screens of a thread |
@@ -349,7 +349,7 @@ These parts wait:
 | 2 | Issue 02: the store. Issue 03: the Claude driver. Issue 04: the restart rule. Issue 05: the keep-awake. The four do not depend on each other. Issues 02 and 03 wait for PR 436 |
 | 3 | Issue 06: the thread host, on issues 02, 03 and 04 |
 | 4 | [Issue 08](issues/08-socket-server.md): the server on the Unix socket, on issue 06 |
-| 5 | [Issue 07](issues/07-launch-agent.md): the runner as a launch agent, on issue 08 |
+| 5 | [Issue 07](issues/07-launch-agent.md): the runner as a launch agent, on issue 08 and its list paths |
 | Later | The line to the hub. It waits on the specs in the table above |
 
 ## 9. Done when
