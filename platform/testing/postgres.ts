@@ -1,7 +1,13 @@
 import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { existsSync, readFileSync, rmSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
@@ -16,7 +22,13 @@ import { Client } from "pg"
  *   pg_ctl start -w   0.1s    1.6s
  *   first connection  3ms     0.7s
  *   CREATE DATABASE   17ms    1.2s
+ *   DROP DATABASE     0.2s    0.2s
  *   pg_ctl stop       0.1s    0.9s
+ *
+ * The DROP row is the slowest of 40 drops, one at a time, with no load and then
+ * with 14 busy loops. Drops sent all at once took 1.3s to 1.7s (p90) at the
+ * same load, because each one forces a checkpoint. The limit of 10s is far
+ * above the one-at-a-time time on purpose: a stuck server fails with a message.
  */
 const TIMEOUT_MS = {
   initdb: 30_000,
@@ -28,6 +40,9 @@ const TIMEOUT_MS = {
   // `stop` does not wait for its drops, so this is not bound by the 5s
   // default timeout of an `afterAll` hook.
   drop: 10_000,
+  // A CREATE DATABASE waits this long behind the tasks in the queue, the drops
+  // of earlier files first. Then it fails and names the wait.
+  queue: 30_000,
   stop: 4_000,
 }
 
@@ -42,6 +57,7 @@ export const POSTGRES_START_TIMEOUT_MS =
   TIMEOUT_MS.initdb +
   TIMEOUT_MS.start +
   TIMEOUT_MS.ready +
+  TIMEOUT_MS.queue +
   2 * TIMEOUT_MS.create +
   // The stop after a failed start.
   TIMEOUT_MS.stop +
@@ -59,9 +75,14 @@ export type TestPostgres = {
   dropDatabase: (url: string) => Promise<void>
   /**
    * Drops `url` and each database from `createDatabase` that is not dropped
-   * yet. The cluster stays up for the next test file. Safe to call twice.
-   * It returns at once and does not wait for the drops: they run one at a time
-   * in the background, and the next `createDatabase` queues behind them.
+   * yet. The cluster stays up for the next test file. Safe to call twice: the
+   * second call finds nothing to drop.
+   * It returns at once and does not wait for the drops. It writes their names
+   * to a file in the cluster folder and starts them one at a time in the
+   * background. The next `createDatabase` of any module instance of this
+   * process (a file of `bun test --isolate` has its own) first runs the drops
+   * that are left, and then makes its database. A drop that never runs, for
+   * example after the last file, ends with the cluster at the end of the run.
    * Never throws: it warns about a database it cannot drop, which stays until
    * the cluster stops at the end of the run.
    */
@@ -191,6 +212,8 @@ function logTail(file: string): string {
 type Cluster = {
   createDatabase: () => Promise<string>
   dropDatabase: (url: string) => Promise<void>
+  /** Writes the names to the file of pending drops and drops them in the background. */
+  dropLater: (urls: string[]) => void
 }
 
 type Shared = {
@@ -279,19 +302,60 @@ function cleanUpSync(folder: string): void {
  */
 function serialQueue() {
   let tail: Promise<unknown> = Promise.resolve()
-  return <T>(task: () => Promise<T>): Promise<T> => {
-    const result = tail.then(task)
-    tail = result.catch(() => undefined)
-    return result
+  let length = 0
+  return {
+    run: <T>(task: () => Promise<T>): Promise<T> => {
+      length++
+      const result = tail.then(task).finally(() => {
+        length--
+      })
+      tail = result.catch(() => undefined)
+      return result
+    },
+    /** The tasks that wait or run now. */
+    length: () => length,
   }
 }
 
-/** The databases of the server at `port`. */
-function clusterAt(port: number): Cluster {
+// The names of the drops that wait. A file of the cluster folder holds them,
+// so each module instance of the process sees them: `bun test --isolate` loads
+// each test file with fresh modules, and a queue in memory is lost with them.
+// The reads and writes are synchronous, so no two of them mix in one process.
+const PENDING_FILE = "drops"
+const DATABASE_NAME = /^test_[0-9a-f]{16}$/
+
+function pendingDrops(folder: string): string[] {
+  try {
+    return readFileSync(join(folder, PENDING_FILE), "utf8")
+      .split("\n")
+      .filter((name) => DATABASE_NAME.test(name))
+  } catch {
+    return []
+  }
+}
+
+function addPendingDrops(folder: string, names: string[]): void {
+  if (names.length === 0) return
+  appendFileSync(join(folder, PENDING_FILE), `${names.join("\n")}\n`)
+}
+
+function removePendingDrop(folder: string, name: string): void {
+  const left = pendingDrops(folder).filter((n) => n !== name)
+  writeFileSync(join(folder, PENDING_FILE), left.map((n) => `${n}\n`).join(""))
+}
+
+/** The databases of the server at `port`, whose files are in `folder`. */
+function clusterAt(port: number, folder: string): Cluster {
   const adminUrl = `postgres://postgres@127.0.0.1:${port}/postgres`
-  const inLine = serialQueue()
-  const admin = (step: string, query: string, timeoutMs: number) =>
-    inLine(() => adminNow(step, query, timeoutMs))
+  const queue = serialQueue()
+  const nameOf = (url: string): string => {
+    const parsed = new URL(url)
+    const name = parsed.pathname.slice(1)
+    if (parsed.port !== String(port) || !DATABASE_NAME.test(name)) {
+      throw new Error(`${url} is not a test database of this cluster.`)
+    }
+    return name
+  }
   const adminNow = async (step: string, query: string, timeoutMs: number) => {
     const client = new Client({
       connectionString: adminUrl,
@@ -311,28 +375,78 @@ function clusterAt(port: number): Cluster {
     }
   }
 
+  // A closed pool can still hold a connection for a moment, so FORCE.
+  const dropNow = (name: string) =>
+    adminNow(
+      "DROP DATABASE",
+      `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`,
+      TIMEOUT_MS.drop,
+    )
+
+  // Runs the drops in the file one at a time. A drop that fails is warned
+  // about and leaves the file, so it does not hold up each later CREATE.
+  const runPendingDrops = async (cancelled: () => boolean) => {
+    for (const name of pendingDrops(folder)) {
+      if (cancelled()) return
+      try {
+        await dropNow(name)
+      } catch (error) {
+        console.warn(`Could not drop the test database ${name}:`, error)
+      }
+      removePendingDrop(folder, name)
+    }
+  }
+
   return {
     createDatabase: async () => {
       const name = `test_${randomBytes(8).toString("hex")}`
-      await admin(
-        "CREATE DATABASE",
-        `CREATE DATABASE ${name}`,
-        TIMEOUT_MS.create,
-      )
+      const enqueuedAt = Date.now()
+      const tasksAhead = queue.length()
+      const dropsAhead = pendingDrops(folder).length
+      let state: "waiting" | "running" | "gave-up" = "waiting"
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const gaveUp = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          state = "gave-up"
+          reject(
+            new Error(
+              `CREATE DATABASE waited ${Date.now() - enqueuedAt}ms in the queue (limit ${TIMEOUT_MS.queue}ms). The queue had ${tasksAhead} tasks and ${dropsAhead} drops of earlier test files when it started. Those drops are slow.`,
+            ),
+          )
+        }, TIMEOUT_MS.queue)
+      })
+      const created = queue.run(async () => {
+        // The drops of earlier files come first, also those of a file that
+        // another module instance of this process ran.
+        await runPendingDrops(() => state === "gave-up")
+        // The caller has failed already, so make no database that nobody drops.
+        if (state === "gave-up") return
+        state = "running"
+        clearTimeout(timer)
+        await adminNow(
+          "CREATE DATABASE",
+          `CREATE DATABASE ${name}`,
+          TIMEOUT_MS.create,
+        )
+      })
+      try {
+        await Promise.race([created, gaveUp])
+      } finally {
+        clearTimeout(timer)
+      }
       return `postgres://postgres@127.0.0.1:${port}/${name}`
     },
     dropDatabase: async (url) => {
-      const parsed = new URL(url)
-      const name = parsed.pathname.slice(1)
-      if (parsed.port !== String(port) || !/^test_[0-9a-f]{16}$/.test(name)) {
-        throw new Error(`${url} is not a test database of this cluster.`)
-      }
-      // A closed pool can still hold a connection for a moment, so FORCE.
-      await admin(
-        "DROP DATABASE",
-        `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`,
-        TIMEOUT_MS.drop,
-      )
+      const name = nameOf(url)
+      await queue.run(() => dropNow(name))
+    },
+    dropLater: (urls) => {
+      addPendingDrops(folder, urls.map(nameOf))
+      queue
+        .run(() => runPendingDrops(() => false))
+        .catch((error: unknown) => {
+          console.warn("Could not run the pending test database drops:", error)
+        })
     },
   }
 }
@@ -350,7 +464,11 @@ async function findCluster(): Promise<Shared | undefined> {
     )
     const port = Number.parseInt(raw, 10)
     if (Number.isInteger(port) && (await answers(port))) {
-      return { cluster: clusterAt(port), port, folder: join(root, name) }
+      return {
+        cluster: clusterAt(port, join(root, name)),
+        port,
+        folder: join(root, name),
+      }
     }
   }
   return undefined
@@ -431,7 +549,7 @@ async function startCluster(): Promise<Shared> {
 
     await waitUntilReady(`postgres://postgres@127.0.0.1:${port}/postgres`)
     await writeFile(join(folder, PORT_FILE), String(port))
-    return { cluster: clusterAt(port), port, folder }
+    return { cluster: clusterAt(port, folder), port, folder }
   } catch (error) {
     cleanUpSync(folder)
     throw error
@@ -447,7 +565,8 @@ let shared: Promise<Shared> | undefined
  * starts a throwaway PostgreSQL cluster, and each later call reuses it, so a
  * whole `bun test` run holds one cluster and not one for each file. The
  * cluster stops and its folder goes when the process ends, also on Ctrl-C or a
- * kill. Call `stop` in `afterAll`: it drops the databases of this file.
+ * kill. Call `stop` in `afterAll`: it queues the drops of the databases of this
+ * file and returns at once.
  */
 export async function startPostgres(): Promise<TestPostgres> {
   shared ??= findCluster().then((found) => found ?? startCluster())
@@ -476,10 +595,13 @@ export async function startPostgres(): Promise<TestPostgres> {
     createDatabase,
     dropDatabase,
     stop: async () => {
-      for (const url of made) {
-        dropDatabase(url).catch((error: unknown) => {
-          console.warn(`Could not drop the test database ${url}:`, error)
-        })
+      // Take the names first, so a second call finds nothing to queue.
+      const urls = [...made]
+      made.clear()
+      try {
+        cluster.dropLater(urls)
+      } catch (error) {
+        console.warn("Could not queue the test database drops:", error)
       }
     },
   }

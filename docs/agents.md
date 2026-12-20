@@ -376,7 +376,7 @@ A placeholder is an agent that you plan and have not written yet. The console li
 - `memoryLedger()` is a ledger in memory.
 - `memoryStore()` (from `@jrnxf/agents/tools`) is a store in memory, for a test that reads the store after a call.
 - `startSmtpServer()`, `smtpTestAuth` and `decodedMail` give a local SMTP server for a test of a mail tool.
-- `startPostgres()` gives the test file its own empty database on a throwaway PostgreSQL 17. The first call of a test run starts the cluster, and each later file reuses it. The cluster stops and its folder goes when the run ends, also on Ctrl-C or a kill. Call `stop()` in `afterAll`: it drops the databases of the file. It needs `initdb` and `pg_ctl` on `PATH`, or their folder in `PG_BIN`. Give the hook `POSTGRES_START_TIMEOUT_MS`.
+- `startPostgres()` gives the test file its own empty database on a throwaway PostgreSQL 17. The first call of a test run starts the cluster, and each later file reuses it. The cluster stops and its folder goes when the run ends, also on Ctrl-C or a kill. Call `stop()` in `afterAll`: it queues the drops of the databases of the file and returns at once. The first `createDatabase()` of the next file runs the drops that are left, and then makes its database. It needs `initdb` and `pg_ctl` on `PATH`, or their folder in `PG_BIN`. Give the hook `POSTGRES_START_TIMEOUT_MS`.
 
 The second runs a whole agent. `startTestPlatform({ postgres, agents, model })` starts the platform on a new empty database of a cluster from `startPostgres()`. The trigger code, the executor, the ledger and the store are real. Only the model is a script:
 
