@@ -2134,7 +2134,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           isContinue(run) &&
           stream.forkOf !== null &&
           stream.lastStep === null &&
-          (failure.kind === "result" ||
+          // A result with an API error status is a model API fault (an
+          // older CLI ends a 429 or 529 so): the session did resume.
+          ((failure.kind === "result" && (failure.status ?? null) === null) ||
             (failure.kind === "process" &&
               (outcome.sessionId === null ||
                 outcome.sessionId === stream.forkOf)))
@@ -3047,8 +3049,9 @@ export function createExecutor(deps: ExecutorDeps): Executor {
           resume.sessionId,
           scope.signal,
         ).catch((error: unknown) => {
-          // A stop or a limit aborts the check: that is no failure of it.
-          if (!scope.signal.aborted) {
+          // A pause or a limit aborts the check, and a stop kills its
+          // command: neither is a failure of the check.
+          if (!scope.signal.aborted && !stopRequested.has(runId)) {
             log(
               `The state check of the run ${runId} failed: ${describeError(error)}`,
             )
