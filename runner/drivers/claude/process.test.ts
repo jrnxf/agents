@@ -184,8 +184,20 @@ test("a background shell of a Claude Code that exited still runs", async () => {
     await new Promise((resolve) => child.once("exit", resolve))
     expect(await running(job)).toBe(true)
 
-    const diag = Bun.spawnSync(["sh", "-c", `echo now=$(date -u +%s.%N); echo since; grep btime /proc/stat; ls -laR ${dir}; for f in ${dir}/[0-9]*/*; do echo "$f: $(cat "$f")"; done; readlink -f /bin/sh; echo shell=$SHELL; LC_ALL=C TZ=UTC ps -o pid,ppid,pgid,stat,lstart -p ${job}; ps --version`], { env: { ...process.env } })
-    console.error("DIAG", String(diag.stdout), String(diag.stderr), JSON.stringify(record.calls.filter((c) => c.kind === "process")))
+    const diag = Bun.spawnSync(
+      [
+        "sh",
+        "-c",
+        `echo now=$(date -u +%s.%N); echo since; grep btime /proc/stat; ls -laR ${dir}; for f in ${dir}/[0-9]*/*; do echo "$f: $(cat "$f")"; done; readlink -f /bin/sh; echo shell=$SHELL; LC_ALL=C TZ=UTC ps -o pid,ppid,pgid,stat,lstart -p ${job}; ps --version`,
+      ],
+      { env: { ...process.env } },
+    )
+    console.error(
+      "DIAG",
+      String(diag.stdout),
+      String(diag.stderr),
+      JSON.stringify(record.calls.filter((c) => c.kind === "process")),
+    )
     await driver.stop("turn-1")
     expect(await running(job)).toBe(false)
   } finally {

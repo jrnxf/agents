@@ -56,10 +56,20 @@ export type SpawnedGroup = {
 }
 
 /**
- * The longest life of one shell of the Bash tool, in ms. A shell lives for
- * one Bash call. A `run_in_background` call runs up to 2 hours (the Bash
- * tool schema of the SDK), and `BASH_MAX_TIMEOUT_MS` can raise the limit
- * of a foreground call. A job of the shell starts inside that life.
+ * The margin after the start of a shell of the Bash tool in which a job of
+ * it can start, in ms. A shell lives for one Bash call. A
+ * `run_in_background` call runs up to 2 hours (the Bash tool schema of the
+ * SDK), and `BASH_MAX_TIMEOUT_MS` in the environment of the runner raises it
+ * for a foreground call. It is a margin, not a proof. It is false in three
+ * cases, and in each a job that starts later runs on after the end: a leak,
+ * never the end of another process.
+ *
+ * - A child of the shell starts the job after a delay, and its own parent
+ *   exits first (`( (sleep 3h; cmd &) & )`).
+ * - At a restart after a crash, no Claude Code enforces the Bash timeout,
+ *   so the shell can live longer.
+ * - `BASH_MAX_TIMEOUT_MS` is set in the settings files of Claude Code,
+ *   which the runner does not read.
  */
 export function shellLifeMs(
   env: Record<string, string | undefined> = process.env,
@@ -254,19 +264,30 @@ export function spawnInGroup(
 }
 
 /**
- * Removes each record whose Claude Code process no longer runs. The runner
- * calls it at start, after the restart rule ended what the records name.
+ * Removes each record whose Claude Code process no longer runs, or that is
+ * from before the last boot: a process that has the id now is not its own.
+ * The runner calls it at start, after the restart rule ended what the
+ * records name.
  */
-export function sweepShellRecords(records: string) {
+export async function sweepShellRecords(records: string) {
   if (!trustRecords(records)) return
+  const booted = await bootedAt().catch(() => null)
   for (const name of readdirSync(records)) {
     if (!/^\d+$/.test(name)) continue
+    const folder = join(records, name)
+    if (
+      booted !== null &&
+      (statSync(folder, { throwIfNoEntry: false })?.mtimeMs ?? booted) < booted
+    ) {
+      rmSync(folder, { recursive: true, force: true })
+      continue
+    }
     try {
       process.kill(Number(name), 0)
     } catch (error) {
       // EPERM: a process of another user has the id now. It still runs.
       if ((error as NodeJS.ErrnoException).code === "ESRCH") {
-        rmSync(join(records, name), { recursive: true, force: true })
+        rmSync(folder, { recursive: true, force: true })
       }
     }
   }
@@ -515,7 +536,17 @@ export async function endProcessGroup(
     life: shellLifeMs(),
   }
   const diagRows = await processTable()
-  if (process.env["CI"]) console.error("DIAG2", JSON.stringify({ pgid, bounds, shells, now: Date.now(), rows: diagRows.filter((r) => r.startedAt >= since - 5_000) }))
+  if (process.env["CI"])
+    console.error(
+      "DIAG2",
+      JSON.stringify({
+        pgid,
+        bounds,
+        shells,
+        now: Date.now(),
+        rows: diagRows.filter((r) => r.startedAt >= since - 5_000),
+      }),
+    )
   let left = members(pgid, shells, bounds, diagRows)
   while (true) {
     for (const pid of left) {

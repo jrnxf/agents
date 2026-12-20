@@ -9,6 +9,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -158,4 +159,51 @@ test("a reused shell id kills an owner process in the same turn", async () => {
     ),
   ).toBe(true)
   expect(runs(leader)).toBe(true)
+}, 15_000)
+
+/** A start time as the shell script writes it: `ps -o lstart=` in UTC. */
+function lstart(ms: number): string {
+  return new Date(ms)
+    .toUTCString()
+    .replace(/^(\w+), (\d+) (\w+) (\d+) ([\d:]+) GMT$/, "$1 $3 $2 $5 $4")
+}
+
+// Bug risk: a recorded shell id that no process holds counted with no upper
+// bound, or from the start of the agent in place of the start of the shell.
+// At a restart, with no known end of the agent, a shell record then killed
+// each owner group whose leader exited and whose id matched the record.
+test("an old shell record kills an owner group at a restart", async () => {
+  const folder = records()
+  // The boot rule would keep the member by itself on a host that booted in
+  // the last hours, so the test sets the boot far back.
+  const processes = { ...makeSystemProcesses(folder), bootedAt: async () => 0 }
+  const { group, member } = await orphanGroup()
+
+  // The kept agent exited: its id runs no process.
+  const gone = spawn("/bin/sh", ["-c", "true"], { stdio: "ignore" })
+  await new Promise((resolve) => gone.once("exit", resolve))
+  const agent = gone.pid
+  if (agent === undefined) throw new Error("The agent did not start.")
+  expect(await processes.startedAt(agent)).toBeNull()
+
+  // A shell of that agent had the id of the owner group 3 hours ago, past
+  // its longest life of 2 hours.
+  const threeHoursAgo = second(Date.now() - 3 * 3_600_000)
+  const at = join(folder, String(agent))
+  mkdirSync(at, { mode: 0o700 })
+  writeFileSync(join(at, String(group)), `${lstart(threeHoursAgo)}\n`)
+  expect(parseStart(lstart(threeHoursAgo))).toBe(threeHoursAgo)
+
+  await endIfSame(processes, { group: agent, startedAt: threeHoursAgo })
+  expect(runs(member)).toBe(true)
+
+  // An agent from 30 minutes ago, whose shell had the id 1 hour after the
+  // owner group started. That shell cannot have started the group, so the
+  // span of the shell starts at the shell, not at the agent.
+  const halfHourAgo = second(Date.now() - 1_800_000)
+  const hourLater = second(Date.now() + 3_600_000)
+  mkdirSync(at, { recursive: true, mode: 0o700 })
+  writeFileSync(join(at, String(group)), `${lstart(hourLater)}\n`)
+  await endIfSame(processes, { group: agent, startedAt: halfHourAgo })
+  expect(runs(member)).toBe(true)
 }, 15_000)

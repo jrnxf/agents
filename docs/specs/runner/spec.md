@@ -208,7 +208,10 @@ The span of a shell group starts at the start time in the record of the shell. I
 
 - The shell runs (the same start time): now.
 - Another process has the id (another start time): the start of that process. The group was empty when the kernel gave out the id, so no process of the shell is in it.
-- No process has the id: the start of the shell plus its longest life, and no later than the end of the turn when the runner knows it. A shell lives for one Bash call: up to 2 hours for a `run_in_background` call (the Bash tool schema of the SDK), or longer when `BASH_MAX_TIMEOUT_MS` raises the limit of a foreground call.
+- No process has the id: the start of the shell plus a margin, and no later than the end of the turn when the runner knows it. A shell lives for one Bash call: up to 2 hours for a `run_in_background` call (the Bash tool schema of the SDK), or longer when `BASH_MAX_TIMEOUT_MS` in the environment of the runner raises the limit of a foreground call. So the margin is 2 hours, or that limit. It is a margin, not a proof. It is false in three cases, and in each a job that starts later runs on after the end: a leak, never the end of another process.
+  - A child of the shell starts the job after a delay, and its own parent exits first.
+  - At a restart after a crash, no Claude Code enforces the Bash timeout, so the shell can live longer.
+  - `BASH_MAX_TIMEOUT_MS` is set in the settings files of Claude Code, which the runner does not read.
 
 The same end runs at the end of each turn, at a stop and at a delete. macOS reuses a process id, so the id alone can name a process of the owner. So a resume never runs a second agent on the session of a first one. Each write of a `result` clears the process group of that turn from the `driver` table.
 
