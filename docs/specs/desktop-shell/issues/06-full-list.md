@@ -29,7 +29,7 @@ The full list is where the owner reads what each thread did and what it waits fo
 - With `prefers-reduced-motion: reduce`, the list changes in one frame.
 - A screenshot at 1512 × 945 in light and in dark matches the full list of the owner's mocks with the fake source of the thread screens.
 - The count line shows on the title line in the full list, and not in the thin sidebar. With no working thread, it shows no "0 working".
-- A failed fixture thread with entries past its seen mark, and no stream, shows "The run failed" with "Ask to fix" in part 3.
+- A failed fixture thread with entries past its seen mark, and no stream, shows "The run failed" with "Ask to fix" in part 3. The fixture sets the state `failed`, which the real runner does not set yet (spec section 5.24).
 - `bun preflight` passes.
 
 ## Tests

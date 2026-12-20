@@ -9,10 +9,11 @@ Wave 6. Spec: [the desktop shell](../spec.md), sections 5.5 and 5.6. Runner: [se
 3. Prove that an `SMAppService` plist can name the program outside the bundle. If it cannot, name the other way in the pull request and stop. One other way is a plist in `~/Library/LaunchAgents`, loaded with `launchctl bootstrap`.
 4. Prove that a runner made with `bun build --compile` runs under the agent. If it does not, name the other way in the pull request and stop.
 5. At first start, the shell calls `app.setLoginItemSettings({ openAtLogin: true, type: 'agentService', serviceName })`.
-6. It reads the status with `app.getLoginItemSettings({ type: 'agentService', serviceName })`, with the same `serviceName`. Without these options, the call reads the app, not the runner. The status `requires-approval` becomes the 503 reason `requires-approval` of the bridge (issue 03).
-7. `startRunner()` of the preload calls `launchctl kickstart` on the agent.
-8. `openLoginItems()` of the preload opens `x-apple.systempreferences:com.apple.LoginItems-Settings.extension`.
-9. When a new app carries a newer runner than the installed one, the shell copies it in and restarts the agent. The restart rule of the runner then runs (runner spec section 5.5).
+6. The shell keeps the last `serviceName` that it registered in its own file. Before it registers, it removes the login item of an old `serviceName`, if the constant changed: `app.setLoginItemSettings({ openAtLogin: false, type: 'agentService', serviceName: old })`. So a rename of the placeholder leaves no stale entry in Login Items (spec section 5.19).
+7. It reads the status with `app.getLoginItemSettings({ type: 'agentService', serviceName })`, with the same `serviceName`. Without these options, the call reads the app, not the runner. The status `requires-approval` becomes the 503 reason `requires-approval` of the bridge (issue 03).
+8. `startRunner()` of the preload calls `launchctl kickstart` on the agent.
+9. `openLoginItems()` of the preload opens `x-apple.systempreferences:com.apple.LoginItems-Settings.extension`.
+10. When a new app carries a newer runner than the installed one, the shell copies it in and restarts the agent. The restart rule of the runner then runs (runner spec section 5.5).
 
 ## Why
 
@@ -24,6 +25,7 @@ The owner decided that the runner starts at login (runner spec section 6, item 2
 - After the first start, the runner binary is in the folder of the runner, and no path of the agent points inside the bundle.
 - With the agent stopped, "Start the runner" starts it, and the window shows the threads within 10s.
 - With the status `requires-approval`, the banner shows, and "Open Login Items" opens Login Items in System Settings. Record the macOS version in the pull request.
+- A package with another `serviceName` removes the login item of the old one: `getLoginItemSettings` with the old name gives `not-registered`.
 - A package with a newer runner binary replaces the installed one and restarts the agent once. A package with the same runner restarts nothing.
 - `bun preflight` passes.
 

@@ -11,7 +11,7 @@ The shell owns these screens. The thread screens own the mode pick inside a thre
 3. This Mac: the keep-awake (Off, On power only, Also on battery) and "Resume a cut turn after a restart". The repository page of the Repositories screen: the override of "resume a cut turn". The browser build hides this group.
 4. The runner group reads and writes through one port in the shared core, `RunnerSettings`, with a fake. The owner answered that these settings live on the runner, behind a settings path. That path is a gap that the protocol spec must close (spec section 5.24). With the real runner, the switches are off and read "Needs a newer runner" until the path exists.
 5. The repository page: "New threads run on" (Use the default, This Mac, Host), a setting of the shared core for each repository. It overrides "Where a new thread runs" for that repository. The new thread page reads it for the default of the place chip.
-6. The repository page: the default mode, a setting of the shared core, stored by the app. `thread.create` requires a mode, so the app always sends one by name. "The default of the provider" sends the default mode of the provider. The list of modes of a driver is a gap. Until it exists, the pick reads the fixed provider list of the thread screens (its issue 06, in `chat/client`).
+6. The repository page: the default mode, a setting of the shared core, stored by the app. `thread.create` requires a mode, so the app always sends one by name. "The default of the provider" sends the default mode of the provider. The list of modes of a driver is a gap. Until it exists, the pick reads the fixed provider list of the thread screens (its issue 02, in `chat/client`).
 7. Notifications: the two Mac switches of section 5.14, kept locally in the window. Their defaults are the owner's answer: "needs you" on, a turn end only in the background. The phone and mail switches reuse the setting of today.
 8. Approvals: "Ask before a push or a pull request", as today, with the line "For runs on the host."
 9. Shortcut: off, with a key picker. The window calls `setShortcut(key)` of the preload, and the main process registers the key with `globalShortcut`. The key shows the window on a new thread, through `onGo`. When the register call gives `false`, the line "This key is in use by another app." shows under the picker, and the setting stays off.
@@ -41,4 +41,4 @@ The runner spec gives the screens of the keep-awake, "resume a cut turn" and the
 
 ## Dependencies
 
-Issues 09, 11 and 12 (`onGo`). The thread screens issue 06, for the fixed provider list of modes. The global shortcut is built here, not in issue 01.
+Issues 09, 11 and 12 (`onGo`). The thread screens issue 02, for the fixed provider list of modes. The global shortcut is built here, not in issue 01.

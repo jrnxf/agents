@@ -7,7 +7,7 @@ Wave 5. Spec: [the desktop shell](../spec.md), sections 5.11 and 5.15.
 1. ⌘K and the search row of issue 05 open the palette (Base UI). It replaces the command menu of today.
 2. Three groups: "Go to", then threads, then agents. "Go to", in this order: Full list of threads, Needs you, Agents, New thread, Machines, Usage, Repositories, Settings, Runs, Known issues, Schedule, Tickets, Archived threads.
 3. The palette shows 12 rows at most, and its list scrolls past that.
-4. The search runs in the shared core over the summaries: title, repository, branch, agent. No request.
+4. The search runs in the shared core over the summaries: title, repository, branch, provider, model. No request.
 5. ↑ and ↓ move, Enter opens, Esc closes.
 6. The items of "Go to" and their keys read the key table of issue 11. Until that lands, they read a table in this issue that issue 11 then takes over.
 7. "Archived threads" opens the Archived view of issue 11. Until that lands, the entry is hidden.

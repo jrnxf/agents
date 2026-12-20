@@ -10,7 +10,7 @@ Wave 4. Spec: [the desktop shell](../spec.md), sections 5.4, 5.7, 5.15 and 5.20.
 4. The search row with `⌘K`, and the "New thread" icon button.
 5. The "Needs you" row with its count badge. The filter itself is issue 07.
 6. The groups by repository: the mark, the name, the count, and a fold. The fold state is local and kept per device.
-7. The thin row: line 1 with the place ("Mac" or "Host"), the agent or branch, and the status of section 5.9. Line 2 with the title and the child count. The selected row has the `--sidebar-accent` background and a title of weight 500.
+7. The thin row: line 1 with the place ("Mac" or "Host"), the provider and model, and the status of section 5.9. Line 2 with the title and the child count. The selected row has the `--sidebar-accent` background and a title of weight 500.
 8. The foot: the "Workspace" row. Issue 09 puts the quota at its right, in the same row.
 9. The Graphite tokens of section 5.20 on `:root`, `--sidebar-accent` among them, with the dark values under the class `dark` that `web/src/lib/theme.ts` toggles today.
 10. Skeleton rows in the shape of thin rows while the list loads. No "Loading..." text.
