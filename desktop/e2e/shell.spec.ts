@@ -162,16 +162,25 @@ test("the window navigates away from the app origin", async () => {
   await page.evaluate(() => {
     location.href = "https://example.com/"
   })
-  await logged("sent a link to the browser: https://example.com/")
+  await expect.poll(async () => (await sentLinks()).length).toBe(1)
   expect(await origin()).toBe("app://app")
 
-  await page.evaluate(() => window.open("https://example.com/new"))
-  await logged("sent a link to the browser: https://example.com/new")
+  await page.evaluate(() => window.open("https://example.com/new?token=t"))
+  await expect.poll(async () => (await sentLinks()).length).toBe(2)
   expect(app.windows()).toHaveLength(1)
   expect(await sentLinks()).toEqual([
     "https://example.com/",
-    "https://example.com/new",
+    "https://example.com/new?token=t",
   ])
+  // The log names the scheme and the host only: a path or a query can hold
+  // a token.
+  const sent = logs.filter((line) => line.includes("sent a link"))
+  expect(sent).toHaveLength(2)
+  for (const line of sent) {
+    expect(line).toContain("sent a link to the browser: https://example.com")
+    expect(line).not.toContain("/new")
+    expect(line).not.toContain("token")
+  }
 })
 
 test("a link with a file: scheme opens in another app", async () => {
@@ -216,7 +225,7 @@ test("a permission other than the clipboard write of the app is refused", async 
   // On macOS, Chromium waits on the microphone permission of the system
   // before it asks the handler, and the call never settles. A check must not
   // raise that prompt on a Mac, so the media call runs on Linux (CI) only.
-  if (process.platform !== "darwin") {
+  if (process.platform === "linux") {
     const media = await page.evaluate(() =>
       Promise.race([
         navigator.mediaDevices.getUserMedia({ audio: true }).then(
@@ -237,80 +246,45 @@ test("a permission other than the clipboard write of the app is refused", async 
   }))
   expect(others).toEqual({ read: "NotAllowedError", notifications: "denied" })
 
-  // The clipboard of the machine: keep a copy in the main process, and put
-  // it back after. The copy is written back once first, so a copy that does
-  // not write stops the test before the clipboard changes. An empty
-  // clipboard (as on CI) gives an item with no types, which no ClipboardItem
-  // takes: it is kept as an empty list, and put back with clear().
-  await app.evaluate(async ({ clipboard, ClipboardItem }) => {
-    const items = (await clipboard.read()).filter(
-      (item) => item.types.length > 0,
-    )
-    const kept = await Promise.all(
-      items.map(
-        async (item) =>
-          new ClipboardItem(
-            Object.fromEntries(
-              await Promise.all(
-                item.types.map(async (type) => [
-                  type,
-                  await item.getType(type),
-                ]),
-              ),
-            ),
-          ),
-      ),
-    )
-    if (kept.length > 0) await clipboard.write(kept)
-    Object.assign(globalThis, { keptClipboard: kept })
-  })
+  // The write checks change the clipboard of the machine, so they run on
+  // Linux (CI) only, as the media call does. A Mac run never touches the
+  // clipboard of the owner.
+  if (process.platform !== "linux") return
   const clipboardText = () =>
     app.evaluate(({ clipboard }) => clipboard.readText())
-  try {
-    await app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0]?.webContents.focus(),
-    )
-    const write = await page.evaluate(() =>
-      navigator.clipboard.writeText("x").then(
-        () => "written",
-        (error: Error) => error.name,
-      ),
-    )
-    expect(write).toBe("written")
-    expect(await clipboardText()).toBe("x")
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.webContents.focus(),
+  )
+  const write = await page.evaluate(() =>
+    navigator.clipboard.writeText("x").then(
+      () => "written",
+      (error: Error) => error.name,
+    ),
+  )
+  expect(write).toBe("written")
+  expect(await clipboardText()).toBe("x")
 
-    // The same call in a sandboxed srcdoc frame, as agent HTML renders. The
-    // policy blocks a script in the frame, so the call runs in the frame
-    // through the DevTools protocol.
-    await page.evaluate(() => {
-      const frame = document.createElement("iframe")
-      frame.setAttribute("sandbox", "")
-      frame.srcdoc = "<p>agent html</p>"
-      document.body.append(frame)
-    })
-    await expect.poll(() => page.frames().length).toBe(2)
-    const frame = page.frames()[1]
-    // The frame loads under `frame-src 'none'`.
-    await expect
-      .poll(() => frame?.locator("p").textContent())
-      .toBe("agent html")
-    const framed = await frame?.evaluate(() =>
-      navigator.clipboard.writeText("y").then(
-        () => "written",
-        (error: Error) => error.name,
-      ),
-    )
-    expect(framed).not.toBe("written")
-    expect(await clipboardText()).toBe("x")
-  } finally {
-    await app.evaluate(({ clipboard }) => {
-      const { keptClipboard } = globalThis as unknown as {
-        keptClipboard: Parameters<typeof clipboard.write>[0]
-      }
-      if (keptClipboard.length === 0) return clipboard.clear()
-      return clipboard.write(keptClipboard)
-    })
-  }
+  // The same call in a sandboxed srcdoc frame, as agent HTML renders. The
+  // policy blocks a script in the frame, so the call runs in the frame
+  // through the DevTools protocol.
+  await page.evaluate(() => {
+    const frame = document.createElement("iframe")
+    frame.setAttribute("sandbox", "")
+    frame.srcdoc = "<p>agent html</p>"
+    document.body.append(frame)
+  })
+  await expect.poll(() => page.frames().length).toBe(2)
+  const frame = page.frames()[1]
+  // The frame loads under `frame-src 'none'`.
+  await expect.poll(() => frame?.locator("p").textContent()).toBe("agent html")
+  const framed = await frame?.evaluate(() =>
+    navigator.clipboard.writeText("y").then(
+      () => "written",
+      (error: Error) => error.name,
+    ),
+  )
+  expect(framed).not.toBe("written")
+  expect(await clipboardText()).toBe("x")
 })
 
 test("an injected inline script runs in the app", async () => {
