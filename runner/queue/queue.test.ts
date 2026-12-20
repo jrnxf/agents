@@ -1,56 +1,15 @@
 import { REFUSAL } from "@jrnxf/agents/chat/protocol"
-// One test file for both versions of the queue (runner issue 01). No test
-// waits on real time: each one waits on a state, and the one test that reads
-// the clock sets a test clock.
-import { afterEach, describe, expect, test } from "bun:test"
-import { ManagedRuntime } from "effect"
-import { TestClock } from "effect/testing"
+// The tests of the queue of a thread (runner issue 01). No test waits on
+// real time: each one waits on a state, and the one test that reads the clock
+// sets a test clock.
+import { describe, expect, test } from "bun:test"
 
-import { makeQueue as makeEffectQueue } from "./effect/queue"
-import { makeQueue as makePlainQueue } from "./plain/queue"
+import { makeQueue } from "./queue"
 import { QUEUE_REFUSAL } from "./types"
 
 import type { Draft, SendHow } from "@jrnxf/agents/chat/protocol"
 
-import type { Driver, QueueCommand, ThreadQueue } from "./types"
-
-type Opened = {
-  queue: ThreadQueue
-  /** Set the clock of the runner. */
-  setTime(ms: number): Promise<void>
-  close(): Promise<void>
-}
-
-const versions: [string, (driver: Driver) => Promise<Opened>][] = [
-  [
-    "plain",
-    async (driver) => {
-      let time = 0
-      return {
-        queue: makePlainQueue({ driver, now: () => time }),
-        setTime: async (ms) => {
-          time = ms
-        },
-        close: async () => {},
-      }
-    },
-  ],
-  [
-    "effect",
-    async (driver) => {
-      const runtime = ManagedRuntime.make(TestClock.layer())
-      const queue = await runtime.runPromise(makeEffectQueue(driver))
-      return {
-        queue: {
-          take: (command) => runtime.runPromise(queue.take(command)),
-          ended: (turn) => runtime.runPromise(queue.ended(turn)),
-        },
-        setTime: (ms) => runtime.runPromise(TestClock.setTime(ms)),
-        close: () => runtime.dispose(),
-      }
-    },
-  ],
-]
+import type { Driver, QueueCommand } from "./types"
 
 type Call = { kind: "start" | "steer" | "stop"; turn: string; text?: string }
 
@@ -110,21 +69,23 @@ function remove(queued: string): QueueCommand {
   return { id: crypto.randomUUID(), thread, type: "queue.remove", queued }
 }
 
-describe.each(versions)("the %s queue", (_name, open) => {
-  const opened: Opened[] = []
-  afterEach(async () => {
-    await Promise.all(opened.splice(0).map((o) => o.close()))
-  })
-
-  async function setup() {
+describe("the queue of a thread", () => {
+  function setup() {
     const fake = fakeDriver()
-    const o = await open(fake.driver)
-    opened.push(o)
-    return { ...fake, ...o }
+    let time = 0
+    const queue = makeQueue({ driver: fake.driver, now: () => time })
+    return {
+      ...fake,
+      queue,
+      /** Set the clock of the runner. */
+      setTime(ms: number) {
+        time = ms
+      },
+    }
   }
 
   test("a message sent while a turn runs is lost when the turn ends", async () => {
-    const { queue, started } = await setup()
+    const { queue, started } = setup()
     const first = await queue.take(send("fix the test"))
     const turn = first.state.turn ?? ""
     const later = send("then run lint")
@@ -143,7 +104,7 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("two messages queued during a turn start in the wrong order", async () => {
-    const { queue, started, hold } = await setup()
+    const { queue, started, hold } = setup()
     // The first turn is slow to start, and two more messages come meanwhile.
     const release = hold()
     const first = queue.take(send("one"))
@@ -161,7 +122,7 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("a cancel of a turn that ended cancels the next one", async () => {
-    const { queue, calls } = await setup()
+    const { queue, calls } = setup()
     const first = await queue.take(send("one"))
     const old = first.state.turn ?? ""
     await queue.take(send("two"))
@@ -178,7 +139,7 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("a retried send starts a second turn", async () => {
-    const { queue, started } = await setup()
+    const { queue, started } = setup()
     const command = send("fix the test")
     const first = await queue.take(command)
     const again = await queue.take(command)
@@ -199,7 +160,7 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("a steered message waits for the end of the turn", async () => {
-    const { queue, calls } = await setup()
+    const { queue, calls } = setup()
     const first = await queue.take(send("one"))
     const turn = first.state.turn ?? ""
 
@@ -215,7 +176,7 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("the late end of an interrupted turn ends the turn that replaced it", async () => {
-    const { queue, calls } = await setup()
+    const { queue, calls } = setup()
     const first = await queue.take(send("one"))
     const old = first.state.turn ?? ""
 
@@ -236,7 +197,7 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("a removed queued message still starts a turn", async () => {
-    const { queue, started } = await setup()
+    const { queue, started } = setup()
     const first = await queue.take(send("one"))
     const later = send("two")
     await queue.take(later)
@@ -255,7 +216,7 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("a cancelled turn leaves the queue stuck", async () => {
-    const { queue, started } = await setup()
+    const { queue, started } = setup()
     const first = await queue.take(send("one"))
     await queue.take(send("two"))
 
@@ -267,7 +228,7 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("a driver that fails once blocks every later command", async () => {
-    const { queue, failNextStart, started } = await setup()
+    const { queue, failNextStart, started } = setup()
     failNextStart()
     const failed = queue.take(send("one"))
     const after = queue.take(send("two"))
@@ -281,7 +242,7 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("a command that fails halfway leaves a gap in the log", async () => {
-    const { queue, failNextStart } = await setup()
+    const { queue, failNextStart } = setup()
     const first = await queue.take(send("one"))
     // The driver stops the turn, then fails to start the new one.
     failNextStart()
@@ -298,8 +259,8 @@ describe.each(versions)("the %s queue", (_name, open) => {
   })
 
   test("an entry has the time of the runner clock", async () => {
-    const { queue, setTime } = await setup()
-    await setTime(1_700_000_000_000)
+    const { queue, setTime } = setup()
+    setTime(1_700_000_000_000)
 
     const taken = await queue.take(send("one"))
 

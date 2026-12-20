@@ -1,4 +1,4 @@
-// The queue of one thread, in plain TypeScript. See ../types.ts.
+// The queue of one thread. See ./types.ts.
 import {
   decide,
   type Draft,
@@ -17,7 +17,7 @@ import {
   type Step,
   type Taken,
   type ThreadQueue,
-} from "../types"
+} from "./types"
 
 /** A message that waits for its turn, with the command that sent it. */
 type Waiting = { command: string; draft: Draft }

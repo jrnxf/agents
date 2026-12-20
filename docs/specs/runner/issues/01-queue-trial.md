@@ -1,5 +1,7 @@
 # The queue trial: plain and Effect
 
+Status: done in PR 429. The owner picked plain TypeScript, so the Effect version was removed before the merge. The queue is in `runner/queue/`.
+
 Wave 1 of the runner. Spec: [the runner](../spec.md). Protocol: [thread protocol](../../thread-protocol/spec.md), sections 4 and 5.5.
 
 ## What
@@ -8,7 +10,7 @@ Wave 1 of the runner. Spec: [the runner](../spec.md). Protocol: [thread protocol
 2. Its behavior:
    - `message.send` while no turn runs starts a turn. While a turn runs, `auto` puts it in the queue, `steer` sends it into the turn, and `interrupt` cuts the turn and starts a new one with it.
    - At the end of a turn, the next queued message starts the next turn.
-   - `queue.remove` takes a queued message out. `turn.cancel` ends the turn that it names.
+   - `queue.remove` takes a queued message out. `turn.cancel` ends the turn that it names, and the next queued message starts (spec, "A cancel and the queue").
    - The same command id again gives the first receipt and no second effect.
    - A turn talks to a driver through one small interface. The tests use a fake driver.
 3. Write it two times, in two folders: plain TypeScript, and Effect 4. Both pass the same test file, which imports the module through one interface.

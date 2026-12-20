@@ -1,5 +1,4 @@
-// The queue of one thread: the one interface that both versions build
-// (runner issue 01). It takes the commands of a thread one at a time, in the
+// The queue of one thread (runner issue 01). It takes the commands of a thread one at a time, in the
 // order in which they came (thread protocol rule 2), and gives back a receipt
 // for each one, with the entries and the state that the command made.
 //
@@ -71,6 +70,8 @@ export type ThreadQueue = {
   /**
    * The driver says that a turn ended. The next queued message starts the
    * next turn. The end of a turn that the queue cut already does nothing.
+   * An accepted `turn.cancel` also starts the next queued message: a cancel
+   * stops the turn only (runner spec, "A cancel and the queue").
    */
   ended(turn: string): Promise<Step>
 }
