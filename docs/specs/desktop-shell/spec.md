@@ -144,6 +144,7 @@ The terms of the protocol spec (section 3) and the runner spec (section 3) hold.
 | `setNeedsYou({ count, threads })` | Sets the count and the threads that need you (at most 5). The main process draws the Dock badge, the Dock menu and the menu bar item from it | 12. Issues 11 and 16 read it |
 | `onGo(callback)` | The main process tells the window to open a path: from an alert, the Dock menu, the menu bar item, a link or the global shortcut | 12. Issues 10, 11, 13 and 16 send it |
 | `onMenu(callback)` | The main process sends a menu command that the web UI does | 11 |
+| `chooseFolder()` | Opens the native folder dialog (`dialog.showOpenDialog` with `openDirectory`) on the window, and gives the picked path, or nothing on cancel. "Choose a folder" of the new thread page reads it ([thread screens](../thread-screens/spec.md) section 5.13) | 01. The thread screens issue 06 reads it |
 | `startRunner()` | Calls `start()` of runner issue 07 | 03 adds the call. 15 makes it start the agent |
 | `stopRunner()` | Calls `stop()` of runner issue 07 | 15 |
 | `removeRunner()` | Calls `uninstall()` of runner issue 07 | 15 |
@@ -261,7 +262,7 @@ The thin sidebar is 232px wide. From top to bottom:
 A thin row has two lines:
 
 - Line 1: the place icon and its name ("Mac" or "Host"), the provider and model, then at its right the status of section 5.9.
-- Line 2: the title, and a child count with a fork icon when the thread has child threads.
+- Line 2: the title, and a child count with a fork icon when the thread has child threads. A summary with no title shows "New thread", by the rule of [thread screens](../thread-screens/spec.md) section 5.2.
 
 The place name: a row says "Mac", as in the owner's mocks, for its width. Each other place (Settings, Machines, the place chip) says "This Mac".
 
@@ -564,7 +565,7 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | The list of rows | `GET /v1/threads` and `GET /v1/threads/events` of each source (wire). On the runner, both wait for the schema of a thread summary (runner issue 08, open question 2). In the browser build: `GET /api/threads/sidebar` and `GET /api/threads` of the host (host API), until the hub copy exists |
 | Grouping by repository | The place in the summary (wire) |
 | Thin row line 1: place, agent, status | The runner and the place, the provider and model, the state name, the time of the last entry (wire). "Question 4m": gap |
-| Thin row line 2: title, child count | The title, and the count of summaries whose parent is this thread (wire) |
+| Thin row line 2: title, child count | The title ("New thread" when it is empty, thread screens section 5.2), and the count of summaries whose parent is this thread (wire) |
 | Archived and ended threads leave the list | The archived mark and the state name `ended` (wire) |
 | Count line of the full list: open, new, need you, working | Open: not archived and not `ended`. Need you: the needs-you count. Working: the state name `running`. New: the last `seq` against the seen mark (gap: the summary has no seen mark) |
 | Part 1: label | The state name, through the table of section 5.9 (wire). The state `failed` of a runner thread: gap. Its age: the time the state began (gap). Fallback: the time of the last entry. "Fixing", "Ready", "Merged", "Denied": gap |
@@ -686,8 +687,8 @@ Five issues of the thread screens sit in these waves. Its issues 01 (the fake so
 |---|---|
 | 1 | 01. The thread screens issues 01 and 04 run beside it |
 | 2 | 02, 04. The thread screens issue 02 runs beside them |
-| 3 | 12. The thread screens issues 05 and 06 run beside it |
-| 4 | 05 |
+| 3 | 12. The thread screens issue 05 runs beside it |
+| 4 | 05. The thread screens issue 06 runs beside it |
 | 5 | 03, 06, 08, 14 |
 | 6 | 07, 09, 11, 13, 15 |
 | 7 | 10 |
