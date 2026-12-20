@@ -1,6 +1,6 @@
 # The phone thread screen
 
-Wave 4. Spec: [the screens of a thread](../spec.md), section 5.12.
+Wave 4. Spec: [the screens of a thread](../spec.md), section 5.12. This issue is input to the later spec of the phone app (decision 0014, item 1).
 
 ## What
 
@@ -8,7 +8,7 @@ Wave 4. Spec: [the screens of a thread](../spec.md), section 5.12.
 2. The conversation of issue 01, opened at its end. A finished turn folds into "Worked 3m 40s · 9 steps". A running turn shows its live step. Cards answer in place, as in issue 03.
 3. The composer: a one-line field, the plus button and the send button. The plus button opens a sheet with the attachment, the mode and the model of issue 02.
 4. The more menu opens a sheet with the pull requests and the details of the thread panel of issue 05.
-5. The new thread screen: back, "New thread", where it runs, the repository chips, and the composer with "What should the agent do?". The phone lists a folder that is not trusted with "Trust it on the Mac first", and does not start a thread there (question 7.4).
+5. The new thread screen: back, "New thread", where it runs, the repository chips, and the composer with "What should the agent do?". It uses the chips, the lists and the `thread.create` draft of issue 06. The phone lists a folder that the owner has not trusted with "Trust it on the Mac first", and does not start a thread there (question 7.4, settled on 2026-12-20).
 6. The scroll position and the draft of each thread stay when the owner goes back and opens it again (decision 0013).
 
 ## Why
@@ -28,4 +28,4 @@ The thread screen is the same conversation at phone width, with the panel in a s
 
 ## Dependencies
 
-Issues 01, 02 and 03. Issue 05 for the more menu.
+Issues 01, 02, 03 and 06. Issue 05 for the more menu.

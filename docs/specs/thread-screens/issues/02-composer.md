@@ -9,9 +9,9 @@ Wave 2. Spec: [the screens of a thread](../spec.md), sections 5.6 and 5.14.
 3. While a turn runs, the composer follows `can.send`: the queue (`queue`), steer (`steer`), and "Send now" (`interrupt`). The queue list sits above the field, each message with a remove button that sends `queue.remove`.
 4. The stop button replaces send while the field is empty. It sends `turn.cancel` with the id of the turn.
 5. The plus button shows only when `can.attachments` is set. It checks the kinds and the size limit, and it sends the file with `POST /v1/attachments`.
-6. The mode pick and the model pick read the `options` of the `session` frame and send `option.set`. Each shows the new value only when `thread.update` comes. Until the runner names the option ids (section 5.14), read them from one constant in `chat/client/` and say so in the pull request.
+6. The mode pick and the model pick read the `options` of the `session` frame and send `option.set`. Each pick shows the `value` of its option in the latest `session` frame, so a change shows only when the stream gives it back. Do not read `thread.update` for the picks: it has no effort. Until the runner names the option ids (section 5.14), read them from one constant in `chat/client/` and say so in the pull request.
 7. The draft stays when the owner leaves the thread and comes back.
-8. A refused command shows its reason under the message, with a retry.
+8. A refused command shows its reason under the message, with a retry. A retry sends a new command with a new id, because the same id gets the same refusal again (protocol rule 6).
 
 ## Why
 
@@ -26,8 +26,9 @@ The composer is how the owner acts on a thread. Each action is a command of the 
 
 ## Tests
 
-1. "a message sent while the turn runs is lost" (a browser test: send, queue, remove, cancel; score it in the pull request)
+1. "a message sent while the turn runs is lost" (a browser test: send, queue, remove, cancel. Score it in the pull request)
 2. "the mode pick shows the new mode before the runner took it" (a unit test of the pick state)
+3. "a retry of a refused message is refused again" (a unit test: the retry has a new command id)
 
 ## Dependencies
 
