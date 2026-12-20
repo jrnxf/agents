@@ -47,7 +47,10 @@ The spec is a success when all of these are true:
 | The mapper gives the input and cache tokens of a model call only to the first step of the call. Each other step of the call gets 0 | `chat/server/mapper.ts` (`onCallUsage`) |
 | The runner emits `rate_limit.sample` with the window, the utilization, the reset time and the status of each limit window. Its mapper is trusted by default | `chat/server/mapper.ts` (`onRateLimit`), `runner/drivers/claude/driver.ts` |
 | `thread.start` holds the title, the runner, the place (repository, branch, folder), the provider, the model, the permission mode and the parent. `thread.update` holds the fields that changed, of four: the title, the model, the permission mode and the archived mark. It has no effort | `chat/protocol/schema.ts` |
-| `thread.create` requires the runner, the place, the provider, the model, the permission mode and the first message. It has no effort field | `chat/protocol/commands.ts` |
+| `thread.create` requires the runner, the place, the provider, the model, the permission mode and the first message. It has no effort field and no title field | `chat/protocol/commands.ts` (`threadCreateSchema`) |
+| The thread host sets a title only from the command `thread.update`. The create path writes no title, and the runner spec names no title. So a thread that the app makes has no title | `runner/thread/host.ts` (`thread.update`, `thread.create`) |
+| The Claude driver gives the note of a deny to the agent as the message of the deny. It gives the note of an approve to no agent: the allow result of the SDK has no message. The runner keeps the note in `approval.update` | `runner/drivers/claude/driver.ts` (`permission`), `chat/protocol/events.ts` (`ApprovalUpdateEvent`) |
+| `can.send` is `false` or the `whileBusy` and `interrupt` pair. `can.cancel` is a boolean. The `reason` of the `session` frame says why a control is off now | `chat/protocol/session.ts` (`Capabilities`, `SessionInfo`) |
 | `GET /v1/info` gives the kind, the id, the name and the versions of the source. Through the hub, the source is the hub. The owner of a thread in the state of the hub holds only the id of the runner, whether its line is open, and when the hub last heard from it | `chat/protocol/version.ts`, `chat/protocol/thread.ts` (`threadOwnerSchema`) |
 | The permission mode is a free string on the wire. A driver lists the modes of its provider and its default | `chat/protocol/schema.ts`, runner spec section 5.3 |
 | `step.usage` gives the tokens of one step: input, output, cache read and cache creation | `chat/protocol/events.ts` (`StepUsageEvent`) |
@@ -98,7 +101,12 @@ No primary source was found for these:
 - The "Continue generating" of ChatGPT, the retry of the Claude apps, and what the Retry and Resume of Cursor send to the model.
 - Where the phone apps of Claude, ChatGPT and Codex show a limit.
 - The review of Cursor, and the mode pick of Cursor and of the Codex app.
-- Four picks of this spec: the first `allow_once` option is the primary answer (section 5.4), the last repository comes first (section 5.13), the usage line starts at 80% (section 5.12), and Enter sends (section 5.6).
+- These picks of this spec:
+  - The first `allow_once` option is the primary answer (section 5.4).
+  - The last repository comes first (section 5.13).
+  - The usage line starts at 80% (section 5.12).
+  - Enter sends (section 5.6).
+  - The phone plus sheet holds the mode and the model (section 5.12). Round 12 shows a plus button with no action.
 
 The docs of Cursor now redirect to another domain, so its facts above come from its changelog only.
 
@@ -158,7 +166,7 @@ The phone has two screens of its own (section 5.12): the home list and the threa
 
 From left to right, as round 12 shows it:
 
-- The repository mark and the title of the thread. The title comes from `thread.start` and `thread.update`.
+- The repository mark and the title of the thread. The title comes from `thread.start` and `thread.update`. The runner writes no title for a thread that the app makes (section 2.1). Until it does, the view shows the first line of the first `user.message` of the thread when the title is empty. The rule sits in one function of the view model in `chat/client` (issue 01). The top bar and the phone header read it. A row of the phone home list or of the shell has only a summary, which holds no message, so it shows "New thread" until a title comes. Section 5.14 lists the gap.
 - The agent pill, for a thread that an agent started. It opens the page of the agent in Agents, a Workspace screen of the shell spec. No event or summary names the agent of a thread, so the pill waits on a gap (section 5.14). Until it closes, the pill does not show.
 - The place pill: "This Mac" or "Host". It names the runner of the thread. The pill says "This Mac" when the runner of the thread is the own runner: the `runner` of `thread.start` is the `id` of `GET /v1/info`. The `kind` of `GET /v1/info` is `runner` or `hub`, so it does not tell a Mac from the Host. Round 12 adds the isolation ("This Mac · worktree", "Host · sandbox"). No event names the isolation, so that word waits on a gap (section 5.14). Through the hub, the name of the runner is a gap too. Until it closes, the pill says "Mac": until the host runner moves to the protocol (decision 0014, item 4), each thread of the protocol runs on a Mac.
 - The state pill: "Working 4m" with a spinner, "Approval" or "Question" in the attention color, else the last state word ("Done", "Failed"). Round 12 also shows "Ready to merge" and "Merged". Those two words need the data of a pull request, so they wait on the pull request gap (section 5.14).
@@ -197,7 +205,7 @@ A card shows at the end of the conversation while its turn waits. It answers in 
 - The head: a shield mark and "Wants to run" with the tool name.
 - The body: the `question` and the `effect` of the `approval` event, its fields, and for a `pr.open` card the pull request and the size of the changes. Each part shows only when the event fills it. An approval of a Claude tool from the runner fills only the `question` and the `effect`, and its `effect` can be empty (section 2.1). The fields, the pull request and the size of the changes come from a `pr.open` card of the host. The tools for threads spec can bring them to the runner.
 - The answers: with no `options`, "Approve" (primary) and "Deny". With `options`, one button for each option, in the order of the list. The first `allow_once` option is primary. No primary source backs this pick (section 2.2).
-- A note field opens from the card. The note goes with the answer.
+- A note field opens from the card. The note goes with the answer in `approval.answer`, and the runner keeps it in `approval.update`. The Claude driver gives the note of a deny to the agent as the message of the deny. It gives the note of an approve to no agent yet (section 2.1). The card offers the note for both answers, so the note of an approve reaches the agent when that gap closes (section 5.14).
 - A click sends `approval.answer` with the id of the approval. The buttons show as pending until `approval.update` comes. Then the card becomes a system line.
 - An `approval.update` in the state `cancelled` turns the card into the line "The turn ended before you answered."
 - An `approval.update` in the state `not_used` turns the card into the line "You approved `pr.open`. The agent did not use it."
@@ -241,6 +249,13 @@ Round 12: a text field, then one row of controls under it.
 - `interrupt` is true: a second action, "Send now", cuts the turn and sends (`how: "interrupt"`). On a runner thread, this writes `run.cancel` and then the `user.message` of the interrupt, which starts the next turn (section 2.1). The old turn keeps its fold, and no "You stopped this turn." line shows (section 5.3).
 - The stop button replaces the send button while the field is empty. It sends `turn.cancel` with the id of the turn.
 
+**When a control is off** (section 2.1):
+
+- `can.send` is `false`: the field and the send button are disabled, at any state. The field shows the `reason` of the `session` frame when the frame sets one. The draft stays.
+- `can.cancel` is `false`: the stop button hides.
+
+The runner sends neither today, but another driver can.
+
 A sent message shows as pending under the conversation until the stream gives it back: as a `user.message` with its draft id, or in the queue. A command that the runner refused shows its reason under the message, with a retry. A retry sends a new command with a new id: the same id gets the same refusal again (protocol rule 6).
 
 ### 5.7 The thread panel
@@ -253,7 +268,7 @@ The right column. The toggle in the top bar shows or hides it. From top to botto
 - One open card: the pull request that needs a step. The order that picks it: a failed check that waits on the owner, then a failed check that the agent fixes, then one that is ready to merge, then one whose checks run. The owner can open another one with a click.
 - The open card: the mark, the number and the state ("e2e failed", "Checks run", "Ready"), a link to GitHub, the title, a bar with one cell for each check, a line that sums the checks ("e2e failed · 3 of 4 pass") which opens the list of checks with their times, then who owns it:
   - The agent fixes it: "The agent fixes it now. Try 2 of 3. You can leave it." and a "Stop the fix" button.
-  - It waits on the owner: "It waits on you. The agent stopped after 3 tries." and an "Ask to fix #33" button.
+  - It waits on the owner: "It waits on you. The agent stopped after 3 tries." and an "Ask to fix #33" button. When no agent tried a fix, the text is "It waits on you. No agent fixes it.", as the round 12 mock writes it.
   - Its checks run: "Merge when green", which becomes "Merges when green" when set. The round 12 mock says "Merge when checks pass" on this card and "Merge when green" on a row. This spec uses one name for one action: the shorter one of the owner label (section 5.8).
   - It is ready: "Merge #421".
 - The other open pull requests: one compact row each, with the mark, the number, the title and a short state ("Agent fixing", "Waits on you", "Checks run", "Ready").
@@ -310,11 +325,12 @@ The first case that holds wins:
 | A turn runs, and the agent fixes a failed check | `running` | agent | Agent fixing | "e2e on #214 · try 2 of 3" | Merge #216, when one is ready |
 | A turn runs | `running` | agent | Agent working | "Nothing for you yet" | Merge #n, when one is ready |
 | The last turn ended with the status `error` after the owner denied its card | `idle` | none | Stopped | "You denied `pr.open`" | — |
-| A pull request has a failed check that no agent fixes | `idle` | you | Needs you | "test failed on #33" | Ask to fix #33 |
+| A pull request has a failed check that no agent fixes | `idle`, or `failed` | you | Needs you | "test failed on #33" | Ask to fix #33 |
 | A pull request is ready to merge | `idle` | ready | Ready for you | "Checks pass", or "3 PRs open" | Merge #421 |
 | A pull request has checks that run | `idle` | ci | Waiting for CI | "e2e runs on #218 · 2m" | Merge when green |
 | Else | `idle` or `ended` | none | Done | "Nothing left to do" | — |
 
+- A failed turn that the owner saw, with a failed check that no agent fixes, skips the failed rows and gets the check row: "Needs you" and "Ask to fix #33". The state cell of the check row names `failed` for this case. A failed runner turn ends as `idle`, so the same row holds for it.
 - A failed thread needs the owner until the owner sees it. When the seen mark reaches its last `seq`, the label becomes "Failed", with no attention color, and the thread leaves the "needs you" count. The action stays.
 - "Stopped" comes after the two rows of a running turn. A deny does not end the turn (section 5.3): the agent can try another way and end with a clean `result`. So the case holds only when the `result` after the deny has the status `error`.
 - A turn that the owner stopped is not a failed turn, so it goes on to the next rows. With no pull request, it gives "Done". The thread shows "You stopped this turn." (section 5.3), so the label needs no word of its own. "Stopped" stays the label of a deny.
@@ -414,19 +430,21 @@ The usage limit shows in Usage, a Workspace screen of the shell spec. It also sh
 
 **The thread screen.** A header: back, the title and under it the repository, the place and the live state, then a more menu. Then the conversation, opened at its end. A finished turn folds its steps into "Worked 3m 40s · 9 steps". A running turn shows its live step. Cards answer in place, as on the desktop. Then the composer: a one-line field, the plus button and the send button. The plus button opens a sheet with the attachment, the mode and the model. On the phone, the plus button always shows, because its sheet holds the mode and the model. The attachment row of the sheet shows only when `can.attachments` is set. The runner sends `can.attachments: false` (section 2.1), so on a runner thread the sheet shows only the mode and the model. The phone has no thread panel: the pull requests and the details are in the more menu, as a sheet.
 
-**The new thread screen.** A header: back, "New thread", and under it where it runs. Then the repository chips. Then the composer, with the placeholder "What should the agent do?".
+**The new thread screen.** A header: back, "New thread", and under it where it runs. Then the repository chips. Then the composer, with the placeholder "What should the agent do?". The phone has no folder dialog. When the runner lists no repository yet (section 5.13), the chips give one line in their place: "No repository yet. Start the first thread on the Mac." Send is off.
 
 The phone reads the threads of the Mac through the hub. Decision 0014 says: "Until the hub copy is built, a thread on the Mac shows only in the app on that Mac." The host runner moves to the protocol last (decision 0014, item 4). So the home list and the thread screen of the phone show no thread of the protocol until the hub copy exists. Until then, the build tests them on the fake source.
 
 ### 5.13 The new thread
 
-Round 12 shows the new thread as a page in the main area: "New thread" in the top bar, a short prompt in the middle ("What should the agent do?"), and the composer, with two chips under the field: the repository and where it runs.
+Round 12 shows the new thread as a page in the main area: "New thread" in the top bar, a short prompt in the middle ("What should the agent do?"), and the composer, with two chips under the field: the repository and where it runs. The field of the desktop page has the placeholder "Describe the task", as the round 12 mock writes it. The phone screen has no prompt in the middle, so its field takes "What should the agent do?" (section 5.12).
 
-- **The repository chip.** A menu of the repositories of the runner, with a search. The last repository that the owner used comes first. No primary source backs that order (section 2.2). A runner lists no repository yet (section 5.14). Until it does, the menu lists the repositories of the threads that the runner already lists: each summary of `GET /v1/threads` holds the place of its thread. A pick fills the `repository` and the `folder` of the place of `thread.create`, from the newest thread in that repository. It sends no `branch`: each field of the place is optional (`threadPlaceSchema` in `chat/protocol/schema.ts`). A runner with no thread yet lists no repository.
+- **The repository chip.** A menu of the repositories of the runner, with a search. The last repository that the owner used comes first: the repository of the thread with the newest last entry in the list. No primary source backs that order (section 2.2). A runner lists no repository yet (section 5.14). Until it does, the menu lists the repositories of the threads that the runner already lists: each summary of `GET /v1/threads` holds the place of its thread. A pick fills the `repository` and the `folder` of the place of `thread.create`, from the newest thread in that repository. It sends no `branch`: each field of the place is optional (`threadPlaceSchema` in `chat/protocol/schema.ts`).
+- **"Choose a folder".** The last item of the menu on the Mac. It opens the native folder dialog through the desktop shell, and the pick fills the `folder` of the place of `thread.create`. The app sends no `repository` and no `branch` for it. A runner with no thread yet lists no repository, so there the menu holds only this item, and the owner starts the first thread with it. A folder that the owner has not trusted gets the trust step (below). The desktop shell spec adds the bridge call for the dialog in its next round. Until it lands, the page reads it through a port with a fake. On the phone, see section 5.12.
 - **The place chip.** "This Mac" or "Host": the runner that will own the thread. The default comes from the repository ("New threads run on", a setting of the desktop shell), and else from the setting "Where a new thread runs" (desktop shell spec, section 5.14, its issue 10). The "Host" choice waits on the host runner, which moves to the protocol last (decision 0014, item 4). Until then, the chip shows "This Mac" only.
 - **The mode pick.** The same list of modes as in the composer of a thread. Its default is the mode that the repository sets: "Default mode for new threads", a setting of the desktop shell that the app stores for each repository (desktop shell spec, section 5.14). With no such setting, the pick shows the default mode of the provider.
 - **The model pick.** The same list of models as in the composer. The provider of the thread is the provider of the picked model. The page has no effort pick: `thread.create` has no effort field. The thread starts at the default effort of the driver. The effort pick waits on the gap of the effort option (section 5.14).
 - **Send** sends `thread.create` with a thread id that the app makes, the runner, the place, the provider, the model, the mode and the first message. `thread.create` requires a mode, so the app always sends one by name: the mode of the pick, which is the default of the provider when the owner picked none. Then the app opens the new thread. It shows the message as pending until the stream of the thread gives it back.
+- **The title.** `thread.create` has no title, and the runner writes none (section 2.1). The new thread shows the first line of its first message as its title, by the rule of section 5.2.
 
 **The lists before a thread exists.** The new thread page has no thread yet, so it has no `session` frame. Nothing on the wire lists the providers, the models, the modes or the default mode of a runner before a thread exists. `GET /v1/info` gives only the kind, the id, the name and the versions. Section 5.14 lists the gap. Until it closes, the page reads one fixed list in `chat/client`: the Claude provider, its models and its modes, with its default mode. The runner has the Claude driver only (runner spec section 5.3). The fake source serves the same list. The model pick of the composer reads the same list for its models (section 5.6).
 
@@ -447,7 +465,8 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 
 | Part | What fills it | State |
 |---|---|---|
-| Title, repository, branch, folder | `thread.start`, `thread.update` | On the wire |
+| Repository, branch, folder | `thread.start` | On the wire |
+| Title | `thread.start`, `thread.update` (`title`) | On the wire, but the runner writes no title on create, and `thread.create` has no title field. Gap: the title of a thread made in the app. Until it closes: the first line of the first `user.message`, or "New thread" on a row with only a summary (section 5.2) |
 | Place pill, from the own runner | `thread.start` (`runner`) equal to the `id` of `GET /v1/info` gives "This Mac". The `kind` of `GET /v1/info` is `runner` or `hub`, so it does not tell a Mac from the Host | On the wire |
 | The agent pill, Started by, the agent on a phone card and on a row, the count of agents that run | — | Gap: `thread.start` and the summary name no agent. Until it closes, each of the five parts does not show |
 | Place pill, through the hub | `thread.start` (`runner`). `GET /v1/info` names the hub, and the owner holds no name | Gap: the name and kind of the runner of a thread, read through the hub. Until it closes: "Mac" |
@@ -459,6 +478,7 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | The live step | The open `step.start`, `tool.input`, the text, thinking, `command` and `tool` deltas, `tool.output`, `snapshot` | On the wire |
 | The answer | `step.end` text of the last text step, else `result.text` | On the wire |
 | The approval card | `approval`, `approval.update` (`approved`, `denied`, `not_used`, `cancelled`), the command `approval.answer` | On the wire. A runner approval of a Claude tool fills only the question and the effect |
+| The note of an answer | `approval.answer` (`note`), `approval.update` (`note`) | On the wire. The Claude driver gives the note of a deny to the agent. Gap: it gives the note of an approve to no agent (section 5.4) |
 | "You stopped this turn." | `run.cancel`, when the entry right after it is not a `user.message` with no `queuedId` (section 5.3), then the `result` of the turn | On the wire. On a runner thread, a `run.cancel` with such a `user.message` right after it is "Send now", not a stop. "You stopped the fix of #214." waits on the pull request gap |
 | The limit line in the thread | The last `rate_limit.sample` with the status `rejected` (`window`, `resetsAt`), and the `result` of the turn | On the wire |
 | Other limit samples | `rate_limit.sample` with another status | Not shown in the thread. The home line and Usage read `GET /api/usage` |
@@ -508,7 +528,8 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | An answer in place on the home list | The open card of the thread, from the tail streams of the shared core of the desktop shell (`tail=0`, at most 5, for the threads in the state `waiting`, its section 5.10) | On the wire with the whole log. The tail read is protocol question 7.3. A summary holds no card |
 | The usage limit in Usage and on the home list | `GET /api/usage` of the host, as the desktop shell reads it | Host API, not the protocol |
 | The quota of the Mac account in Usage and on the home list | — | Gap: the runner emits `rate_limit.sample` for each Mac thread, so the samples are on the wire, per thread. No summary carries them, and the host week is not the Mac week. Until it closes: the host week only |
-| The repository list of a new thread | The place of each summary of `GET /v1/threads` (the repository and the folder) | Gap: a runner lists no repository and no folder. Until it closes: the repositories of the threads that the runner already lists, each with its folder |
+| The repository list of a new thread | The place of each summary of `GET /v1/threads` (the repository and the folder) | Gap: a runner lists no repository and no folder. Until it closes: the repositories of the threads that the runner already lists, each with its folder, and "Choose a folder" on the Mac (section 5.13) |
+| "Choose a folder" | The native folder dialog, through a bridge call of the desktop shell | Not the wire: the desktop shell spec adds the bridge call in its next round. The pick fills the `folder` of `thread.create` |
 | The providers, models, efforts, modes and default mode of a runner before a thread exists | — | Gap: `GET /v1/info` gives none of them. Until it closes: one fixed list of the Claude provider in `chat/client` |
 | The effort of a new thread | — | Gap: `thread.create` has no effort field. The thread starts at the default effort |
 | "No mode": a new thread in the default mode of the driver, with no mode named | — | Gap: `thread.create` requires a mode. It can become optional under protocol rule 7. Until then, the app names the default mode |
@@ -536,6 +557,9 @@ The gaps, by the spec that can close them:
 | The name and kind of the runner of a thread, read through the hub | The protocol spec, as an optional field of the owner (rule 7) |
 | The isolation of a place ("worktree", "sandbox") | The runner spec, or the protocol spec |
 | The repository list, the trust mark | The runner spec |
+| The title of a thread made in the app | The runner spec |
+| The note of an approve, given to the agent | The drivers spec (the options work, as the comment over `permission()` in `runner/drivers/claude/driver.ts` says) |
+| The notes of a message | The notes spec |
 | The tail read, the seen mark | The protocol spec (questions 7.3 and 7.5) |
 | When the "needs you" mark of a summary is set | The protocol spec (section 5.8). Until then, the rule of section 5.8 here |
 
@@ -623,7 +647,7 @@ The owner settled each question of section 7. Each part with a gap builds on a v
 | [03](issues/03-cards.md) | The approval card and the question card, answered in place | Settled by round 12 |
 | [04](issues/04-owner-label.md) | The open card view model, and the owner label as a pure function with its view model of pull requests. No screen of its own: issues 03, 05 and 09 and the rows of the desktop shell show it | Settled by round 12 and by the coordinator: one function, one table, in this spec |
 | [05](issues/05-thread-panel.md) | The thread panel: pull requests, changes, child threads, details, context | Settled by round 12. The Review entry ("Open PR") follows question 7.3, settled on 2026-12-20 |
-| [06](issues/06-new-thread.md) | The new thread page, the repository and place chips, the default mode, the trust step dialog | The runner spec asks for the trust step. The phone part is in issue 10 |
+| [06](issues/06-new-thread.md) | The new thread page, the repository and place chips, "Choose a folder", the default mode, the trust step dialog | The runner spec asks for the trust step. The phone part is in issue 10 |
 | [07](issues/07-cut-turn-and-delivery.md) | The line of a cut turn, the focus on the composer, and the delivery line on the device that sent | The runner spec fixes the subtypes. Question 7.2, settled on 2026-12-20, removes the button |
 | [08](issues/08-agents-plan.md) | The agent's plan, pinned above the composer | Settled by round 12. Its place follows question 7.5, settled on 2026-12-20 |
 | [09](issues/09-phone-home.md) | The phone home list, the push stack and the bottom bar | Settled by round 12. The usage line follows question 7.1, settled on 2026-12-20 |
@@ -633,8 +657,9 @@ The owner settled each question of section 7. Each part with a gap builds on a v
 |---|---|
 | 1 | Issue 01: the thread view and the fake source. Issue 04: the open card view model and the owner label. The two do not depend on each other |
 | 2 | Issue 02: the composer, on issue 01. Issue 03: the cards, on issues 01 and 04 |
-| 3 | Issue 05: the thread panel, on issues 01 and 04, and on issue 04 of the desktop shell for the joined list, which lands in the second wave of that spec. Issue 06: the new thread, on issue 02. It reads the settings of issue 10 of the desktop shell through a port, with a fake until that issue lands. Issue 07: the cut turn and delivery lines, on issues 01 and 02. Issue 08: the agent's plan, on issues 01 and 02 |
-| 4 | Issue 09: the phone home list, on issues 03 and 04, and on issues 04 and 07 of the desktop shell. Issue 07 of the desktop shell lands in the sixth wave of that spec, so issue 09 starts after it. Issue 10: the phone thread, on issues 01, 02, 03, 05 and 06 |
+| 3 | Issue 05: the thread panel, on issues 01 and 04, and on issue 04 of the desktop shell for the joined list, which lands in the second wave of that spec. Issue 07: the cut turn and delivery lines, on issues 01 and 02. Issue 08: the agent's plan, on issues 01 and 02 |
+| 4 | Issue 06: the new thread, on issue 02, and on issue 05 for the list paths of the fake source. It reads the settings of issue 10 of the desktop shell and the folder dialog of the desktop shell through ports, with a fake until each lands. Issue 09: the phone home list, on issues 03 and 04, and on issues 04 and 07 of the desktop shell. Issue 07 of the desktop shell lands in the sixth wave of that spec, so issue 09 starts after it |
+| 5 | Issue 10: the phone thread, on issues 01, 02, 03, 05 and 06 |
 | Later | The parts behind each gap of section 5.14, as their specs land. The full-screen review, in a spec of its own |
 
 Issue 04 is in wave 1 so that issue 04 of the desktop shell, in the second wave of that spec, can import `ownerOf`. The open card view model sits in issue 04 for the same reason: `ownerOf` reads it.
