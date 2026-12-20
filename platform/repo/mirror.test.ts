@@ -816,19 +816,36 @@ describe("an extra ref of a run", () => {
   // service read its whole bundle into memory before the byte limit, which
   // could take the service down with every live run. The refused ref also
   // kept its objects in the mirror until the sweep.
+  //
+  // The 17 MiB passes through git six times (add, push, receive, fetch, count,
+  // bundle), so this test is slow by its own work and not by a hang. Measured
+  // on 12 cores: 2.2s alone with zlib on, and 1.4s to 1.8s with it off. At a
+  // load of 53 to 160 it took 3.7s to 4.5s with zlib off, and it timed out at
+  // 5s in each of 10 runs with zlib on. The limit is over 4 times the slowest
+  // run.
   test("over the byte limit is refused while it is read, and leaves no ref", async () => {
     const hub = github()
     await hub.commit("base")
+    // Random bytes do not compress, so the bundle is over 16 MiB, and zlib
+    // only costs time.
+    git(hub.bare, "config", "core.compression", "0")
     const author = join(root, "author")
     git(author, "switch", "--quiet", "-c", "large")
-    // Random bytes do not compress, so the bundle is over 16 MiB.
     await Bun.write(
       join(author, "large.bin"),
       crypto.getRandomValues(new Uint8Array(17 * 1024 * 1024)),
     )
-    git(author, "add", "large.bin")
+    git(author, "-c", "core.compression=0", "add", "large.bin")
     git(author, "commit", "--quiet", "-m", "large")
-    git(author, "push", "--quiet", hub.bare, "large")
+    git(
+      author,
+      "-c",
+      "pack.compression=0",
+      "push",
+      "--quiet",
+      hub.bare,
+      "large",
+    )
     const mirrors = localMirrors()
     const clone = await cloneRun(mirrors, "run-1")
     const key = { repository, runId: "run-1", base: clone.baseCommit }
@@ -840,7 +857,7 @@ describe("an extra ref of a run", () => {
     expect(
       git(mirror, "for-each-ref", "--format=%(refname)", "refs/extra/"),
     ).toBe("")
-  })
+  }, 20_000)
 })
 
 describe("the skills of a repository", () => {

@@ -47,9 +47,12 @@ afterAll(async () => {
   await postgres?.stop()
 })
 
-// A db whose pool is closed, so each query fails at once.
+// A db whose pool is closed, so each query fails at once. It uses the empty
+// database of this file: a closed pool never reads it, so it needs no
+// CREATE DATABASE of its own. Each CREATE DATABASE waits in a queue that
+// all test files of the run share.
 async function closedDb(): Promise<Db> {
-  const db = createDb(await postgres.createDatabase())
+  const db = createDb(postgres.url)
   await db.close()
   return db
 }
