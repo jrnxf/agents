@@ -3,6 +3,7 @@
 
 import { app, protocol, session, type BrowserWindow } from "electron"
 
+import { runnerBridge, runnerSocket } from "./bridge"
 import { type ShellContext } from "./feature"
 import { features } from "./features"
 import { registerHandlers } from "./ipc"
@@ -43,7 +44,10 @@ export function registerScheme(): void {
 export async function start(options: ShellOptions): Promise<BrowserWindow> {
   await app.whenReady()
 
-  protocol.handle(APP_SCHEME, appScheme(options.webRoot))
+  protocol.handle(
+    APP_SCHEME,
+    appScheme(options.webRoot, runnerBridge(runnerSocket())),
+  )
   lockPermissions(session.defaultSession)
   // Each web contents gets the navigation lock as it is made: the window of
   // today, and any web contents that a later change adds.

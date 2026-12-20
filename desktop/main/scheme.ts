@@ -123,9 +123,13 @@ async function file(path: string): Promise<Response> {
 
 /**
  * The handler of `protocol.handle('app', …)`. `root` is the web build
- * folder. The `/runner/` paths answer 404 until the bridge (issue 02).
+ * folder. `runner` takes the paths under `/runner/` (the bridge, bridge.ts).
+ * With none, they answer 404.
  */
-export function appScheme(root: string) {
+export function appScheme(
+  root: string,
+  runner?: (request: Request) => Promise<Response>,
+) {
   const base = resolve(root)
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
@@ -148,6 +152,7 @@ export function appScheme(root: string) {
           { status: 404, headers: headers("application/json") },
         )
       case "runner":
+        return runner ? runner(request) : notFound()
       case "missing":
         return notFound()
     }

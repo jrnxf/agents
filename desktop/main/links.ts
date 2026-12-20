@@ -56,15 +56,21 @@ export async function openOutside(raw: unknown): Promise<boolean> {
 
 /** Locks the window to the app origin. */
 export function lockNavigation(contents: WebContents): void {
+  // No runner answer loads as a page, in the main frame or in a frame: a
+  // link in the text of an agent can point at a runner path, and such a
+  // page would pass the origin check. This event comes before will-navigate,
+  // so a refusal here ends the navigation.
+  contents.on("will-frame-navigate", (event) => {
+    if (!isRunnerUrl(event.url)) return
+    event.preventDefault()
+    const where = event.isMainFrame ? "the window" : "a frame"
+    console.warn(`[links] refused a navigation of ${where} to a runner path`)
+  })
   // The main frame leaves the app origin: the link goes to the check.
   contents.on("will-navigate", (event) => {
     if (isAppUrl(event.url)) return
     event.preventDefault()
     void openOutside(event.url)
-  })
-  // No frame loads a runner answer as a page.
-  contents.on("will-frame-navigate", (event) => {
-    if (isRunnerUrl(event.url)) event.preventDefault()
   })
   // No new window. A link that asks for one goes to the check.
   contents.setWindowOpenHandler(({ url }) => {

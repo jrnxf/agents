@@ -5,63 +5,43 @@
 // adds to the same app.
 
 import {
-  _electron,
   expect,
   test,
   type ElectronApplication,
   type Page,
 } from "@playwright/test"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 
-import { electronBinary } from "../scripts/electron-binary"
+import { startHiddenApp, type HiddenApp } from "./app"
 
-const desktop = join(import.meta.dirname, "..")
-
+let hidden: HiddenApp
 let app: ElectronApplication
 let page: Page
-let dataDir: string
 /** The lines that the main process wrote. */
-const logs: string[] = []
+let logs: string[]
 
 test.describe.configure({ mode: "serial" })
 
 test.beforeAll(async () => {
-  dataDir = await mkdtemp(join(tmpdir(), "agents-desktop-"))
-  app = await _electron.launch({
-    executablePath: await electronBinary(),
-    args: [desktop],
-    env: {
-      ...process.env,
-      AGENTS_DESKTOP_HIDDEN: "1",
-      AGENTS_DESKTOP_DATA: dataDir,
-    },
+  hidden = await startHiddenApp({
+    // No link may reach the browser of the machine that runs the check.
+    beforeWindow: (app) =>
+      app.evaluate(({ shell }) => {
+        const sent: string[] = []
+        Object.assign(globalThis, { sentLinks: sent })
+        const stub = async (url: string) => {
+          sent.push(url)
+        }
+        shell.openExternal = stub
+        if (shell.openExternal !== stub) {
+          throw new Error("The stub of shell.openExternal did not take.")
+        }
+      }),
   })
-  for (const stream of [app.process().stdout, app.process().stderr]) {
-    stream?.on("data", (chunk: Buffer) =>
-      logs.push(...String(chunk).split("\n")),
-    )
-  }
-  // No link may reach the browser of the machine that runs the check.
-  await app.evaluate(({ shell }) => {
-    const sent: string[] = []
-    Object.assign(globalThis, { sentLinks: sent })
-    const stub = async (url: string) => {
-      sent.push(url)
-    }
-    shell.openExternal = stub
-    if (shell.openExternal !== stub) {
-      throw new Error("The stub of shell.openExternal did not take.")
-    }
-  })
-  page = await app.firstWindow()
-  await page.waitForURL("app://app/**")
+  ;({ app, page, logs } = hidden)
 })
 
 test.afterAll(async () => {
-  await app?.close()
-  await rm(dataDir, { recursive: true, force: true })
+  await hidden?.close()
 })
 
 /** The links that went to the browser stub. */
