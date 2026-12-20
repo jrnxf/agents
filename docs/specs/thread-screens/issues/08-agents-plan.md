@@ -4,7 +4,7 @@ Wave 3. Spec: [the screens of a thread](../spec.md), section 5.5. Its place foll
 
 ## What
 
-1. A view model in `chat/client/` that reads the last `TodoWrite` call of a thread (`tool.input` with its `todos`) and gives the items with their state, the count done, and the item that runs now.
+1. A view model in `chat/client/` that reads the last plan of a thread and gives the items with their state, the count done, and the item that runs now. The plan comes from the last `TodoWrite` call (`tool.input` with its `todos`), or from the task list of the `TaskCreate` and `TaskUpdate` calls, which newer Claude Code uses. Reuse `taskList` of `chat/client/outline.ts` for the task list. Do not write a second reader.
 2. The plan pinned above the composer as one folded line: "Agent's plan · 3 of 7", with the item that runs now. A click opens the list in place.
 3. The plan hides when the thread has no plan, and when each item is done and the turn ended.
 
@@ -15,6 +15,7 @@ Round 12 keeps the plan of the agent in the thread, with no column of its own. T
 ## Acceptance check
 
 - A thread with two `TodoWrite` calls shows the items of the last one.
+- A thread with `TaskCreate` and `TaskUpdate` calls shows their task list.
 - The plan hides after the last item is done and the turn ended.
 - `bun preflight` passes.
 

@@ -6,7 +6,7 @@ Wave 4. Spec: [the screens of a thread](../spec.md), section 5.12. This issue is
 
 1. The thread screen at phone width: a header with back, the title, the repository, the place and the live state, and a more menu.
 2. The conversation of issue 01, opened at its end. A finished turn folds into "Worked 3m 40s · 9 steps". A running turn shows its live step. Cards answer in place, as in issue 03.
-3. The composer: a one-line field, the plus button and the send button. The plus button opens a sheet with the attachment, the mode and the model of issue 02.
+3. The composer: a one-line field, the plus button and the send button. The plus button always shows on the phone. It opens a sheet with the mode and the model of issue 02, and an attachment row only when `can.attachments` is set.
 4. The more menu opens a sheet with the pull requests and the details of the thread panel of issue 05.
 5. The new thread screen: back, "New thread", where it runs, the repository chips, and the composer with "What should the agent do?". It uses the chips, the lists and the `thread.create` draft of issue 06. The phone lists a folder that the owner has not trusted with "Trust it on the Mac first", and does not start a thread there (question 7.4, settled on 2026-12-20).
 6. The scroll position and the draft of each thread stay when the owner goes back and opens it again (decision 0013).
@@ -19,6 +19,7 @@ The thread screen is the same conversation at phone width, with the panel in a s
 
 - At 390px wide, a thread shows its folds, its live step and its composer, with no panel.
 - The sheet of the plus button changes the mode with `option.set`.
+- With `can.attachments` off, the sheet shows the mode and the model, and no attachment row.
 - A draft typed in a thread is still there after back and open.
 - `bun preflight` passes.
 

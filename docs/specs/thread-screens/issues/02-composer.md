@@ -8,10 +8,11 @@ Wave 2. Spec: [the screens of a thread](../spec.md), sections 5.6 and 5.14.
 2. Send: `message.send` with a draft id that the app makes. The message shows as pending until the stream gives it back, as a `user.message` with its draft id or in `queued`.
 3. While a turn runs, the composer follows `can.send`: the queue (`queue`), steer (`steer`), and "Send now" (`interrupt`). The queue list sits above the field, each message with a remove button that sends `queue.remove`.
 4. The stop button replaces send while the field is empty. It sends `turn.cancel` with the id of the turn.
-5. The plus button shows only when `can.attachments` is set. It checks the kinds and the size limit, and it sends the file with `POST /v1/attachments`.
-6. The mode pick and the model pick read the `options` of the `session` frame and send `option.set`. Each pick shows the `value` of its option in the latest `session` frame, so a change shows only when the stream gives it back. Do not read `thread.update` for the picks: it has no effort. Until the runner names the option ids (section 5.14), read them from one constant in `chat/client/` and say so in the pull request.
-7. The draft stays when the owner leaves the thread and comes back.
-8. A refused command shows its reason under the message, with a retry. A retry sends a new command with a new id, because the same id gets the same refusal again (protocol rule 6).
+5. On the desktop, the plus button shows only when `can.attachments` is set. It checks the kinds and the size limit, and it sends the file with `POST /v1/attachments`.
+6. The mode pick reads the option `permissionMode` of the `session` frame. The model pick reads the option `model`. A change sends `option.set` with that id. Each pick shows the `value` of its option in the latest `session` frame, so a change shows only when the stream gives it back. Do not read `thread.update` for the picks.
+7. The runner lists only the current model in the option `model`, and gives no effort option (section 5.14). Until that gap closes, the model pick lists the models of one fixed list in `chat/client/`: the Claude provider, its models, its modes and its default mode (section 5.13). The fake source serves the same list. The pick shows no effort. Issue 06 reuses the list.
+8. The draft stays when the owner leaves the thread and comes back.
+9. A refused command shows its reason under the message, with a retry. A retry sends a new command with a new id, because the same id gets the same refusal again (protocol rule 6).
 
 ## Why
 
@@ -21,7 +22,8 @@ The composer is how the owner acts on a thread. Each action is a command of the 
 
 - A message, a queued message, a removed queued message and a cancel each send the right command to the fake source.
 - The screen changes only when the stream answers.
-- The plus button hides when `can.attachments` is not set.
+- On the desktop, the plus button hides when `can.attachments` is not set.
+- The model pick lists the models of the fixed list, and a pick sends `option.set` with the id `model`.
 - `bun preflight` passes.
 
 ## Tests
