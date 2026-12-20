@@ -115,7 +115,7 @@ The owner picked a runner of its own, started at login (spec question 7.1). A th
 
 ## Dependencies
 
-Issue 08: the socket, `GET /v1/info`, `GET /v1/threads` and `GET /v1/threads/events`, and `runner/main.ts` with its switch for the fake driver. The two list paths wait for issue 08's open question 2 (the schema of a thread summary), so `watch()` and the wait of the update wait for it too. If that question stays open, `watch()` can hold the stream of one thread, `GET /v1/threads/:thread/events`, which needs no summary. It needs the `idleTimeout: 0` of issue 08, item 2. This fallback has two gaps. A fresh runner has no thread, so it has no stream to hold. A delete of the thread ends its stream with no frame (issue 08, item 3), so it reads as "the runner is down". The fallback holds the stream of the newest thread, moves to another one after a delete, and polls `GET /v1/info` when no thread exists.
+Issue 08: the socket, `GET /v1/info`, `GET /v1/threads` and `GET /v1/threads/events`, and `runner/main.ts` with its switch for the fake driver. `watch()` holds the stream of `GET /v1/threads/events`, and the wait of the update reads the summaries of `GET /v1/threads`. Their schema is `threadSummarySchema` (protocol section 5.8). The stream needs the `idleTimeout: 0` of issue 08, item 2.
 
 ## What it does not do
 
@@ -131,8 +131,8 @@ These are cheap to undo, so the builder builds them as written.
 1. **The label.** One constant in `runner/launchd/`, `com.github.jrnxf.agents.runner`. Decision 0014, decision 7 already says to use "agents" until the final name. The installer keeps a list of old labels, and `install` boots out each one that it finds, so a later rename is one more entry in that list. The log folder and the data folder of spec section 5.2 change with the same name.
 2. **Where the binary lives.** `bin/agents-runner` in the data folder of the runner (spec section 5.2). The owner can write there with no password, so an update needs no prompt. The other way is `~/Library/Application Support/agents/bin/`, out of the folder of the store. A later move is cheap: the shell writes the new plist and runs `bootout` and `bootstrap` when the plist changes (item 5), so no Mac needs a manual step.
 
-## Open questions
+## The owner's answers
 
-Each one is costly to undo, so the builder asks the owner before building it.
+The owner answered the open question of this issue, so the builder builds it as written.
 
-1. **How the launch agent is installed.** Pick: a plist in `~/Library/LaunchAgents` with `launchctl bootstrap`, as item 4 says. The plist names a binary outside the app, as spec section 6, item 2 says. The other way is `SMAppService`, through Electron's `setLoginItemSettings`. It is the newer API of Apple, and it shows the agent under the app in the Login Items. But `BundleProgram` needs a path inside the app, so if the plist names its binary that way, an update of the app replaces the binary of the running runner. No source read here says whether such a plist can name an absolute `Program` outside the app. It also works reliably only in an app that is signed and notarized. A later change of the way moves the plist and the binary on each Mac.
+1. **How the launch agent is installed.** The owner's answer, 2026-12-20: a plist in `~/Library/LaunchAgents` with `launchctl bootstrap`, as item 4 says. The plist names a binary outside the app, as spec section 6, item 2 says. Not `SMAppService`, through Electron's `setLoginItemSettings`. It is the newer API of Apple, and it shows the agent under the app in the Login Items. But `BundleProgram` needs a path inside the app, so if the plist names its binary that way, an update of the app replaces the binary of the running runner. No source read here says whether such a plist can name an absolute `Program` outside the app. It also works reliably only in an app that is signed and notarized. A later change of the way moves the plist and the binary on each Mac.

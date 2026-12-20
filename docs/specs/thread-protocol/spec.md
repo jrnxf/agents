@@ -206,6 +206,7 @@ These rules are pure functions in `chat/protocol`, and one contract test proves 
 - Each source gives its threads as summaries: `GET /v1/threads`, a page of JSON, and `GET /v1/threads/events`, an SSE stream of the summaries that change, with a cursor of its own.
 - A summary holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq` and the archived mark.
 - The hub adds whether the line of the owner is open, and how many commands wait in the mailbox.
+- The schema is `threadSummarySchema` in `chat/protocol/thread.ts` (the owner's decision 7, 2026-12-20). Its fields: `id`, `runner`, `title` (optional), `state` (the state names of section 5.3), `needsYou`, `place`, `provider`, `model`, `parent` (optional), `firstAt` and `lastAt` (the `at` of the first and the last entry, null for a log with no entry), `seq` (0 for a log with no entry) and `archived`. The hub adds `owner` (the same object as in the state of section 5.3, with `open`) and `waiting` (the count of waiting commands). A runner leaves the two out. The `index` frame of section 5.7 carries the same summary.
 - An app with two sources joins the two lists by the thread id. For a thread of its own runner it shows the runner, not the copy.
 - A seen mark is the `seq` that the owner has seen. It only grows. Each source stores it (`PUT /v1/threads/:thread/seen`), and the larger number wins. It is not in the log, and the two sources do not send it to each other. An app that reads two sources takes the larger one.
 
@@ -217,7 +218,7 @@ An event keeps a reference to a file, never its bytes, as today. An app uploads 
 
 - The protocol has one whole number as its version. The first is 1.
 - `GET /v1/info` gives the kind of the source (a runner or the hub), its id and its name, and the lowest and the highest version that it speaks.
-- An app sends its version with each request. A source that does not speak it answers with an error that says "update the app" or "update the server". The runner and the hub do the same in `hello` and `welcome`.
+- An app sends its version with each request, in the header `Protocol-Version: <n>` (the owner's decision 8, 2026-12-20). A request with no header counts as version 1. A source that does not speak it answers with an error that says "update the app" or "update the server". A value that is not a whole number above 0 is refused too. `readRequestVersion` in `chat/protocol/version.ts` reads the header and gives the version or the refusal, so the runner and the hub give the same words. The runner and the hub do the same in `hello` and `welcome`.
 - A change that breaks rule 7 takes the next version number. How long a source speaks the version before it is a part of the spec of the phone app. A build from a store works for 90 days.
 - The schemas are zod 4 schemas in `chat/protocol`. The types of the new messages come from their schemas. Each type that exists gets a schema, and the type checker proves that the two are equal.
 - A part checks a message where the message enters it:
@@ -261,6 +262,11 @@ Decided in reviews on 2026-12-19:
 4. The order of the build is "Mac first". This build has one test from the later steps: a second reader copies a log, and a mailbox feeds it.
 5. The wire is frozen while the specs are built. Work on the chat UI goes on. A change to `chat/protocol` goes through this spec.
 6. The host runner moves to rule 1 last, in a spec of its own. Until then the hub serves the host runs of today through the session seam, as now.
+
+Decided in the review of the runner issues on 2026-12-20:
+
+7. The summary of a thread gets its schema, `threadSummarySchema`, with the fields of section 5.8, in a protocol change of its own (decision 5). A field can be added later (rule 7), but a wrong field cannot be taken back.
+8. An app sends its version in the header `Protocol-Version: <n>`. A request with no header counts as version 1 (section 5.10).
 
 The wire option that the owner picked in the architecture review says, in its own words: "Typed events. An app reads a stream (SSE) and sends commands with HTTP POST. A runner holds one WebSocket. Add runtime schemas and a version number." The same review says: "A command carries an id, so a retry does not run twice." So the runtime schemas, the version number and the rule of one effect are part of the pick, not of this draft alone. The text of the pick also names a WebSocket for the line of the runner (question 7.1).
 

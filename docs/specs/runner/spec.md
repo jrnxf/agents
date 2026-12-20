@@ -119,7 +119,9 @@ Its tables:
 | `receipts` | Each command and its receipt, for the life of the thread (protocol rule 6) | The thread id and the command id |
 | `queued` | The messages that wait for their turn, in order, and the turn that runs or none | The thread id and the place in the order |
 | `driver` | What the driver needs to resume a thread, such as the Claude session id. Also the process group id of the agent process that runs, with the start time of that process. The shape of the rest belongs to each driver | The thread id |
+| `runner` | The id of the runner: a UUID that the runner makes at its first start. One row | None: the table holds one row |
 
+- **The id and the name of the runner** (the owner's answer, 2026-12-20). `GET /v1/info` and the `hello` frame give both. The id is a UUID that the runner makes at its first start and keeps in the `runner` table. The hub pairs with this id (the sign-in spec), so a new id breaks the pairing. An owner who deletes `store.db` gets a new id too. The name is the computer name of the Mac (`scutil --get ComputerName`), read at each start, so a rename of the Mac shows at the next start. The name is not stored.
 - A torn write cannot happen in SQLite: a transaction that did not commit before a crash is gone after it (rule 2). So the runner needs no repair of a last line.
 - A read after a cursor is one query on the key. A cursor with another log id gets a `reset`, as protocol section 5.1 says.
 - `thread.delete` removes the rows of the thread in one transaction. The receipt of the delete stays, in the same transaction, so a retry of the delete gets it (protocol rule 6).
@@ -329,12 +331,26 @@ Items 1 to 4 are each a reversible pick of the coordinator under the owner's rul
    - **The owner setting "resume a cut turn".** It is on by default. Each repository can override it. With the setting off, a cut turn waits for the owner. T3 Code has the same setting, on by default, with an override for each project (section 2). A reversible pick of the coordinator. The owner may change it.
 5. **The store is one SQLite database through `bun:sqlite`.** A pick of this draft, from the measurement and rule 2 (section 5.2). The store is private to the runner and is not on the wire. A change before the first release costs no data. After it, a change needs a move of the files on each Mac.
 
+### The questions of this draft
+
+This draft asked the owner two questions as section 7. The owner answered both on 2026-12-20. Other files name them as questions 7.1 and 7.2, so they keep the numbers here.
+
+- **Question 7.1: does a thread go on when the desktop app quits?** The owner's answer: a program of its own, started at login (section 6, item 2).
+   The options and the data: Two answers exist. The runner is a program of its own that starts at login. Or the runner is a child of the app. No majority exists. Claude Code's `claude agents` uses a separate supervisor process. The Claude desktop app interrupts a local turn on quit. T3 Code runs its server as a child of the app. An optional launchd service of T3 Code starts the server at login. This choice is costly to undo: it sets how the runner installs, updates and starts. Recommendation: a program of its own, started at login (a launchd agent). The phone reads and steers a Mac thread through the hub only while the runner runs.
+- **Question 7.2: how does the app on the same Mac reach the runner, and how does the runner know the owner?** The owner's answer: a Unix socket of mode `0600` (section 5.7).
+   The options and the data: Two answers exist. One is a Unix socket in the data folder of the runner. The other is a port on `127.0.0.1` with a token. A Unix socket with file mode `0600` lets only the user of the Mac connect. A web page in a browser cannot open it. A localhost port is open to each process of the Mac, and to a web page through DNS rebinding. So it needs a token and a check of the `Host` and `Origin` headers. Public advisories on DNS rebinding against local servers exist. An example is the report of Google Project Zero on the Transmission client in 2018. The cost of a socket: a renderer of Electron cannot fetch from it. So the main process of the shell (decision 0010) passes the requests on. Recommendation: a Unix socket, because the file mode is the check of the owner and no web page can reach it. No measurement exists for either choice.
+
+### The owner's answers of 2026-12-20
+
+The owner answered these in the review of issues 07 and 08 on 2026-12-20. Each one is costly to undo.
+
+1. **How the launch agent is installed.** A plist in `~/Library/LaunchAgents`, loaded with `launchctl bootstrap`. The plist names a runner binary outside the app bundle ("The other decisions", item 2), so an update of the app does not replace the binary of a running runner. Not `SMAppService`: its `BundleProgram` names a path inside the app, and it works reliably only in an app that is signed and notarized ([issue 07](issues/07-launch-agent.md)).
+2. **The id and the name of the runner.** A UUID made at the first start, kept in a new `runner` table of the store. The name is the computer name of the Mac, read at each start (section 5.2).
+3. **The summary of a thread and the version of a request.** Protocol section 5.8 names `threadSummarySchema`, and protocol section 5.10 names the header `Protocol-Version: <n>`. A request with no header counts as version 1. The protocol spec records both (its section 6, items 7 and 8).
+
 ## 7. Open questions
 
-The owner answered both on 2026-12-20: question 1 with a launchd agent (section 6, item 2), and question 2 with a Unix socket of mode `0600` (section 5.7). The text below keeps the options and the data.
-
-1. **Does a thread go on when the desktop app quits?** Two answers exist. The runner is a program of its own that starts at login. Or the runner is a child of the app. No majority exists. Claude Code's `claude agents` uses a separate supervisor process. The Claude desktop app interrupts a local turn on quit. T3 Code runs its server as a child of the app. An optional launchd service of T3 Code starts the server at login. This choice is costly to undo: it sets how the runner installs, updates and starts. Recommendation: a program of its own, started at login (a launchd agent). The phone reads and steers a Mac thread through the hub only while the runner runs.
-2. **How does the app on the same Mac reach the runner, and how does the runner know the owner?** Two answers exist. One is a Unix socket in the data folder of the runner. The other is a port on `127.0.0.1` with a token. A Unix socket with file mode `0600` lets only the user of the Mac connect. A web page in a browser cannot open it. A localhost port is open to each process of the Mac, and to a web page through DNS rebinding. So it needs a token and a check of the `Host` and `Origin` headers. Public advisories on DNS rebinding against local servers exist. An example is the report of Google Project Zero on the Transmission client in 2018. The cost of a socket: a renderer of Electron cannot fetch from it. So the main process of the shell (decision 0010) passes the requests on. Recommendation: a Unix socket, because the file mode is the check of the owner and no web page can reach it. No measurement exists for either choice.
+None is left. The owner answered questions 7.1 and 7.2 on 2026-12-20. Section 6, "The questions of this draft", keeps their options and data.
 
 ## 8. Waves
 
@@ -355,8 +371,8 @@ These parts wait:
 
 | Part | It waits for |
 |---|---|
-| How the runner starts and stops as a launchd agent, and the update of the runner | [Issue 07](issues/07-launch-agent.md), the owner's answer to its open question, and issue 08's open question 2 (the schema of a thread summary) |
-| The server of the paths of protocol section 5.11 on the Unix socket | [Issue 08](issues/08-socket-server.md) and the owner's answers to its open questions |
+| How the runner starts and stops as a launchd agent, and the update of the runner | [Issue 07](issues/07-launch-agent.md), on the list paths of issue 08 |
+| The server of the paths of protocol section 5.11 on the Unix socket | [Issue 08](issues/08-socket-server.md), on issue 06 |
 | The line to the hub | The spec of the hub copy, the sign-in spec, and protocol question 7.1 |
 | The default mode of each repository, and the setting screens of the keep-awake and of "resume a cut turn". The trust step before the first thread in a new folder (section 5.3) | The screens of a thread |
 | The Codex and ACP drivers, a question from the agent, and the cost of a turn | The drivers spec |
