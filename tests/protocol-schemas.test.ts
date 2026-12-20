@@ -89,6 +89,20 @@ test("a new event type from a newer runner breaks an older reader", () => {
   }
   expect<unknown>(checkEvent(event)).toEqual({ status: "unknown", event })
 
+  // A type that is also a member of every object is still unknown.
+  for (const type of [
+    "constructor",
+    "toString",
+    "__proto__",
+    "hasOwnProperty",
+  ]) {
+    const named = { type, seq: 14 }
+    expect<unknown>(checkEvent(named)).toEqual({
+      status: "unknown",
+      event: named,
+    })
+  }
+
   // A known event with a field from a newer runner keeps that field.
   const steer = { type: "steer.read", id: "s1", seq: 13, by: "phone" }
   expect<unknown>(checkEvent(steer)).toEqual({ status: "known", event: steer })

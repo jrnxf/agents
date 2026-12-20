@@ -4,10 +4,10 @@
 // differ, in either direction. A new message gets its schema first and its
 // type from `z.infer`.
 //
-// The schemas check a message. They do not change it: `checkEvent` and
-// `checkFrame` give back the message as it came, with the fields that no
-// schema names (spec rule 7). This file imports nothing but zod and the
-// protocol (the chat-wall lint rule).
+// The schemas check a message. They do not change it: each object schema is
+// loose, so a parse keeps the fields that no schema names, and `checkEvent`
+// gives back the event as it came (spec rule 7). This file imports nothing
+// but zod and the protocol (the chat-wall lint rule).
 import { z } from "zod"
 
 import type {
@@ -35,6 +35,7 @@ import type {
   ModelSpendEvent,
   NetworkLevel,
   NoteEvent,
+  PlatformEvent,
   RateLimitSampleEvent,
   ResultEvent,
   RunCancelEvent,
@@ -65,6 +66,7 @@ import type {
 } from "./events"
 import type {
   Capabilities,
+  Cursor,
   Draft,
   OpenBlock,
   OpenState,
@@ -97,8 +99,9 @@ import type {
 
 // --- Shared parts -----------------------------------------------------------
 
-// Json is recursive, so its schema names the type. The proofs below check
-// every type that holds it.
+// Json is recursive, so its schema names the type, and no proof below can
+// check these two schemas: only the type annotation guards them. The proofs
+// check every type that holds them.
 export const jsonSchema: z.ZodType<Json> = z.lazy(() =>
   z.union([
     z.null(),
@@ -119,7 +122,7 @@ export const stepKindSchema = z.enum(["text", "thinking", "tool"])
 
 export const stepStatusSchema = z.enum(["done", "error", "dropped", "stopped"])
 
-export const tokenCountsSchema = z.object({
+export const tokenCountsSchema = z.looseObject({
   inputTokens: z.number(),
   outputTokens: z.number(),
   cacheReadTokens: z.number(),
@@ -127,7 +130,7 @@ export const tokenCountsSchema = z.object({
   thinkingTokens: z.number(),
 })
 
-export const attachmentRefSchema = z.object({
+export const attachmentRefSchema = z.looseObject({
   id: z.string(),
   name: z.string(),
   kind: z.enum(["image", "file"]),
@@ -142,12 +145,12 @@ export const approvalStateSchema = z.enum([
   "cancelled",
 ])
 
-export const approvalFieldSchema = z.object({
+export const approvalFieldSchema = z.looseObject({
   label: z.string(),
   value: z.string(),
 })
 
-export const approvalPullRequestSchema = z.object({
+export const approvalPullRequestSchema = z.looseObject({
   repository: z.string(),
   title: z.string(),
   body: z.string(),
@@ -156,13 +159,13 @@ export const approvalPullRequestSchema = z.object({
   number: z.number().nullable(),
 })
 
-export const changeSummarySchema = z.object({
+export const changeSummarySchema = z.looseObject({
   files: z.number(),
   added: z.number(),
   removed: z.number(),
 })
 
-export const fileChangeSchema = z.object({
+export const fileChangeSchema = z.looseObject({
   path: z.string(),
   status: z.enum(["added", "modified", "deleted", "type_changed"]),
   added: z.number().nullable(),
@@ -183,7 +186,7 @@ export const checkStepStateSchema = z.enum([
   "not_run",
 ])
 
-export const checkStepRecordSchema = z.object({
+export const checkStepRecordSchema = z.looseObject({
   name: z.string(),
   state: checkStepStateSchema,
   durationMs: z.number().nullable(),
@@ -193,7 +196,7 @@ export const checkStepRecordSchema = z.object({
 
 // --- Stored events (events.ts) ----------------------------------------------
 
-export const runStartEventSchema = z.object({
+export const runStartEventSchema = z.looseObject({
   type: z.literal("run.start"),
   model: z.string(),
   tools: z.array(z.string()),
@@ -210,13 +213,13 @@ const stepStartCommon = {
 }
 
 export const stepStartEventSchema = z.union([
-  z.object({
+  z.looseObject({
     ...stepStartCommon,
     kind: z.enum(["text", "thinking"]),
     toolName: z.undefined().optional(),
     toolUseId: z.undefined().optional(),
   }),
-  z.object({
+  z.looseObject({
     ...stepStartCommon,
     kind: z.literal("tool"),
     toolName: z.string(),
@@ -224,7 +227,7 @@ export const stepStartEventSchema = z.union([
   }),
 ])
 
-export const stepEndEventSchema = z.object({
+export const stepEndEventSchema = z.looseObject({
   type: z.literal("step.end"),
   step: z.number(),
   kind: stepKindSchema,
@@ -233,7 +236,7 @@ export const stepEndEventSchema = z.object({
   text: z.string().optional(),
 })
 
-export const toolInputEventSchema = z.object({
+export const toolInputEventSchema = z.looseObject({
   type: z.literal("tool.input"),
   step: z.number(),
   toolName: z.string(),
@@ -241,7 +244,7 @@ export const toolInputEventSchema = z.object({
   input: jsonObjectSchema,
 })
 
-export const toolResultEventSchema = z.object({
+export const toolResultEventSchema = z.looseObject({
   type: z.literal("tool.result"),
   step: z.number().nullable(),
   toolUseId: z.string(),
@@ -249,7 +252,7 @@ export const toolResultEventSchema = z.object({
   output: z.string(),
 })
 
-export const approvalRequestEventSchema = z.object({
+export const approvalRequestEventSchema = z.looseObject({
   type: z.literal("approval.request"),
   step: z.number().nullable(),
   toolName: z.string(),
@@ -257,21 +260,21 @@ export const approvalRequestEventSchema = z.object({
   input: jsonObjectSchema,
 })
 
-export const stepUsageEventSchema = z.object({
+export const stepUsageEventSchema = z.looseObject({
   ...tokenCountsSchema.shape,
   type: z.literal("step.usage"),
   step: z.number(),
 })
 
-export const costEventSchema = z.object({
+export const costEventSchema = z.looseObject({
   type: z.literal("cost"),
   queryCostUsd: z.number(),
   totalCostUsd: z.number(),
-  steps: z.array(z.object({ step: z.number(), costUsd: z.number() })),
+  steps: z.array(z.looseObject({ step: z.number(), costUsd: z.number() })),
   estimate: z.literal(true),
 })
 
-export const rateLimitSampleEventSchema = z.object({
+export const rateLimitSampleEventSchema = z.looseObject({
   type: z.literal("rate_limit.sample"),
   window: z.string().nullable(),
   utilization: z.number().nullable(),
@@ -279,7 +282,7 @@ export const rateLimitSampleEventSchema = z.object({
   status: z.string(),
 })
 
-export const resultEventSchema = z.object({
+export const resultEventSchema = z.looseObject({
   type: z.literal("result"),
   status: z.enum(["success", "error", "deferred"]),
   subtype: z.string(),
@@ -294,18 +297,18 @@ export const resultEventSchema = z.object({
   errors: z.array(z.string()),
 })
 
-export const backgroundAgentsEventSchema = z.object({
+export const backgroundAgentsEventSchema = z.looseObject({
   type: z.literal("background.agents"),
   count: z.number(),
 })
 
-export const mirrorErrorEventSchema = z.object({
+export const mirrorErrorEventSchema = z.looseObject({
   type: z.literal("mirror_error"),
   error: z.string(),
   sessionId: z.string(),
 })
 
-export const steerEventSchema = z.object({
+export const steerEventSchema = z.looseObject({
   type: z.literal("steer"),
   id: z.string(),
   text: z.string(),
@@ -313,22 +316,22 @@ export const steerEventSchema = z.object({
   lines: z.array(z.string()).optional(),
 })
 
-export const steerReadEventSchema = z.object({
+export const steerReadEventSchema = z.looseObject({
   type: z.literal("steer.read"),
   id: z.string(),
 })
 
-export const steerRemoveEventSchema = z.object({
+export const steerRemoveEventSchema = z.looseObject({
   type: z.literal("steer.remove"),
   id: z.string(),
 })
 
-export const steerDropEventSchema = z.object({
+export const steerDropEventSchema = z.looseObject({
   type: z.literal("steer.drop"),
   id: z.string(),
 })
 
-export const steerNowEventSchema = z.object({
+export const steerNowEventSchema = z.looseObject({
   type: z.literal("steer.now"),
   id: z.string(),
   cut: z.enum(["text", "tool", "steer"]),
@@ -336,20 +339,20 @@ export const steerNowEventSchema = z.object({
   held: z.array(z.string()),
 })
 
-export const noteEventSchema = z.object({
+export const noteEventSchema = z.looseObject({
   type: z.literal("note"),
   id: z.string(),
   text: z.string(),
   attachments: z.array(attachmentRefSchema).optional(),
 })
 
-export const runCancelEventSchema = z.object({
+export const runCancelEventSchema = z.looseObject({
   type: z.literal("run.cancel"),
   from: z.enum(["queued", "running", "waiting"]),
   step: z.number().nullable(),
 })
 
-export const approvalEventSchema = z.object({
+export const approvalEventSchema = z.looseObject({
   type: z.literal("approval"),
   id: z.string(),
   step: z.number().nullable(),
@@ -367,51 +370,51 @@ export const approvalEventSchema = z.object({
   state: z.literal("pending"),
 })
 
-export const approvalUpdateEventSchema = z.object({
+export const approvalUpdateEventSchema = z.looseObject({
   type: z.literal("approval.update"),
   id: z.string(),
   state: approvalStateSchema.exclude(["pending"]),
   note: z.string().nullable(),
 })
 
-export const modelRefusalEventSchema = z.object({
+export const modelRefusalEventSchema = z.looseObject({
   type: z.literal("model.refusal"),
   reason: z.enum(["endpoint", "model", "feature", "cap", "busy"]),
   status: z.number(),
   message: z.string(),
 })
 
-export const modelSpendEventSchema = z.object({
+export const modelSpendEventSchema = z.looseObject({
   type: z.literal("model.spend"),
   usd: z.number(),
   spentUsd: z.number().optional(),
   heldUsd: z.number().optional(),
 })
 
-export const sandboxEventSchema = z.object({
+export const sandboxEventSchema = z.looseObject({
   type: z.literal("sandbox"),
   state: sandboxStateSchema,
 })
 
-export const sandboxNetworkEventSchema = z.object({
+export const sandboxNetworkEventSchema = z.looseObject({
   type: z.literal("sandbox.network"),
   from: networkLevelSchema,
   to: networkLevelSchema,
 })
 
-export const sandboxProfileEventSchema = z.object({
+export const sandboxProfileEventSchema = z.looseObject({
   type: z.literal("sandbox.profile"),
   notice: z.enum(["none", "waiting", "changed", "building"]),
 })
 
-export const chatShowEventSchema = z.object({
+export const chatShowEventSchema = z.looseObject({
   type: z.literal("chat.show"),
   toolUseId: z.string(),
   file: attachmentRefSchema,
   caption: z.string().nullable(),
 })
 
-export const checkEventSchema = z.object({
+export const checkEventSchema = z.looseObject({
   type: z.literal("check"),
   toolUseId: z.string(),
   source: z.enum(["check.run", "pr.open"]),
@@ -497,26 +500,26 @@ export const storedEventBodySchema = z.union([
 
 export const storedEventSchema = z.intersection(
   storedEventBodySchema,
-  z.object({ seq: z.number() }),
+  z.looseObject({ seq: z.number() }),
 )
 
 // --- Deltas (events.ts) -----------------------------------------------------
 
-export const textDeltaEventSchema = z.object({
+export const textDeltaEventSchema = z.looseObject({
   type: z.literal("text.delta"),
   step: z.number(),
   text: z.string(),
   stored: z.literal(false),
 })
 
-export const thinkingDeltaEventSchema = z.object({
+export const thinkingDeltaEventSchema = z.looseObject({
   type: z.literal("thinking.delta"),
   step: z.number(),
   text: z.string(),
   stored: z.literal(false),
 })
 
-export const toolOutputEventSchema = z.object({
+export const toolOutputEventSchema = z.looseObject({
   type: z.literal("tool.output"),
   step: z.number(),
   toolUseId: z.string(),
@@ -525,7 +528,7 @@ export const toolOutputEventSchema = z.object({
   stored: z.literal(false),
 })
 
-export const commandDeltaEventSchema = z.object({
+export const commandDeltaEventSchema = z.looseObject({
   type: z.literal("command.delta"),
   step: z.number(),
   toolUseId: z.string(),
@@ -541,6 +544,11 @@ export const deltaEventSchema = z.union([
   commandDeltaEventSchema,
 ])
 
+export const platformEventSchema = z.union([
+  storedEventSchema,
+  deltaEventSchema,
+])
+
 // --- The session stream (session.ts) ----------------------------------------
 
 export const cursorSchema = z.string()
@@ -553,10 +561,10 @@ export const sessionStateSchema = z.enum([
   "failed",
 ])
 
-export const capabilitiesSchema = z.object({
+export const capabilitiesSchema = z.looseObject({
   send: z.union([
     z.literal(false),
-    z.object({
+    z.looseObject({
       whileBusy: z.enum(["none", "queue", "steer"]),
       interrupt: z.boolean(),
     }),
@@ -565,34 +573,34 @@ export const capabilitiesSchema = z.object({
   approvals: z.boolean(),
   attachments: z.union([
     z.literal(false),
-    z.object({
+    z.looseObject({
       kinds: z.array(z.enum(["image", "file"])),
       maxBytes: z.number(),
     }),
   ]),
 })
 
-export const sessionOptionSchema = z.object({
+export const sessionOptionSchema = z.looseObject({
   id: z.string(),
   label: z.string(),
   value: z.string(),
-  choices: z.array(z.object({ value: z.string(), label: z.string() })),
+  choices: z.array(z.looseObject({ value: z.string(), label: z.string() })),
 })
 
-export const draftSchema = z.object({
+export const draftSchema = z.looseObject({
   id: z.string(),
   text: z.string(),
   attachments: z.array(attachmentRefSchema).optional(),
 })
 
-export const queuedDraftSchema = z.object({
+export const queuedDraftSchema = z.looseObject({
   id: z.string(),
   text: z.string(),
   draftId: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),
 })
 
-export const userMessageEventSchema = z.object({
+export const userMessageEventSchema = z.looseObject({
   type: z.literal("user.message"),
   text: z.string(),
   draftId: z.string().optional(),
@@ -600,7 +608,7 @@ export const userMessageEventSchema = z.object({
   attachments: z.array(attachmentRefSchema).optional(),
 })
 
-export const sessionInfoSchema = z.object({
+export const sessionInfoSchema = z.looseObject({
   state: sessionStateSchema,
   reason: z.string().optional(),
   can: capabilitiesSchema,
@@ -608,20 +616,20 @@ export const sessionInfoSchema = z.object({
   queued: z.array(queuedDraftSchema),
 })
 
-export const openBlockSchema = z.object({
+export const openBlockSchema = z.looseObject({
   step: z.number(),
   kind: z.enum(["text", "thinking"]),
   text: z.string(),
 })
 
-export const openToolOutputSchema = z.object({
+export const openToolOutputSchema = z.looseObject({
   step: z.number(),
   toolUseId: z.string(),
   text: z.string(),
   cut: z.boolean(),
 })
 
-export const openStateSchema = z.object({
+export const openStateSchema = z.looseObject({
   block: openBlockSchema.nullable(),
   toolOutputs: z.array(openToolOutputSchema),
 })
@@ -634,24 +642,24 @@ export const segmentEndSchema = z.enum(["succeeded", "failed", "cancelled"])
  */
 export const sessionEventSchema = z.union([
   userMessageEventSchema,
-  z.object({ type: z.string() }),
+  z.looseObject({ type: z.string() }),
 ])
 
 export const sessionFrameSchema = z.union([
-  z.object({
+  z.looseObject({
     type: z.literal("event"),
     cursor: cursorSchema,
     event: sessionEventSchema,
     segment: z.string().optional(),
   }),
-  z.object({
+  z.looseObject({
     type: z.literal("delta"),
     kind: z.enum(["text", "thinking"]),
     step: z.number(),
     text: z.string(),
     segment: z.string().optional(),
   }),
-  z.object({
+  z.looseObject({
     type: z.literal("delta"),
     kind: z.literal("tool"),
     step: z.number(),
@@ -660,7 +668,7 @@ export const sessionFrameSchema = z.union([
     cut: z.literal(true).optional(),
     segment: z.string().optional(),
   }),
-  z.object({
+  z.looseObject({
     type: z.literal("delta"),
     kind: z.literal("command"),
     step: z.number(),
@@ -669,20 +677,20 @@ export const sessionFrameSchema = z.union([
     text: z.string(),
     segment: z.string().optional(),
   }),
-  z.object({
+  z.looseObject({
     type: z.literal("snapshot"),
     open: openStateSchema,
     segment: z.string().optional(),
   }),
-  z.object({ type: z.literal("live"), segment: z.string().optional() }),
-  z.object({ ...sessionInfoSchema.shape, type: z.literal("session") }),
-  z.object({
+  z.looseObject({ type: z.literal("live"), segment: z.string().optional() }),
+  z.looseObject({ ...sessionInfoSchema.shape, type: z.literal("session") }),
+  z.looseObject({
     type: z.literal("end"),
     state: segmentEndSchema,
     segment: z.string().optional(),
   }),
-  z.object({ type: z.literal("clock"), now: z.number() }),
-  z.object({ type: z.literal("reset") }),
+  z.looseObject({ type: z.literal("clock"), now: z.number() }),
+  z.looseObject({ type: z.literal("reset") }),
 ])
 
 // --- The run stream (stream.ts) ---------------------------------------------
@@ -698,32 +706,32 @@ export const runStateSchema = z.enum([
 
 export const apiOutputFormatSchema = z.enum(["text", "terminal", "diff"])
 
-export const apiRunDeltaSchema = z.object({
+export const apiRunDeltaSchema = z.looseObject({
   type: z.enum(["text.delta", "thinking.delta"]),
   step: z.number(),
   text: z.string(),
   snapshot: z.literal(true).optional(),
 })
 
-export const apiLoggedSchema = z.object({ loggedAt: z.number() })
+export const apiLoggedSchema = z.looseObject({ loggedAt: z.number() })
 
-export const apiClockSchema = z.object({
+export const apiClockSchema = z.looseObject({
   type: z.literal("clock"),
   now: z.number(),
 })
 
 export const apiStepStartSchema = z.intersection(
   stepStartEventSchema,
-  z.object({ seq: z.number(), output: apiOutputFormatSchema.optional() }),
+  z.looseObject({ seq: z.number(), output: apiOutputFormatSchema.optional() }),
 )
 
-export const apiToolInputSchema = z.object({
+export const apiToolInputSchema = z.looseObject({
   ...toolInputEventSchema.shape,
   seq: z.number(),
   limitSec: z.number().optional(),
 })
 
-export const apiToolOutputSchema = z.object({
+export const apiToolOutputSchema = z.looseObject({
   type: z.literal("tool.output"),
   step: z.number(),
   toolUseId: z.string(),
@@ -732,7 +740,7 @@ export const apiToolOutputSchema = z.object({
   cut: z.literal(true).optional(),
 })
 
-export const apiCommandDeltaSchema = z.object({
+export const apiCommandDeltaSchema = z.looseObject({
   type: z.literal("command.delta"),
   step: z.number(),
   toolUseId: z.string(),
@@ -740,24 +748,24 @@ export const apiCommandDeltaSchema = z.object({
   text: z.string(),
 })
 
-export const apiRunEndSchema = z.object({
+export const apiRunEndSchema = z.looseObject({
   type: z.literal("end"),
   state: segmentEndSchema,
 })
 
-export const apiSnapshotSchema = z.object({
+export const apiSnapshotSchema = z.looseObject({
   type: z.literal("snapshot"),
   open: openStateSchema,
 })
 
-export const apiLiveSchema = z.object({ type: z.literal("live") })
+export const apiLiveSchema = z.looseObject({ type: z.literal("live") })
 
-export const apiSessionSchema = z.object({
+export const apiSessionSchema = z.looseObject({
   ...sessionInfoSchema.shape,
   type: z.literal("session"),
 })
 
-export const apiResetSchema = z.object({ type: z.literal("reset") })
+export const apiResetSchema = z.looseObject({ type: z.literal("reset") })
 
 // --- The checks -------------------------------------------------------------
 
@@ -778,12 +786,14 @@ export type EventCheck =
   | { status: "unknown"; event: UnknownEvent }
   | { status: "invalid"; error: z.ZodError }
 
-const knownEventSchemas: Record<string, z.ZodType | undefined> = {
-  ...storedEventSchemas,
-  "user.message": userMessageEventSchema,
-}
+// A Map, not an object: a type such as `constructor` or `__proto__` must not
+// find a member of `Object.prototype`.
+const knownEventSchemas = new Map<string, z.ZodType>([
+  ...Object.entries(storedEventSchemas),
+  ["user.message", userMessageEventSchema],
+])
 
-const typedSchema = z.object({ type: z.string() })
+const typedSchema = z.looseObject({ type: z.string() })
 
 /**
  * Checks an incoming event: a stored event, or an `event` of a frame. The
@@ -793,7 +803,7 @@ const typedSchema = z.object({ type: z.string() })
 export function checkEvent(value: unknown): EventCheck {
   const typed = typedSchema.safeParse(value)
   if (!typed.success) return { status: "invalid", error: typed.error }
-  const schema = knownEventSchemas[typed.data.type]
+  const schema = knownEventSchemas.get(typed.data.type)
   if (schema === undefined) {
     return { status: "unknown", event: value as UnknownEvent }
   }
@@ -804,19 +814,39 @@ export function checkEvent(value: unknown): EventCheck {
 }
 
 // --- The proofs -------------------------------------------------------------
-// Each line fails tsc when a type and its schema differ in either direction.
-// A union or an intersection is made flat on both sides first.
+// Each line fails tsc when a type and its schema differ in either direction:
+// a field that is added, removed or changed on one side only. A union or an
+// intersection is made flat on both sides first. Each schema is loose, so its
+// type has an index signature of `unknown` at every level. `Plain` drops that
+// signature on both sides. It keeps a signature of any other type, as in
+// `JsonObject`.
 
-type Flat<T> = T extends unknown ? { [K in keyof T]: T[K] } : never
+type Plain<T> = T extends readonly (infer E)[]
+  ? Plain<E>[]
+  : T extends object
+    ? {
+        [
+          K in keyof T as string extends K
+            ? unknown extends T[K]
+              ? never
+              : K
+            : K
+        ]: Plain<T[K]>
+      }
+    : T
 type Same<A, B> =
-  (<T>() => T extends Flat<A> ? 1 : 2) extends <T>() => T extends Flat<B>
+  (<T>() => T extends Plain<A> ? 1 : 2) extends <T>() => T extends Plain<B>
     ? 1
     : 2
     ? true
     : false
-type Proof<A, S extends z.ZodType> =
+
+/** True when the type `A` and the output of the schema `S` are the same. */
+export type Proof<A, S extends z.ZodType> =
   Same<A, z.infer<S>> extends true ? true : false
-type Expect<T extends true> = T
+
+/** Fails tsc unless `T` is `true`. */
+export type Expect<T extends true> = T
 
 export type SchemaProofs = [
   Expect<Proof<StepKind, typeof stepKindSchema>>,
@@ -868,6 +898,8 @@ export type SchemaProofs = [
   Expect<Proof<ToolOutputEvent, typeof toolOutputEventSchema>>,
   Expect<Proof<CommandDeltaEvent, typeof commandDeltaEventSchema>>,
   Expect<Proof<DeltaEvent, typeof deltaEventSchema>>,
+  Expect<Proof<PlatformEvent, typeof platformEventSchema>>,
+  Expect<Proof<Cursor, typeof cursorSchema>>,
   Expect<Proof<SessionState, typeof sessionStateSchema>>,
   Expect<Proof<Capabilities, typeof capabilitiesSchema>>,
   Expect<Proof<SessionOption, typeof sessionOptionSchema>>,

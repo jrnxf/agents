@@ -9,14 +9,18 @@ export const PROTOCOL_VERSION = 1
  * The answer of `GET /v1/info`: what a source is, and which versions of
  * the protocol it speaks, from `versions.min` to `versions.max`.
  */
-export const sourceInfoSchema = z.object({
+export const sourceInfoSchema = z.looseObject({
   kind: z.enum(["runner", "hub"]),
   id: z.string(),
   name: z.string(),
-  versions: z.object({
-    min: z.number().int().positive(),
-    max: z.number().int().positive(),
-  }),
+  versions: z
+    .looseObject({
+      min: z.number().int().positive(),
+      max: z.number().int().positive(),
+    })
+    .refine((versions) => versions.min <= versions.max, {
+      message: "versions.min must not be above versions.max",
+    }),
 })
 
 export type SourceInfo = z.infer<typeof sourceInfoSchema>
