@@ -222,7 +222,7 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
       {!turn.running && turn.fold !== null && (
         <Fold fold={turn.fold} steps={turn.steps} />
       )}
-      {/* The answer to a card comes before the work it lets run. */}
+      {/* The answer to a card: above the live step while the turn runs, below the fold once it ends. */}
       {turn.answers.map((line, index) => (
         <SystemLine key={index} line={line} />
       ))}

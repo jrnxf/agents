@@ -97,6 +97,7 @@ function approvals(thread: FakeThread): Map<string, "open" | "answered"> {
 }
 
 /** A deny, or an option of a `reject_*` kind, denies the approval. */
+/** The rule of the runner: only "approve" or a known allow option allows. */
 function answerDenies(
   thread: FakeThread,
   approval: string,
@@ -110,7 +111,7 @@ function answerDenies(
       (entry.event as { id?: unknown }).id === approval,
   )?.event as { options?: { id: string; kind: string }[] } | undefined
   const kind = event?.options?.find((o) => o.id === answer.option)?.kind
-  return kind?.startsWith("reject") === true
+  return kind?.startsWith("allow") !== true
 }
 
 function accepted(command: Command, seq?: number): Receipt {

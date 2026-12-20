@@ -130,8 +130,8 @@ function ApprovalFacts({ card }: { card: OpenApprovalCard }) {
           </dd>
         </>
       )}
-      {fields.map((field) => (
-        <React.Fragment key={field.label}>
+      {fields.map((field, index) => (
+        <React.Fragment key={`${index}:${field.label}`}>
           <dt className="text-muted-foreground">{field.label}</dt>
           <dd className="min-w-0 wrap-break-word whitespace-pre-wrap text-foreground">
             {field.value}
@@ -368,7 +368,7 @@ export function QuestionCard({
           aria-label="Send your answer"
           disabled={busy || text === ""}
         >
-          {pending !== null && pending === text ? (
+          {pending === text ? (
             <Spinner aria-label="Sending" />
           ) : (
             <SendIcon aria-hidden />

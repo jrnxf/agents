@@ -287,18 +287,22 @@ function refusalLines(entries: readonly ThreadEntry[]): ThreadLine[] {
 }
 
 /**
- * The line of each answered approval of a turn: the last `approval.update`
- * of its id gives the state. The update of an answer can come with no turn,
- * so the updates come from the whole log.
+ * The last state of each approval id. The update of an answer can come with
+ * no turn, so the updates come from the whole log, read once per call.
  */
-function answerLines(
-  turn: readonly ThreadEntry[],
-  all: readonly ThreadEntry[],
-): ThreadLine[] {
+function approvalStates(all: readonly ThreadEntry[]): Map<string, string> {
   const updates = new Map<string, string>()
   for (const { event } of all) {
     if (isApprovalUpdateEvent(event)) updates.set(event.id, event.state)
   }
+  return updates
+}
+
+/** The line of each answered approval of a turn. */
+function answerLines(
+  turn: readonly ThreadEntry[],
+  updates: ReadonlyMap<string, string>,
+): ThreadLine[] {
   return turn.flatMap(({ event }): ThreadLine[] => {
     if (!isApprovalEvent(event)) return []
     const tool = `\`${event.toolName}\``
@@ -354,6 +358,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
   const working = state === null || state === "running" || state === "waiting"
   // The folder of the place, so a step shows a path from the repository.
   const placeFolder = threadStartOf(log.entries)?.place.folder ?? null
+  const updates = approvalStates(log.entries)
   return [...byTurn(log.entries)].map(([id, entries]): ThreadTurn => {
     const view = log.turns.get(id)
     const running = working && !isEnded(entries)
@@ -414,7 +419,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           : null,
       answer: answerStep === null ? null : splitAnswer(answerStep.text),
       lines,
-      answers: answerLines(entries, log.entries),
+      answers: answerLines(entries, updates),
     }
   })
 }

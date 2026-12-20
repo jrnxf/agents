@@ -338,8 +338,9 @@ describe("threadTurns", () => {
             state: "pending",
           },
         },
+        // The update of an answer can come with no turn.
         {
-          turn: "a",
+          turn: null,
           at: 2 * s,
           body: { type: "approval.update", id: "approval-1", state },
         },
