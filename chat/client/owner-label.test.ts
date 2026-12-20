@@ -490,6 +490,18 @@ test("a turn the owner stopped shows as failed", () => {
     { seenSeq: 0 },
   )
   expect([owner.who, owner.label]).toEqual(["none", "Done"])
+
+  // Bug: a stop of the last turn hid a later stop of the host (state failed).
+  const host = fromStream(
+    "failed",
+    [
+      message("t1"),
+      entry("t1", { type: "run.cancel", from: "running", step: 2 }),
+      result("t1", "error", "driver_stopped"),
+    ],
+    { seenSeq: 0 },
+  )
+  expect([host.who, host.label]).toEqual(["you", "Needs you"])
 })
 
 // Bug: the runner ends a failed turn as idle, so the label read it as done.

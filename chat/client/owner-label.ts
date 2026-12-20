@@ -137,6 +137,7 @@ export type OwnerCommand =
     }
   | { type: "message.send"; text: string }
   | { type: "turn.retry" }
+  | { type: "turn.cancel" }
 
 /**
  * One button of the owner label. `command` is the command of the thread that
@@ -221,19 +222,26 @@ export function cutTurnLine(subtype: string): string | null {
  * null for no window.
  */
 export function limitWindowName(window: string | null): string | null {
-  if (window === null) return null
+  if (window == null) return null
   if (window === "five_hour") return "5h"
   if (window.startsWith("seven_day")) return "weekly"
   return window
 }
 
 function clockTime(unixSeconds: number, timeZone: string | undefined): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    ...(timeZone === undefined ? {} : { timeZone }),
-  }).format(new Date(unixSeconds * 1000))
+  const format = (zone: string | undefined): string =>
+    new Intl.DateTimeFormat("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      ...(zone === undefined ? {} : { timeZone: zone }),
+    }).format(new Date(unixSeconds * 1000))
+  try {
+    return format(timeZone)
+  } catch {
+    // An unknown zone throws a RangeError: fall back to the local zone.
+    return format(undefined)
+  }
 }
 
 function limitText(limit: LimitStop, timeZone: string | undefined): string {
@@ -366,7 +374,8 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
   const answer = input.lastCardAnswer ?? null
   const prs = (input.pullRequests ?? []).filter((pr) => pr.state === "open")
   const unseen = (input.lastSeq ?? 0) > (input.seenSeq ?? 0)
-  const noTurnRuns = state !== "running" && state !== "waiting"
+  // `ended` takes no more messages, so it gets only the Done row.
+  const noTurnRuns = state === "idle" || state === "failed"
 
   // The rules of a failed turn (spec 5.8): the runner sets no `failed`, so
   // the last result says it, less the turns that did not fail.
@@ -379,12 +388,12 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
     result !== null &&
     result.status === "error" &&
     !CUT_OTHERS.has(result.subtype)
+  // A cancel or a deny of an older turn never hides a real `failed` state.
   const failed =
     !cutWaits &&
     limit === null &&
-    result?.cancelled !== true &&
-    !denied &&
-    (state === "failed" || (noTurnRuns && resultFailed))
+    (state === "failed" ||
+      (noTurnRuns && resultFailed && result?.cancelled !== true && !denied))
 
   const failedPrs = prs.filter((pr) => pullRequestStatus(pr) === "failed")
   const fixing = failedPrs.find((pr) => pr.fixer === "agent")
@@ -452,7 +461,7 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
       case: "stopped",
     }
   }
-  if (stuck !== undefined) {
+  if (stuck !== undefined && state !== "ended") {
     return needsYou(stuckText(stuck), [askToFix(stuck)], "failed-check")
   }
   if (ready !== undefined) {
