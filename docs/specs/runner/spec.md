@@ -50,7 +50,10 @@ A pinned link to a public repository names its commit. The facts of other produc
 | T3 Code holds an idle-sleep assertion with `exec caffeinate -i -w` on the pid of its server. Its setting `keepAwakeWhileAgentsWork` is on by default | [t3code `KeepAwake.ts`, line 79](https://github.com/pingdotgg/t3code/blob/7a8c9769b6a87673479416f132cff03956553441/apps/server/src/background/KeepAwake.ts#L79), [t3code `settings.ts`, line 1511](https://github.com/pingdotgg/t3code/blob/7a8c9769b6a87673479416f132cff03956553441/packages/contracts/src/settings.ts#L1511) |
 | Codex holds `PreventUserIdleSystemSleep` behind the experimental feature `prevent_idle_sleep`, with `default_enabled: false` | [codex `features/src/lib.rs`, lines 3001 to 3017](https://github.com/openai/codex/blob/bfefb0f2f158c0e5e0ba4d7a20a23c41ac74432c/codex-rs/features/src/lib.rs#L3001-L3017), [codex `sleep-inhibitor/src/macos.rs`, line 26](https://github.com/openai/codex/blob/bfefb0f2f158c0e5e0ba4d7a20a23c41ac74432c/codex-rs/utils/sleep-inhibitor/src/macos.rs#L26) |
 | Conductor has an experimental setting "Caffeinate while agents are running", which "Shuts off below 10% battery". With remote control on, "a plugged-in Mac now stays awake". The default of the setting: no primary source found | [conductor.build/changelog/0.50.0-steering](https://www.conductor.build/changelog/0.50.0-steering), [conductor.build/changelog/0.95.0-agents-that-manage-your-local-workspaces](https://www.conductor.build/changelog/0.95.0-agents-that-manage-your-local-workspaces) |
-| After a restart, T3 Code sends the prompt of a cut turn again by itself. It stops after 3 tries (`MAX_RESENDS = 3`). An upgrade does not use up a try. No setting that turns the resend off was found in its settings file | [t3code `ProviderRuntimeRecoveryService.ts`, lines 63, 511 and 1039](https://github.com/pingdotgg/t3code/blob/7a8c9769b6a87673479416f132cff03956553441/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L63), [t3code `settings.ts`](https://github.com/pingdotgg/t3code/blob/7a8c9769b6a87673479416f132cff03956553441/packages/contracts/src/settings.ts) |
+| After a restart, T3 Code sends the prompt of a cut turn again by itself. It stops after 3 tries (`MAX_RESENDS = 3`). An upgrade does not use up a try | [t3code `ProviderRuntimeRecoveryService.ts`, lines 63, 511 and 1039](https://github.com/pingdotgg/t3code/blob/7a8c9769b6a87673479416f132cff03956553441/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L63) |
+| T3 Code has the setting `continueThreadsAfterServerUpdate`, on by default. A project can override it. The recovery passes the setting of the project as `enabled` | [t3code `settings.ts`, lines 1507 and 1327](https://github.com/pingdotgg/t3code/blob/7a8c9769b6a87673479416f132cff03956553441/packages/contracts/src/settings.ts#L1507), [t3code `ProviderRuntimeRecoveryService.ts`, lines 1163 and 1193 to 1197](https://github.com/pingdotgg/t3code/blob/7a8c9769b6a87673479416f132cff03956553441/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L1193-L1197) |
+| The pinned SDK takes `spawnClaudeCodeProcess`, a function that starts the Claude Code process. So the host of the SDK picks how the process starts | `sdk.d.ts` of `@anthropic-ai/claude-agent-sdk` 0.3.332, line 2661 |
+| Whether the Claude Code process of the SDK ends when its parent is killed: no primary source found | — |
 | Claude Code background sessions stop at a shutdown. A stopped session restarts from its saved conversation when the owner replies | [code.claude.com/docs/en/agent-view](https://code.claude.com/docs/en/agent-view) |
 | The Claude SDK has an opt-in `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`: "Set to `1` to automatically resume if the previous session ended mid-turn" | [code.claude.com/docs/en/env-vars](https://code.claude.com/docs/en/env-vars) |
 | Claude Code's `claude agents` runs background sessions under "a separate supervisor process" | [code.claude.com/docs/en/agent-view](https://code.claude.com/docs/en/agent-view) |
@@ -66,14 +69,14 @@ The terms of [the protocol spec](../thread-protocol/spec.md) (section 3) hold. T
 | Driver | The part that runs a turn with one provider. The Claude driver is the first. The drivers spec adds Codex and ACP |
 | Thread host | The part of the runner that holds one thread: its queue, its log, its driver and its state |
 | Store | The file on disk that holds the logs, the receipts, the queues and the driver data of all threads of one runner |
-| Cut turn | A turn that has an entry with its turn id in the log and no `result`, because the runner stopped. The saved queue state names the same turn, because both commit in one transaction |
+| Cut turn | A turn that has an entry with its turn id in the log and no `result`, because the runner stopped |
 | Restart recovery | A start of the runner that finds a cut turn and resumes it. A crash and a clean stop (an update) both count |
 | Keep-awake | The part that holds an idle-sleep assertion of macOS while a turn runs |
 
 ## 4. Rules
 
 1. **The store comes first.** An entry, a receipt and a change of the queue reach the store before any reader or the hub sees them. A receipt goes back to the sender only after the store holds it.
-2. **One command is one write.** The entries, the receipt and the queue change that one command makes go to the store in one transaction. After a crash, the store holds all of them or none.
+2. **One step is one write.** A step is one command, the end of one turn, or one restart outcome. The entries, the receipt and the queue change of one step go to the store in one transaction. After a crash, the store holds all of them or none.
 3. **One lane for each thread.** All writes of one thread go through one serial lane in the thread host. The queue's entries and the driver's events share that lane. The append of the store gives each entry its `seq`.
 4. **A driver only reports.** A driver writes nothing to the store itself. It gives its events to the thread host, and the thread host appends them.
 5. **No rules of our own.** The runner adds no permission rule to a provider. A thread runs in the mode that the provider gives it, or the mode that the owner set.
@@ -115,7 +118,7 @@ Its tables:
 | `entries` | Each entry of each log, as its JSON text, with its turn id | The thread id and the `seq` |
 | `receipts` | Each command and its receipt, for the life of the thread (protocol rule 6) | The thread id and the command id |
 | `queued` | The messages that wait for their turn, in order, and the turn that runs or none | The thread id and the place in the order |
-| `driver` | What the driver needs to resume a thread, such as the Claude session id. Its shape belongs to each driver | The thread id |
+| `driver` | What the driver needs to resume a thread, such as the Claude session id. Also the process group id of the agent process that runs. The shape of the rest belongs to each driver | The thread id |
 
 - A torn write cannot happen in SQLite: a transaction that did not commit before a crash is gone after it (rule 2). So the runner needs no repair of a last line.
 - A read after a cursor is one query on the key. A cursor with another log id gets a `reset`, as protocol section 5.1 says.
@@ -133,9 +136,10 @@ The spec adds what a driver gives back, through a sink that the thread host give
 
 - `event(turn, event)`: a stored event of the turn, which the thread host appends.
 - `live(turn, delta)`: a delta, which never reaches the store.
-- `ended(turn, outcome)`: the end of the turn. The thread host appends the `result` and calls `ended` of the queue.
-- `approval(turn, request)`: a question about a tool call. The thread host appends `approval.request` and waits for `approval.answer`.
+- `ended(turn, outcome)`: the end of the turn. The thread host calls `ended` of the queue. Then it commits the `result`, the entries of that step and the new queue state in one transaction (rule 2).
+- `approval(turn, request)`: a question about a tool call. The thread host appends an `approval` event with an id and the state `pending`. Then it waits for an `approval.answer` that names that id (protocol section 5.5).
 - `saved(data)`: the data that the driver needs to resume the thread later. The thread host keeps it in the `driver` table.
+- `process(pid)`: the process group id of the agent process that the driver started. The thread host keeps it in the `driver` table.
 
 A driver also lists `modes`: the permission modes of its provider, with the default mode of the provider.
 
@@ -149,6 +153,7 @@ A driver also lists `modes`: the permission modes of its provider, with the defa
 - It loads the settings of the owner: `settingSources` with `user`, `project` and `local`. So a thread acts as Claude Code does in the same folder on the same Mac. This is the default of the SDK when the option is omitted, and the pick of T3 Code (section 2). A reversible pick of the coordinator. The owner may change it.
 - **The trust gap.** An SDK session shows no workspace trust dialog. So the hooks and MCP servers of a repository run on its first turn (section 2). The runner does not close this gap. The spec of the thread screens adds a trust step before the first thread in a new folder.
 - It sends the effort on each query (section 2).
+- **Its own process group.** It starts the Claude Code process through `spawnClaudeCodeProcess`, in a process group of its own (section 2). It gives the process group id to the thread host through `process(pid)`. No primary source says that this process ends with a killed runner. So a later start must end it (section 5.5). A reversible pick of the coordinator. The owner may change it.
 - Its tests use the recordings of `tests/fixtures/sdk` through a fake SDK, as the host tests do. One contract file proves the rules of the `Driver` for the fake driver and for the Claude driver.
 
 **What stays with the drivers spec**: the Codex and the ACP drivers, and the map from their output to the events. Also a question from the agent to the owner (protocol question 7.6). Also the limits of a subscription, the cost of a turn, and the list of models of each provider.
@@ -159,13 +164,17 @@ One thread host holds one thread. It is code with no socket: the line to the app
 
 - At `thread.create`, it writes the thread row and `thread.start`, makes the driver of the provider, and sends the first message.
 - It sends `message.send`, `queue.remove` and `turn.cancel` to the queue. It writes the entries and the receipt that the queue gives back in one transaction (rule 2).
-- It does the other commands itself: `approval.answer` goes to the driver, `option.set` and `thread.update` write `thread.update`, `turn.retry` starts the last message again, and `thread.delete` stops the driver and removes the thread.
+- It does the other commands itself:
+  - `approval.answer` goes to the driver.
+  - `option.set` and `thread.update` write `thread.update`.
+  - `turn.retry` starts the last message again.
+  - `thread.delete` stops the driver and removes the thread.
 - Each command passes `decide` of the protocol first. A known id gets its first receipt from the `receipts` table, with no second effect.
 - The events of the driver sink go through the same serial lane as the commands (rule 3).
 - After each change, it gives the whole state of the thread to its readers (protocol section 5.3).
-- At start, it rebuilds the queue of a thread from the `queued` table and the kept receipts from the `receipts` table.
+- At start, it rebuilds the queued messages of a thread from the `queued` table and the kept receipts from the `receipts` table. The turn of the queue comes from the restart outcome, never from the saved state (section 5.5).
 
-The queue of today keeps its state and its receipts in memory. The thread host needs to make a queue from a saved state. The queue also needs a `resume(turn, data, note)` entry point. It runs in the serial lane of the queue, calls `resume` of the driver, and sets the turn that runs. So a `message.send` during a resumed turn goes to the queue, as during any turn. Both are small changes of `runner/queue/`, in issue 06.
+The queue of today keeps its state and its receipts in memory. The thread host needs to make a queue from a saved state. The queue also needs a `resume(turn, data, note)` entry point. It runs in the serial lane of the queue, calls `resume` of the driver, and sets the turn that runs. It gives back the first entry of the new turn: a `user.message` with the note as its text and no `command`. So a `message.send` during a resumed turn goes to the queue, as during any turn. Both are small changes of `runner/queue/`, in issue 06.
 
 **The order of the driver call and the commit.** PR 436 sets the order in `runner/queue/queue.ts`. The queue calls the driver first and waits until the driver took the request. Then it makes the entries. The thread host then commits the entries, the receipt and the queue change in one transaction. So no entry names a turn that the driver refused.
 
@@ -175,30 +184,58 @@ A crash between the driver call and the commit leaves this:
 - The restart rule finds no entry of that turn, so it finds no cut turn. The thread is idle.
 - A retry of the command with the same id finds no receipt, so it runs again. If the Claude session kept the first message, the agent sees that message two times.
 - The log and the receipts still hold one effect. Done-when item 2 covers the store only.
+- A first turn has no saved session. So the driver starts a new session for it, and a retry cannot send it two times into one session.
+- The draft id of the message already reaches `driver.start`. So a later check of the session needs no change of the `Driver` interface.
 
 This gap is known. A fix needs a write before the driver call and a check of the session at start. No driver gives such a check today. Recommendation: accept the gap for this spec, and look at it again in the drivers spec.
 
 ### 5.5 The restart rule
 
-At start, the runner reads each thread. A thread whose log has a cut turn goes through the restart rule, a pure function. Its input for each thread: whether its last turn is cut, and whether the owner cancelled that turn. Also whether an approval waits for an answer, and the count of restart recoveries in a row. Its output: `none`, `end`, `resume` or `wait`.
+At start, the runner reads each thread. A thread whose log has a turn with no `result` goes through the restart rule, a pure function.
+
+**The agent process left from before.** Before any resume, the runner reads the process group id of each thread from the `driver` table. It ends each such process group that still runs, and waits until it is gone. So a resume never runs a second agent on the session of a first one. A reversible pick of the coordinator. The owner may change it.
+
+At most one turn with no `result` has no `run.cancel` entry: the turn that ran. A cancelled turn can also have no `result`. This happens when the runner stopped after the cancel and before the driver ended the turn.
+
+The input of the rule for each thread:
+
+- The turns with no `result`, and whether each one has a `run.cancel` entry.
+- Whether an approval is open: an `approval` event with no `approval.update` of its id.
+- The count of restart recoveries in a row.
+- The owner setting "resume a cut turn" for the repository of the thread.
+
+Its output gives `end` for each cancelled turn with no `result`. For the turn that ran, it gives `resume` or `wait`. With no turn that ran, it gives `none` for it.
 
 | Case | Output |
 |---|---|
-| No cut turn | `none` |
-| The owner cancelled the turn (a `run.cancel` entry of that turn) | `end` |
-| An approval waits for an answer | `wait` |
-| 3 restart recoveries in a row before this one | `wait` |
-| Any other cut turn | `resume` |
+| No turn with no `result` | `none` |
+| A cancelled turn with no `result` (a `run.cancel` entry of that turn) | `end` for that turn |
+| The turn that ran, and an approval is open | `wait` |
+| The turn that ran, and 3 restart recoveries in a row before this one | `wait` |
+| The turn that ran, and the owner turned "resume a cut turn" off | `wait` |
+| The turn that ran, in any other case | `resume` |
 
-Each output that ends the cut turn writes its `result` with the terminal reason `runner_restart`.
+Each output that ends a turn writes its `result`, with the status `error` and the terminal reason `runner_restart`. Its subtype gives the reason:
 
-- For `end`, the runner writes the `result` and calls `ended` of the queue. The next queued message starts, as after any cancel (section 6, "A cancel and the queue").
-- For `resume`, the runner writes the `result` and adds 1 to the count. Then it calls `resume(turn, data, note)` of the queue with a new turn id, the saved driver data and the note "Your last turn was cut by a restart of the runner. Go on from where you stopped."
-- For `wait` with an open approval, the runner closes the approval with `approval.update` in the state `cancelled`. Then it writes the `result` and a `note` that says why the thread waits.
-- For `wait` after 3 restart recoveries, the runner writes the `result` and a `note` that says why the thread waits.
-- After a `wait`, the thread waits for the next command of the owner. The queued messages stay. A `message.send` of the owner starts the first queued message and queues its own, as `runner/queue/queue.ts` does when no turn runs.
+| Output | Subtype |
+|---|---|
+| `end` | `runner_restart_cancel` |
+| `resume` | `runner_restart_resume` |
+| `wait` with an open approval | `runner_restart_approval` |
+| `wait` after 3 restart recoveries | `runner_restart_limit` |
+| `wait` with the setting off | `runner_restart_setting` |
+
+Each output is one step of rule 2, so its writes commit in one transaction:
+
+- For `end`, the runner writes only the `result`. It does not call `ended` of the queue. The cancel already started the next queued message, in the same write as the `run.cancel`.
+- For `resume`, the runner calls `resume(turn, data, note)` of the queue. It passes a new turn id, the saved driver data and the note. The note says: "Your last turn was cut by a restart of the runner. Go on from where you stopped." Then the runner commits four things in one transaction: the `result` of the old turn, the first entry of the new turn, the new queue state and the count plus 1.
+- For `wait` with an open approval, the runner commits an `approval.update` of that id in the state `cancelled` and the `result`.
+- For each other `wait`, the runner commits the `result`.
+- After a `wait`, the thread waits for the next command of the owner. The queued messages stay. A `message.send` of the owner starts the first queued message and queues its own, as PR 436 makes it.
 - A turn that ends with its own `result` sets the count to 0.
 - For `resume`, the queued messages start after the resumed turn, as at the end of any turn.
+
+After the rule, the turn of the queue is the new turn of a `resume`, or none. The saved queue state never sets it, because the saved turn and the log can disagree after a cancel.
 
 **An open approval after a restart.** The protocol refuses a command whose turn has ended (protocol section 5.5). A crashed driver also has no live `query()` that can take `approval.answer`. So the runner closes the approval and ends the turn. The owner then answers with a new message. The coordinator's pick names the state "expired". The protocol has no such state, so the runner uses `cancelled`, which means the same (section 2). A path that keeps the turn open and serves the answer with a resume of the session can come later, as an additive change. A reversible pick of the coordinator. The owner may change it.
 
@@ -240,11 +277,16 @@ The owner's rule for a choice of product behavior is to do what most comparable 
 
 | Product | After a cancel, a queued message | Source |
 |---|---|---|
-| Claude Code (CLI) | Starts the next turn | Its public changelog: "Fixed a queued message being sent without the interrupted tool's result when pressing Esc while a tool was running", and "Fixed Remote Control stop/interrupt from claude.ai not fully canceling the CLI session the same way local Esc does, causing queued messages to never advance after interrupting a stuck tool or prompt" |
-| Gemini CLI | Starts the next turn | Its public repository, `main` on 2026-12-20: Esc calls `cancelOngoingRequest(false)`, which keeps the queue (`AppContainer.tsx`, "user is in control"), and `useMessageQueue.ts` sends the queue when the stream is idle |
-| Codex CLI | Goes back to the input box as an editable draft | Its public repository, `main` on 2026-12-20, `codex-rs/tui/src/chatwidget/input_restore.rs`: "restore them into the composer separated by newlines rather than auto-submitting the next one" |
+| Claude Code (CLI) | Starts the next turn | [Its public changelog, line 1858](https://github.com/anthropics/claude-code/blob/2e0468c387578a14e6f5facb759beb661cccb7cb/CHANGELOG.md#L1858) and [line 10487](https://github.com/anthropics/claude-code/blob/2e0468c387578a14e6f5facb759beb661cccb7cb/CHANGELOG.md#L10487): "Fixed a queued message being sent without the interrupted tool's result when pressing Esc while a tool was running", and "Fixed Remote Control stop/interrupt from claude.ai not fully canceling the CLI session the same way local Esc does, causing queued messages to never advance after interrupting a stuck tool or prompt" |
+| Gemini CLI | Starts the next turn | A cancel calls `onCancelSubmit(false)` ([`useGeminiStream.ts`, line 1036](https://github.com/google-gemini/gemini-cli/blob/84cf74b131c2fce9c57d6f7aa7fff2602149b146/packages/cli/src/ui/hooks/useGeminiStream.ts#L1036)). The handler keeps the queue ([`AppContainer.tsx`, line 1595](https://github.com/google-gemini/gemini-cli/blob/84cf74b131c2fce9c57d6f7aa7fff2602149b146/packages/cli/src/ui/AppContainer.tsx#L1595): "user is in control"). [`useMessageQueue.ts`, line 75](https://github.com/google-gemini/gemini-cli/blob/84cf74b131c2fce9c57d6f7aa7fff2602149b146/packages/cli/src/ui/hooks/useMessageQueue.ts#L75) sends the queue when the stream is idle |
+| Codex CLI | Goes back to the input box as an editable draft | [codex `input_restore.rs`, line 433](https://github.com/openai/codex/blob/bfefb0f2f158c0e5e0ba4d7a20a23c41ac74432c/codex-rs/tui/src/chatwidget/input_restore.rs#L433): "restore them into the composer separated by newlines rather than auto-submitting the next one" |
 
-Two of the three start the next queued message, so the runner does that. Codex is the exception. Two notes from the same changelog. In Claude Code a person can pull a queued message back into the box before the turn ends ("Use Up arrow to pull queued messages back for editing"). Its cloud sessions cancel a queued message on Stop ("Fixed pressing Stop while a self-hosted runner was still starting not cancelling the queued message"). A cancel in Cursor was not documented in a source that could be read.
+Two of the three start the next queued message, so the runner does that. Codex is the exception. The same changelog gives two more notes:
+
+- In Claude Code, a person can pull a queued message back into the box before the turn ends. Its words: "Use Up arrow to pull queued messages back for editing" ([line 11995](https://github.com/anthropics/claude-code/blob/2e0468c387578a14e6f5facb759beb661cccb7cb/CHANGELOG.md#L11995)).
+- Its cloud sessions cancel a queued message on Stop. Its words: "Fixed pressing Stop while a self-hosted runner was still starting not cancelling the queued message" ([line 5923](https://github.com/anthropics/claude-code/blob/2e0468c387578a14e6f5facb759beb661cccb7cb/CHANGELOG.md#L5923)).
+
+A cancel in Cursor was not documented in a source that could be read.
 
 The run page of today does the other thing: its `stop()` takes the queue back and ends the run (`docs/specs/interactive-session.md`). It moves to this rule when the host runner moves to the thread protocol (decision 0014, decision 4).
 
@@ -255,15 +297,16 @@ Items 1 to 4 are each a reversible pick of the coordinator under the owner's rul
 1. **The permission mode of a new thread.** A new thread starts in the default mode of its provider. The runner adds no permission rule of its own (rule 5). Each driver lists the modes of its provider. The app can change the mode of each thread, and set a default for each repository. The majority starts guarded, not with full access. Claude Code starts in `auto`, and Codex CLI in workspace-write with `on-request` approvals. Gemini CLI asks before a tool call, and Cursor asks before a terminal command. T3 Code alone starts with full access. Section 2 gives the source of each.
 2. *(Item 2 is open: question 7.1.)*
 3. **Keep the Mac awake while a turn runs.** On, on power only. A closed lid still sleeps. The majority holds an idle-sleep assertion only while a turn runs (T3 Code `caffeinate -i -w`, Codex `PreventUserIdleSystemSleep`, Conductor "Caffeinate while agents are running"). No majority exists for the default. T3 Code is on and Codex is off. For Conductor, no primary source for the default was found. Power only avoids a drained battery on a trip. Conductor also gates on power: its setting shuts off below 10% battery, and its remote control keeps only a plugged-in Mac awake.
-4. **A turn cut by a runner restart.** It resumes by itself, with a note to the agent that its last turn was cut. Never for a thread that the owner cancelled or that waits for an answer. After 3 restart recoveries in a row, the thread waits for the owner. No majority exists. T3 Code resumes by itself and stops after 3 tries. Claude Code background sessions wait for a reply. The Claude SDK has an opt-in `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`. With this pick, an update of the runner costs the owner no click. The limit and the two exceptions follow T3 Code.
+4. **A turn cut by a runner restart.** It resumes by itself, with a note to the agent that its last turn was cut. Never for a turn that the owner cancelled or that waits for an answer. After 3 restart recoveries in a row, the thread waits for the owner. No majority exists. T3 Code resumes by itself and stops after 3 tries. Claude Code background sessions wait for a reply. The Claude SDK has an opt-in `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`. With this pick, an update of the runner costs the owner no click. The limit and the two exceptions follow T3 Code.
+   - **The owner setting "resume a cut turn".** It is on by default. Each repository can override it. With the setting off, a cut turn waits for the owner. T3 Code has the same setting, on by default, with an override for each project (section 2). A reversible pick of the coordinator. The owner may change it.
 5. **The store is one SQLite database through `bun:sqlite`.** A pick of this draft, from the measurement and rule 2 (section 5.2). The store is private to the runner and is not on the wire. A change before the first release costs no data. After it, a change needs a move of the files on each Mac.
 
 ## 7. Open questions
 
 Each one has a recommendation.
 
-1. **Does a thread go on when the desktop app quits?** Two answers: the runner is a program of its own that starts at login, or it is a child of the app. No majority exists. Claude Code's `claude agents` uses a separate supervisor process. The Claude desktop app interrupts a local turn on quit. T3 Code runs its server as a child of the app, with an optional launchd service that starts at login. This choice is costly to undo: it sets how the runner installs, updates and starts. Recommendation: a program of its own, started at login (a launchd agent). The phone reads and steers a Mac thread through the hub only while the runner runs.
-2. **How does the app on the same Mac reach the runner, and how does the runner know the owner?** Two answers: a Unix socket in the data folder of the runner, or a port on `127.0.0.1` with a token. A Unix socket with file mode `0600` lets only the user of the Mac connect. A web page in a browser cannot open it. A localhost port is open to each process of the Mac, and to a web page through DNS rebinding. So it needs a token and a check of the `Host` and `Origin` headers. Public advisories on DNS rebinding against local servers exist, for example the report of Google Project Zero on the Transmission client in 2018. The cost of a socket: a renderer of Electron cannot fetch from it. So the main process of the shell (decision 0010) passes the requests on. Recommendation: a Unix socket, because the file mode is the check of the owner and no web page can reach it. No measurement exists for either choice. This question stays out of each issue file.
+1. **Does a thread go on when the desktop app quits?** Two answers exist. The runner is a program of its own that starts at login. Or the runner is a child of the app. No majority exists. Claude Code's `claude agents` uses a separate supervisor process. The Claude desktop app interrupts a local turn on quit. T3 Code runs its server as a child of the app. An optional launchd service of T3 Code starts the server at login. This choice is costly to undo: it sets how the runner installs, updates and starts. Recommendation: a program of its own, started at login (a launchd agent). The phone reads and steers a Mac thread through the hub only while the runner runs.
+2. **How does the app on the same Mac reach the runner, and how does the runner know the owner?** Two answers exist. One is a Unix socket in the data folder of the runner. The other is a port on `127.0.0.1` with a token. A Unix socket with file mode `0600` lets only the user of the Mac connect. A web page in a browser cannot open it. A localhost port is open to each process of the Mac, and to a web page through DNS rebinding. So it needs a token and a check of the `Host` and `Origin` headers. Public advisories on DNS rebinding against local servers exist. An example is the report of Google Project Zero on the Transmission client in 2018. The cost of a socket: a renderer of Electron cannot fetch from it. So the main process of the shell (decision 0010) passes the requests on. Recommendation: a Unix socket, because the file mode is the check of the owner and no web page can reach it. No measurement exists for either choice. This question stays out of each issue file.
 
 ## 8. Waves
 
@@ -287,7 +330,7 @@ These parts wait for the owner's answers:
 | How the runner starts and stops: a launchd agent, or a child of the app, and the update of the runner | Question 7.1 |
 | The server of the paths of protocol section 5.11 on the same Mac, and the check of the owner | Question 7.2 |
 | The line to the hub | The spec of the hub copy, the sign-in spec, and protocol question 7.1 |
-| The default mode of each repository and the setting screen of the keep-awake. The trust step before the first thread in a new folder (section 5.3) | The screens of a thread |
+| The default mode of each repository, and the setting screens of the keep-awake and of "resume a cut turn". The trust step before the first thread in a new folder (section 5.3) | The screens of a thread |
 | The Codex and ACP drivers, a question from the agent, and the cost of a turn | The drivers spec |
 
 | Wave | Issues |

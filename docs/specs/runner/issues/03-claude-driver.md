@@ -4,7 +4,7 @@ Wave 2. Spec: [the runner](../spec.md), section 5.3.
 
 ## What
 
-1. The sink of spec section 5.3 as a type in `runner/queue/types.ts` or next to it: `event`, `live`, `ended`, `approval` and `saved`. Add `modes` and `resume(turn, data, note)` to the type of a driver.
+1. The sink of spec section 5.3 as a type in `runner/queue/types.ts` or next to it: `event`, `live`, `ended`, `approval`, `saved` and `process`. Add `modes` and `resume(turn, data, note)` to the type of a driver.
 2. A fake driver that plays a script of events, for the tests of the runner.
 3. The Claude driver in `runner/drivers/claude/`, over `@anthropic-ai/claude-agent-sdk`:
    - One `query()` in streaming input mode for each live turn. `steer` pushes a user message with priority `next`. `stop` calls `Query.interrupt()`.
@@ -13,7 +13,8 @@ Wave 2. Spec: [the runner](../spec.md), section 5.3.
    - The permission mode of the thread goes in the options when the owner set one. Else no mode goes in, and Claude decides (spec rule 5).
    - `settingSources` holds `user`, `project` and `local`, the default of the SDK (spec section 5.3). The trust step belongs to the spec of the thread screens.
    - The effort goes on each query.
-   - `canUseTool` sends each question through `approval` and waits for the answer.
+   - `canUseTool` sends each question through `approval` and waits for the answer to that approval id.
+   - `spawnClaudeCodeProcess` starts the Claude Code process in a process group of its own. The driver gives the process group id out through `process` (spec section 5.3). A reversible pick of the coordinator. The owner may change it.
    - `modes` lists the permission modes of the pinned SDK, and its default.
 4. One contract file for the `Driver`, as `platform/runtime/runner-contract.ts` does for the host. The fake driver and the Claude driver both pass it. The Claude driver runs on the recordings of `tests/fixtures/sdk` through a fake SDK.
 
@@ -26,6 +27,7 @@ Claude is the first provider (decision 0014, decision 2). The host drives Claude
 - The contract test passes for both drivers.
 - Each recording under `tests/fixtures/sdk` that the driver plays gives events that pass the schemas of `chat/protocol`.
 - A stop in the middle of a tool call ends the turn through `ended`, with no second `ended`.
+- The process group id that `process` gives names a running process group. A kill of that group ends the Claude Code process and each tool process under it.
 - `bun preflight` passes.
 
 ## Tests
@@ -34,6 +36,7 @@ Claude is the first provider (decision 0014, decision 2). The host drives Claude
 2. "a stop before the first event leaves the turn open"
 3. "a thread with no mode set runs with a mode of the runner"
 4. "a resume starts a new session in place of the saved one"
+5. "a tool process lives on after its process group is killed"
 
 ## Dependencies
 

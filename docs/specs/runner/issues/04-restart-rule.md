@@ -4,16 +4,22 @@ Wave 2. Spec: [the runner](../spec.md), sections 5.5 and 6 (item 4).
 
 ## What
 
-1. A pure function in `runner/restart/` with no I/O. Its input for one thread: whether its last turn is cut, and whether the owner cancelled that turn. Also whether an approval waits for an answer, and the count of restart recoveries in a row. Its output: `none`, `end`, `resume` or `wait`, with the reason of a `wait`.
-2. The cases of spec section 5.5:
-   - No cut turn: `none`.
-   - The owner cancelled the turn: `end`. The runner writes the `result` and calls `ended` of the queue, so the next queued message starts.
-   - An approval waits for an answer: `wait`. The runner closes the approval with `approval.update` in the state `cancelled`, then writes the `result`.
-   - 3 restart recoveries in a row before this one: `wait`.
-   - Any other cut turn: `resume`.
-3. A second pure function that reads a log (the entries of `chat/protocol/thread.ts`) and gives the input of item 1. A turn is cut when the log has an entry with its turn id and no `result` for it. A `run.cancel` entry of that turn is a cancel. An `approval.request` with no `approval.update` is an open approval.
-4. The terminal reason of the `result` of a cut turn, as a constant: `runner_restart`.
-5. The text of the note to the agent, as a constant: "Your last turn was cut by a restart of the runner. Go on from where you stopped."
+1. A pure function in `runner/restart/` with no I/O. Its input for one thread, from spec section 5.5:
+   - The turns with no `result`, and whether each one has a `run.cancel` entry.
+   - Whether an approval is open.
+   - The count of restart recoveries in a row.
+   - The owner setting "resume a cut turn" for the repository of the thread.
+2. Its output: `end` for each cancelled turn with no `result`. For the turn that ran: `resume` or `wait`, with the reason of a `wait`. With no turn that ran: `none`.
+3. The cases of spec section 5.5:
+   - No turn with no `result`: `none`.
+   - A cancelled turn with no `result`: `end` for that turn. The runner writes only the `result`. It does not call `ended` of the queue.
+   - The turn that ran, and an approval is open: `wait`. The runner closes the approval with `approval.update` in the state `cancelled`, and writes the `result`.
+   - The turn that ran, and 3 restart recoveries in a row before this one: `wait`.
+   - The turn that ran, and the setting is off: `wait`.
+   - The turn that ran, in any other case: `resume`.
+4. A second pure function that reads a log (the entries of `chat/protocol/thread.ts`) and gives the input of item 1. A turn has no `result` when the log has an entry with its turn id and no `result` for it. A `run.cancel` entry of that turn is a cancel. An `approval` event with no `approval.update` of its id is an open approval.
+5. The fields of the `result` of a turn that the rule ends, as constants. The status is `error` and the terminal reason is `runner_restart`. The subtypes are `runner_restart_cancel`, `runner_restart_resume`, `runner_restart_approval`, `runner_restart_limit` and `runner_restart_setting`.
+6. The text of the note to the agent, as a constant: "Your last turn was cut by a restart of the runner. Go on from where you stopped."
 
 ## Why
 
@@ -31,7 +37,9 @@ A restart of the runner happens in each answer of spec question 7.1: an update, 
 3. "a thread that crashes at each start resumes for ever"
 4. "a turn that ended with its result counts as cut"
 5. "a crash after the user message and before run.start leaves the thread stuck"
-6. "a cancelled cut turn keeps the queued messages from starting"
+6. "a cancelled turn with no result keeps no result after a restart"
+7. "a turn cut with the setting off resumes by itself"
+8. "an approval that got its answer counts as open"
 
 ## Dependencies
 
