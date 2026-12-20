@@ -13,6 +13,7 @@ Wave 4. Spec: [the runner](../spec.md), sections 5.2 and 5.7. Protocol: [thread 
 | `Bun.serve` creates the socket file with mode `0755` | Measured on 2026-12-20 with Bun 1.4.3 and 1.4.5 on macOS 26.6: `stat` of the socket after `Bun.serve({ unix })` |
 | A socket file stays on disk after a `kill -9` of its server. The next `Bun.serve` on that path fails with `EADDRINUSE` | Measured on 2026-12-20 with Bun 1.4.3 and 1.4.5 on macOS 26.6 |
 | macOS gives a socket path at most 104 bytes (`sun_path[104]`). `Bun.serve` binds a path of 104 bytes or more when its file name is short, whatever the folder: a 157-byte path with a 6-byte name bound, and Bun's own `fetch` with `unix` reached it. A file name of 103 bytes failed with `ENAMETOOLONG`. curl and Node 26 refused the 157-byte path: `curl --unix-socket` with "Unix socket path too long", and `http.get` with `socketPath` with `EINVAL`. curl refused each path of 104 bytes or more | `sys/un.h` of the macOS SDK, line 79. Measured on 2026-12-20 with Bun 1.4.3 and 1.4.5, Node 26.8 and the curl of macOS 26.6 (PR 446 re-check, and again for this file) |
+| `server.stop()` waits for each open stream to end. On a `unix` server with `idleTimeout: 0` and one open SSE stream, `server.stop()` was still pending after 5s. `server.stop(true)` closed the stream and resolved at once | Measured on 2026-12-20 with Bun 1.4.3 on macOS 26.6 (PR 446 re-check 2, and again for this file) |
 | The runner core gives `ready`, `command`, `state`, `follow` and `stop`. It has no list of threads | `runner/core/core.ts` (PR 442) |
 | `follow` gives the frames `reset`, `entry` with its cursor, `state`, `delta` and `gone`. It gives no `snapshot` | `runner/thread/follow.ts` (PR 442) |
 | `chat/protocol` has the schema of `GET /v1/info` (`sourceInfoSchema`) and `PROTOCOL_VERSION`. It has no schema for a thread summary and no rule for how an app sends its version | `chat/protocol/version.ts`, `chat/protocol/line.ts` (the summary is a loose object there) |
@@ -54,7 +55,7 @@ The app on the same Mac reads and steers threads through this server (decision 0
 1. "a socket left by a crash stops the next start"
 2. "a regular file at the socket path is deleted at start"
 3. "the socket is open to other users of the Mac" (the test checks the modes with `stat`. CI has one user, so it cannot connect as another)
-4. "a socket path of 104 bytes starts a runner that no client can reach"
+4. "a socket path of 104 bytes starts a runner that the app cannot reach"
 5. "a quiet stream closes after about 10s" (the test holds a quiet stream over the socket for 14s of real time, with a test timeout over 14s, so a builder does not cut the wait under the default close at about 12s. Bun's idle timer takes no fake clock. It is the only real proof that `idleTimeout: 0` holds, so it stays in `bun preflight`)
 6. "a reader that comes back with Last-Event-ID misses an entry or gets one twice"
 7. "a command whose path names another thread runs on the thread of its body"
