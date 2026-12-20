@@ -1,9 +1,16 @@
 // The continue of a failed ticket attempt (retry from a workspace spec 4.2,
 // 4.3): the new attempt keeps the trigger `ticket`, and its detail says that
-// it goes on from a step of the failed attempt. These rules are pure.
+// it goes on from a step of the failed attempt. The rules are pure, except
+// the state check, which runs one fixed shell in the sandbox (spec 3.3).
+
+import { randomUUID } from "node:crypto"
+
+import { CLAUDE_CONFIG_DIR } from "../runtime/sandboxed"
+import { follow, REPO } from "../tools/sandbox"
 
 import type { RunRecord } from "../db/runs"
 import type { WorkspaceMemory } from "../db/workspaces"
+import type { ToolSandbox } from "../define"
 import type { LimitName } from "./failure-cause"
 
 /**
@@ -100,4 +107,180 @@ export function continuePrompt(cause: ContinueCause): string | null {
     case "other":
       return null
   }
+}
+
+/** The attempt that a continue goes on from, or null for a wrong shape. */
+export function continuedAttempt(
+  run: Pick<RunRecord, "trigger">,
+): number | null {
+  const attempt = detailOf(run)?.continuesAttempt
+  return typeof attempt === "number" && Number.isInteger(attempt)
+    ? attempt
+    : null
+}
+
+/**
+ * The message of a continued attempt whose fork failed before its first
+ * step (spec 3.3, guard 3): the session did not resume, and only a fresh
+ * attempt can go on.
+ */
+export function continueResumeFailedMessage(
+  run: Pick<RunRecord, "trigger">,
+): string {
+  const attempt = continuedAttempt(run)
+  return attempt === null
+    ? "The session of the failed attempt could not resume. Retry it fresh."
+    : `The session of attempt ${attempt} could not resume. Retry it fresh.`
+}
+
+/** The most lines of `git status --porcelain` that the state check keeps. */
+export const stateCheckStatusLines = 50
+
+/** The time limit of the state check, in seconds. */
+export const stateCheckSec = 30
+
+/**
+ * What the state check found in the workspace of a continue (spec 3.3,
+ * guard 1). `lock`: `removed` for a stale `.git/index.lock`, `held` when a
+ * process still holds it, `none` with no lock.
+ */
+export type StateCheck = {
+  lock: "removed" | "held" | "none"
+  /** The lines of `git status --porcelain`, at most 50. */
+  status: string[]
+  /** True when the status had more lines than it keeps. */
+  statusCut: boolean
+  /** The error of `git status`, or null when it ran. */
+  statusError: string | null
+  /** The size of the session file in bytes, or null with no file. */
+  sessionBytes: number | null
+}
+
+/** A session id that is safe in a shell word and a file name. */
+const sessionIdShape = /^[\w-]{1,128}$/
+
+/**
+ * The fixed shell of the state check. A memory kill can leave a stale
+ * `.git/index.lock`, and every later git command then fails. The lock goes
+ * only when no process holds it open: a scan of /proc finds a holder.
+ */
+export function stateCheckScript(paths: {
+  repo: string
+  configDir: string
+  sessionId: string | null
+}): string {
+  const lock = `${paths.repo}/.git/index.lock`
+  const session =
+    paths.sessionId !== null && sessionIdShape.test(paths.sessionId)
+      ? paths.sessionId
+      : null
+  return [
+    `lock='${lock}'`,
+    `if [ -e "$lock" ]; then`,
+    `  held=`,
+    `  for fd in /proc/[0-9]*/fd/*; do`,
+    `    if [ "$(readlink "$fd" 2>/dev/null)" = "$lock" ]; then held=1; break; fi`,
+    `  done`,
+    `  if [ -n "$held" ]; then echo "lock held"; elif rm -f "$lock"; then echo "lock removed"; else echo "lock held"; fi`,
+    `else`,
+    `  echo "lock none"`,
+    `fi`,
+    `file=`,
+    ...(session === null
+      ? []
+      : [
+          `file=$(find '${paths.configDir}/projects' -type f -name '${session}.jsonl' 2>/dev/null | head -n 1)`,
+        ]),
+    `if [ -n "$file" ]; then echo "session $(wc -c < "$file" | tr -d ' ')"; else echo "session none"; fi`,
+    // No optional locks: the check itself must not take the index lock.
+    `if out=$(git --no-optional-locks -C '${paths.repo}' status --porcelain 2>&1); then`,
+    `  echo "status"`,
+    `  printf '%s\\n' "$out" | sed '/^$/d' | head -n ${stateCheckStatusLines + 1}`,
+    `else`,
+    `  echo "status error"`,
+    `  printf '%s\\n' "$out" | head -n 3`,
+    `fi`,
+  ].join("\n")
+}
+
+/** Reads the output of `stateCheckScript`. */
+export function parseStateCheck(output: string): StateCheck {
+  const lines = output.split("\n")
+  const result: StateCheck = {
+    lock: "none",
+    status: [],
+    statusCut: false,
+    statusError: null,
+    sessionBytes: null,
+  }
+  let index = 0
+  for (; index < lines.length; index += 1) {
+    const line = lines[index] ?? ""
+    if (line === "lock removed" || line === "lock held") {
+      result.lock = line === "lock removed" ? "removed" : "held"
+    } else if (line.startsWith("session ")) {
+      const bytes = Number(line.slice("session ".length))
+      result.sessionBytes = Number.isSafeInteger(bytes) ? bytes : null
+    } else if (line === "status" || line === "status error") {
+      break
+    }
+  }
+  const rest = lines.slice(index + 1).filter((line) => line !== "")
+  if (lines[index] === "status error") {
+    result.statusError = rest.join(" ").trim() || "git status failed"
+  } else {
+    result.status = rest.slice(0, stateCheckStatusLines)
+    result.statusCut = rest.length > stateCheckStatusLines
+  }
+  return result
+}
+
+/** The state check as one line of text. */
+export function describeStateCheck(check: StateCheck): string {
+  const lock =
+    check.lock === "removed"
+      ? "removed a stale .git/index.lock"
+      : check.lock === "held"
+        ? ".git/index.lock is held by a process"
+        : "no .git/index.lock"
+  const status =
+    check.statusError !== null
+      ? `git status failed: ${check.statusError}`
+      : check.status.length === 0
+        ? "git status clean"
+        : `git status ${check.status.length}${check.statusCut ? "+" : ""} changed paths`
+  const session =
+    check.sessionBytes === null
+      ? "no session file"
+      : `session file ${check.sessionBytes} bytes`
+  return `${lock}, ${status}, ${session}`
+}
+
+/**
+ * Runs the state check in the sandbox of a continue, before its first model
+ * call. Throws when the command fails or the sandbox loses it.
+ */
+export async function stateCheckOf(
+  sandbox: ToolSandbox,
+  sessionId: string | null,
+  signal?: AbortSignal,
+): Promise<StateCheck> {
+  const callId = `state-check-${randomUUID()}`
+  await sandbox.exec(
+    callId,
+    stateCheckScript({ repo: REPO, configDir: CLAUDE_CONFIG_DIR, sessionId }),
+    { timeoutSeconds: stateCheckSec },
+  )
+  const status = await follow(
+    sandbox,
+    callId,
+    stateCheckSec,
+    signal === undefined ? {} : { signal },
+  )
+  if (status.state !== "ended" || status.exitCode !== 0) {
+    const how =
+      status.state === "ended" ? `exit code ${status.exitCode}` : "it was lost"
+    throw new Error(`The state check ended with ${how}.`)
+  }
+  return parseStateCheck(status.output)
 }

@@ -176,7 +176,14 @@ import {
   isStepRetry,
 } from "./chain"
 import { runCheckOf } from "./check"
-import { causeOfContinue, continuePrompt, isContinue } from "./continue"
+import {
+  causeOfContinue,
+  continuePrompt,
+  continueResumeFailedMessage,
+  describeStateCheck,
+  isContinue,
+  stateCheckOf,
+} from "./continue"
 import {
   credentialApproval,
   credentialHoldCause,
@@ -2110,6 +2117,23 @@ export function createExecutor(deps: ExecutorDeps): Executor {
             return
           }
         }
+        // A continued attempt that failed before its first own step: the
+        // session did not resume (retry from a workspace spec 3.3). The
+        // reused steps never reach the stream, so none of them counts.
+        if (
+          isContinue(run) &&
+          stream.lastStep === null &&
+          (failure.kind === "start" ||
+            failure.kind === "process" ||
+            failure.kind === "result")
+        ) {
+          await fail(run, continueResumeFailedMessage(run), null, {
+            kind: failure.kind,
+            detail: [failure.message, detail].filter(Boolean).join("\n\n"),
+            facts: runFailureFacts(failure),
+          })
+          return
+        }
         // moveRun gives the failure message as the sentence of the run.
         await fail(
           run,
@@ -2595,7 +2619,16 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       }
       const resume = isResume ? await resumeOf(run) : forkOf(run)
       if (typeof resume === "string") {
-        await fail(run, `The run could not resume: ${resume}`, null)
+        // A continued ticket attempt says which attempt to retry fresh
+        // (retry from a workspace spec 3.3), and keeps the reason as detail.
+        if (!isResume && isContinue(run)) {
+          await fail(run, continueResumeFailedMessage(run), null, {
+            kind: "start",
+            detail: resume,
+          })
+        } else {
+          await fail(run, `The run could not resume: ${resume}`, null)
+        }
         return null
       }
       return { run, entry, resume, usageBase }
@@ -2807,7 +2840,17 @@ export function createExecutor(deps: ExecutorDeps): Executor {
       // and its row names them. A new volume has none, and a session that
       // `claude` made on the host is not there, so that session cannot go on.
       if (container !== undefined && resume !== null && kept === null) {
-        await fail(run, sandboxSessionLostMessage, null, { kind: "start" })
+        await fail(
+          run,
+          isContinue(run)
+            ? continueResumeFailedMessage(run)
+            : sandboxSessionLostMessage,
+          null,
+          {
+            kind: "start",
+            ...(isContinue(run) ? { detail: sandboxSessionLostMessage } : {}),
+          },
+        )
         return
       }
       // The skills of the agent project go into the skill folder of the run
@@ -2977,6 +3020,32 @@ export function createExecutor(deps: ExecutorDeps): Executor {
         await fail(run, early, null)
         return
       }
+      // The state check of a continue (retry from a workspace spec 3.3),
+      // before the first model call: a memory kill can leave a stale git
+      // lock. A check that fails goes to the log, and the run goes on: the
+      // first message tells the model to check `git status` itself.
+      if (
+        sandbox !== undefined &&
+        resume?.forkSession === true &&
+        isContinue(run)
+      ) {
+        const checked = await stateCheckOf(
+          sandbox,
+          resume.sessionId,
+          scope.signal,
+        ).catch((error: unknown) => {
+          log(
+            `The state check of the run ${runId} failed: ${describeError(error)}`,
+          )
+          return null
+        })
+        if (checked !== null) {
+          log(
+            `The state check of the run ${runId}: ${describeStateCheck(checked)}`,
+          )
+        }
+      }
+      if (suspending) return
       // The slash rule (interactive session spec 5.4). The list of the run
       // is known after the open. A first message that `claude` must not run
       // as a command is stored as text before the first query.
