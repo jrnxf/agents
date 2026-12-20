@@ -196,6 +196,7 @@ The rules of the copy:
 - The hub accepts entries only for a thread whose owner is the runner of the line.
 - The copy runs in the background. A turn never waits for the hub.
 - After a drop, the runner connects again and sends `index`. The hub asks for what it does not have. Nothing else is needed, because of rule 5.
+- After a connect, the runner sends entries only from a `seq` that a `want` or an `ack` names. The hub keeps at most one open `want` for each thread.
 - A side that hears nothing for some time closes the line. The time is a part of the build of the hub copy. No data for a number exists today.
 
 These rules are pure functions in `chat/protocol`, and one contract test proves them for each side, as `runner-contract.ts` does for the two runners of today.
