@@ -124,7 +124,7 @@ So a message from the phone has states that the owner can see, with the fields t
 
 An app reads a thread from a source with one call, as today: `GET /v1/threads/:thread/events`, an SSE stream. The frames are the session frames of today: `clock`, `session`, each entry as an `event` frame with its cursor, `snapshot`, `live`, the deltas, and `reset`.
 
-- An entry frame: `event:` is the type of the event, and `id:` is the cursor of the entry. Its data is the event with three more fields: `seq`, `loggedAt` (the `at` of the entry) and `turnId` (the `turn` of the entry). An entry between two turns has no `turnId`. The name is not `turn`, because a `step.start` has a `turn` field of its own. An app sends `turn.cancel` and `turn.retry` with the `turnId`.
+- An entry frame: `event:` is the type of the event, and `id:` is the cursor of the entry. Its data is the event with three more fields: `seq`, `loggedAt` (the `at` of the entry) and `turnId` (the `turn` of the entry). An entry that belongs to no turn, such as `thread.start` or a `thread.update` sent during a turn, has no `turnId`. The name is not `turn`, because a `step.start` has a `turn` field of its own. A delta frame keeps its field `turn` for the same id. An app names the turn of `turn.cancel` (its field `turn`) with the `turnId` of an entry.
 
 - `after=<cursor>`, or the `Last-Event-ID` header: all entries after the cursor, then live.
 - No cursor: the whole log, then live.
@@ -270,7 +270,7 @@ Each source serves the same paths. An app has one client code and a base URL for
   | `body_invalid` | 400 | The body of a command is not JSON |
   | `thread_mismatch` | 400 | The thread of the body is not the thread of the path |
   | `command_invalid` | 400 | The body does not pass `commandSchema` |
-  | `host_stopped` | 503 | The thread stopped after a failure, until the next start of the runner |
+  | `host_stopped` | 503 | The thread stopped after a failure. It opens again from the store at once, or at the next start of the runner after a failed restart check. A client sends the command again |
   | `runner_failed` | 500 | The runner failed to do the command |
 
 - A client reads `code` before it treats a 4xx answer of a stream as "the thread is gone". A version error is a 400 too.
