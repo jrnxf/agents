@@ -1,0 +1,470 @@
+// The store of the runner (runner spec 5.2): one SQLite database that holds
+// the log, the receipts, the queue and the driver data of each thread.
+//
+// One step is one write (rule 2). A lane stages the entries of a thread and
+// gives each its `seq`. The commit of a step writes the staged entries, the
+// receipt, the queue and the driver data in one transaction. After a crash,
+// the store holds all of them or none.
+import { Database } from "bun:sqlite"
+import { and, asc, eq, gt } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/bun-sqlite"
+import { mkdirSync } from "node:fs"
+import { join } from "node:path"
+
+import { migrate } from "./migrate"
+import { run } from "./run"
+import { driver, entries, queued, receipts, threads } from "./schema"
+
+import type {
+  Command,
+  Entry,
+  KeptCommand,
+  LogCursor,
+  QueuedDraft,
+  Receipt,
+  ThreadPlace,
+} from "@jrnxf/agents/chat/protocol"
+
+/** The name of the database file in the data folder. */
+export const STORE_FILE = "store.db"
+
+/** An entry that the lane made, with the event that it holds. */
+export type StoredEntry<E extends { type: string }> = {
+  seq: number
+  at: number
+  turn?: string
+  event: E
+}
+
+/**
+ * The queue of a thread as the store keeps it: the turn that runs, or null,
+ * and the messages that wait, in order. The same shape as `QueueState` of
+ * runner/queue, kept here so the store does not depend on the queue.
+ */
+export type SavedQueue = { turn: string | null; queued: QueuedDraft[] }
+
+/** The agent process of a thread: its process group id and start time. */
+export type AgentProcess = { group: number; startedAt: number }
+
+/** What the driver of a thread keeps. */
+export type SavedDriver = {
+  /** The data that the driver needs to resume the thread, or null. */
+  data: unknown
+  process: AgentProcess | null
+}
+
+/** The fields of a new thread row. */
+export type NewThread = { logId: string; provider: string; place: ThreadPlace }
+
+/** A thread, as the list of threads gives it. */
+export type StoredThread = NewThread & {
+  id: string
+  lastSeq: number
+  archived: boolean
+  recoveries: number
+}
+
+/**
+ * What one step writes besides the staged entries. A field that is left out
+ * keeps its row as it is.
+ */
+export type StepWrite = {
+  /** Creates the thread row: the step of `thread.create`. */
+  create?: NewThread
+  /** The command of the step and its receipt. */
+  receipt?: KeptCommand
+  /** The whole queue after the step. */
+  queue?: SavedQueue
+  /**
+   * The driver data. `data` replaces the saved data. `process: null` clears
+   * the agent process, as each write of a `result` does.
+   */
+  driver?: { data?: unknown; process?: AgentProcess | null }
+  archived?: boolean
+  /** The count of restart recoveries in a row: 0 after a turn's own end. */
+  recoveries?: number
+}
+
+/** The serial lane of one thread (rule 3). */
+export type Lane = {
+  /**
+   * Stages one entry and writes nothing. Its `seq` is the last `seq` of the
+   * lane plus one, staged or committed.
+   */
+  append<E extends { type: string }>(
+    turn: string | undefined,
+    event: E,
+  ): StoredEntry<E>
+  /**
+   * Writes the staged entries and the rest of the step in one transaction.
+   * A commit that fails stops the lane: the thread host starts again from
+   * the store, and `Store.lane` gives a new lane.
+   */
+  commit(step?: StepWrite): void
+}
+
+/** A read after a cursor. `reset`: the reader starts from the beginning. */
+export type ReadAfter =
+  | { kind: "entries"; entries: Entry[] }
+  | { kind: "reset" }
+
+export type Store = {
+  /** The lane of a thread. Each call for one thread gives the same lane. */
+  lane(thread: string): Lane
+  /**
+   * The entries after a cursor, in order, at most `limit` of them. A cursor
+   * of another log, or past the end of the log, gets a `reset` (protocol
+   * 5.1). Null for a thread that the store does not hold.
+   */
+  readAfter(thread: string, cursor: LogCursor, limit?: number): ReadAfter | null
+  /** The whole log of a thread, or null. */
+  log(thread: string): { id: string; entries: Entry[] } | null
+  /** Each command of a thread with its receipt, in no fixed order. */
+  receipts(thread: string): KeptCommand[]
+  queue(thread: string): SavedQueue | null
+  driver(thread: string): SavedDriver | null
+  threads(): StoredThread[]
+  /**
+   * The one write outside a step (rule 2): the count of restart recoveries,
+   * before the driver call of a resume.
+   */
+  setRecoveries(thread: string, count: number): void
+  /** Removes each row of a thread in one transaction (`thread.delete`). */
+  deleteThread(thread: string): void
+  close(): void
+}
+
+export type StoreOptions = {
+  /** The data folder. The runner gives the folder of runner spec 5.2. */
+  folder: string
+  /** The clock of `at`, in ms. */
+  now?: () => number
+}
+
+function parseEntries(rows: { body: string }[]): Entry[] {
+  return rows.map((row) => JSON.parse(row.body) as Entry)
+}
+
+class LaneStopped extends Error {
+  constructor(thread: string) {
+    super(`The lane of thread ${thread} stopped. Read the thread again.`)
+  }
+}
+
+export function openStore(options: StoreOptions): Store {
+  const now = options.now ?? Date.now
+  mkdirSync(options.folder, { recursive: true })
+  const client = new Database(join(options.folder, STORE_FILE), {
+    create: true,
+    strict: true,
+  })
+  // Durability (runner spec 5.2). On macOS, fsync alone does not flush the
+  // cache of the drive, so a loss of power could lose a committed receipt.
+  client.exec("PRAGMA journal_mode = WAL")
+  client.exec("PRAGMA synchronous = FULL")
+  client.exec("PRAGMA fullfsync = ON")
+  client.exec("PRAGMA checkpoint_fullfsync = ON")
+  const orm = drizzle({ client })
+  migrate(client, orm)
+
+  const lanes = new Map<string, Lane & { stop(): void }>()
+
+  function lastSeq(thread: string): number {
+    const row = run(() =>
+      orm
+        .select({ lastSeq: threads.lastSeq })
+        .from(threads)
+        .where(eq(threads.id, thread))
+        .get(),
+    )
+    return row?.lastSeq ?? 0
+  }
+
+  function makeLane(thread: string): Lane & { stop(): void } {
+    let committed = lastSeq(thread)
+    let staged: StoredEntry<{ type: string }>[] = []
+    let stopped = false
+
+    function stop() {
+      stopped = true
+      staged = []
+      if (lanes.get(thread) === lane) lanes.delete(thread)
+    }
+
+    function write(step: StepWrite, last: number) {
+      orm.transaction(
+        (tx) => {
+          if (step.create) {
+            const { logId, provider, place } = step.create
+            run(() =>
+              tx
+                .insert(threads)
+                .values({
+                  id: thread,
+                  logId,
+                  provider,
+                  place: JSON.stringify(place),
+                })
+                .run(),
+            )
+          }
+          const updated = run(() =>
+            tx
+              .update(threads)
+              .set({
+                lastSeq: last,
+                ...(step.archived === undefined
+                  ? {}
+                  : { archived: step.archived }),
+                ...(step.recoveries === undefined
+                  ? {}
+                  : { recoveries: step.recoveries }),
+              })
+              .where(eq(threads.id, thread))
+              .returning({ id: threads.id })
+              .all(),
+          )
+          if (updated.length !== 1) {
+            throw new Error(`The store holds no thread ${thread}.`)
+          }
+          if (staged.length > 0) {
+            const rows = staged.map((entry) => ({
+              thread,
+              seq: entry.seq,
+              turn: entry.turn ?? null,
+              body: JSON.stringify(entry),
+            }))
+            run(() => tx.insert(entries).values(rows).run())
+          }
+          if (step.receipt) {
+            const { command, receipt } = step.receipt
+            run(() =>
+              tx
+                .insert(receipts)
+                .values({
+                  thread,
+                  command: command.id,
+                  body: JSON.stringify(command),
+                  receipt: JSON.stringify(receipt),
+                })
+                .run(),
+            )
+          }
+          if (step.queue) {
+            const { turn, queued: waiting } = step.queue
+            run(() => tx.delete(queued).where(eq(queued.thread, thread)).run())
+            const rows = [
+              ...(turn === null
+                ? []
+                : [{ thread, place: 0, turn, message: null }]),
+              ...waiting.map((message, index) => ({
+                thread,
+                place: index + 1,
+                turn: null,
+                message: JSON.stringify(message),
+              })),
+            ]
+            if (rows.length > 0) {
+              run(() => tx.insert(queued).values(rows).run())
+            }
+          }
+          const saved = step.driver
+          if (
+            saved &&
+            (saved.data !== undefined || saved.process !== undefined)
+          ) {
+            const { data, process } = saved
+            const set = {
+              ...(data === undefined ? {} : { data: JSON.stringify(data) }),
+              ...(process === undefined
+                ? {}
+                : {
+                    processGroup: process?.group ?? null,
+                    processStartedAt: process?.startedAt ?? null,
+                  }),
+            }
+            run(() =>
+              tx
+                .insert(driver)
+                .values({ thread, ...set })
+                .onConflictDoUpdate({ target: driver.thread, set })
+                .run(),
+            )
+          }
+        },
+        { behavior: "immediate" },
+      )
+    }
+
+    const lane: Lane & { stop(): void } = {
+      stop,
+      append(turn, event) {
+        if (stopped) throw new LaneStopped(thread)
+        const seq = (staged.at(-1)?.seq ?? committed) + 1
+        const entry = {
+          seq,
+          at: now(),
+          ...(turn === undefined ? {} : { turn }),
+          event,
+        }
+        staged.push(entry)
+        return entry
+      },
+      commit(step = {}) {
+        if (stopped) throw new LaneStopped(thread)
+        const last = staged.at(-1)?.seq ?? committed
+        try {
+          write(step, last)
+        } catch (error) {
+          stop()
+          throw error
+        }
+        committed = last
+        staged = []
+      },
+    }
+    return lane
+  }
+
+  function threadRow(thread: string) {
+    return run(() =>
+      orm.select().from(threads).where(eq(threads.id, thread)).get(),
+    )
+  }
+
+  return {
+    lane(thread) {
+      const known = lanes.get(thread)
+      if (known) return known
+      const made = makeLane(thread)
+      lanes.set(thread, made)
+      return made
+    },
+
+    readAfter(thread, cursor, limit) {
+      const row = threadRow(thread)
+      if (!row) return null
+      if (cursor.log !== row.logId || cursor.seq > row.lastSeq) {
+        return { kind: "reset" }
+      }
+      const query = orm
+        .select({ body: entries.body })
+        .from(entries)
+        .where(and(eq(entries.thread, thread), gt(entries.seq, cursor.seq)))
+        .orderBy(asc(entries.seq))
+      const rows = run(() =>
+        limit === undefined ? query.all() : query.limit(limit).all(),
+      )
+      return { kind: "entries", entries: parseEntries(rows) }
+    },
+
+    log(thread) {
+      const row = threadRow(thread)
+      if (!row) return null
+      const rows = run(() =>
+        orm
+          .select({ body: entries.body })
+          .from(entries)
+          .where(eq(entries.thread, thread))
+          .orderBy(asc(entries.seq))
+          .all(),
+      )
+      return { id: row.logId, entries: parseEntries(rows) }
+    },
+
+    receipts(thread) {
+      const rows = run(() =>
+        orm.select().from(receipts).where(eq(receipts.thread, thread)).all(),
+      )
+      return rows.map((row) => ({
+        command: JSON.parse(row.body) as Command,
+        receipt: JSON.parse(row.receipt) as Receipt,
+      }))
+    },
+
+    queue(thread) {
+      if (!threadRow(thread)) return null
+      const rows = run(() =>
+        orm
+          .select()
+          .from(queued)
+          .where(eq(queued.thread, thread))
+          .orderBy(asc(queued.place))
+          .all(),
+      )
+      let turn: string | null = null
+      const waiting: QueuedDraft[] = []
+      for (const row of rows) {
+        if (row.place === 0) turn = row.turn
+        else if (row.message !== null) {
+          waiting.push(JSON.parse(row.message) as QueuedDraft)
+        }
+      }
+      return { turn, queued: waiting }
+    },
+
+    driver(thread) {
+      const row = run(() =>
+        orm.select().from(driver).where(eq(driver.thread, thread)).get(),
+      )
+      if (!row) return null
+      return {
+        data: row.data === null ? null : (JSON.parse(row.data) as unknown),
+        process:
+          row.processGroup === null || row.processStartedAt === null
+            ? null
+            : { group: row.processGroup, startedAt: row.processStartedAt },
+      }
+    },
+
+    threads() {
+      const rows = run(() =>
+        orm.select().from(threads).orderBy(asc(threads.id)).all(),
+      )
+      return rows.map((row) => ({
+        id: row.id,
+        logId: row.logId,
+        provider: row.provider,
+        place: JSON.parse(row.place) as ThreadPlace,
+        lastSeq: row.lastSeq,
+        archived: row.archived,
+        recoveries: row.recoveries,
+      }))
+    },
+
+    setRecoveries(thread, count) {
+      const updated = run(() =>
+        orm
+          .update(threads)
+          .set({ recoveries: count })
+          .where(eq(threads.id, thread))
+          .returning({ id: threads.id })
+          .all(),
+      )
+      if (updated.length !== 1) {
+        throw new Error(`The store holds no thread ${thread}.`)
+      }
+    },
+
+    deleteThread(thread) {
+      orm.transaction(
+        (tx) => {
+          run(() => tx.delete(entries).where(eq(entries.thread, thread)).run())
+          run(() =>
+            tx.delete(receipts).where(eq(receipts.thread, thread)).run(),
+          )
+          run(() => tx.delete(queued).where(eq(queued.thread, thread)).run())
+          run(() => tx.delete(driver).where(eq(driver.thread, thread)).run())
+          run(() => tx.delete(threads).where(eq(threads.id, thread)).run())
+        },
+        { behavior: "immediate" },
+      )
+      lanes.get(thread)?.stop()
+    },
+
+    close() {
+      for (const lane of lanes.values()) lane.stop()
+      client.close()
+    },
+  }
+}

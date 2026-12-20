@@ -31,24 +31,30 @@ type Rule = {
 // and a route logs it. `run` throws the driver error. The rule knows a query by
 // `db.orm`, or by a Drizzle instance in a variable named `orm` or `tx`, in a
 // method call. A plain call such as run() or inTransaction() is not checked.
+// The service has run() in platform/db/pool (Postgres). The runner has its
+// own in runner/store/run (SQLite), which takes the query as a function.
 const drizzleQuery =
   "CallExpression[callee.type='MemberExpression'] :matches(MemberExpression[property.name='orm'], MemberExpression[object.name=/^(orm|tx)$/])"
 
 const drizzleRun: Rule = {
   meta: { type: "problem" },
   create(context) {
+    const runner = /(^|[\\/])runner[\\/]/.test(context.filename)
     return {
       [`AwaitExpression > ${drizzleQuery}`](node) {
         context.report({
           node,
-          message: "Await a Drizzle query with run() from platform/db/pool.",
+          message: runner
+            ? "Run a Drizzle query of the runner with run() from runner/store/run."
+            : "Await a Drizzle query with run() from platform/db/pool.",
         })
       },
       [`ReturnStatement > ${drizzleQuery}`](node) {
         context.report({
           node,
-          message:
-            "Return a Drizzle query through run() from platform/db/pool.",
+          message: runner
+            ? "Return a Drizzle query of the runner through run() from runner/store/run."
+            : "Return a Drizzle query through run() from platform/db/pool.",
         })
       },
     }

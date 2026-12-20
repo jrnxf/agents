@@ -152,7 +152,7 @@
       "rules": { "agents/podman-boundary": "off" }
     },
     {
-      "files": ["platform/**/*.ts", "scripts/**/*.ts"],
+      "files": ["platform/**/*.ts", "runner/**/*.ts", "scripts/**/*.ts"],
       "rules": { "agents/no-raw-sql": "error" }
     },
     {

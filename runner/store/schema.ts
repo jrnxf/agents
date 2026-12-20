@@ -1,0 +1,74 @@
+// The tables of the store (runner spec 5.2), as Drizzle tables. `migrate.ts`
+// creates them. A change here needs a new schema version there.
+import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core"
+
+/** One row for each thread that the runner owns. */
+export const threads = sqliteTable("threads", {
+  id: text("id").primaryKey(),
+  /** The id of the log. A log that the runner builds again gets a new one. */
+  logId: text("log_id").notNull(),
+  provider: text("provider").notNull(),
+  /** The place of the thread (`threadPlaceSchema`), as JSON text. */
+  place: text("place").notNull(),
+  /** The `seq` of the last committed entry, or 0 for an empty log. */
+  lastSeq: integer("last_seq").notNull().default(0),
+  archived: integer("archived", { mode: "boolean" }).notNull().default(false),
+  /** The count of restart recoveries in a row (runner spec 5.5). */
+  recoveries: integer("recoveries").notNull().default(0),
+})
+
+/** Each entry of each log. */
+export const entries = sqliteTable(
+  "entries",
+  {
+    thread: text("thread").notNull(),
+    seq: integer("seq").notNull(),
+    turn: text("turn"),
+    /** The whole entry, as JSON text. */
+    body: text("body").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.thread, t.seq] })],
+)
+
+/** Each command and its receipt, for the life of the thread (protocol rule 6). */
+export const receipts = sqliteTable(
+  "receipts",
+  {
+    thread: text("thread").notNull(),
+    command: text("command").notNull(),
+    /** The command, as JSON text, to refuse the same id with another body. */
+    body: text("body").notNull(),
+    /** The receipt, as JSON text. */
+    receipt: text("receipt").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.thread, t.command] })],
+)
+
+/**
+ * The messages that wait for their turn, in order. The turn that runs is a
+ * row at place 0 with no message, so a thread with no waiting message still
+ * keeps it. Each waiting message has a place from 1.
+ */
+export const queued = sqliteTable(
+  "queued",
+  {
+    thread: text("thread").notNull(),
+    place: integer("place").notNull(),
+    /** The turn that runs, on the row at place 0. */
+    turn: text("turn"),
+    /** The waiting message (`QueuedDraft`), as JSON text. */
+    message: text("message"),
+  },
+  (t) => [primaryKey({ columns: [t.thread, t.place] })],
+)
+
+/** What the driver of a thread keeps (runner spec 5.2 and 5.5). */
+export const driver = sqliteTable("driver", {
+  thread: text("thread").primaryKey(),
+  /** The data that the driver needs to resume the thread, as JSON text. */
+  data: text("data"),
+  /** The process group id of the agent process that runs. */
+  processGroup: integer("process_group"),
+  /** The start time of that process, in ms. */
+  processStartedAt: integer("process_started_at"),
+})
