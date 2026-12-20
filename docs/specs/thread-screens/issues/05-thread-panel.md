@@ -10,7 +10,7 @@ Wave 3. Spec: [the screens of a thread](../spec.md), sections 5.7, 5.11 and 5.14
 4. Changes: the head, the count of lines, the Review entry and one row for each file. It reads a view model that no source fills yet. With no data, it shows "No changes yet." The Review entry is a button labelled "Open PR", with an external link mark. It opens the pull request of the open card on GitHub, in a new tab. It hides with no pull request (question 7.3 and the owner's note on the label, settled on 2026-12-20). A file row opens nothing until the full-screen review exists.
 5. Child threads: one row each, from the summaries whose `parent` is this thread. `GET /v1/threads` has no filter by parent, so read the joined list of issue 04 of the desktop shell.
 6. Details: runs on ("This Mac" or "Host", with the fallback of section 5.2), branch (no ticket: no field holds one), model (from the option `model` of the `session` frame, with no effort until its gap closes), spent (the sum of `cost.queryCostUsd` over the thread), context. Started by does not show until the gap of the agent closes. The context bar uses the input, cache read and cache creation tokens of the last `step.usage` whose input or cache tokens are above 0 and whose `step.start` has no `parentToolUseId`. It turns to the warning color at 80%. Until the drivers spec gives the window of a model, read it from one constant for each model and say so in the pull request.
-7. The list paths of the fake source of issue 01: `GET /v1/threads` and `GET /v1/threads/events`. The child threads read them, and so do issues 06 and 09 and the desktop shell sidebar (its section 8 and issue 05).
+7. The list paths of the fake source of issue 01: `GET /v1/threads` and `GET /v1/threads/events`. The child threads read them, and so do issues 06 and 09 and the desktop shell sidebar (its section 8 and issue 05). A `thread.update` with `archived` that the fake source takes sets `archived` on that summary and writes the summary on `GET /v1/threads/events`. Desktop shell issue 11 checks Archive and Unarchive on it.
 
 ## Why
 
@@ -19,6 +19,7 @@ The panel answers "can I leave the rest running" without a scroll through the co
 ## Acceptance check
 
 - The fake source lists two fixture summaries on `GET /v1/threads`, and `GET /v1/threads/events` streams one change to one of them.
+- A `thread.update` with `archived: true` sent to the fake source makes `GET /v1/threads/events` write that summary with `archived` set, and `archived: false` clears it.
 - A thread with five pull requests (one fixed by the agent, one ready, two merged, one with checks that run) shows one open card, two rows and "2 merged".
 - A thread with two `cost` entries shows the sum of their query costs in Spent.
 - The context bar shows "412k / 1M" for a last step with that use, and the warning color from 80%.
