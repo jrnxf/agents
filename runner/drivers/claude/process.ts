@@ -11,11 +11,13 @@
 // /bin/sleep from `ps -E`, so a mark in the environment cannot find it.
 //
 // So the driver gives Claude Code a shell of its own (`CLAUDE_CODE_SHELL`):
-// a small script that writes the id of its process, which is the id of its
-// session and group, to a record of the Claude Code process that started it
-// (`$PPID`), and then runs the real shell in the same process. The end of a
-// group also ends each process in a group of that record, and each process
-// under one of them in the process tree.
+// a small script that records the id of its process, which is the id of its
+// session and group, with the start time of the process, in the record
+// folder of the Claude Code process that started it (`$PPID`). Then it runs
+// the real shell in the same process. The end of a group also ends each
+// process in a group of that record, and each process under one of them in
+// the process tree. The start time tells the shell apart from a later
+// process that took its id after it exited.
 
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
@@ -54,16 +56,33 @@ export type SpawnedGroup = {
 }
 
 /**
- * The longest time that one call of the Bash tool can run: 10 minutes. A
- * background job starts inside the call of its shell, so it starts at most
- * this long after the last write to the record.
+ * The longest life of one shell of the Bash tool, in ms. A shell lives for
+ * one Bash call. A `run_in_background` call runs up to 2 hours (the Bash
+ * tool schema of the SDK), and `BASH_MAX_TIMEOUT_MS` can raise the limit
+ * of a foreground call. A job of the shell starts inside that life.
  */
-export const bashTimeoutMs = 10 * 60_000
+export function shellLifeMs(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const foreground = Number(env["BASH_MAX_TIMEOUT_MS"])
+  return Math.max(2 * 3_600_000, Number.isFinite(foreground) ? foreground : 0)
+}
 
 /**
- * The default folder of the shell records: one file for each Claude Code
- * process, named by its id. Each line is the id of a shell that it started.
- * The runner core passes a folder in its data folder in place of it.
+ * The margin after the last start that the runner knows of an agent, at a
+ * restart when Claude Code exited at an unknown time: 10 minutes, the
+ * default limit of one foreground Bash call. It is a margin, not a proof. A
+ * tool that Claude Code started later than that, in its own group, runs on
+ * after the restart: a leak, never the end of another process.
+ */
+export const restartMarginMs = 10 * 60_000
+
+/**
+ * The default folder of the shell records: one folder for each Claude Code
+ * process, named by its id. In it, one file for each shell that it started,
+ * named by the id of the shell, holds the start time of the shell from
+ * `ps -o lstart=` in UTC. The runner core passes a folder in its data folder
+ * in place of it.
  */
 export function shellRecords(): string {
   const user = process.getuid?.() ?? "user"
@@ -140,7 +159,7 @@ export function shellWrapper(real: string, records: string): string {
     "# The agents runner records the session of this shell, to end what it",
     "# leaves running at the end of the turn. A failed write prints nothing",
     "# into the output of the command.",
-    `{ printf '%s\\n' "$$" >> ${quote(records)}/"$PPID"; } 2>/dev/null`,
+    `{ LC_ALL=C TZ=UTC ps -o lstart= -p "$$" > ${quote(records)}/"$PPID"/"$$"; } 2>/dev/null`,
     `exec ${quote(real)} "$@"`,
     "",
   ].join("\n")
@@ -208,9 +227,12 @@ export function spawnInGroup(
     }
     if (pid !== undefined) {
       // A record of an older process with the same id names no shell of
-      // this one.
+      // this one. The script writes into this folder only, so a shell of a
+      // process with no folder is not recorded.
       if (shell !== null) {
-        writeFileSync(join(records, String(pid)), "", { mode: 0o600 })
+        const folder = join(records, String(pid))
+        rmSync(folder, { recursive: true, force: true })
+        mkdirSync(folder, { mode: 0o700 })
       }
       const exited = new Promise<void>((resolve) => {
         if (child.exitCode !== null || child.signalCode !== null) resolve()
@@ -244,7 +266,7 @@ export function sweepShellRecords(records: string) {
     } catch (error) {
       // EPERM: a process of another user has the id now. It still runs.
       if ((error as NodeJS.ErrnoException).code === "ESRCH") {
-        rmSync(join(records, name), { force: true })
+        rmSync(join(records, name), { recursive: true, force: true })
       }
     }
   }
@@ -259,10 +281,20 @@ export function killGroup(pgid: number) {
 }
 
 /**
- * Reads the start time of `ps -o lstart=` in the C locale, in ms, or null.
+ * The environment of each `ps` call: the C locale keeps the format that
+ * `Date.parse` reads, and UTC gives a time that a change of the clock for
+ * summer time cannot repeat.
+ */
+export const psEnv = () => ({ ...process.env, LC_ALL: "C", TZ: "UTC" })
+
+/**
+ * Reads the start time of `ps -o lstart=` in the C locale and in UTC
+ * (`psEnv`), in ms, or null.
  */
 export function parseStart(text: string): number | null {
-  const at = Date.parse(text.trim())
+  const trimmed = text.trim()
+  if (trimmed === "") return null
+  const at = Date.parse(`${trimmed} UTC`)
   return Number.isNaN(at) ? null : at
 }
 
@@ -272,7 +304,7 @@ async function processTable(): Promise<Row[]> {
   const ps = Bun.spawn(["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,lstart="], {
     stdout: "pipe",
     stderr: "ignore",
-    env: { ...process.env, LC_ALL: "C" },
+    env: psEnv(),
   })
   const text = await new Response(ps.stdout).text()
   await ps.exited
@@ -316,49 +348,114 @@ export async function bootedAt(): Promise<number | null> {
   return sec === undefined ? null : Number(sec) * 1_000
 }
 
-/** The ids of the shells in the record of a Claude Code process. */
-function recordedShells(records: string, pgid: number): number[] {
-  const path = join(records, String(pgid))
-  if (!trustRecords(records) || !existsSync(path)) return []
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .map(Number)
-    .filter((id) => Number.isInteger(id) && id > 0)
-}
+/** A shell in the record of a Claude Code process, with its start time. */
+type Shell = { pid: number; startedAt: number }
 
 /**
- * The latest start of a process that the agent can have left, with no time
- * of its end: the last write to its record (the start of its last shell),
- * or else `since`, plus the longest Bash call.
+ * The shells in the record folder of a Claude Code process. A file with no
+ * start time that can be read names no shell: its group runs on.
  */
-function recordBound(records: string, pgid: number, since: number): number {
-  const path = join(records, String(pgid))
-  let last = since
+function recordedShells(records: string, pgid: number): Shell[] {
+  const folder = join(records, String(pgid))
+  if (!trustRecords(records)) return []
+  let names: string[]
   try {
-    if (trustRecords(records)) last = Math.max(last, statSync(path).mtimeMs)
+    names = readdirSync(folder)
   } catch {
     // No record: Claude Code started no shell, or the driver gave no script.
+    return []
   }
-  return last + bashTimeoutMs
+  const shells: Shell[] = []
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      const startedAt = parseStart(readFileSync(join(folder, name), "utf8"))
+      if (startedAt !== null) shells.push({ pid: Number(name), startedAt })
+    } catch {
+      // The file went away.
+    }
+  }
+  return shells
 }
 
 /**
- * The processes that the agent left. A root is a process in one of the
- * groups that started in `[since, until]`: a process that is older is not
- * the agent's, and a newer one took the id of a group that emptied. Each
- * process under a root in the process tree also counts, also in another
- * group and with no upper bound, so a later child of a job ends too.
+ * The last change of the record folder of a Claude Code process, in ms, or
+ * 0: the driver makes it at the start of the process, and each new shell id
+ * adds a file to it.
+ */
+function recordMadeAt(records: string, pgid: number): number {
+  try {
+    if (!trustRecords(records)) return 0
+    return statSync(join(records, String(pgid))).mtimeMs
+  } catch {
+    return 0
+  }
+}
+
+/** A group, and the time span in which a root of it started. */
+type Span = { group: number; from: number; to: number }
+
+/**
+ * The spans of the roots at one read of the process table. The group of
+ * Claude Code counts from `since` to `until`. A shell group counts only
+ * from the start of its shell, and only while it can be that shell's:
+ *
+ * - The shell runs (a process with its id and its start): up to now.
+ * - Another process has its id: up to the start of that process. The
+ *   kernel gives out a group id only when the group is empty, so the shell
+ *   left no process in the group, and each member is the new process's.
+ * - No process has its id: up to the end of the shell's longest life, and
+ *   no later than `until` when the caller knows the end of the agent.
+ */
+function spans(
+  pgid: number,
+  shells: Shell[],
+  bounds: { since: number; until: number; known: boolean; life: number },
+  rows: Row[],
+): Span[] {
+  const byPid = new Map(rows.map((row) => [row.pid, row]))
+  const result: Span[] = [{ group: pgid, from: bounds.since, to: bounds.until }]
+  for (const shell of shells) {
+    const row = byPid.get(shell.pid)
+    const from = shell.startedAt
+    if (row?.startedAt === from) {
+      result.push({ group: shell.pid, from, to: Infinity })
+    } else if (row !== undefined) {
+      result.push({ group: shell.pid, from, to: row.startedAt - 1 })
+    } else {
+      const end = from + bounds.life
+      const to = bounds.known ? Math.min(end, bounds.until) : end
+      result.push({ group: shell.pid, from, to })
+    }
+  }
+  return result
+}
+
+/**
+ * The processes that the agent left. A root is a process in a group of
+ * `spans` that started inside the span of that group. Each process under a
+ * root in the process tree also counts, also in another group and with no
+ * upper bound, so a later child of a job ends too. A process that started
+ * before `since` is not the agent's.
  */
 function members(
-  groups: Set<number>,
-  since: number,
-  until: number,
+  pgid: number,
+  shells: Shell[],
+  bounds: { since: number; until: number; known: boolean; life: number },
   rows: Row[],
 ): number[] {
-  const young = rows.filter((row) => row.startedAt >= since)
+  const young = rows.filter((row) => row.startedAt >= bounds.since)
+  const roots = spans(pgid, shells, bounds, rows)
   const found = new Set(
     young
-      .filter((row) => groups.has(row.pgid) && row.startedAt <= until)
+      .filter((row) =>
+        roots.some(
+          (span) =>
+            span.group === row.pgid &&
+            row.startedAt >= span.from &&
+            row.startedAt <= span.to,
+        ),
+      )
       .map((row) => row.pid),
   )
   let grew = true
@@ -384,10 +481,11 @@ function members(
  * all ended. Then it removes the record.
  *
  * It ends only the processes that `members` names (runner spec 5.5).
- * `until` is the latest start of a process of the agent: the exit of Claude
- * Code, or now while it runs. With none, it comes from the record. The
- * caller checks first that the start was after the last boot, and that no
- * other process has the id of the leader now: macOS reuses a process id.
+ * `until` is the latest start of a process in the group of Claude Code: its
+ * exit, or now while it runs. With none, it is the last start that the
+ * record knows plus `restartMarginMs`. The caller checks first that the
+ * start was after the last boot, and that no other process has the id of
+ * the leader now: macOS reuses a process id.
  */
 export async function endProcessGroup(
   pgid: number,
@@ -401,12 +499,22 @@ export async function endProcessGroup(
   const deadline = Date.now() + (options.timeoutMs ?? 5_000)
   const since = options.since ?? 0
   const records = options.records ?? shellRecords()
+  const shells = recordedShells(records, pgid)
+  const last = Math.max(
+    since,
+    recordMadeAt(records, pgid),
+    ...shells.map((shell) => shell.startedAt),
+  )
   // `ps` gives whole seconds, rounded down.
   const until =
-    Math.ceil((options.until ?? recordBound(records, pgid, since)) / 1_000) *
-    1_000
-  const groups = new Set([pgid, ...recordedShells(records, pgid)])
-  let left = members(groups, since, until, await processTable())
+    Math.ceil((options.until ?? last + restartMarginMs) / 1_000) * 1_000
+  const bounds = {
+    since,
+    until,
+    known: options.until !== undefined,
+    life: shellLifeMs(),
+  }
+  let left = members(pgid, shells, bounds, await processTable())
   while (true) {
     for (const pid of left) {
       try {
@@ -418,11 +526,11 @@ export async function endProcessGroup(
     // A process can start a child between the read and the kill.
     const rows = await processTable()
     const running = new Set(rows.map((row) => row.pid))
-    const now = members(groups, since, until, rows)
+    const now = members(pgid, shells, bounds, rows)
     left = [...new Set([...left, ...now])].filter((pid) => running.has(pid))
     if (left.length === 0) {
       if (trustRecords(records)) {
-        rmSync(join(records, String(pgid)), { force: true })
+        rmSync(join(records, String(pgid)), { recursive: true, force: true })
       }
       return left
     }

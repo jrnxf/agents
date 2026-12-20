@@ -4,11 +4,13 @@
 // name a process of the owner. So an end never runs for a process that
 // started before the last boot, and never when another process has the id
 // now. It ends only the processes that started between the kept start time
-// and the latest start of a process of the agent.
+// and the latest start of a process of the agent, and in a shell group only
+// those that started while the id was that shell's.
 import {
   bootedAt,
   endProcessGroup,
   parseStart,
+  psEnv,
   shellRecords,
 } from "../drivers/claude/process"
 
@@ -27,24 +29,26 @@ export type ProcessTable = {
   /**
    * Ends what an agent process leaves: its group, each shell group that it
    * started (`runner/drivers/claude/process.ts`) and each process under
-   * them, also when the leader exited. It ends only the processes that
-   * started between the kept start time and `until`, and the processes
-   * under them, and waits until each one is gone. With `until` null, the
-   * bound comes from the shell record.
+   * them, also when the leader exited. In the group of the agent, it ends
+   * only the processes that started between the kept start time and
+   * `until`. In a shell group, it ends only the processes that started
+   * while the id was that shell's (`runner/drivers/claude/process.ts`).
+   * It also ends the processes under them, and waits until each one is
+   * gone. With `until` null, the bound comes from the shell record.
    */
   end(kept: AgentProcess, until: number | null): Promise<void>
 }
 
 /**
  * The start time from `ps -o lstart=`, which gives whole seconds on macOS
- * and on Linux. The C locale keeps the format that `Date.parse` reads.
+ * and on Linux, in the C locale and in UTC (`psEnv`).
  */
 async function psStartedAt(pid: number): Promise<number | null> {
   if (!Number.isInteger(pid) || pid <= 0) return null
   const ps = Bun.spawn(["ps", "-o", "lstart=", "-p", String(pid)], {
     stdout: "pipe",
     stderr: "ignore",
-    env: { ...process.env, LC_ALL: "C" },
+    env: psEnv(),
   })
   const text = (await new Response(ps.stdout).text()).trim()
   await ps.exited

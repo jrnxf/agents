@@ -3,10 +3,17 @@
 // background job of the owner does. Each kept row below must leave it be.
 import { afterEach, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { parseStart, realShell, shellWrapper } from "../drivers/claude/process"
 import { endIfSame, makeSystemProcesses } from "./process"
 
 const folders: string[] = []
@@ -86,8 +93,9 @@ test("a stale group row kills an owner process", async () => {
   expect(runs(member)).toBe(true)
 }, 15_000)
 
-// Bug: a recorded group can hold a process that is older than the agent,
-// such as an owner process whose group took a freed id.
+// Bug: the end counted each process of a group with the kept id, also one
+// that started before the kept start time, as a row that holds a later
+// start than its group can name it.
 test("a process older than the agent outlives its end", async () => {
   const processes = makeSystemProcesses(records())
   const { group, member } = await orphanGroup()
@@ -96,4 +104,58 @@ test("a process older than the agent outlives its end", async () => {
   const kept = { group, startedAt: second(Date.now()) }
   await endIfSame(processes, kept, { until: Date.now() })
   expect(runs(member)).toBe(true)
+}, 15_000)
+
+// Bug: each recorded shell id counted up to the end of the turn. A shell of
+// a Bash call exits at once and frees its id. An owner process that took
+// the id later in the turn, as the leader of its group, got SIGKILL with
+// its tree.
+test("a reused shell id kills an owner process in the same turn", async () => {
+  const folder = records()
+  const processes = makeSystemProcesses(folder)
+  const real = realShell(process.env)
+  if (real === null) throw new Error("No bash or zsh can run.")
+  const wrapper = shellWrapper(real, folder)
+  const since = second(Date.now())
+
+  // A fake Claude Code runs one Bash call through the shell script, which
+  // records the shell and its start, and the shell exits.
+  const claude = spawn("/bin/sh", ["-c", 'read go; "$0" -c true', wrapper], {
+    stdio: ["pipe", "ignore", "ignore"],
+    detached: true,
+  })
+  const group = claude.pid
+  if (group === undefined) throw new Error("Claude Code did not start.")
+  mkdirSync(join(folder, String(group)), { mode: 0o700 })
+  claude.stdin.end("go\n")
+  await new Promise((resolve) => claude.once("exit", resolve))
+  const [shell] = await Array.fromAsync(
+    new Bun.Glob("*").scan(join(folder, String(group))),
+  )
+  if (shell === undefined) throw new Error("The script recorded no shell.")
+  const at = join(folder, String(group))
+  expect(parseStart(readFileSync(join(at, shell), "utf8"))).not.toBeNull()
+
+  // Later in the turn, an owner process leads a group with the id of the
+  // shell. The test cannot pick a process id, so it gives the record the id
+  // of the owner group: the record still holds the start of the shell.
+  await Bun.sleep(1_100)
+  const owner = spawn("/bin/sh", ["-c", "sleep 60 & wait"], {
+    stdio: "ignore",
+    detached: true,
+  })
+  const leader = owner.pid
+  if (leader === undefined) throw new Error("The owner did not start.")
+  // The minus sign ends the whole owner group after the test.
+  pids.push(-leader)
+  renameSync(join(at, shell), join(at, String(leader)))
+
+  expect(
+    await endIfSame(
+      processes,
+      { group, startedAt: since },
+      { until: Date.now() },
+    ),
+  ).toBe(true)
+  expect(runs(leader)).toBe(true)
 }, 15_000)
