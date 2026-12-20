@@ -32,7 +32,7 @@ import {
   runCheck,
   uncommitted,
 } from "./check"
-import { follow, logFolder, REPO, sandboxOf } from "./sandbox"
+import { followOrKill, logFolder, REPO, sandboxOf } from "./sandbox"
 
 export const prLimits = {
   /** The largest bundle of the work. The read from the sandbox stops there. */
@@ -136,7 +136,7 @@ async function bundleOf(
     ].join("\n"),
     { timeoutSeconds: prLimits.bundleSec },
   )
-  const status = await follow(sandbox, commandId, prLimits.bundleSec, {
+  const status = await followOrKill(sandbox, commandId, prLimits.bundleSec, {
     signal: context.signal,
   })
   if (status.state !== "ended" || status.exitCode !== 0) {

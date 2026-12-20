@@ -70,6 +70,49 @@ export async function follow(
   }
 }
 
+/** The longest wait for the kill of a command whose follow failed. */
+const KILL_WAIT_MS = 5000
+
+/**
+ * Follows a command like `follow`. When the follow throws (an abort of the
+ * run, the grace error, a status that throws), the command may still run, so
+ * it is killed, and the original error is the one that the caller sees. The
+ * kill has its own timer, not tied to the abort signal, because an abort is
+ * the usual reason for the failure. A failed or late kill is logged only.
+ * A command that ended, by itself or at its limit, needs no kill: the wrapper
+ * swept its processes.
+ */
+export async function followOrKill(
+  sandbox: ToolSandbox,
+  callId: string,
+  limitSec: number,
+  options: FollowOptions = {},
+): Promise<Ended> {
+  try {
+    return await follow(sandbox, callId, limitSec, options)
+  } catch (error) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        sandbox.kill(callId),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`no answer in ${KILL_WAIT_MS / 1000} s`)),
+            KILL_WAIT_MS,
+          )
+        }),
+      ])
+    } catch (killError) {
+      console.warn(
+        `The kill of the command ${callId} failed: ${killError instanceof Error ? killError.message : String(killError)}`,
+      )
+    } finally {
+      clearTimeout(timer)
+    }
+    throw error
+  }
+}
+
 // Waits `ms`, or less when the signal aborts.
 function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve) => {

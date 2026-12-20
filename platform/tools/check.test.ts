@@ -1,66 +1,54 @@
 import { describe, expect, test } from "bun:test"
 
+import { toolSandbox } from "../../tests/support/sandbox"
+import { createFakeSandbox } from "../sandbox/fake"
 import { runCheck } from "./check"
 import { memoryStore } from "./kv"
 
 import type { ToolContext } from "../define"
 
-// A check with one step, in a sandbox whose command ends as `status` says.
-function checkOf(status: () => Promise<unknown>, killFails = false) {
-  const killed: string[] = []
-  const context = {
-    run: { id: "run" },
-    agent: { id: "coder" },
-    toolCall: { id: "call" },
-    store: memoryStore(),
-    sandbox: {
-      commandSec: 5,
-      exec: async () => {},
-      status,
-      kill: async (callId: string) => {
-        killed.push(callId)
-        if (killFails) throw new Error("the sandbox is gone")
-      },
-      readFile: async () => undefined,
-      writeFile: async () => {},
-    },
-  } as unknown as ToolContext
-  const check = {
-    steps: [{ name: "test", run: ["bun", "test"] }],
-    files: [],
-    memory: async () => null,
-    record: async () => {},
-    refusals: async () => 0,
-  }
-  return { check, context, killed }
-}
+const runId = "run-1"
 
 describe("the check gate", () => {
-  // Bug: a check step that outlives its limit keeps running in the sandbox,
-  // because nothing kills its command.
-  test("a check step that outlives its limit keeps running", async () => {
-    const timedOut = checkOf(async () => ({
-      state: "ended",
-      timedOut: true,
-      exitCode: 137,
-      output: "",
-      durationMs: 5000,
-    }))
-    const outcome = await runCheck(
-      timedOut.check,
-      timedOut.context,
-      "check.run",
-    )
-    expect(outcome.text).toContain("time limit")
-    expect(timedOut.killed).toHaveLength(1)
+  // Bug: a run that is cancelled during a check step leaves the command of the
+  // step running in the sandbox, because only the follow stops.
+  test("a check step whose follow fails leaves its command running", async () => {
+    const fake = createFakeSandbox({ script: () => ({ state: "running" }) })
+    await fake.create(runId, {
+      image: "agents-sandbox:1",
+      limits: { memoryMb: 2048, cpus: 2, pids: 512, diskMb: 4096 },
+    })
+    const sandbox = toolSandbox(fake, runId, 600)
+    const commandIds: string[] = []
+    const abort = new AbortController()
+    const context = {
+      run: { id: runId },
+      agent: { id: "coder" },
+      toolCall: { id: "call" },
+      store: memoryStore(),
+      signal: abort.signal,
+      sandbox: {
+        ...sandbox,
+        exec: async (...call: Parameters<typeof sandbox.exec>) => {
+          commandIds.push(call[0])
+          await sandbox.exec(...call)
+        },
+      },
+    } as unknown as ToolContext
+    const check = {
+      steps: [{ name: "test", run: ["bun", "test"] }],
+      files: [],
+      memory: async () => null,
+      record: async () => {},
+      refusals: async () => 0,
+    }
+    abort.abort(new Error("the run was cancelled"))
 
-    // The follow fails, and a failed kill does not hide its error.
-    const lost = checkOf(async () => {
-      throw new Error("the sandbox does not answer")
-    }, true)
-    await expect(
-      runCheck(lost.check, lost.context, "check.run"),
-    ).rejects.toThrow("the sandbox does not answer")
-    expect(lost.killed).toHaveLength(1)
+    await expect(runCheck(check, context, "check.run")).rejects.toThrow(
+      "the run was cancelled",
+    )
+
+    expect(commandIds).toHaveLength(1)
+    expect((await fake.status(runId, commandIds[0] ?? "")).state).toBe("ended")
   })
 })
