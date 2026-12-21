@@ -5,6 +5,8 @@
 // preload sends GO_READY as the page subscribes. A load of a new page (a
 // reload) makes a path wait again.
 
+import { app, type BrowserWindow } from "electron"
+
 import { GO_READY, channelOf } from "../contract"
 import { type Feature, type ShellContext } from "./feature"
 import { fromApp } from "./ipc"
@@ -16,13 +18,18 @@ let loaded = false
 /** The last path that came before the page listened. */
 let pending: string | null = null
 
+/** Brings the window to the front. An `accessory` app (menu bar only) does
+ * not come to the front by a window show, so macOS takes the focus too. */
+function front(window: BrowserWindow): void {
+  window.show()
+  window.focus()
+  if (process.platform === "darwin") app.focus({ steal: true })
+}
+
 function send(started: ShellContext, path: string): void {
   const window = started.window()
   if (window === null) return
-  if (!started.hidden) {
-    window.show()
-    window.focus()
-  }
+  if (!started.hidden) front(window)
   window.webContents.send(channelOf("onGo"), path)
 }
 
@@ -38,10 +45,7 @@ export function go(path: string): void {
 /** Shows the window, unless in the test mode. */
 export function showWindow(): void {
   const window = context?.window() ?? null
-  if (window !== null && context?.hidden === false) {
-    window.show()
-    window.focus()
-  }
+  if (window !== null && context?.hidden === false) front(window)
 }
 
 /**

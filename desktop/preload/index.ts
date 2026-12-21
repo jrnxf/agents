@@ -17,6 +17,7 @@ import { menusCalls } from "./menus"
 import { runnerCalls } from "./runner"
 import { shortcutCalls } from "./shortcut"
 import { themeCalls } from "./theme"
+import { trayCalls } from "./tray"
 import { updateCalls } from "./update"
 import { versionCalls } from "./version"
 
@@ -31,6 +32,7 @@ const api: ShellApi = {
   ...menusCalls,
   ...loginCalls,
   ...shortcutCalls,
+  ...trayCalls,
 }
 
 contextBridge.exposeInMainWorld(SHELL_GLOBAL, api)

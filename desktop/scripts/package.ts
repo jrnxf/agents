@@ -89,12 +89,18 @@ if (!values["no-runner"]) {
   await rm(built, { recursive: true, force: true })
 }
 
-/** The files of desktop/ that the app needs: the bundles and package.json. */
+/**
+ * The files of desktop/ that the app needs: the bundles, package.json and
+ * the template image of the menu bar item.
+ */
 const KEEP = new Set([
   "package.json",
   "dist",
   "dist/main.js",
   "dist/preload.cjs",
+  "assets",
+  "assets/trayTemplate.png",
+  "assets/trayTemplate@2x.png",
 ])
 
 const [app] = await packager({

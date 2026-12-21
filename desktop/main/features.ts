@@ -11,6 +11,7 @@ import { menusFeature } from "./menus"
 import { runnerFeature } from "./runner"
 import { shortcutFeature } from "./shortcut"
 import { themeFeature } from "./theme"
+import { trayFeature } from "./tray"
 import { updateFeature } from "./update"
 import { versionFeature } from "./version"
 
@@ -26,4 +27,5 @@ export const features: readonly Feature[] = [
   menusFeature,
   loginFeature,
   shortcutFeature,
+  trayFeature,
 ]

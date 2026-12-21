@@ -18,6 +18,7 @@ import { PageHeader } from "@/components/page"
 import { RepositoryMarksSetting } from "@/components/repository-marks-setting"
 import {
   ChoiceControl,
+  ChoiceSkeleton,
   PlainValue,
   SettingRow,
   SettingsGroup,
@@ -27,6 +28,7 @@ import {
 import { ShortcutSetting } from "@/components/shortcut-setting"
 import { ThreadDefaultsSetting } from "@/components/thread-defaults-setting"
 import { Switch } from "@/components/ui/switch"
+import { toast } from "@/components/ui/toast"
 import { PairHubLine, WorkspaceColumn } from "@/components/workspace/parts"
 import { readsHost, shell } from "@/lib/shell"
 import { setTheme, useTheme, type Theme } from "@/lib/theme"
@@ -36,7 +38,7 @@ import {
   type TurnEndAlert,
 } from "@/lib/window-settings"
 
-import type { ShellApi } from "../../../desktop/contract"
+import type { ShellApi, ShowIn } from "../../../desktop/contract"
 
 const themes: readonly Choice<Theme>[] = [
   { value: "light", label: "Light" },
@@ -95,6 +97,54 @@ function RunsOnSetting() {
           appSettings.write({ ...appSettings.read(), newThreadRunsOn })
         }
       />
+    </SettingRow>
+  )
+}
+
+const showInKey = ["show-in"] as const
+
+const showInChoices: readonly Choice<ShowIn>[] = [
+  { value: "dock", label: "Dock" },
+  { value: "menu-bar", label: "Menu bar" },
+  { value: "both", label: "Both" },
+]
+
+/** "Show the app in": the Dock, the menu bar item, or both (spec 5.14). */
+function ShowInSetting({ api }: { api: ShellApi }) {
+  const client = useQueryClient()
+  const { data } = useQuery({
+    queryKey: showInKey,
+    queryFn: () => api.getShowIn(),
+  })
+  return (
+    <SettingRow
+      data-slot="show-in-setting"
+      title="Show the app in"
+      description="The menu bar item shows the threads that need you."
+    >
+      {data === undefined ? (
+        <ChoiceSkeleton className="w-46" />
+      ) : (
+        <ChoiceControl
+          label="Show the app in"
+          value={data}
+          choices={showInChoices}
+          onChange={(where) => {
+            client.setQueryData(showInKey, where)
+            api
+              .setShowIn(where)
+              .catch((error: unknown) => {
+                console.warn(`[tray] could not set the place: ${String(error)}`)
+                toast.add({
+                  title: "The app could not move there.",
+                  description: "Try again.",
+                  timeout: 8_000,
+                })
+              })
+              .then(() => client.invalidateQueries({ queryKey: showInKey }))
+          }}
+        />
+      )}
     </SettingRow>
   )
 }
@@ -203,6 +253,7 @@ export function SettingsScreen() {
       <WorkspaceColumn className="flex flex-col gap-5">
         <SettingsGroup label="General" data-slot="general">
           <ThemeSetting />
+          {shell && <ShowInSetting api={shell} />}
           <RunsOnSetting />
           {shell && <OpenAtLoginSetting api={shell} />}
         </SettingsGroup>
