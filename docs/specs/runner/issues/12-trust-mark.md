@@ -64,7 +64,7 @@ Across specs: the screens are the desktop shell spec ("Add a repository") and th
 
 This is cheap to undo, so the builder builds it as written.
 
-1. **A place with no folder.** It runs in the home folder, and it needs no mark. A mark on the home folder would trust each folder below it, by the rule of section 5.11. The project settings of the home folder are the user settings (`~/.claude/settings.json`), which each thread loads already (spec section 5.3, `settingSources`). The gap: a `.mcp.json` in the home folder runs with no mark. The other way is to refuse such a thread until the owner trusts the home folder, which trusts each repository below it too.
+1. **A place with no folder.** It runs in the home folder, and it needs no mark. A mark on the home folder would trust each folder below it, by the rule of section 5.11. To close the gap of a `.mcp.json` or a `.claude` folder in the home folder, such a thread passes `settingSources: ["user"]` only. So it loads the user settings, as each thread does, and no project or local settings of the home folder. The acceptance check: a thread with no folder does not start an MCP server from a `.mcp.json` in the home folder. The other way is to refuse such a thread until the owner trusts the home folder, which trusts each repository below it too.
 
 ## What it does not do
 
