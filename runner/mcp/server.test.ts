@@ -54,7 +54,10 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup()
 })
 
-function setup(): Setup {
+function setup(
+  validate = async () => true,
+  onPoke?: (signal: AbortSignal) => Promise<void>,
+): Setup {
   const folder = mkdtempSync(join(tmpdir(), "tool-server-"))
   const logs: string[] = []
   const tokens = new Map<string, string>()
@@ -64,9 +67,10 @@ function setup(): Setup {
   const poke = defineTool({
     name: "poke",
     description: "Changes something.",
-    input: z.object({}),
+    input: z.object({}).refine(validate),
     changes: true,
-    async handler(_input, { caller }) {
+    async handler(_input, { caller, signal }) {
+      await onPoke?.(signal)
       poked.push(caller.thread)
       return ok({ poked: true })
     },
@@ -77,7 +81,7 @@ function setup(): Setup {
     input: z.object({}),
     changes: false,
     async handler() {
-      throw new Error("The tool broke.")
+      throw new Error(`The tool broke. ${[...tokens.values()].join(" ")}`)
     },
   })
   // The wiring of `runner/main.ts`.
@@ -228,6 +232,58 @@ describe("the tool server", () => {
     expect(await after.text()).toContain("This thread has no turn that runs.")
   })
 
+  test("a request still acts after its turn ends during input validation", async () => {
+    const validating = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<boolean>()
+    const s = setup(async () => {
+      validating.resolve()
+      return resume.promise
+    })
+    const { thread, token, driver } = await threadIn(s, "default")
+    const pending = call(s, token, "poke")
+    await validating.promise
+    driver.release()
+    await waitFor(() => s.runner.caller(thread) === null, "the turn ends")
+    s.registry.revoke(thread)
+    resume.resolve(true)
+    const result = await resultOf(await pending)
+    expect(result.isError).toBe(true)
+    expect(s.poked).toEqual([])
+  })
+
+  test("a long tool keeps waiting after its caller ends the turn", async () => {
+    const started = Promise.withResolvers<void>()
+    const s = setup(undefined, async (signal) => {
+      started.resolve()
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true })
+      })
+      signal.throwIfAborted()
+    })
+    const { token, driver } = await threadIn(s, "default")
+    const pending = call(s, token, "poke")
+    await started.promise
+    driver.release()
+    expect((await resultOf(await pending)).isError).toBe(true)
+    expect(s.poked).toEqual([])
+  })
+
+  test("widening the setting lets a running plan query change something", async () => {
+    const s = setup()
+    const { thread, token } = await threadIn(s, "plan")
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread,
+      type: "option.set",
+      option: "permissionMode",
+      value: "default",
+    })
+    expect(receipt.state).toBe("accepted")
+    const result = await resultOf(await call(s, token, "poke"))
+    expect(result.isError).toBe(true)
+    expect(s.poked).toEqual([])
+  })
+
   // Bug: a web page on the Mac posts to 127.0.0.1 (or rebinds a name of its
   // own to it) and reaches a tool. Both checks come before the token.
   test("a request from a browser page reaches a tool", async () => {
@@ -289,6 +345,7 @@ describe("the tool server", () => {
   test("the thread token shows in the runner log", async () => {
     const s = setup()
     const { thread, token, driver } = await threadIn(s, "plan")
+    const other = await threadIn(s, "default")
     const answers: Response[] = [
       await call(s, token, "list", { origin: "http://example.com" }),
       await call(s, `${token}x`, "list"),
@@ -308,8 +365,10 @@ describe("the tool server", () => {
     ])
     // Each refusal and the failed tool left a line.
     expect(s.logs.length).toBeGreaterThanOrEqual(6)
+    expect(bodies.join(" ")).not.toContain("The tool broke.")
+    expect(s.logs.join(" ")).toContain("The tool broke.")
     for (const text of [...s.logs, ...bodies]) {
-      expect(text).not.toContain(token)
+      expect(text.includes(token) || text.includes(other.token)).toBe(false)
     }
   })
 })

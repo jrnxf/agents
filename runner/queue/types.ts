@@ -169,6 +169,8 @@ export type DriverModes = {
 export type ToolServerAccess = {
   urls: { readonly thread: string; readonly pr: string }
   token: string
+  /** Removes the tokens of the other live threads too. */
+  redact?: (text: string) => string
 }
 
 /**

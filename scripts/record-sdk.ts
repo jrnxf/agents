@@ -11,7 +11,7 @@
 // Each stream is scrubbed (scripts/scrub.ts) and written to
 // tests/fixtures/sdk/<name>.jsonl, one SDK message per line. The script
 // refuses to write a file that still holds a leak. --raw also writes the
-// unscrubbed streams to a folder outside the repository, to audit the
+// streams with only thread tokens removed to a folder outside the repository, to audit the
 // scrubber. --rescrub writes the fixtures again from such a folder, with no
 // query, after a change to the scrubber.
 
@@ -41,7 +41,13 @@ import { claudeModes } from "../runner/drivers/claude/choices"
 import { makeTokenRegistry } from "../runner/mcp/registry"
 import { startToolServer } from "../runner/mcp/server"
 import { threadTools, toolInstructions } from "../runner/tools"
-import { createScrubber, findLeaks, inventedUuid, type PathRule } from "./scrub"
+import {
+  createScrubber,
+  findLeaks,
+  inventedUuid,
+  scrubTokens,
+  type PathRule,
+} from "./scrub"
 
 import type { ThreadSummary } from "@jrnxf/agents/chat/protocol"
 
@@ -160,7 +166,11 @@ function options(extra: Partial<Options>): Options {
   }
 }
 
-async function run(prompt: string, opts: Options): Promise<SDKMessage[]> {
+async function run(
+  prompt: string,
+  opts: Options,
+  tokens: readonly string[] = [],
+): Promise<SDKMessage[]> {
   queries++
   const messages: SDKMessage[] = []
   try {
@@ -170,10 +180,13 @@ async function run(prompt: string, opts: Options): Promise<SDKMessage[]> {
   } catch (error) {
     // The iterator throws after an error result (seen with error_max_turns).
     // The messages before the throw are the recording.
-    if (!messages.some((m) => m.type === "result")) throw error
-    console.log(
-      `the query threw after its result: ${String(error).split("\n")[0]}`,
-    )
+    const detail = scrubTokens(String(error), tokens)
+    if (!messages.some((m) => m.type === "result")) {
+      if (tokens.length === 0) throw error
+      // oxlint-disable-next-line eslint/preserve-caught-error -- The original cause may expose the bearer token.
+      throw new Error(detail)
+    }
+    console.log(`the query threw after its result: ${detail.split("\n")[0]}`)
   }
   // total_cost_usd is a running total for the session, and a resume starts
   // from the saved total. So the cost of a query is the change from its
@@ -217,7 +230,9 @@ function write(
       mkdirSync(rawDir, { recursive: true })
       writeFileSync(
         join(rawDir, `${stream.name}.jsonl`),
-        stream.messages.map((m) => JSON.stringify(m)).join("\n") + "\n",
+        stream.messages
+          .map((m) => scrubTokens(JSON.stringify(m), tokens))
+          .join("\n") + "\n",
       )
     }
     const lines = stream.messages.map((m) => JSON.stringify(scrub(m)))
@@ -445,14 +460,20 @@ async function recordThreadList(): Promise<void> {
     instructions: toolInstructions,
     log: () => {},
   })
-  let live = true
+  const turn = new AbortController()
   server.bind({
     threads: () => threads,
     state: () => null,
     log: () => null,
     caller: (thread) =>
-      live
-        ? { thread, turn: "turn-1", mode: "default", modes: claudeModes }
+      !turn.signal.aborted
+        ? {
+            thread,
+            signal: turn.signal,
+            turn: "turn-1",
+            mode: "default",
+            modes: claudeModes,
+          }
         : null,
   })
   const access = server.access(caller)
@@ -468,10 +489,11 @@ async function recordThreadList(): Promise<void> {
         mcpServersDelivery: "initialize",
         allowedTools: ["mcp__thread__*", "mcp__pr__*"],
       }),
+      [access.token],
     )
     write([{ name: "thread-list", messages }], cwd, [access.token])
   } finally {
-    live = false
+    turn.abort()
     await server.stop()
   }
 }

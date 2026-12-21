@@ -310,7 +310,7 @@ describe("the tool server in a recording", () => {
   const real = {
     url: "http://127.0.0.1:53211/mcp/thread",
     header: `Bearer ${token}`,
-    note: `the token ${token} on localhost:53211`,
+    note: `the token ${token} on localhost:41234. Bearer authentication`,
   }
 
   test("the scrubber replaces the token and the port", () => {
@@ -318,6 +318,7 @@ describe("the tool server in a recording", () => {
     const text = JSON.stringify(scrub(real))
     expect(text).not.toContain(token)
     expect(text).not.toContain("53211")
+    expect(text).toContain("localhost:41234")
     expect(text).toContain("http://127.0.0.1:9/mcp/thread")
     expect(text).toContain("Bearer fixture-thread-token")
     expect(findLeaks(text, undefined, [token])).toEqual([])
@@ -329,6 +330,8 @@ describe("the tool server in a recording", () => {
     expect(leaks).toContain("secret: holds a bearer token")
     expect(leaks).toContain("address: holds the local port of a real run")
     // With no token list, the header and the port still count.
-    expect(findLeaks(`Bearer ${token} 127.0.0.1:53211`)).toHaveLength(2)
+    expect(
+      findLeaks(`Bearer ${token} http://127.0.0.1:53211/mcp/pr`),
+    ).toHaveLength(2)
   })
 })

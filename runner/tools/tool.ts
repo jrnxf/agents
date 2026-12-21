@@ -21,7 +21,9 @@ export type Caller = {
   thread: string
   /** The turn that runs. A call comes only during a live turn. */
   turn: string
-  /** The permission mode of the thread, as the owner set it. */
+  /** Ends with this turn, even if the next one starts at once. */
+  signal: AbortSignal
+  /** The narrower of the query mode and the current setting. */
   mode: string
   /**
    * The modes of the driver of the thread, with their rank. Null when the
@@ -43,7 +45,7 @@ export type ToolRunner = {
 export type ToolContext = {
   caller: Caller
   runner: ToolRunner
-  /** Aborts when the agent drops the request. */
+  /** Aborts when the agent drops the request or the calling turn ends. */
   signal: AbortSignal
 }
 

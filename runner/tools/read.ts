@@ -9,7 +9,7 @@ import { defineTool, fail, ok, type ToolRunner } from "./tool"
 
 /** The longest text that `thread.read` gives, in characters. */
 export const READ_LIMIT = 30_000
-// One turn alone stays under the limit: 4,000 + 12,000 + 60 × 200.
+// Field limits bound the work. JSON escaping and metadata count too.
 const messageLimit = 4_000
 const answerLimit = 12_000
 const stepLimit = 200
@@ -116,11 +116,7 @@ function stepLine(name: string, input: unknown): string {
   return cut(line, stepLimit)
 }
 
-function turnsOf(
-  entries: readonly Entry[],
-  withSteps: boolean,
-  running: boolean,
-): ReadTurn[] {
+function groupTurns(entries: readonly Entry[]) {
   const byId = new Map<string, Entry[]>()
   for (const entry of entries) {
     if (entry.turn === undefined) continue
@@ -128,54 +124,58 @@ function turnsOf(
     if (list === undefined) byId.set(entry.turn, [entry])
     else list.push(entry)
   }
-  const ids = [...byId.keys()]
-  return ids.map((id, index) => {
-    const own = byId.get(id) ?? []
-    const events = own.map((entry) => entry.event as Record<string, unknown>)
-    const message = events.find((event) => event.type === "user.message")
-    const result = events.findLast((event) => event.type === "result")
-    const lastText = events.findLast(
-      (event) =>
-        event.type === "step.end" &&
-        event.kind === "text" &&
-        typeof event.text === "string",
-    )
-    const answer =
-      typeof result?.text === "string"
-        ? result.text
-        : typeof lastText?.text === "string"
-          ? lastText.text
-          : null
-    const last = index === ids.length - 1
-    const status =
-      typeof result?.status === "string"
-        ? result.status
-        : last && running
-          ? "running"
-          : "cut"
-    const turn: ReadTurn = {
-      turn: id,
-      at: own[0]?.at ?? 0,
-      message:
-        typeof message?.text === "string"
-          ? cut(message.text, messageLimit)
-          : null,
-      ...(message?.from === undefined ? {} : { from: message.from }),
-      answer: answer === null ? null : cut(answer, answerLimit),
-      status,
+  return byId
+}
+
+function readTurn(
+  id: string,
+  own: Entry[],
+  withSteps: boolean,
+  running: boolean,
+): ReadTurn {
+  const events = own.map((entry) => entry.event as Record<string, unknown>)
+  const message = events.find((event) => event.type === "user.message")
+  const result = events.findLast((event) => event.type === "result")
+  const lastText = events.findLast(
+    (event) =>
+      event.type === "step.end" &&
+      event.kind === "text" &&
+      typeof event.text === "string",
+  )
+  const answer =
+    typeof result?.text === "string"
+      ? result.text
+      : typeof lastText?.text === "string"
+        ? lastText.text
+        : null
+  const status =
+    typeof result?.status === "string"
+      ? result.status
+      : running
+        ? "running"
+        : "cut"
+  const turn: ReadTurn = {
+    turn: id,
+    at: own[0]?.at ?? 0,
+    message:
+      typeof message?.text === "string"
+        ? cut(message.text, messageLimit)
+        : null,
+    ...(message?.from === undefined ? {} : { from: message.from }),
+    answer: answer === null ? null : cut(answer, answerLimit),
+    status,
+  }
+  if (withSteps) {
+    const calls = events.filter((event) => event.type === "tool.input")
+    const lines = calls
+      .slice(0, stepsLimit)
+      .map((event) => stepLine(String(event.toolName), event.input))
+    if (calls.length > stepsLimit) {
+      lines.push(`… ${calls.length - stepsLimit} more steps`)
     }
-    if (withSteps) {
-      const calls = events.filter((event) => event.type === "tool.input")
-      const lines = calls
-        .slice(0, stepsLimit)
-        .map((event) => stepLine(String(event.toolName), event.input))
-      if (calls.length > stepsLimit) {
-        lines.push(`… ${calls.length - stepsLimit} more steps`)
-      }
-      turn.steps = lines
-    }
-    return turn
-  })
+    turn.steps = lines
+  }
+  return turn
 }
 
 function readThread(
@@ -188,15 +188,16 @@ function readThread(
   const state = runner.state(thread)?.state ?? summary?.state ?? "idle"
   const start = entries.find((entry) => entry.event.type === "thread.start")
     ?.event as Record<string, unknown> | undefined
-  const all = turnsOf(entries, options.steps, state === "running")
-  let end = all.length
+  const groups = groupTurns(entries)
+  const ids = [...groups.keys()]
+  let end = ids.length
   if (options.before !== undefined) {
-    end = all.findIndex((turn) => turn.turn === options.before)
+    end = ids.indexOf(options.before)
     if (end < 0) {
       return fail("The before cursor names no turn of this thread.")
     }
   }
-  let from = Math.max(0, end - options.turns)
+  const from = Math.max(0, end - options.turns)
   const header = {
     thread,
     title: summary?.title ?? (start?.title as string | undefined) ?? null,
@@ -207,16 +208,48 @@ function readThread(
     parent: summary?.parent ?? (start?.parent as string | undefined) ?? null,
     archived: summary?.archived ?? false,
   }
-  const build = () => {
-    const turns = all.slice(from, end)
-    const older = from > 0 ? (turns[0]?.turn ?? null) : null
-    return { ...header, turns, before: older }
+  const turns = ids
+    .slice(from, end)
+    .map((id) =>
+      readTurn(
+        id,
+        groups.get(id) ?? [],
+        options.steps,
+        id === ids.at(-1) && state !== "idle",
+      ),
+    )
+  const value = {
+    ...header,
+    turns,
+    before: from > 0 ? (turns[0]?.turn ?? null) : null,
   }
-  let value = build()
-  // A longer text is cut at the oldest turn, with a cursor (spec 5.10).
-  while (JSON.stringify(value).length > READ_LIMIT && from < end - 1) {
-    from += 1
-    value = build()
+  // Drop whole turns first, keeping the cursor on the oldest one left.
+  while (JSON.stringify(value).length > READ_LIMIT) {
+    if (turns.length > 1) {
+      turns.shift()
+      value.before = turns[0]?.turn ?? null
+      continue
+    }
+    const last = turns[0]
+    if (last?.steps?.length) {
+      last.steps = last.steps.slice(0, Math.floor(last.steps.length / 2))
+      continue
+    }
+    // A single turn can still overflow after escaping. Keep its identity
+    // and status, and shorten the larger text until the JSON fits.
+    if (last) {
+      const field =
+        (last.message?.length ?? 0) > (last.answer?.length ?? 0)
+          ? "message"
+          : "answer"
+      const text = last[field]
+      if (text) {
+        last[field] =
+          text.length > 100 ? cut(text, Math.floor(text.length / 2)) : ""
+        continue
+      }
+    }
+    return fail("The thread metadata exceeds the read limit.")
   }
   return ok(value)
 }

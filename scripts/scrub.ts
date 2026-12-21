@@ -48,13 +48,16 @@ export function inventedUuid(n: number): string {
  */
 export const INVENTED_PORT = 9
 export const INVENTED_TOKEN = "fixture-thread-token"
-const localPortPattern = /\b(127\.0\.0\.1|localhost):\d+/g
-const realPortPattern = new RegExp(
-  `\\b(?:127\\.0\\.0\\.1|localhost):(?!${INVENTED_PORT}\\b)\\d+`,
-)
-const bearerPattern = new RegExp(
-  `Bearer (?!${INVENTED_TOKEN}\\b)[A-Za-z0-9._~+/=-]{8,}`,
-)
+const localPortPattern =
+  /\b(http:\/\/127\.0\.0\.1):\d+(?=\/mcp\/(?:thread|pr)\b)/g
+const bearerPattern = /\bBearer [A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/
+
+export function scrubTokens(text: string, tokens: readonly string[]): string {
+  for (const token of tokens) {
+    if (token.length > 0) text = text.replaceAll(token, INVENTED_TOKEN)
+  }
+  return text
+}
 
 function invented(prefix: string, n: number): string {
   return `${prefix}fixture_${String(n).padStart(2, "0")}`
@@ -189,9 +192,7 @@ export function createScrubber(options: {
     // Scan the whole JSON text, so that an id or a path inside a string (a
     // tool result that holds JSON, a model reply) is also replaced.
     let text = JSON.stringify(redactFields(redactInit(value)))
-    for (const token of options.tokens ?? []) {
-      if (token.length > 0) text = text.split(token).join(INVENTED_TOKEN)
-    }
+    text = scrubTokens(text, options.tokens ?? [])
     text = text.replace(localPortPattern, `$1:${INVENTED_PORT}`)
     for (const rule of rules) text = text.split(rule.real).join(rule.invented)
     for (const [pattern, replacement] of genericPaths) {
@@ -248,7 +249,11 @@ export function findLeaks(
     }
   }
   if (bearerPattern.test(text)) leaks.push("secret: holds a bearer token")
-  if (realPortPattern.test(text)) {
+  if (
+    text
+      .match(localPortPattern)
+      ?.some((url) => !url.endsWith(`:${INVENTED_PORT}`))
+  ) {
     leaks.push("address: holds the local port of a real run")
   }
   const pathPatterns: RegExp[] = [

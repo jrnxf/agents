@@ -107,14 +107,16 @@ function firstLine(error: unknown): string {
 
 export function startToolServer(options: ToolServerOptions): ToolServer {
   const { registry } = options
-  const log = options.log ?? ((line: string) => console.log(line))
+  const write = options.log ?? ((line: string) => console.log(line))
+  const log = (line: string) => write(registry.redact(line))
   let runner: ToolServerRunner | null = null
   let host = ""
 
   /** The MCP server of one request, for one caller. */
   function mcpFor(
     name: ToolServerName,
-    caller: Caller,
+    original: Caller,
+    token: string,
     bound: ToolServerRunner,
     signal: AbortSignal,
   ): McpServer {
@@ -137,6 +139,19 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
         tool.name,
         { description: tool.description, inputSchema: tool.input },
         async (input: unknown) => {
+          // Parsing and validation can outlive a turn. A later turn of
+          // this driver reuses the token but cannot inherit this call.
+          const caller =
+            registry.resolve(token) === original.thread
+              ? bound.caller(original.thread)
+              : null
+          if (
+            caller === null ||
+            caller.turn !== original.turn ||
+            original.signal.aborted
+          ) {
+            return errorResult("The calling turn ended.")
+          }
           // Rule 5 by the rank of the mode, not by its name: the narrowest
           // mode of the driver runs no change.
           if (tool.changes && !mayChange(caller.modes, caller.mode)) {
@@ -148,14 +163,16 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
             const result = await tool.handler(input as never, {
               caller,
               runner: bound,
-              signal,
+              signal: AbortSignal.any([signal, original.signal]),
             })
             return result.ok
               ? text(JSON.stringify(result.value))
               : errorResult(result.message)
           } catch (error) {
-            log(`The tool ${name}.${tool.name} failed: ${firstLine(error)}`)
-            return errorResult(`The tool failed: ${firstLine(error)}`)
+            log(
+              `The tool ${name}.${tool.name} failed: ${firstLine(error).replaceAll(token, "[redacted]")}`,
+            )
+            return errorResult("The tool failed.")
           }
         },
       )
@@ -181,7 +198,7 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
     if (name === null) return refuse(404, "No such path.", "no such path")
     const token = bearer(request.headers.get("authorization"))
     const thread = token === null ? null : registry.resolve(token)
-    if (thread === null) {
+    if (token === null || thread === null) {
       return refuse(401, "The token names no thread.", "no known token")
     }
     const caller = runner?.caller(thread) ?? null
@@ -192,7 +209,7 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
     if (request.method !== "POST") {
       return plain(405, "Only POST.", { allow: "POST" })
     }
-    const mcp = mcpFor(name, caller, runner, request.signal)
+    const mcp = mcpFor(name, caller, token, runner, request.signal)
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -200,7 +217,14 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
     })
     try {
       await mcp.connect(transport)
-      return await transport.handleRequest(request)
+      const response = await transport.handleRequest(request)
+      if (response.body === null) return response
+      // SDK errors can echo caller input too. Scrub the entire JSON reply.
+      const body = await response.text()
+      const clean = registry.redact(body.replaceAll(token, "[redacted]"))
+      const headers = new Headers(response.headers)
+      headers.delete("content-length")
+      return new Response(clean, { status: response.status, headers })
     } finally {
       void mcp.close().catch(() => undefined)
     }
@@ -237,6 +261,7 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
       return {
         urls: { thread: `${url}/mcp/thread`, pr: `${url}/mcp/pr` },
         token: registry.issue(thread),
+        redact: registry.redact,
       }
     },
     async stop() {

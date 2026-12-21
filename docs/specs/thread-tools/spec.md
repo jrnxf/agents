@@ -231,7 +231,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 
 - The place of the parent: the same repository, branch and folder (section 6, item 3).
 - The provider of the parent. The model of the input, or the model of the parent. The runner refuses a model that its list does not hold.
-- The mode of the input, or the mode of the parent. The runner refuses a wider mode (rule 5). The order from narrow to wide: `plan`, `default`, `acceptEdits`, `auto`, `bypassPermissions`.
+- The mode of the input, or the mode of the parent. The runner refuses a wider mode (rule 5). The order from narrow to wide: `plan`, `dontAsk`, `default`, `acceptEdits`, `auto`, `bypassPermissions`.
 - A title from the input.
 
 **Limits.** These are constants in `runner/tools/limits.ts` (section 6, item 1):

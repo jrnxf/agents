@@ -134,6 +134,7 @@ export type ClaudeDriverOptions = {
 
 type Turn = {
   id: string
+  options: ClaudeThreadOptions
   input: Input<SDKUserMessage>
   abort: AbortController
   query: Query | null
@@ -369,7 +370,18 @@ function questionResult(
 }
 
 export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
-  const { sink } = config
+  const { sink, threadTools } = config
+
+  // Scrub before the sink can persist SDK text, including tool inputs,
+  // approval cards and errors. The query may outlive its own registration.
+  function clean<T>(value: T): T {
+    if (!threadTools?.token) return value
+    const json = JSON.stringify(value)
+    const own = json.replaceAll(threadTools.token, "[redacted]")
+    const safe = threadTools.redact?.(own) ?? own
+    return safe === json ? value : (JSON.parse(safe) as T)
+  }
+
   const query = config.query ?? sdkQuery
   const now = config.now ?? Date.now
   const graceMs = config.stopGraceMs ?? defaultStopGraceMs
@@ -407,7 +419,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         // claude 2.1.332, `./fake-query.ts`), so an ask that waits in the
         // lane of the thread behind a stop gets a deny at once.
         const reply = await untilAborted(
-          sink.approval(turn.id, ask),
+          sink.approval(turn.id, clean(ask)),
           options.signal,
         )
         return permission(reply, input, options.toolUseID)
@@ -444,11 +456,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // An interrupt aborts the signal, as for an approval, so a stop ends
       // the wait at once.
       const answer = await untilAborted(
-        sink.question(turn.id, {
-          step: turn.steps.get(toolUseID) ?? null,
-          toolUseId: toolUseID,
-          questions,
-        }),
+        sink.question(
+          turn.id,
+          clean({
+            step: turn.steps.get(toolUseID) ?? null,
+            toolUseId: toolUseID,
+            questions,
+          }),
+        ),
         options.signal,
       )
       return questionResult(answer, questions, input, toolUseID)
@@ -468,11 +483,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     turn.input.close()
     turns.delete(turn.id)
     if (live === turn) live = null
-    sink.ended(turn.id, { result })
+    sink.ended(turn.id, { result: clean(result) })
   }
 
   function queryOptions(turn: Turn, resume: string | null): Options {
-    const thread = config.options()
+    const thread = turn.options
     // The tool server (tools for threads spec, section 5.4). `initialize`
     // sends the servers with their header over stdin: the default `argv`
     // puts the token on the command line, where each user of the Mac reads
@@ -521,6 +536,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
               pr: { type: "http", url: tools.urls.pr, headers, timeout },
             },
             mcpServersDelivery: "initialize",
+            // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED is expected for
+            // mcp__thread__* and mcp__pr__*. The pr.merge handler
+            // is the only merge gate.
             allowedTools: ["mcp__thread__*", "mcp__pr__*"],
           }),
     }
@@ -578,7 +596,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
     const take = (event: ReturnType<typeof mapper.map>[number]) => {
       if (!isStored(event)) {
-        sink.live(turn.id, event)
+        sink.live(turn.id, clean(event))
         return
       }
       const body = withoutSeq(event)
@@ -589,7 +607,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       if (body.type === "step.start" && body.kind === "tool") {
         turn.steps.set(body.toolUseId, body.step)
       }
-      sink.event(turn.id, body)
+      sink.event(turn.id, clean(body))
     }
 
     // The last events of the turn, and the step count of the session.
@@ -597,7 +615,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       for (const event of mapper.endBackground()) take(event)
       if (session !== null) {
         session = { ...session, nextStep: mapper.state().nextStep }
-        sink.saved({ ...session })
+        sink.saved(clean({ ...session }))
       }
     }
 
@@ -636,7 +654,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
             sessionId: message.session_id,
             nextStep: mapper.state().nextStep,
           }
-          sink.saved({ ...session })
+          sink.saved(clean({ ...session }))
         }
         const kept: ResultEvent | null = result
         for (const event of mapper.map(message)) take(event)
@@ -729,6 +747,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
     const turn: Turn = {
       id,
+      // Capture the same settings as the core even when a previous
+      // process delays this query until after an option change.
+      options: { ...config.options() },
       input: makeInput<SDKUserMessage>(),
       abort: new AbortController(),
       query: null,

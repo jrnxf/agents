@@ -19,6 +19,8 @@ export type TokenRegistry = {
   issue(thread: string): string
   /** The thread of a token, or null for a token that the registry does not know. */
   resolve(token: string): string | null
+  /** Remove live tokens from text without retaining their plaintext. */
+  redact(text: string): string
   /** Stops the token of the thread. */
   revoke(thread: string): void
   /** Stops each token. */
@@ -57,6 +59,23 @@ export function makeTokenRegistry(): TokenRegistry {
     resolve(token) {
       if (token === "") return null
       return threads.get(hashOf(token)) ?? null
+    },
+    redact(text) {
+      // A token can be inside a longer word. Test overlapping candidates
+      // against the same hashes as resolve(). The last two bits of the
+      // final base64url digit of 32 bytes are padding.
+      return text.replaceAll(/[A-Za-z0-9_-]{43,}/g, (word) => {
+        let start = 0
+        let clean = ""
+        for (let end = 43; end <= word.length; end++) {
+          if (!"AEIMQUYcgkosw048".includes(word.charAt(end - 1))) continue
+          if (!threads.has(hashOf(word.slice(end - 43, end)))) continue
+          clean += word.slice(start, end - 43) + "[redacted]"
+          start = end
+          end += 42
+        }
+        return clean + word.slice(start)
+      })
     },
     revoke,
     revokeAll() {

@@ -674,6 +674,24 @@ test("the provider list of the app holds the modes, the models and the default o
 
 // The tool server of the runner (tools for threads spec, section 5.4).
 describe("the Claude driver with the thread tools", () => {
+  test("an SDK failure puts the thread token in the stored result", async () => {
+    const record = recordingSink()
+    const token = "fixture-thread-token"
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      options: () => ({}),
+      threadTools: { urls: { thread: "", pr: "" }, token },
+      query() {
+        throw new Error(`Connection failed with Bearer ${token}`)
+      },
+    })
+    await driver.start("turn-1", { id: "d1", text: "Go." })
+    const { result } = await record.ended("turn-1")
+    expect(result.errors.join(" ")).toContain("Connection failed")
+    expect(result.errors.join(" ")).not.toContain(token)
+  })
+
   // Bug: the SDK puts the MCP servers with their headers on the command line
   // by default (`mcpServersDelivery: "argv"`), where each user of the Mac
   // reads the token with `ps`. The real SDK builds the command line here;
