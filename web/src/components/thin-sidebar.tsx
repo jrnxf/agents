@@ -326,8 +326,8 @@ function SkeletonRows() {
 const topButton =
   "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none [&_svg]:size-4"
 
-/** A row of the nav: "Needs you", "Workspace". */
-const navRow =
+/** A row of the nav: "Needs you", "Workspace", and the rows of the foot slot. */
+export const navRow =
   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-sidebar-accent data-active:bg-sidebar-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
 
 export function ThinSidebar({

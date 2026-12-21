@@ -41,6 +41,8 @@ export type QueueEntry = {
   attachments?: readonly { id: string; name: string }[]
   /** A Send now of this message cut the turn, so it waits for its turn. */
   cut?: boolean
+  /** A line after the text, as the delivery line of a held message. */
+  status?: React.ReactNode
 }
 
 /** An action on one message of the queue, by its id. */
@@ -380,7 +382,7 @@ function QueuedSteer({
   removing,
   waiting = false,
 }: {
-  item: Pick<QueueEntry, "text" | "cut" | "attachments">
+  item: Pick<QueueEntry, "text" | "cut" | "attachments" | "status">
   /** Set for the first queued steer of a working run. */
   onSendNow: (() => void) | undefined
   sending: boolean
@@ -402,6 +404,7 @@ function QueuedSteer({
       {item.attachments?.map((f) => (
         <QueueItemFile key={f.id}>{f.name}</QueueItemFile>
       ))}
+      {item.status}
       <QueueItemActions>
         {onSendNow !== undefined && (
           <Button

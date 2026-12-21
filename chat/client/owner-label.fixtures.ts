@@ -80,6 +80,17 @@ export const OWNER_TABLE_CASES: OwnerCaseRow[] = [
         id: "q1",
         question: "Answer: now, or tonight?",
         choices: ["Run it now", "Wait for tonight"],
+        questions: [
+          {
+            question: "Answer: now, or tonight?",
+            header: "When",
+            multiSelect: false,
+            options: [
+              { label: "Run it now", description: "" },
+              { label: "Wait for tonight", description: "" },
+            ],
+          },
+        ],
       },
     },
     {

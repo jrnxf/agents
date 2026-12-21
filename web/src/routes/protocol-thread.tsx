@@ -13,6 +13,7 @@ import {
   RunnerDownNotice,
   useRunnerView,
 } from "@/components/runner-state"
+import { ThreadActionsProvider } from "@/components/thread/thread-actions"
 import { ThreadCards } from "@/components/thread/thread-cards"
 import { ThreadComposer } from "@/components/thread/thread-composer"
 import { ThreadPanel } from "@/components/thread/thread-panel"
@@ -74,12 +75,14 @@ export function ProtocolThreadPage({
   )
   const withDown = down === undefined ? slots : { ...slots, down }
   return (
-    <ThreadView
-      source={source}
-      info={info}
-      threadId={threadId}
-      slots={withDown}
-    />
+    <ThreadActionsProvider client={client} threadId={threadId}>
+      <ThreadView
+        source={source}
+        info={info}
+        threadId={threadId}
+        slots={withDown}
+      />
+    </ThreadActionsProvider>
   )
 }
 

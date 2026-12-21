@@ -35,6 +35,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Toaster } from "@/components/ui/toast"
+import { UpdateRow } from "@/components/update-row"
 import { keyRow, matchesChord } from "@/lib/keys"
 import { shell } from "@/lib/shell"
 import { shortcutKey } from "@/lib/shortcut"
@@ -208,7 +209,9 @@ function ShellBody() {
     workspace,
     workspaceActive: workspaceOf(pathname) !== null,
     onSearch: openMenu,
-    slots: runnerSlots,
+    // The runner states (spec 5.5) and the update row of the app (spec
+    // 5.21).
+    slots: { ...runnerSlots, foot: <UpdateRow /> },
   }
   return (
     <MarkHubContext.Provider value={hub}>

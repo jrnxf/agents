@@ -118,6 +118,7 @@ function turn(
     answer: null,
     lines: [],
     answers: [],
+    cut: null,
   }
 }
 

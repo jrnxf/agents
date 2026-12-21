@@ -11,6 +11,7 @@ import {
   type Page,
 } from "@playwright/test"
 
+import { APP_NAME } from "../identity"
 import { startHiddenApp, type HiddenApp } from "./app"
 
 let hidden: HiddenApp
@@ -64,6 +65,9 @@ async function logged(text: string): Promise<void> {
 test("the window loads the app origin, and a reload at a route shows that route", async () => {
   expect(app.windows()).toHaveLength(1)
   expect(await origin()).toBe("app://app")
+  // The menu, the Dock and the data folder take the name of the app, not
+  // the name of desktop/package.json.
+  expect(await app.evaluate(({ app }) => app.getName())).toBe(APP_NAME)
   await page.evaluate(() => {
     location.href = "app://app/settings"
   })
@@ -116,9 +120,12 @@ test("the renderer can reach Node", async () => {
     process: "undefined",
     shell: [
       "chooseFolder",
+      "getUpdate",
       "notify",
       "onGo",
+      "onUpdate",
       "openExternal",
+      "restartToUpdate",
       "setNeedsYou",
       "setTheme",
       "startRunner",
