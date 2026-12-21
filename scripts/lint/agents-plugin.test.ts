@@ -200,6 +200,7 @@ import { join } from "node:path"
 import { a } from "./scheme"
 import type { B } from "../contract"
 import { c } from "@jrnxf/agents/chat/protocol"
+import { d } from "@jrnxf/agents/runner/launchd"
 `
 
 const desktopOut = [
@@ -208,6 +209,8 @@ const desktopOut = [
   `import { h } from "@platform/http/server"`,
   `import { i } from "@jrnxf/agents/define"`,
   `const j = import("../../runner/main")`,
+  // Only the door of the launch agent, not another runner path.
+  `import { m } from "@jrnxf/agents/runner/launchd/agent"`,
   // The workspace package name reaches desktop/ without a relative path.
   `import { k } from "@jrnxf/agents-desktop/main/scheme"`,
   `import { l } from "@jrnxf/agents-desktop/contract"`,

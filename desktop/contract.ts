@@ -64,16 +64,21 @@ export type ShellApi = {
    */
   setMenuKeys(keys: MenuKeys): Promise<void>
 
-  // Issue 03 adds the call, issue 15 makes it start the launch agent.
+  // Issue 03 adds the call, issue 15 makes it start the launch agent. Each
+  // runner call does nothing in a build with no runner binary (spec 5.6).
   /** "Start the runner" and "Install the runner" of the banners (5.5). */
   startRunner(): Promise<void>
-  // Issue 15.
-  stopRunner?(): Promise<void>
-  removeRunner?(): Promise<void>
-  getRunnerUpdate?(): Promise<RunnerUpdateState>
-  onRunnerUpdate?(callback: (state: RunnerUpdateState) => void): Unsubscribe
-  updateRunnerNow?(): Promise<void>
-  showRunnerLog?(): Promise<void>
+  // Issue 15. Settings (issue 10) draws their buttons.
+  /** "Stop the runner": it stays down, at the next login too. */
+  stopRunner(): Promise<void>
+  /** "Remove the runner", after the confirm of the window. The store stays. */
+  removeRunner(): Promise<void>
+  getRunnerUpdate(): Promise<RunnerUpdateState>
+  onRunnerUpdate(callback: (state: RunnerUpdateState) => void): Unsubscribe
+  /** "Update now": the update stops its wait for the running turns. */
+  updateRunnerNow(): Promise<void>
+  /** "Show in Finder" of the runner log. */
+  showRunnerLog(): Promise<void>
 
   // Issue 10.
   getOpenAtLogin?(): Promise<boolean>

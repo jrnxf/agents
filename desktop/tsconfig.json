@@ -7,7 +7,12 @@
     // The chat doors of the root package (`@jrnxf/agents/chat/…`). desktop/
     // is a package of its own, so the name of the root package does not
     // resolve here by itself. Bun, Playwright and tsc each read this map.
-    "paths": { "@jrnxf/agents/chat/*": ["../chat/*/index.ts"] }
+    // The launch agent door (`@jrnxf/agents/runner/launchd`) is for the main
+    // process only: the runner install of issue 15 calls its functions.
+    "paths": {
+      "@jrnxf/agents/chat/*": ["../chat/*/index.ts"],
+      "@jrnxf/agents/runner/launchd": ["../runner/launchd/index.ts"]
+    }
   },
   "files": [],
   "include": ["./**/*"],

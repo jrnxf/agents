@@ -64,6 +64,19 @@ export type AgentStatus = "up" | "starting" | "down"
  */
 export type UpdateResult = AgentStatus | "current" | "removed" | "deferred"
 
+/**
+ * Where an update is, for the screens of the shell (desktop shell spec
+ * 5.6): it waits until no turn runs, or it holds the state `updating`.
+ */
+export type UpdatePhase = "waiting" | "updating"
+
+export type UpdateOptions = {
+  /** Resolves when the owner asks for the update ("Update now"). */
+  asked?: Promise<void>
+  /** Each phase that the update enters. It ends when `update()` resolves. */
+  onPhase?: (phase: UpdatePhase) => void
+}
+
 /** A setting that the shell keeps: "the owner removed the runner". */
 export type RemovedFlag = { get(): boolean; set(value: boolean): void }
 
@@ -109,7 +122,7 @@ export type LaunchAgent = {
    * Puts the binary of the app in place when it differs, after no turn
    * runs or after `asked` resolves (the owner asks for the update).
    */
-  update(options?: { asked?: Promise<void> }): Promise<UpdateResult>
+  update(options?: UpdateOptions): Promise<UpdateResult>
 }
 
 /** The poll of `print` after a `bootout`, and of `GET /v1/info` at a start. */
@@ -564,13 +577,15 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
 
   async function update({
     asked,
-  }: { asked?: Promise<void> } = {}): Promise<UpdateResult> {
+    onPhase,
+  }: UpdateOptions = {}): Promise<UpdateResult> {
     if (removed.get()) return "removed"
     if (!existsSync(plistPath) || !existsSync(binPath)) return "current"
     const pending = existsSync(markerPath)
     const fresh = (await sha256(options.bundled)) !== (await sha256(binPath))
     const changed = (await readFile(plistPath, "utf8")) !== plist()
     if (!pending && !fresh && !changed) return "current"
+    onPhase?.("waiting")
     await noTurn(asked)
     // The wait can last hours, and an uninstall in it finds no act to wait
     // for, so the flag is read again here and after the claim.
@@ -578,6 +593,7 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     await claim("updating")
     try {
       if (removed.get()) return "removed"
+      onPhase?.("updating")
       // Before the rename: a quit between the rename and the restart leaves
       // the hashes equal, and the marker says that the restart is due.
       if (fresh || changed) await writeFile(markerPath, "")

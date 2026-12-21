@@ -145,6 +145,8 @@ A tool row goes through the Codex states:
 
 A call that ends while it is hidden never draws. Its count goes into the summary line at once (rule 3).
 
+A call that waited for the owner skips the hidden state. It showed as its card, so when no other call or thinking holds the slot for its minimum display time, its row takes the place of the card in the frame of the answer, with the header and the composer. Before, the card went and the call showed nowhere until its result came, for 17-50ms on a loaded machine.
+
 ### 4.4 The call timer
 
 - The timer of a call starts when the command starts to run (`callStartedAt`). While the model writes the input, the row shows no timer.
