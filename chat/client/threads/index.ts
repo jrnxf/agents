@@ -14,3 +14,5 @@ export * from "./sources"
 export * from "./sse"
 export * from "./store"
 export * from "./wire"
+// The alert events and the needs-you summary (desktop shell issue 12).
+export * from "./alerts"

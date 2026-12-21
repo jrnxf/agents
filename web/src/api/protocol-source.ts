@@ -1,28 +1,23 @@
-// The thread source of the page that speaks the thread protocol. A dev or
-// test build serves the fake source in the page. A production build in the
-// browser has none yet: the desktop shell gives its runner here later.
-// Without a source, each thread opens on the run page (thread screens spec
-// 6.3, item 8).
+// The thread source of the page that speaks the thread protocol. The desktop
+// shell reads its runner through the bridge. A dev or test build serves the
+// fake source in the page (`./thread-sources.ts` picks, for the list too). A
+// production build in the browser has none yet. Without a source, each
+// thread opens on the run page (thread screens spec 6.3, item 8).
 import { queryOptions, type QueryClient } from "@tanstack/react-query"
 
+import { shell } from "../lib/shell"
 import { makeProtocolClient, type ProtocolClient } from "./protocol-client"
-
-/** One request to the source of the page, as the runner server answers it. */
-export type SourceFetch = (request: Request) => Promise<Response>
+import { fakeSource, toBridge } from "./thread-sources"
 
 let loading: Promise<ProtocolClient | null> | null = null
-let sourceFetch: SourceFetch | null = null
 
 async function load(): Promise<ProtocolClient | null> {
+  if (shell) return makeProtocolClient(toBridge)
   // Vite makes this false in a production build, so the import and the fake
   // source leave the bundle (the package check proves it).
   if (import.meta.env.DEV) {
-    const { createFakeSource } = await import("./fake-source")
-    const source = createFakeSource()
-    // A dev check writes entries and states through it, from the console.
-    Object.assign(globalThis, { fakeThreadSource: source })
-    sourceFetch = (request) => source.fetch(request)
-    return makeProtocolClient(sourceFetch)
+    const source = await fakeSource()
+    return makeProtocolClient((request) => source.fetch(request))
   }
   return null
 }
@@ -31,16 +26,6 @@ async function load(): Promise<ProtocolClient | null> {
 export function protocolClient(): Promise<ProtocolClient | null> {
   loading ??= load()
   return loading
-}
-
-/**
- * The fetch of the protocol source of the page, or null with none. The
- * thread list reads the same source through it, so the sidebar and the
- * thread view show one runner.
- */
-export async function protocolSourceFetch(): Promise<SourceFetch | null> {
-  await protocolClient()
-  return sourceFetch
 }
 
 /** The source and its id, for the place pill ("This Mac"). */

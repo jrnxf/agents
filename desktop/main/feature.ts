@@ -11,6 +11,8 @@ export type ShellContext = {
   window(): BrowserWindow | null
   /** The folder of the files of the shell (the theme copy, the window place). */
   dataDir: string
+  /** The test mode: the window never shows. */
+  hidden: boolean
 }
 
 /**
