@@ -73,7 +73,10 @@ export type UpdatePhase = "waiting" | "updating"
 export type UpdateOptions = {
   /** Resolves when the owner asks for the update ("Update now"). */
   asked?: Promise<void>
-  /** Each phase that the update enters. It ends when `update()` resolves. */
+  /**
+   * Each phase that the update enters. It ends when `update()` resolves.
+   * `waiting` comes only after a poll finds a turn that runs.
+   */
   onPhase?: (phase: UpdatePhase) => void
 }
 
@@ -550,9 +553,13 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     }
   }
 
-  /** Waits until no turn runs, the service is not loaded, or the owner asks. */
-  async function noTurn(asked: Promise<void> | undefined) {
+  /**
+   * Waits until no turn runs, the service is not loaded, or the owner asks.
+   * It calls `onWait` once, when a poll finds a turn that runs.
+   */
+  async function noTurn(asked: Promise<void> | undefined, onWait: () => void) {
     let ask = false
+    let waiting = false
     const asking = asked?.then(() => {
       ask = true
     })
@@ -562,13 +569,13 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
       // While the service is loaded and the runner does not answer yet, it
       // can resume a cut turn a moment later (spec 5.5), so the wait goes on.
       const threads = await link.threads()
-      if (
-        threads !== null &&
-        !threads.some(
-          (one) => one.state === "running" || one.state === "waiting",
-        )
-      ) {
-        return
+      const running = threads?.some(
+        (one) => one.state === "running" || one.state === "waiting",
+      )
+      if (running === false) return
+      if (running === true && !waiting) {
+        waiting = true
+        onWait()
       }
       const nap = clock.sleep(TURN_POLL_MS)
       await (asking === undefined ? nap : Promise.race([nap, asking]))
@@ -585,8 +592,7 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     const fresh = (await sha256(options.bundled)) !== (await sha256(binPath))
     const changed = (await readFile(plistPath, "utf8")) !== plist()
     if (!pending && !fresh && !changed) return "current"
-    onPhase?.("waiting")
-    await noTurn(asked)
+    await noTurn(asked, () => onPhase?.("waiting"))
     // The wait can last hours, and an uninstall in it finds no act to wait
     // for, so the flag is read again here and after the claim.
     if (removed.get()) return "removed"

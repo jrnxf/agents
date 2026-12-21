@@ -236,3 +236,136 @@ test("a damaged removed mark brings the runner back", async () => {
   removed.set(true)
   expect(removed.get()).toBe(true)
 })
+
+/** A watch that keeps each reason that the shell sets. */
+function recordingWatch() {
+  const watch = runnerWatch()
+  const set: (string | null)[] = []
+  return {
+    set,
+    watch: {
+      ...watch,
+      set(reason: Parameters<typeof watch.set>[0]) {
+        set.push(reason)
+        watch.set(reason)
+      },
+    },
+  }
+}
+
+// The review of PR 483: the wait of an update reported "waiting for the
+// turns" when no turn ran, and a stop in that wait let "updating" show on a
+// stopped runner, before the update found the service not loaded.
+test("an update shows a wait and an update that do not happen", async () => {
+  const root = await folder()
+  const bin = join(root, "data", "bin")
+  await mkdir(bin, { recursive: true })
+  const bundled = join(root, "agents-runner")
+  await writeFile(bundled, "the new runner")
+  await writeFile(join(bin, "agents-runner"), "the old runner")
+  const removed = removedFlag(root)
+  let loaded = false
+  const agent = makeLaunchAgent({
+    bundled,
+    removed,
+    uid: 501,
+    agentsFolder: join(root, "LaunchAgents"),
+    logFolder: join(root, "logs"),
+    dataFolder: join(root, "data"),
+    bundleId: "com.example.app",
+    launchctl: async (args) => {
+      if (args[0] === "bootstrap") loaded = true
+      if (args[0] === "bootout") loaded = false
+      return args[0] === "print" && !loaded ? 113 : 0
+    },
+    link: {
+      info: async () => true,
+      threads: async () => [],
+      follow: async () => ({ ended: new Promise(() => {}), close() {} }),
+    },
+  })
+  await agent.install()
+  await writeFile(join(bin, "agents-runner"), "the old runner")
+
+  // No turn runs: the update goes on with no wait.
+  const { shell, updates } = control(agent, removed)
+  await shell.boot()
+  expect(updates).toEqual(["updating", "none"])
+
+  // A stop in the wait: the runner is down, so it never shows `updating`.
+  const turns = Promise.withResolvers<void>()
+  const fake = fakeAgent(removed)
+  fake.agent.update = async ({ onPhase } = {}) => {
+    onPhase?.("waiting")
+    await turns.promise
+    onPhase?.("updating")
+    return "deferred"
+  }
+  const { watch, set } = recordingWatch()
+  const stopped = runnerControl({
+    agent: fake.agent,
+    removed,
+    watch,
+    onUpdate: () => undefined,
+  })
+  const booting = stopped.boot()
+  await stopped.stop()
+  const mark = set.length
+  turns.resolve()
+  await booting
+  expect(set.slice(mark)).not.toContain("updating")
+  expect(watch.reason()).toBe("not-running")
+})
+
+// The review of PR 483: a stop and a remove shared one mark, so the first to
+// end cleared "stopping" while the other still ran.
+test("a stop that ends during a remove shows the runner not running", async () => {
+  const removed = removedFlag(await folder())
+  const fake = fakeAgent(removed)
+  const uninstalling = Promise.withResolvers<void>()
+  const uninstall = fake.agent.uninstall
+  fake.agent.uninstall = async () => {
+    await uninstalling.promise
+    await uninstall()
+  }
+  const { watch } = recordingWatch()
+  const shell = runnerControl({
+    agent: fake.agent,
+    removed,
+    watch,
+    onUpdate: () => undefined,
+  })
+  await shell.boot()
+
+  const stopping = Promise.withResolvers<void>()
+  fake.hold(stopping.promise)
+  const stopped = shell.stop()
+  const removing = shell.remove()
+  stopping.resolve()
+  await stopped
+  expect(watch.reason()).toBe("stopping")
+  uninstalling.resolve()
+  await removing
+  expect(watch.reason()).toBe("removed")
+})
+
+// The review of PR 483: a stop that failed set `not-running`, while the
+// runner can still run.
+test("a failed stop shows a running runner as not running", async () => {
+  const removed = removedFlag(await folder())
+  const fake = fakeAgent(removed)
+  fake.agent.stop = async () => {
+    throw new Error("launchctl disable failed with status 1.")
+  }
+  const { watch, set } = recordingWatch()
+  const shell = runnerControl({
+    agent: fake.agent,
+    removed,
+    watch,
+    onUpdate: () => undefined,
+  })
+  await shell.boot()
+  await shell.stop()
+  // Null: the agent last said that the runner is up, so the socket decides.
+  expect(set.at(-1)).toBeNull()
+})

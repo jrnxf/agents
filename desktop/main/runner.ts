@@ -64,11 +64,18 @@ export type RunnerControlOptions = {
 export function runnerControl(options: RunnerControlOptions): RunnerControl {
   const { agent, removed, watch } = options
   /**
-   * The act of the owner or of the update that runs now. While a stop or a
-   * remove runs, its own reason stands, and its end sets the next one.
-   * While the update restarts the runner, a `starting` stays `updating`.
+   * The stops and removes of the owner that run now. While one runs,
+   * `stopping` stands, and the end of the last one sets the next reason.
    */
-  let act: "stopping" | "updating" | null = null
+  let stops = 0
+  /** The update restarts the runner: a `starting` stays `updating`. */
+  let updating = false
+  /**
+   * The last status that the agent gave. A stop that fails and the end of
+   * an act show it again, and an update never shows `updating` on a
+   * runner that is down.
+   */
+  let last: AgentStatus | null = null
   let watching = false
   let update: RunnerUpdateState = NO_UPDATE
   let asked: (() => void) | null = null
@@ -78,11 +85,28 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
   }
 
   function show(status: AgentStatus) {
-    if (act === "stopping") return
+    last = status
+    if (stops > 0) return
     if (status === "up") watch.set(null)
     else if (status === "starting") {
-      if (act !== "updating") watch.set("starting")
+      if (!updating) watch.set("starting")
     } else watch.set(downReason())
+  }
+
+  /** A stop or a remove of the owner, one count each. */
+  async function stopping(act: () => Promise<void>, what: string) {
+    stops += 1
+    watch.set("stopping")
+    try {
+      await act()
+      last = "down"
+    } catch (error) {
+      // The runner can still run: the last status of the agent stands.
+      console.error(`[runner] could not ${what} the runner.`, error)
+    } finally {
+      stops -= 1
+      if (stops === 0) show(last ?? "down")
+    }
   }
 
   function follow(agent: LaunchAgent) {
@@ -113,18 +137,21 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
             setUpdate({ state: "waiting-for-turns" })
             return
           }
-          act ??= "updating"
-          if (act === "updating") watch.set("updating")
+          // A stop in the wait: the update only puts the files in place.
+          if (stops === 0 && last !== "down") {
+            updating = true
+            watch.set("updating")
+          }
           setUpdate({ state: "updating" })
         },
       })
       console.log(`[runner] update: ${result}`)
-      if (act === "updating") afterUpdate(result)
+      if (updating) afterUpdate(result)
     } catch (error) {
       console.error("[runner] the update failed.", error)
-      if (act === "updating") watch.set(downReason())
+      if (updating) watch.set(downReason())
     } finally {
-      if (act === "updating") act = null
+      updating = false
       if (asked === ask.resolve) asked = null
       setUpdate(NO_UPDATE)
     }
@@ -165,7 +192,7 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
       }
       // A start during a stop keeps "stopping", and during an update keeps
       // "updating" (issue 15, item 6).
-      if (act === null) watch.set("starting")
+      if (stops === 0 && !updating) watch.set("starting")
       try {
         show(await agent.start())
       } catch (error) {
@@ -179,31 +206,14 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
 
     async stop() {
       if (agent === null) return
-      act = "stopping"
-      watch.set("stopping")
-      try {
-        await agent.stop()
-      } catch (error) {
-        console.error("[runner] could not stop the runner.", error)
-      } finally {
-        act = null
-        watch.set(downReason())
-      }
+      await stopping(() => agent.stop(), "stop")
     },
 
     async remove() {
       if (agent === null) return
-      act = "stopping"
-      watch.set("stopping")
-      try {
-        await agent.uninstall()
-      } catch (error) {
-        // The flag stays set: the owner can remove again or start.
-        console.error("[runner] could not remove the runner.", error)
-      } finally {
-        act = null
-        watch.set(downReason())
-      }
+      // A failed remove keeps the flag set: the owner can remove again or
+      // start.
+      await stopping(() => agent.uninstall(), "remove")
     },
 
     updateNow() {
