@@ -247,7 +247,7 @@ Each output that ends a turn writes its `result`, with the status `error` and th
 |---|---|
 | `end` | `runner_restart_cancel` |
 | `resume` | `runner_restart_resume` |
-| `wait` with an open approval | `runner_restart_approval` |
+| `wait` with an open approval or question | `runner_restart_approval` |
 | `wait` after 3 restart recoveries | `runner_restart_limit` |
 | `wait` with the setting off | `runner_restart_setting` |
 | `wait` with no saved session or no `run.start` | `runner_restart_no_session` |
@@ -268,6 +268,8 @@ Each output is one step of rule 2, so its writes commit in one transaction. Each
 After the rule, the turn of the queue is the new turn of a `resume`, or none. The saved queue state never sets it, because the saved turn and the log can disagree after a cancel.
 
 **An open approval after a restart.** The protocol refuses a command whose turn has ended (protocol section 5.5). A crashed driver also has no live `query()` that can take `approval.answer`. So the runner closes the approval and ends the turn. The owner then answers with a new message. The coordinator's pick names the state "expired". The protocol has no such state, so the runner uses `cancelled`, which means the same (section 2). A path that keeps the turn open and serves the answer with a resume of the session can come later, as an additive change. A reversible pick of the coordinator. The owner may change it.
+
+**An open question after a restart.** A question of the agent (thread protocol 7.6) follows the same path: the runner closes it with a `question.update` in the state `cancelled`, and the turn waits with the subtype `runner_restart_approval`. A new subtype would need new copy in each app, and the copy of that subtype ("waited for you") fits a question too. A reversible pick. The owner may change it.
 
 A clean stop also counts as a restart recovery, so 3 updates in a row during one long turn make the thread wait. T3 Code does not count an upgrade (section 2). A clean stop that writes the cut itself can fix this later.
 

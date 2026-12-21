@@ -918,6 +918,11 @@ function applyStored(
             totalCostUsd: Math.max(view.totalCostUsd, event.spentUsd),
             heldUsd: event.heldUsd ?? 0,
           }
+    case "question":
+    case "question.update":
+      // A host run writes no question: only a thread of a runner has one.
+      // A reader of a thread rebuilds its cards with replayQuestions.
+      return view
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "sandbox":

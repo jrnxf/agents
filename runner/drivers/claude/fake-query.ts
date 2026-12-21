@@ -56,7 +56,13 @@ export type Play = {
   /** An interrupt while it stands still gives no result: Claude Code was idle. */
   quiet?: boolean
   /** Ask canUseTool before the message at `at`, and wait for the answer. */
-  ask?: { at: number; toolName: string; toolUseID: string }
+  ask?: {
+    at: number
+    toolName: string
+    toolUseID: string
+    /** The input of the tool call. It is `{}` when left out. */
+    input?: Record<string, unknown>
+  }
   /** The tasks that an interrupt while it stands still takes to stop it. */
   stopTasks?: number
 }
@@ -158,15 +164,11 @@ export function fakeQuery(plays: Play[]) {
           cancelAsk = () => asking.abort()
           const canUseTool = options.canUseTool
           if (canUseTool === undefined) throw new Error("No canUseTool.")
-          await canUseTool(
-            ask.toolName,
-            {},
-            {
-              signal: asking.signal,
-              toolUseID: ask.toolUseID,
-              requestId: `request-${ask.toolUseID}`,
-            },
-          )
+          await canUseTool(ask.toolName, ask.input ?? {}, {
+            signal: asking.signal,
+            toolUseID: ask.toolUseID,
+            requestId: `request-${ask.toolUseID}`,
+          })
           cancelAsk = null
           check()
           if (interrupted) {
