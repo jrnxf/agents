@@ -156,6 +156,18 @@ function useMarkSeen(thread: string | undefined) {
   }, [list, local, seq, thread])
 }
 
+/**
+ * The list hears of the open thread: its page stream counts in the cap of
+ * the tail streams, and it gets no tail stream (spec 5.10).
+ */
+function useOpenThread(thread: string | undefined) {
+  const list = useThreadList()
+  React.useEffect(() => {
+    list.setOpenThread(thread ?? null)
+  }, [list, thread])
+  React.useEffect(() => () => list.setOpenThread(null), [list])
+}
+
 /** The "Needs you" row that shows: the one of the sidebar or of the sheet. */
 function visibleNeedsYouRow(): HTMLElement | null {
   const rows = document.querySelectorAll<HTMLElement>(
@@ -232,6 +244,7 @@ function ShellBody() {
   const [keysOpen, setKeysOpen] = React.useState(false)
   const openSheet = React.useCallback(() => setSheetOpen(true), [])
   useMarkSeen(open.thread)
+  useOpenThread(open.thread)
   const fullList = useFullList()
   const { shrink: shrinkFullList } = fullList
   const threadsTo = useLastThreadsPath(pathname)

@@ -16,6 +16,8 @@
 import {
   childCounts,
   modelLabel,
+  needsYouGroups,
+  type OwnerLabel,
   repositoryLabel,
   thinStatusOf,
   titleOf,
@@ -39,16 +41,18 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { useThreadListSnapshot } from "@/app/thread-list"
+import { useReportInView, useThreadListSnapshot } from "@/app/thread-list"
 import {
   BandLead,
   bandsOpenMs,
   BandSide,
   CountLine,
   KeyHint,
+  OwnerButtons,
   reducedMotion,
   useFullListKeys,
   useRowBand,
+  useRowCommands,
   type FullList,
 } from "@/components/full-list"
 import { newThreadPage, type WorkspacePath } from "@/components/nav"
@@ -154,12 +158,50 @@ function RowStatus({
   )
 }
 
+/** The text of part 3 in a thin row of the filter: what the owner does. */
+function OwnerLine({ owner }: { owner: OwnerLabel }) {
+  return (
+    <span
+      data-slot="owner-line"
+      data-who={owner.who}
+      data-case={owner.case}
+      title={owner.text}
+      className="truncate text-xs leading-4 text-soft-foreground"
+    >
+      {owner.text}
+    </span>
+  )
+}
+
+/** The buttons of part 3 in a thin row of the filter, under its link. */
+function ThinOwnerActions({
+  thread,
+  owner,
+  onOpen,
+}: {
+  thread: ListThread
+  owner: OwnerLabel
+  onOpen: () => void
+}) {
+  const commands = useRowCommands(thread, owner, onOpen)
+  if (commands.actions.length === 0 && commands.sent === null) return null
+  return (
+    <div
+      data-slot="thin-owner"
+      className="col-start-1 row-start-2 flex min-w-0 flex-col items-start gap-1 px-2 pb-1.5"
+    >
+      <OwnerButtons commands={commands} />
+    </div>
+  )
+}
+
 function ThinRow({
   thread,
   snapshot,
   selected,
   marked,
   banded,
+  filtered,
   full,
   kids,
   actions,
@@ -174,6 +216,8 @@ function ThinRow({
   marked: boolean
   /** The band of the full list is in the page (`FullList.mounted`). */
   banded: boolean
+  /** The "Needs you" filter is on: a thin row shows its part 3. */
+  filtered: boolean
   /** The list is wide, or grows (`FullList.full`). */
   full: boolean
   kids: number
@@ -184,12 +228,19 @@ function ThinRow({
   onOpen: (id: string) => void
 }) {
   const { summary } = thread
-  const band = useRowBand(thread, snapshot, banded)
+  const rowBand = useRowBand(thread, snapshot, banded || filtered)
+  const band = banded ? rowBand : null
+  // The filter of a thin list: the row shows part 3 under its two lines.
+  const owner = !banded && filtered ? (rowBand?.owner ?? null) : null
   const PlaceIcon = thread.place === "mac" ? LaptopIcon : ServerIcon
   const place =
     thread.place === "mac" ? "Mac" : thread.place === "host" ? "Host" : "Remote"
   return (
-    <div data-slot="thread-row" className="group/row relative grid">
+    <div
+      data-slot="thread-row"
+      data-owned={owner !== null || undefined}
+      className="group/row relative grid rounded-md data-owned:hover:bg-sidebar-accent/60 data-owned:has-data-selected:bg-sidebar-accent"
+    >
       <Link
         to="/threads/$threadId"
         params={{ threadId: summary.id }}
@@ -216,7 +267,12 @@ function ThinRow({
         data-muted={muted || undefined}
         aria-current={selected ? "page" : undefined}
         title={muted ? "The last state the runner gave" : undefined}
-        className="col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55 data-selected:bg-sidebar-accent"
+        className={cn(
+          "col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55",
+          owner === null
+            ? "hover:bg-sidebar-accent/60 data-selected:bg-sidebar-accent"
+            : "pb-1",
+        )}
       >
         <span className="flex h-4 min-w-0 items-center gap-2 text-xs leading-4">
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
@@ -258,10 +314,18 @@ function ThinRow({
             </span>
           )}
         </span>
+        {owner !== null && <OwnerLine owner={owner} />}
         {band !== null && (
           <BandLead thread={thread} snapshot={snapshot} band={band} />
         )}
       </Link>
+      {owner !== null && (
+        <ThinOwnerActions
+          thread={thread}
+          owner={owner}
+          onOpen={() => onOpen(summary.id)}
+        />
+      )}
       {band !== null && (
         <BandSide
           thread={thread}
@@ -396,17 +460,14 @@ export function ThinSidebar({
     () => childCounts(snapshot.threads),
     [snapshot.threads],
   )
-  const groups = React.useMemo(() => {
-    if (!needsOnly) return snapshot.groups
-    return snapshot.groups
-      .map((group) => {
-        const threads = group.threads.filter((thread) =>
-          snapshot.needsYou.has(thread.summary.id),
-        )
-        return { ...group, threads, count: threads.length }
-      })
-      .filter((group) => group.count > 0)
-  }, [needsOnly, snapshot.groups, snapshot.needsYou])
+  // The filter shows the threads of the one count (spec 5.10).
+  const groups = React.useMemo(
+    () =>
+      needsOnly
+        ? needsYouGroups(snapshot.groups, snapshot.needsYou)
+        : snapshot.groups,
+    [needsOnly, snapshot.groups, snapshot.needsYou],
+  )
   const needsCount = snapshot.needsYou.size
   const palette = keyRow("palette").chord
   const hide = keyRow("sidebar").chord
@@ -473,6 +534,8 @@ export function ThinSidebar({
         .flatMap((group) => group.threads.map((thread) => thread.summary.id)),
     [groups, folds],
   )
+  // The rows in view get their tail streams first (spec 5.10).
+  useReportInView(navRef, snapshot.loaded ? rowIds : [])
   // A link of the sidebar shrinks the list, and its page opens under it.
   const onRowNavigate = React.useCallback(() => {
     shrink?.()
@@ -619,6 +682,8 @@ export function ThinSidebar({
           type="button"
           data-slot="needs-you-row"
           aria-pressed={needsOnly}
+          aria-keyshortcuts={keyAria(keyRow("needs-you").chord)}
+          title={`Show only the threads that need you (${keyLabel(keyRow("needs-you").chord)})`}
           onClick={() => onNeedsOnly(!needsOnly)}
           className={cn(navRow, "shrink-0")}
         >
@@ -669,6 +734,7 @@ export function ThinSidebar({
                       selected={thread.summary.id === selectedThread}
                       marked={full && thread.summary.id === mark}
                       banded={banded}
+                      filtered={needsOnly}
                       full={full}
                       onOpen={openRow}
                       kids={kids.get(thread.summary.id) ?? 0}

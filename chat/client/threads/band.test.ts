@@ -16,7 +16,9 @@ const MINUTE = 60_000
 test("the band model gives the status and the label of each state name", () => {
   const rows: [SessionState, number, string | null, string][] = [
     ["running", 4 * MINUTE, "4m", "Working 4m"],
-    ["waiting", 22 * MINUTE, "Approval 22m", "Waiting 22m"],
+    // No card known: the status claims no approval (the owner line says
+    // "Waits for you").
+    ["waiting", 22 * MINUTE, "Waiting 22m", "Waiting 22m"],
     ["failed", 26 * 60 * MINUTE, "Failed", "Failed 1d"],
     ["idle", 3 * 60 * MINUTE, "3h", "Done 3h"],
     ["ended", 2 * 24 * 60 * MINUTE, null, "Ended 2d"],
@@ -33,6 +35,21 @@ test("the band model gives the status and the label of each state name", () => {
       label: band.label.text,
     }).toEqual({ state, status, label })
   }
+  const approval = bandOf({
+    summary: summary({ state: "waiting", lastAt: NOW - 22 * MINUTE }),
+    seenSeq: 12,
+    openCard: {
+      kind: "approval",
+      id: "a1",
+      seq: 3,
+      turn: null,
+      toolName: "pr.open",
+      question: "Wants to run pr.open",
+      effect: "",
+    },
+    now: NOW,
+  })
+  expect(approval.status?.text).toBe("Approval 22m")
 })
 
 /** A summary that carries each field of a case input that a summary can carry. */
