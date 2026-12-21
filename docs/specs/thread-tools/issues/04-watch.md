@@ -14,6 +14,7 @@ Wave 2. Spec: [tools for threads](../spec.md), sections 5.9 and 5.12, rule 7, an
 6. The summary of the thread carries `pullRequests`, in the shape of issue 01.
 7. Measure the point cost of the query with `rateLimit { cost }` on a real pull request. Write the number in the spec, section 5.9, and change the pace if ten pull requests at 30s pass a quarter of the limit.
 8. The panel shows "Sign in to GitHub with `gh auth login` on this Mac" when `github` is `signed_out`.
+9. `repository` is a bare string on the wire. The handler checks it against a strict `owner/name` pattern and passes it after `--` to `gh`.
 
 ## Why
 

@@ -283,7 +283,7 @@ The right column. The toggle in the top bar shows or hides it. From top to botto
 - The merged pull requests fold into one row: "2 merged". A click opens them. A thread whose pull requests are all merged shows them open.
 - A thread with no pull request shows one quiet card: "No pull request yet", with why ("It opens one when the work is done.", "Waits for your approval to open one.").
 
-**Changes.** A head with the count of lines added and removed, and the Review entry, "Open PR" (section 5.11). Then one row for each changed file: the name, a "new" mark for a new file, the folder, and its counts. With no change: "No changes yet."
+**Changes.** A head with the count of lines added and removed, and the Review entry, "Open PR" (section 5.11). Under it, a "Branch / Uncommitted" switch. "Branch" is the default and shows each change since the branch left its base. "Uncommitted" shows each change against `HEAD`. With no base branch, the panel shows the uncommitted changes and hides the switch. Then one row for each changed file: the name, a "new" or "deleted" mark, the folder, and its counts ("binary" in place of the counts for a binary file, "not counted" for a new file that the runner did not count). In the branch view, a grey dot marks a file that is not committed. A list shows at most 200 files, then "n more files". With no change: "No changes yet.", or "Each change is committed." in the uncommitted view when the branch view has changes. Before the first read of the place (protocol spec 5.3, `"reading"`), the section shows a skeleton of the switch and three rows, never the empty text.
 
 **Child threads (n).** One row for each child thread: a state mark, the title, the model when it differs, and its age. A click opens the child thread. `GET /v1/threads` has no filter by parent. The panel reads the joined list of summaries that the desktop shell keeps (it reads each page, then follows `GET /v1/threads/events`), and takes the summaries whose `parent` is this thread.
 
@@ -528,7 +528,7 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | A held command that is no message: `turn.cancel`, `queue.remove`, `option.set`, `approval.answer` | `mailbox` of the state, the `waiting` answer of the hub | Gap in the app: the hub keeps the command and answers `waiting`, but no screen shows it. The control acts as if the command went, and the effect comes when the Mac wakes. Until a later issue gives these commands a line, only a `message.send` and a `turn.retry` show that they wait |
 | Pull requests, their checks, who fixes a check, the try count | — | Gap: the pull request tools of the tools for threads spec. The `check` event covers the host sandbox only |
 | Merge, merge when green, ask to fix, retry | `message.send` for "Ask to fix", `turn.retry` for "Retry". Merge acts on GitHub | Gap for the two merges: the tools for threads spec |
-| Changes: files and counts | — | Gap: no event gives the changes of the worktree |
+| Changes: files and counts | `changes` of the `session` frame (protocol spec 5.3), read from git | On the wire. No "last turn" view |
 | The Review entry ("Open PR") | The pull request link | Gap: as the pull requests |
 | Commits to push | — | Gap: as the changes |
 | Child threads | The summaries of the joined list of the desktop shell, with `parent` | On the wire. `GET /v1/threads` has no filter by parent |

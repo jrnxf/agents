@@ -6,6 +6,7 @@
 // reads the log of the view, so it opens no stream of its own.
 import {
   askToFixCommand,
+  changesPanel,
   changesSum,
   checkLine,
   childThreadsOf,
@@ -24,11 +25,11 @@ import {
   threadStartOf,
   threadStatus,
   type ChangedFile,
+  type ChangesView,
   type PullRequestCheck,
   type PullRequestItem,
   type PullRequestPanel,
   type PullRequestPanelState,
-  type ThreadChanges,
   type ThreadLog,
   type ThreadRow,
   type ThreadTurn,
@@ -44,26 +45,26 @@ import {
   ExternalLinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  MinusIcon,
 } from "lucide-react"
 import * as React from "react"
 
 import { keepSent } from "./sent-commands"
 import { PanelPlaceContext, useThreadView } from "./thread-context"
 import { Counts } from "@/components/review/parts"
+import { ChoiceControl } from "@/components/settings-row"
 import { Button } from "@/components/ui/button"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
-import type { Command } from "@jrnxf/agents/chat/protocol"
+import type { Command, PlaceChanges } from "@jrnxf/agents/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
-
-/** No source gives the changes of a place yet (spec 5.14). */
-const NO_CHANGES: ThreadChanges = { files: [] }
 
 /** The dashed ring of a thing that runs, as the state pill draws it. */
 function Ring({ className }: { className?: string }) {
@@ -507,26 +508,110 @@ function PullRequests({
 /** The counts of the panel: in the meta size and the UI font (round 12). */
 const COUNTS = "shrink-0 gap-1.25 font-sans meta-size"
 
-function FileRow({ file }: { file: ChangedFile }) {
+/** A small mark after the name of a file: "new" or "deleted". */
+function FileMark({
+  tone,
+  children,
+}: {
+  tone: "pass" | "fail"
+  children: string
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
+        tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail",
+      )}
+    >
+      {children}
+    </span>
+  )
+}
+
+function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
   const { name, folder } = splitPath(file.path)
+  const open = view === "branch" && file.uncommitted
   return (
     <li
-      title={file.path}
+      title={open ? `${file.path} · not committed` : file.path}
       className="-mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
       <span className="max-w-[62%] shrink-0 truncate font-mono text-xs">
         {name}
       </span>
-      {file.isNew && (
-        <span className="inline-flex h-4 items-center rounded bg-pass/12 px-1 meta-size text-pass">
-          new
-        </span>
+      {open && (
+        <span
+          role="img"
+          aria-label="not committed"
+          data-slot="thread-panel-uncommitted"
+          className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+        />
       )}
+      {file.isNew && <FileMark tone="pass">new</FileMark>}
+      {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
       <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
         {folder}
       </span>
-      <Counts added={file.added} removed={file.removed} className={COUNTS} />
+      {file.binary || file.uncounted ? (
+        <span className="shrink-0 meta-size text-muted-foreground">
+          {file.binary ? "binary" : "not counted"}
+        </span>
+      ) : (
+        <Counts added={file.added} removed={file.removed} className={COUNTS} />
+      )}
     </li>
+  )
+}
+
+/** The switch of the two views, under the label, as in the Codex app. */
+function ViewSwitch({
+  view,
+  base,
+  onPick,
+}: {
+  view: ChangesView
+  base: string
+  onPick: (view: ChangesView) => void
+}) {
+  return (
+    <div className="mb-1.5">
+      <ChoiceControl
+        label="Changes to show"
+        value={view}
+        choices={[
+          {
+            value: "branch",
+            label: "Branch",
+            title: `Each change since the branch left ${base}`,
+          },
+          {
+            value: "uncommitted",
+            label: "Uncommitted",
+            title: "The changes that are not committed",
+          },
+        ]}
+        onChange={onPick}
+      />
+    </div>
+  )
+}
+
+/**
+ * The list before the first read of the place: the switch and three rows,
+ * in their sizes, so the list that comes moves nothing above it.
+ */
+function ChangesSkeleton() {
+  return (
+    <div aria-hidden data-slot="thread-panel-changes-skeleton">
+      <Skeleton className="mb-1.5 h-7 w-[172px]" />
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex h-7 items-center gap-1.5">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-3 w-14" />
+          <Skeleton className="ml-auto h-3 w-10" />
+        </div>
+      ))}
+    </div>
   )
 }
 
@@ -534,17 +619,21 @@ function Changes({
   changes,
   reviewUrl,
 }: {
-  changes: ThreadChanges
+  changes: PlaceChanges | "reading" | undefined
   reviewUrl: string | null
 }) {
-  const sum = changesSum(changes)
+  const [picked, setPicked] = React.useState<ChangesView | null>(null)
+  const panel = changesPanel(changes, picked)
+  const list = panel.reading ? null : panel.list
+  const sum = list === null ? null : changesSum(list)
+  const hasFiles = list !== null && list.files.length > 0
   return (
     <section aria-label="Changes" className="flex flex-col">
       <SectionLabel
         end={
-          changes.files.length === 0 && reviewUrl === null ? undefined : (
+          !hasFiles && reviewUrl === null ? undefined : (
             <>
-              {changes.files.length > 0 && (
+              {hasFiles && sum !== null && (
                 <Counts
                   added={sum.added}
                   removed={sum.removed}
@@ -569,14 +658,34 @@ function Changes({
       >
         Changes
       </SectionLabel>
-      {changes.files.length === 0 ? (
-        <p className="py-0.5 text-muted-foreground">No changes yet.</p>
+      {panel.reading ? (
+        <ChangesSkeleton />
       ) : (
-        <ul className="flex flex-col">
-          {changes.files.map((file) => (
-            <FileRow key={file.path} file={file} />
-          ))}
-        </ul>
+        <>
+          {panel.base !== null && (
+            <ViewSwitch
+              view={panel.view}
+              base={panel.base}
+              onPick={setPicked}
+            />
+          )}
+          {panel.list.files.length === 0 ? (
+            <p className="py-0.5 text-muted-foreground">{panel.empty}</p>
+          ) : (
+            <ul className="flex flex-col">
+              {panel.list.files.map((file) => (
+                <FileRow key={file.path} file={file} view={panel.view} />
+              ))}
+            </ul>
+          )}
+          {panel.list.more > 0 && (
+            <p className="py-0.5 meta-size text-muted-foreground">
+              {panel.list.more === 1
+                ? "1 more file"
+                : `${panel.list.more} more files`}
+            </p>
+          )}
+        </>
       )}
     </section>
   )
@@ -584,6 +693,34 @@ function Changes({
 
 // --- Child threads ------------------------------------------------------------
 
+/** The state mark of a child row: live, waits on the owner, failed or done. */
+function ChildMark({ state }: { state: ThreadRow["state"] }) {
+  if (state === "running") return <Ring className="text-live" />
+  if (state === "waiting") return <Ring className="text-attn" />
+  if (state === "failed") {
+    return <CircleXIcon aria-hidden className="size-3.5 text-fail" />
+  }
+  // An ended thread is not a success: a neutral mark, not the green check.
+  if (state === "ended") {
+    return <MinusIcon aria-hidden className="size-3.5 text-muted-foreground" />
+  }
+  return <CheckIcon aria-hidden className="size-3.5 text-pass" />
+}
+
+/** The words of the state of a child, for a screen reader. */
+const childStateWords: Record<ThreadRow["state"], string> = {
+  running: "runs",
+  waiting: "waits on you",
+  failed: "failed",
+  idle: "done",
+  ended: "ended",
+}
+
+/**
+ * The child threads, oldest start first. A row opens its child. "Stop"
+ * comes with the child steps (thread tools issue 08): `turn.cancel` names
+ * a turn, and the summary of a child holds none yet.
+ */
 function ChildThreads({
   threads,
   model,
@@ -598,28 +735,27 @@ function ChildThreads({
     <section aria-label="Child threads" className="flex flex-col">
       <SectionLabel count={threads.length}>Child threads</SectionLabel>
       {threads.map((child) => {
-        const live = child.state === "running" || child.state === "waiting"
         return (
           <Link
             key={child.id}
             to="/threads/$threadId"
             params={{ threadId: child.id }}
+            data-slot="child-row"
+            data-state={child.state}
             className="-mx-1.5 flex h-[30px] items-center gap-2 rounded-md px-1.5 hover:bg-muted"
           >
             <span className="inline-flex w-4 shrink-0 justify-center">
-              {live ? (
-                <Ring className="text-live" />
-              ) : (
-                <CheckIcon className="size-3.5 text-pass" />
-              )}
+              <ChildMark state={child.state} />
             </span>
             <span className="min-w-0 flex-1 truncate">
               {child.title ?? "New thread"}
+              <span className="sr-only">, {childStateWords[child.state]}</span>
             </span>
             <span
               className={cn(
                 "inline-flex shrink-0 items-center gap-1.5 meta-size text-muted-foreground",
-                live && "text-live",
+                child.state === "running" && "text-live",
+                child.state === "waiting" && "text-attn",
               )}
             >
               {child.model !== model && (
@@ -880,7 +1016,11 @@ export function ThreadPanel({
           {failure}
         </p>
       )}
-      <Changes changes={NO_CHANGES} reviewUrl={reviewUrl} />
+      <Changes
+        // No state yet: the first frame has not come, so the list is read.
+        changes={log.state === null ? "reading" : log.state.changes}
+        reviewUrl={reviewUrl}
+      />
       <ChildThreads threads={children} model={model} now={now} />
       <Details
         log={log}

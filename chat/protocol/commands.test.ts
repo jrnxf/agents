@@ -6,6 +6,7 @@ import {
   commandSchema,
   decide,
   type KeptCommand,
+  prCommandSchema,
   refuseUnknownCommand,
   type ThreadView,
 } from "./commands"
@@ -126,4 +127,25 @@ test("a command from a newer app keeps its unknown fields, and an unknown type g
     reason: { code: "command_unknown" },
   })
   expect(refuseUnknownCommand(send)).toBeNull()
+})
+
+// Bug: a runner with no handler for a pull request command takes it, and the
+// owner's "Merge" click gets no receipt or a failure of the runner, not a
+// refusal that the app can show.
+test("a runner of today refuses each pull request command with a receipt", () => {
+  const pr = { id, thread, repository: "example/app", number: 421 }
+  const commands = [
+    { ...pr, type: "pr.merge", when: "green" },
+    { ...pr, type: "pr.ready" },
+    { ...pr, type: "pr.fix", on: true },
+  ]
+  for (const command of commands) {
+    const parsed: unknown = prCommandSchema.parse(command)
+    expect(parsed).toEqual(command)
+    expect(refuseUnknownCommand(command)).toMatchObject({
+      command: id,
+      state: "refused",
+      reason: { code: "command_unknown" },
+    })
+  }
 })

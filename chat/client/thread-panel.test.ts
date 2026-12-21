@@ -4,12 +4,14 @@
 import { describe, expect, test } from "bun:test"
 
 import {
+  changesPanel,
   contextUse,
   fixBox,
   pullRequestPanel,
   threadSpent,
 } from "./thread-panel"
 
+import type { PlaceChanges } from "../protocol"
 import type { PullRequestCheck, PullRequestView } from "./owner-label"
 
 function check(
@@ -173,5 +175,33 @@ describe("Spent", () => {
     // of them would say $6.
     const spent = threadSpent([cost(1, 1), cost(1, 2), cost(1, 3)], [])
     expect(spent.usd).toBe(3)
+  })
+})
+
+// Review of PR 505: a branch with no change at all said "Each change is
+// committed.", and the panel said "No changes yet." before the first read.
+describe("changesPanel", () => {
+  type List = PlaceChanges["uncommitted"]
+  const empty: List = { files: [], more: 0 }
+  const one: List = {
+    files: [{ path: "a.ts", added: 1, removed: 0 }],
+    more: 0,
+  }
+
+  test("before the first read, the panel shows no empty text", () => {
+    expect(changesPanel("reading")).toEqual({ reading: true })
+  })
+
+  test("the uncommitted view says committed only when the branch has changes", () => {
+    const text = (branchFiles: List, view: "branch" | "uncommitted") => {
+      const panel = changesPanel(
+        { uncommitted: empty, branch: { ...branchFiles, base: "main" } },
+        view,
+      )
+      return panel.reading ? null : panel.empty
+    }
+    expect(text(one, "uncommitted")).toBe("Each change is committed.")
+    expect(text(empty, "uncommitted")).toBe("No changes yet.")
+    expect(text(empty, "branch")).toBe("No changes yet.")
   })
 })

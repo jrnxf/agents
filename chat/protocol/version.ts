@@ -21,9 +21,30 @@ export const sourceInfoSchema = z.looseObject({
     .refine((versions) => versions.min <= versions.max, {
       message: "versions.min must not be above versions.max",
     }),
+  /**
+   * The GitHub sign-in of a runner (tools for threads spec 5.9). Any text
+   * passes, so a value of a newer runner breaks no reader: read it with
+   * `githubSignInOf`. A hub, and a runner with no watch, leave it out.
+   */
+  github: z.string().optional(),
 })
 
 export type SourceInfo = z.infer<typeof sourceInfoSchema>
+
+/**
+ * The values of `github` of `GET /v1/info` that this reader knows.
+ * `missing`: the runner finds no `gh` in the `PATH` of the owner's shell.
+ */
+export const GITHUB_SIGN_INS = ["signed_in", "signed_out", "missing"] as const
+export type GithubSignIn = (typeof GITHUB_SIGN_INS)[number]
+
+/**
+ * The GitHub sign-in of a source, or `unknown` when the source leaves it
+ * out or gives a value that this reader does not know.
+ */
+export function githubSignInOf(info: SourceInfo): GithubSignIn | "unknown" {
+  return GITHUB_SIGN_INS.find((value) => value === info.github) ?? "unknown"
+}
 
 // --- The version of a request -----------------------------------------------
 

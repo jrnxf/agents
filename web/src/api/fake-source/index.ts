@@ -19,7 +19,11 @@ import { failed } from "./fixtures/failed"
 import { folderOnly } from "./fixtures/folder-only"
 import { ownerCases } from "./fixtures/owner-cases"
 import { plans } from "./fixtures/plan"
-import { panelChild, pullRequests } from "./fixtures/pull-requests"
+import {
+  panelChild,
+  pullRequests,
+  runningChild,
+} from "./fixtures/pull-requests"
 import { questions } from "./fixtures/questions"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
@@ -54,6 +58,7 @@ export const fixtures: FakeFixture[] = [
   stops,
   pullRequests,
   panelChild,
+  runningChild,
   ...cards,
   sendOff,
   noCancel,
@@ -92,6 +97,7 @@ export function loadFixture(
     ...state,
     can: { ...state.can, ...fixture.can },
     ...(fixture.reason === undefined ? {} : { reason: fixture.reason }),
+    ...(fixture.changes === undefined ? {} : { changes: fixture.changes }),
   })
   const first = fixture.lines[0]?.ago ?? 0
   store.append(

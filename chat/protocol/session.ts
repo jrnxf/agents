@@ -73,6 +73,8 @@ export type Draft = {
 export type QueuedDraft = {
   id: string
   text: string
+  /** The sender of a notice while it waits for its turn. */
+  from?: MessageFrom
   /** The id of the draft that the page sent, when the host keeps it. */
   draftId?: string
   attachments?: AttachmentRef[]
@@ -90,6 +92,10 @@ export type QueuedDraft = {
  *
  * `command` is the id of the command that sent the message (thread protocol
  * spec 5.2). A host run has none.
+ *
+ * `from` says who sent a message that is not the owner's words: another
+ * thread or the watch of a pull request (tools for threads spec 5.8). A
+ * message with `from` shows as a notice, never as a message of the owner.
  */
 export type UserMessageEvent = {
   type: "user.message"
@@ -98,7 +104,94 @@ export type UserMessageEvent = {
   queuedId?: string
   attachments?: AttachmentRef[]
   command?: string
+  from?: MessageFrom
 }
+
+/** A message that a tool of another thread sent. */
+export type ThreadFrom = {
+  kind: "thread"
+  /** The id of the thread that sent it. */
+  thread: string
+  /** The tool call of that thread that sent it. */
+  toolUseId: string
+}
+
+/** A message that the watch of a pull request sent. */
+export type WatchFrom = {
+  kind: "watch"
+  /** The repository, as `owner/name`. */
+  repository: string
+  number: number
+}
+
+/**
+ * A `from` of a kind that this reader does not know, from a newer runner.
+ * The reader keeps it and shows a plain notice (rule 7).
+ */
+export type OtherFrom = { kind: string }
+
+/** Who sent a message that is not the owner's words. */
+export type MessageFrom = ThreadFrom | WatchFrom | OtherFrom
+
+export function isThreadFrom(from: MessageFrom): from is ThreadFrom {
+  return from.kind === "thread" && "thread" in from && "toolUseId" in from
+}
+
+export function isWatchFrom(from: MessageFrom): from is WatchFrom {
+  return from.kind === "watch" && "repository" in from && "number" in from
+}
+
+/**
+ * One changed file of the place of a thread (thread protocol spec 5.3).
+ * A mark that is not set is left out, so a later mark is one more optional
+ * field.
+ */
+export type PlaceFile = {
+  /** The path from the root of the work tree, with `/`. */
+  path: string
+  /** Lines added and removed. 0 and 0 for a file with `binary` or `uncounted`. */
+  added: number
+  removed: number
+  /** The file is not in the commit that the list compares against. */
+  new?: true
+  /** The file is gone from the work tree. */
+  deleted?: true
+  /** A binary file: git counts no lines in it. */
+  binary?: true
+  /**
+   * A new text file that the runner did not count: over 8MB, or past the
+   * byte budget of one read. A later read may count it.
+   */
+  uncounted?: true
+  /**
+   * The branch view only: the work tree differs from `HEAD` for this file.
+   * A file of the branch view with no mark is all committed.
+   */
+  uncommitted?: true
+}
+
+/**
+ * The files of one view, sorted by path, at most 200 (`PLACE_FILES_CAP`).
+ * `more` counts the files past the cap.
+ */
+export type PlaceFileList = { files: PlaceFile[]; more: number }
+
+/**
+ * The changes of the work tree of a thread, read by the runner from git. A
+ * view is one field: a later view (such as the last turn) is one more
+ * optional field, and an old reader ignores it.
+ * - uncommitted: the work tree against `HEAD`, with untracked files.
+ * - branch: the work tree against the merge-base of `HEAD` with the base
+ *   branch, so a commit does not empty it. `base` names that branch. Left
+ *   out when the place has no base branch: the two views would be the same.
+ */
+export type PlaceChanges = {
+  uncommitted: PlaceFileList
+  branch?: PlaceFileList & { base: string }
+}
+
+/** The most files of one view of `PlaceChanges`. */
+export const PLACE_FILES_CAP = 200
 
 /** The state of the session, as the `session` frame gives it. */
 export type SessionInfo = {
@@ -108,6 +201,13 @@ export type SessionInfo = {
   can: Capabilities
   options: SessionOption[]
   queued: QueuedDraft[]
+  /**
+   * The changes of the place of the thread, read from git. It is not in the
+   * log. `"reading"`: the place has a folder, and the first read has not
+   * come yet. Left out for a place with no folder or no git, and by a
+   * source that does not read changes.
+   */
+  changes?: PlaceChanges | "reading"
 }
 
 /** The block of text or thinking that is open now. */

@@ -57,4 +57,19 @@ test("a new event type from a newer runner breaks an older reader", () => {
   // A known event with a field from a newer runner keeps that field.
   const steer = { type: "steer.read", id: "s1", seq: 13, by: "phone" }
   expect<unknown>(checkEvent(steer)).toEqual({ status: "known", event: steer })
+
+  // A new way to link a pull request keeps the event and its extra fields.
+  const link = {
+    type: "pr.link" as const,
+    repository: "example/app",
+    number: 421,
+    url: "https://github.com/example/app/pull/421",
+    title: "Fix the start list",
+    by: "import",
+    seq: 14,
+  }
+  expect(checkEvent(link)).toEqual({
+    status: "known",
+    event: { ...link, by: "unknown" },
+  })
 })

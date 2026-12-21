@@ -13,6 +13,7 @@ Wave 3. Spec: [tools for threads](../spec.md), section 5.5, and section 6, item 
 5. `pr.update` edits the title and the body, and runs `gh pr ready` when `ready` is true.
 6. The `pr` path of the tool server lists these tools. A `gh` error comes back as an MCP error result with a plain sentence.
 7. The screens show "Opened #421" at the place of the `pr.link` entry in the turn.
+8. `repository` is a bare string on the wire. The handler checks it against a strict `owner/name` pattern and passes it after `--` to `gh`.
 
 ## Why
 

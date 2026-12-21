@@ -77,7 +77,22 @@ export async function startHiddenApp(
     page,
     logs,
     async close() {
-      await app.close()
+      // Playwright waits for the Electron process to exit. On a starved CPU
+      // the native teardown (GPU, network and utility processes) can take
+      // longer than the 30s hook limit, after every quit event has fired.
+      // Bound the close from its start: the page close event comes over the
+      // debug connection, so it can come late too.
+      const child = app.process()
+      const timer = setTimeout(() => {
+        if (child.exitCode !== null || child.signalCode !== null) return
+        console.warn("Stopping hidden Electron that did not exit in 10s.")
+        child.kill("SIGKILL")
+      }, 10_000)
+      try {
+        await app.close()
+      } finally {
+        clearTimeout(timer)
+      }
       await rm(dataDir, { recursive: true, force: true })
     },
   }

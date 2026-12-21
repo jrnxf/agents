@@ -19,6 +19,10 @@ The name of a file is `<kind>.<what>.<outcome>.jsonl`. The last part says what t
 | `frames-runner` | One frame that the runner sends down the line                  |
 | `frames-hub`    | One frame that the hub sends down the line                     |
 | `summaries`     | One thread summary of the list of threads (spec 5.8)           |
+| `commands-pr`   | One pull request command: `pr.merge`, `pr.ready` or `pr.fix`   |
+| `info`          | One answer of `GET /v1/info`                                   |
+| `settings`      | One answer of `GET /v1/settings`                               |
+| `settings-patch` | One body of `PATCH /v1/settings`                              |
 
 Rules of the files:
 
@@ -28,4 +32,10 @@ Rules of the files:
 - Some `invalid` frames are valid frames on the wrong line: lines 8 and 9 of `frames-hub.invalid.jsonl` are runner frames, and lines 11 and 12 of `frames-runner.invalid.jsonl` are hub frames.
 - Line 2 of `summaries.valid.jsonl` is a summary of the hub, with `owner` and `waiting`. The other lines are summaries of a runner.
 - The `delta` frame on line 8 of `frames-runner.invalid.jsonl` fails because it lacks `stored: false`.
+- The `state` frame on line 12 of `frames-runner.valid.jsonl` carries the changes of its place (spec 5.3), and line 13 says `"reading"`: no read yet. Line 17 of `frames-runner.invalid.jsonl` fails because a count is negative, and line 18 because `changes` is a word that the protocol does not know.
+- A `valid` line of each kind but `events` comes back from its parse equal to itself, newer fields too (rule 7).
+- The `thread-tools` and `pull-requests` files hold the additions of the tools for threads spec: `from`, `parent`, `pr.link` and `pullRequests`. The other files hold the older shapes, with none of them.
+- A runner of today does not run a `commands-pr` command. It gives it a refused receipt with the code `command_unknown`.
+- A `from` of a kind that a reader does not know passes (line 5 of `commands.thread-tools.valid.jsonl`). A known kind must fit its shape.
+- Any text passes as `github` of `info` (line 4 of `info.valid.jsonl`). A reader treats a value that it does not know as not known.
 - A fixture holds no real host name, path or address.

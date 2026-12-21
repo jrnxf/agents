@@ -175,6 +175,7 @@ export function startRunner(options: RunnerOptions): Runner {
     const facts = host.facts()
     if (facts.seq === 0) return null
     const state = host.closed ? "failed" : host.state().state
+    const turn = host.closed ? null : host.turn()
     return {
       id: host.thread,
       runner: id,
@@ -185,6 +186,7 @@ export function startRunner(options: RunnerOptions): Runner {
       provider: facts.provider,
       model: facts.model,
       ...(facts.parent === undefined ? {} : { parent: facts.parent }),
+      ...(turn === null ? {} : { turn }),
       firstAt: facts.firstAt,
       lastAt: facts.lastAt,
       seq: facts.seq,

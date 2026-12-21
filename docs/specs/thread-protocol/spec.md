@@ -85,7 +85,7 @@ The spec is a success when all of these are true:
 
 | Group | Events | Who writes them | State today |
 |---|---|---|---|
-| Thread | `thread.start`, `thread.update`, `user.message` | The runner | `user.message` exists. The other two are new |
+| Thread | `thread.start`, `thread.update`, `user.message`, `pr.link` | The runner | `user.message` exists. The others are new |
 | Turn | `run.start`, `step.start`, `step.end`, `tool.input`, `tool.result`, `approval.request`, `approval`, `approval.update`, `question`, `question.update`, `step.usage`, `cost`, `result`, `background.agents`, `steer`, `steer.read`, `steer.remove`, `steer.drop`, `steer.now`, `note`, `run.cancel` | The runner, from the output of its driver | `question` and `question.update` are new (question 7.6). The others exist |
 | Host | `sandbox`, `sandbox.network`, `sandbox.profile`, `model.refusal`, `model.spend`, `check`, `chat.show`, `rate_limit.sample`, `mirror_error` | The host service | All exist |
 | Live | The deltas of text, thinking, tool output and a command | The runner | All exist. They have no entry |
@@ -99,14 +99,19 @@ The new events:
 - `question`: the agent asks the owner one to four questions, and its turn waits (question 7.6). It holds an `id`, the `step` and `toolUseId` of the call, `questions` and the state `pending`. Each question has the shape of the Agent SDK's AskUserQuestion input: `question`, `header`, `options` (2 to 4, each with `label`, `description` and an optional `preview`) and `multiSelect`.
 - `question.update`: the question closed. Its state is `answered`, `skipped` or `cancelled` (the turn ended first). An answered one holds `answers`, one reply for each question in order: `{ labels }` for the picked options, `{ text }` for the owner's own text, or `{ skipped: true }` for a question that the owner skipped. A reply holds exactly one of these fields. A skip and a cancel hold `answers: null`. So a reader of the log shows the card in its last state, and `replayQuestions` gives that state. A reader that meets a close state it does not know shows the card as closed, not as pending.
 
+- `pr.link`: the thread has a pull request (tools for threads spec 5.9). It holds `repository` (`owner/name`), `number`, `url`, `title` and `by`. `by` is `open` (a tool of the thread opened it), `link` (a tool linked it) or `branch` (an open pull request has the branch of the thread as its head). A reader maps an unfamiliar `by` to `unknown` (rule 7). For known values a screen says "Opened #421" or "Linked #421" from the entry alone. The runner writes one for each pull request of a thread. The schema is `prLinkEventSchema` in `chat/protocol/schema.ts`.
+
 The additions to events that exist:
 
 - `user.message` gets `command`, the id of the command that sent it, and `notes`, the notes on parts of the output. The notes spec gives the shape of a note.
+- `user.message` gets an optional `from` (tools for threads spec 5.8): who sent a message that is not the owner's words. It is `{ kind: "thread", thread, toolUseId }` for a tool of another thread, or `{ kind: "watch", repository, number }` for the watch of a pull request. A screen shows a message with `from` as a notice, never as a message of the owner. A `from` of a kind that a reader does not know passes the schema: the reader keeps the message and shows a plain notice. A known kind must fit its shape. One schema, `messageFromSchema` in `chat/protocol/schema.ts`, serves `user.message`, `thread.create` and `message.send`.
 - `approval` gets `options`, a list of `{ id, label, kind }` with a kind of `allow_once`, `allow_always`, `reject_once` or `reject_always`. With no list, the two answers of today stand. Codex and ACP both give such a list.
 
 ### 5.3 The state of a thread
 
 The state is the `session` frame of today: the state name, what the thread can do now, its options and its queue. The runner keeps it and sends it whole at each change. It is not in the log, because a queued message that the owner removed is not history.
+
+Each draft in `queued` may carry the same `from` as `user.message` (section 5.2). This lets the app show the sender while a notice waits in the queue. An unfamiliar kind gets a plain notice. Older frames without `from` still parse.
 
 The hub adds three fields when it serves a thread from its copy:
 
@@ -121,6 +126,80 @@ So a message from the phone has states that the owner can see, with the fields t
 1. In `mailbox`, as waiting: at the hub.
 2. In `queued`, or in the transcript as a `user.message` with its `draftId`: taken by the Mac.
 3. In `mailbox`, as refused, with the reason.
+
+#### The changes of the place
+
+The `session` frame of a thread whose place has a folder has an optional `changes` field. The runner reads it from git. It is not in the log, because git holds it. The field has three forms:
+
+| Form | Meaning | What the panel shows |
+|---|---|---|
+| Left out | No list: the place has no folder or no git, or the source does not read changes | "No changes yet." |
+| `"reading"` | The place has a folder, and the first read since a reader opened the stream has not come | A skeleton in the shape of the list |
+| An object | The lists below, possibly empty | The list |
+
+An app tells "not read yet" (`"reading"`) from "read, and empty" (an object with empty lists) by the form. A runner that read a folder with no git, or whose first read failed, sends the frame again with the field left out.
+
+The object has one field for each view:
+
+- `uncommitted`: each change of the work tree against `HEAD`, with the untracked files that git does not ignore.
+- `branch`: each change since the branch left its base: the work tree against the merge-base of `HEAD` and the base branch. The base is the first of these that exists and is not the current branch: the branch that `origin/HEAD` names, `origin/main`, `origin/master`, `main`, `master`. The remote comes first, so a stale local `main` never wins. With no base, the field is left out.
+
+Each list holds `files` and `more`. A list keeps at most 200 files, in path order. `more` counts the rest. A path is one row in a list. A file has:
+
+| Field | Meaning |
+|---|---|
+| `path` | The path from the top of the work tree |
+| `added`, `removed` | The lines added and removed. 0 and 0 for a file with `binary` or `uncounted` |
+| `new` | `true` for a file that the base of the view does not have |
+| `deleted` | `true` for a file that the work tree does not have |
+| `binary` | `true` for a binary file: git counts no lines in it |
+| `uncounted` | `true` for a new text file that the runner did not count: over 8MB, or past the budget of 32MB that one read counts. A later read may count it |
+| `uncommitted` | `branch` only: `true` when the file also has a change against `HEAD` |
+
+A mark that is not `true` is left out. A rename shows as a delete and a new file. An untracked file that the index lost (`git rm --cached`) is one row with no `new` and no `deleted` mark: its old lines against the lines of the work tree, and 0 and 0 when they are the same.
+
+```json
+{
+  "type": "session",
+  "state": "idle",
+  "changes": {
+    "uncommitted": {
+      "files": [
+        { "path": "src/login.ts", "added": 4, "removed": 1 },
+        { "path": "fixtures/dump.sql", "added": 0, "removed": 0, "new": true, "uncounted": true }
+      ],
+      "more": 0
+    },
+    "branch": {
+      "base": "origin/main",
+      "files": [
+        { "path": "fixtures/dump.sql", "added": 0, "removed": 0, "new": true, "uncounted": true, "uncommitted": true },
+        { "path": "logo.png", "added": 0, "removed": 0, "new": true, "binary": true },
+        { "path": "src/login.test.ts", "added": 12, "removed": 0, "new": true },
+        { "path": "src/login.ts", "added": 4, "removed": 1, "uncommitted": true },
+        { "path": "src/old.ts", "added": 0, "removed": 30, "deleted": true }
+      ],
+      "more": 0
+    }
+  }
+}
+```
+
+Before the first read: `{ "type": "session", "state": "idle", "changes": "reading" }`. The other fields of the frame are left out of the examples.
+
+When the runner reads:
+
+- When a reader opens the stream of the thread.
+- After a tool result, at most once each 500ms.
+- At each turn end.
+- When a file of the work tree changes, or `HEAD`, the index, `packed-refs` or the ref of the current branch or of a base, about 200ms after the last change. A change to a path that git ignores does not count. In a linked worktree, the refs and `packed-refs` are in the shared git folder, and the runner watches them there. So a `reset --soft`, an `update-ref` or a fetch that moves the base reads at once.
+- Each 5s, as a safety net. After a read that runs past its limit, the wait doubles, up to 60s. A read that ends in time sets it back to 5s.
+
+The runner watches and reads only while at least one reader is open. When the last reader leaves, it clears the list, so a new reader never sees an old one: it gets `"reading"` first. A read has a limit of 2s and never overlaps another read. It counts the lines of new files a few at a time, within its budget, and keeps the counts of a file while its size and time stay the same. A failed read keeps the last list. A new `session` frame goes out only when the lists changed.
+
+Each stream of the thread counts as a reader, the tail stream of a waiting row too (section 5.4). The runner cannot tell a stream that shows the panel from one that does not: `tail=` is also how a phone opens a thread.
+
+A later view, such as the changes of the last turn, is one more optional field beside `branch`. An app that does not know a field ignores it (rule 7).
 
 ### 5.4 How an app reads a thread
 
@@ -143,8 +222,8 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 
 | Command | What it holds | The function of today |
 |---|---|---|
-| `thread.create` | The runner, the place, the provider, the model, the permission mode, and a first message | New |
-| `message.send` | A draft with its id, text, attachments and notes, and `how`: `auto`, `steer` or `interrupt` | `send` |
+| `thread.create` | The runner, the place, the provider, the model, the permission mode, and a first message. Optional: `parent`, the id of the parent thread, `from` (section 5.2), and `title`, which the runner copies to `thread.start` | New |
+| `message.send` | A draft with its id, text, attachments and notes, and `how`: `auto`, `steer` or `interrupt`. Optional: `from` (section 5.2) | `send` |
 | `queue.remove` | The id of a queued message | `removeQueued` |
 | `turn.cancel` | The id of the turn | `cancel` |
 | `turn.retry` | Nothing | `retry` |
@@ -153,6 +232,11 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 | `option.set` | The id of an option and its value | `setOption` |
 | `thread.update` | A title, or the archived mark | New |
 | `thread.delete` | Nothing | New |
+| `pr.merge` | `repository`, `number` and `when`: `now`, `green` (merge when the checks pass) or `off` (take back "merge when green"). Optional: `head`, the head commit that the owner saw. The runner then merges only that commit | New (tools for threads spec 5.9) |
+| `pr.ready` | `repository` and `number`. The pull request leaves the draft state | New (tools for threads spec 5.9) |
+| `pr.fix` | `repository`, `number` and `on`, a boolean: auto-fix of the pull request on or off | New (tools for threads spec 5.9) |
+
+The three `pr.*` commands have their own schema, `prCommandSchema` in `chat/protocol/commands.ts`. No runner runs them yet, so they are not in `commandSchema`: a runner of today answers each one with a refused receipt, code `command_unknown`. The task that adds their handler moves them into `commandSchema`. Only the tool server and the watch may set `from`. The [child thread tools task](../thread-tools/issues/03-child-threads.md) will make the app socket refuse `thread.create` and `message.send` with `from` (tools for threads spec 5.8).
 
 A receipt is `{ command, state, reason?, seq? }`. The state is `accepted` or `refused`. A refusal has a code and a message. `seq` is the last entry that the command wrote, when it wrote one.
 
@@ -216,9 +300,13 @@ These rules are pure functions in `chat/protocol`, and one contract test proves 
   - `live`: `{ type }`, no `id:`. The list after the cursor is complete, and each frame after it is live.
   - `reset`: `{ type }`, no `id:`. The cursor is not one of this source (for a runner, one of an earlier start). The app drops its list, and the whole list follows.
 - With no cursor, the stream gives each thread, then `live`. With a cursor (`after=` or `Last-Event-ID`), it gives the changes after it, then `live`.
-- A summary holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq` and the archived mark.
+- A summary holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq`, the archived mark and, from the watch of a runner, the pull requests of the thread.
 - The hub adds whether the line of the owner is open, and how many commands wait in the mailbox.
-- The schema is `threadSummarySchema` in `chat/protocol/thread.ts` (the owner's decision 7, 2026-12-20). Its fields: `id`, `runner`, `title` (optional: a runner gives the first line of the first `user.message` when the log holds no title, and leaves it out when that line has no words), `state` (the state names of section 5.3), `needsYou`, `place`, `provider`, `model`, `parent` (optional), `firstAt` and `lastAt` (the `at` of the first and the last entry, null for a log with no entry), `seq` (0 for a log with no entry) and `archived`. The hub adds `owner` (the same object as in the state of section 5.3, with `open`) and `mailboxWaiting` (the count of the commands that wait in the mailbox). A runner leaves the two out. The `index` frame of section 5.7 carries the same summary.
+- The schema is `threadSummarySchema` in `chat/protocol/thread.ts` (the owner's decision 7, 2026-12-20). Its fields: `id`, `runner`, `title` (optional: a runner gives the first line of the first `user.message` when the log holds no title, and leaves it out when that line has no words), `state` (the state names of section 5.3), `needsYou`, `place`, `provider`, `model`, `parent` (optional), `firstAt` and `lastAt` (the `at` of the first and the last entry, null for a log with no entry), `seq` (0 for a log with no entry) and `archived`. The hub adds `owner` (the same object as in the state of section 5.3, with `open`) and `mailboxWaiting` (the count of the commands that wait in the mailbox). A runner leaves the two out.
+- `turn` (optional) names the active turn, including one waiting for an answer. It is absent when idle. Stop on a child row sends `turn.cancel` with that summary's `turn`. If a new turn has started, the runner refuses the stale id with `turn_ended` (section 5.5).
+- `pullRequests` (optional, tools for threads spec 5.9): the pull requests of the thread, merged and closed ones too, each in the shape of `pullRequestViewSchema` in `chat/protocol/thread.ts`. A view holds `number`, `title`, `state` (`open`, `merged` or `closed`), `checks` (each with `name`, `state` of `passed`, `failed` or `running`, `startedAt` and `endedAt`), `fixer` (`agent` or null), `tries`, `triesLimit` (or null), and the optional `mergeWhenGreen`, `mergeWhenGreenBy` (`github` or `runner`: who merges when the checks pass), `url`, `draft`, `repository`, `autoFix`, `merge` (`clean`, `blocked`, `conflicts` or `unknown`: whether GitHub lets it merge now), `review` (`approved`, `changes_requested`, `required`, or null when the repository asks for none) and `head` (the head commit that the watch read). A runner with no watch, or with no GitHub sign-in, leaves `pullRequests` out. The `index` frame of section 5.7 carries the same summary.
+  - As with a new field (rule 7), an unfamiliar string in a value list must never cost a reader a thread, a list page or an `index` frame. Read it as `unknown` for a required field (pull request state, check state or `fixer`) and as absent for an optional field (`mergeWhenGreenBy`, `merge` or `review`). Keep an explicit null where allowed.
+  - A reader accepts any string for `head` in the view. The `pr.merge` command still requires a full commit id when it supplies `head`.
 - An app with two sources joins the two lists by the thread id. For a thread of its own runner it shows the runner, not the copy.
 - A seen mark is the `seq` that the owner has seen. It only grows. Each source stores it (`PUT /v1/threads/:thread/seen`), and the larger number wins. It is not in the log, and the two sources do not send it to each other. An app that reads two sources takes the larger one.
 
@@ -230,6 +318,7 @@ An event keeps a reference to a file, never its bytes, as today. An app uploads 
 
 - The protocol has one whole number as its version. The first is 1.
 - `GET /v1/info` gives the kind of the source (a runner or the hub), its id and its name, and the lowest and the highest version that it speaks.
+- A runner adds an optional `github`, its GitHub sign-in (tools for threads spec 5.9): `signed_in`, `signed_out`, or `missing` (the runner finds no `gh` in the `PATH` of the owner's shell). Any text passes the schema, so a later runner can add a value. A reader treats a value that it does not know, and a missing field, as "not known" (`githubSignInOf` in `chat/protocol/version.ts`).
 - An app sends its version with each request, in the header `Protocol-Version: <n>` (the owner's decision 8, 2026-12-20). A request with no header counts as version 1. A source that does not speak it answers with an error that says "update the app" or "update the server". A value that is not a whole number above 0 is refused too. `readRequestVersion` in `chat/protocol/version.ts` reads the header and gives the version or the refusal, so the runner and the hub give the same words. The runner and the hub do the same in `hello` and `welcome`.
 - A change that breaks rule 7 takes the next version number. How long a source speaks the version before it is a part of the spec of the phone app. A build from a store works for 90 days.
 - The schemas are zod 4 schemas in `chat/protocol`. The types of the new messages come from their schemas. Each type that exists gets a schema, and the type checker proves that the two are equal.
@@ -261,6 +350,9 @@ Each source serves the same paths. An app has one client code and a base URL for
 | `PUT /v1/threads/:thread/seen` | The seen mark | Yes | Yes |
 | `POST /v1/attachments`, `GET /v1/attachments/:id` | The bytes of a file | Yes | Yes |
 | `GET /v1/runner/line` | The line of a runner | No | Yes |
+| `GET /v1/settings`, `PATCH /v1/settings` | The settings of the runner | Yes (tools for threads issue 07) | No |
+
+- `GET /v1/settings` answers `{ autoFix }`, a boolean: auto-fix is on for each pull request that the runner links from then on (default false). `PATCH /v1/settings` takes a part of it, and a field that the body leaves out keeps its value. Each later field is optional (rule 7). The schemas are `runnerSettingsSchema` and `runnerSettingsPatchSchema` in `chat/protocol/settings.ts`.
 
 - `GET /v1/threads` answers `{ threads, next }`. `threads` is the page of summaries, and `next` is the cursor of the next page, or null on the last page. An app reads pages until `next` is null. A runner gives all its threads on one page today.
 - An error answers with a 4xx or 5xx status and the body `{ code, message }`, the shape of `refusalSchema` in `chat/protocol/commands.ts`. `code` is for a program and `message` is a sentence for the owner. The list of codes only grows (rule 7):

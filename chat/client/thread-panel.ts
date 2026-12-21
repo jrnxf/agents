@@ -3,8 +3,15 @@
 // and the details (spent and context). Pure: no React, no DOM, no clock.
 // The panel in the web app draws what these functions give.
 import { pullRequestStatus, type PullRequestView } from "./owner-label"
+import { byStart } from "./threads/tree"
 
-import type { CostEvent, StepStartEvent, StepUsageEvent } from "../protocol"
+import type {
+  CostEvent,
+  PlaceChanges,
+  PlaceFile,
+  StepStartEvent,
+  StepUsageEvent,
+} from "../protocol"
 import type { ThreadRow } from "./threads/gaps"
 
 // --- Pull requests ------------------------------------------------------------
@@ -225,14 +232,115 @@ export type ChangedFile = {
   removed: number
   /** The file is new. */
   isNew: boolean
+  /** The file is gone. */
+  isDeleted: boolean
+  /** A binary file: no line counts. */
+  binary: boolean
+  /** A new file that the runner did not count: no line counts. */
+  uncounted: boolean
+  /** The branch view only: the file has changes that are not committed. */
+  uncommitted: boolean
 }
 
 /**
- * The changes of the place of a thread. No source fills them yet: no event
- * gives the changes of a worktree (spec 5.14). Until one does, each caller
- * passes an empty list, and the panel shows "No changes yet."
+ * The views of the changes (thread screens spec 5.7): the branch against
+ * its base branch, or the work that is not committed.
  */
-export type ThreadChanges = { files: readonly ChangedFile[] }
+export type ChangesView = "branch" | "uncommitted"
+
+/** The changes of one view, as the panel lists them. */
+export type ThreadChanges = {
+  files: readonly ChangedFile[]
+  /** The files past the cap of the runner. */
+  more: number
+}
+
+/**
+ * The changes of the place of a thread, with the views that it has. `reading`:
+ * the source reads the place and has no list yet, so the panel shows a
+ * skeleton in the shape of the list, not the empty text.
+ */
+export type ChangesPanel =
+  | { reading: true }
+  | {
+      reading: false
+      /** The view that the list shows. */
+      view: ChangesView
+      /** The views that the switch offers: none when the place has one view. */
+      views: readonly ChangesView[]
+      /** The base branch of the branch view, or null with no branch view. */
+      base: string | null
+      list: ThreadChanges
+      /** The text of an empty list. */
+      empty: string
+    }
+
+const NO_FILES: ThreadChanges = { files: [], more: 0 }
+
+const NO_CHANGES = "No changes yet."
+
+function fileOf(file: PlaceFile): ChangedFile {
+  return {
+    path: file.path,
+    added: file.added,
+    removed: file.removed,
+    isNew: file.new === true,
+    isDeleted: file.deleted === true,
+    binary: file.binary === true,
+    uncounted: file.uncounted === true,
+    uncommitted: file.uncommitted === true,
+  }
+}
+
+/**
+ * The changes of a thread from the `changes` field of its state. The
+ * branch view shows first (as Vibe Kanban, Claude Code desktop and Cursor
+ * do, so a commit does not empty it). `picked` is the view that the owner
+ * picked; a place with no base branch has the uncommitted view only. No
+ * state yet, or `"reading"`, gives the skeleton. A state with no field (no
+ * git, or a source that does not read changes) gives an empty list.
+ */
+export function changesPanel(
+  changes: PlaceChanges | "reading" | undefined,
+  picked: ChangesView | null = null,
+): ChangesPanel {
+  if (changes === "reading") return { reading: true }
+  if (changes === undefined) {
+    return {
+      reading: false,
+      view: "uncommitted",
+      views: [],
+      base: null,
+      list: NO_FILES,
+      empty: NO_CHANGES,
+    }
+  }
+  const { branch, uncommitted } = changes
+  if (branch === undefined) {
+    return {
+      reading: false,
+      view: "uncommitted",
+      views: [],
+      base: null,
+      list: { files: uncommitted.files.map(fileOf), more: uncommitted.more },
+      empty: NO_CHANGES,
+    }
+  }
+  const view = picked ?? "branch"
+  const shown = view === "branch" ? branch : uncommitted
+  return {
+    reading: false,
+    view,
+    views: ["branch", "uncommitted"],
+    base: branch.base,
+    list: { files: shown.files.map(fileOf), more: shown.more },
+    // "Each change is committed" only when the branch has changes.
+    empty:
+      view === "uncommitted" && branch.files.length > 0
+        ? "Each change is committed."
+        : NO_CHANGES,
+  }
+}
 
 export function changesSum(changes: ThreadChanges): {
   added: number
@@ -259,8 +367,8 @@ export function splitPath(path: string): { name: string; folder: string } {
 
 /**
  * The child threads of a thread: the summaries whose `parent` is it, the
- * newest first. `GET /v1/threads` has no filter by parent, so this reads
- * the joined list.
+ * oldest start first, as in the sidebar (thread tools spec 5.7). `GET
+ * /v1/threads` has no filter by parent, so this reads the joined list.
  */
 export function childThreadsOf(
   summaries: Iterable<ThreadRow>,
@@ -268,11 +376,7 @@ export function childThreadsOf(
 ): ThreadRow[] {
   return [...summaries]
     .filter((summary) => summary.parent === thread)
-    .toSorted(
-      (a, b) =>
-        (b.lastAt ?? Number.NEGATIVE_INFINITY) -
-        (a.lastAt ?? Number.NEGATIVE_INFINITY),
-    )
+    .toSorted(byStart)
 }
 
 // --- Spent --------------------------------------------------------------------

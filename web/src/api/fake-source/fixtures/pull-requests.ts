@@ -1,7 +1,7 @@
 // The thread panel (thread screens issue 05): a thread with five pull
 // requests (two merged, one whose failed check the agent fixes, one whose
 // checks run, one ready), two `cost` entries and a context use of 412k, and
-// a child thread. The wire carries no pull request yet, so they ride on the
+// two child threads. The wire carries no pull request yet, so they ride on the
 // summary as a gap field (desktop shell spec 5.24).
 import {
   ago,
@@ -20,6 +20,7 @@ import type { PullRequestCheck } from "@jrnxf/agents/chat/client"
 
 export const PULL_REQUESTS_ID = "6d1f4b27-8a3c-4e95-b0d2-7c5a9e1f3b84"
 export const PANEL_CHILD_ID = "3b8e2c61-4f07-4d9a-a5e1-9d2c7b4f0a56"
+export const RUNNING_CHILD_ID = "8c4a1e95-2d7b-4f36-9a0e-5b3f6d2c8e17"
 
 const REPOSITORY = "example/race-day"
 
@@ -89,6 +90,31 @@ export const pullRequests: FakeFixture = {
     permissionMode: "acceptEdits",
   },
   state: "running",
+  // Two files on the branch, one of them not committed yet.
+  changes: {
+    uncommitted: {
+      files: [{ path: "src/routes/start-list.tsx", added: 6, removed: 2 }],
+      more: 0,
+    },
+    branch: {
+      base: "main",
+      files: [
+        {
+          path: "src/routes/start-list.test.ts",
+          added: 6,
+          removed: 2,
+          new: true,
+        },
+        {
+          path: "src/routes/start-list.tsx",
+          added: 18,
+          removed: 4,
+          uncommitted: true,
+        },
+      ],
+      more: 0,
+    },
+  },
   gaps: () => ({
     pullRequests: [
       {
@@ -224,5 +250,28 @@ export const panelChild: FakeFixture = {
       ago(1, 50),
     ),
     result("c1", ago(1, 50)),
+  ],
+}
+
+/**
+ * A second child of the thread above, started after the first and still
+ * running: the sidebar shows two children under their parent, in start
+ * order (thread tools issue 09).
+ */
+export const runningChild: FakeFixture = {
+  id: RUNNING_CHILD_ID,
+  start: {
+    title: "Run the e2e start list on Safari",
+    place: { repository: REPOSITORY, branch: "fix/date-header-wrap" },
+    provider: "claude",
+    model: MODEL,
+    permissionMode: "default",
+    parent: PULL_REQUESTS_ID,
+  },
+  state: "running",
+  lines: [
+    message("r1", ago(1, 30), "Run the e2e start list on Safari."),
+    runStart("r1", ago(1, 30)),
+    ...run("r1", 1, "bun run e2e start-list --project=safari", ago(1, 10)),
   ],
 }
