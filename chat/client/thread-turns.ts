@@ -7,12 +7,15 @@
 // and no DOM, so `bun test` covers it.
 import {
   foldTurn,
+  fromSdkName,
+  prLinkEventSchema,
   replayQuestions,
   turnEndFacts,
   threadStartEventSchema,
   type QuestionCard,
   type SessionEvent,
   type ThreadPlace,
+  type PrLinkEvent,
   type ThreadStartEvent,
   type TurnFold,
   type UserMessageEvent,
@@ -39,6 +42,25 @@ import type { ThreadEntry, ThreadLog } from "./thread-log"
 /** A wait for the owner, from its start to its answer. */
 type Wait = { from: number; to: number | null }
 
+/**
+ * A call of a child thread tool (tools for threads spec 5.6). A
+ * `thread.start` shows as a child card, a `thread.wait` as one line with a
+ * mark for each child.
+ */
+export type ChildStep =
+  | {
+      kind: "start"
+      /** The title of the input. The summary of the child has the live one. */
+      title: string
+      /** The child id, from the JSON of the result. Null until it comes. */
+      thread: string | null
+    }
+  | {
+      kind: "wait"
+      /** The ids of the children that the call waits for. */
+      threads: string[]
+    }
+
 /** One row of the steps of a turn: "Run `bun test`", and its time. */
 export type ThreadStep = {
   step: StreamStep
@@ -48,6 +70,33 @@ export type ThreadStep = {
   argument: string
   /** The time of the step, waits for the owner left out. */
   ms: number
+  /** The child card or the wait line of the step. Null for any other step. */
+  child: ChildStep | null
+}
+
+/**
+ * Who sent a message that is not the owner's words (spec 5.8): a thread of
+ * this runner, the watch of a pull request, or a sender of a newer runner.
+ */
+export type NoticeFrom =
+  | { kind: "thread"; thread: string }
+  | { kind: "watch"; repository: string; number: number }
+  | { kind: "other" }
+
+/** A `user.message` with `from`: a notice row, never a message of the owner. */
+export type ThreadNotice = {
+  from: NoticeFrom
+  /** The stored text, as it is. */
+  text: string
+}
+
+/** "Opened #421": a pull request that the turn linked (spec 5.9). */
+export type PullRequestLine = {
+  how: "opened" | "linked"
+  repository: string
+  number: number
+  title: string
+  url: string
 }
 
 /**
@@ -78,6 +127,12 @@ export type ThreadTurn = {
   id: string
   /** The messages of the owner in the turn, in order. */
   messages: UserMessageEvent[]
+  /**
+   * The messages of the turn that an agent or the watch sent (spec 5.8), in
+   * order. A notice starts its turn and never steers, so it comes before
+   * each message of the owner in the turn.
+   */
+  notices: ThreadNotice[]
   /** The model calls of the turn, from `buildTurns`. */
   calls: Turn[]
   /** The steps that the fold opens: each step but the answer. */
@@ -93,10 +148,11 @@ export type ThreadTurn = {
   /** The work time of the turn, waits for the owner left out. */
   workMs: number
   /**
-   * "Worked 3m 40s · 9 steps". Null while the turn runs and waits for no
-   * card: such a turn shows its live step and no fold.
+   * "Worked 3m 40s · 9 steps · 2 child threads". Null while the turn runs
+   * and waits for no card: such a turn shows its live step and no fold.
+   * `children` counts the `thread.start` calls of the turn.
    */
-  fold: { workMs: number; steps: number } | null
+  fold: { workMs: number; steps: number; children: number } | null
   /** The step that runs now. Null when the turn does not run or waits. */
   liveStep: ThreadStep | null
   /**
@@ -106,6 +162,8 @@ export type ThreadTurn = {
   answer: { lead: string; body: string } | null
   /** The stop line, the limit line and the refusal line, in that order. */
   lines: ThreadLine[]
+  /** The pull requests that the turn opened or linked, in log order. */
+  pullRequests: PullRequestLine[]
   /**
    * The line of each answered card of the turn, in the order of the cards
    * (spec 5.4). An open card has none: it shows as a card.
@@ -136,6 +194,75 @@ const emptyRun: RunView["steps"] = []
 
 function isUserMessage(event: SessionEvent): event is UserMessageEvent {
   return event.type === "user.message"
+}
+
+/**
+ * Who sent a message, or null for the owner. A message with any `from` is
+ * a notice: a kind that this app does not know never reads as the owner's.
+ */
+export function noticeFromOf(message: UserMessageEvent): NoticeFrom | null {
+  const from = message.from
+  if (from === undefined) return null
+  if (from.kind === "thread" && "thread" in from) {
+    return { kind: "thread", thread: String(from.thread) }
+  }
+  if (from.kind === "watch" && "number" in from && "repository" in from) {
+    return {
+      kind: "watch",
+      repository: String(from.repository),
+      number: Number(from.number),
+    }
+  }
+  return { kind: "other" }
+}
+
+/** The name of a tool as its definition names it: `thread.start`. */
+function toolNameOf(name: string | null): string | null {
+  if (name === null || !name.startsWith("mcp__")) return name
+  try {
+    return fromSdkName(name)
+  } catch {
+    return name
+  }
+}
+
+/** A list of strings, or none. */
+function strings(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : []
+}
+
+/** The child id in the JSON of a `thread.start` result, or null. */
+function startedThread(output: string | null): string | null {
+  if (output === null) return null
+  try {
+    const value: unknown = JSON.parse(output)
+    if (typeof value !== "object" || value === null) return null
+    const thread = (value as Record<string, unknown>)["thread"]
+    return typeof thread === "string" && thread !== "" ? thread : null
+  } catch {
+    return null
+  }
+}
+
+/** The child card or the wait line of a step, or null. */
+function childStepOf(step: StreamStep): ChildStep | null {
+  if (step.kind !== "tool") return null
+  const name = toolNameOf(step.toolName)
+  const input = step.input ?? {}
+  if (name === "thread.start") {
+    const title = input["title"]
+    return {
+      kind: "start",
+      title: typeof title === "string" ? title : "",
+      thread: step.isError ? null : startedThread(step.output),
+    }
+  }
+  if (name === "thread.wait") {
+    return { kind: "wait", threads: strings(input["threads"]) }
+  }
+  return null
 }
 
 function field(event: SessionEvent, name: string): unknown {
@@ -199,12 +326,19 @@ function verbOf(step: StreamStep, folder: string | null): string {
     case "skill":
       return "Skill"
     case "other":
-      return step.toolName ?? "Call"
+      return toolNameOf(step.toolName) ?? "Call"
   }
 }
 
 function argumentOf(step: StreamStep, folder: string | null): string {
   if (step.kind !== "tool") return firstLine(step.text)
+  const child = childStepOf(step)
+  if (child?.kind === "start") return child.title
+  if (child?.kind === "wait") {
+    return child.threads.length === 1
+      ? "1 child thread"
+      : `${child.threads.length} child threads`
+  }
   const argument = callArgument(step)
   const { paths } = classifyCall(step, folder)
   const path = paths[0]
@@ -235,6 +369,7 @@ function threadStep(
     verb: verbOf(step, folder),
     argument: argumentOf(step, folder),
     ms: from === null || to === null ? 0 : activeMs(from, to, waits, now),
+    child: childStepOf(step),
   }
 }
 
@@ -278,6 +413,7 @@ function limitLine(
 function stoppedLine(
   turn: readonly ThreadEntry[],
   all: readonly ThreadEntry[],
+  notices: readonly ThreadNotice[],
 ): ThreadLine | null {
   const cancel = turn.find((e) => e.event.type === "run.cancel")
   if (cancel === undefined) return null
@@ -289,6 +425,11 @@ function stoppedLine(
     (next.queuedId === undefined || next.queuedId === "")
   ) {
     return null
+  }
+  // A turn of the watch is the fix of a failed check (spec 5.9).
+  const fix = notices.find((notice) => notice.from.kind === "watch")?.from
+  if (fix?.kind === "watch") {
+    return { kind: "stopped", text: `You stopped the fix of #${fix.number}.` }
   }
   return { kind: "stopped", text: "You stopped this turn." }
 }
@@ -445,13 +586,34 @@ function plain(text: string): string {
     .toLowerCase()
 }
 
+/** The row of a `pr.link` entry, or null for an entry that does not parse. */
+function pullRequestLineOf(event: SessionEvent): PullRequestLine | null {
+  if ((event.type as string) !== "pr.link") return null
+  const parsed = prLinkEventSchema.safeParse(event)
+  if (!parsed.success) return null
+  const link: PrLinkEvent = parsed.data
+  return {
+    how: link.by === "open" ? "opened" : "linked",
+    repository: link.repository,
+    number: link.number,
+    title: link.title,
+    url: link.url,
+  }
+}
+
 /** The entries of each turn, in the order of the first entry of each. */
 function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
   const turns = new Map<string, ThreadEntry[]>()
+  let last: string | null = null
   for (const entry of entries) {
-    if (entry.turn === null) continue
-    const own = turns.get(entry.turn)
-    if (own === undefined) turns.set(entry.turn, [entry])
+    // The watch can link a pull request between two turns: its row shows
+    // in the turn before it.
+    const turn =
+      entry.turn ?? ((entry.event.type as string) === "pr.link" ? last : null)
+    if (turn === null) continue
+    last = turn
+    const own = turns.get(turn)
+    if (own === undefined) turns.set(turn, [entry])
     else own.push(entry)
   }
   return turns
@@ -597,10 +759,15 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     const turnEnd = foldTurn(entries.map((e) => e.event))
     const refusals = refusalLines(entries)
     const limit = limitLine(turnEnd, clock)
+    const said = entries.map((e) => e.event).filter(isUserMessage)
+    const notices = said.flatMap((message): ThreadNotice[] => {
+      const from = noticeFromOf(message)
+      return from === null ? [] : [{ from, text: message.text }]
+    })
     const lines = [
       ...refusals,
       limit,
-      stoppedLine(entries, log.entries),
+      stoppedLine(entries, log.entries, notices),
     ].filter((line): line is ThreadLine => line !== null)
     const answers = answerLines(
       entries,
@@ -643,7 +810,8 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           )
     return {
       id,
-      messages: entries.map((e) => e.event).filter(isUserMessage),
+      messages: said.filter((message) => noticeFromOf(message) === null),
+      notices,
       calls,
       steps,
       running,
@@ -652,13 +820,22 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       fold:
         (running && !waiting) || steps.length === 0
           ? null
-          : { workMs, steps: steps.length },
+          : {
+              workMs,
+              steps: steps.length,
+              children: steps.filter((step) => step.child?.kind === "start")
+                .length,
+            },
       liveStep:
         running && !waiting && open !== undefined
           ? threadStep(open, folder, waits, now, now)
           : null,
       answer: answerStep === null ? null : splitAnswer(answerStep.text),
       lines,
+      pullRequests: entries.flatMap(({ event }) => {
+        const line = pullRequestLineOf(event)
+        return line === null ? [] : [line]
+      }),
       answers,
       cut,
       failed,
