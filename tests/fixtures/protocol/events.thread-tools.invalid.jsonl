@@ -1,5 +1,6 @@
 {"type":"pr.link","repository":"example/app","number":421,"url":"https://github.com/example/app/pull/421","title":"Fix the start list","by":"magic"}
-{"type":"pr.link","repository":"example/app","number":421,"title":"Fix the start list","by":"tool"}
-{"type":"pr.link","repository":"example/app","number":-1,"url":"https://github.com/example/app/pull/421","title":"Fix the start list","by":"tool"}
+{"type":"pr.link","repository":"example/app","number":421,"title":"Fix the start list","by":"open"}
+{"type":"pr.link","repository":"example/app","number":-1,"url":"https://github.com/example/app/pull/421","title":"Fix the start list","by":"open"}
 {"type":"user.message","text":"The check test failed on #421.","command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","from":{"kind":"thread","thread":"thread-1","toolUseId":"toolu_01"}}
 {"type":"user.message","text":"The check test failed on #421.","command":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","from":{"kind":"watch","repository":"example/app"}}
+{"type":"pr.link","repository":"example/app","number":421,"url":"https://github.com/example/app/pull/421","title":"Fix the start list","by":"tool"}

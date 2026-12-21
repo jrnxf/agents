@@ -278,7 +278,7 @@ A message that an agent or the runner sends must never read as the owner's words
 2. `pr.link` linked it.
 3. The watch found an open pull request whose head is the branch of the place of the thread. This covers an agent that ran `gh pr create` in its shell. A child thread gets no pull request this way, because it shares the branch of its parent.
 
-Each link writes an entry `pr.link` to the log of the thread: `{ repository, number, url, title, by }`, with `by` of `tool` or `branch`. So the thread shows "Opened #421" at its place in the turn, and a reader of the log knows the pull requests of a thread.
+Each link writes an entry `pr.link` to the log of the thread: `{ repository, number, url, title, by }`, with `by` of `open`, `link` or `branch` (owner pick 4 of the build plan). So the thread shows "Opened #421" or "Linked #421" at its place in the turn, and a reader of the log knows the pull requests of a thread.
 
 **The watch.** One loop in the runner reads each linked pull request that is open, with `gh api graphql`. One query gives the state, the draft mark, the merge state, the review decision, the auto-merge request and the rollup of checks. The pace (section 6, item 4):
 

@@ -921,10 +921,11 @@ export const prLinkEventSchema = z.looseObject({
   url: z.string(),
   title: z.string(),
   /**
-   * How the thread got it: `tool` for a tool of the thread, `branch` for an
-   * open pull request whose head is the branch of the thread.
+   * How the thread got it: `open` when a tool of the thread opened it,
+   * `link` when a tool linked it, `branch` for an open pull request whose
+   * head is the branch of the thread.
    */
-  by: z.enum(["tool", "branch"]),
+  by: z.enum(["open", "link", "branch"]),
 })
 export type PrLinkEvent = z.infer<typeof prLinkEventSchema>
 

@@ -48,3 +48,4 @@ None.
 - More files: `chat/protocol/session.ts` (the type of `user.message`), `chat/protocol/version.ts` (`github`), `chat/client/threads/gaps.ts` (its `pullRequests` takes the wire type), the fixtures and their test. A test now checks that each valid fixture comes back from its parse equal to itself.
 - PR 500 of the other build merged first, as the plan asked.
 - Owner pick 2 of the build plan: `thread.create` gets an optional `title`, which the runner copies to `thread.start`. The tool `thread.start` sends it, so a crash cannot leave a child with no title.
+- Owner pick 4 of the build plan: `by` of `pr.link` is `open`, `link` or `branch`, not `tool` or `branch`. So the log tells a pull request that the thread opened from one that it only linked.
