@@ -56,6 +56,20 @@ export const childSteps: FakeFixture = {
     permissionMode: "acceptEdits",
   },
   state: "idle",
+  // The panel reads the pull request of the turn from the summary.
+  gaps: () => ({
+    pullRequests: [
+      {
+        number: 421,
+        title: "Compare the session expiry in ms",
+        state: "open",
+        checks: [],
+        fixer: null,
+        tries: 0,
+        triesLimit: null,
+      },
+    ],
+  }),
   lines: [
     message(
       "k1",

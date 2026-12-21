@@ -140,7 +140,7 @@ export function ChildCard({
         <Link
           to="/threads/$threadId"
           params={{ threadId: thread }}
-          className={buttonVariants({ variant: "outline", size: "xs" })}
+          className={cn(buttonVariants({ variant: "outline", size: "xs" }))}
         >
           Open
         </Link>
