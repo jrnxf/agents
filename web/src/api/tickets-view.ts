@@ -819,15 +819,6 @@ export function ticketsModel(data: TicketsData, nowMs: number): ListModel[] {
 }
 
 /**
- * The open ticket questions (app shape glossary): the blocker cards of the
- * approved lists, in the order of the Tickets screen. The Overview shows one
- * line for each.
- */
-export function ticketQuestions(data: TicketsData, nowMs: number): Question[] {
-  return ticketsModel(data, nowMs).flatMap((model) => model.questions)
-}
-
-/**
  * The tickets that leave a pending list when the owner unticks `out`: each
  * unticked ticket and each ticket that waits on it, directly or through
  * others. The service refuses an approval that keeps a ticket whose blocker

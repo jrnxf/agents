@@ -1,4 +1,4 @@
-// The pieces that the Overview and the Tickets screen share: the look of a card
+// The pieces that the Agents and the Tickets screens share: the look of a card
 // that is a link, the 6px dots, the ticket marks and the pull request mark.
 import {
   GitMergeConflict,
@@ -47,7 +47,7 @@ const dotClass: Record<DotKind, string> = {
 }
 
 /**
- * A 6px state dot. The state colors of the Overview show only here, on
+ * A 6px state dot. The state colors of the agent tiles show only here, on
  * the bars of a tile and on the count of failed runs. With a label it is an
  * image for a screen reader. With none, the text beside it says the state.
  */

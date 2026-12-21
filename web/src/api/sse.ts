@@ -427,6 +427,8 @@ export function useLiveRuns(
   onResync?: () => void,
   /** A thread write or a profile change: the host thread lists read again. */
   onThreadChange?: () => void,
+  /** False where the app reads no host: no stream opens. */
+  enabled = true,
 ): {
   runs: ApiLiveRun[]
   credentials: ApiCredentialPause[]
@@ -450,6 +452,7 @@ export function useLiveRuns(
   })
 
   React.useEffect(() => {
+    if (!enabled) return
     const isResync = snapshotWatch()
     return openStream({
       url: () => "/api/events",
@@ -491,7 +494,7 @@ export function useLiveRuns(
       },
       onConnection: setConnection,
     })
-  }, [client])
+  }, [client, enabled])
 
   return { runs, credentials, dispatchCredentials, connection }
 }

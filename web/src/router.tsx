@@ -25,7 +25,6 @@ import {
 import {
   agentQuery,
   agentsQuery,
-  findingCountsQuery,
   findingsQuery,
   threadFeedQuery,
   machineQuery,
@@ -43,33 +42,33 @@ import {
 } from "@/api/queries"
 import { offerOfRun } from "@/app/handoff-dialog-state"
 import {
-  OverviewSkeleton,
   KnownIssuesSkeleton,
-  MachineSkeleton,
   NewThreadSkeleton,
   RepositoryProfileSkeleton,
   RunSkeleton,
   RunsSkeleton,
   ScheduleSkeleton,
   TicketsScreenSkeleton,
-  UsageSkeleton,
 } from "@/app/skeletons"
 import { useOpenHandoffOnce } from "@/components/handoff-dialog"
 import { PageHeader, ScreenError } from "@/components/page"
 import { Shell } from "@/components/shell"
+// The Workspace (desktop shell issue 09): its screens, and the gate that
+// keeps the shell from reading the host API.
+import { hostLoader, hostScreen } from "@/components/workspace/parts"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
-import { shell } from "@/lib/shell"
+import { shell, readsHost } from "@/lib/shell"
 import {
   AgentScreen,
   AgentSkeleton,
   parseAgentTab,
   type AgentTab,
 } from "@/routes/agent"
+import { AgentsScreen, AgentsSkeleton } from "@/routes/agents"
 import { ApprovalPage } from "@/routes/approval"
 import { KnownIssuesScreen } from "@/routes/known-issues"
-import { MachineScreen } from "@/routes/machine"
+import { MachinesScreen, MachinesSkeleton } from "@/routes/machines"
 import { NewThreadScreen } from "@/routes/new-thread"
-import { OverviewScreen } from "@/routes/overview"
 import {
   ProtocolNewThreadPage,
   ProtocolNewThreadSkeleton,
@@ -82,7 +81,7 @@ import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
 import { SettingsScreen } from "@/routes/settings"
 import { TicketsScreen } from "@/routes/tickets"
-import { UsageScreen } from "@/routes/usage"
+import { UsageScreen, UsageSkeleton } from "@/routes/usage"
 
 const rootRoute = createRootRoute({ component: Outlet })
 
@@ -171,31 +170,28 @@ const newThreadRoute = createRoute({
   },
 })
 
-// The Agents screen (desktop shell spec 5.15). It shows the Overview of
-// today, which was Home at `/`, until the Workspace task builds the screen.
+// The Agents screen (desktop shell spec 5.13): the agents in their groups.
+// It reads the host API, so the shell shows "Pair a hub to see this."
 const overviewRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/agents",
-  loader: async () => {
+  loader: hostLoader(async () => {
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
       queryClient.ensureQueryData(scheduleQuery),
-      // The ticket questions come first on the page, so the page waits for
-      // them, and the sections under them do not move. A failed read shows
-      // in that section alone: its boundary catches the error of the query.
-      queryClient.prefetchQuery(ticketsQuery),
-      queryClient.ensureQueryData(findingCountsQuery),
     ])
+    // The cost of the week holds its place, so the page does not wait.
+    void queryClient.prefetchQuery(usageQuery)
     await Promise.all(
       agents.agents.map((agent) =>
         queryClient.ensureQueryData(recentQuery(agent.id)),
       ),
     )
-  },
-  pendingComponent: OverviewSkeleton,
+  }),
+  pendingComponent: AgentsSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Overview" />
+      <PageHeader title="Agents" />
       <ScreenError
         error={error}
         what="the agents"
@@ -203,7 +199,7 @@ const overviewRoute = createRoute({
       />
     </div>
   ),
-  component: OverviewScreen,
+  component: hostScreen("Agents", AgentsScreen),
 })
 
 const agentRoute = createRoute({
@@ -229,6 +225,7 @@ const agentRoute = createRoute({
     return { tab }
   },
   loader: async ({ params: { agentId }, location }) => {
+    if (!readsHost) return
     // The page waits for the agent and for the data of the open tab only.
     // The cards of the Settings tab show what the agent gives and hold the
     // place of the rest, so that tab waits for nothing more.
@@ -279,7 +276,7 @@ const agentRoute = createRoute({
       </div>
     )
   },
-  component: function AgentRoute() {
+  component: hostScreen("Agent", function AgentRoute() {
     const { agentId } = agentRoute.useParams()
     const { tab, key, file } = agentRoute.useSearch()
     const navigate = agentRoute.useNavigate()
@@ -308,7 +305,7 @@ const agentRoute = createRoute({
         }
       />
     )
-  },
+  }),
 })
 
 const runRoute = createRoute({
@@ -430,7 +427,7 @@ const threadRoute = createRoute({
 const usageRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/usage",
-  loader: () => queryClient.ensureQueryData(usageQuery),
+  loader: hostLoader(() => queryClient.ensureQueryData(usageQuery)),
   pendingComponent: UsageSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
@@ -438,7 +435,7 @@ const usageRoute = createRoute({
       <ScreenError error={error} what="the usage" missing="No usage found." />
     </div>
   ),
-  component: UsageScreen,
+  component: hostScreen("Usage", UsageScreen),
 })
 
 // T48 builds these three screens. Until then each one has its header and
@@ -446,14 +443,14 @@ const usageRoute = createRoute({
 const runsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/runs",
-  loader: async () => {
+  loader: hostLoader(async () => {
     await Promise.all([
       queryClient.ensureInfiniteQueryData(
         threadFeedQuery(feedQueryOf(readFeedDisplay(), "")),
       ),
       queryClient.ensureQueryData(agentsQuery),
     ])
-  },
+  }),
   pendingComponent: RunsSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
@@ -461,7 +458,7 @@ const runsRoute = createRoute({
       <ScreenError error={error} what="the runs" missing="No runs found." />
     </div>
   ),
-  component: RunsScreen,
+  component: hostScreen("Runs", RunsScreen),
 })
 
 // The Known issues screen (findings spec 5.8). The filters and the open
@@ -470,7 +467,7 @@ const knownIssuesRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/known-issues",
   validateSearch: parseFindingSearch,
-  loader: () => queryClient.ensureQueryData(findingsQuery),
+  loader: hostLoader(() => queryClient.ensureQueryData(findingsQuery)),
   pendingComponent: KnownIssuesSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
@@ -482,7 +479,7 @@ const knownIssuesRoute = createRoute({
       />
     </div>
   ),
-  component: function KnownIssuesRoute() {
+  component: hostScreen("Known issues", function KnownIssuesRoute() {
     const search = knownIssuesRoute.useSearch()
     const navigate = knownIssuesRoute.useNavigate()
     return (
@@ -492,7 +489,7 @@ const knownIssuesRoute = createRoute({
         onSearch={(next) => void navigate({ search: next, replace: true })}
       />
     )
-  },
+  }),
 })
 
 // The Tickets screen (app shape spec 5.2 item 6): the ticket graph that was
@@ -500,7 +497,7 @@ const knownIssuesRoute = createRoute({
 const ticketsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/tickets",
-  loader: () => queryClient.ensureQueryData(ticketsQuery),
+  loader: hostLoader(() => queryClient.ensureQueryData(ticketsQuery)),
   pendingComponent: TicketsScreenSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
@@ -512,17 +509,18 @@ const ticketsRoute = createRoute({
       />
     </div>
   ),
-  component: TicketsScreen,
+  component: hostScreen("Tickets", TicketsScreen),
 })
 
 const scheduleRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/schedule",
-  loader: () =>
+  loader: hostLoader(() =>
     Promise.all([
       queryClient.ensureQueryData(scheduleQuery),
       queryClient.ensureQueryData(remindersQuery),
     ]),
+  ),
   pendingComponent: ScheduleSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
@@ -534,19 +532,20 @@ const scheduleRoute = createRoute({
       />
     </div>
   ),
-  component: ScheduleScreen,
+  component: hostScreen("Schedule", ScheduleScreen),
 })
 
-// The Machines screen (spec 5.15). It shows the machine of the host until
-// the Workspace task builds the screen.
+// The Machines screen (desktop shell spec 5.13): This Mac in the shell, and
+// the host when the app reads the host API.
 const machineRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/machines",
-  loader: () => queryClient.ensureQueryData(machineQuery),
-  pendingComponent: MachineSkeleton,
+  loader: () =>
+    readsHost ? queryClient.ensureQueryData(machineQuery) : undefined,
+  pendingComponent: MachinesSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Machine" />
+      <PageHeader title="Machines" />
       <ScreenError
         error={error}
         what="the machine"
@@ -554,7 +553,7 @@ const machineRoute = createRoute({
       />
     </div>
   ),
-  component: MachineScreen,
+  component: MachinesScreen,
 })
 
 // The settings live in this browser, so the page has nothing to load.
@@ -570,7 +569,11 @@ const repositoryProfileRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/repositories/$owner/$name",
   loader: ({ params }) =>
-    queryClient.ensureQueryData(profileQuery(`${params.owner}/${params.name}`)),
+    readsHost
+      ? queryClient.ensureQueryData(
+          profileQuery(`${params.owner}/${params.name}`),
+        )
+      : undefined,
   pendingComponent: function RepositoryProfilePending() {
     const { owner, name } = repositoryProfileRoute.useParams()
     return <RepositoryProfileSkeleton repository={`${owner}/${name}`} />
@@ -588,10 +591,10 @@ const repositoryProfileRoute = createRoute({
       </div>
     )
   },
-  component: function RepositoryProfileRoute() {
+  component: hostScreen("Run profile", function RepositoryProfileRoute() {
     const { owner, name } = repositoryProfileRoute.useParams()
     return <RepositoryProfileScreen repository={`${owner}/${name}`} />
-  },
+  }),
 })
 
 const approveRoute = createRoute({
@@ -631,7 +634,8 @@ const machineMovedRoute = createRoute({
   beforeLoad: ({ location }) => movedTo("/machines", location),
 })
 
-// The Repositories screen: empty until the Workspace task builds it.
+// The Repositories screen (desktop shell spec 5.13). It reads nothing more
+// than the sidebar does, so it has no loader.
 const repositoriesRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/repositories",
