@@ -11,6 +11,7 @@ import {
   composerControls,
   modelPick,
   modePick,
+  openCardOf,
   optionCommand,
   outgoingLanded,
   removeCommand,
@@ -107,6 +108,15 @@ export function ThreadComposer({
     [threadId],
   )
   const field = React.useRef<HTMLTextAreaElement>(null)
+
+  // A question of the agent takes the place of the composer while it waits
+  // (spec 5.4). When it closes, the field comes back with the focus.
+  const question = openCardOf(log.entries)?.kind === "question"
+  const hadQuestion = React.useRef(question)
+  React.useEffect(() => {
+    if (hadQuestion.current && !question) field.current?.focus()
+    hadQuestion.current = question
+  }, [question])
 
   // The messages on their way, until the stream returns them.
   const [outgoing, setOutgoing] = React.useState<readonly Outgoing[]>([])
@@ -296,6 +306,7 @@ export function ThreadComposer({
   return (
     <div
       data-slot="thread-composer"
+      hidden={question}
       className="mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5"
     >
       {shown.map((message) => (

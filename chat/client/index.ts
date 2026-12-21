@@ -29,3 +29,7 @@ export * from "./threads"
 // controls, the picks and the commands of the composer of a thread.
 export * from "./composer"
 export * from "./providers"
+
+// The question card (thread screens issue 11): the answer of the owner on
+// the open card, and the line that a closed question leaves.
+export * from "./question-card"

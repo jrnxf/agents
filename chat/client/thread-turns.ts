@@ -6,7 +6,9 @@
 // stopped turn writes its end after the message of the next turn. No React
 // and no DOM, so `bun test` covers it.
 import {
+  replayQuestions,
   threadStartEventSchema,
+  type QuestionCard,
   type RateLimitSampleEvent,
   type SessionEvent,
   type ThreadPlace,
@@ -16,6 +18,7 @@ import {
 import { isApprovalEvent, isApprovalUpdateEvent, openCardOf } from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
 import { limitWindowName, resetClockTime } from "./owner-label"
+import { closedQuestionOf, type AnsweredQuestion } from "./question-card"
 import {
   activeMs,
   buildTurns,
@@ -58,8 +61,13 @@ export type ThreadLine = {
     | "denied"
     /** The turn ended before the owner answered a card. */
     | "unanswered"
+    /** The owner skipped a question of the agent. */
+    | "skipped"
   text: string
 }
+
+/** What a closed card leaves in its turn: a line, or an answered question. */
+export type ThreadAnswer = ThreadLine | AnsweredQuestion
 
 export type ThreadTurn = {
   /** The turn id of the runner. */
@@ -92,7 +100,7 @@ export type ThreadTurn = {
    * The line of each answered card of the turn, in the order of the cards
    * (spec 5.4). An open card has none: it shows as a card.
    */
-  answers: ThreadLine[]
+  answers: ThreadAnswer[]
 }
 
 export type ThreadTurnsInput = {
@@ -120,7 +128,8 @@ function clockTime(ms: number): string {
 
 /**
  * The waits of a turn for the owner: from each `approval` to the
- * `approval.update` that answers it. The runner holds the call while it
+ * `approval.update` that answers it, and from each `question` to its
+ * `question.update`. The runner holds the call while it
  * waits and writes no deferred result, so the run view has none of these.
  */
 function approvalWaits(entries: readonly ThreadEntry[]): Wait[] {
@@ -129,11 +138,14 @@ function approvalWaits(entries: readonly ThreadEntry[]): Wait[] {
   for (const { event, at } of entries) {
     const id = field(event, "id")
     if (typeof id !== "string" || at === null) continue
-    if (event.type === "approval") {
+    if (event.type === "approval" || event.type === "question") {
       const wait = { from: at, to: null }
       open.set(id, wait)
       waits.push(wait)
-    } else if (event.type === "approval.update") {
+    } else if (
+      event.type === "approval.update" ||
+      event.type === "question.update"
+    ) {
       const wait = open.get(id)
       if (wait !== undefined && field(event, "state") !== "pending") {
         wait.to = at
@@ -298,12 +310,24 @@ function approvalStates(all: readonly ThreadEntry[]): Map<string, string> {
   return updates
 }
 
-/** The line of each answered approval of a turn. */
+/** The line of each answered approval and closed question of a turn. */
 function answerLines(
   turn: readonly ThreadEntry[],
   updates: ReadonlyMap<string, string>,
-): ThreadLine[] {
-  return turn.flatMap(({ event }): ThreadLine[] => {
+  questions: ReadonlyMap<string, QuestionCard>,
+  /** The ids of the questions that an earlier turn showed. */
+  shown: Set<string>,
+): ThreadAnswer[] {
+  return turn.flatMap(({ event }): ThreadAnswer[] => {
+    if (event.type === "question") {
+      const id = field(event, "id")
+      const card = typeof id === "string" ? questions.get(id) : undefined
+      // Only the first entry of an id: a repeat of it opens nothing.
+      if (card === undefined || shown.has(card.event.id)) return []
+      shown.add(card.event.id)
+      const closed = closedQuestionOf(card)
+      return closed === null ? [] : [closed]
+    }
     if (!isApprovalEvent(event)) return []
     const tool = `\`${event.toolName}\``
     switch (updates.get(event.id)) {
@@ -359,6 +383,14 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
   // The folder of the place, so a step shows a path from the repository.
   const placeFolder = threadStartOf(log.entries)?.place.folder ?? null
   const updates = approvalStates(log.entries)
+  // The update of a question can come with no turn too.
+  const questions = new Map(
+    replayQuestions(log.entries.map((e) => e.event)).map((card) => [
+      card.event.id,
+      card,
+    ]),
+  )
+  const shownQuestions = new Set<string>()
   return [...byTurn(log.entries)].map(([id, entries]): ThreadTurn => {
     const view = log.turns.get(id)
     const running = working && !isEnded(entries)
@@ -419,7 +451,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           : null,
       answer: answerStep === null ? null : splitAnswer(answerStep.text),
       lines,
-      answers: answerLines(entries, updates),
+      answers: answerLines(entries, updates, questions, shownQuestions),
     }
   })
 }
@@ -492,7 +524,7 @@ export function threadStatus(
   // The same open card as the owner label and the cards (spec 5.4).
   const card = openCardOf(log.entries)
   if (card !== null) {
-    return card.toolName === QUESTION_TOOL
+    return card.kind === "question" || card.toolName === QUESTION_TOOL
       ? { kind: "question" }
       : { kind: "approval" }
   }

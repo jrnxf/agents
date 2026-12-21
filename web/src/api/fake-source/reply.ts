@@ -13,7 +13,7 @@ const tokens = {
 }
 
 /** The next step number: step numbers never repeat in a thread. */
-function nextStep(thread: FakeThread): number {
+export function nextStep(thread: FakeThread): number {
   let last = 0
   for (const { event } of thread.entries) {
     const step = (event as { step?: unknown }).step

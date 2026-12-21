@@ -17,6 +17,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 
 import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
+import { answerQuestion, cancelQuestions, questionViews } from "./question"
 import { playReply, resultEvent, runningTurn, stopReply } from "./reply"
 
 import type { FakeStore, FakeThread, ThreadFrame } from "./store"
@@ -194,6 +195,7 @@ function cancelTurn(store: FakeStore, thread: FakeThread, turn: string) {
     { turn },
   )
   return () => {
+    cancelQuestions(store, thread)
     for (const [id, state] of approvals(thread)) {
       if (state === "open") {
         store.append(
@@ -211,7 +213,7 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
   const turn = runningTurn(thread)
   const decision = decide(
     thread.kept,
-    { turn, approvals: approvals(thread) },
+    { turn, approvals: approvals(thread), questions: questionViews(thread) },
     command,
   )
   if (decision !== null && decision.kind !== "new") return decision.receipt
@@ -326,10 +328,15 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       })
       return accepted(command, entry.seq)
     }
+    case "question.answer": {
+      const entry = answerQuestion(store, thread, command, () =>
+        drain(store, thread),
+      )
+      return accepted(command, entry.seq)
+    }
     case "thread.create":
     case "turn.retry":
     case "thread.delete":
-    case "question.answer":
       return notYet(command)
   }
 }

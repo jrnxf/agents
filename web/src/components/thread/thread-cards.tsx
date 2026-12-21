@@ -1,22 +1,24 @@
-// The cards of a thread (thread screens spec 5.4, issue 03): the approval
-// card and the question card, at the end of the conversation, answered in
-// place. The approval card reads the open card of `chat/client`, the same
+// The cards of a thread (thread screens spec 5.4, issues 03 and 11): the
+// approval card at the end of the conversation, and the question card in
+// place of the composer, each answered in place. The approval card reads the open card of `chat/client`, the same
 // view model as the owner label and the state pill. A click sends
 // `approval.answer`. The buttons stay pending until `approval.update`
 // comes: then the open card closes, and the turn shows the answer line.
-import { openCardOf, type OpenApprovalCard } from "@jrnxf/agents/chat/client"
 import {
-  CircleHelpIcon,
+  openCardOf,
+  type OpenApprovalCard,
+  type OpenQuestionCard,
+} from "@jrnxf/agents/chat/client"
+import {
   GitPullRequestIcon,
   MessageSquarePlusIcon,
-  SendIcon,
   ShieldIcon,
 } from "lucide-react"
 import * as React from "react"
 
+import { QuestionCardView, type QuestionAnswer } from "./question-card"
 import { useThreadViewLog } from "./thread-log-context"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
@@ -293,97 +295,6 @@ export function ApprovalCardView({
   )
 }
 
-/**
- * The question card (round 12: "Question", with "Run it now" and "Wait for
- * tonight"). The wire has no question event yet (protocol question 7.6,
- * the drivers spec), so no stream fills it: it is a part that takes props.
- */
-export function QuestionCard({
-  question,
-  choices,
-  onAnswer,
-  pending = null,
-  error = null,
-}: {
-  question: string
-  /** The choices that the agent gave, in their order. */
-  choices: readonly string[]
-  /** The answer of the owner: a choice, or text of the owner's own. */
-  onAnswer: (answer: string) => void
-  /** The answer on its way, or null. */
-  pending?: string | null
-  error?: string | null
-}) {
-  const [own, setOwn] = React.useState("")
-  const id = React.useId()
-  const busy = pending !== null
-  const text = own.trim()
-  return (
-    <CardFrame data-slot="question-card" aria-busy={busy} aria-label="Question">
-      <CardHead>
-        <CircleHelpIcon aria-hidden />
-        Question
-      </CardHead>
-      <CardText>{question}</CardText>
-      {choices.length > 0 && (
-        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          {choices.map((choice) => (
-            <Button
-              key={choice}
-              size="xs"
-              variant="outline"
-              disabled={busy}
-              onClick={() => onAnswer(choice)}
-            >
-              {pending === choice && (
-                <Spinner aria-label="Sending" className="size-3.5" />
-              )}
-              {choice}
-            </Button>
-          ))}
-        </div>
-      )}
-      <form
-        className="mt-1 flex items-center gap-1.5"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (text !== "") onAnswer(text)
-        }}
-      >
-        <label htmlFor={id} className="sr-only">
-          Your own answer
-        </label>
-        <Input
-          id={id}
-          value={own}
-          disabled={busy}
-          onChange={(event) => setOwn(event.target.value)}
-          placeholder="Or write your own answer"
-          className="h-6"
-        />
-        <Button
-          type="submit"
-          size="icon-xs"
-          variant="outline"
-          aria-label="Send your answer"
-          disabled={busy || text === ""}
-        >
-          {pending === text ? (
-            <Spinner aria-label="Sending" />
-          ) : (
-            <SendIcon aria-hidden />
-          )}
-        </Button>
-      </form>
-      {error !== null && (
-        <p role="alert" className="text-xs leading-5 text-destructive">
-          {error}
-        </p>
-      )}
-    </CardFrame>
-  )
-}
-
 /** The place of a card: the column of the conversation, above the composer. */
 function CardsColumn({ children }: { children: React.ReactNode }) {
   return (
@@ -394,8 +305,23 @@ function CardsColumn({ children }: { children: React.ReactNode }) {
 }
 
 /**
- * The cards slot of the thread view: the open approval of the thread,
- * answered in place through the commands of its source.
+ * The place of a question card: the place of the composer, which hides
+ * while the question waits.
+ */
+function QuestionColumn({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      data-slot="thread-cards"
+      className="mx-auto w-full max-w-[580px] shrink-0 px-5 pt-1 pb-4.5"
+    >
+      {children}
+    </div>
+  )
+}
+
+/**
+ * The cards slot of the thread view: the open approval or question of the
+ * thread, answered in place through the commands of its source.
  */
 export function ThreadCards({
   client,
@@ -411,6 +337,21 @@ export function ThreadCards({
     [entries],
   )
   if (card === null) return null
+  if (card.kind === "question") {
+    // A question that a source built by hand has no questions to show.
+    if (card.questions === undefined) return null
+    return (
+      <QuestionColumn>
+        {/* A new question starts with no answer on its way. */}
+        <OpenQuestion
+          key={card.id}
+          card={card}
+          client={client}
+          threadId={threadId}
+        />
+      </QuestionColumn>
+    )
+  }
   return (
     <CardsColumn>
       {/* A new card starts with no answer on its way and no note. */}
@@ -467,6 +408,59 @@ function OpenApproval({
   return (
     <ApprovalCardView
       card={card}
+      onAnswer={answer}
+      pending={pending}
+      error={error}
+    />
+  )
+}
+
+/** The reason of a failed command, for the owner. */
+function failure(cause: unknown, fallback: string): string {
+  return cause instanceof Error && cause.message !== ""
+    ? cause.message
+    : fallback
+}
+
+function OpenQuestion({
+  card,
+  client,
+  threadId,
+}: {
+  card: OpenQuestionCard
+  client: ProtocolClient
+  threadId: string
+}) {
+  const [pending, setPending] = React.useState<"answer" | "skip" | null>(null)
+  const [error, setError] = React.useState<string | null>(null)
+  const answer = (value: QuestionAnswer) => {
+    setPending(value === "skip" ? "skip" : "answer")
+    setError(null)
+    client
+      .command({
+        id: crypto.randomUUID(),
+        thread: threadId,
+        type: "question.answer",
+        question: card.id,
+        answer: value,
+      })
+      .then((receipt) => {
+        // An accepted answer stays pending until `question.update` closes
+        // the card. A refused one did not count.
+        if (receipt.state === "refused") {
+          setPending(null)
+          setError(receipt.reason.message)
+        }
+      })
+      .catch((cause: unknown) => {
+        setPending(null)
+        setError(failure(cause, "The answer did not reach the thread."))
+      })
+  }
+  return (
+    <QuestionCardView
+      card={card}
+      questions={card.questions ?? []}
       onAnswer={answer}
       pending={pending}
       error={error}
