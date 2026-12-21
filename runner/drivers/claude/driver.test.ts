@@ -1,3 +1,9 @@
+import {
+  query as sdkQuery,
+  type SDKMessage,
+  type SDKUserMessage,
+  type SpawnOptions,
+} from "@anthropic-ai/claude-agent-sdk"
 // The door of the list alone: the client index holds browser code, and the
 // runner has no DOM types.
 import {
@@ -14,6 +20,9 @@ import {
   type AttachmentRef,
 } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import { driverContract, recordingSink, type DriverScenario } from "../contract"
 import { claudeModels, claudeModes } from "./choices"
@@ -25,8 +34,6 @@ import {
   type ClaudeThreadOptions,
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
-
-import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 
 import type {
   ApprovalReply,
@@ -664,3 +671,73 @@ test("the provider list of the app holds the modes, the models and the default o
   ).toEqual(claudeModels.filter((model) => model.value !== ""))
   expect(claudeModels[0]).toEqual({ value: "", label: modelLabelOf("") })
 })
+
+// The tool server of the runner (tools for threads spec, section 5.4).
+describe("the Claude driver with the thread tools", () => {
+  // Bug: the SDK puts the MCP servers with their headers on the command line
+  // by default (`mcpServersDelivery: "argv"`), where each user of the Mac
+  // reads the token with `ps`. The real SDK builds the command line here;
+  // only the process it starts is a stand-in that keeps its stdin.
+  test("the token of a thread is on the command line of Claude Code", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "driver-tools-"))
+    const stdin = join(folder, "stdin")
+    const token = "tok_FIXTURE_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    const seen: SpawnOptions[] = []
+    try {
+      const record = recordingSink()
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: folder,
+        options: () => ({}),
+        records: join(folder, "shells"),
+        stopGraceMs: 20,
+        exitGraceMs: 20,
+        threadTools: {
+          urls: {
+            thread: "http://127.0.0.1:9/mcp/thread",
+            pr: "http://127.0.0.1:9/mcp/pr",
+          },
+          token,
+        },
+        query: (params) => {
+          const spawnReal = params.options?.spawnClaudeCodeProcess
+          if (spawnReal === undefined) throw new Error("No spawn option.")
+          return sdkQuery({
+            ...params,
+            options: {
+              ...params.options,
+              spawnClaudeCodeProcess(options) {
+                seen.push(options)
+                return spawnReal({
+                  ...options,
+                  command: "/bin/sh",
+                  args: ["-c", 'cat > "$0"', stdin],
+                })
+              },
+            },
+          })
+        },
+      })
+      await driver.start("turn-1", { id: "d1", text: "List the threads." })
+      const deadline = Date.now() + 5_000
+      while (!readIfAny(stdin).includes('"subtype":"initialize"')) {
+        if (Date.now() > deadline) throw new Error("No initialize on stdin.")
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      await driver.stop("turn-1")
+
+      const [spawned] = seen
+      expect(spawned).toBeDefined()
+      expect(spawned?.args.join(" ")).not.toContain(token)
+      expect(JSON.stringify(spawned?.env)).not.toContain(token)
+      // The token reached Claude Code: over stdin, in the initialize request.
+      expect(readIfAny(stdin)).toContain(`Bearer ${token}`)
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+})
+
+function readIfAny(file: string): string {
+  return existsSync(file) ? readFileSync(file, "utf8") : ""
+}

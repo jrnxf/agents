@@ -37,7 +37,13 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
-import { createScrubber, findLeaks, type PathRule } from "./scrub"
+import { claudeModes } from "../runner/drivers/claude/choices"
+import { makeTokenRegistry } from "../runner/mcp/registry"
+import { startToolServer } from "../runner/mcp/server"
+import { threadTools, toolInstructions } from "../runner/tools"
+import { createScrubber, findLeaks, inventedUuid, type PathRule } from "./scrub"
+
+import type { ThreadSummary } from "@jrnxf/agents/chat/protocol"
 
 const model = "claude-haiku-5-5"
 const fixtureDir = join(import.meta.dir, "..", "tests", "fixtures", "sdk")
@@ -200,8 +206,12 @@ type Stream = { name: string; messages: SDKMessage[] }
 
 // Streams of one recording share one scrubber, so the ids of a defer and of
 // its resume stay linked.
-function write(streams: Stream[], folder = cwd): void {
-  const scrub = createScrubber({ paths: pathRules(folder) })
+function write(
+  streams: Stream[],
+  folder = cwd,
+  tokens: readonly string[] = [],
+): void {
+  const scrub = createScrubber({ paths: pathRules(folder), tokens })
   for (const stream of streams) {
     if (rawDir) {
       mkdirSync(rawDir, { recursive: true })
@@ -212,7 +222,7 @@ function write(streams: Stream[], folder = cwd): void {
     }
     const lines = stream.messages.map((m) => JSON.stringify(scrub(m)))
     const body = lines.join("\n") + "\n"
-    const leaks = findLeaks(body)
+    const leaks = findLeaks(body, undefined, tokens)
     if (leaks.length > 0) {
       throw new Error(`${stream.name}: leaks after scrub:\n${leaks.join("\n")}`)
     }
@@ -395,6 +405,77 @@ async function recordStructuredOutput(): Promise<void> {
   write([{ name: "structured-output", messages }])
 }
 
+/** An invented thread of the stand-in runner of `thread-list`. */
+function threadSummary(
+  id: string,
+  title: string,
+  parent?: string,
+): ThreadSummary {
+  return {
+    id,
+    runner: "runner-1",
+    title,
+    state: "idle",
+    needsYou: false,
+    place: { folder: "/home/user/agent" },
+    provider: "claude",
+    model,
+    ...(parent === undefined ? {} : { parent }),
+    firstAt: 1_767_225_600_000,
+    lastAt: 1_767_229_200_000,
+    seq: 12,
+    archived: false,
+  }
+}
+
+// 7. A thread tool of the runner: the tool server of `runner/mcp/` with the
+// bearer token of one thread, in the MCP config that the Claude driver gives
+// (tools for threads spec, section 5.4). The runner is a stand-in with two
+// invented threads.
+async function recordThreadList(): Promise<void> {
+  const caller = inventedUuid(101)
+  const threads = [
+    threadSummary(caller, "Plan the release"),
+    threadSummary(inventedUuid(102), "Fix the login bug", caller),
+  ]
+  const registry = makeTokenRegistry()
+  const server = startToolServer({
+    registry,
+    tools: threadTools,
+    instructions: toolInstructions,
+    log: () => {},
+  })
+  let live = true
+  server.bind({
+    threads: () => threads,
+    state: () => null,
+    log: () => null,
+    caller: (thread) =>
+      live
+        ? { thread, turn: "turn-1", mode: "default", modes: claudeModes }
+        : null,
+  })
+  const access = server.access(caller)
+  const headers = { Authorization: `Bearer ${access.token}` }
+  try {
+    const messages = await run(
+      'Call the tool mcp__thread__list with the scope "all". Then reply with the title of each thread, one per line.',
+      options({
+        mcpServers: {
+          thread: { type: "http", url: access.urls.thread, headers },
+          pr: { type: "http", url: access.urls.pr, headers },
+        },
+        mcpServersDelivery: "initialize",
+        allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+      }),
+    )
+    write([{ name: "thread-list", messages }], cwd, [access.token])
+  } finally {
+    live = false
+    await server.stop()
+  }
+}
+
 const all: Record<string, () => Promise<void>> = {
   text: recordText,
   thinking: recordThinking,
@@ -423,6 +504,7 @@ const all: Record<string, () => Promise<void>> = {
   "error-max-turns": recordMaxTurns,
   "mirror-error": recordMirrorError,
   "structured-output": recordStructuredOutput,
+  "thread-list": recordThreadList,
 }
 
 // The streams of one recording share the part of the name before the dot.

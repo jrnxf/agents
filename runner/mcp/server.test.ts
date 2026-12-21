@@ -1,0 +1,315 @@
+// The tool server on a real runner core with the fake driver (tools for
+// threads spec, sections 5.2 to 5.4). Each test speaks HTTP to the server,
+// as Claude Code does, and waits on a state, not on time.
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { z } from "zod"
+
+import { startRunner, type Runner } from "../core/core"
+import {
+  makeFakeDriver,
+  stoppedResult,
+  type FakeDriver,
+  type FakeTurn,
+} from "../drivers/fake"
+import { threadTools } from "../tools"
+import { defineTool, ok } from "../tools/tool"
+import { makeTokenRegistry, type TokenRegistry } from "./registry"
+import { startToolServer, type ToolServer } from "./server"
+
+import type { Command } from "@jrnxf/agents/chat/protocol"
+
+import type { ProcessTable } from "../thread/process"
+
+type Setup = {
+  runner: Runner
+  server: ToolServer
+  registry: TokenRegistry
+  /** Each line that the server logged. */
+  logs: string[]
+  /** The token of each thread, from its driver. */
+  tokens: Map<string, string>
+  drivers: Map<string, FakeDriver>
+  /** The thread of each call that `poke` ran. */
+  poked: string[]
+}
+
+/** A turn that stands still until a release. */
+const holdTurn = (): FakeTurn => ({
+  steps: [{ kind: "hold" }],
+  result: { ...stoppedResult, status: "success", subtype: "success" },
+})
+
+const processes: ProcessTable = {
+  startedAt: async () => null,
+  bootedAt: async () => 0,
+  end: async () => {},
+}
+
+const cleanups: (() => Promise<void>)[] = []
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).toReversed()) await cleanup()
+})
+
+function setup(): Setup {
+  const folder = mkdtempSync(join(tmpdir(), "tool-server-"))
+  const logs: string[] = []
+  const tokens = new Map<string, string>()
+  const drivers = new Map<string, FakeDriver>()
+  const poked: string[] = []
+  // A test tool that changes something, and one that throws.
+  const poke = defineTool({
+    name: "poke",
+    description: "Changes something.",
+    input: z.object({}),
+    changes: true,
+    async handler(_input, { caller }) {
+      poked.push(caller.thread)
+      return ok({ poked: true })
+    },
+  })
+  const boom = defineTool({
+    name: "boom",
+    description: "Fails.",
+    input: z.object({}),
+    changes: false,
+    async handler() {
+      throw new Error("The tool broke.")
+    },
+  })
+  // The wiring of `runner/main.ts`.
+  const registry = makeTokenRegistry()
+  const server = startToolServer({
+    registry,
+    tools: { thread: [...threadTools.thread, poke, boom], pr: [] },
+    log: (line) => logs.push(line),
+  })
+  const runner = startRunner({
+    folder,
+    processes,
+    keepAwake: { setTurns() {}, stop() {} },
+    onDeleted: (thread) => registry.revoke(thread),
+    makeDriver({ thread, sink }) {
+      tokens.set(thread, server.access(thread).token)
+      const fake = makeFakeDriver({ sink, script: holdTurn })
+      drivers.set(thread, fake)
+      return fake
+    },
+  })
+  server.bind(runner)
+  cleanups.push(async () => {
+    await server.stop()
+    await runner.stop()
+    rmSync(folder, { recursive: true, force: true })
+  })
+  return { runner, server, registry, logs, tokens, drivers, poked }
+}
+
+/** Makes a thread whose first turn stands still, and gives its token. */
+async function threadIn(s: Setup, permissionMode: string) {
+  const thread = crypto.randomUUID()
+  const command: Command = {
+    id: crypto.randomUUID(),
+    thread,
+    type: "thread.create",
+    runner: "mac-1",
+    place: {},
+    provider: "fake",
+    model: "m",
+    permissionMode,
+    message: { id: crypto.randomUUID(), text: "Go." },
+  }
+  const receipt = await s.runner.command(command)
+  expect(receipt.state).toBe("accepted")
+  const driver = s.drivers.get(thread)
+  const token = s.tokens.get(thread)
+  if (driver === undefined || token === undefined) {
+    throw new Error("The core made no driver.")
+  }
+  await driver.held()
+  return { thread, token, driver }
+}
+
+async function waitFor(check: () => boolean, what: string) {
+  const deadline = Date.now() + 3_000
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`Timed out: ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+}
+
+/** One `tools/call`, as Claude Code sends it. */
+function call(
+  s: Setup,
+  token: string,
+  name: string,
+  headers: Record<string, string> = {},
+  path = "/mcp/thread",
+) {
+  return fetch(`${s.server.url}${path}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`,
+      ...headers,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: {} },
+    }),
+  })
+}
+
+type CallResult = {
+  result?: { isError?: boolean; content: { type: string; text: string }[] }
+}
+
+async function resultOf(response: Response) {
+  expect(response.status).toBe(200)
+  const body = (await response.json()) as CallResult
+  if (body.result === undefined) throw new Error("No result.")
+  return body.result
+}
+
+/** A request with a Host header of its own, which `fetch` does not send. */
+async function rawPost(s: Setup, host: string, token: string) {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })
+  const lines = [
+    "POST /mcp/thread HTTP/1.1",
+    `Host: ${host}`,
+    "Content-Type: application/json",
+    "Accept: application/json, text/event-stream",
+    `Authorization: Bearer ${token}`,
+    `Content-Length: ${Buffer.byteLength(body)}`,
+    "Connection: close",
+    "",
+    body,
+  ]
+  let text = ""
+  const { promise, resolve } = Promise.withResolvers<string>()
+  await Bun.connect({
+    hostname: "127.0.0.1",
+    port: s.server.port,
+    socket: {
+      open(socket) {
+        socket.write(lines.join("\r\n"))
+      },
+      data(_socket, data) {
+        text += data.toString()
+      },
+      close() {
+        resolve(text)
+      },
+    },
+  })
+  const answer = await promise
+  return Number(/^HTTP\/1\.1 (\d+)/.exec(answer)?.[1])
+}
+
+describe("the tool server", () => {
+  // Bug: the gate checks only the token, so a background shell that
+  // outlives its turn (or a leaked token) acts as the thread between turns.
+  test("a call with a token after its turn ends still acts as the thread", async () => {
+    const s = setup()
+    const { thread, token, driver } = await threadIn(s, "default")
+    const during = await resultOf(await call(s, token, "list"))
+    expect(during.isError).toBeUndefined()
+
+    driver.release()
+    await waitFor(() => s.runner.caller(thread) === null, "the turn ends")
+    const after = await call(s, token, "list")
+    expect(after.status).toBe(401)
+    expect(await after.text()).toContain("This thread has no turn that runs.")
+  })
+
+  // Bug: a web page on the Mac posts to 127.0.0.1 (or rebinds a name of its
+  // own to it) and reaches a tool. Both checks come before the token.
+  test("a request from a browser page reaches a tool", async () => {
+    const s = setup()
+    const { thread, token } = await threadIn(s, "dontAsk")
+    const origin = await call(s, token, "poke", {
+      origin: "http://example.com",
+    })
+    expect(origin.status).toBe(403)
+    expect(await rawPost(s, "example.com", token)).toBe(403)
+    expect(await rawPost(s, `localhost:${s.server.port}`, token)).toBe(403)
+    expect(s.poked).toEqual([])
+
+    // The same call with no Origin runs.
+    const plain = await resultOf(await call(s, token, "poke"))
+    expect(plain.isError).toBeUndefined()
+    expect(s.poked).toEqual([thread])
+  })
+
+  // Bug: the rule names `plan` by its string, or ranks by the wrong end, so
+  // the narrowest mode of a driver runs a tool that changes something.
+  test("a thread in plan mode can call a tool that changes something", async () => {
+    const s = setup()
+    const planned = await threadIn(s, "plan")
+    const refused = await resultOf(await call(s, planned.token, "poke"))
+    expect(refused.isError).toBe(true)
+    expect(refused.content[0]?.text).toContain('the mode "plan"')
+    // A tool that changes nothing runs in plan mode.
+    const read = await resultOf(await call(s, planned.token, "list"))
+    expect(read.isError).toBeUndefined()
+
+    // The next rank up runs it.
+    const wider = await threadIn(s, "dontAsk")
+    const ran = await resultOf(await call(s, wider.token, "poke"))
+    expect(ran.isError).toBeUndefined()
+    expect(s.poked).toEqual([wider.thread])
+  })
+
+  // Bug: a delete keeps the hash in the registry, so the token of a gone
+  // thread resolves, and a new thread that reuses nothing still fails open.
+  test("a token of a deleted thread still resolves", async () => {
+    const s = setup()
+    const { thread, token, driver } = await threadIn(s, "default")
+    expect(s.registry.resolve(token)).toBe(thread)
+    driver.release()
+    await waitFor(() => s.runner.caller(thread) === null, "the turn ends")
+
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread,
+      type: "thread.delete",
+    })
+    expect(receipt.state).toBe("accepted")
+    expect(s.registry.resolve(token)).toBeNull()
+  })
+
+  // Bug: a refusal or a failure logs the request or its headers, so the
+  // token lands in the runner log file, which outlives the token.
+  test("the thread token shows in the runner log", async () => {
+    const s = setup()
+    const { thread, token, driver } = await threadIn(s, "plan")
+    const answers: Response[] = [
+      await call(s, token, "list", { origin: "http://example.com" }),
+      await call(s, `${token}x`, "list"),
+      await call(s, token, "list", {}, `/mcp/${token}`),
+      await call(s, token, "boom"),
+      await call(s, token, "poke"),
+      await call(s, token, "no-such-tool"),
+    ]
+    expect(await rawPost(s, `${token}.example.com`, token)).toBe(403)
+    driver.release()
+    await waitFor(() => s.runner.caller(thread) === null, "the turn ends")
+    answers.push(await call(s, token, "list"))
+
+    const bodies = await Promise.all(answers.map((one) => one.text()))
+    expect(answers.map((one) => one.status)).toEqual([
+      403, 401, 404, 200, 200, 200, 401,
+    ])
+    // Each refusal and the failed tool left a line.
+    expect(s.logs.length).toBeGreaterThanOrEqual(6)
+    for (const text of [...s.logs, ...bodies]) {
+      expect(text).not.toContain(token)
+    }
+  })
+})

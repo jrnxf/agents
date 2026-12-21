@@ -73,6 +73,7 @@ import type {
   DriverSink,
   Driver,
   QuestionAnswer,
+  ToolServerAccess,
 } from "../../queue/types"
 
 /** The options of a thread that reach each query. */
@@ -123,6 +124,12 @@ export type ClaudeDriverOptions = {
    * a folder in its data folder.
    */
   records?: string
+  /**
+   * The tool server of the runner, with the token of this thread (tools for
+   * threads spec, section 5.4). Each query gives it to Claude Code over
+   * stdin, never on the command line.
+   */
+  threadTools?: ToolServerAccess
 }
 
 type Turn = {
@@ -466,6 +473,15 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
   function queryOptions(turn: Turn, resume: string | null): Options {
     const thread = config.options()
+    // The tool server (tools for threads spec, section 5.4). `initialize`
+    // sends the servers with their header over stdin: the default `argv`
+    // puts the token on the command line, where each user of the Mac reads
+    // it. The timeout of 65m is above the longest `thread.wait` of 60m.
+    // `allowedTools` pre-approves the tools: the server itself refuses a
+    // tool that changes something in the narrowest mode.
+    const tools = config.threadTools
+    const headers = { Authorization: `Bearer ${tools?.token ?? ""}` }
+    const timeout = 3_900_000
     return {
       cwd: config.cwd,
       // The settings of the owner, as Claude Code in the same folder loads
@@ -492,6 +508,21 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       ...(config.pathToClaudeCodeExecutable === undefined
         ? {}
         : { pathToClaudeCodeExecutable: config.pathToClaudeCodeExecutable }),
+      ...(tools === undefined
+        ? {}
+        : {
+            mcpServers: {
+              thread: {
+                type: "http",
+                url: tools.urls.thread,
+                headers,
+                timeout,
+              },
+              pr: { type: "http", url: tools.urls.pr, headers, timeout },
+            },
+            mcpServersDelivery: "initialize",
+            allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+          }),
     }
   }
 

@@ -19,6 +19,7 @@ import { makeThreadList, type ListFollow } from "./list"
 // turns run after each change.
 import type {
   Command,
+  Entry,
   LogCursor,
   Receipt,
   ThreadPlace,
@@ -26,7 +27,8 @@ import type {
   ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 
-import type { Driver } from "../queue/types"
+import type { Driver, DriverModes } from "../queue/types"
+import type { Caller } from "../tools/tool"
 
 export type RunnerOptions = {
   /** The data folder of the store (runner spec 5.2). */
@@ -44,6 +46,11 @@ export type RunnerOptions = {
   resumeCutTurn?: (place: ThreadPlace) => boolean
   /** The clock of the store, in ms. */
   now?: () => number
+  /**
+   * The store removed a thread (`thread.delete`). The tool server stops the
+   * token of the thread here (tools for threads spec, section 5.3).
+   */
+  onDeleted?: (thread: string) => void
 }
 
 export type Runner = {
@@ -61,6 +68,15 @@ export type Runner = {
   threads(): ThreadSummary[]
   /** The summaries after a cursor of the list, then each change. */
   followThreads(cursor: string | null): ListFollow
+  /** The whole log of a thread, archived ones too, or null. */
+  log(thread: string): Entry[] | null
+  /**
+   * What the tool server knows of a thread whose turn runs (tools for
+   * threads spec, section 5.3). Null when the thread has no turn that runs,
+   * also between turns and after its host stopped. A turn runs from its
+   * start to its result, also while it waits for an approval.
+   */
+  caller(thread: string): Caller | null
   /**
    * Stops each thread host in parallel, then the keep-awake and the store.
    * It writes no result: a cut turn resumes at the next start (spec 5.5).
@@ -101,6 +117,8 @@ export function startRunner(options: RunnerOptions): Runner {
    * the next start of the runner.
    */
   const hosts = new Map<string, ThreadHost>()
+  /** The modes of the driver of each thread, with their rank. */
+  const modes = new Map<string, DriverModes>()
   const id = store.runnerId()
   const list = makeThreadList()
   let stopped = false
@@ -157,7 +175,11 @@ export function startRunner(options: RunnerOptions): Runner {
     const host = makeThreadHost({
       store,
       thread,
-      makeDriver: (input) => options.makeDriver({ ...input, records }),
+      makeDriver(input) {
+        const driver = options.makeDriver({ ...input, records })
+        modes.set(thread, driver.modes)
+        return driver
+      },
       processes,
       onChange() {
         countTurns()
@@ -227,6 +249,8 @@ export function startRunner(options: RunnerOptions): Runner {
       const receipt = await host.command(command)
       if (command.type === "thread.delete" && receipt.state === "accepted") {
         hosts.delete(thread)
+        modes.delete(thread)
+        options.onDeleted?.(thread)
         countTurns()
         show(thread)
       }
@@ -266,6 +290,26 @@ export function startRunner(options: RunnerOptions): Runner {
       const host = hosts.get(thread)
       if (host === undefined) return null
       return follow({ store, host, cursor })
+    },
+    log(thread) {
+      if (stopped) return null
+      return store.log(thread)?.entries ?? null
+    },
+    caller(thread) {
+      if (stopped) return null
+      const host = hosts.get(thread)
+      if (host === undefined || host.closed || host.deleting) return null
+      const turn = host.turn()
+      if (turn === null) return null
+      const mode = host
+        .state()
+        .options.find((option) => option.id === "permissionMode")?.value
+      return {
+        thread,
+        turn,
+        mode: mode ?? "",
+        modes: modes.get(thread) ?? null,
+      }
     },
     stop() {
       stopping ??= (async () => {

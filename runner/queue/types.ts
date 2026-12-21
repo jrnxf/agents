@@ -151,6 +151,24 @@ export type DriverChoice = { value: string; label: string }
 export type DriverModes = {
   modes: readonly DriverChoice[]
   default: string
+  /**
+   * The rank of each mode by its value, from 0 for the narrowest (tools for
+   * threads spec, rule 5). A mode that has no rank here counts as the
+   * widest. The rank is not a key of a choice in `modes`, because the
+   * choices go on the wire as they are.
+   */
+  ranks: Readonly<Record<string, number>>
+}
+
+/**
+ * Where the agent of one thread reaches the tool server of the runner (tools
+ * for threads spec, section 5.4): the URL of each MCP path, and the bearer
+ * token of the thread. A driver passes both to its agent in the MCP config
+ * of its provider, never on a command line, in a file or in a log.
+ */
+export type ToolServerAccess = {
+  urls: { readonly thread: string; readonly pr: string }
+  token: string
 }
 
 /**

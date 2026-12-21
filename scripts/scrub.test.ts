@@ -302,3 +302,33 @@ describe("GitHub event fixtures", () => {
     })
   }
 })
+
+// Bug: a recording of a thread tool call keeps the port of the tool server
+// and the bearer token of the thread, which name a real run.
+describe("the tool server in a recording", () => {
+  const token = "Zk3_q9-LmN0pQrStUvWxYz0123456789abcdefGHIJK"
+  const real = {
+    url: "http://127.0.0.1:53211/mcp/thread",
+    header: `Bearer ${token}`,
+    note: `the token ${token} on localhost:53211`,
+  }
+
+  test("the scrubber replaces the token and the port", () => {
+    const scrub = createScrubber({ paths: [], tokens: [token] })
+    const text = JSON.stringify(scrub(real))
+    expect(text).not.toContain(token)
+    expect(text).not.toContain("53211")
+    expect(text).toContain("http://127.0.0.1:9/mcp/thread")
+    expect(text).toContain("Bearer fixture-thread-token")
+    expect(findLeaks(text, undefined, [token])).toEqual([])
+  })
+
+  test("findLeaks reports the token and the port", () => {
+    const leaks = findLeaks(JSON.stringify(real), undefined, [token])
+    expect(leaks).toContain("secret: holds a thread token")
+    expect(leaks).toContain("secret: holds a bearer token")
+    expect(leaks).toContain("address: holds the local port of a real run")
+    // With no token list, the header and the port still count.
+    expect(findLeaks(`Bearer ${token} 127.0.0.1:53211`)).toHaveLength(2)
+  })
+})

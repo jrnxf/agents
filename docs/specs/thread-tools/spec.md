@@ -134,7 +134,7 @@ The terms of [the protocol spec](../thread-protocol/spec.md) and [the runner spe
 3. **The token stays out of the shell.** The token goes to the agent process in its MCP config, over stdin. It is never on a command line, in a file, in a log, or in the environment of a command that the agent runs. The session store and the logs of the runner never hold it.
 4. **A child is a thread.** A child thread has its own log, queue, driver, approvals and restart rule, as any thread. The owner can open it, steer it and stop it.
 5. **No tool widens a mode.** A child runs in the mode of its parent or in a narrower one. A tool never sets `bypassPermissions` for a child of a parent that does not have it. A message to a thread with a wider mode than the caller's mode asks the owner first (section 5.10).
-6. **The owner merges.** The agent asks the owner before each merge. The handler of `pr.merge` asks the owner through the approval path of the runner before it merges, for each driver (Claude, Codex and ACP), in each mode. The Claude `always_ask` setting is a second guard.
+6. **The owner merges.** The agent asks the owner before each merge. The handler of `pr.merge` asks the owner through the approval path of the runner before it merges, for each driver (Claude, Codex and ACP), in each mode.
 7. **The runner never reads a GitHub token.** It runs `gh`, and `gh` holds the sign-in. A push uses `git` with the git credentials of the owner. This follows decision 0013, decision 1: "Each driver runs the provider's own CLI with the sign-in that the CLI holds."
 8. **Each act has one effect.** A command that a tool or the watch sends has an id that the runner makes from its cause. A second send after a restart gets the first receipt (protocol rule 6).
 
@@ -166,14 +166,14 @@ One HTTP MCP server in the runner process, as T3 Code has one in its server proc
 - **Two paths.** `/mcp/thread` serves the `thread` tools and `/mcp/pr` serves the `pr` tools. Each path is one MCP server, so the names follow `chat/protocol/tool-names.ts`: `thread.start` is `mcp__thread__start` in the stored events. Both paths take the same token.
 - **Transport.** `WebStandardStreamableHTTPServerTransport` of the pinned MCP SDK, with no session id (stateless) and JSON answers. Each request carries its token, so the server keeps no MCP session.
 - **Checks, in this order.** A request with an `Origin` header gets 403, as T3 Code does and the MCP SDK advises (DNS rebinding, section 2.3). A `Host` other than `127.0.0.1:<port>` gets 403. A request with no token, or with a token that the registry does not know, gets 401. A token whose thread has no live turn gets 401 with "This thread has no turn that runs." (section 5.3). Then the handler runs with the context of that thread.
-- **Long calls.** `thread.wait` can hold a request for up to 3600s with no byte. The server sets `idleTimeout: 0`, as the socket server does (section 2.1).
+- **Long calls.** `thread.wait` can hold a request for up to 3600s with no byte. The server sets `idleTimeout: 0`, as the socket server does (section 2.1). Measured on 2026-12-21: a real Claude Code turn on Haiku called a test tool that the server held for 330s with no byte, over the JSON answer of the stateless transport. Claude Code did not cut the call. The tool result came back at 335s and the turn ended with success. So the JSON answer stays, with no keep-alive.
 - **Errors.** A tool that fails returns an MCP error result with a plain sentence, as "gh is not signed in. Run `gh auth login` on the Mac." The turn goes on.
 - **Instructions.** Each server gives a short `instructions` text. The `thread` server says what a child thread is, that a child shares the folder of the parent, that the agent should wait for a child before it changes the same files, and how a reference looks (section 5.10).
 
 ### 5.3 The thread token
 
-- **Make.** The runner makes the token of a thread when the first turn of that thread starts in this runner process. It is 32 random bytes from `crypto.getRandomValues`, in base64url. The registry keeps its SHA-256 hash and the thread id, in memory only. T3 Code does the same (section 2.4).
-- **Reuse.** Each later turn of the thread in the same runner process gets the same token.
+- **Make.** The runner makes the token of a thread when it makes the driver of that thread in this runner process (the driver factory of `runner/main.ts`). It is 32 random bytes from `crypto.getRandomValues`, in base64url. The registry keeps its SHA-256 hash and the thread id, in memory only. T3 Code does the same (section 2.4).
+- **Reuse.** Each later turn of the same driver gets the same token. A new driver of the thread gets a new token, and the old one stops.
 - **The live-turn gate.** The registry answers for a token only while its thread has a turn that runs. Between turns, each call gets 401. A turn of the Claude driver is one Claude Code process, so a leaked token works only while that process runs. A background shell that outlives its turn cannot act as the thread.
 - **Revoke.** A delete of the thread removes the token. A stop of the runner removes each token, because none is on disk.
 - **A restart.** A new runner process has a new port and no token. A turn that the restart rule resumes is a new `query()`, so it gets a new token and the new URL in its config. No old token works.
@@ -186,10 +186,7 @@ One HTTP MCP server in the runner process, as T3 Code has one in its server proc
 ```ts
 mcpServers: {
   thread: { type: "http", url: `${base}/mcp/thread`, headers: { Authorization: `Bearer ${token}` }, timeout: 3_900_000 },
-  pr: {
-    type: "http", url: `${base}/mcp/pr`, headers: { Authorization: `Bearer ${token}` }, timeout: 3_900_000,
-    tools: [{ name: "merge", permission_policy: "always_ask" }],
-  },
+  pr: { type: "http", url: `${base}/mcp/pr`, headers: { Authorization: `Bearer ${token}` }, timeout: 3_900_000 },
 },
 mcpServersDelivery: "initialize",
 allowedTools: ["mcp__thread__*", "mcp__pr__*"],
@@ -197,8 +194,8 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 
 - `mcpServersDelivery: "initialize"` sends the config over stdin, so the header is not on the command line (rule 3, section 2.2). The driver starts the bundled Claude Code, which takes it. A config with `pathToClaudeCodeExecutable` must name a Claude Code at least as new as the bundled one.
 - `timeout` is 65m, above the longest `thread.wait` of 60m. T3 Code uses 65m too.
-- `allowedTools` pre-approves the thread tools, as T3 Code pre-approves `mcp__t3-code__*`. The runner refuses a tool that changes something while the thread is in `plan` mode: `thread.start`, `thread.send`, `thread.stop`, `pr.open`, `pr.update`, `pr.watch` and `pr.merge`.
-- `pr.merge` asks the owner in its own handler, through the approval path of the runner, so it gives an approval card in each mode and for each driver (rule 6). The card fills `pullRequest` of the `approval` event, so the card of the screens shows the pull request with no new part. The `always_ask` entry above is a second guard for Claude.
+- `allowedTools` pre-approves the thread tools, as T3 Code pre-approves `mcp__t3-code__*`. The runner refuses a tool that changes something while the thread is in the narrowest mode of its driver (`plan` for Claude, from the rank of each mode in `DriverModes.ranks`). A mode with no rank counts as the widest. The tools that change something: `thread.start`, `thread.send`, `thread.stop`, `pr.open`, `pr.update`, `pr.watch` and `pr.merge`.
+- `pr.merge` asks the owner in its own handler, through the approval path of the runner, so it gives an approval card in each mode and for each driver (rule 6). The card fills `pullRequest` of the `approval` event, so the card of the screens shows the pull request with no new part. It is the one merge gate. The config has no `always_ask` entry (an owner pick of the build).
 - A child thread gets no `thread.start` in its list (section 5.6, the depth limit). The `thread` server reads the caller from the token and leaves the tool out of `tools/list` for a child.
 
 **Codex and ACP (the drivers spec).** The same URL and token, in the form of each provider:

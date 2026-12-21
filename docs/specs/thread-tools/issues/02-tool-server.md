@@ -1,6 +1,6 @@
 # The tool server and the thread token
 
-Status: open.
+Status: built in PR PRNUMBER.
 
 Wave 1. Spec: [tools for threads](../spec.md), sections 5.1 to 5.4, rules 2 and 3, and section 6, items 11 to 14.
 
@@ -43,3 +43,14 @@ The other build of the Mac app changes `runner/thread/host.ts` (the failed state
 ## Dependencies
 
 None for the server. The `thread.read` result names `pullRequests` only after issue 01. Leave them out until it lands.
+
+## What the build changed
+
+- The live-turn gate is in the tool server, not in the registry. The registry is a plain map of token hashes. The server resolves the token, then asks the core for the caller (`caller(thread)` of `runner/core/core.ts`), which is null when the thread has no turn that runs or its host stopped.
+- The token comes when the driver factory of `runner/main.ts` makes the driver of a thread, not when a turn starts. The thread host is not changed. Between turns the gate keeps the token inert. A new driver (a new host after a failed step, or a new runner process) gets a new token, and the old one stops.
+- The core revokes the token on an accepted `thread.delete`, through the new `onDeleted` option of `startRunner`.
+- The mode rule reads the rank of each mode of the driver (`DriverModes.ranks`, 0 for the narrowest), and refuses a changing tool at rank 0. The Claude order is plan, dontAsk, default, acceptEdits, auto, bypassPermissions (an owner pick of the build). A mode with no rank, the empty mode too, counts as the widest. The rank stays in the runner: the choices on the wire keep `{ value, label }`.
+- No `always_ask` entry for `pr.merge`: its own handler is the one merge gate (an owner pick of the build).
+- The `thread` path gives an `instructions` text that names only `list` and `read`.
+- The recording `tests/fixtures/sdk/thread-list.jsonl` comes from the new `thread-list` scenario of `scripts/record-sdk.ts`. The scrubber now replaces a thread token and the port of a local address, and reports both as leaks.
+- The long silent call: a real Haiku turn held one tool call for 330s with no byte, and Claude Code did not cut it (spec section 5.2). The JSON answer stays, with no keep-alive.
