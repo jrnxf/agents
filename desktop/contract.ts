@@ -55,7 +55,14 @@ export type ShellApi = {
   onGo(callback: (path: string) => void): Unsubscribe
 
   // Issue 11.
-  onMenu?(callback: (command: string) => void): Unsubscribe
+  /** An item of the app menu or the Dock menu asks the window to act. */
+  onMenu(callback: (command: MenuCommand) => void): Unsubscribe
+  /**
+   * The keys of the menu items, from the key table of the web UI, as
+   * Electron accelerators ("CmdOrCtrl+Shift+L"). The main process builds
+   * the menu again with them.
+   */
+  setMenuKeys(keys: MenuKeys): Promise<void>
 
   // Issue 03 adds the call, issue 15 makes it start the launch agent. Each
   // runner call does nothing in a build with no runner binary (spec 5.6).
@@ -87,6 +94,34 @@ export type ShellApi = {
   onUpdate(callback: (state: UpdateState) => void): Unsubscribe
   restartToUpdate(): Promise<void>
 }
+
+/**
+ * The commands that a menu item of the main process sends to the window
+ * (spec section 5.17). The web UI does each one, with the same code as its
+ * key in the key table.
+ */
+export const MENU_COMMANDS = [
+  "new-thread",
+  "settings",
+  "sidebar",
+  "full-list",
+  "needs-you",
+  "next-thread",
+  "previous-thread",
+  "key-list",
+] as const
+
+export type MenuCommand = (typeof MENU_COMMANDS)[number]
+
+/** The accelerator of each menu command that has a key. */
+export type MenuKeys = Partial<Record<MenuCommand, string>>
+
+/**
+ * The link scheme of spec 5.19, in the `Info.plist` of the package. It lives
+ * here, not in identity.ts, because the web UI reads it too ("Copy link" of
+ * the row menu) and may import only this file. identity.ts gives it again.
+ */
+export const LINK_SCHEME = "agents"
 
 /** The name of the preload object on `window`. */
 export const SHELL_GLOBAL = "agentsShell"

@@ -288,3 +288,37 @@ export async function writeHostSeen(
   )
   if (!response.ok) throw hostRefusal(response)
 }
+
+/** Names a host thread: `PUT /api/threads/:chain/title`, 1 to 60 characters. */
+export async function writeHostTitle(
+  fetch: Fetch,
+  base: string,
+  thread: string,
+  title: string,
+): Promise<void> {
+  const response = await fetch(
+    sourceUrl(base, `/api/threads/${encodeURIComponent(thread)}/title`),
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title }),
+    },
+  )
+  if (!response.ok) throw hostRefusal(response)
+}
+
+/**
+ * Dismisses a host thread (spec 5.17): `POST /api/threads/:chain/settle`.
+ * The host refuses a thread that waits for an answer.
+ */
+export async function writeHostSettle(
+  fetch: Fetch,
+  base: string,
+  thread: string,
+): Promise<void> {
+  const response = await fetch(
+    sourceUrl(base, `/api/threads/${encodeURIComponent(thread)}/settle`),
+    { method: "POST" },
+  )
+  if (!response.ok) throw hostRefusal(response)
+}

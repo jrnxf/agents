@@ -53,6 +53,7 @@ import {
 } from "@/components/full-list"
 import { newThreadPage, type WorkspacePath } from "@/components/nav"
 import { RepoMark } from "@/components/repo-mark"
+import { useRowActions } from "@/components/row-menu"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useClock } from "@/lib/clock"
@@ -271,7 +272,7 @@ function ThinRow({
       {actions !== null && actions !== undefined && (
         <div
           data-slot="row-actions"
-          className="absolute top-1 right-1 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100"
+          className="absolute top-1 right-1 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 has-aria-expanded:opacity-100"
         >
           {actions}
         </div>
@@ -494,7 +495,16 @@ export function ThinSidebar({
     [full, navigate, onNavigate, shrink],
   )
   const close = React.useCallback(() => shrink?.(), [shrink])
+  const rowActions = useRowActions()
+  const snoozeRow = React.useCallback(
+    (id: string) => {
+      const thread = snapshot.all.find((row) => row.summary.id === id)
+      if (thread !== undefined) void rowActions.snooze(thread)
+    },
+    [snapshot.all, rowActions],
+  )
   useFullListKeys({
+    snooze: snoozeRow,
     active: full,
     rows: rowIds,
     mark,
