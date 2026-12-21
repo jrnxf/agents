@@ -1,28 +1,51 @@
 // The tests of the GitHub client (thread-tools issue 04). Each one runs the
 // real client on a program in a temp folder.
 import { afterEach, expect, test } from "bun:test"
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { GithubError, makeGithubClient } from "./client"
 
 const folders: string[] = []
+const leftovers: number[] = []
 
 afterEach(() => {
+  for (const pid of leftovers.splice(0)) {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {
+      // Gone.
+    }
+  }
   for (const folder of folders.splice(0)) {
     rmSync(folder, { recursive: true, force: true })
   }
 })
 
-test("a gh call whose child holds its output ends at the time limit", async () => {
-  // A `gh` whose own child keeps the output pipe open: a kill of `gh` alone
-  // leaves the read of the output waiting for the child, and the call holds
-  // a slot of the watch for good.
+function stateOf(pid: number): string {
+  const ps = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)])
+  return ps.stdout.toString().trim()
+}
+
+test("a gh call whose child holds its output ends at the time limit and leaves no process", async () => {
+  // A `gh` and its child both ignore SIGTERM, and the child keeps the output
+  // pipe open. A kill of `gh` alone leaves the read of the output waiting for
+  // the child, so the call holds a slot of the watch for good. Only a kill
+  // of the group ends both.
   const folder = mkdtempSync(join(tmpdir(), "runner-github-"))
   folders.push(folder)
   const gh = join(folder, "gh")
-  writeFileSync(gh, "#!/bin/sh\nsleep 30\n")
+  writeFileSync(
+    gh,
+    `#!/bin/sh\ntrap '' TERM\necho $$ > "$(dirname "$0")/pids"\n(trap '' TERM; sleep 30) &\necho $! >> "$(dirname "$0")/pids"\nwait\n`,
+  )
   chmodSync(gh, 0o755)
   const client = makeGithubClient({ gh, limitMs: 300 })
 
@@ -34,6 +57,14 @@ test("a gh call whose child holds its output ends at the time limit", async () =
     ),
     Bun.sleep(3_000).then(() => "still waiting"),
   ])
+  const pids = readFileSync(join(folder, "pids"), "utf8")
+    .trim()
+    .split("\n")
+    .map(Number)
+  leftovers.push(...pids)
   expect(outcome).toBe("timeout")
   expect(Date.now() - started).toBeLessThan(2_000)
+  await Bun.sleep(300)
+  // No zombie and no live process of the group is left.
+  expect(pids.map(stateOf)).toEqual(pids.map(() => ""))
 })
