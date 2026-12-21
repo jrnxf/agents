@@ -393,7 +393,11 @@ export function startWatch(options: WatchOptions): Watch {
         isRead(row.read) &&
         row.read.checks.some((check) => check.state === "running")
       const ask = toRead.has(row.thread) && !busy.has(key)
-      if (!ask && !due(key, row.readAt, checkRuns || thread.shown, at)) {
+      if (
+        !ask &&
+        !once &&
+        !due(key, row.readAt, checkRuns || thread.shown, at)
+      ) {
         continue
       }
       if (!read(row)) {
