@@ -143,6 +143,8 @@ export function threadPlan(
 
 /** The plan of a `plan` event. Null when it holds no items. */
 function eventPlan(event: PlanEvent): AgentPlan | null {
+  // An empty plan event means the agent cleared its plan, so it does not
+  // fall back to the Claude task tools.
   if (event.items.length === 0) return null
   const note = event.note?.trim()
   return summarize(

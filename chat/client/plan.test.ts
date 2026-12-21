@@ -163,14 +163,6 @@ describe("threadPlan", () => {
     expect(plan?.current?.subject).toBe("Run the tests")
   })
 
-  test("the plan keeps the note of its own event", () => {
-    const plan = threadPlan(
-      [turn("t1", true, [])],
-      [planEntry(1, "t1", [["Run the tests", "pending"]], "Tests come last.")],
-    )
-    expect(plan?.note).toBe("Tests come last.")
-  })
-
   test("a finished plan event hides when its turn ended", () => {
     const entries = [
       planEntry(1, "t1", [

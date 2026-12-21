@@ -421,6 +421,7 @@ const runEventTypes = new Set<string>([
   "result",
   "background.agents",
   "mirror_error",
+  "plan",
   "steer",
   "steer.read",
   "steer.remove",
