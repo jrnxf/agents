@@ -28,6 +28,7 @@ import {
 import { ShortcutSetting } from "@/components/shortcut-setting"
 import { ThreadDefaultsSetting } from "@/components/thread-defaults-setting"
 import { Switch } from "@/components/ui/switch"
+import { toast } from "@/components/ui/toast"
 import { PairHubLine, WorkspaceColumn } from "@/components/workspace/parts"
 import { readsHost, shell } from "@/lib/shell"
 import { setTheme, useTheme, type Theme } from "@/lib/theme"
@@ -134,6 +135,11 @@ function ShowInSetting({ api }: { api: ShellApi }) {
               .setShowIn(where)
               .catch((error: unknown) => {
                 console.warn(`[tray] could not set the place: ${String(error)}`)
+                toast.add({
+                  title: "The app could not move there.",
+                  description: "Try again.",
+                  timeout: 8_000,
+                })
               })
               .then(() => client.invalidateQueries({ queryKey: showInKey }))
           }}

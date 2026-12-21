@@ -210,31 +210,24 @@ export function menuBarNow(): MenuBarNow | null {
   return bar?.now() ?? null
 }
 
-function actionsOf(context: ShellContext): MenuBarActions {
-  return {
-    newThread: () => menuActions.send("new-thread"),
-    go,
-    showWindow() {
-      showWindow()
-      // An `accessory` app does not come to the front by a window show.
-      if (!context.hidden && process.platform === "darwin") {
-        app.focus({ steal: true })
-      }
-    },
-    quit: () => app.quit(),
-  }
+const actions: MenuBarActions = {
+  newThread: () => menuActions.send("new-thread"),
+  go,
+  showWindow,
+  quit: () => app.quit(),
 }
 
 function setShowIn(context: ShellContext, where: unknown): void {
   if (!isShowIn(where)) {
     throw new Error("The app shows in the Dock, the menu bar, or both.")
   }
+  const window = context.window()
+  const visible = window?.isVisible() ?? false
+  // The file keeps the place only once the item and the policy took it.
+  bar?.apply(where, needsYouNow())
   writeShowIn(context.dataDir, where)
   const before = showIn
   showIn = where
-  const window = context.window()
-  const visible = window?.isVisible() ?? false
-  bar?.apply(where, needsYouNow())
   if (context.hidden || policyOf(before) === policyOf(where)) return
   // A new Dock tile starts with no badge and no menu, and a change of the
   // policy can send the window behind other apps.
@@ -258,10 +251,20 @@ export const trayFeature: Feature = {
     const onMac = !context.hidden && process.platform === "darwin"
     bar = new MenuBar(
       onMac ? macSystem(app.getAppPath()) : memorySystem(),
-      actionsOf(context),
+      actions,
     )
     showIn = readShowIn(context.dataDir)
-    bar.apply(showIn, needsYouNow())
+    try {
+      bar.apply(showIn, needsYouNow())
+    } catch (error) {
+      // A menu bar item that fails to start must not hide the app: keep the
+      // Dock tile, which needs no item.
+      console.warn(
+        `[tray] could not show the app in ${showIn}: ${String(error)}`,
+      )
+      showIn = "dock"
+      bar.apply(showIn, needsYouNow())
+    }
     const started = bar
     stopWatch = watchNeedsYou((needsYou) => started.draw(needsYou))
     if (context.hidden) Object.assign(globalThis, { agentsMenuBar: menuBarNow })
