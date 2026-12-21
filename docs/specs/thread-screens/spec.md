@@ -210,12 +210,18 @@ A card shows at the end of the conversation while its turn waits. It answers in 
 - An `approval.update` in the state `cancelled` turns the card into the line "The turn ended before you answered."
 - An `approval.update` in the state `not_used` turns the card into the line "You approved `pr.open`. The agent did not use it."
 
-**The question card** (round 12: "Question" with "Run it now" and "Wait for tonight"):
+**The question card** (round 12, then the question card mocks: the card takes the place of the composer, tabs for many questions, and the answer under its question):
 
-- The head: a question mark and "Question".
-- The body: the question of the agent.
-- The answers: one button for each choice the agent gave, and a text field for an answer of the owner's own.
-- The wire has no question event yet (protocol question 7.6, a part of the drivers spec). Until it lands, the card is built as a part that takes props, and no stream fills it. Section 5.14 lists the gap.
+- The `question` event opens the card. It holds 1 to 4 questions, and each question holds 2 to 4 options with a label and a description, and `multiSelect`. The open card view model (`openCardOf`) reads it, so the owner label, the thread state and the card agree.
+- The card takes the place of the composer while it is open. The composer keeps its draft and comes back with focus when the question closes. Claude Code does the same in the terminal.
+- The head: an amber question mark, "Question" (or "3 questions"), the question, and "Esc to skip" on the right. A `multiSelect` question adds "Pick any."
+- The options: one row for each option, with its number, its label and its description. A `multiSelect` question shows a checkbox in place of the number. The last row is "Something else…", a text field for an answer of the owner's own. The number keys pick a row, and the last number opens the text field. A pick clears the text, and a text clears the picks, because a reply on the wire holds labels or text.
+- One question with one choice: a pick sends the answer. A `multiSelect` question sends with "Send answer" or Enter.
+- More than one question: one tab for each question (its `header`) and a Review tab. A pick of one choice moves to the next tab. The left and right arrows move between the tabs. Back and Next move too, and Enter goes to the next tab. The Review tab lists each answer and sends them all with "Send answers", one reply for each question.
+- Under the card: "Pick an option, or type your own answer." and a "Skip and write a message" button. Esc and the button send the skip. The composer comes back with focus, and the turn shows "You skipped the question: <question>" ("You skipped 3 questions." for many).
+- A send is `question.answer` with the id of the question and `{answers}` or `"skip"`. The card shows as pending until `question.update` comes. A refusal (`question_closed`, `answer_invalid`) shows under the card, and the card stays open.
+- An answered question leaves a card in its turn: a green tick, "You answered" (or "You answered 3 questions"), then each question with its answer. The answer of one pick also shows the description of the option after a corner arrow. A reply `{ skipped: true }` of one question shows "Skipped" in the muted color, with no tick. The card does not send one: it asks for an answer to each question, or a skip of all. An update in a state that this reader does not know closes the card with the line "The question closed."
+- A `question.update` in the state `cancelled` turns the card into the line "The turn ended before you answered.", as an approval does.
 
 The owner can also answer a card from the phone home list and from the rows of the shell. The same command answers it. The card in the thread follows the stream, so it changes on every device.
 
@@ -504,7 +510,7 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | Send now | On the host: `steer.now`. On a runner thread: `run.cancel`, then the `user.message` of the interrupt, which starts the next turn (`runner/queue/queue.ts`, `cut`) | On the wire. On the host, the steer shows as a message of the owner at the place of the cut. On a runner thread, the old turn keeps its fold, and the new turn starts with the message. Neither has a line of its own, and neither shows "You stopped this turn." (section 5.3) |
 | A note for the next answer | `note` | Host only, as `steer.read`. On the host, it shows in the queue list with the kind "note", as `composer-queue.tsx` does today, until the next turn takes it |
 | Background agents | `background.agents` | Not shown: round 12 has no part for it. The tools for threads spec can add one |
-| The question card | — | Gap: protocol question 7.6, the drivers spec |
+| The question card | `question`, `question.update` (`answered`, `skipped`, `cancelled`), the command `question.answer` | On the wire. The Claude driver fills it from `AskUserQuestion` (the drivers spec) |
 | The agent's plan | `tool.input` of `TodoWrite`, or of `TaskCreate` and `TaskUpdate` (`taskList`) | On the wire for Claude. Codex waits on the drivers spec |
 | Send, steer, send now, stop | `message.send` with `how`, `turn.cancel`, `can.send` | On the wire |
 | The queue | `queued` of the `session` frame, `queue.remove` | On the wire |
@@ -553,7 +559,6 @@ The gaps, by the spec that can close them:
 
 | Gap | Spec that can close it |
 |---|---|
-| The question card | The drivers spec (protocol question 7.6) |
 | Pull requests, checks, who fixes, merge | The tools for threads spec |
 | The changes of a worktree, commits to push | The tools for threads spec, or the runner |
 | The child thread of a turn | The tools for threads spec |
@@ -668,6 +673,7 @@ The owner settled each question of section 7. Each part with a gap builds on a v
 | [08](issues/08-agents-plan.md) | The agent's plan, pinned above the composer | Settled by round 12. Its place follows question 7.5, settled on 2026-12-20 |
 | [09](issues/09-phone-home.md) | The phone home list, the push stack and the bottom bar | Settled by round 12. The usage line follows question 7.1, settled on 2026-12-20 |
 | [10](issues/10-phone-thread.md) | The phone thread screen and the new thread screen | Settled by round 12. Its list of folders follows question 7.4, settled on 2026-12-20 |
+| [11](issues/11-question-card.md) | The question card on the `question` event: in place of the composer, tabs for many questions, skip, and the answered card | Settled by the question card mocks. The event lands with protocol question 7.6 |
 
 | Wave | Issues |
 |---|---|
@@ -676,7 +682,7 @@ The owner settled each question of section 7. Each part with a gap builds on a v
 | 3 | Issue 05: the thread panel, on issues 01 and 04, and on issue 04 of the desktop shell for the joined list, which lands in the second wave of that spec. Issue 07: the cut turn and delivery lines, on issues 01 and 02. Issue 08: the agent's plan, on issues 01 and 02 |
 | 4 | Issue 06: the new thread, on issue 02, and on issue 05 for the list paths of the fake source. It reads the settings of issue 10 of the desktop shell through a port, with a fake until it lands. It calls `chooseFolder()` of desktop shell issue 01, which lands in the first wave of that spec. Issue 09: the phone home list, on issues 03 and 04, and on issues 04 and 07 of the desktop shell. Issue 07 of the desktop shell lands in the sixth wave of that spec, so issue 09 starts after it |
 | 5 | Issue 10: the phone thread, on issues 01, 02, 03, 05 and 06 |
-| Later | The parts behind each gap of section 5.14, as their specs land. The full-screen review, in a spec of its own |
+| Later | Issue 11: the question card, on issues 01 to 04 and the `question` event of the protocol. The parts behind each gap of section 5.14, as their specs land. The full-screen review, in a spec of its own |
 
 Issue 04 is in wave 1 so that issue 04 of the desktop shell, in the second wave of that spec, can import `ownerOf`. The open card view model sits in issue 04 for the same reason: `ownerOf` reads it.
 

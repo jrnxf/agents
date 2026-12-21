@@ -7,12 +7,18 @@ import { appThreadList } from "@/api/thread-sources"
 // also picks its sources. The thin sidebar reads it here, the alerts of the
 // shell read the same list, and the full list, the filter and the palette
 // read it later.
-import type { ThreadList, ThreadListSnapshot } from "@jrnxf/agents/chat/client"
+import type {
+  OpenCard,
+  ThreadList,
+  ThreadListSnapshot,
+} from "@jrnxf/agents/chat/client"
 
 const ThreadListContext = React.createContext<{
   list: ThreadList
   /** Reads the host threads again, once at a time. */
   refreshHost: () => void
+  /** Sets the open card of a thread that the page follows, or null. */
+  reportOpenCard: (thread: string, card: OpenCard | null) => void
 } | null>(null)
 
 /** Runs `run` once at a time. A call while it runs runs it once more after. */
@@ -48,7 +54,17 @@ export function ThreadListProvider({
   // The list starts once for the window and outlives this provider.
   const [value] = React.useState(() => {
     const list = appThreadList()
-    return { list, refreshHost: coalesce(() => list.refresh()) }
+    // The open card of each thread that the page follows (spec 5.10), so
+    // its row says "Question" or "Approval" as the card does.
+    const cards = new Map<string, OpenCard>()
+    const reportOpenCard = (thread: string, card: OpenCard | null) => {
+      const had = cards.get(thread) ?? null
+      if (had?.kind === card?.kind && had?.id === card?.id) return
+      if (card === null) cards.delete(thread)
+      else cards.set(thread, card)
+      list.setOpenCards(new Map(cards))
+    }
+    return { list, refreshHost: coalesce(() => list.refresh()), reportOpenCard }
   })
   return (
     <ThreadListContext.Provider value={value}>
@@ -66,6 +82,18 @@ function useThreadListContext() {
 /** The store, for its actions: seen, snooze, wake. */
 export function useThreadList(): ThreadList {
   return useThreadListContext().list
+}
+
+/**
+ * Gives the list the open card of a thread that the page follows, until the
+ * page leaves it. Outside the shell, it does nothing.
+ */
+export function useReportOpenCard(thread: string, card: OpenCard | null) {
+  const report = React.useContext(ThreadListContext)?.reportOpenCard
+  React.useEffect(() => {
+    report?.(thread, card)
+  }, [report, thread, card])
+  React.useEffect(() => () => report?.(thread, null), [report, thread])
 }
 
 /** Reads the host threads again. A host thread list has no stream. */

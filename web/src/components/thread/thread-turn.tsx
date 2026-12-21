@@ -18,6 +18,7 @@ import {
   ChevronRightIcon,
   CircleSlashIcon,
   CircleStopIcon,
+  CircleHelpIcon,
   FilePenIcon,
   FileTextIcon,
   FolderIcon,
@@ -35,6 +36,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
+import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
 import { CutTurnLine, DeliveryLine } from "./thread-lines"
@@ -71,6 +73,7 @@ const lineIcons: Record<ThreadLine["kind"], LucideIcon> = {
   approved: CheckIcon,
   denied: XCircleIcon,
   unanswered: CircleSlashIcon,
+  skipped: CircleHelpIcon,
 }
 
 /** A row of a step: its icon, the verb, the argument and the time. */
@@ -265,9 +268,13 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
         <Fold fold={turn.fold} steps={turn.steps} />
       )}
       {/* The answer to a card: above the live step while the turn runs, below the fold once it ends. */}
-      {turn.answers.map((line, index) => (
-        <SystemLine key={index} line={line} />
-      ))}
+      {turn.answers.map((line, index) =>
+        line.kind === "question" ? (
+          <AnsweredQuestionCard key={index} card={line} />
+        ) : (
+          <SystemLine key={index} line={line} />
+        ),
+      )}
       {turn.running && <LiveStep turn={turn} />}
       {turn.answer !== null && (
         <div
