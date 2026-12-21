@@ -211,16 +211,18 @@ function endResult(subtype: string, error: string): ResultEvent {
  * turn gave its answer, and Claude Code stayed open, for a shell that it
  * started in the background. That result ends the turn as an interrupt
  * would, so the turn reads as stopped, with the usage and the cost that it
- * spent.
+ * spent. A stop between the final result and the exit of the process does
+ * the same: the host wrote `run.cancel` by then, so the result matches the
+ * log.
  */
 function stoppedResult(result: ResultEvent): ResultEvent {
-  if (result.status === "error") return result
+  if (result.status !== "success") return result
   return {
     ...result,
     status: "error",
     subtype: "error_during_execution",
     stopReason: null,
-    terminalReason: "aborted_streaming",
+    terminalReason: "aborted_tools",
   }
 }
 

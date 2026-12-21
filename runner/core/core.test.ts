@@ -348,6 +348,32 @@ describe("the thread host", () => {
     driver(h).release()
   })
 
+  // Bug: `option.set` refused the empty model, so the owner could not go
+  // back to "Default" after a pick.
+  test("option.set takes the default model back, and refuses a blank one", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const set = (value: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        type: "option.set",
+        thread: h.thread,
+        option: "model",
+        value,
+      })
+    const model = () =>
+      runner.state(h.thread)?.options.find((o) => o.id === "model")?.value
+
+    expect(model()).toBe("m")
+    expect((await set("")).state).toBe("accepted")
+    expect(model()).toBe("")
+    expect((await set("  ")).state).toBe("refused")
+    expect(model()).toBe("")
+    driver(h).release()
+  })
+
   test("a run of commands leaves the entries in order with no gap", async () => {
     const h = harness()
     const runner = await h.start()

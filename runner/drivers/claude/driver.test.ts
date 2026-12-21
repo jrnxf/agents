@@ -340,7 +340,7 @@ describe("the Claude driver", () => {
       status: "error",
       subtype: "error_during_execution",
       stopReason: null,
-      terminalReason: "aborted_streaming",
+      terminalReason: "aborted_tools",
     })
     // The spend of the turn stays: the model gave its answer.
     expect(outcome.result.totalCostUsd).toBeGreaterThan(0)
