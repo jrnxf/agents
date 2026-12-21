@@ -5,7 +5,7 @@
 
 import { app, Notification } from "electron"
 
-import { channelOf, type NeedsYou } from "../contract"
+import { channelOf, NEEDS_YOU_THREADS, type NeedsYou } from "../contract"
 import { type Feature, type ShellContext } from "./feature"
 
 /** The longest title or line that an alert shows. */
@@ -33,7 +33,10 @@ function text(value: unknown): string | null {
 }
 
 function threadId(value: unknown): string | null {
-  return typeof value === "string" && THREAD_ID.test(value) ? value : null
+  if (typeof value !== "string" || !THREAD_ID.test(value)) return null
+  // `.`, `..` and `new` would open another route, not a thread.
+  if (/^\.+$/.test(value) || value === "new") return null
+  return value
 }
 
 /** The path of a thread in the web UI (the route `/threads/$threadId`). */
@@ -85,7 +88,7 @@ export function readNeedsYou(value: unknown): NeedsYou | null {
   if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
     return null
   }
-  if (!Array.isArray(threads) || threads.length > 5) return null
+  if (!Array.isArray(threads) || threads.length > NEEDS_YOU_THREADS) return null
   const list: NeedsYou["threads"] = []
   for (const item of threads as unknown[]) {
     if (typeof item !== "object" || item === null) return null

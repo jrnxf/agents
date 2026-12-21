@@ -73,8 +73,8 @@ function badge(): Promise<string | null> {
 /** How many list streams of the window reached the runner. */
 function listStreams(): number {
   return runner.requests.filter(
-    ({ path, headers }) =>
-      path === "/v1/threads/events" && fromThreadList(headers),
+    (request) =>
+      request.path === "/v1/threads/events" && fromThreadList(request),
   ).length
 }
 

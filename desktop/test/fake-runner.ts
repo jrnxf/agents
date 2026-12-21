@@ -40,6 +40,7 @@ export type FakeRequest = {
 
 /** One connection that closed, by the path and the headers of its request. */
 export type FakeClose = {
+  method: string
   path: string
   headers: IncomingMessage["headers"]
   at: number
@@ -85,15 +86,30 @@ export type FakeRunner = {
   stop(): Promise<void>
 }
 
+/** The paths that the thread list of the window reads. */
+const THREAD_LIST_PATHS = new Set([
+  "/v1/info",
+  "/v1/threads",
+  "/v1/threads/events",
+])
+
 /**
- * Whether a request came from the thread list of the window (the shared
- * core sends an `accept` header), not from a check's own `fetch`. A check
- * that counts its own requests leaves these out.
+ * Whether a request came from the thread list of the window, not from a
+ * check's own `fetch`: a GET on a path of the list, with the `accept` header
+ * that the shared core sends. A check that counts its own requests leaves
+ * these out. Every other request still counts, and every POST.
  */
-export function fromThreadList(headers: IncomingMessage["headers"]): boolean {
+export function fromThreadList(request: {
+  method: string
+  path: string
+  headers: IncomingMessage["headers"]
+}): boolean {
+  if (request.method !== "GET") return false
+  const { pathname } = new URL(request.path, "http://runner")
+  if (!THREAD_LIST_PATHS.has(pathname)) return false
   return (
-    headers.accept === "application/json" ||
-    headers.accept === "text/event-stream"
+    request.headers.accept === "application/json" ||
+    request.headers.accept === "text/event-stream"
   )
 }
 
@@ -356,6 +372,7 @@ export async function startFakeRunner(
     const target = incoming.url ?? "/"
     response.on("close", () => {
       runner.closed.push({
+        method: incoming.method ?? "GET",
         path: target,
         headers: incoming.headers,
         at: Date.now(),

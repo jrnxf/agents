@@ -27,11 +27,7 @@ class Emitter {
 
 export class FakeWebContents extends Emitter {
   windowOpenHandler: Listener | null = null
-  /** Each message sent to the window, as [channel, ...args]. */
-  sent: unknown[][] = []
-  send(channel: string, ...args: unknown[]) {
-    this.sent.push([channel, ...args])
-  }
+  send(_channel: string, ..._args: unknown[]) {}
   setWindowOpenHandler(handler: Listener) {
     this.windowOpenHandler = handler
   }
@@ -57,10 +53,7 @@ export class FakeWindow extends Emitter {
   hide() {
     this.visible = false
   }
-  focus() {
-    this.focused = true
-  }
-  focused = false
+  focus() {}
   isDestroyed() {
     return false
   }
@@ -85,18 +78,14 @@ type PermissionCheck = (
   details: { isMainFrame: boolean },
 ) => boolean
 
-/** An alert. `shown` turns true at show(); a test emits `click` on it. */
+/** An alert that shows nothing. */
 export class FakeNotification extends Emitter {
   options: { title?: string; body?: string }
-  shown = false
   constructor(options: { title?: string; body?: string }) {
     super()
     this.options = options
-    electron.notifications.push(this)
   }
-  show() {
-    this.shown = true
-  }
+  show() {}
 }
 
 /** The Dock of macOS: only its badge. */
@@ -126,7 +115,6 @@ const nativeTheme = new FakeNativeTheme()
 
 export const electron = {
   windows: [] as FakeWindow[],
-  notifications: [] as FakeNotification[],
   dock,
   /** The IPC handlers by channel. */
   handlers: new Map<string, Listener>(),
@@ -141,7 +129,6 @@ export const electron = {
   nativeTheme,
   reset() {
     electron.windows.length = 0
-    electron.notifications.length = 0
     dock.badge = ""
     electron.handlers.clear()
     electron.dialogAnswer = { canceled: true, filePaths: [] }

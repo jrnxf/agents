@@ -58,15 +58,14 @@ test.beforeEach(async () => {
  */
 function reached(): string[] {
   return runner.requests
-    .filter(({ headers }) => !fromThreadList(headers))
+    .filter((request) => !fromThreadList(request))
     .map(({ method, path }) => `${method} ${path}`)
 }
 
 /** The closed connection of the check's own stream, if one closed. */
 function streamClosed() {
   return runner.closed.find(
-    ({ path, headers }) =>
-      path === "/v1/threads/events" && !fromThreadList(headers),
+    (close) => close.path === "/v1/threads/events" && !fromThreadList(close),
   )
 }
 

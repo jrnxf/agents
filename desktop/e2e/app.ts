@@ -56,7 +56,14 @@ export async function startHiddenApp(
       logs.push(...String(chunk).split("\n")),
     )
   }
-  await options.beforeWindow?.(app)
+  try {
+    await options.beforeWindow?.(app)
+  } catch (error) {
+    // The caller gets no handle to close, so the app must not outlive it.
+    await app.close()
+    await rm(dataDir, { recursive: true, force: true })
+    throw error
+  }
   const page = await app.firstWindow()
   await page.waitForURL("app://app/**")
   return {

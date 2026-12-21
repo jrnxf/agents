@@ -13,9 +13,12 @@
 /** The theme setting of the web UI (web/src/lib/theme.ts). */
 export type Theme = "system" | "light" | "dark"
 
+/** The most threads that a needs-you set names (the Dock menu shows them). */
+export const NEEDS_YOU_THREADS = 5
+
 export type NeedsYou = {
   count: number
-  /** At most 5. */
+  /** At most `NEEDS_YOU_THREADS`. */
   threads: { id: string; title: string }[]
 }
 
