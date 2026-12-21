@@ -16,8 +16,14 @@
 // The next turn waits up to the exit grace for that process, then aborts
 // it, so two Claude Code processes never write one session. A background subagent
 // keeps the turn open: its steps belong to the turn, and the turn ends at
-// the first final result after the last one ended. A steer that Claude
-// Code may not have read at a final result keeps the turn open too.
+// the first final result after the last one ended. A user message that
+// Claude Code has not taken into a turn yet keeps the turn open too: the
+// driver asks Claude Code to read back each user message as it takes it
+// (`--replay-user-messages`), and a result before that read-back is the
+// result of a turn without it. The count of queued turns misses such a
+// message: a steer that came as the answer ended, and a prompt that came
+// as a notice turn ran, each gave a result with no queued turn (measured on
+// claude 2.1.332, recordings steer-late and notice-prompt).
 //
 // It imports nothing from platform/. Its mapper has no costWeight, so each
 // weight is 0: the cost of a thread on the Mac belongs to the limits of a
@@ -57,13 +63,13 @@ import {
 } from "@jrnxf/agents/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
 
+import { stoppedResult } from "../../queue/types"
 import { claudeModels, claudeModes } from "./choices"
 import { makeInput, type Input } from "./input"
 import {
   endProcessGroup,
   killGroup,
   spawnInGroup,
-import { stoppedResult } from "../../queue/types"
   type SpawnedGroup,
 } from "./process"
 
@@ -134,10 +140,10 @@ type Turn = {
   stopped: boolean
   finished: boolean
   /**
-   * A steer went into the input after the last message that the driver
-   * read, so Claude Code may not have read it yet.
+   * The uuids of the user messages that went into the input and that
+   * Claude Code has not read back yet: no turn has taken them.
    */
-  unread: boolean
+  unread: Set<string>
   grace: ReturnType<typeof setTimeout> | undefined
   /** The step of each tool call, for the step of an approval. */
   steps: Map<string, number>
@@ -194,6 +200,15 @@ function withoutSeq(event: StoredEvent): StoredEventBody {
 function firstLine(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
   return text.split("\n")[0] ?? text
+}
+
+/** The read-back of a user message: Claude Code took it into a turn. */
+function readBackOf(message: SDKMessage): string | null {
+  return message.type === "user" &&
+    "isReplay" in message &&
+    message.isReplay === true
+    ? message.uuid
+    : null
 }
 
 /** The result of a turn that ended with no result from Claude Code. */
@@ -453,6 +468,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // them. The default of the SDK, said out loud (runner spec 5.3).
       settingSources: ["user", "project", "local"],
       includePartialMessages: true,
+      // Claude Code reads back each user message as it takes it into a turn.
+      extraArgs: { "replay-user-messages": null },
       abortController: turn.abort,
       canUseTool: canUseTool(turn),
       spawnClaudeCodeProcess: spawnInGroup(
@@ -573,10 +590,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           if (startsOwnTurn(message)) turn.abort.abort()
           continue
         }
-        // A steer that went in before this message: Claude Code had the
-        // time of this message to read it.
-        const unread = turn.unread
-        if (message.type !== "result") turn.unread = false
+        const read = readBackOf(message)
+        if (read !== null) turn.unread.delete(read)
         if (isModelCall(message)) called = true
         if (message.type === "system" && message.subtype === "init") {
           session = {
@@ -597,7 +612,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           // background task: a resume of a session whose shell the last
           // query stopped starts with one, an empty result with no model
           // call (measured on claude 2.1.332). A notice turn with a model
-          // call can hold the prompt of the turn, so its result counts.
+          // call counts only after the read-back of the prompt: then it
+          // holds the prompt.
           // The skipped turn leaves no other event: with no model call, it
           // maps to no step, no cost and no rate sample, and the `run.start`
           // of the stream before it belongs to this turn.
@@ -612,22 +628,16 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           }
           answered = true
           final = (message.queued_turn_count ?? 0) === 0
+          // A user message that no turn took yet gets a turn of its own.
+          const done = final && turn.unread.size === 0
           // No new steer from here: the process exits after its queue.
-          if (final) turn.input.close()
+          if (done) turn.input.close()
           const answer: ResultEvent | null = result
           // A stopped turn waits for the exit, so the stop resolves after
           // the process is gone, and its result reads as stopped. A
-          // background subagent keeps the turn open. A steer that Claude
-          // Code may not have read yet keeps the old wait: the end of the
-          // stream, or the result of the turn of that steer.
+          // background subagent keeps the turn open.
           const agents = mapper.state().backgroundAgents?.length ?? 0
-          if (
-            final &&
-            answer !== null &&
-            !turn.stopped &&
-            agents === 0 &&
-            !unread
-          ) {
+          if (done && answer !== null && !turn.stopped && agents === 0) {
             settle()
             open = turn
             finish(turn, answer)
@@ -644,6 +654,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     if (open === turn) open = null
     if (turn.finished) return
     const last: ResultEvent | null = result
+    // The interrupt result of Claude Code stays as it is. The host wrote
+    // `run.cancel` by then, so the result matches the log. A stop after the
+    // final result finds no turn: the turn ended at that result.
     if (last !== null && turn.stopped) {
       finish(turn, stoppedResult(last))
     } else if (last !== null && final) {
@@ -654,9 +667,6 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         endResult(
           "driver_stopped",
           "The turn was stopped before Claude Code gave a result.",
-    // The interrupt result of Claude Code stays as it is. The host wrote
-    // `run.cancel` by then, so the result matches the log. A stop after the
-    // final result finds no turn: the turn ended at that result.
         ),
       )
     } else {
@@ -672,6 +682,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
   }
 
+  // A fresh uuid for each user message: its read-back names it.
+  function write(turn: Turn, text: string, extra: Partial<SDKUserMessage>) {
+    const uuid: UUID = randomUUID()
+    turn.unread.add(uuid)
+    turn.input.push(userMessage(text, { ...extra, uuid }))
+  }
+
   // It throws before it changes any state, so a rejected request did nothing.
   function begin(id: string, message: Draft, resumed: ClaudeData | null) {
     noAttachments(message)
@@ -684,13 +701,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       query: null,
       stopped: false,
       finished: false,
-      unread: false,
+      unread: new Set(),
       grace: undefined,
       steps: new Map(),
       groups: [],
       done: Promise.resolve(),
     }
-    turn.input.push(userMessage(message.text))
+    write(turn, message.text, {})
     turns.set(id, turn)
     live = turn
     // The process of the turn before still runs: it is about to exit, or a
@@ -733,10 +750,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         throw new Error(`The turn ${id} takes no more input.`)
       }
       noAttachments(message)
-      // A fresh uuid for each push: a frame of the CLI names it.
-      const uuid: UUID = randomUUID()
-      turn.input.push(userMessage(message.text, { priority: "next", uuid }))
-      turn.unread = true
+      write(turn, message.text, { priority: "next" })
     },
     // It resolves when the turn has ended and its process exited, also
     // for a second stop of a turn that still ends.

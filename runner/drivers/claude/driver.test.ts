@@ -24,7 +24,13 @@ import {
   SKIPPED_ONE_ANSWER,
   type ClaudeThreadOptions,
 } from "./driver"
-import { fakeQuery, load, recordings, type Play } from "./fake-query"
+import {
+  fakeQuery,
+  isReadBack,
+  load,
+  recordings,
+  type Play,
+} from "./fake-query"
 
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 
@@ -44,7 +50,6 @@ const toolCall = load("tool-call")
 const toolHeldAt = toolCall.findIndex((message) => message.type === "user")
 const toolUseID = "toolu_fixture_01"
 const toolName = "mcp__demo__read_note"
-const toolResultAt = toolCall.findIndex((message) => message.type === "result")
 
 // The input of an AskUserQuestion call, in the shape of the Agent SDK.
 const askInput = {
@@ -138,9 +143,15 @@ const textOf = (message: SDKUserMessage | undefined) => message?.message.content
 describe("the Claude driver", () => {
   // Bug: a steer during a tool call waits for the next turn, so the model
   // ends the turn without it.
+  // The recording steer-tool: Claude Code reads the steer back after the
+  // tool result, and takes it into the model call after it.
   test("a steer during a tool call reaches the model after the turn", async () => {
+    const messages = load("steer-tool")
+    const toolRuns = messages.findIndex(
+      (m) => m.type === "user" && !isReadBack(m),
+    )
     const record = recordingSink()
-    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    const { fake, driver } = make([{ messages, holdAt: toolRuns }], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Read the note." })
     await fake.held()
     await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
@@ -150,12 +161,14 @@ describe("the Claude driver", () => {
     // with priority "next": Claude Code takes it into the next model call.
     const [call] = fake.calls
     expect(fake.calls).toHaveLength(1)
-    expect(call?.played).toBeLessThan(toolResultAt)
+    expect(call?.played).toBe(toolRuns)
     expect(call?.prompts).toHaveLength(2)
     expect(textOf(call?.prompts[1])).toBe("Then say bye.")
     expect(call?.prompts[1]?.priority).toBe("next")
     fake.release()
-    expect((await record.ended("turn-1")).result.status).toBe("success")
+    const outcome = await record.ended("turn-1")
+    expect(outcome.result.status).toBe("success")
+    expect(call?.interrupts).toBe(0)
   })
 
   // Bug: a tool call that the owner denied runs all the same, or an abort
@@ -448,29 +461,47 @@ describe("the Claude driver", () => {
     expect(record.endsOf("turn-1")).toHaveLength(1)
   })
 
-  // Bug: a steer went into the input as Claude Code gave its result, with
-  // no queued turn. The turn ended at that result, and the steer was lost.
-  test("a steer as the result comes keeps the turn for its answer", async () => {
-    const text = load("text")
-    const resultAt = text.findIndex((message) => message.type === "result")
+  // Bug: a steer went into the input as Claude Code gave its answer.
+  // Claude Code queued it, but gave its result with no queued turn, and the
+  // stream events after the steer counted it as read. The turn ended at
+  // that result, and the driver stopped the turn of the steer, so the steer
+  // got no answer (steer-late, measured on claude 2.1.332).
+  test("a steer as the answer ends keeps the turn for its answer", async () => {
+    const messages = load("steer-late")
+    // The steer went in when the driver read the first assistant message.
+    const sentAt = messages.findIndex((m) => m.type === "assistant") + 1
     const record = recordingSink()
-    const { fake, driver } = make(
-      [
-        {
-          messages: [...text, ...withAnswer(text, { result: "Bye." })],
-          holdAt: resultAt,
-        },
-      ],
-      record.sink,
-    )
-    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    const { fake, driver } = make([{ messages, holdAt: sentAt }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Write about the sea." })
     await fake.held()
     await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
     fake.release()
     const outcome = await record.ended("turn-1")
 
-    expect(outcome.result.text).toBe("Bye.")
-    expect(fake.calls[0]?.prompts).toHaveLength(2)
+    expect(outcome.result.text).toBe("Goodbye!")
+    expect(fake.calls[0]?.interrupts).toBe(0)
+  })
+
+  // Bug: a shell in the background ended as the prompt went in. Claude Code
+  // gave a turn of its own for the notice, with a model call and no queued
+  // turn, before it took the prompt. The turn ended at the result of that
+  // notice turn, with no answer to the prompt (notice-prompt, measured on
+  // claude 2.1.332).
+  test("a notice turn before the prompt was read does not end the turn", async () => {
+    const recorded = load("notice-prompt")
+    // The stream of the process from the notice on, as a resumed query
+    // that finds the notice gives it.
+    const from = recorded.findIndex(
+      (m) => m.type === "system" && m.subtype === "task_updated",
+    )
+    const messages = recorded.slice(from)
+    const record = recordingSink()
+    const { fake, driver } = make([{ messages }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Reply with ok." })
+    const outcome = await record.ended("turn-1")
+
+    expect(outcome.result.text).toBe("ok")
+    expect(fake.calls[0]?.interrupts).toBe(0)
   })
 
   // Bug: the driver skipped each first result with the origin
@@ -623,8 +654,15 @@ describe("the Claude driver", () => {
     "the events of the recording %s pass the schemas of the protocol",
     async (name) => {
       const record = recordingSink()
-      const { driver } = make([{ messages: load(name) }], record.sink)
+      const messages = load(name)
+      const { driver } = make([{ messages }], record.sink)
       await driver.start("turn-1", { id: "d1", text: "Go." })
+      // A steer for each read-back after the first, so the whole recording
+      // plays.
+      const steers = messages.filter(isReadBack).slice(1)
+      for (const [index] of steers.entries()) {
+        await driver.steer("turn-1", { id: `s${index}`, text: "And this." })
+      }
       const outcome = await record.ended("turn-1")
 
       expect(resultEventSchema.safeParse(outcome.result).success).toBe(true)

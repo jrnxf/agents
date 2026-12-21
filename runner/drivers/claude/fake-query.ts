@@ -13,6 +13,14 @@
 // the turn ended with the interrupt result (`aborted_tools`).
 // A play can take a few tasks to stop after an interrupt, as Claude Code
 // does, and `most` counts the queries that ran at the same time.
+//
+// Claude Code reads back each user message as it takes it into a turn
+// (`--replay-user-messages`). The k-th read-back of a recording stands for
+// the k-th user message that the driver wrote: the play gives it the uuid
+// and the text of that message, and ends there when that message never
+// came. A recording with no read-back, from before the driver asked for
+// them, reads back each message before the next message of the play, as
+// Claude Code takes a steer into the turn that runs.
 
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -83,6 +91,24 @@ export type FakeCall = {
   interrupts: number
   /** The index of the next message to play. */
   played: number
+}
+
+export function isReadBack(message: SDKMessage): boolean {
+  return message.type === "user" && "isReplay" in message && message.isReplay
+}
+
+// The read-back of a user message that the driver wrote, in the shape of
+// claude 2.1.332.
+function readBack(prompt: SDKUserMessage, recorded?: SDKMessage): SDKMessage {
+  return {
+    ...recorded,
+    type: "user",
+    message: prompt.message,
+    parent_tool_use_id: null,
+    uuid: prompt.uuid ?? "",
+    session_id: recorded?.session_id ?? "",
+    isReplay: true,
+  } as SDKMessage
 }
 
 // The interrupt result of claude 2.1.332: an error with no queued turn.
@@ -166,6 +192,9 @@ export function fakeQuery(plays: Play[]) {
       )
       check()
       if (call.prompts.length === 0) return
+      const recordsReadBack = play.messages.some(isReadBack)
+      // The user messages read back so far.
+      let read = 0
       for (let i = 0; i <= play.messages.length; i += 1) {
         const ask = play.ask
         if (ask !== undefined && i === ask.at) {
@@ -202,8 +231,20 @@ export function fakeQuery(plays: Play[]) {
         }
         const message = play.messages[i]
         if (message === undefined) break
+        if (!recordsReadBack) {
+          for (const prompt of call.prompts.slice(read)) yield readBack(prompt)
+          read = call.prompts.length
+        }
         call.played = i + 1
-        yield message
+        if (recordsReadBack && isReadBack(message)) {
+          const prompt = call.prompts[read]
+          // No more input: Claude Code waits for it.
+          if (prompt === undefined) break
+          read += 1
+          yield readBack(prompt, message)
+        } else {
+          yield message
+        }
         // A real child does not wait for its reader, but one task for each
         // message lets the test act between two of them.
         await new Promise((resolve) => setTimeout(resolve, 0))
