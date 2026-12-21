@@ -211,7 +211,8 @@ let keys: MenuKeys = {}
 let context: ShellContext | null = null
 let watching: (() => void)[] = []
 
-const actions: MenuActions = {
+/** What the menus of the shell do: the Dock menu and the menu bar item. */
+export const menuActions: MenuActions = {
   send(name) {
     showWindow()
     context?.window()?.webContents.send(channelOf("onMenu"), name)
@@ -229,14 +230,17 @@ function buildAppMenu(): void {
         keys,
         update: updateNow(),
         dev: !app.isPackaged,
-        actions,
+        actions: menuActions,
       }),
     ),
   )
 }
 
-function buildDockMenu(needsYou: NeedsYou): void {
-  app.dock?.setMenu(Menu.buildFromTemplate(dockMenuTemplate(needsYou, actions)))
+/** The Dock menu from a needs-you set. */
+export function buildDockMenu(needsYou: NeedsYou): void {
+  app.dock?.setMenu(
+    Menu.buildFromTemplate(dockMenuTemplate(needsYou, menuActions)),
+  )
 }
 
 export const menusFeature: Feature = {

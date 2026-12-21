@@ -32,6 +32,11 @@ export type RunnerUpdateState =
   | { state: "waiting-for-turns" }
   | { state: "updating" }
 
+/** Where the app shows: the Dock (the default), the menu bar, or both. */
+export const SHOW_IN = ["dock", "menu-bar", "both"] as const
+
+export type ShowIn = (typeof SHOW_IN)[number]
+
 /** Ends a subscription of an `on…` call. */
 export type Unsubscribe = () => void
 
@@ -92,7 +97,10 @@ export type ShellApi = {
   setShortcut(key: string): Promise<{ ok: boolean }>
 
   // Issue 16.
-  setShowIn?(where: "dock" | "menu-bar" | "both"): Promise<void>
+  /** "Show the app in", as the main process holds it. */
+  getShowIn(): Promise<ShowIn>
+  /** Sets "Show the app in": the Dock, the menu bar item, or both. */
+  setShowIn(where: ShowIn): Promise<void>
 
   // Issue 14. The app menu items "Restart to update" and "Check for
   // updates" come with issue 11.

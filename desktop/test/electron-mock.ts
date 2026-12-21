@@ -56,6 +56,9 @@ export class FakeWindow extends Emitter {
     this.visible = false
   }
   focus() {}
+  isVisible() {
+    return this.visible
+  }
   isDestroyed() {
     return false
   }
@@ -98,6 +101,41 @@ export class FakeMenu {
   }
   static setApplicationMenu(menu: FakeMenu | null) {
     electron.appMenu = menu
+  }
+}
+
+/** An image of `nativeImage`: its sizes and its template mark. */
+export class FakeImage {
+  scales: number[] = []
+  template = false
+  addRepresentation(options: { scaleFactor: number }) {
+    this.scales.push(options.scaleFactor)
+  }
+  setTemplateImage(on: boolean) {
+    this.template = on
+  }
+}
+
+/** A menu bar item: its image, title, menu and listeners. */
+export class FakeTray extends Emitter {
+  title = ""
+  menu: FakeMenu | null = null
+  destroyed = false
+  constructor(readonly image: FakeImage) {
+    super()
+    electron.trays.push(this)
+  }
+  setTitle(title: string) {
+    this.title = title
+  }
+  getTitle() {
+    return this.title
+  }
+  setContextMenu(menu: FakeMenu | null) {
+    this.menu = menu
+  }
+  destroy() {
+    this.destroyed = true
   }
 }
 
@@ -148,8 +186,16 @@ export const electron = {
   nativeTheme,
   /** The menu of `Menu.setApplicationMenu`. */
   appMenu: null as FakeMenu | null,
+  /** The folder of the app: desktop/ holds the template image of the tray. */
+  appPath: "/app",
+  /** Each `Tray`, the destroyed ones too. */
+  trays: [] as FakeTray[],
+  /** Each policy of `app.setActivationPolicy`, in order. */
+  policies: [] as string[],
   reset() {
     electron.windows.length = 0
+    electron.trays.length = 0
+    electron.policies.length = 0
     dock.badge = ""
     dock.menu = null
     electron.appMenu = null
@@ -170,11 +216,15 @@ const app = Object.assign(new Emitter(), {
   isPackaged: false,
   name: "Agents",
   whenReady: async () => undefined,
-  getAppPath: () => "/app",
+  getAppPath: () => electron.appPath,
   getPath: () => "/data",
   setPath: () => undefined,
   exit: () => undefined,
-  setActivationPolicy: () => undefined,
+  setActivationPolicy(policy: string) {
+    electron.policies.push(policy)
+  },
+  focus: () => undefined,
+  quit: () => undefined,
   getLoginItemSettings: () => ({ openAtLogin: false }),
   setLoginItemSettings: () => undefined,
   dock,
@@ -186,6 +236,14 @@ const fake = {
   BrowserWindow: FakeWindow,
   Notification: FakeNotification,
   Menu: FakeMenu,
+  Tray: FakeTray,
+  nativeImage: {
+    createFromBuffer(_buffer: Buffer, options: { scaleFactor: number }) {
+      const image = new FakeImage()
+      image.addRepresentation(options)
+      return image
+    },
+  },
   nativeTheme,
   ipcMain: {
     handle(channel: string, handler: Listener) {
