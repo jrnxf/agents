@@ -1071,6 +1071,8 @@ describe("the runner core", () => {
     expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
     expect(runner.state(h.thread)?.queued.map((q) => q.text)).toEqual(["b"])
     expect(runner.state(h.thread)?.state).toBe("running")
+    // A Stop from the list names the resumed turn, not the cut one.
+    expect(runner.threads()[0]?.turn).toBe(driver(h).requests[0]?.turn)
   })
 
   test("a crash between the result and the queue end leaves the thread stuck", async () => {
@@ -1653,6 +1655,8 @@ describe("the failed state", () => {
     expect(receipt.state).toBe("accepted")
     await driver(h).held()
     await stateIs(h, "running")
+    // A Stop from the list names the new turn, not the failed one.
+    expect(runner.threads()[0]?.turn).toBe(driver(h).requests.at(-1)?.turn)
   })
 
   // The rules of the owner label (thread screens spec 5.8): a turn that the

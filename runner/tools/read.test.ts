@@ -4,6 +4,8 @@ import { threadRead } from "./read"
 
 import type { Entry } from "@jrnxf/agents/chat/protocol"
 
+import type { ToolRunner } from "./tool"
+
 test("a waiting turn with escaped text exceeds the serialized read limit and looks cut", async () => {
   const signal = new AbortController().signal
   const entries: Entry[] = [
@@ -30,7 +32,16 @@ test("a waiting turn with escaped text exceeds the serialized read limit and loo
     { thread: "thread", turns: 2, steps: false },
     {
       signal,
-      caller: { thread: "caller", turn: "turn", mode: "", modes: null, signal },
+      caller: {
+        thread: "caller",
+        turn: "turn",
+        mode: "",
+        modes: null,
+        signal,
+        parent: null,
+      },
+      toolUseId: null,
+      // The read uses only these three.
       runner: {
         threads: () => [],
         log: () => entries,
@@ -45,7 +56,10 @@ test("a waiting turn with escaped text exceeds the serialized read limit and loo
           options: [],
           queued: [],
         }),
-      },
+      } satisfies Pick<
+        ToolRunner,
+        "threads" | "log" | "state"
+      > as unknown as ToolRunner,
     },
   )
   if (!result.ok) throw new Error(result.message)
