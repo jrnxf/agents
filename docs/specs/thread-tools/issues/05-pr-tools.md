@@ -1,6 +1,6 @@
 # The pull request tools
 
-Status: built in PR 533. Item 7 is built in PR 532 (the child steps).
+Status: built in PR 535. Item 7 is built in PR 532 (the child steps).
 
 Wave 3. Spec: [tools for threads](../spec.md), section 5.5, and section 6, item 6.
 
