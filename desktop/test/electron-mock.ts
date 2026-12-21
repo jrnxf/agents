@@ -90,10 +90,25 @@ export class FakeNotification extends Emitter {
   show() {}
 }
 
-/** The Dock of macOS: only its badge. */
+/** A menu: the template that built it. */
+export class FakeMenu {
+  constructor(readonly template: unknown[]) {}
+  static buildFromTemplate(template: unknown[]) {
+    return new FakeMenu(template)
+  }
+  static setApplicationMenu(menu: FakeMenu | null) {
+    electron.appMenu = menu
+  }
+}
+
+/** The Dock of macOS: its badge and its menu. */
 const dock = {
   badge: "",
+  menu: null as FakeMenu | null,
   hide: () => undefined,
+  setMenu(menu: FakeMenu) {
+    dock.menu = menu
+  },
   setBadge(text: string) {
     dock.badge = text
   },
@@ -129,9 +144,13 @@ export const electron = {
   /** The listener of `webRequest.onBeforeRequest`. */
   beforeRequest: null as Listener | null,
   nativeTheme,
+  /** The menu of `Menu.setApplicationMenu`. */
+  appMenu: null as FakeMenu | null,
   reset() {
     electron.windows.length = 0
     dock.badge = ""
+    dock.menu = null
+    electron.appMenu = null
     electron.handlers.clear()
     electron.dialogAnswer = { canceled: true, filePaths: [] }
     electron.opened.length = 0
@@ -146,6 +165,7 @@ export const electron = {
 
 const app = Object.assign(new Emitter(), {
   isPackaged: false,
+  name: "Agents",
   whenReady: async () => undefined,
   getAppPath: () => "/app",
   getPath: () => "/data",
@@ -160,6 +180,7 @@ const fake = {
   app,
   BrowserWindow: FakeWindow,
   Notification: FakeNotification,
+  Menu: FakeMenu,
   nativeTheme,
   ipcMain: {
     handle(channel: string, handler: Listener) {

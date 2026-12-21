@@ -1,0 +1,182 @@
+// The hidden Electron check of the keys and the menus (desktop shell spec
+// 5.16 and 5.17, issue 11), on the fake runner. Value score: 80. The row
+// menu writes to the runner (rename, archive, delete), and a wrong command,
+// or one too many, changes a thread on the Mac with no sign in the window.
+// The menu bar gets its keys from the web table over the bridge, which no
+// unit test crosses.
+//
+// The fake runner proves only the commands, through its log (spec 5.23).
+
+import { type ThreadSummary } from "@jrnxf/agents/chat/protocol"
+import {
+  expect,
+  test,
+  type ElectronApplication,
+  type Page,
+} from "@playwright/test"
+
+import {
+  fakeSummary,
+  startFakeRunner,
+  type FakeRunner,
+} from "../test/fake-runner"
+import { startHiddenApp, type HiddenApp } from "./app"
+
+let runner: FakeRunner
+let hidden: HiddenApp
+let app: ElectronApplication
+let page: Page
+
+test.describe.configure({ mode: "serial" })
+
+/** A thread of the script. Each has its own id and title. */
+function thread(name: string, more: Partial<ThreadSummary>): ThreadSummary {
+  const hex = Buffer.from(name).toString("hex").padStart(12, "0")
+  return fakeSummary({
+    id: `00000000-0000-4000-8000-${hex}`,
+    title: `Thread ${name}`,
+    ...more,
+  })
+}
+
+const idle = thread("idle", { state: "idle" })
+const waits = thread("waits", { state: "waiting" })
+
+/** The commands that reached the runner, as `type archived`. */
+function commands(): string[] {
+  return runner.requests
+    .filter(
+      (request) =>
+        request.method === "POST" && request.path.endsWith("/commands"),
+    )
+    .map((request) => {
+      const body = JSON.parse(request.body) as {
+        type: string
+        archived?: boolean
+      }
+      return body.archived === undefined
+        ? body.type
+        : `${body.type} ${String(body.archived)}`
+    })
+}
+
+/** Opens the row menu of a thread and picks one item. */
+async function pick(title: string, item: string): Promise<void> {
+  await page.getByRole("button", { name: `Actions for ${title}` }).click()
+  await page.getByRole("menuitem", { name: item }).click()
+}
+
+test.beforeAll(async () => {
+  runner = await startFakeRunner({ script: true, threads: [idle, waits] })
+  hidden = await startHiddenApp({
+    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+  })
+  ;({ app, page } = hidden)
+  await page.setViewportSize({ width: 1512, height: 945 })
+  await page.goto("app://app/")
+  await expect(
+    page.locator('[data-slot="thin-row"]', { hasText: "Thread idle" }),
+  ).toBeVisible()
+})
+
+test.afterAll(async () => {
+  await hidden?.close()
+  await runner?.stop()
+})
+
+test("each menu item shows the key of the key list, and a click does its action", async () => {
+  // The window sends its keys after it loads.
+  const accelerator = (id: string) =>
+    app.evaluate(
+      ({ Menu }, item) =>
+        Menu.getApplicationMenu()?.getMenuItemById(item)?.accelerator ?? null,
+      id,
+    )
+  await expect.poll(() => accelerator("full-list")).toBe("CmdOrCtrl+Shift+L")
+
+  await page.keyboard.press("Meta+/")
+  const list = page.locator('[data-slot="key-list"]')
+  await expect(list).toBeVisible()
+  const rows = await list
+    .locator('[data-slot="key-list-row"][data-menu]')
+    .evaluateAll((items) =>
+      items.map((item) => ({
+        id: item.getAttribute("data-key") ?? "",
+        aria: item.getAttribute("aria-keyshortcuts") ?? "",
+      })),
+    )
+  expect(rows.length).toBe(8)
+  for (const { id, aria } of rows) {
+    // ⌘⇧L is "Meta+Shift+L" in the list and "CmdOrCtrl+Shift+L" in the menu.
+    const fromList = aria
+      .replace("Meta", "CmdOrCtrl")
+      .replace("BracketRight", "]")
+      .replace("BracketLeft", "[")
+      .replace("Comma", ",")
+      .replace("Slash", "/")
+    expect({ id, key: await accelerator(id) }).toEqual({ id, key: fromList })
+  }
+  await page.keyboard.press("Escape")
+  await expect(list).toBeHidden()
+
+  // Help › Keyboard shortcuts reaches the window through onMenu.
+  await app.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu()?.getMenuItemById("key-list")?.click()
+  })
+  await expect(list).toBeVisible()
+  await page.keyboard.press("Escape")
+})
+
+test("Snooze sends nothing, and the thread leaves the Needs you count", async () => {
+  const count = page.locator('[data-slot="needs-you-row"]')
+  await expect(count).toContainText("1")
+  await pick("Thread waits", "Snooze until tomorrow")
+  await expect(count).not.toContainText("1")
+  expect(commands()).toEqual([])
+})
+
+test("Archive, then Unarchive in the Archived view, sends two thread.update", async () => {
+  await pick("Thread idle", "Archive")
+  await expect.poll(commands).toEqual(["thread.update true"])
+  await expect(
+    page.locator('[data-slot="thin-row"]', { hasText: "Thread idle" }),
+  ).toHaveCount(0)
+
+  await page.keyboard.press("Meta+k")
+  await page.keyboard.type("Archived")
+  await page.keyboard.press("Enter")
+  const view = page.locator('[data-slot="archived-view"]')
+  await expect(view.getByText("Thread idle")).toBeVisible()
+  await pick("Thread idle", "Unarchive")
+  await expect
+    .poll(commands)
+    .toEqual(["thread.update true", "thread.update false"])
+  await expect(view.getByText("No archived threads.")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(
+    page.locator('[data-slot="thin-row"]', { hasText: "Thread idle" }),
+  ).toBeVisible()
+})
+
+test("Dismiss sends one thread.update with archived", async () => {
+  const before = commands().length
+  await pick("Thread waits", "Dismiss")
+  await expect
+    .poll(async () => commands().slice(before))
+    .toEqual(["thread.update true"])
+})
+
+test("Delete asks first, then sends one thread.delete", async () => {
+  runner.write(idle)
+  const row = page.locator('[data-slot="thin-row"]', { hasText: "Thread idle" })
+  await expect(row).toBeVisible()
+  const before = commands().length
+  await pick("Thread idle", "Delete…")
+  const ask = page.locator('[data-slot="delete-dialog"]')
+  await expect(ask).toBeVisible()
+  expect(commands().slice(before)).toEqual([])
+  await ask.getByRole("button", { name: "Delete" }).click()
+  await expect
+    .poll(async () => commands().slice(before))
+    .toEqual(["thread.delete"])
+})

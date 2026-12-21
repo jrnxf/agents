@@ -1,6 +1,8 @@
+import { type ListThread } from "@jrnxf/agents/chat/client"
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router"
 import * as React from "react"
 
+import { type MenuCommand } from "../../../desktop/contract"
 import { useRun } from "@/api/queries"
 import { HandoffDialogProvider } from "@/app/handoff-dialog-state"
 import { LiveRunsProvider } from "@/app/live-runs"
@@ -12,9 +14,11 @@ import {
   useThreadList,
   useThreadListSnapshot,
 } from "@/app/thread-list"
+import { ArchivedView } from "@/components/archived-view"
 import { CredentialBanner } from "@/components/credential-banner"
 import { useFullList } from "@/components/full-list"
 import { HandoffDialog } from "@/components/handoff-dialog"
+import { KeyList } from "@/components/key-list"
 import {
   newThreadPage,
   settingsScreen,
@@ -26,6 +30,7 @@ import { usePushState } from "@/components/notifications-setting"
 import { SidebarHiddenContext, SidebarSheetContext } from "@/components/page"
 import { Palette, type PaletteActions } from "@/components/palette"
 import { MarkHubContext } from "@/components/repo-mark"
+import { RowMenu, useRowActions } from "@/components/row-menu"
 import { useRunnerSlots } from "@/components/runner-state"
 import { StartDialog } from "@/components/start-dialog"
 import { ThinSidebar } from "@/components/thin-sidebar"
@@ -38,7 +43,14 @@ import {
 import { Toaster } from "@/components/ui/toast"
 import { UpdateRow } from "@/components/update-row"
 import { WIDE_QUERY } from "@/hooks/use-media-query"
-import { keyRow, matchesChord } from "@/lib/keys"
+import {
+  isKey,
+  keyTable,
+  matchesChord,
+  matchesKey,
+  menuKeys,
+  type KeyRow,
+} from "@/lib/keys"
 import { shell } from "@/lib/shell"
 import { shortcutKey } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
@@ -136,6 +148,39 @@ function visibleNeedsYouRow(): HTMLElement | null {
   return [...rows].find((row) => row.checkVisibility()) ?? null
 }
 
+/** The row menu of a thin row (spec 5.17). */
+function rowMenuOf(thread: ListThread) {
+  return <RowMenu thread={thread} />
+}
+
+/** The command of a key press with a menu key of the table, or null. */
+function menuCommandOf(event: KeyboardEvent): MenuCommand | null {
+  for (const row of keyTable as readonly KeyRow[]) {
+    if (row.menu !== undefined && matchesChord(event, row.chord)) {
+      return row.menu
+    }
+  }
+  return null
+}
+
+/**
+ * The thread after (or before) the open one, in the order of the sidebar:
+ * its groups, with the filter on and the folded groups left out. With no
+ * open thread, the first one (or the last).
+ */
+function threadAfter(open: string | undefined, step: 1 | -1): string | null {
+  const ids = [
+    ...document.querySelectorAll<HTMLElement>(
+      '[data-slot="sidebar-aside"] [data-slot="thin-row"]',
+    ),
+  ]
+    .map((row) => row.dataset.thread)
+    .filter((id) => id !== undefined)
+  const at = open === undefined ? -1 : ids.indexOf(open)
+  const next = at === -1 ? (step === 1 ? 0 : ids.length - 1) : at + step
+  return ids[next] ?? null
+}
+
 function ShellBody() {
   // This browser posts its push subscription again on each page load, so
   // the row of the service stays the one of this browser.
@@ -152,6 +197,10 @@ function ShellBody() {
   // The "Needs you" filter of the sidebar and of the sheet: one state, so
   // the palette item sets it for both.
   const [needsOnly, setNeedsOnly] = React.useState(false)
+  // The Archived view, in place of the thin sidebar (spec 5.17).
+  const [archivedOpen, setArchivedOpen] = React.useState(false)
+  // The key list (⌘/).
+  const [keysOpen, setKeysOpen] = React.useState(false)
   const openSheet = React.useCallback(() => setSheetOpen(true), [])
   useMarkSeen(open.thread)
   const fullList = useFullList()
@@ -170,61 +219,166 @@ function ShellBody() {
     [sidebar],
   )
 
+  // The last page that is not a Workspace screen: Esc on a Workspace
+  // screen goes back to it (spec 5.16).
+  const [lastPlace, setLastPlace] = React.useState<string>(newThreadPage.to)
+  if (workspaceOf(pathname) === null && pathname !== lastPlace) {
+    setLastPlace(pathname)
+  }
+
+  const rowActions = useRowActions()
+  const snapshot = useThreadListSnapshot()
+  const openThread =
+    open.thread === undefined
+      ? undefined
+      : snapshot.all.find((row) => row.summary.id === open.thread)
+
+  /** Shows the "Needs you" filter in the sidebar, or in the sheet. */
+  const showNeedsYou = React.useCallback(() => {
+    setNeedsOnly(true)
+    setArchivedOpen(false)
+    if (window.matchMedia(WIDE_QUERY).matches) {
+      sidebar.set(false)
+    } else setSheetOpen(true)
+  }, [sidebar])
+
+  /**
+   * The commands of the key table and of the menus of the main process: a
+   * key and its menu item run the same code (spec 5.16 and 5.17).
+   */
+  const runCommand = React.useCallback(
+    (command: MenuCommand) => {
+      switch (command) {
+        case "new-thread":
+          void navigate({
+            to: newThreadPage.to,
+            search: open.agent === undefined ? {} : { agent: open.agent },
+            state: { startFocus: true },
+          })
+          return
+        case "settings":
+          void navigate({ to: settingsScreen.to })
+          return
+        case "sidebar":
+          if (fullList.full) {
+            fullList.shrink()
+            return
+          }
+          sidebar.set(!sidebar.hidden)
+          return
+        case "full-list":
+          // A wide window only. It shows the sidebar that ⌘B hid.
+          if (!window.matchMedia(WIDE_QUERY).matches) return
+          setArchivedOpen(false)
+          if (sidebar.hidden) sidebar.set(false)
+          fullList.toggle()
+          return
+        case "needs-you":
+          if (needsOnly) setNeedsOnly(false)
+          else showNeedsYou()
+          return
+        case "next-thread":
+        case "previous-thread": {
+          const id = threadAfter(
+            open.thread,
+            command === "next-thread" ? 1 : -1,
+          )
+          if (id !== null) {
+            void navigate({
+              to: "/threads/$threadId",
+              params: { threadId: id },
+            })
+          }
+          return
+        }
+        case "key-list":
+          setKeysOpen((on) => !on)
+          return
+      }
+    },
+    [
+      navigate,
+      open.agent,
+      open.thread,
+      fullList,
+      sidebar,
+      needsOnly,
+      showNeedsYou,
+    ],
+  )
+
   React.useEffect(() => {
-    const newThread = () =>
-      void navigate({
-        to: newThreadPage.to,
-        search: open.agent === undefined ? {} : { agent: open.agent },
-        state: { startFocus: true },
-      })
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat) return
       // The keys with ⌘ work from a field too.
-      if (matchesChord(event, keyRow("palette").chord)) {
+      if (matchesKey(event, "palette")) {
         if (startDialog.open) return
         event.preventDefault()
         setSheetOpen(false)
         setMenuOpen((on) => !on)
         return
       }
-      if (matchesChord(event, keyRow("new-thread").chord)) {
+      const command = menuCommandOf(event)
+      if (command !== null) {
         event.preventDefault()
-        newThread()
+        runCommand(command)
         return
       }
-      if (matchesChord(event, keyRow("settings").chord)) {
-        event.preventDefault()
-        void navigate({ to: settingsScreen.to })
-        return
-      }
-      if (matchesChord(event, keyRow("sidebar").chord)) {
-        event.preventDefault()
-        if (fullList.full) {
-          fullList.shrink()
-          return
+      const key = shortcutKey(event)
+      if (key === null) return
+      // Esc closes the top layer (spec 5.16). Base UI closes a dialog, a
+      // menu and the palette, and the full list takes its own Esc first.
+      if (isKey(key, "escape")) {
+        if (archivedOpen) {
+          event.preventDefault()
+          setArchivedOpen(false)
+        } else if (needsOnly) {
+          event.preventDefault()
+          setNeedsOnly(false)
+        } else if (workspaceOf(pathname) !== null) {
+          event.preventDefault()
+          void navigate({ to: lastPlace })
         }
-        sidebar.set(!sidebar.hidden)
         return
       }
-      // The full list (issue 06): a wide window only. It shows the sidebar
-      // that ⌘B hid.
-      if (matchesChord(event, keyRow("full-list").chord)) {
+      // S snoozes the open thread until tomorrow (spec 5.17).
+      if (isKey(key, "snooze") && openThread !== undefined) {
         event.preventDefault()
-        if (!window.matchMedia("(min-width: 48rem)").matches) return
-        if (sidebar.hidden) sidebar.set(false)
-        fullList.toggle()
+        void rowActions.snooze(openThread)
         return
       }
       // The one-key N is for the browser, where ⌘N opens a window. The
       // shell has ⌘N (the key table).
-      if (!shell && shortcutKey(event) === keyRow("new-thread-key").chord.key) {
+      if (!shell && isKey(key, "new-thread-key")) {
         event.preventDefault()
-        newThread()
+        runCommand("new-thread")
       }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [navigate, open.agent, sidebar, startDialog.open, fullList])
+  }, [
+    startDialog.open,
+    runCommand,
+    archivedOpen,
+    needsOnly,
+    pathname,
+    lastPlace,
+    navigate,
+    openThread,
+    rowActions,
+  ])
+
+  const runCommandRef = React.useRef(runCommand)
+  React.useEffect(() => {
+    runCommandRef.current = runCommand
+  }, [runCommand])
+  // The menus of the main process: their keys come from the key table, and
+  // a click on an item runs its command here.
+  React.useEffect(() => {
+    if (!shell) return
+    void shell.setMenuKeys(menuKeys())
+    return shell.onMenu((command) => runCommandRef.current(command))
+  }, [])
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {
@@ -238,21 +392,30 @@ function ShellBody() {
   }, [shrinkFullList])
 
   const openMenu = () => setMenuOpen(true)
-  const setSidebarHidden = sidebar.set
   const paletteActions = React.useMemo<PaletteActions>(
     () => ({
       "needs-you": () => {
-        setNeedsOnly(true)
-        // The filter shows in the sidebar, or in the sheet on a narrow window.
-        if (window.matchMedia(WIDE_QUERY).matches) {
-          setSidebarHidden(false)
-        } else setSheetOpen(true)
+        showNeedsYou()
         // The row of the filter takes the focus, so it does not stay behind
         // the sheet.
         return () => visibleNeedsYouRow()
       },
+      "full-list": () => {
+        if (!fullList.full) runCommand("full-list")
+      },
+      archived: () => {
+        fullList.shrink()
+        setArchivedOpen(true)
+        if (window.matchMedia(WIDE_QUERY).matches) {
+          sidebar.set(false)
+        } else setSheetOpen(true)
+        return () =>
+          document.querySelector<HTMLElement>(
+            '[data-slot="archived-view"] [data-slot="archived-back"]',
+          )
+      },
     }),
-    [setSidebarHidden],
+    [showNeedsYou, fullList, runCommand, sidebar],
   )
   // The runner states (desktop shell spec 5.5). The browser build shows none.
   const runnerSlots = useRunnerSlots()
@@ -266,7 +429,11 @@ function ShellBody() {
     onSearch: openMenu,
     // The runner states (spec 5.5) and the update row of the app (spec
     // 5.21).
-    slots: { ...runnerSlots, foot: <UpdateRow /> },
+    slots: {
+      ...runnerSlots,
+      foot: <UpdateRow />,
+      rowActions: rowMenuOf,
+    },
   }
   return (
     <MarkHubContext.Provider value={hub}>
@@ -281,15 +448,23 @@ function ShellBody() {
                 !sidebar.hidden && "md:flex",
               )}
             >
-              <ThinSidebar
-                {...sidebarProps}
-                onHide={() => {
-                  fullList.shrink()
-                  sidebar.set(true)
-                }}
-                fullList={fullList}
-                className="w-full"
-              />
+              {archivedOpen ? (
+                <ArchivedView
+                  selectedThread={open.thread}
+                  onBack={() => setArchivedOpen(false)}
+                  className="w-full"
+                />
+              ) : (
+                <ThinSidebar
+                  {...sidebarProps}
+                  onHide={() => {
+                    fullList.shrink()
+                    sidebar.set(true)
+                  }}
+                  fullList={fullList}
+                  className="w-full"
+                />
+              )}
             </aside>
             {/* The full list covers the page: no focus, no click, no key. */}
             <div
@@ -314,15 +489,24 @@ function ShellBody() {
               <SheetDescription className="sr-only">
                 The threads by repository, and the Workspace.
               </SheetDescription>
-              <ThinSidebar
-                {...sidebarProps}
-                onSearch={() => {
-                  setSheetOpen(false)
-                  openMenu()
-                }}
-                onNavigate={() => setSheetOpen(false)}
-                className="h-full"
-              />
+              {archivedOpen ? (
+                <ArchivedView
+                  selectedThread={open.thread}
+                  onBack={() => setArchivedOpen(false)}
+                  onNavigate={() => setSheetOpen(false)}
+                  className="h-full"
+                />
+              ) : (
+                <ThinSidebar
+                  {...sidebarProps}
+                  onSearch={() => {
+                    setSheetOpen(false)
+                    openMenu()
+                  }}
+                  onNavigate={() => setSheetOpen(false)}
+                  className="h-full"
+                />
+              )}
             </SheetContent>
           </Sheet>
           <Palette
@@ -330,6 +514,7 @@ function ShellBody() {
             onOpenChange={setMenuOpen}
             actions={paletteActions}
           />
+          <KeyList open={keysOpen} onOpenChange={setKeysOpen} />
           <StartDialog />
           <HandoffDialog />
         </SidebarHiddenContext.Provider>
