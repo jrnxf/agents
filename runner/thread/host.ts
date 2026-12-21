@@ -25,6 +25,7 @@ import {
   type QuestionView,
   type Receipt,
   type Refusal,
+  type ResultEvent,
   type RunStartEvent,
   type StoredEventBody,
   type ThreadPlace,
@@ -329,6 +330,22 @@ function hasAttachments(draft: Draft): boolean {
   return (draft.attachments?.length ?? 0) > 0
 }
 
+/**
+ * The result of a turn that the owner cancelled. A success result came after
+ * the cancel, and ends the turn as an interrupt would, as the Claude driver
+ * does for a stop before its result.
+ */
+function cancelledResult(result: ResultEvent): ResultEvent {
+  if (result.status !== "success") return result
+  return {
+    ...result,
+    status: "error",
+    subtype: "error_during_execution",
+    stopReason: null,
+    terminalReason: "aborted_tools",
+  }
+}
+
 function refused(command: Command, reason: Refusal): Receipt {
   return { command: command.id, state: "refused", reason }
 }
@@ -354,10 +371,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let last: Promise<unknown> = Promise.resolve()
   let batch: SinkItem[] | null = null
   /**
-   * The agent process that the driver table keeps, and the turn that ran
-   * when the driver gave it. Each turn of a driver has a process of its own.
+   * The agent process that the driver table keeps, and the time that it
+   * exited, once the driver told it. Each turn of a driver has a process of
+   * its own. It stays kept after its turn ended while its group can still
+   * exist: Claude Code stays open for a shell in the background. The driver
+   * tells the end of the group (`exited`), and the row clears then.
    */
-  let agent: { process: AgentProcess; turn: string | null } | null = null
+  let agent: { process: AgentProcess; exitedAt: number | null } | null = null
   /**
    * The entries that a step stages before the first entry of the queue: the
    * `thread.start` of a create, or the end of the cut turn of a resume. A
@@ -422,6 +442,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // turn only when `start` resolves, so the host ended each new Claude
       // Code process at once.
       void serial(() => keepProcess(pid, turn)).catch(() => undefined)
+    },
+    exited(_turn, pid, end) {
+      if (closed) return
+      void serial(async () => processExited(pid, end)).catch(() => undefined)
     },
   }
 
@@ -562,7 +586,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   /**
    * Stops the host and the agent of its driver: the turn that the driver
-   * runs, then the kept process group when `group` is true. The turn comes
+   * runs, then the kept process group when `group` is true or when no turn
+   * runs. The turn comes
    * from the queue, which knows a turn that a failed commit did not write.
    */
   function halt({ group }: { group: boolean }): Promise<void> {
@@ -580,13 +605,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (running !== null && driver !== null) {
         await driver.stop(running).catch(() => undefined)
       }
-      const own = group ? (agent?.process ?? null) : null
+      // The stop above waited for the exit of the agent of a running
+      // turn. The process of an ended turn can still run, for a shell in
+      // the background, and ends here, also at a close: no turn of the
+      // runner owns it any more. A close keeps the row for the restart
+      // check, as it writes nothing.
+      const own = group || running === null ? agent : null
       if (own !== null) {
         agent = null
-        // The stop above waited for the exit of the agent.
-        await endIfSame(processes, own, { until: Date.now() }).catch(
-          () => false,
-        )
+        await endAgent(own).catch(() => false)
       }
     })()
     return halting
@@ -701,28 +728,23 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     for (const event of [...closeApprovals(turn), ...closeQuestions(turn)]) {
       staged.push(append(turn, event))
     }
-    staged.push(append(turn, outcome.result))
-    // The background shells of Claude Code outlive it (issue 06, the
-    // measure), so the end of the turn ends its process group while the
-    // group can still exist. A process of the next turn stays.
-    const own = agent !== null && agent.turn === turn ? agent.process : null
-    if (own !== null) {
-      agent = null
-      // The driver ends a turn only after its agent process exited.
-      await endIfSame(processes, own, { until: Date.now() }).catch(() => false)
-    }
+    // A cancel that the queue wrote while the driver gave its result: the
+    // log says that the owner stopped the turn, so the result says it too,
+    // with the spend that it shows (runner spec 5.3).
+    const result = facts.cancelled.has(turn)
+      ? cancelledResult(outcome.result)
+      : outcome.result
+    staged.push(append(turn, result))
+    // The agent process stays kept after its turn: a shell that it started
+    // in the background belongs to the session, as in Claude Code (runner
+    // spec 5.5). The driver tells the end of its group. The process of the
+    // next turn, a delete, a failed step, a close or the restart check ends
+    // it before.
     // Staged after the result, so the next turn's `user.message` has a
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
     staged.push(...step.entries)
-    commit(
-      {
-        queue: step.state,
-        recoveries: 0,
-        ...(own === null ? {} : { driver: { process: null } }),
-      },
-      staged,
-    )
+    commit({ queue: step.state, recoveries: 0 }, staged)
   }
 
   async function ask(
@@ -771,15 +793,55 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const startedAt = await processes.startedAt(pid)
     if (startedAt === null) return
     const process = { group: pid, startedAt }
-    // The end of its turn did not see it, so it ends now.
+    // Its turn ended before it came, so no turn keeps it, and it ends now.
+    // Its leader ran at the read above, so `now` bounds its group.
     if (facts.ended.has(turn)) {
       await endIfSame(processes, process, { until: Date.now() }).catch(
         () => false,
       )
       return
     }
-    agent = { process, turn }
+    // The kept process of a turn before ends first. The driver ended it
+    // before it started this one, so this end finds only what it left.
+    const before = agent
+    if (before !== null && before.process.group !== process.group) {
+      agent = null
+      await endAgent(before).catch(() => false)
+    }
+    agent = { process, exitedAt: null }
     commit({ driver: { process } }, [])
+  }
+
+  /**
+   * Ends the group of a kept agent process. While its leader runs, the
+   * group can grow until now, and `endIfSame` reads that. After the leader
+   * exited, the bound is its exit, once the driver told it. With no exit
+   * known, the bound is the restart margin (runner spec 5.5), not now: an
+   * idle thread can keep a row for hours, and a span to now could take a
+   * reused group id of another process.
+   */
+  function endAgent(own: { process: AgentProcess; exitedAt: number | null }) {
+    return endIfSame(
+      processes,
+      own.process,
+      own.exitedAt === null ? {} : { until: own.exitedAt },
+    )
+  }
+
+  /**
+   * The driver saw the agent process exit and ended its group. A group that
+   * cannot exist any more leaves the driver table, so no later end, and no
+   * restart check, spans the time after it. A group with a process left
+   * stays kept, with the exit as its bound.
+   */
+  function processExited(pid: number, end: { at: number; gone: boolean }) {
+    if (agent === null || agent.process.group !== pid) return
+    if (!end.gone) {
+      agent = { ...agent, exitedAt: end.at }
+      return
+    }
+    agent = null
+    commit({ driver: { process: null } }, [])
   }
 
   function view() {
@@ -1207,8 +1269,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       readers.add(reader)
       return () => readers.delete(reader)
     },
-    // The stop of the runner: the restart check of the next start ends the
-    // kept group, as after a crash. The wait for the lane goes here, not in
+    // The stop of the runner. A turn that runs stops, and its driver ends
+    // its group. The kept group of an ended turn ends in `halt`: Claude
+    // Code can stay open for a shell in the background, and no turn would
+    // stop it. The row stays for the restart check, as after a crash. The wait for the lane goes here, not in
     // `halt`: a delete and a failed check call `halt` from inside a lane
     // job, which would then wait for itself (issue 07, item 1).
     close: async () => {

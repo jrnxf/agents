@@ -26,7 +26,7 @@ import {
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
 
-import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 
 import type {
   ApprovalReply,
@@ -93,6 +93,7 @@ function make(
   sink: DriverSink,
   options: ClaudeThreadOptions = {},
   data?: typeof savedData,
+  exitGraceMs = 20,
 ) {
   const fake = fakeQuery(plays)
   const driver = makeClaudeDriver({
@@ -101,9 +102,25 @@ function make(
     options: () => options,
     query: fake.query,
     now: () => 0,
+    // A next turn waits this long for an open query to end by itself.
+    exitGraceMs,
     ...(data === undefined ? {} : { data }),
   })
   return { fake, driver }
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+/** The text recording with another answer. */
+function withAnswer(
+  messages: SDKMessage[],
+  change: Record<string, unknown>,
+): SDKMessage[] {
+  return messages.map((message) =>
+    message.type === "result"
+      ? ({ ...message, ...change } as SDKMessage)
+      : message,
+  )
 }
 
 driverContract("the Claude driver", (scenario, sink) => {
@@ -321,14 +338,174 @@ describe("the Claude driver", () => {
 
   // Bug: the turn gave its result, and Claude Code stays open for a shell
   // that it started in the background (measured on claude 2.1.332: a
-  // `sleep 90` kept the turn open after a success result). A stop then ends
-  // the turn with that success result, so the thread shows a stopped turn
-  // as done.
-  test("a stop after the result of a held turn ends it as stopped", async () => {
+  // `sleep 90` kept the turn open after a success result). The turn ran on
+  // until the shell ended, and the next message waited behind it.
+  test("a turn ends at its result while Claude Code stays open", async () => {
+    const text = load("text")
+    const record = recordingSink()
+    // The next query resumes the session. Claude Code first gives a turn
+    // of its own for the shell that the end stopped, with an empty result
+    // (measured on claude 2.1.332), then the answer.
+    const answer = text.findLast((message) => message.type === "result")
+    const notice = {
+      ...answer,
+      result: "",
+      origin: { kind: "task-notification" },
+    } as SDKMessage
+    const { fake, driver } = make(
+      [
+        { messages: text, holdAt: text.length, quiet: true },
+        { messages: [notice, ...text] },
+      ],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await fake.held()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+    expect((await record.ended("turn-1")).result.status).toBe("success")
+
+    // The next message starts a turn. The open query ends first, so two
+    // Claude Code processes never write one session.
+    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    const outcome = await record.ended("turn-2")
+    expect(outcome.result.status).toBe("success")
+    expect(outcome.result.text).toBe(
+      answer?.type === "result" && answer.subtype === "success"
+        ? answer.result
+        : null,
+    )
+    expect(fake.calls).toHaveLength(2)
+    expect(fake.most).toBe(1)
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+  })
+
+  // Bug: a stop of a turn that waits behind an open query (a shell keeps
+  // Claude Code open) waited for the whole exit grace.
+  test("a stop of a turn that waits behind an open query ends at once", async () => {
     const text = load("text")
     const record = recordingSink()
     const { fake, driver } = make(
-      [{ messages: text, holdAt: text.length, quiet: true }],
+      [
+        { messages: text, holdAt: text.length, quiet: true },
+        { messages: text },
+      ],
+      record.sink,
+      {},
+      undefined,
+      60_000,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await fake.held()
+    await tick()
+    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    const stopped = driver.stop("turn-2").then(() => "stopped")
+    const late = new Promise((resolve) => setTimeout(resolve, 2_000, "late"))
+    expect(await Promise.race([stopped, late])).toBe("stopped")
+    expect(fake.calls).toHaveLength(1)
+  })
+
+  // Bug: Claude Code starts a turn of its own when a shell in the
+  // background ends, after the turn of the thread ended at its result. In
+  // acceptEdits or bypassPermissions that turn can run tools with no
+  // approval, and the driver dropped it unseen.
+  test("the own turn of Claude Code after the result stops before its model call", async () => {
+    const text = load("text")
+    const record = recordingSink()
+    const notice = {
+      type: "system",
+      subtype: "task_notification",
+      task_id: "shell-1",
+      status: "completed",
+      output_file: "",
+      summary: "The shell ended.",
+      session_id: fixtureSession,
+      uuid: "00000000-0000-4000-8000-0000000000aa",
+    } as SDKMessage
+    const { fake, driver } = make(
+      [{ messages: [...text, notice, ...text], holdAt: text.length }],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await fake.held()
+    await tick()
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+
+    // The shell ends.
+    fake.release()
+    const [call] = fake.calls
+    for (
+      let i = 0;
+      i < 50 && call?.options.abortController?.signal.aborted !== true;
+      i += 1
+    ) {
+      await tick()
+    }
+    expect(call?.interrupts).toBe(1)
+    expect(call?.options.abortController?.signal.aborted).toBe(true)
+    // Nothing after the notice played: no model call.
+    expect(call?.played).toBe(text.length + 1)
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+  })
+
+  // Bug: a steer went into the input as Claude Code gave its result, with
+  // no queued turn. The turn ended at that result, and the steer was lost.
+  test("a steer as the result comes keeps the turn for its answer", async () => {
+    const text = load("text")
+    const resultAt = text.findIndex((message) => message.type === "result")
+    const record = recordingSink()
+    const { fake, driver } = make(
+      [
+        {
+          messages: [...text, ...withAnswer(text, { result: "Bye." })],
+          holdAt: resultAt,
+        },
+      ],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    await fake.held()
+    await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
+    fake.release()
+    const outcome = await record.ended("turn-1")
+
+    expect(outcome.result.text).toBe("Bye.")
+    expect(fake.calls[0]?.prompts).toHaveLength(2)
+  })
+
+  // Bug: the driver skipped each first result with the origin
+  // task-notification. When Claude Code takes the prompt into that turn,
+  // no other result comes, and the turn never ended.
+  test("a notice turn that answers the prompt ends the turn", async () => {
+    const text = load("text")
+    const record = recordingSink()
+    const { driver } = make(
+      [
+        {
+          messages: withAnswer(text, {
+            origin: { kind: "task-notification" },
+          }),
+        },
+      ],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    const outcome = await record.ended("turn-1")
+
+    expect(outcome.result.status).toBe("success")
+    expect(outcome.result.text).not.toBeNull()
+  })
+
+  // Bug: the owner stops the turn as Claude Code gives its answer, and the
+  // answer comes after the stop. The turn ended with that success result,
+  // so the thread showed a stopped turn as done.
+  test("a stop before the result ends the turn as stopped", async () => {
+    const text = load("text")
+    const resultAt = text.findIndex((message) => message.type === "result")
+    const record = recordingSink()
+    const { fake, driver } = make(
+      [{ messages: text, holdAt: resultAt, lateStop: true }],
       record.sink,
     )
     await driver.start("turn-1", { id: "d1", text: "Say hi." })
