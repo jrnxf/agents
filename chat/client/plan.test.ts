@@ -112,6 +112,7 @@ function turn(
     calls: [],
     steps: steps.map((step) => ({ step, verb: "", argument: "", ms: 0 })),
     running,
+    waiting: false,
     workMs: 0,
     fold: null,
     liveStep: null,

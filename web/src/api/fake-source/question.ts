@@ -35,6 +35,23 @@ function turnOf(thread: FakeThread, id: string): string | undefined {
   )?.turn
 }
 
+/** The step of the call of a question, when the question names one. */
+function callOf(
+  thread: FakeThread,
+  id: string,
+): { step: number; toolUseId: string; at: number } | null {
+  const entry = thread.entries.find(
+    (e) =>
+      e.event.type === "question" && (e.event as { id?: unknown }).id === id,
+  )
+  const { step, toolUseId } = (entry?.event ?? {}) as {
+    step?: unknown
+    toolUseId?: unknown
+  }
+  if (typeof step !== "number" || typeof toolUseId !== "string") return null
+  return { step, toolUseId, at: entry?.at ?? Date.now() }
+}
+
 /** The append option of the turn of a question, when it has one. */
 function turnOption(thread: FakeThread, id: string): { turn?: string } {
   const turn = turnOf(thread, id)
@@ -76,6 +93,32 @@ export function answerQuestion(
     },
     turn,
   )
+  // The answer ends the AskUserQuestion call, as the runner's result of it.
+  const ask = callOf(thread, command.question)
+  if (ask !== null) {
+    store.append(
+      thread.id,
+      {
+        type: "tool.result",
+        step: ask.step,
+        toolUseId: ask.toolUseId,
+        isError: false,
+        output: skipped ? "The owner skipped this question." : "Answered.",
+      },
+      turn,
+    )
+    store.append(
+      thread.id,
+      {
+        type: "step.end",
+        step: ask.step,
+        kind: "tool",
+        status: "done",
+        durationMs: Math.max(0, Date.now() - ask.at),
+      },
+      turn,
+    )
+  }
   store.setState(thread.id, {
     state: "running",
     can: { ...thread.state.can, cancel: true },
