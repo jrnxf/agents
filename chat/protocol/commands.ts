@@ -286,6 +286,27 @@ export function refuseForState(
       }
     }
   }
+  if (command.type === "question.answer") {
+    const question = view.questions?.get(command.question)
+    if (question === undefined) {
+      return refuse(command, {
+        code: REFUSAL.questionUnknown,
+        message: "The thread has no such question.",
+      })
+    }
+    if (question.state !== "open") {
+      return refuse(command, {
+        code: REFUSAL.questionClosed,
+        message: "The question has an answer already, or its turn ended.",
+      })
+    }
+    if (command.answer !== "skip") {
+      const wrong = checkReplies(question.questions, command.answer.answers)
+      if (wrong !== null) {
+        return refuse(command, { code: REFUSAL.answerInvalid, message: wrong })
+      }
+    }
+  }
   if (command.type === "turn.cancel" && command.turn !== view.turn) {
     return refuse(command, {
       code: REFUSAL.turnEnded,

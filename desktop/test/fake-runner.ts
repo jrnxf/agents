@@ -38,8 +38,13 @@ export type FakeRequest = {
   at: number
 }
 
-/** One connection that closed, by the path of its request. */
-export type FakeClose = { path: string; at: number }
+/** One connection that closed, by the path and the headers of its request. */
+export type FakeClose = {
+  method: string
+  path: string
+  headers: IncomingMessage["headers"]
+  at: number
+}
 
 /** What a route gets. */
 export type FakeCall = {
@@ -66,8 +71,46 @@ export type FakeRunner = {
   readonly closed: FakeClose[]
   /** The threads of `GET /v1/threads`. A check may change them. */
   threads: ThreadSummary[]
+  /**
+   * The summary script (issue 12, item 8), with the `script` option: puts
+   * the summary in `threads`, in place of the one with its id, and writes
+   * it as a `thread` frame on each open `GET /v1/threads/events`.
+   */
+  write(summary: ThreadSummary): void
+  /**
+   * Ends each open connection and listens again on the same socket, with
+   * the same threads. A stream that comes back gets the last set again.
+   */
+  restart(): Promise<void>
   /** Stops the server, ends each open connection and removes the folder. */
   stop(): Promise<void>
+}
+
+/** The paths that the thread list of the window reads. */
+const THREAD_LIST_PATHS = new Set([
+  "/v1/info",
+  "/v1/threads",
+  "/v1/threads/events",
+])
+
+/**
+ * Whether a request came from the thread list of the window, not from a
+ * check's own `fetch`: a GET on a path of the list, with the `accept` header
+ * that the shared core sends. A check that counts its own requests leaves
+ * these out. Every other request still counts, and every POST.
+ */
+export function fromThreadList(request: {
+  method: string
+  path: string
+  headers: IncomingMessage["headers"]
+}): boolean {
+  if (request.method !== "GET") return false
+  const { pathname } = new URL(request.path, "http://runner")
+  if (!THREAD_LIST_PATHS.has(pathname)) return false
+  return (
+    request.headers.accept === "application/json" ||
+    request.headers.accept === "text/event-stream"
+  )
 }
 
 /** The id of the fake runner. */
@@ -96,7 +139,8 @@ fetch("app://app/runner/v1/info?from=attachment")
 </script>
 `
 
-function summary(more: Partial<ThreadSummary> = {}): ThreadSummary {
+/** A summary of the fake runner: the first thread, with `more` on top. */
+export function fakeSummary(more: Partial<ThreadSummary> = {}): ThreadSummary {
   return threadSummarySchema.parse({
     id: FAKE_THREAD,
     runner: FAKE_RUNNER_ID,
@@ -185,7 +229,7 @@ export const ROUTES: FakeRoute[] = [
     method: "GET",
     path: /^\/v1\/threads\/events$/,
     handle: ({ response, runner }) => {
-      const first = runner.threads[0] ?? summary()
+      const first = runner.threads[0] ?? fakeSummary()
       everyGap(response, (n) =>
         sse(
           "thread",
@@ -228,6 +272,30 @@ export const ROUTES: FakeRoute[] = [
   },
 ]
 
+/**
+ * `GET /v1/threads/events` of the summary script: each thread of `threads`
+ * as a `thread` frame, then `live`, then each `write()`. As the real runner
+ * does with no cursor, it gives the whole set again on each connection.
+ */
+function scriptRoute(streams: Set<ServerResponse>): FakeRoute {
+  return {
+    method: "GET",
+    path: /^\/v1\/threads\/events$/,
+    handle: ({ response, runner }) => {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-store",
+      })
+      for (const thread of runner.threads) {
+        response.write(sse("thread", { type: "thread", summary: thread }))
+      }
+      response.write(sse("live", { type: "live" }))
+      streams.add(response)
+      response.on("close", () => streams.delete(response))
+    },
+  }
+}
+
 function readBody(request: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
@@ -252,9 +320,20 @@ function listen(server: Server, path: string): Promise<void> {
  * ROUTES, so a check can add a path or answer one of them its own way.
  */
 export async function startFakeRunner(
-  options: { routes?: FakeRoute[] } = {},
+  options: {
+    routes?: FakeRoute[]
+    /** The threads at the start. */
+    threads?: ThreadSummary[]
+    /** `GET /v1/threads/events` plays the summary script, not a frame each 100ms. */
+    script?: boolean
+  } = {},
 ): Promise<FakeRunner> {
-  const routes = [...(options.routes ?? []), ...ROUTES]
+  const streams = new Set<ServerResponse>()
+  const routes = [
+    ...(options.routes ?? []),
+    ...(options.script === true ? [scriptRoute(streams)] : []),
+    ...ROUTES,
+  ]
   // mkdtemp makes the folder with mode 0700.
   const folder = await mkdtemp(join(tmpdir(), "agents-fake-runner-"))
   const path = join(folder, "runner.sock")
@@ -264,18 +343,40 @@ export async function startFakeRunner(
     path,
     requests: [],
     closed: [],
-    threads: [summary()],
+    threads: options.threads ?? [fakeSummary()],
+    write(summary) {
+      const parsed = threadSummarySchema.parse(summary)
+      const at = runner.threads.findIndex(({ id }) => id === parsed.id)
+      if (at === -1) runner.threads.push(parsed)
+      else runner.threads[at] = parsed
+      const frame = sse("thread", { type: "thread", summary: parsed })
+      for (const stream of streams) stream.write(frame)
+    },
+    async restart() {
+      await close()
+      await listen(server, path)
+      await chmod(path, 0o600)
+    },
     async stop() {
-      for (const socket of sockets) socket.destroy()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await close()
       await rm(folder, { recursive: true, force: true })
     },
+  }
+
+  async function close(): Promise<void> {
+    for (const socket of sockets) socket.destroy()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
   }
 
   const server = createServer(async (incoming, response) => {
     const target = incoming.url ?? "/"
     response.on("close", () => {
-      runner.closed.push({ path: target, at: Date.now() })
+      runner.closed.push({
+        method: incoming.method ?? "GET",
+        path: target,
+        headers: incoming.headers,
+        at: Date.now(),
+      })
     })
     const request: FakeRequest = {
       method: incoming.method ?? "GET",

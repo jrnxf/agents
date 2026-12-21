@@ -16,6 +16,15 @@ if (!shell && "serviceWorker" in navigator) {
   void navigator.serviceWorker.register("/sw.js").catch(() => undefined)
 }
 
+// The desktop shell: the alerts, the Dock badge, and the paths that the main
+// process opens (desktop shell issue 12).
+if (shell) {
+  const api = shell
+  void import("./lib/shell-alerts").then(({ startShellAlerts }) =>
+    startShellAlerts(api, router),
+  )
+}
+
 // The first paint waits for the loader of the page, so a load whose data
 // comes with the script (the Link header of the page) shows the page at once
 // and not a skeleton for one frame. A slow read shows the skeleton after

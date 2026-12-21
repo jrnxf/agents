@@ -1,0 +1,878 @@
+// The thread panel (thread screens spec 5.7 and 5.11, issue 05): the right
+// column of the thread view. It answers "can I leave the rest running"
+// without a scroll through the conversation: the pull requests with the one
+// that needs a step open, the changes with the Review entry, the child
+// threads and the details. It fills the panel slot of the thread view and
+// reads the log of the view, so it opens no stream of its own.
+import {
+  askToFixCommand,
+  changesSum,
+  checkLine,
+  childThreadsOf,
+  contextUse,
+  fixBox,
+  formatDuration,
+  formatTokens,
+  formatUsd,
+  pullRequestPanel,
+  pullRequestRowWord,
+  pullRequestSum,
+  runningTurnOf,
+  shortAge,
+  splitPath,
+  threadSpent,
+  threadStartOf,
+  threadStatus,
+  type ChangedFile,
+  type PullRequestCheck,
+  type PullRequestItem,
+  type PullRequestPanel,
+  type PullRequestPanelState,
+  type ThreadChanges,
+  type ThreadLog,
+  type ThreadRow,
+  type ThreadTurn,
+  modelLabelOf,
+  type TonedPart,
+} from "@jrnxf/agents/chat/client"
+import { Link } from "@tanstack/react-router"
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  CircleCheckIcon,
+  CircleXIcon,
+  ExternalLinkIcon,
+  GitMergeIcon,
+  GitPullRequestIcon,
+} from "lucide-react"
+import * as React from "react"
+
+import { useThreadView } from "./thread-context"
+import { Counts } from "@/components/review/parts"
+import { Button } from "@/components/ui/button"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
+import { cn } from "@/lib/utils"
+
+import type { Command } from "@jrnxf/agents/chat/protocol"
+
+import type { ProtocolClient } from "@/api/protocol-client"
+
+/** No source gives the changes of a place yet (spec 5.14). */
+const NO_CHANGES: ThreadChanges = { files: [] }
+
+/** The dashed ring of a thing that runs, as the state pill draws it. */
+function Ring({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "inline-block size-3 shrink-0 animate-spin-slow rounded-full border border-dashed border-current motion-reduce:animate-none",
+        className,
+      )}
+    />
+  )
+}
+
+function SectionLabel({
+  children,
+  count,
+  end,
+}: {
+  children: React.ReactNode
+  count?: number
+  end?: React.ReactNode
+}) {
+  return (
+    <h2 className="mb-0.5 flex h-5 items-center gap-2 text-xs font-medium text-muted-foreground">
+      {children}
+      {count !== undefined && (
+        <span className="meta-size font-normal num">{count}</span>
+      )}
+      {end !== undefined && (
+        <span className="ml-auto flex items-center gap-2 font-normal">
+          {end}
+        </span>
+      )}
+    </h2>
+  )
+}
+
+/** The GitHub page of a pull request of a repository `owner/name`. */
+function pullRequestUrl(repository: string | undefined, number: number) {
+  return repository === undefined
+    ? null
+    : `https://github.com/${repository}/pull/${number}`
+}
+
+/**
+ * The mark of a pull request by its state. The open card sets `muted`: its
+ * state word carries the color there.
+ */
+function PrIcon({
+  state,
+  muted = false,
+}: {
+  state: PullRequestPanelState
+  muted?: boolean
+}) {
+  const color = muted
+    ? "text-muted-foreground"
+    : state === "waits-on-you" || state === "agent-fixing"
+      ? "text-fail"
+      : state === "running"
+        ? "text-live"
+        : state === "ready"
+          ? "text-pass"
+          : "text-muted-foreground"
+  switch (state) {
+    case "merged":
+    case "closed":
+      return <GitMergeIcon className={cn("size-3.5 shrink-0", color)} />
+    case "waits-on-you":
+    case "agent-fixing":
+      return <CircleXIcon className={cn("size-3.5 shrink-0", color)} />
+    case "running":
+      return <Ring className={cn("size-3.5", color)} />
+    case "ready":
+      return <GitPullRequestIcon className={cn("size-3.5 shrink-0", color)} />
+  }
+}
+
+// --- Pull requests ------------------------------------------------------------
+
+function CheckRow({ check, now }: { check: PullRequestCheck; now: number }) {
+  const end = check.endedAt ?? now
+  const secs =
+    check.startedAt === null
+      ? null
+      : Math.max(0, Math.round((end - check.startedAt) / 1000))
+  const time = secs === null ? "" : formatDuration(secs)
+  return (
+    <li className="flex h-6 items-center gap-2 text-xs">
+      {check.state === "passed" ? (
+        <CircleCheckIcon className="size-3.5 text-pass" />
+      ) : check.state === "failed" ? (
+        <CircleXIcon className="size-3.5 text-fail" />
+      ) : (
+        <span className="inline-flex w-3.5 justify-center text-live">
+          <Ring />
+        </span>
+      )}
+      {check.name}
+      <span className="ml-auto meta-size text-muted-foreground num">
+        {time}
+      </span>
+    </li>
+  )
+}
+
+const TONES = {
+  fail: "text-fail",
+  pass: "text-pass",
+  live: "text-live",
+} as const
+
+/** Parts of a line with their colors, joined with " · ". */
+function Toned({ parts }: { parts: readonly TonedPart[] }) {
+  return parts.map((part, index) => (
+    <React.Fragment key={part.text}>
+      {index > 0 && " · "}
+      {part.tone === null ? (
+        part.text
+      ) : (
+        <span className={TONES[part.tone]}>{part.text}</span>
+      )}
+    </React.Fragment>
+  ))
+}
+
+function OpenCard({
+  item: { pr, state },
+  repository,
+  now,
+  onCommand,
+  canStop,
+  pending,
+}: {
+  item: PullRequestItem
+  repository: string | undefined
+  now: number
+  onCommand: (command: PanelCommand) => void
+  canStop: boolean
+  /** A command of the panel is in flight: its buttons wait. */
+  pending: boolean
+}) {
+  const failed = pr.checks.find((check) => check.state === "failed")
+  const line = checkLine(pr)
+  const box = fixBox(pr, state)
+  const url = pullRequestUrl(repository, pr.number)
+  return (
+    <div
+      data-slot="thread-panel-card"
+      className="my-1 flex flex-col gap-2 rounded-lg border bg-card px-3.25 py-3"
+    >
+      <div className="flex h-5 items-center gap-1.5 text-muted-foreground">
+        <PrIcon state={state} muted />
+        <b className="font-semibold text-foreground num">#{pr.number}</b>
+        <span
+          className={cn(
+            "ml-0.5 inline-flex items-center gap-1.5 text-xs font-medium",
+            state === "running"
+              ? "text-live"
+              : failed
+                ? "text-fail"
+                : "text-pass",
+          )}
+        >
+          {state === "running"
+            ? "Checks run"
+            : failed !== undefined
+              ? `${failed.name} failed`
+              : "Ready"}
+        </span>
+        {url !== null && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open #${pr.number} on GitHub`}
+            className="ml-auto inline-flex rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <ExternalLinkIcon className="size-3.5" />
+          </a>
+        )}
+      </div>
+      {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets the card title here, between two steps of the scale */}
+      <p className="text-[13.5px] leading-4.75 font-medium">{pr.title}</p>
+      {pr.checks.length > 0 && (
+        <Collapsible>
+          <div aria-hidden className="mt-0.5 flex h-1 gap-0.75">
+            {pr.checks.map((check) => (
+              <i
+                key={check.name}
+                className={cn(
+                  "flex-1 rounded-full",
+                  check.state === "passed"
+                    ? "bg-pass"
+                    : check.state === "failed"
+                      ? "bg-fail"
+                      : "animate-pulse bg-live motion-reduce:animate-none",
+                )}
+              />
+            ))}
+          </div>
+          <CollapsibleTrigger
+            render={
+              // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
+              <button
+                type="button"
+                className="group/checks -mx-1.25 mt-2 flex min-h-5 w-[calc(100%+10px)] items-center gap-1.5 rounded px-1.25 text-left text-xs text-muted-foreground hover:bg-muted"
+              />
+            }
+          >
+            <span>{line !== null && <Toned parts={line} />}</span>
+            <ChevronDownIcon className="ml-auto size-3 transition-transform duration-150 group-data-[panel-open]/checks:rotate-180 motion-reduce:transition-none" />
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ul className="flex flex-col">
+              {pr.checks.map((check) => (
+                <CheckRow key={check.name} check={check} now={now} />
+              ))}
+            </ul>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+      {box !== null && (
+        <div
+          className={cn(
+            "flex items-start gap-2 rounded-md px-2.5 py-2 leading-4.25 text-soft-foreground",
+            box.who === "agent" ? "bg-live-soft" : "bg-attn-soft",
+          )}
+        >
+          {box.who === "agent" ? (
+            <Ring className="mt-[3px] text-live" />
+          ) : (
+            <i className="mt-1.5 inline-block size-1.5 shrink-0 rounded-full bg-attn-dot" />
+          )}
+          <span>
+            <b className="font-semibold text-foreground">{box.lead}</b>{" "}
+            {box.text}
+          </span>
+        </div>
+      )}
+      <div className="mt-1 flex gap-1.5 [&>*]:flex-1">
+        {state === "agent-fixing" && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!canStop || pending}
+            onClick={() => onCommand({ type: "turn.cancel" })}
+          >
+            Stop the fix
+          </Button>
+        )}
+        {state === "waits-on-you" && (
+          <Button
+            size="sm"
+            // A second click while the first is in flight would queue a
+            // second fix message.
+            disabled={pending}
+            onClick={() => onCommand(askToFixCommand(pr))}
+          >
+            Ask to fix #{pr.number}
+          </Button>
+        )}
+        {/* The two merges act on GitHub: they wait on the tools for
+            threads spec, so they show but stay off (spec 5.14). */}
+        {state === "running" && (
+          <Button size="sm" disabled>
+            {pr.mergeWhenGreen === true ? (
+              <>
+                <CheckIcon />
+                Merges when green
+              </>
+            ) : (
+              "Merge when green"
+            )}
+          </Button>
+        )}
+        {state === "ready" && (
+          <Button size="sm" disabled>
+            <GitMergeIcon />
+            Merge #{pr.number}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function PrRow({
+  item: { pr, state },
+  onOpen,
+}: {
+  item: PullRequestItem
+  onOpen: ((number: number) => void) | null
+}) {
+  const inner = (
+    <>
+      <PrIcon state={state} />
+      <b
+        className={cn(
+          "shrink-0 font-semibold num",
+          state === "merged"
+            ? "font-medium text-muted-foreground"
+            : "text-foreground",
+        )}
+      >
+        #{pr.number}
+      </b>
+      <span className="min-w-0 flex-1 truncate">{pr.title}</span>
+      <span
+        className={cn(
+          "shrink-0 meta-size text-muted-foreground",
+          state === "waits-on-you" && "font-medium text-attn",
+          state === "agent-fixing" && "text-live",
+          state === "ready" && "text-pass",
+        )}
+      >
+        {pullRequestRowWord(state)}
+      </span>
+    </>
+  )
+  const row =
+    "-mx-2 flex h-[30px] min-w-0 items-center gap-1.75 rounded-md px-2 text-left text-soft-foreground"
+  return onOpen === null ? (
+    <div className={cn(row, state === "merged" && "text-muted-foreground")}>
+      {inner}
+    </div>
+  ) : (
+    <button
+      type="button"
+      title={pr.title}
+      onClick={() => onOpen(pr.number)}
+      className={cn(row, "w-[calc(100%+16px)] hover:bg-muted")}
+    >
+      {inner}
+    </button>
+  )
+}
+
+/** A command that the panel sends, less its id and its thread. */
+type PanelCommand =
+  | { type: "turn.cancel" }
+  | { type: "message.send"; text: string }
+
+function PullRequests({
+  panel,
+  onPick,
+  repository,
+  now,
+  onCommand,
+  canStop,
+  pending,
+  why,
+}: {
+  panel: PullRequestPanel
+  onPick: (number: number) => void
+  repository: string | undefined
+  now: number
+  onCommand: (command: PanelCommand) => void
+  canStop: boolean
+  pending: boolean
+  why: string
+}) {
+  if (panel.count === 0) {
+    return (
+      <section
+        aria-label="Pull requests"
+        className="flex flex-col gap-1 rounded-lg border px-3.25 py-3"
+      >
+        <p className="text-ui font-medium">No pull request yet</p>
+        <p className="text-xs text-muted-foreground">{why}</p>
+      </section>
+    )
+  }
+  const sum = pullRequestSum(panel)
+  const merged = panel.merged.map((item) => (
+    <PrRow key={item.pr.number} item={item} onOpen={null} />
+  ))
+  return (
+    <section aria-label="Pull requests" className="flex flex-col gap-0.5">
+      <SectionLabel
+        count={panel.count}
+        end={
+          sum.length === 0 ? undefined : (
+            <span className="meta-size">
+              <Toned parts={sum} />
+            </span>
+          )
+        }
+      >
+        Pull requests
+      </SectionLabel>
+      {/* The open card keeps its place in the list (round 12). */}
+      {panel.items.map((item) =>
+        item === panel.open ? (
+          <OpenCard
+            // A new card opens with its checks folded.
+            key={item.pr.number}
+            item={item}
+            repository={repository}
+            now={now}
+            onCommand={onCommand}
+            canStop={canStop}
+            pending={pending}
+          />
+        ) : (
+          <PrRow key={item.pr.number} item={item} onOpen={onPick} />
+        ),
+      )}
+      {panel.merged.length > 0 &&
+        (panel.mergedOpen ? (
+          merged
+        ) : (
+          <Collapsible>
+            <CollapsibleTrigger
+              render={
+                // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
+                <button
+                  type="button"
+                  className="group/merged -mx-2 flex h-[30px] w-[calc(100%+16px)] items-center gap-1.75 rounded-md px-2 text-muted-foreground hover:bg-muted"
+                />
+              }
+            >
+              <GitMergeIcon className="size-3.5" />
+              <b className="font-semibold text-foreground">
+                {panel.merged.length} merged
+              </b>
+              <ChevronDownIcon className="ml-auto size-3.5 transition-transform duration-150 group-data-[panel-open]/merged:rotate-180 motion-reduce:transition-none" />
+            </CollapsibleTrigger>
+            <CollapsibleContent className="flex flex-col">
+              {merged}
+            </CollapsibleContent>
+          </Collapsible>
+        ))}
+    </section>
+  )
+}
+
+// --- Changes ------------------------------------------------------------------
+
+/** The counts of the panel: in the meta size and the UI font (round 12). */
+const COUNTS = "shrink-0 gap-1.25 font-sans meta-size"
+
+function FileRow({ file }: { file: ChangedFile }) {
+  const { name, folder } = splitPath(file.path)
+  return (
+    <li
+      title={file.path}
+      className="-mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
+    >
+      <span className="max-w-[62%] shrink-0 truncate font-mono text-xs">
+        {name}
+      </span>
+      {file.isNew && (
+        <span className="inline-flex h-4 items-center rounded bg-pass/12 px-1 meta-size text-pass">
+          new
+        </span>
+      )}
+      <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
+        {folder}
+      </span>
+      <Counts added={file.added} removed={file.removed} className={COUNTS} />
+    </li>
+  )
+}
+
+function Changes({
+  changes,
+  reviewUrl,
+}: {
+  changes: ThreadChanges
+  reviewUrl: string | null
+}) {
+  const sum = changesSum(changes)
+  return (
+    <section aria-label="Changes" className="flex flex-col">
+      <SectionLabel
+        end={
+          changes.files.length === 0 && reviewUrl === null ? undefined : (
+            <>
+              {changes.files.length > 0 && (
+                <Counts
+                  added={sum.added}
+                  removed={sum.removed}
+                  className={COUNTS}
+                />
+              )}
+              {reviewUrl !== null && (
+                <a
+                  href={reviewUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  data-slot="thread-panel-review"
+                  className="-mr-1.5 inline-flex h-5 items-center gap-1 rounded px-1.5 font-medium text-foreground hover:bg-muted"
+                >
+                  Open PR
+                  <ExternalLinkIcon className="size-3" />
+                </a>
+              )}
+            </>
+          )
+        }
+      >
+        Changes
+      </SectionLabel>
+      {changes.files.length === 0 ? (
+        <p className="p-0.5 text-muted-foreground">No changes yet.</p>
+      ) : (
+        <ul className="flex flex-col">
+          {changes.files.map((file) => (
+            <FileRow key={file.path} file={file} />
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+// --- Child threads ------------------------------------------------------------
+
+function ChildThreads({
+  threads,
+  model,
+  now,
+}: {
+  threads: readonly ThreadRow[]
+  model: string | null
+  now: number
+}) {
+  if (threads.length === 0) return null
+  return (
+    <section aria-label="Child threads" className="flex flex-col">
+      <SectionLabel count={threads.length}>Child threads</SectionLabel>
+      {threads.map((child) => {
+        const live = child.state === "running" || child.state === "waiting"
+        return (
+          <Link
+            key={child.id}
+            to="/threads/$threadId"
+            params={{ threadId: child.id }}
+            className="-mx-1.5 flex h-[30px] items-center gap-2 rounded-md px-1.5 hover:bg-muted"
+          >
+            <span className="inline-flex w-4 shrink-0 justify-center">
+              {live ? (
+                <Ring className="text-live" />
+              ) : (
+                <CheckIcon className="size-3.5 text-pass" />
+              )}
+            </span>
+            <span className="min-w-0 flex-1 truncate">
+              {child.title ?? "New thread"}
+            </span>
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1.5 meta-size text-muted-foreground",
+                live && "text-live",
+              )}
+            >
+              {child.model !== model && (
+                <span className="rounded bg-muted px-1 text-muted-foreground">
+                  {modelLabelOf(child.model)}
+                </span>
+              )}
+              {child.lastAt === null ? "" : shortAge(now - child.lastAt)}
+            </span>
+          </Link>
+        )
+      })}
+    </section>
+  )
+}
+
+// --- Details ------------------------------------------------------------------
+
+function Detail({
+  label,
+  children,
+  className,
+}: {
+  label: string
+  children: React.ReactNode
+  className?: string
+}) {
+  return (
+    <div className="flex h-[26px] items-center gap-2 text-muted-foreground">
+      <dt>{label}</dt>
+      <dd
+        className={cn(
+          "ml-auto min-w-0 truncate font-medium whitespace-nowrap text-soft-foreground",
+          className,
+        )}
+      >
+        {children}
+      </dd>
+    </div>
+  )
+}
+
+function Details({
+  log,
+  turns,
+  place,
+  branch,
+  model,
+}: {
+  log: ThreadLog
+  turns: readonly ThreadTurn[]
+  place: string
+  branch: string | undefined
+  model: string | null
+}) {
+  const spent = React.useMemo(
+    () => threadSpent(log.entries, turns),
+    [log.entries, turns],
+  )
+  const context = React.useMemo(
+    () => contextUse(log.entries, model),
+    [log.entries, model],
+  )
+  return (
+    <section aria-label="Details" className="flex flex-col">
+      <SectionLabel>Details</SectionLabel>
+      <dl>
+        <Detail label="Runs on">{place}</Detail>
+        {branch !== undefined && (
+          <Detail label="Branch" className="font-mono meta-size font-normal">
+            {branch}
+          </Detail>
+        )}
+        {model !== null && <Detail label="Model">{modelLabelOf(model)}</Detail>}
+        <Detail label="Spent" className="num">
+          {formatUsd(spent.usd)} · {spent.steps}{" "}
+          {spent.steps === 1 ? "step" : "steps"}
+        </Detail>
+        {context !== null && (
+          <Detail
+            label="Context"
+            className="inline-flex items-center gap-2 num"
+          >
+            {context.share !== null && (
+              <span
+                role="meter"
+                aria-label="Context used"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(context.share * 100)}
+                data-warn={context.warn || undefined}
+                className="inline-block h-1 w-11 shrink-0 overflow-hidden rounded-full bg-fg10"
+              >
+                <span
+                  className={cn(
+                    "block h-full w-(--share) rounded-full",
+                    context.warn ? "bg-attn-dot" : "bg-foreground/45",
+                  )}
+                  style={
+                    {
+                      "--share": `${context.share * 100}%`,
+                    } as React.CSSProperties
+                  }
+                />
+              </span>
+            )}
+            {formatTokens(context.used)}
+            {context.window !== null && ` / ${formatTokens(context.window)}`}
+          </Detail>
+        )}
+      </dl>
+    </section>
+  )
+}
+
+// --- The panel ----------------------------------------------------------------
+
+/** Why a thread has no pull request yet, by its open card and its state. */
+function noPullRequestWhy(log: ThreadLog, turns: readonly ThreadTurn[]) {
+  switch (threadStatus(log, turns).kind) {
+    case "approval":
+      return "Waits for your approval to open one."
+    case "question":
+      return "Waits for your answer in the thread."
+    case "working":
+      return "It opens one when the work is done."
+    default:
+      return "Nothing to ship."
+  }
+}
+
+/**
+ * The thread panel. The page gives it a key by thread, so the pick and a
+ * failure of one thread do not stay on the next.
+ */
+export function ThreadPanel({
+  client,
+  threadId,
+  summaries,
+}: {
+  client: ProtocolClient
+  threadId: string
+  /** The summaries of the source, for the pull requests and the children. */
+  summaries: readonly ThreadRow[]
+}) {
+  const view = useThreadView()
+  const [picked, setPicked] = React.useState<number | null>(null)
+  const [failure, setFailure] = React.useState<string | null>(null)
+  const [pending, setPending] = React.useState(false)
+  // The state turns the buttons off on the next render. The ref stops a
+  // second click that comes before it, so a double click sends one command.
+  const inFlight = React.useRef(false)
+  const entries = view?.log.entries
+  const start = React.useMemo(
+    () => (entries === undefined ? null : threadStartOf(entries)),
+    [entries],
+  )
+  const turn = React.useMemo(
+    () => (entries === undefined ? null : runningTurnOf(entries)),
+    [entries],
+  )
+  const prs = summaries.find((summary) => summary.id === threadId)?.pullRequests
+  const panel = React.useMemo(
+    () => pullRequestPanel(prs ?? [], { picked, turnRuns: turn !== null }),
+    [prs, picked, turn],
+  )
+  const children = React.useMemo(
+    () => childThreadsOf(summaries, threadId),
+    [summaries, threadId],
+  )
+  const send = React.useCallback(
+    (body: PanelCommand) => {
+      if (inFlight.current) return
+      const base = { id: crypto.randomUUID(), thread: threadId }
+      let command: Command
+      if (body.type === "turn.cancel") {
+        // No turn runs: nothing to stop. The button is off then.
+        if (turn === null) return
+        command = { ...base, type: "turn.cancel", turn }
+      } else {
+        command = {
+          ...base,
+          type: "message.send",
+          how: "auto",
+          draft: { id: crypto.randomUUID(), text: body.text },
+        }
+      }
+      inFlight.current = true
+      setFailure(null)
+      setPending(true)
+      client
+        .command(command)
+        .then(
+          (receipt) => {
+            if (receipt.state === "refused") setFailure(receipt.reason.message)
+          },
+          (error: unknown) =>
+            setFailure(error instanceof Error ? error.message : String(error)),
+        )
+        .finally(() => {
+          inFlight.current = false
+          setPending(false)
+        })
+    },
+    [client, threadId, turn],
+  )
+  if (view === null) return null
+  const { log, info, now, turns } = view
+  const repository = start?.place.repository
+  const optionModel = log.state?.options.find((option) => option.id === "model")
+  const model =
+    typeof optionModel?.value === "string"
+      ? optionModel.value
+      : (start?.model ?? null)
+  const place =
+    start !== null && info !== null && start.runner === info.id
+      ? "This Mac"
+      : "Mac"
+  // "Open PR" names the pull request of the open card, the one in view.
+  const reviewPr = panel.open ?? panel.items[0] ?? panel.merged.at(-1) ?? null
+  const reviewUrl =
+    reviewPr === null ? null : pullRequestUrl(repository, reviewPr.pr.number)
+
+  return (
+    <aside
+      data-slot="thread-side-panel"
+      aria-label="Thread panel"
+      // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets the panel text here, between two steps of the scale; the rows take it
+      className="flex w-[300px] shrink-0 [scrollbar-width:none] flex-col gap-5 overflow-y-auto border-l bg-sidebar px-4 pt-3.5 pb-5 text-[12.5px]"
+    >
+      <PullRequests
+        panel={panel}
+        onPick={setPicked}
+        repository={repository}
+        now={now}
+        onCommand={send}
+        canStop={turn !== null && log.state?.can.cancel === true}
+        pending={pending}
+        why={noPullRequestWhy(log, turns)}
+      />
+      {failure !== null && (
+        <p role="alert" className="-mt-3 text-xs text-fail">
+          {failure}
+        </p>
+      )}
+      <Changes changes={NO_CHANGES} reviewUrl={reviewUrl} />
+      <ChildThreads threads={children} model={model} now={now} />
+      <Details
+        log={log}
+        turns={turns}
+        place={place}
+        branch={start?.place.branch}
+        model={model}
+      />
+    </aside>
+  )
+}

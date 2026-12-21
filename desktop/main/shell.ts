@@ -73,6 +73,7 @@ export async function start(options: ShellOptions): Promise<BrowserWindow> {
   const context: ShellContext = {
     window: () => (window.isDestroyed() ? null : window),
     dataDir: options.dataDir,
+    hidden: options.hidden,
   }
   registerHandlers(features, context)
   for (const feature of features) feature.start?.(context)
