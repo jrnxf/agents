@@ -51,7 +51,7 @@ const idle = Array.from({ length: 20 }, (_, n) =>
     lastAt: NOW - (10 + n) * MINUTE,
   }),
 )
-// The runner sets no `failed` yet (spec 5.24): the fake does.
+// A failed turn: the runner sets `failed`, and so does the fake.
 const failed = thread(50, {
   title: "The failed one",
   state: "failed",

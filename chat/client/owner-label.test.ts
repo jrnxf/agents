@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 
+import { turnFailed, type Entry, type SessionState } from "../protocol"
 import { openCardOf } from "./open-card"
 import {
   countsAsNeedsYou,
@@ -16,8 +17,6 @@ import {
   SIX_PM,
   type Shown,
 } from "./owner-label.fixtures"
-
-import type { Entry, SessionState } from "../protocol"
 
 // The texts and the actions of the owner label are a contract: the table of
 // thread screens spec 5.8 fixes them. The case inputs of the two tables
@@ -42,6 +41,51 @@ test("each row of the owner label table gives its label, text and actions, in it
 test("each row of the fallback table for a row with no stream gives its label", () => {
   for (const [name, input, want] of OWNER_FALLBACK_CASES) {
     expect({ name, ...shown(input) }).toEqual({ name, ...want })
+  }
+})
+
+/** The cases of a failed turn. A failed check of a pull request is not one. */
+const FAILED_TURN = new Set(["failed", "failed-unseen", "failed-check-unseen"])
+
+/**
+ * The state that the runner gives a row of the table: `failed` by the rule
+ * of a failed turn, from the facts of its last turn (runner/thread/host.ts).
+ */
+function runnerState(input: OwnerInput): SessionState {
+  const result = input.lastResult ?? null
+  if (input.state !== "idle" || result === null) return input.state
+  const failed = turnFailed({
+    status: result.status,
+    subtype: result.subtype,
+    cancelled: result.cancelled === true,
+    denied: input.lastCardAnswer?.answer === "deny",
+    limited: input.limit != null,
+  })
+  return failed ? "failed" : "idle"
+}
+
+// The runner sets `failed` by the rule that the owner label derives it with,
+// so the row of the list (the summary alone) and the thread view (the log)
+// agree on a failed turn, and the thread view says what it said before the
+// runner set the state.
+test("a row from the summary alone agrees with the row from the log on a failed turn", () => {
+  for (const [name, input] of OWNER_TABLE_CASES) {
+    const state = runnerState(input)
+    const before = ownerOf(input)
+    const log = ownerOf({ ...input, state })
+    const summary = ownerOf({
+      state,
+      ...(input.lastSeq === undefined ? {} : { lastSeq: input.lastSeq }),
+      ...(input.seenSeq === undefined ? {} : { seenSeq: input.seenSeq }),
+    })
+    expect({ name, log: log.case }).toEqual({ name, log: before.case })
+    expect({ name, failed: FAILED_TURN.has(summary.case) }).toEqual({
+      name,
+      failed: FAILED_TURN.has(log.case),
+    })
+    if (FAILED_TURN.has(log.case)) {
+      expect({ name, who: summary.who }).toEqual({ name, who: log.who })
+    }
   }
 })
 

@@ -37,6 +37,7 @@ import type {
   Entry,
   ResultEvent,
   SendHow,
+  SessionState,
 } from "@jrnxf/agents/chat/protocol"
 
 import type {
@@ -1138,7 +1139,9 @@ describe("the runner core", () => {
     })
     const runner = await h.start()
     await runner.ready
-    expect(runner.state(h.thread)?.state).toBe("idle")
+    // A cut turn that cannot resume failed: it gives Retry (thread screens
+    // spec 5.8 and 5.9).
+    expect(runner.state(h.thread)?.state).toBe("failed")
 
     const own = (await storedLog(h)).filter((e) => e.turn === cut)
     expect(own.at(-1)?.event).toMatchObject({
@@ -1476,6 +1479,183 @@ describe("the runner core", () => {
     } finally {
       store.close()
     }
+  })
+})
+
+/** The `result` of a turn that failed. */
+const failedResult: ResultEvent = {
+  ...done,
+  status: "error",
+  subtype: "error_during_execution",
+}
+
+/** A turn that ends at once with `result`, after `steps`. */
+function endsWith(result: ResultEvent, steps: FakeTurn["steps"] = []): Script {
+  return () => ({ steps, result })
+}
+
+/** The state of the thread in the list of the core. */
+function listState(h: Harness): SessionState | undefined {
+  return h.runner.threads().find((t) => t.id === h.thread)?.state
+}
+
+async function stateIs(h: Harness, state: SessionState) {
+  await waitFor(() => listState(h) === state, `the state ${state}`)
+  expect(h.runner.state(h.thread)?.state).toBe(state)
+}
+
+describe("the failed state", () => {
+  // Bug: a turn that failed ended as `idle`, so its row said "Done", it was
+  // not in "Needs you", and no alert came.
+  test("a failed turn gives failed until the next message, also after a restart", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    let runner = await h.start()
+    await runner.command(create(h, "a"))
+    await stateIs(h, "failed")
+
+    // A start from the store reads the same state from the log.
+    runner = await h.start()
+    await runner.ready
+    await stateIs(h, "failed")
+
+    // The next message leaves `failed`, and a turn that succeeds ends idle.
+    h.script = holdTurn
+    await runner.command(send(h, "b"))
+    await driver(h).held()
+    await stateIs(h, "running")
+    driver(h).release()
+    await stateIs(h, "idle")
+  })
+
+  test("turn.retry leaves failed", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await stateIs(h, "failed")
+
+    h.script = holdTurn
+    const receipt = await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "turn.retry",
+    })
+    expect(receipt.state).toBe("accepted")
+    await driver(h).held()
+    await stateIs(h, "running")
+  })
+
+  // The rules of the owner label (thread screens spec 5.8): a turn that the
+  // owner stopped, a deny, a limit and a cut turn that waits did not fail.
+  test("a stop stays idle", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "turn.cancel",
+      turn: startedTurn(h),
+    })
+    await entryOf(h, (entry) => entry.event.type === "result")
+    await stateIs(h, "idle")
+  })
+
+  // Bug: a stop after a failed turn showed `failed` for a moment. The stop
+  // commits `run.cancel` before the `result` of its turn, and the state read
+  // the `result` of the older failed turn: a false "Failed" alert.
+  test("a stop after a failed turn never shows failed again", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await stateIs(h, "failed")
+
+    const list = runner.followThreads(null)
+    const states: SessionState[] = []
+    void (async () => {
+      for await (const frame of list.frames) {
+        if (frame.type === "thread") states.push(frame.summary.state)
+      }
+    })()
+    await waitFor(() => states.includes("failed"), "the list shows failed")
+
+    h.script = holdTurn
+    await runner.command(send(h, "b"))
+    await driver(h).held()
+    await stateIs(h, "running")
+    const second = driver(h)
+      .requests.filter((r) => r.kind === "start")
+      .at(-1)?.turn
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "turn.cancel",
+      turn: String(second),
+    })
+    await entryOf(
+      h,
+      (entry) => entry.event.type === "result" && entry.turn === second,
+    )
+    await stateIs(h, "idle")
+    await waitFor(() => states.at(-1) === "idle", "the list shows idle")
+    list.close()
+
+    const afterRun = states.slice(states.indexOf("running"))
+    expect(afterRun).not.toContain("failed")
+  })
+
+  test("a turn that a limit stopped stays idle", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult, [
+      {
+        kind: "event",
+        event: {
+          type: "rate_limit.sample",
+          window: "five_hour",
+          utilization: 1,
+          resetsAt: 1_800_000_000,
+          status: "rejected",
+        },
+      },
+    ])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await entryOf(h, (entry) => entry.event.type === "result")
+    await stateIs(h, "idle")
+  })
+
+  test("a turn that ends with an error after a deny stays idle", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult, [{ kind: "approval", request: ask }])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    const asked = await entryOf(h, (entry) => entry.event.type === "approval")
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "approval.answer",
+      approval: String(asked.event.id),
+      answer: "deny",
+    } as Command)
+    await entryOf(h, (entry) => entry.event.type === "result")
+    await stateIs(h, "idle")
+  })
+
+  test("a cut turn that waits stays idle", async () => {
+    const h = harness()
+    h.resumeCutTurn = false
+    await cutTurn(h)
+    const runner = await h.start()
+    await runner.ready
+    const result = await entryOf(h, (entry) => entry.event.type === "result")
+    expect(result.event).toMatchObject({
+      status: "error",
+      subtype: RESTART_SUBTYPE.setting,
+    })
+    await stateIs(h, "idle")
   })
 })
 

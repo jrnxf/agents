@@ -1,6 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test"
 
 import { ownerOf } from "../owner-label"
+import { makeAlertWatch, type ThreadAlert } from "./alerts"
 import { groupByPlace } from "./groups"
 import { readHostThreads, type HostThread } from "./host"
 import { isVisible, joinLists } from "./join"
@@ -399,6 +400,58 @@ test("with no seen path, opening a thread sends no PUT and moves the local mark"
   expect(readMarks(storage).seen).toEqual({ [failed.id]: 20 })
   expect(storage.get(MARKS_KEY)).not.toBeNull()
   expect(list.snapshot().needsYou.has(failed.id)).toBe(false)
+})
+
+// Risk of the runner update that sets `failed`: each old thread whose last
+// turn failed turns `failed` at once. The seen mark keeps a thread that the
+// owner opened out of the count. A thread with no mark joins it.
+test("an old failed thread that the owner saw stays out of the count when the runner sets failed", async () => {
+  const seen = summary({ title: "Seen", state: "idle", seq: 12 })
+  const unseen = summary({ title: "Unseen", state: "idle", seq: 12 })
+  const { list, runner } = await liveList([seen, unseen])
+  await list.markSeen(seen.id)
+  expect(list.snapshot().counts.needYou).toBe(0)
+
+  // The runner update: no new entry, so the same `seq`, and the state that
+  // the new runner reads from the log.
+  for (const row of [seen, unseen]) {
+    runner.put({ ...row, state: "failed", needsYou: true })
+  }
+  const after = await until(list, (snapshot) =>
+    snapshot.threads.every((thread) => thread.summary.state === "failed"),
+  )
+  expect([...after.needsYou]).toEqual([unseen.id])
+  expect(after.counts.needYou).toBe(1)
+})
+
+// Bug: a runner update while the app was open gave one "Failed" alert per
+// old unseen thread whose last turn failed: the new runner reads its old
+// log as `failed`, and sends `reset` and the whole list.
+test("a runner update that marks old threads failed gives no alert, and a new failure still does", async () => {
+  const old = summary({ title: "Old", state: "idle", seq: 12 })
+  const busy = summary({ title: "Busy", state: "running", seq: 5 })
+  const { list, runner } = await liveList([old, busy])
+  const watch = makeAlertWatch()
+  const alerts: ThreadAlert[] = []
+  const take = () => alerts.push(...watch(list.snapshot()))
+  take()
+  stops.push(list.subscribe(take))
+
+  // The new runner: the same `seq`, the state read from the old log.
+  runner.restart()
+  runner.put({ ...old, state: "failed", needsYou: true })
+  await until(
+    list,
+    (s) => runner.streams() === 2 && isLive(s) && s.needsYou.has(old.id),
+  )
+  expect(alerts).toEqual([])
+
+  // A turn that fails now still alerts.
+  runner.put({ ...busy, state: "failed", needsYou: true, seq: 6 })
+  await until(list, (s) => s.needsYou.has(busy.id))
+  expect(alerts).toEqual([
+    { kind: "needs-you", thread: busy.id, title: "Busy", line: "Failed" },
+  ])
 })
 
 // Bug: a snoozed thread stayed in the count, or never came back.
