@@ -113,12 +113,23 @@ function useFolds() {
 }
 
 /**
- * The provider and the model of a row: "claude · Opus 5.5". A host summary
- * can name no model, and then the row shows the provider alone.
+ * The provider and the model, whole: "claude · Opus 5.5". It is the hover
+ * title of a row. A host summary can name no model, and then the row text
+ * is already the provider alone, so the row has no title.
  */
-function engineOf(thread: ListThread): string {
+function engineOf(thread: ListThread): string | undefined {
   const { provider, model } = thread.summary
-  return model === "" ? provider : `${provider} · ${modelLabel(model)}`
+  return model === "" ? undefined : `${provider} · ${engineText(thread)}`
+}
+
+/**
+ * The text of a row at 232px: the model label alone, because the status
+ * takes room and the provider would cut the model ("claude · O…"). The
+ * provider shows only when the summary names no model.
+ */
+function engineText(thread: ListThread): string {
+  const { provider, model } = thread.summary
+  return model === "" ? provider : modelLabel(model)
 }
 
 /** The color of the status of a row, by `status.state`: waiting reads in the attention color. */
@@ -294,7 +305,7 @@ function ThinRow({
               title={engineOf(thread)}
               className="truncate font-mono meta-size"
             >
-              {engineOf(thread)}
+              {engineText(thread)}
             </span>
           </span>
           <RowStatus thread={thread} snapshot={snapshot} />

@@ -73,4 +73,17 @@ describe("MarkdownText", () => {
     expect(text(render("Wait 960s (`", false))).toContain("`")
     expect(text(render("Escape it with \\`", true))).toContain("`")
   })
+
+  // The bug: an agent writes one item per line with no blank line between,
+  // and the reply shows them as one paragraph joined by spaces.
+  test("a single line break in a reply shows as a line break", () => {
+    const html = render("one\ntwo\nthree")
+    expect(html).toContain("<p>one<br/>\ntwo<br/>\nthree</p>")
+    // While it streams, the caret stays at the end of the last line.
+    expect(render("one\ntwo\nthr", true)).toContain(
+      'thr<span class="caret" data-slot="caret"></span></p>',
+    )
+    // Code keeps its own lines, with no break element in it.
+    expect(render("```\na\nb\n```")).toContain("<code>a\nb\n</code>")
+  })
 })

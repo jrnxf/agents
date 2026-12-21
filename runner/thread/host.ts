@@ -33,6 +33,7 @@ import {
   type ThreadState,
   type ThreadUpdateEvent,
   type UserMessageEvent,
+  firstLine,
 } from "@jrnxf/agents/chat/protocol"
 
 import { makeQueue } from "../queue/queue"
@@ -222,6 +223,11 @@ type Facts = {
   provider: string
   place: ThreadPlace
   title?: string
+  /**
+   * The first line of the first `user.message`, the title of a thread with
+   * none (thread screens spec 5.2). Empty when that message has no words.
+   */
+  firstLine?: string
   archived: boolean
   parent?: string
   firstAt: number | null
@@ -291,6 +297,7 @@ function observe(facts: Facts, entry: Entry) {
       facts.lastRunStart = event
       return
     case "user.message":
+      facts.firstLine ??= firstLine(event.text)
       facts.lastMessage = {
         id: event.draftId ?? crypto.randomUUID(),
         text: event.text,
@@ -324,6 +331,19 @@ function observe(facts: Facts, entry: Entry) {
       return
     }
   }
+}
+
+/**
+ * The title of a summary: the newest title of `thread.start` and
+ * `thread.update`, else the first line of the first message, as the header
+ * of the thread shows it (thread screens spec 5.2). A thread made in the app
+ * has no title in its log. None when the thread has neither.
+ */
+function titleOf(facts: Facts): { title?: string } {
+  if (facts.title !== undefined && facts.title.trim() !== "") {
+    return { title: facts.title }
+  }
+  return facts.firstLine ? { title: facts.firstLine } : {}
 }
 
 function hasAttachments(draft: Draft): boolean {
@@ -1255,7 +1275,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     state,
     turn: () => queueState.turn,
     facts: () => ({
-      ...(facts.title === undefined ? {} : { title: facts.title }),
+      ...titleOf(facts),
       archived: facts.archived,
       provider: facts.provider,
       place: facts.place,

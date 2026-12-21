@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-router"
 import * as React from "react"
 
+import { ApiRequestError } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
@@ -358,6 +359,15 @@ const agentRoute = createRoute({
   }),
 })
 
+/**
+ * The shell reads no host API (desktop shell spec 5.4), so an id that no
+ * runner thread holds is gone: the page shows its "no such thread" line at
+ * once, and nothing goes to the hub.
+ */
+function gone(): never {
+  throw new ApiRequestError("not_found", "No such thread.", 404)
+}
+
 const runRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/runs/$runId",
@@ -366,6 +376,7 @@ const runRoute = createRoute({
   validateSearch: (search: Record<string, unknown>): { handoff?: "open" } =>
     search.handoff === "open" ? { handoff: "open" } : {},
   loader: async ({ params: { runId } }) => {
+    if (!readsHost) gone()
     // The page loads the earlier runs of the chat itself, and waits for them
     // 3s at most, so a slow or failed one never holds the loader.
     await Promise.all([
@@ -427,6 +438,7 @@ const threadRoute = createRoute({
       const client = await protocolClient()
       if (client !== null) return { protocol: client }
     }
+    if (!readsHost) gone()
     const [first] = await Promise.all([
       queryClient.ensureQueryData(runQuery(threadId)),
       queryClient.ensureQueryData(agentsQuery),
@@ -650,10 +662,11 @@ const repositoryProfileRoute = createRoute({
 const approveRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/approve/$runId",
-  component: function ApproveRoute() {
+  // A run of the host: the shell reads none.
+  component: hostScreen("Approval", function ApproveRoute() {
     const { runId } = approveRoute.useParams()
     return <ApprovalPage runId={runId} />
-  },
+  }),
 })
 
 // --- The thin sidebar: the route table of desktop shell spec 5.15 ---------

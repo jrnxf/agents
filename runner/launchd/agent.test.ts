@@ -341,6 +341,25 @@ describe("the launch agent", () => {
     expect(kicks()).toHaveLength(3)
   })
 
+  test("an update offers the owner's ask while the runner does not answer", async () => {
+    const s = setup()
+    await s.agent.install()
+    // An old binary that crash-loops: loaded, and it never answers.
+    s.launchd.state.answers = false
+    writeFileSync(s.bundled, "v2")
+    const phases: string[] = []
+    const ask = deferred()
+    const update = s.agent.update({
+      asked: ask.promise,
+      onPhase: (phase) => phases.push(phase),
+    })
+    await waitFor(() => phases.includes("waiting"), "the wait shows")
+    s.launchd.state.answers = true
+    ask.resolve()
+    expect(await update).toBe("up")
+    expect(phases).toEqual(["waiting", "updating"])
+  })
+
   test("the watch misses a runner that crashed", async () => {
     const s = setup()
     await s.agent.install()

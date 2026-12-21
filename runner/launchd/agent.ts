@@ -73,7 +73,10 @@ export type UpdatePhase = "waiting" | "updating"
 export type UpdateOptions = {
   /** Resolves when the owner asks for the update ("Update now"). */
   asked?: Promise<void>
-  /** Each phase that the update enters. It ends when `update()` resolves. */
+  /**
+   * Each phase that the update enters. It ends when `update()` resolves.
+   * `waiting` comes only after a poll finds a turn that runs.
+   */
   onPhase?: (phase: UpdatePhase) => void
 }
 
@@ -153,6 +156,18 @@ export class LaunchError extends Error {
   constructor(message: string) {
     super(message)
     this.name = "LaunchError"
+  }
+}
+
+/**
+ * A remove that took the runner down but could not delete all its files.
+ * The runner is down: only files are left.
+ */
+export class FilesLeftError extends LaunchError {
+  constructor(cause: unknown) {
+    super("The runner is down, but its files could not all be removed.")
+    this.name = "FilesLeftError"
+    this.cause = cause
   }
 }
 
@@ -439,9 +454,14 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     await claim("stopping")
     try {
       await takeDown()
-      await rm(plistPath, { force: true })
-      await rm(binPath, { force: true })
-      await rm(markerPath, { force: true })
+      try {
+        await rm(plistPath, { force: true })
+        await rm(binPath, { force: true })
+        await rm(markerPath, { force: true })
+      } catch (error) {
+        report("down")
+        throw new FilesLeftError(error)
+      }
       report("down")
     } finally {
       release()
@@ -550,9 +570,16 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     }
   }
 
-  /** Waits until no turn runs, the service is not loaded, or the owner asks. */
-  async function noTurn(asked: Promise<void> | undefined) {
+  /**
+   * Waits until no turn runs, the service is not loaded, or the owner asks.
+   * It calls `onWait` once, when a poll finds a turn that runs, or when the
+   * runner still gives no threads after the first nap. A runner that never
+   * answers (an old binary in a crash loop) then shows "Update now" too.
+   */
+  async function noTurn(asked: Promise<void> | undefined, onWait: () => void) {
     let ask = false
+    let waiting = false
+    let napped = false
     const asking = asked?.then(() => {
       ask = true
     })
@@ -562,16 +589,17 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
       // While the service is loaded and the runner does not answer yet, it
       // can resume a cut turn a moment later (spec 5.5), so the wait goes on.
       const threads = await link.threads()
-      if (
-        threads !== null &&
-        !threads.some(
-          (one) => one.state === "running" || one.state === "waiting",
-        )
-      ) {
-        return
+      const running = threads?.some(
+        (one) => one.state === "running" || one.state === "waiting",
+      )
+      if (running === false) return
+      if (!waiting && (running === true || (threads === null && napped))) {
+        waiting = true
+        onWait()
       }
       const nap = clock.sleep(TURN_POLL_MS)
       await (asking === undefined ? nap : Promise.race([nap, asking]))
+      napped = true
     }
   }
 
@@ -585,8 +613,7 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     const fresh = (await sha256(options.bundled)) !== (await sha256(binPath))
     const changed = (await readFile(plistPath, "utf8")) !== plist()
     if (!pending && !fresh && !changed) return "current"
-    onPhase?.("waiting")
-    await noTurn(asked)
+    await noTurn(asked, () => onPhase?.("waiting"))
     // The wait can last hours, and an uninstall in it finds no act to wait
     // for, so the flag is read again here and after the claim.
     if (removed.get()) return "removed"

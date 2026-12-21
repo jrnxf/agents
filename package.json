@@ -148,6 +148,7 @@
     "p-limit": "7.3.3",
     "pg": "8.23.1",
     "react-zoom-pan-pinch": "3.7.0",
+    "remark-breaks": "4.0.0",
     "shiki": "4.6.0",
     "smtp-server": "3.21.7",
     "streamdown": "2.8.2",
