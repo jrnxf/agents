@@ -20,7 +20,9 @@ export const MAX_SENDS_PER_TURN = 20
  * The turns in a row that an agent message started, with no message of the
  * owner between them. Two threads that send to each other start one turn
  * each time, so a limit for each turn alone never stops them. Kept in memory:
- * a restart of the runner starts the count again.
+ * a restart of the runner starts the count again. `thread.send` and
+ * `thread.start` check it. A notice of a child is never refused: it counts
+ * one more place, so the next send or start of the parent sees it.
  */
 export const MAX_CHAIN = 20
 /** The threads of one `thread.wait`. */

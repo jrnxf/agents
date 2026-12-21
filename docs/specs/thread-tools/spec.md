@@ -194,7 +194,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 
 - `mcpServersDelivery: "initialize"` sends the config over stdin, so the header is not on the command line (rule 3, section 2.2). The driver starts the bundled Claude Code, which takes it. A config with `pathToClaudeCodeExecutable` must name a Claude Code at least as new as the bundled one.
 - `timeout` is 65m, above the longest `thread.wait` of 60m. T3 Code uses 65m too.
-- `allowedTools` pre-approves the thread tools, as T3 Code pre-approves `mcp__t3-code__*`. The runner refuses a tool that changes something while the thread is in the narrowest mode of its driver (`plan` for Claude, from the rank of each mode in `DriverModes.ranks`). A mode with no rank counts as the widest. The tools that change something: `thread.start`, `thread.send`, `thread.stop`, `pr.open`, `pr.update`, `pr.watch` and `pr.merge`.
+- `allowedTools` pre-approves the thread tools, as T3 Code pre-approves `mcp__t3-code__*`. The runner refuses a tool that changes something while the thread is in the narrowest mode of its driver (`plan` for Claude, from the rank of each mode in `DriverModes.ranks`). A mode with no rank counts as the widest for the thread that gets work, and as the narrowest for the thread that calls a tool, so it widens nothing and changes nothing. The tools that change something: `thread.start`, `thread.send`, `thread.stop`, `pr.open`, `pr.update`, `pr.watch` and `pr.merge`.
 - `pr.merge` asks the owner in its own handler, through the approval path of the runner, so it gives an approval card in each mode and for each driver (rule 6). The card fills `pullRequest` of the `approval` event, so the card of the screens shows the pull request with no new part. It is the one merge gate. The config has no `always_ask` entry (an owner pick of the build).
 - A child thread gets no `thread.start` in its list (section 5.6, the depth limit). The `thread` server reads the caller from the token and leaves the tool out of `tools/list` for a child.
 
@@ -208,7 +208,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 | Tool | Input | What it does | Result |
 |---|---|---|---|
 | `thread.start` | `title`, `prompt`, `model` (optional), `mode` (optional) | Makes a child thread in the place of the caller, with `parent` set, and sends `prompt` as its first message | The id and the link of the child |
-| `thread.send` | `thread`, `text`, `how` (`auto` or `interrupt`, default `auto`) | Sends a message to a thread of this runner, with a notice mark (section 5.8) | The command receipt |
+| `thread.send` | `thread`, `text`, `how` (`auto` or `interrupt`, default `auto`) | Sends a message to a thread of this runner, with a notice mark (section 5.8). `interrupt` stops a turn, so it reaches only a child or a grandchild of the caller, as `thread.stop` does (decision 8) | The command receipt |
 | `thread.wait` | `threads` (1 to 6 ids), `timeoutSec` (default 600, at most 3600) | Waits until each thread is not `running`, or the time ends | For each thread: its state, and the final answer of its last turn, cut to 4,000 characters |
 | `thread.read` | `thread`, `turns` (default 3, at most 20), `before` (optional cursor), `steps` (default false) | Reads a thread of this runner (section 5.10) | The title, the state, the place, the parent, and the turns |
 | `thread.stop` | `thread` | Cancels the turn of a child or a grandchild of the caller | The command receipt |
@@ -264,6 +264,7 @@ A message that an agent or the runner sends must never read as the owner's words
 
 - `message.send` and `thread.create` get an optional `from` (protocol rule 7): `{ kind: "thread", thread, toolUseId }`, or `{ kind: "watch", repository, number }`.
 - The queued draft in the `session` frame and the eventual `user.message` both keep `from`.
+- The driver gets one heading line before the text of a message with `from`: `[From thread "<title>" (<id>), not the owner]`. The log keeps the text as sent. A resume goes on in the session that holds the heading, and a message with `from` never steers.
 - The screens show a message with `from` as a notice row: "From <thread title>" with a link, or "From the watch of #421". It never shows as a message of the owner.
 - The socket of the app refuses a command with `from`. Only the tool server and the watch set it. They call the core in the same process.
 - `thread.create` gets an optional `parent`. The app may set it, so the owner can start a child from the panel later. The runner checks that the parent is a thread of this runner.

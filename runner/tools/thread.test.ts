@@ -393,7 +393,7 @@ describe("the child thread tools", () => {
   })
 
   // Bug: a wait that holds a request with no byte must outlive the 10s idle
-  // timeout of Bun.serve. 13s stands for the 5m of the issue. Measured on
+  // timeout of Bun.serve. 11s stands for the 5m of the issue. Measured on
   // 2026-12-21 with Bun 1.4.3: the server did not cut this POST with a body
   // even at an idle timeout of 5s, so this guards a later Bun that does.
   test("a wait of 5m is cut by the idle timeout", async () => {
@@ -403,9 +403,9 @@ describe("the child thread tools", () => {
     const began = Date.now()
     const waited = await call(s, parent, "wait", {
       threads: [child],
-      timeoutSec: 13,
+      timeoutSec: 11,
     })
-    expect(Date.now() - began).toBeGreaterThanOrEqual(13_000)
+    expect(Date.now() - began).toBeGreaterThanOrEqual(11_000)
     expect(waited.error).toBeNull()
     expect(waited.value).toMatchObject({
       timedOut: true,
