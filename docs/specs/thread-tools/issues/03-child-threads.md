@@ -14,6 +14,7 @@ Wave 2. Spec: [tools for threads](../spec.md), sections 5.5, 5.6 and 5.8, rules 
 6. The notice: when a child ends a turn and no `thread.wait` covers it, the runner sends the parent a `message.send` with `how: auto`, `from` and the command id `notice:<child>:<turn>`.
 7. A delete of a parent cancels the turn of each child that runs. The children stay.
 8. The limits count from the store at start, not from memory.
+9. `thread.send` to a thread with a wider mode than the caller's mode (for example `default` to `bypassPermissions`) asks the owner with an approval card first, in the thread of the caller. With no yes, it sends nothing.
 
 ## Why
 
@@ -32,6 +33,7 @@ Decision 0013 keeps nested sub-work. Codex, Claude Code and T3 Code each give th
 3. "a restart while a parent waits loses a child or sends a notice twice"
 4. "a wait of 5m is cut by the idle timeout"
 5. "an app command with from passes the socket"
+6. "a default-mode agent sends work to a bypass thread with no approval"
 
 ## Files
 

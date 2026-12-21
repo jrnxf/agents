@@ -6,7 +6,7 @@ Wave 4. Spec: [tools for threads](../spec.md), sections 5.4 and 5.9, rule 6, and
 
 ## What
 
-1. The `pr.merge` tool. The driver config gives it `always_ask`, so each call becomes an `approval` with `pullRequest` filled. On yes, the runner merges or sets merge when green.
+1. The `pr.merge` tool, with `when` of `now` or `green`. Its handler asks the owner through the approval path of the runner, for each driver (Claude, Codex and ACP), so each call becomes an `approval` with `pullRequest` filled. On yes, the runner merges or sets merge when green. The Claude config also gives it `always_ask` (`tools: [{ name: "merge", permission_policy: "always_ask" }]` on the `pr` server) as a second guard.
 2. The commands `pr.merge` and `pr.ready` from the app. The runner runs `gh` and the watch reads again.
 3. Merge when green: `gh pr merge <n> --auto --<method>` first. When GitHub refuses (auto-merge is off for the repository, or the pull request is in clean status), set the runner's mark in the `pull_requests` row. The watch merges when the rollup of checks is green. `when: off` takes back either one.
 4. The merge method: the first that the repository allows, in the order squash, merge, rebase.
@@ -14,7 +14,7 @@ Wave 4. Spec: [tools for threads](../spec.md), sections 5.4 and 5.9, rule 6, and
 
 ## Why
 
-The panel shows merge buttons that do nothing today. The owner picked GitHub auto-merge with the runner as the fallback, so the button works in each repository. The owner merges: the tool always asks (rule 6).
+The panel shows merge buttons that do nothing today. The owner picked GitHub auto-merge with the runner as the fallback, so the button works in each repository. The owner merges: the handler always asks (rule 6).
 
 ## Acceptance check
 
@@ -28,6 +28,7 @@ The panel shows merge buttons that do nothing today. The owner picked GitHub aut
 1. "pr.merge runs with no approval in bypassPermissions mode"
 2. "merge when green on a repository with auto-merge off does nothing"
 3. "a restart forgets the runner's merge when green mark"
+4. "a Codex call to pr.merge merges with no approval"
 
 ## Files
 

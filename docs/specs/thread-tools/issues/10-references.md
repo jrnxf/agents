@@ -2,7 +2,7 @@
 
 Status: open.
 
-Wave 2. Spec: [tools for threads](../spec.md), section 5.10, and section 6, item 15. The owner's pick: section 7.5.
+Wave 3. Spec: [tools for threads](../spec.md), section 5.10, and section 6, item 15. The owner's pick: section 7.5.
 
 ## What
 
@@ -35,4 +35,4 @@ The other build of the Mac app changes `runner/thread/host.ts` now. Put the bloc
 
 ## Dependencies
 
-Issue 02 (the tool server and `thread.read`).
+Issue 02 (the tool server and `thread.read`). Issue 03 (item 5 changes `thread.send`, which issue 03 builds).

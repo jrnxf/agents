@@ -10,8 +10,9 @@ Wave 1. Spec: [tools for threads](../spec.md), sections 5.1 to 5.4, rules 2 and 
 2. `runner/mcp/registry.ts`: the token registry. `issue(thread)` makes 32 random bytes in base64url and keeps only the SHA-256 hash. `resolve(token)` gives the thread, or nothing. `revoke(thread)` and `revokeAll()`. A token resolves only while its thread has a turn that runs (the live-turn gate).
 3. `runner/mcp/server.ts`: one `Bun.serve` on `127.0.0.1`, port 0, with `idleTimeout: 0`. Two paths, `/mcp/thread` and `/mcp/pr`, each a `WebStandardStreamableHTTPServerTransport` with no session id and JSON answers. The checks in this order: an `Origin` header gives 403, a wrong `Host` gives 403, no token or an unknown token gives 401, a thread with no live turn gives 401. In `plan` mode, a tool with the change mark returns an error result.
 4. `runner/main.ts` starts the server before the thread hosts and stops it at shutdown. The thread host asks the registry for the token when a turn starts, and revokes it on delete.
-5. The Claude driver: `queryOptions` adds `mcpServers` (both paths, the `Authorization` header, `timeout: 3_900_000`, `always_ask` for `merge`), `mcpServersDelivery: "initialize"` and `allowedTools: ["mcp__thread__*", "mcp__pr__*"]`. The driver gets the base URL and the token through the turn it runs, not from a global.
+5. The Claude driver: `queryOptions` adds `mcpServers` (both paths, the `Authorization` header, `timeout: 3_900_000`), `mcpServersDelivery: "initialize"` and `allowedTools: ["mcp__thread__*", "mcp__pr__*"]`. The driver gets the base URL and the token through the turn it runs, not from a global.
 6. The `pr` path serves an empty tool list until issue 05.
+7. The runner never logs the `mcpServers` option or a token. The session store holds neither.
 
 ## Why
 
@@ -31,6 +32,7 @@ Every tool of this spec runs through this server. The owner picked an HTTP MCP s
 3. "a request from a browser page reaches a tool"
 4. "a token of a deleted thread still resolves"
 5. "a thread in plan mode can call a tool that changes something"
+6. "the thread token shows in the runner log"
 
 ## Files
 

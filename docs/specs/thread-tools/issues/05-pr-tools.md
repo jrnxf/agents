@@ -7,7 +7,7 @@ Wave 3. Spec: [tools for threads](../spec.md), section 5.5, and section 6, item 
 ## What
 
 1. `pr.open`, `pr.link`, `pr.read`, `pr.check_log` and `pr.update` in `runner/tools/pr.ts`, on the `gh` client of issue 04.
-2. `pr.open` pushes the branch of the place and runs `gh pr create`. It refuses the default branch and a branch with no commit ahead of the base. It links the new pull request with `by: tool` and asks the watch for a read at once.
+2. `pr.open` pushes the branch of the place with `git push` and the git credentials of the owner, then runs `gh pr create`. It refuses the default branch and a branch with no commit ahead of the base. It links the new pull request with `by: tool` and asks the watch for a read at once.
 3. `pr.link` refuses a pull request of another repository than the place.
 4. `pr.check_log` returns the last 300 lines of `gh run view --log-failed`.
 5. `pr.update` edits the title and the body, and runs `gh pr ready` when `ready` is true.

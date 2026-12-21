@@ -9,7 +9,7 @@ Wave 4. Spec: [tools for threads](../spec.md), sections 5.9, 5.11 and 5.12. The 
 1. The `settings` table of the runner (one row, `auto_fix` default 0), with Drizzle and a migration.
 2. `GET /v1/settings` and `PATCH /v1/settings` on the socket, in the schema of issue 01. A new `pull_requests` row takes `autoFix` from this setting.
 3. The `pr.fix` command and the `pr.watch` tool turn auto-fix on or off for one pull request.
-4. The fix notice: when a check fails on a pull request with auto-fix on, the watch sends a `message.send` with `from: { kind: "watch" }` and the command id `fix:<pr>:<head sha>:<check>`. It stops after 3 tries in a row. A run where each check passes sets the count to 0. The summary carries `fixer`, `tries` and `triesLimit`.
+4. The fix notice: when a check fails on a pull request with auto-fix on, the watch sends a `message.send` with `from: { kind: "watch", repository, number }` and the command id `fix:<pr>:<head sha>:<check>`. It stops after 3 tries in a row. A run where each check passes sets the count to 0. The summary carries `fixer`, `tries` and `triesLimit`.
 5. The switch on each pull request card in the panel. "Stop the fix" sends `pr.fix` with `on: false`, then `turn.cancel`.
 6. The switch "Fix failed checks of new pull requests" in Settings. It reads and writes the runner settings path. `chat/client/runner-settings.ts` reads the path when the runner gives it, so "Needs a newer runner" goes away for this field only.
 

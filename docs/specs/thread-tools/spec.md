@@ -131,11 +131,11 @@ The terms of [the protocol spec](../thread-protocol/spec.md) and [the runner spe
 
 1. **The runner does each act.** A tool calls the runner. The runner checks the limits, writes the entries and does the work. An agent never writes to the store of the runner.
 2. **A tool knows its caller by the token.** Each call carries the token of one thread. The tool server takes the caller from the token, never from an input. An agent cannot act as another thread.
-3. **The token stays out of the shell.** The token goes to the agent process in its MCP config, over stdin. It is never on a command line, in a file, in a log, or in the environment of a command that the agent runs.
+3. **The token stays out of the shell.** The token goes to the agent process in its MCP config, over stdin. It is never on a command line, in a file, in a log, or in the environment of a command that the agent runs. The session store and the logs of the runner never hold it.
 4. **A child is a thread.** A child thread has its own log, queue, driver, approvals and restart rule, as any thread. The owner can open it, steer it and stop it.
-5. **No tool widens a mode.** A child runs in the mode of its parent or in a narrower one. A tool never sets `bypassPermissions` for a child of a parent that does not have it.
-6. **The owner merges.** The agent asks the owner before each merge. The tool that merges always gives an approval card, in each mode.
-7. **The runner never reads a GitHub token.** It runs `gh`, and `gh` holds the sign-in. This follows decision 0013, decision 1: "Each driver runs the provider's own CLI with the sign-in that the CLI holds."
+5. **No tool widens a mode.** A child runs in the mode of its parent or in a narrower one. A tool never sets `bypassPermissions` for a child of a parent that does not have it. A message to a thread with a wider mode than the caller's mode asks the owner first (section 5.10).
+6. **The owner merges.** The agent asks the owner before each merge. The handler of `pr.merge` asks the owner through the approval path of the runner before it merges, for each driver (Claude, Codex and ACP), in each mode. The Claude `always_ask` setting is a second guard.
+7. **The runner never reads a GitHub token.** It runs `gh`, and `gh` holds the sign-in. A push uses `git` with the git credentials of the owner. This follows decision 0013, decision 1: "Each driver runs the provider's own CLI with the sign-in that the CLI holds."
 8. **Each act has one effect.** A command that a tool or the watch sends has an id that the runner makes from its cause. A second send after a restart gets the first receipt (protocol rule 6).
 
 ## 5. Design
@@ -146,7 +146,7 @@ The terms of [the protocol spec](../thread-protocol/spec.md) and [the runner spe
 agent process ──HTTP + Bearer──▶ tool server (127.0.0.1, in the runner process)
                                    │ token ─▶ thread
                                    ├── /mcp/thread ──▶ thread hosts (create, send, cancel, read)
-                                   └── /mcp/pr ──────▶ gh (push, create, edit, merge)
+                                   └── /mcp/pr ──────▶ git push, gh (create, edit, merge)
 ACP agent ──stdio──▶ bridge ──HTTP + Bearer──▶ tool server   (drivers spec)
 the watch ──gh api──▶ GitHub ──▶ pull_requests rows ──▶ summary ──▶ panel and sidebar
 ```
@@ -177,6 +177,7 @@ One HTTP MCP server in the runner process, as T3 Code has one in its server proc
 - **The live-turn gate.** The registry answers for a token only while its thread has a turn that runs. Between turns, each call gets 401. A turn of the Claude driver is one Claude Code process, so a leaked token works only while that process runs. A background shell that outlives its turn cannot act as the thread.
 - **Revoke.** A delete of the thread removes the token. A stop of the runner removes each token, because none is on disk.
 - **A restart.** A new runner process has a new port and no token. A turn that the restart rule resumes is a new `query()`, so it gets a new token and the new URL in its config. No old token works.
+- **What the token guards.** The ACP bridge gets its token in its `env`. The agent runs as the same macOS user, so it can read the environment of its child, and it can reach the socket of the runner (mode 0600, same user) anyway. So the token is a caller identity, not a secret from the agent. The guards against the agent are the live-turn gate and the scope of each thread. The token does protect against another local user, against a web page (the `Origin` and `Host` checks), and against a call from a thread with no live turn.
 
 ### 5.4 The MCP config of each driver
 
@@ -197,12 +198,12 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 - `mcpServersDelivery: "initialize"` sends the config over stdin, so the header is not on the command line (rule 3, section 2.2). The driver starts the bundled Claude Code, which takes it. A config with `pathToClaudeCodeExecutable` must name a Claude Code at least as new as the bundled one.
 - `timeout` is 65m, above the longest `thread.wait` of 60m. T3 Code uses 65m too.
 - `allowedTools` pre-approves the thread tools, as T3 Code pre-approves `mcp__t3-code__*`. The runner refuses a tool that changes something while the thread is in `plan` mode: `thread.start`, `thread.send`, `thread.stop`, `pr.open`, `pr.update`, `pr.watch` and `pr.merge`.
-- `pr.merge` has `always_ask`, so it gives an approval card in each mode (rule 6). The card fills `pullRequest` of the `approval` event, so the card of the screens shows the pull request with no new part.
+- `pr.merge` asks the owner in its own handler, through the approval path of the runner, so it gives an approval card in each mode and for each driver (rule 6). The card fills `pullRequest` of the `approval` event, so the card of the screens shows the pull request with no new part. The `always_ask` entry above is a second guard for Claude.
 - A child thread gets no `thread.start` in its list (section 5.6, the depth limit). The `thread` server reads the caller from the token and leaves the tool out of `tools/list` for a child.
 
 **Codex and ACP (the drivers spec).** The same URL and token, in the form of each provider:
 
-- Codex: `mcp_servers.thread` and `mcp_servers.pr` with `url`, `http_headers = { Authorization = "Bearer …" }` and `tool_timeout_sec = 3900`, passed as config overrides when the Codex thread starts. T3 Code does this (section 2.4).
+- Codex: `mcp_servers.thread` and `mcp_servers.pr` with `url`, `http_headers = { Authorization = "Bearer …" }` and `tool_timeout_sec = 3900`, in the `config` map of each `thread/start` and each `thread/resume`. Never on the command line of `codex` (no `-c` flags), so rule 3 holds. T3 Code does this (section 2.4).
 - ACP: an `http` entry of `mcpServers` in `session/new` when the agent says it takes HTTP. Else a stdio entry that starts the bridge: the runner binary with the argument `mcp-bridge`. The URL and the token go in the `env` of that entry, as `AGENTS_MCP_URL` and `AGENTS_MCP_TOKEN`. That environment belongs to the bridge process only. The bridge relays each JSON-RPC line from stdin to the tool server and each answer back to stdout, as `acp-mcp-bridge` of T3 Code does.
 
 ### 5.5 The tool set
@@ -215,14 +216,15 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 | `thread.read` | `thread`, `turns` (default 3, at most 20), `before` (optional cursor), `steps` (default false) | Reads a thread of this runner (section 5.10) | The title, the state, the place, the parent, and the turns |
 | `thread.stop` | `thread` | Cancels the turn of a child or a grandchild of the caller | The command receipt |
 | `thread.list` | `scope`: `children` (default) or `all` | Lists threads of this runner | Summaries: id, title, state, parent, last time |
-| `pr.open` | `title`, `body`, `draft` (default false), `base` (optional) | Pushes the branch of the place, opens a pull request with `gh pr create`, and links it | The number, the link and the state |
+| `pr.open` | `title`, `body`, `draft` (default false), `base` (optional) | Pushes the branch of the place with `git push` and the git credentials of the owner, opens a pull request with `gh pr create`, and links it | The number, the link and the state |
 | `pr.link` | `number` or `url` | Links a pull request that exists | The same as `pr.read` |
 | `pr.read` | `number` (optional: the last linked one) | Reads the pull request live from GitHub | The state, the draft mark, the merge state, the review state, each check with its state, and the link |
 | `pr.check_log` | `number` (optional), `check` | The log of a failed check, from `gh run view --log-failed` | The last 300 lines |
 | `pr.update` | `number` (optional), `title`, `body`, `ready` (each optional) | Edits the pull request, or marks a draft ready for review | The same as `pr.read` |
 | `pr.watch` | `number` (optional), `fix` (true or false) | Turns auto-fix on or off for one pull request (section 5.9) | The watch state |
-| `pr.merge` | `number` (optional), `when`: `now` or `green` | Asks the owner, then merges or sets "merge when green" (section 5.9) | The merge state |
+| `pr.merge` | `number` (optional), `when`: `now` or `green` | Asks the owner through the approval path of the runner, then merges or sets "merge when green" (section 5.9) | The merge state |
 
+- The tool `pr.merge` takes only `now` or `green` for `when`. The value `off` (cancel a pending merge) is only for the owner, through the command and the panel button.
 - The `pr` tools act only on a pull request of the repository of the place of the thread. `pr.link` refuses another repository.
 - `pr.open` refuses on the default branch, with a message that tells the agent to make a branch first. It refuses a branch with no commit ahead of the base.
 
@@ -290,6 +292,8 @@ Each link writes an entry `pr.link` to the log of the thread: `{ repository, num
 | After a merge or a close | One last read, then none |
 | A `pr.*` tool call or a panel button | A read at once |
 
+The watch finds a new branch link (case 3 of the link) at the same pace: 30s while the thread has a live turn or a window shows it, else 5m.
+
 Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL limit of the owner's `gh` sign-in is 5,000 points an hour (`gh api rate_limit` on 2026-12-21). The point cost of this query is not measured yet. The issue of the watch measures it and sets the pace from it.
 
 The watch keeps the result in the `pull_requests` table and puts it on the summary of the thread as `pullRequests`, in the shape of `PullRequestView` (section 5.11). The summary goes out on `GET /v1/threads/events`, as each change does.
@@ -347,7 +351,7 @@ The block is not stored in the `user.message`. So the screens show the owner's t
 
 A thread of the hub or of another Mac is not readable until the hub copy exists. The tool says so.
 
-**Drive.** `thread.send` reaches any thread of this runner, as Claude Code `SendMessage` and T3 Code `t3_thread_send` do. `thread.stop` reaches only the children of the caller, so an agent cannot stop the owner's other work. A message to a thread that is not a child shows the notice row in that thread (section 5.8).
+**Drive.** `thread.send` reaches any thread of this runner, as Claude Code `SendMessage` and T3 Code `t3_thread_send` do. `thread.stop` reaches only the children of the caller, so an agent cannot stop the owner's other work. A message to a thread that is not a child shows the notice row in that thread (section 5.8). If the thread has a wider permission mode than the caller (for example `default` to `bypassPermissions`), the runner first asks the owner with an approval card, in the thread of the caller. With no yes, it sends nothing.
 
 ### 5.11 The map to the wire
 
@@ -402,10 +406,10 @@ These do not change a wire, a stored format or a tool name. Each one can change 
 5. **The merge method: the first that the repository allows, in the order squash, merge, rebase.** The repository's own list decides, so a merge never fails on a method that the repository turned off. Squash first, because the commits of this repository end in `(#n)`, the mark of a squash merge.
 6. **`pr.open` needs no approval of its own.** An agent can run `gh pr create` in its shell in the same mode. An approval on the tool only would push the agent to the shell, and the link would come only from the branch. The merge keeps its approval (rule 6).
 7. **A notice when a child ends, not only a wait.** Claude Code sends a notice when a background subagent ends. A notice lets a parent end its turn and still get the result.
-8. **`thread.send` reaches any thread of the runner, and `thread.stop` only children.** Decision 0013 keeps "read or drive other threads". Claude Code and T3 Code let an agent message any local session. A stop is harder to undo than a message, so it stays inside the family of the caller.
+8. **`thread.send` reaches any thread of the runner, and `thread.stop` only children.** Decision 0013 keeps "read or drive other threads". Claude Code and T3 Code let an agent message any local session. A stop is harder to undo than a message, so it stays inside the family of the caller. A send to a thread with a wider mode asks the owner first, so an agent in `default` mode cannot hand work to a `bypassPermissions` thread with no approval.
 9. **The link from the branch skips child threads.** A child shares the branch of its parent, so a link by branch would show one pull request in two threads.
 10. **The fold of children in the sidebar is open by default, and the app keeps its state for each parent.** An open fold shows a child that runs with no click. The state is a view setting of this Mac, so it lives in the app, not on the runner.
-11. **The token life: one token for each thread, made at the first turn in a runner process, answered only during a live turn, removed at delete and at a stop of the runner.** T3 Code makes one token for each provider session and keeps it while the session lives (section 2.4). The Claude driver starts a new process for each turn, and the Codex app-server keeps one process for a thread. A token for each thread fits both: Codex takes its MCP config once at thread start, so a token for each turn would need a config reload for each turn. The live-turn gate gives the short window of a token for each turn. T3 Code also ends a token after 24h idle. The live-turn gate makes that timer moot here.
+11. **The token life: one token for each thread, made at the first turn in a runner process, answered only during a live turn, removed at delete and at a stop of the runner.** T3 Code makes one token for each provider session and keeps it while the session lives (section 2.4). The Claude driver starts a new process for each turn, and the Codex app-server keeps one process for a thread. A token for each thread fits both: The Codex driver puts the config on each `thread/start` and each `thread/resume` (more-drivers spec 5.11), but its app-server keeps one process for a thread, so a token for each turn would need a config reload for each turn. The live-turn gate gives the short window of a token for each turn. T3 Code also ends a token after 24h idle. The live-turn gate makes that timer moot here.
 12. **The bind: loopback, `127.0.0.1` on a port that the system picks.** The Claude SDK and Codex both take a URL for an HTTP MCP server, and neither documents a Unix socket (section 2.3). T3 Code binds `127.0.0.1`. Each local process can reach a loopback port, so the token is the guard, with the `Origin` and `Host` checks against a browser. If both SDKs take a socket later, the runner can move the server to a socket in its 0700 folder with no change to the tools.
 13. **Two MCP paths, `thread` and `pr`, on one server.** The tool names `mcp__thread__start` and `mcp__pr__open` keep the `server.tool` form of `chat/protocol/tool-names.ts`. T3 Code serves all of its tools as one server (`t3-code`). Two paths cost one more config entry for each driver and nothing else.
 14. **The thread tools are pre-approved, and the runner refuses a changing tool in `plan` mode.** T3 Code pre-approves `mcp__t3-code__*`. An approval on `thread.wait` or `thread.read` would stop each parent at each call. `pr.merge` keeps its approval (rule 6).
@@ -470,8 +474,8 @@ The issue files are in `issues/`. Each one is one pull request. A wave starts wh
 | Wave | Issues |
 |---|---|
 | 1 | 01 the protocol additions. 02 the tool server and the thread token. 09 the children in the sidebar |
-| 2 | 03 the child thread tools. 04 the watch. 10 references |
-| 3 | 05 the pull request tools. 08 the child steps in a turn |
+| 2 | 03 the child thread tools. 04 the watch |
+| 3 | 05 the pull request tools. 08 the child steps in a turn. 10 references |
 | 4 | 06 merge. 07 auto-fix |
 
 The other build of the Mac app works on the thread panel, the sidebar, the question card and the runner. Each issue names the files it touches, so a coordinator can keep two workers off the same file.
@@ -482,7 +486,7 @@ The other build of the Mac app works on the thread panel, the sidebar, the quest
 2. One run on a real repository opens a draft pull request with `pr.open`, marks it ready, and merges it with the panel button. The run is recorded for a replay.
 3. A test kills the runner while a parent waits on two children. After the restart, no child is lost, no notice is sent twice, and the parent can wait again.
 4. A tool call from a child cannot start a grandchild, and a child cannot get a wider mode than its parent.
-5. `pr.merge` gives an approval card in `bypassPermissions` mode.
+5. `pr.merge` gives an approval card in `bypassPermissions` mode, for a Claude call and for a Codex call.
 6. The panel shows the pull requests of a Mac thread with no fixture source.
 7. The command line of the Claude Code process of a turn holds no token, and a call with the token after its turn ends gets 401.
 8. `bun preflight` passes.

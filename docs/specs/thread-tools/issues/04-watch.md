@@ -10,7 +10,7 @@ Wave 2. Spec: [tools for threads](../spec.md), sections 5.9 and 5.12, rule 7, an
 2. The `pull_requests` table in `runner/store/schema.ts`, with a migration, written with Drizzle (AGENTS.md). A delete of a thread removes its rows in the same transaction.
 3. The sign-in check: `gh auth status` at start and every 10m. `GET /v1/info` carries `github`.
 4. The link by branch: an open pull request whose head is the branch of the place of a thread that is not a child. Each link writes a `pr.link` entry with `by: branch`.
-5. The watch loop: one `gh api graphql` query for each linked open pull request. The pace: 30s while a check runs or a window shows the thread, 5m else, one last read after a merge or a close.
+5. The watch loop: one `gh api graphql` query for each linked open pull request. The pace: 30s while a check runs or a window shows the thread, 5m else, and the link by branch looks at 30s while the thread has a live turn or a window shows it, else at 5m, one last read after a merge or a close.
 6. The summary of the thread carries `pullRequests`, in the shape of issue 01.
 7. Measure the point cost of the query with `rateLimit { cost }` on a real pull request. Write the number in the spec, section 5.9, and change the pace if ten pull requests at 30s pass a quarter of the limit.
 8. The panel shows "Sign in to GitHub with `gh auth login` on this Mac" when `github` is `signed_out`.
@@ -21,7 +21,7 @@ The panel and the state pill wait for this data (thread screens 5.14). The owner
 
 ## Acceptance check
 
-- On a real repository, a pull request opened with `gh pr create` in a thread shows in the panel within 60s, with its checks.
+- On a real repository, a pull request opened with `gh pr create` in a thread shows in the panel within 30s while a window shows the thread, with its checks.
 - With `gh` signed out (a fake client), the panel shows the sign-in line and no pull request.
 - The measured point cost is in the spec.
 - `bun preflight` passes.
