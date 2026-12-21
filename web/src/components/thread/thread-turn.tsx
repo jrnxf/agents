@@ -3,8 +3,8 @@
 // the answer, and the system lines. The view model (`threadTurns` of
 // `chat/client`) gives the data. This file only draws it.
 import {
+  formatDuration,
   formatLiveDuration,
-  formatStepDuration,
   type ThreadLine,
   type ThreadStep,
   type ThreadTurn,
@@ -108,7 +108,7 @@ function StepRow({
         )}
       </span>
       <span className="meta-size whitespace-nowrap text-muted-foreground num">
-        {live ? formatLiveDuration(ms) : formatStepDuration(ms)}
+        {live ? formatLiveDuration(ms) : formatDuration(ms / 1000)}
       </span>
     </div>
   )
@@ -142,10 +142,11 @@ function Fold({
         {/* "Worked 3m 40s · 9 steps": the words of the run page. */}
         <span>
           Worked
-          {fold.workMs > 0 && (
+          {/* Whole seconds, as the rest of the app: no "Worked 0s". */}
+          {fold.workMs >= 500 && (
             <span className="ml-1 meta-size num">
               {" "}
-              {formatStepDuration(fold.workMs)}
+              {formatDuration(fold.workMs / 1000)}
             </span>
           )}
         </span>
