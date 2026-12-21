@@ -9,6 +9,8 @@ import type {
   DeltaEvent,
   Draft,
   KeptCommand,
+  QuestionEvent,
+  QuestionReply,
   QueuedDraft,
   Receipt,
   ResultEvent,
@@ -78,6 +80,19 @@ export type ApprovalReply = {
 }
 
 /**
+ * A question of the agent to the owner (thread protocol 7.6). The thread
+ * host adds the `id` and the state `pending`, and appends it as a
+ * `question` event.
+ */
+export type QuestionAsk = Omit<QuestionEvent, "type" | "id" | "state">
+
+/**
+ * The answer of the owner, as a `question.answer` command holds it: a skip,
+ * or one reply for each question, in order.
+ */
+export type QuestionAnswer = "skip" | { answers: QuestionReply[] }
+
+/**
  * What a driver gives back (runner spec 5.3). The thread host gives the sink
  * to the driver when it makes the driver. A driver writes nothing itself
  * (runner rule 4): each call goes into the serial lane of the thread.
@@ -98,6 +113,12 @@ export type DriverSink = {
    * closed with no answer, as at the end of the turn.
    */
   approval(turn: string, request: ApprovalAsk): Promise<ApprovalReply>
+  /**
+   * A question of the agent. It resolves with the answer of the owner to the
+   * question that the thread host made for it. It rejects when the question
+   * closed with no answer, as at the end of the turn.
+   */
+  question(turn: string, request: QuestionAsk): Promise<QuestionAnswer>
   /** The data that the driver needs to resume the thread later. */
   saved(data: DriverData): void
   /**

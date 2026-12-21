@@ -68,6 +68,36 @@ function log() {
       add(turn, { type: "approval.update", id, state: "approved", note: null })
       return api
     },
+    question: (turn: string, id: string) => {
+      add(turn, {
+        type: "question",
+        id,
+        step: null,
+        toolUseId: `u-${id}`,
+        questions: [
+          {
+            question: "Which library?",
+            header: "Library",
+            options: [
+              { label: "date-fns", description: "Small." },
+              { label: "Temporal", description: "Built in." },
+            ],
+            multiSelect: false,
+          },
+        ],
+        state: "pending",
+      })
+      return api
+    },
+    skip: (turn: string, id: string) => {
+      add(turn, {
+        type: "question.update",
+        id,
+        state: "skipped",
+        answers: null,
+      })
+      return api
+    },
   }
   return api
 }
@@ -157,6 +187,29 @@ describe("the restart rule", () => {
       event: { type: "approval", id: "a2", state: "pending" } as Entry["event"],
     })
     expect(restartRule(input(old)).ran).toMatchObject({ kind: "wait" })
+  })
+
+  // Bug: after a restart the agent goes on alone past a question that only
+  // the owner can answer, or the card stays open with no turn to take the
+  // answer.
+  test("a thread that waits for a question closes it and waits after a restart", () => {
+    const entries = log()
+      .message("t1")
+      .runStart("t1")
+      .question("t1", "q1")
+      .question("t1", "q2")
+      .skip("t1", "q2").entries
+
+    const plan = restartRule(input(entries))
+
+    expect(plan.ran).toEqual({
+      kind: "wait",
+      turn: "t1",
+      reason: RESTART_SUBTYPE.approval,
+    })
+    expect(plan.writes[0]?.events.slice(0, -1)).toEqual([
+      { type: "question.update", id: "q1", state: "cancelled", answers: null },
+    ])
   })
 
   test("an approval that got its answer counts as open", () => {
