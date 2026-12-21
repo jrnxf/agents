@@ -22,6 +22,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { resetDb } from "@/platform/testing/reset-db"
 
 import type { Registry } from "../registry"
 
@@ -58,6 +59,7 @@ const open: Db[] = []
 
 beforeAll(async () => {
   postgres = await startPostgres()
+  await migrate(postgres.url)
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -66,10 +68,9 @@ afterAll(async () => {
 })
 
 async function fresh(): Promise<Db> {
-  const url = await postgres.createDatabase()
-  await migrate(url)
-  const db = createDb(url)
+  const db = createDb(postgres.url)
   open.push(db)
+  await resetDb(db)
   return db
 }
 
