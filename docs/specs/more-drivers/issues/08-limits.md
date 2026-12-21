@@ -6,7 +6,7 @@ Wave 4. Spec: [more drivers](../spec.md), sections 5.8 and 7.4.
 
 1. The `PlanLimits` shape of spec section 5.8 as a zod schema in `chat/protocol/`.
 2. `runner/limits/`: the latest windows of each provider, in memory. `GET /v1/limits` in `runner/server/server.ts` serves them.
-3. Codex: the rate limits of the probe (issue 05), and each `account/rateLimits/updated` of a Codex process. The 300-minute window is `five_hour` ("5h"), the 10080-minute window is `seven_day` ("Week"). `usedPercent / 100` is the utilization. The status is `rejected` at 100% or more, `allowed_warning` at 90% or more, else `allowed`. A window with another length keeps its minutes in `window` and its own label.
+3. Codex: the rate limits of the probe (issue 05), and each `account/rateLimits/updated` of a Codex process. The 300-minute window is `five_hour` ("5h"), the 10080-minute window is `seven_day` ("Week"). `usedPercent / 100` is the utilization. The status is `rejected` at 100% or more, `allowed_warning` at 90% or more, else `allowed`. A window of another length gets `window` as its length in minutes, such as `"1440m"` (spec section 5.8).
 4. Claude: the Claude driver hands each rate limit of the stream to `runner/limits/`, with its status. The runner does not call the experimental usage call of the SDK.
 5. Each `account/rateLimits/updated` in a Codex turn also writes one `rate_limit.sample` for each window into the thread log, as the Claude mapper does (`chat/server/mapper.ts`, `onRateLimit`).
 

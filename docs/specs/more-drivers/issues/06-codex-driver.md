@@ -18,7 +18,7 @@ Codex is a full driver (decision 0013). A process kept for each thread is what T
 
 ## Acceptance check
 
-- The contract passes for the Claude, the fake and the Codex drivers.
+- The contract passes for the Claude, the fake and the Codex drivers. For the Codex driver, the approval and question cases are skipped until issue 07 turns them on, because this issue declines both.
 - One real Codex turn on this Mac answers a message and ends with one `result`. Record the run with the replay tool (`docs/replay.md`) for the pull request.
 - A second turn of the same thread uses the same process and keeps the context.
 - After 2m with no turn, the process is gone and the thread host has cleared its process group.
@@ -34,4 +34,4 @@ Codex is a full driver (decision 0013). A process kept for each thread is what T
 
 ## Dependencies
 
-Issues 02 and 05.
+Issues 02, 04 and 05. Issue 04 gives the `effort` that `thread/start` passes.

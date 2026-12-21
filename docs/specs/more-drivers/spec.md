@@ -324,7 +324,7 @@ type PlanLimits = {
 }
 ```
 
-- **Codex.** The runner reads `account/rateLimits/read` with the provider list (section 5.7), and each Codex process pushes `account/rateLimits/updated`. The primary window of 300 minutes is `five_hour`. The secondary window of 10080 minutes is `seven_day`. `usedPercent` divided by 100 is the utilization. Codex gives no status, so the runner sets one: `rejected` at 100% or more, `allowed_warning` at 90% or more, else `allowed`. 90% is the point where Codex CLI offers a switch to another model (section 2.2).
+- **Codex.** The runner reads `account/rateLimits/read` with the provider list (section 5.7), and each Codex process pushes `account/rateLimits/updated`. The primary window of 300 minutes is `five_hour`. The secondary window of 10080 minutes is `seven_day`. `usedPercent` divided by 100 is the utilization. Codex gives no status, so the runner sets one: `rejected` at 100% or more, `allowed_warning` at 90% or more, else `allowed`. 90% is the point where Codex CLI offers a switch to another model (section 2.2). A window of another length gets `window` as its length in minutes, such as `"1440m"`, and that string is its label.
 - **Claude.** Each Claude turn gives its windows and its status in the stream, and the runner keeps them. With no turn since the start of the runner, the runner has no Claude limits. The runner does not call the experimental usage call, for the reason in section 2.1. T3 Code does call it.
 - **ACP.** ACP has no plan limits. The provider gives no windows.
 
@@ -473,7 +473,7 @@ No time is given: no measured base exists for one.
 | 1 | [03](issues/03-question-version-2.md) | The wider question and protocol version 2 | None |
 | 2 | [04](issues/04-effort.md) | The `effort` field, option and update, and the effort column of the model menu | 01 |
 | 2 | [05](issues/05-codex-client.md) | The app-server client of the runner, and Codex in the provider list | 01 |
-| 3 | [06](issues/06-codex-driver.md) | The Codex driver: the turn, steer, stop, resume, the map, the contract option | 02, 05 |
+| 3 | [06](issues/06-codex-driver.md) | The Codex driver: the turn, steer, stop, resume, the map, the contract option | 02, 04, 05 |
 | 4 | [07](issues/07-codex-approvals-and-questions.md) | Codex approvals and questions | 03, 06 |
 | 4 | [08](issues/08-limits.md) | `GET /v1/limits`, the Codex and the Claude windows, the Codex samples | 05, 06 |
 | 4 | [09](issues/09-acp-driver.md) | The ACP driver | 01, 02, 06 |
