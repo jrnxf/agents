@@ -7,8 +7,10 @@
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
+  runnerReasonOf,
   sourceInfoSchema,
   threadSummarySchema,
+  type RunnerReason,
   type SourceInfo,
   type ThreadSummary,
 } from "../../protocol"
@@ -21,11 +23,19 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 export class SourceError extends Error {
   readonly status: number
   readonly code: string
-  constructor(status: number, code: string, message: string) {
+  /** Why the runner does not answer: the `reason` of a 503 of the bridge. */
+  readonly reason: RunnerReason | null
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    reason: RunnerReason | null = null,
+  ) {
     super(message)
     this.name = "SourceError"
     this.status = status
     this.code = code
+    this.reason = reason
   }
 
   /** The source refused the version of the app: a new try will not help. */
@@ -46,6 +56,7 @@ function headers(more: Record<string, string> = {}): Record<string, string> {
 async function refusal(response: Response): Promise<SourceError> {
   let code = `http_${response.status}`
   let message = `The source answered ${response.status}.`
+  let reason: RunnerReason | null = null
   try {
     const body: unknown = await response.json()
     if (typeof body === "object" && body !== null) {
@@ -53,11 +64,12 @@ async function refusal(response: Response): Promise<SourceError> {
       if ("message" in body && typeof body.message === "string") {
         message = body.message
       }
+      if ("reason" in body) reason = runnerReasonOf(body.reason)
     }
   } catch {
     // A body that is not JSON keeps the words of the status.
   }
-  return new SourceError(response.status, code, message)
+  return new SourceError(response.status, code, message, reason)
 }
 
 async function getJson(
@@ -86,6 +98,16 @@ export async function readInfo(
     throw new SourceError(200, "info_invalid", "The source gave no info.")
   }
   return parsed.data
+}
+
+/**
+ * Which side must update so the app reads the source: the app, or the
+ * source. Null when the app speaks a version of the source.
+ */
+export function versionUpdate(info: SourceInfo): "app" | "source" | null {
+  if (PROTOCOL_VERSION < info.versions.min) return "app"
+  if (PROTOCOL_VERSION > info.versions.max) return "source"
+  return null
 }
 
 /**

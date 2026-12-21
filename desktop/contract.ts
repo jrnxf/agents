@@ -58,7 +58,8 @@ export type ShellApi = {
   onMenu?(callback: (command: string) => void): Unsubscribe
 
   // Issue 03 adds the call, issue 15 makes it start the launch agent.
-  startRunner?(): Promise<void>
+  /** "Start the runner" and "Install the runner" of the banners (5.5). */
+  startRunner(): Promise<void>
   // Issue 15.
   stopRunner?(): Promise<void>
   removeRunner?(): Promise<void>
