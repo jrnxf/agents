@@ -7,6 +7,7 @@ import {
   createRouter,
   redirect,
   useRouter,
+  type ParsedLocation,
 } from "@tanstack/react-router"
 import * as React from "react"
 
@@ -561,21 +562,30 @@ const approveRoute = createRoute({
 
 // --- The thin sidebar: the route table of desktop shell spec 5.15 ---------
 // The old paths of the moved screens send the owner to the new ones, so a
-// link in a push or a bookmark still opens its screen.
+// link in a push or a bookmark still opens its screen, with its query and
+// its hash.
+function movedTo(
+  path: "/agents" | "/machines",
+  location: ParsedLocation,
+): never {
+  throw redirect({
+    to: path,
+    search: location.search,
+    hash: location.hash,
+    replace: true,
+  })
+}
+
 const overviewMovedRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/overview",
-  beforeLoad: () => {
-    throw redirect({ to: "/agents", replace: true })
-  },
+  beforeLoad: ({ location }) => movedTo("/agents", location),
 })
 
 const machineMovedRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/machine",
-  beforeLoad: () => {
-    throw redirect({ to: "/machines", replace: true })
-  },
+  beforeLoad: ({ location }) => movedTo("/machines", location),
 })
 
 // The Repositories screen: empty until the Workspace task builds it.

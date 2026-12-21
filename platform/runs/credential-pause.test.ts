@@ -515,17 +515,17 @@ test("a dead token sends one push for each run", async () => {
     {
       title: "Plan token refused: plan agents stopped",
       body: `The model API answered 401 to run ${runNumber} of ci-triage. New plan runs wait. Put a new CLAUDE_CODE_OAUTH_TOKEN in the deploy vault and deploy.`,
-      url: "/overview",
+      url: "/agents",
     },
     {
       title: "Plan token works again",
       body: "3 runs of 2 agents go on. The pool was stopped for 14h.",
-      url: "/overview",
+      url: "/agents",
     },
     {
       title: "Plan token refused: plan agents stopped",
       body: `The model API answered 401 to run ${second} of ci-triage. New plan runs wait. Put a new CLAUDE_CODE_OAUTH_TOKEN in the deploy vault and deploy.`,
-      url: "/overview",
+      url: "/agents",
     },
   ])
 })
@@ -551,7 +551,7 @@ test("a run with no session sends a Run failed push on top of the pause push", a
     {
       title: "Plan token refused: plan agents stopped",
       body: "The model API answered 401 to run 1 of coding-agent. New plan runs wait. Put a new CLAUDE_CODE_OAUTH_TOKEN in the deploy vault and deploy.",
-      url: "/overview",
+      url: "/agents",
     },
   ])
 })

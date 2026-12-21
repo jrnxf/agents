@@ -392,8 +392,8 @@ async function refuse(
     .send({
       title: `No list for spec #${spec.specIssue}`,
       body: `${spec.key}: ${reason}`,
-      // The Overview of the web app shows the ticket lists.
-      url: "/overview",
+      // The Agents screen of the web app shows the ticket lists.
+      url: "/agents",
     })
     .catch((error: unknown) => {
       deps.log(
