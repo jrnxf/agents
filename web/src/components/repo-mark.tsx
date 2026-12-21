@@ -1,18 +1,27 @@
 import { useQuery } from "@tanstack/react-query"
 import * as React from "react"
 
+import { markHue, markLetters } from "@/api/mark-view"
 import { markPath, repositoryMarksQuery } from "@/api/queries"
-import { markHue, markLetters } from "@/api/sidebar-view"
 import { cn } from "@/lib/utils"
 
 import type { RepositoryMarksResponse } from "@platform/http/api-types"
+
+/**
+ * True when the page has a hub, whose marks can have an image (desktop shell
+ * spec 5.3, item 7). The shell sets it from its sources. With no hub, a mark
+ * sends no request and shows its two letters. A page with no shell above it
+ * is in the browser, where the service is the hub.
+ */
+export const MarkHubContext = React.createContext(true)
 
 /**
  * The version of the image of a repository, or null when it has none. Each
  * mark reads the one list, so the page sends one request.
  */
 function useMarkVersion(repository: string | undefined): string | null {
-  const key = repository?.toLowerCase()
+  const hub = React.useContext(MarkHubContext)
+  const key = hub ? repository?.toLowerCase() : undefined
   const select = React.useCallback(
     (data: RepositoryMarksResponse) =>
       data.marks.find((mark) => mark.repository.toLowerCase() === key)
@@ -39,16 +48,18 @@ function useMarkVersion(repository: string | undefined): string | null {
  * and an img tag runs no script of it.
  */
 export function RepoMark({
-  name,
+  label,
   repository,
   className,
 }: {
-  name: string
+  /** The label of the place: `owner/name` or a folder name. */
+  label: string
   /** `owner/name`, for the image. With none, the letters always show. */
   repository?: string
   className?: string
 }) {
   const version = useMarkVersion(repository)
+  // No version with no hub, so no image request either.
   const src =
     repository === undefined || version === null
       ? null
@@ -72,7 +83,7 @@ export function RepoMark({
       style={
         shown
           ? undefined
-          : ({ "--mark-hue": markHue(name) } as React.CSSProperties)
+          : ({ "--mark-hue": markHue(label) } as React.CSSProperties)
       }
       className={cn(
         "relative inline-flex size-4 shrink-0 items-center justify-center overflow-hidden repo-mark-box font-mono leading-none font-semibold tracking-tight",
@@ -80,7 +91,7 @@ export function RepoMark({
         className,
       )}
     >
-      {!shown && markLetters(name)}
+      {!shown && markLetters(label)}
       {src !== null && (
         <img
           key={src}

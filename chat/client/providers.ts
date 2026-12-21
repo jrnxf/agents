@@ -86,9 +86,11 @@ export function modelLabel(id: string): string {
 
 /**
  * The name of a model: the label of a provider list, and else the name that
- * `modelLabel` makes of its id.
+ * `modelLabel` makes of its id. The empty id is the default model of the
+ * driver: the runner sends `""` for a thread that names no model.
  */
 export function modelLabelOf(id: string): string {
+  if (id === "") return "Default"
   for (const provider of PROVIDERS) {
     const model = provider.models.find((m) => m.id === id)
     if (model !== undefined) return model.label

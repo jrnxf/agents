@@ -79,6 +79,18 @@ function freeFile(file: DraftFile) {
   if (file.preview !== null) URL.revokeObjectURL(file.preview)
 }
 
+/**
+ * The first message of a thread that the new thread page started, by thread
+ * id (issue 06 item 8). The composer of the new thread takes it once and
+ * shows it as pending until the stream returns it.
+ */
+const started = new Map<string, Outgoing>()
+
+/** Hands the first message of a new thread to its composer. */
+export function handOffFirstMessage(threadId: string, message: Outgoing) {
+  started.set(threadId, message)
+}
+
 const PLACEHOLDER = "Message, or select text in an answer to add a note"
 
 /** The text of a refusal or a failed request. */
@@ -119,7 +131,14 @@ export function ThreadComposer({
   }, [question])
 
   // The messages on their way, until the stream returns them.
-  const [outgoing, setOutgoing] = React.useState<readonly Outgoing[]>([])
+  const [outgoing, setOutgoing] = React.useState<readonly Outgoing[]>(() => {
+    const first = started.get(threadId)
+    return first === undefined ? [] : [first]
+  })
+  // Taken once: an initializer runs twice in Strict Mode, so it only reads.
+  React.useEffect(() => {
+    started.delete(threadId)
+  }, [threadId])
   // A message that the stream returned goes from the list for good. A queued
   // message that the owner then removes must not come back as on its way.
   const landed = outgoing.filter((o) => outgoingLanded(o, log.entries, state))
@@ -416,8 +435,11 @@ export function ThreadComposer({
   )
 }
 
-/** A pick of the foot: the value of the stream, and a menu of its choices. */
-function Pick({
+/**
+ * A pick of the foot: the value of the stream, and a menu of its choices.
+ * The new thread page shows its picks with it too.
+ */
+export function Pick({
   pick,
   label,
   icon,

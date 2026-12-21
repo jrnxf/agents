@@ -19,6 +19,7 @@ import {
 import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
 import { answerQuestion, cancelQuestions, questionViews } from "./question"
 import { playReply, resultEvent, runningTurn, stopReply } from "./reply"
+import { runnerState } from "./store"
 
 import type { FakeStore, FakeThread, ThreadFrame } from "./store"
 
@@ -335,6 +336,12 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       return accepted(command, entry.seq)
     }
     case "thread.create":
+      // As `runner/thread/host.ts`: a create to a thread that exists.
+      return refused(
+        command,
+        "thread_exists",
+        "The runner holds this thread already.",
+      )
     case "turn.retry":
     case "thread.delete":
       return notYet(command)
@@ -342,10 +349,42 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
 }
 
 /**
+ * `thread.create` of a new thread (thread screens issue 06), as
+ * `runner/thread/host.ts` takes it: the `thread.start` of the command, then
+ * the first message as a `message.send` with the id of the create, which
+ * starts the first turn.
+ */
+function create(
+  store: FakeStore,
+  command: Extract<Command, { type: "thread.create" }>,
+): { thread: FakeThread; receipt: Receipt } {
+  const thread = store.create(
+    command.thread,
+    runnerState("idle", {
+      model: command.model,
+      permissionMode: command.permissionMode,
+    }),
+  )
+  store.append(thread.id, {
+    type: "thread.start",
+    runner: command.runner,
+    place: command.place,
+    provider: command.provider,
+    model: command.model,
+    permissionMode: command.permissionMode,
+  })
+  const entry = startTurn(store, thread, command.message.text, {
+    draftId: command.message.id,
+    command: command.id,
+  })
+  return { thread, receipt: accepted(command, entry.seq) }
+}
+
+/**
  * A command, as `runner/server/server.ts` and `runner/core/core.ts` take it:
  * the body checks first, then a refused `thread_unknown` receipt for a
  * thread that the source does not hold. A `thread.create` to a new id
- * passes, and `run` refuses it, as the fake source does not create yet.
+ * creates the thread.
  */
 async function commands(
   request: Request,
@@ -378,11 +417,25 @@ async function commands(
   }
   const command = parsed.data
   if (thread === undefined) {
-    return Response.json(
-      command.type === "thread.create"
-        ? notYet(command)
-        : refused(command, THREAD_UNKNOWN, "This runner holds no such thread."),
-    )
+    if (command.type !== "thread.create") {
+      return Response.json(
+        refused(command, THREAD_UNKNOWN, "This runner holds no such thread."),
+      )
+    }
+    // As `runner/thread/host.ts`: the runner sends no attachments to the
+    // agent yet, so a create with one makes no thread.
+    if ((command.message.attachments?.length ?? 0) > 0) {
+      return Response.json(
+        refused(
+          command,
+          "attachments_unsupported",
+          "This runner sends no attachments to the agent yet.",
+        ),
+      )
+    }
+    const made = create(store, command)
+    made.thread.kept.set(command.id, { command, receipt: made.receipt })
+    return Response.json(made.receipt)
   }
   const receipt = run(store, thread, command)
   if (!thread.kept.has(command.id))

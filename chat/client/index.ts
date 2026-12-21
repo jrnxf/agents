@@ -25,6 +25,10 @@ export * from "./work-time"
 // list, the needs-you set, the band model and the local marks.
 export * from "./threads"
 
+// The thread panel (thread screens issue 05): the pull request list, the
+// changes, the child threads, spent and the context use.
+export * from "./thread-panel"
+
 // The composer (thread screens issue 02): the fixed provider list, the
 // controls, the picks and the commands of the composer of a thread.
 export * from "./composer"
@@ -33,3 +37,13 @@ export * from "./providers"
 // The question card (thread screens issue 11): the answer of the owner on
 // the open card, and the line that a closed question leaves.
 export * from "./question-card"
+// The new thread (thread screens issue 06): the repository chip, the picks
+// before a thread exists, `thread.create`, the trust marks and the settings
+// port of the app.
+export * from "./new-thread"
+export * from "./settings"
+export * from "./trust"
+
+// The agent's plan (thread screens issue 08): the plan line above the
+// composer.
+export * from "./plan"

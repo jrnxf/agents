@@ -1,0 +1,523 @@
+// The thin sidebar (desktop shell spec 5.7): the top row, the search row,
+// the "Needs you" row, the threads grouped by repository, and the
+// Workspace foot. It reads the shared thread list (`@/app/thread-list`).
+//
+// The slots: later tasks fill them and change nothing else here.
+// - `banner`: a line or a banner under the search row, over the list (the
+//   runner states, spec 5.5).
+// - `rowActions`: the actions at the right of a row (the row menu, 5.17).
+// - `foot`: rows over the Workspace row (the update row, 5.21).
+// - `workspaceMeta`: the meta at the right of the Workspace row (the
+//   quota, 5.12).
+import {
+  childCounts,
+  modelLabel,
+  repositoryLabel,
+  thinStatusOf,
+  titleOf,
+  type ListThread,
+  type ThreadGroup,
+  type ThreadListSnapshot,
+} from "@jrnxf/agents/chat/client"
+import { Link } from "@tanstack/react-router"
+import {
+  ChevronDownIcon,
+  GitForkIcon,
+  InboxIcon,
+  LaptopIcon,
+  Maximize2Icon,
+  PanelLeftIcon,
+  SearchIcon,
+  ServerIcon,
+  Settings2Icon,
+  SquarePenIcon,
+} from "lucide-react"
+import * as React from "react"
+
+import { useThreadListSnapshot } from "@/app/thread-list"
+import { newThreadPage, type WorkspacePath } from "@/components/nav"
+import { RepoMark } from "@/components/repo-mark"
+import { Kbd } from "@/components/ui/kbd"
+import { Skeleton } from "@/components/ui/skeleton"
+import { keyAria, keyLabel, keyRow } from "@/lib/keys"
+import { cn } from "@/lib/utils"
+
+export type SidebarSlots = {
+  banner?: React.ReactNode
+  rowActions?: (thread: ListThread) => React.ReactNode
+  foot?: React.ReactNode
+  workspaceMeta?: React.ReactNode
+}
+
+/** The key of the folded groups of this device. */
+const FOLDS_KEY = "agents:sidebar-folds"
+
+function readFolds(): ReadonlySet<string> {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? "[]")
+    return new Set(
+      Array.isArray(kept)
+        ? kept.filter((key): key is string => typeof key === "string")
+        : [],
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+/** The folded groups, kept on this device (spec 5.7, issue 05 item 6). */
+function useFolds() {
+  const [folds, setFolds] = React.useState(readFolds)
+  const toggle = React.useCallback((key: string) => {
+    setFolds((before) => {
+      const next = new Set(before)
+      if (!next.delete(key)) next.add(key)
+      try {
+        localStorage.setItem(FOLDS_KEY, JSON.stringify([...next]))
+      } catch {
+        // No storage: the fold lasts until a reload.
+      }
+      return next
+    })
+  }, [])
+  return { folds, toggle }
+}
+
+/**
+ * One clock for each age of the list: one timer, and only the status cells
+ * draw again.
+ */
+const clock = (() => {
+  const listeners = new Set<() => void>()
+  let now = Date.now()
+  let timer: ReturnType<typeof setInterval> | null = null
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      timer ??= setInterval(() => {
+        now = Date.now()
+        for (const each of listeners) each()
+      }, 1000)
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size === 0 && timer !== null) {
+          clearInterval(timer)
+          timer = null
+        }
+      }
+    },
+    now: () => now,
+  }
+})()
+
+function useClock(): number {
+  return React.useSyncExternalStore(clock.subscribe, clock.now, clock.now)
+}
+
+/**
+ * The provider and the model of a row: "claude · Opus 5.5". A host summary
+ * can name no model, and then the row shows the provider alone.
+ */
+function engineOf(thread: ListThread): string {
+  const { provider, model } = thread.summary
+  return model === "" ? provider : `${provider} · ${modelLabel(model)}`
+}
+
+/** The color of the status of a row, by `status.state`: waiting reads in the attention color. */
+const statusTone: Record<string, string> = {
+  running: "text-live",
+  waiting: "text-attn",
+  failed: "text-muted-foreground",
+  idle: "text-muted-foreground",
+}
+
+function RowStatus({
+  thread,
+  snapshot,
+}: {
+  thread: ListThread
+  snapshot: ThreadListSnapshot
+}) {
+  const now = useClock()
+  const status = thinStatusOf(
+    thread.summary,
+    snapshot.openCards.get(thread.summary.id) ?? null,
+    now,
+  )
+  if (status === null) return null
+  return (
+    <span
+      data-slot="row-status"
+      data-state={status.state}
+      className={cn(
+        "ml-auto flex shrink-0 items-center gap-1 meta-size num",
+        statusTone[status.state],
+      )}
+    >
+      {status.ring && (
+        <span
+          aria-hidden
+          className="size-2.5 shrink-0 animate-spin-slow status-ring motion-reduce:animate-none"
+        />
+      )}
+      {status.text}
+    </span>
+  )
+}
+
+function ThinRow({
+  thread,
+  snapshot,
+  selected,
+  kids,
+  actions,
+  onNavigate,
+}: {
+  thread: ListThread
+  snapshot: ThreadListSnapshot
+  selected: boolean
+  kids: number
+  actions: React.ReactNode
+  onNavigate?: () => void
+}) {
+  const { summary } = thread
+  const PlaceIcon = thread.place === "mac" ? LaptopIcon : ServerIcon
+  const place =
+    thread.place === "mac" ? "Mac" : thread.place === "host" ? "Host" : "Remote"
+  return (
+    <div className="group/row relative">
+      <Link
+        to="/threads/$threadId"
+        params={{ threadId: summary.id }}
+        onClick={onNavigate}
+        data-slot="thin-row"
+        data-thread={summary.id}
+        data-selected={selected || undefined}
+        aria-current={selected ? "page" : undefined}
+        className="flex flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-selected:bg-sidebar-accent"
+      >
+        <span className="flex h-4 min-w-0 items-center gap-2 text-xs leading-4">
+          <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+            <span
+              data-slot="row-place"
+              className="inline-flex h-4 shrink-0 items-center gap-0.75 rounded-xs bg-fg7 pr-1.25 pl-1 chip-size font-medium"
+            >
+              <PlaceIcon aria-hidden className="size-[11px]" />
+              {place}
+            </span>
+            <span
+              data-slot="row-engine"
+              title={engineOf(thread)}
+              className="truncate font-mono meta-size"
+            >
+              {engineOf(thread)}
+            </span>
+          </span>
+          <RowStatus thread={thread} snapshot={snapshot} />
+        </span>
+        <span className="flex h-5 min-w-0 items-center gap-1.5">
+          <span
+            data-slot="row-title"
+            className={cn(
+              "truncate text-ui text-foreground",
+              selected && "font-medium",
+            )}
+          >
+            {titleOf(summary)}
+          </span>
+          {kids > 0 && (
+            <span
+              data-slot="row-kids"
+              title={`${kids} child ${kids === 1 ? "thread" : "threads"}`}
+              className="inline-flex h-4 shrink-0 items-center gap-0.75 rounded-xs bg-fg7 px-1 meta-size font-medium text-muted-foreground num"
+            >
+              <GitForkIcon aria-hidden className="size-[11px]" />
+              {kids}
+            </span>
+          )}
+        </span>
+      </Link>
+      {actions !== null && actions !== undefined && (
+        <div
+          data-slot="row-actions"
+          className="absolute top-1 right-1 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100"
+        >
+          {actions}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function GroupHeader({
+  group,
+  folded,
+  count,
+  onToggle,
+}: {
+  group: ThreadGroup
+  folded: boolean
+  count: number
+  onToggle: () => void
+}) {
+  const label = repositoryLabel(group.place) ?? "No folder"
+  return (
+    <button
+      type="button"
+      data-slot="group-header"
+      aria-expanded={!folded}
+      onClick={onToggle}
+      className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      {/* With no hub, the mark sends no request (MarkHubContext). */}
+      <RepoMark label={label} repository={group.place.repository} />
+      <span className="truncate">{label}</span>
+      <span className="ml-auto meta-size font-normal num">{count}</span>
+      <ChevronDownIcon
+        aria-hidden
+        className={cn(
+          "ml-0.5 size-3 shrink-0 transition-transform duration-120 ease-out motion-reduce:transition-none",
+          folded && "-rotate-90",
+        )}
+      />
+    </button>
+  )
+}
+
+/** Rows in the shape of thin rows, while the list loads (issue 05 item 10). */
+function SkeletonRows() {
+  return (
+    <div
+      data-slot="sidebar-skeleton"
+      aria-hidden
+      className="flex flex-col gap-0.5"
+    >
+      <div className="flex h-7 items-center gap-1.5 px-2">
+        <Skeleton shape="mark" className="size-4" />
+        <Skeleton className="h-3 w-24" />
+      </div>
+      {[0, 1, 2, 3].map((n) => (
+        <div key={n} className="flex flex-col gap-0.5 px-2 py-1.5">
+          <div className="flex h-4 items-center gap-2">
+            <Skeleton shape="chip" className="h-4 w-10" />
+            <Skeleton className="h-3 w-20" />
+            <Skeleton className="ml-auto h-3 w-6" />
+          </div>
+          <div className="flex h-5 items-center">
+            <Skeleton className={cn("h-3.5", n % 2 === 0 ? "w-40" : "w-32")} />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** A sidebar icon button of the top row. */
+const topButton =
+  "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none [&_svg]:size-4"
+
+/** A row of the nav: "Needs you", "Workspace". */
+const navRow =
+  "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-sidebar-accent data-active:bg-sidebar-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
+
+export function ThinSidebar({
+  selectedThread,
+  agent,
+  workspace,
+  workspaceActive,
+  slots = {},
+  onSearch,
+  onHide,
+  onNavigate,
+  className,
+}: {
+  /** The id of the open thread, for the selected row. */
+  selectedThread: string | undefined
+  /** The agent of the open page, for the new thread form. */
+  agent: string | undefined
+  /** The Workspace screen that the Workspace row opens. */
+  workspace: WorkspacePath
+  /** A Workspace screen is open. */
+  workspaceActive: boolean
+  slots?: SidebarSlots
+  onSearch: () => void
+  /** Hides the sidebar. The narrow sheet has none. */
+  onHide?: () => void
+  /** Runs after a click on a link: the sheet closes. */
+  onNavigate?: () => void
+  className?: string
+}) {
+  const snapshot = useThreadListSnapshot()
+  const { folds, toggle } = useFolds()
+  const [needsOnly, setNeedsOnly] = React.useState(false)
+  const kids = React.useMemo(
+    () => childCounts(snapshot.threads),
+    [snapshot.threads],
+  )
+  const groups = React.useMemo(() => {
+    if (!needsOnly) return snapshot.groups
+    return snapshot.groups
+      .map((group) => {
+        const threads = group.threads.filter((thread) =>
+          snapshot.needsYou.has(thread.summary.id),
+        )
+        return { ...group, threads, count: threads.length }
+      })
+      .filter((group) => group.count > 0)
+  }, [needsOnly, snapshot.groups, snapshot.needsYou])
+  const needsCount = snapshot.needsYou.size
+  const palette = keyRow("palette").chord
+  const hide = keyRow("sidebar").chord
+
+  return (
+    <div
+      data-slot="sidebar"
+      className={cn(
+        "flex min-h-0 flex-col bg-sidebar text-ui leading-5",
+        className,
+      )}
+    >
+      <div
+        data-slot="sidebar-top"
+        className="flex h-11 shrink-0 items-center pr-3 pl-4"
+      >
+        <span className="truncate text-ui font-semibold">Threads</span>
+        <button
+          type="button"
+          disabled
+          aria-label="Show the full list"
+          title="Show the full list"
+          className={cn(topButton, "ml-auto")}
+        >
+          <Maximize2Icon aria-hidden />
+        </button>
+        {onHide !== undefined && (
+          <button
+            type="button"
+            onClick={onHide}
+            aria-label="Hide the sidebar"
+            aria-keyshortcuts={keyAria(hide)}
+            title={`Hide the sidebar (${keyLabel(hide)})`}
+            className={topButton}
+          >
+            <PanelLeftIcon aria-hidden />
+          </button>
+        )}
+      </div>
+      <div className="flex h-8 shrink-0 items-center gap-1 px-2">
+        <button
+          type="button"
+          data-slot="search-row"
+          aria-keyshortcuts={keyAria(palette)}
+          onClick={onSearch}
+          className="flex h-8 w-45 shrink-0 items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          <SearchIcon aria-hidden className="size-3.5 shrink-0" />
+          Search
+          <Kbd size="sm" className="ml-auto">
+            {keyLabel(palette)}
+          </Kbd>
+        </button>
+        <Link
+          to={newThreadPage.to}
+          search={agent === undefined ? {} : { agent }}
+          state={{ startFocus: true }}
+          onClick={onNavigate}
+          data-slot="new-thread-row"
+          aria-label={newThreadPage.label}
+          aria-keyshortcuts={keyAria(keyRow("new-thread").chord)}
+          title={`${newThreadPage.label} (${keyLabel(keyRow("new-thread").chord)})`}
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4"
+        >
+          <SquarePenIcon aria-hidden />
+        </Link>
+      </div>
+      {slots.banner}
+      <nav
+        aria-label="Threads"
+        className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3"
+      >
+        <button
+          type="button"
+          data-slot="needs-you-row"
+          aria-pressed={needsOnly}
+          onClick={() => setNeedsOnly((on) => !on)}
+          className={cn(navRow, "shrink-0")}
+        >
+          <InboxIcon aria-hidden />
+          Needs you
+          {needsCount > 0 && (
+            <span
+              data-slot="needs-you-count"
+              className="ml-auto inline-flex h-5 items-center rounded-full bg-attn-soft px-1.75 meta-size font-semibold text-attn num"
+            >
+              {needsCount}
+            </span>
+          )}
+        </button>
+        {!snapshot.loaded ? (
+          <SkeletonRows />
+        ) : groups.length === 0 ? (
+          <p
+            data-slot="sidebar-empty"
+            className="px-2 py-1 text-xs text-muted-foreground"
+          >
+            {needsOnly ? "Nothing needs you." : "No threads yet."}
+          </p>
+        ) : (
+          groups.map((group) => {
+            const folded = folds.has(group.key)
+            return (
+              <div
+                key={group.key}
+                data-slot="thread-group"
+                data-group={group.key}
+                className="flex shrink-0 flex-col gap-0.5"
+              >
+                <GroupHeader
+                  group={group}
+                  folded={folded}
+                  count={group.count}
+                  onToggle={() => toggle(group.key)}
+                />
+                {!folded &&
+                  group.threads.map((thread) => (
+                    <ThinRow
+                      key={`${thread.source}:${thread.summary.id}`}
+                      thread={thread}
+                      snapshot={snapshot}
+                      selected={thread.summary.id === selectedThread}
+                      kids={kids.get(thread.summary.id) ?? 0}
+                      actions={slots.rowActions?.(thread)}
+                      onNavigate={onNavigate}
+                    />
+                  ))}
+              </div>
+            )
+          })
+        )}
+      </nav>
+      <div
+        data-slot="sidebar-foot"
+        className="flex shrink-0 flex-col gap-0.5 border-t p-2"
+      >
+        {slots.foot}
+        <Link
+          to={workspace}
+          onClick={onNavigate}
+          data-slot="workspace-row"
+          data-active={workspaceActive || undefined}
+          className={navRow}
+        >
+          <Settings2Icon aria-hidden />
+          Workspace
+          {slots.workspaceMeta !== undefined && (
+            <span className="ml-auto flex items-center">
+              {slots.workspaceMeta}
+            </span>
+          )}
+        </Link>
+      </div>
+    </div>
+  )
+}

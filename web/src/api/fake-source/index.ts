@@ -14,6 +14,8 @@ import { attachmentsModule } from "./attachments"
 import { cards } from "./fixtures/cards"
 import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
 import { folderOnly } from "./fixtures/folder-only"
+import { plans } from "./fixtures/plan"
+import { panelChild, pullRequests } from "./fixtures/pull-requests"
 import { questions } from "./fixtures/questions"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
@@ -43,11 +45,14 @@ export const fixtures: FakeFixture[] = [
   folderOnly,
   untitled,
   stops,
+  pullRequests,
+  panelChild,
   ...cards,
   sendOff,
   noCancel,
   takesFiles,
   ...questions,
+  ...plans,
 ]
 
 /** The id of the fake runner. */
@@ -86,6 +91,7 @@ export function loadFixture(
       at: now - line.ago,
     })
   }
+  if (fixture.gaps !== undefined) store.setGaps(fixture.id, fixture.gaps(now))
 }
 
 export function createFakeSource(

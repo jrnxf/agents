@@ -1,0 +1,121 @@
+// notify(), setNeedsYou() and onGo() of the preload (desktop shell spec
+// 5.18, issue 12). The window decides when to alert, from the thread list of
+// the shared core. The main process shows the alert, draws the Dock badge,
+// and tells the window to open the thread of a clicked alert.
+
+import { app, Notification } from "electron"
+
+import { channelOf, NEEDS_YOU_THREADS, type NeedsYou } from "../contract"
+import { type Feature, type ShellContext } from "./feature"
+
+/** The longest title or line that an alert shows. */
+const MAX_TEXT = 200
+/** The longest thread id. A protocol id is a UUID, a host id a run id. */
+const THREAD_ID = /^[\w.:-]{1,128}$/
+
+/** The last needs-you set of the window. Issues 11 and 16 read it. */
+let needsYou: NeedsYou = { count: 0, threads: [] }
+
+export function needsYouNow(): NeedsYou {
+  return needsYou
+}
+
+/**
+ * The alerts that show now. A `Notification` that nothing holds can be
+ * collected before its click, so each one stays here until it closes.
+ */
+const showing = new Set<Notification>()
+
+function text(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const line = value.trim()
+  return line === "" ? null : line.slice(0, MAX_TEXT)
+}
+
+function threadId(value: unknown): string | null {
+  if (typeof value !== "string" || !THREAD_ID.test(value)) return null
+  // `.`, `..` and `new` would open another route, not a thread.
+  if (/^\.+$/.test(value) || value === "new") return null
+  return value
+}
+
+/** The path of a thread in the web UI (the route `/threads/$threadId`). */
+export function threadPath(thread: string): string {
+  return `/threads/${encodeURIComponent(thread)}`
+}
+
+/** Shows the window, unless in the test mode, and opens a path in it. */
+function go(context: ShellContext, path: string): void {
+  const window = context.window()
+  if (window === null) return
+  if (!context.hidden) {
+    window.show()
+    window.focus()
+  }
+  window.webContents.send(channelOf("onGo"), path)
+}
+
+function notify(context: ShellContext, alert: unknown): void {
+  const fields =
+    typeof alert === "object" && alert !== null
+      ? (alert as Record<string, unknown>)
+      : {}
+  const thread = threadId(fields.thread)
+  const title = text(fields.title)
+  const line = text(fields.line)
+  if (thread === null || title === null || line === null) {
+    throw new Error("An alert has a thread id, a title and a line.")
+  }
+  const notification = new Notification({ title, body: line })
+  showing.add(notification)
+  notification.on("click", () => {
+    showing.delete(notification)
+    go(context, threadPath(thread))
+  })
+  notification.on("close", () => showing.delete(notification))
+  // An unsigned app gets `failed` and shows no alert (spec section 2).
+  notification.on("failed", (_event, error) => {
+    showing.delete(notification)
+    console.warn(`[alerts] the alert did not show: ${String(error)}`)
+  })
+  notification.show()
+}
+
+/** The needs-you set of the window, checked, or null. */
+export function readNeedsYou(value: unknown): NeedsYou | null {
+  if (typeof value !== "object" || value === null) return null
+  const { count, threads } = value as Record<string, unknown>
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
+    return null
+  }
+  if (!Array.isArray(threads) || threads.length > NEEDS_YOU_THREADS) return null
+  const list: NeedsYou["threads"] = []
+  for (const item of threads as unknown[]) {
+    if (typeof item !== "object" || item === null) return null
+    const { id, title } = item as Record<string, unknown>
+    const checkedId = threadId(id)
+    const checkedTitle = text(title)
+    if (checkedId === null || checkedTitle === null) return null
+    list.push({ id: checkedId, title: checkedTitle })
+  }
+  return { count, threads: list }
+}
+
+/** The Dock badge: the count, and no badge at 0. */
+export function badgeOf(count: number): string {
+  return count > 0 ? String(count) : ""
+}
+
+function setNeedsYou(_context: ShellContext, value: unknown): void {
+  const next = readNeedsYou(value)
+  if (next === null) {
+    throw new Error("A needs-you set has a count and at most 5 threads.")
+  }
+  needsYou = next
+  app.dock?.setBadge(badgeOf(next.count))
+}
+
+export const alertsFeature: Feature = {
+  name: "alerts",
+  handlers: { notify, setNeedsYou },
+}

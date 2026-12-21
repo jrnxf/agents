@@ -35,8 +35,10 @@ import {
 } from "@anthropic-ai/claude-agent-sdk"
 import {
   isStored,
+  questionItemsSchema,
   type Draft,
   type JsonObject,
+  type QuestionItem,
   type ResultEvent,
   type StoredEvent,
   type StoredEventBody,
@@ -62,6 +64,7 @@ import type {
   DriverModes,
   DriverSink,
   Driver,
+  QuestionAnswer,
 } from "../../queue/types"
 
 // Each mode of the pinned SDK, one time: the type refuses a missing mode
@@ -273,6 +276,52 @@ function permission(
   }
 }
 
+/** The tool with which Claude asks the owner a question (Agent SDK). */
+export const ASK_TOOL = "AskUserQuestion"
+
+/** The deny that tells the agent that the owner skipped its question. */
+export const SKIPPED_MESSAGE =
+  "The owner skipped the question. Go on with your best judgment, or ask again later if you must."
+
+/** The answer that the agent reads for a question that the owner skipped. */
+export const SKIPPED_ONE_ANSWER = "The owner skipped this question."
+
+/**
+ * The answer of the owner, as the Agent SDK takes it back for
+ * AskUserQuestion: the questions as asked, and `answers` keyed by the text
+ * of each question. The labels of a multiple choice join with ", ", and a
+ * text of the owner goes in as it is (Agent SDK docs, "Handle approvals and
+ * user input"). A skip of the card is a deny, and a skip of one question
+ * reads as a sentence that says so, so the agent does not read a made-up
+ * choice.
+ */
+function questionResult(
+  answer: QuestionAnswer,
+  questions: readonly QuestionItem[],
+  input: Record<string, unknown>,
+  toolUseID: string,
+): PermissionResult {
+  if (answer === "skip") {
+    return { behavior: "deny", message: SKIPPED_MESSAGE, toolUseID }
+  }
+  const answers: Record<string, string> = {}
+  for (const [index, question] of questions.entries()) {
+    const reply = answer.answers[index]
+    if (reply === undefined) continue
+    answers[question.question] =
+      "labels" in reply
+        ? reply.labels.join(", ")
+        : "text" in reply
+          ? reply.text
+          : SKIPPED_ONE_ANSWER
+  }
+  return {
+    behavior: "allow",
+    updatedInput: { ...input, answers },
+    toolUseID,
+  }
+}
+
 export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   const { sink } = config
   const query = config.query ?? sdkQuery
@@ -291,6 +340,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   const canUseTool =
     (turn: Turn): CanUseTool =>
     async (toolName, input, options) => {
+      if (toolName === ASK_TOOL) return question(turn, input, options)
       const ask: ApprovalAsk = {
         step: turn.steps.get(options.toolUseID) ?? null,
         toolName,
@@ -320,6 +370,47 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         }
       }
     }
+
+  /**
+   * Asks the owner the question of the agent, and gives the agent the
+   * answer. An input that does not fit the question shape gets a deny, so
+   * the agent sees why, and the owner gets no card that they cannot answer.
+   */
+  async function question(
+    turn: Turn,
+    input: Record<string, unknown>,
+    options: Parameters<CanUseTool>[2],
+  ): Promise<PermissionResult> {
+    const toolUseID = options.toolUseID
+    const parsed = questionItemsSchema.safeParse(input.questions)
+    if (!parsed.success) {
+      return {
+        behavior: "deny",
+        message: "The question does not fit the AskUserQuestion input.",
+        toolUseID,
+      }
+    }
+    const questions = parsed.data
+    try {
+      // An interrupt aborts the signal, as for an approval, so a stop ends
+      // the wait at once.
+      const answer = await untilAborted(
+        sink.question(turn.id, {
+          step: turn.steps.get(toolUseID) ?? null,
+          toolUseId: toolUseID,
+          questions,
+        }),
+        options.signal,
+      )
+      return questionResult(answer, questions, input, toolUseID)
+    } catch {
+      return {
+        behavior: "deny",
+        message: "The question closed with no answer.",
+        toolUseID,
+      }
+    }
+  }
 
   function finish(turn: Turn, result: ResultEvent) {
     if (turn.finished) return

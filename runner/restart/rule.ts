@@ -3,6 +3,7 @@
 // rule is pure: it does no I/O and reads no clock.
 import type {
   ApprovalUpdateEvent,
+  QuestionUpdateEvent,
   ResultEvent,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -18,6 +19,8 @@ export type CutTurn = {
    * the turn counts as one that waits for an answer.
    */
   unreadApproval: boolean
+  /** The ids of the questions of the turn with no `question.update`. */
+  pendingQuestions: string[]
 }
 
 /** What the rule reads from the log of the thread (see `readLog`). */
@@ -55,10 +58,11 @@ export type RanDecision =
 export type TurnEnd = {
   turn: string
   /**
-   * An `approval.update` for each pending approval, then the `result`. The
-   * last event of a turn is its `result` (thread protocol 5.2).
+   * An `approval.update` for each pending approval, a `question.update` for
+   * each pending question, then the `result`. The last event of a turn is
+   * its `result` (thread protocol 5.2).
    */
-  events: (ResultEvent | ApprovalUpdateEvent)[]
+  events: (ResultEvent | ApprovalUpdateEvent | QuestionUpdateEvent)[]
 }
 
 export type RestartPlan = {
@@ -131,8 +135,9 @@ export function restartResult(
 
 /**
  * The events that end a turn: an `approval.update` in the state `cancelled`
- * for each pending approval of the turn, then its `result`. So an approval
- * that stays open never makes a later cut turn wait.
+ * for each pending approval of the turn, a `question.update` in the state
+ * `cancelled` for each pending question, then its `result`. So an approval
+ * or a question that stays open never makes a later cut turn wait.
  */
 export function endTurn(
   cut: CutTurn,
@@ -146,6 +151,12 @@ export function endTurn(
         id,
         state: "cancelled",
         note: null,
+      })),
+      ...cut.pendingQuestions.map((id): QuestionUpdateEvent => ({
+        type: "question.update",
+        id,
+        state: "cancelled",
+        answers: null,
       })),
       restartResult(subtype),
     ],
@@ -177,7 +188,13 @@ export function restartRule(input: RestartInput): RestartPlan {
 }
 
 function waitReason(ran: CutTurn, input: RestartInput): WaitReason | null {
-  if (ran.pendingApprovals.length > 0 || ran.unreadApproval) {
+  // A cut turn that waited for a question waits like one that waited for an
+  // approval: the owner had to answer it, so the agent does not go on alone.
+  if (
+    ran.pendingApprovals.length > 0 ||
+    ran.unreadApproval ||
+    ran.pendingQuestions.length > 0
+  ) {
     return RESTART_SUBTYPE.approval
   }
   // No session comes before the limit and the setting: with no session, no

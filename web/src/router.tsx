@@ -7,16 +7,20 @@ import {
   createRouter,
   redirect,
   useRouter,
+  type ParsedLocation,
 } from "@tanstack/react-router"
 import * as React from "react"
 
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
+import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
 import { chipAgents } from "@/api/new-thread-view"
 import {
+  hasProtocolSource,
   isProtocolThread,
   protocolClient,
   protocolInfoQuery,
+  protocolThreadsQuery,
 } from "@/api/protocol-source"
 import {
   agentQuery,
@@ -65,7 +69,12 @@ import { KnownIssuesScreen } from "@/routes/known-issues"
 import { MachineScreen } from "@/routes/machine"
 import { NewThreadScreen } from "@/routes/new-thread"
 import { OverviewScreen } from "@/routes/overview"
+import {
+  ProtocolNewThreadPage,
+  ProtocolNewThreadSkeleton,
+} from "@/routes/protocol-new-thread"
 import { ProtocolThreadPage, ThreadPending } from "@/routes/protocol-thread"
+import { RepositoriesScreen } from "@/routes/repositories"
 import { RepositoryProfileScreen } from "@/routes/repository-profile"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
@@ -101,9 +110,25 @@ const newThreadRoute = createRoute({
       throw redirect({ to: "/tickets", hash: location.hash, replace: true })
     }
   },
-  // The chips under the composer show the next scheduled run, and the one
-  // that ran last comes first. Both load here, so the chips do not move.
+  // A window with a thread source (the shell, or the fake source of a dev
+  // build) opens the new thread of that source (thread screens issue 06).
+  // That page starts a thread, not a run of an agent, so it reads no
+  // `?agent=`: the agent form stays for the browser app on the host. A
+  // runner that does not answer still shows the page, with an error line.
+  // Else the chips under the composer show the next scheduled run, and the
+  // one that ran last comes first. Both load here, so the chips do not move.
   loader: async () => {
+    const client = await protocolClient()
+    if (client !== null) {
+      const down = await Promise.all([
+        queryClient.ensureQueryData(protocolInfoQuery),
+        queryClient.fetchQuery(protocolThreadsQuery),
+      ]).then(
+        () => false,
+        () => true,
+      )
+      return { client, down }
+    }
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
       queryClient.prefetchQuery(scheduleQuery),
@@ -113,8 +138,10 @@ const newThreadRoute = createRoute({
         queryClient.prefetchQuery(recentQuery(agent.id)),
       ),
     )
+    return { client: null, down: false }
   },
-  pendingComponent: NewThreadSkeleton,
+  pendingComponent: () =>
+    hasProtocolSource() ? <ProtocolNewThreadSkeleton /> : <NewThreadSkeleton />,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="New thread" />
@@ -127,14 +154,27 @@ const newThreadRoute = createRoute({
   ),
   component: function NewThreadRoute() {
     const { agent } = newThreadRoute.useSearch()
+    const { client, down } = newThreadRoute.useLoaderData()
+    if (client !== null) {
+      return (
+        <ProtocolNewThreadPage
+          client={client}
+          settings={appSettings}
+          trust={appTrust}
+          chooseFolder={appChooseFolder}
+          down={down}
+        />
+      )
+    }
     return <NewThreadScreen agent={agent} />
   },
 })
 
-// The Overview, which was Home at `/` (app shape spec 5.2).
+// The Agents screen (desktop shell spec 5.15). It shows the Overview of
+// today, which was Home at `/`, until the Workspace task builds the screen.
 const overviewRoute = createRoute({
   getParentRoute: () => shellRoute,
-  path: "/overview",
+  path: "/agents",
   loader: async () => {
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
@@ -491,9 +531,11 @@ const scheduleRoute = createRoute({
   component: ScheduleScreen,
 })
 
+// The Machines screen (spec 5.15). It shows the machine of the host until
+// the Workspace task builds the screen.
 const machineRoute = createRoute({
   getParentRoute: () => shellRoute,
-  path: "/machine",
+  path: "/machines",
   loader: () => queryClient.ensureQueryData(machineQuery),
   pendingComponent: MachineSkeleton,
   errorComponent: ({ error }) => (
@@ -555,6 +597,48 @@ const approveRoute = createRoute({
   },
 })
 
+// --- The thin sidebar: the route table of desktop shell spec 5.15 ---------
+// The old paths of the moved screens send the owner to the new ones, so a
+// link in a push or a bookmark still opens its screen, with its query and
+// its hash.
+function movedTo(
+  path: "/agents" | "/machines",
+  location: ParsedLocation,
+): never {
+  throw redirect({
+    to: path,
+    search: location.search,
+    hash: location.hash,
+    replace: true,
+  })
+}
+
+const overviewMovedRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/overview",
+  beforeLoad: ({ location }) => movedTo("/agents", location),
+})
+
+const machineMovedRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/machine",
+  beforeLoad: ({ location }) => movedTo("/machines", location),
+})
+
+// The Repositories screen: empty until the Workspace task builds it.
+const repositoriesRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/repositories",
+  component: RepositoriesScreen,
+})
+
+const shellTableRoutes = [
+  overviewMovedRoute,
+  machineMovedRoute,
+  repositoriesRoute,
+] as const
+// --- End of the thin sidebar block ------------------------------------------
+
 const routeTree = rootRoute.addChildren([
   shellRoute.addChildren([
     newThreadRoute,
@@ -570,6 +654,8 @@ const routeTree = rootRoute.addChildren([
     usageRoute,
     settingsRoute,
     repositoryProfileRoute,
+    // The thin sidebar: the moved and the new routes of spec 5.15.
+    ...shellTableRoutes,
   ]),
   approveRoute,
 ])

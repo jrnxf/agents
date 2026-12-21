@@ -25,8 +25,7 @@ export type PageReadDeps = {
 }
 
 // The ticket lists and the open questions: ticketsQuery of
-// web/src/api/queries.ts, for the Overview, the Tickets screen and the
-// question badge of the swap row.
+// web/src/api/queries.ts, for the Overview and the Tickets screen.
 const ticketReads = [
   "/api/ticket-lists?state=pending",
   "/api/ticket-lists?state=approved",
@@ -34,18 +33,15 @@ const ticketReads = [
   "/api/ticket-cards?state=pending",
 ]
 
-// The sidebar of each page under the shell: the agent list, the usage ring,
-// the push setting, the thread sections with their totals (sidebarQuery of
-// web/src/api/queries.ts, which the thread panel and the count of the swap
-// row share), the repository marks of its rows, and the ticket questions of
-// the swap row badge. Both views of the sidebar stay in the page, so each
-// page reads the threads and the tickets.
+// The shell of each page: the agent list of the palette and the start form,
+// the push setting, the host threads of the thin sidebar (readHostThreads of
+// chat/client/threads/host.ts) and the repository marks of its groups.
 const shellReads = [
-  ...ticketReads,
   "/api/agents",
-  "/api/usage",
   "/api/push/key",
   "/api/threads/sidebar",
+  // 5 + HOST_SETTLED_PAGE of the same file.
+  "/api/threads?section=settled&limit=55",
   // The marks of the repositories: repositoryMarksQuery.
   "/api/repository-marks",
 ]
@@ -117,8 +113,11 @@ async function readsOf(
         .map((entry) => `${agentPath(entry.id)}/runs?limit=${recentLimit}`),
     ]
   }
-  if (first === "overview" && second === undefined) {
+  // The Agents screen shows the Overview until the Workspace (desktop shell
+  // spec 5.15). The old /overview link lands there.
+  if ((first === "agents" || first === "overview") && second === undefined) {
     return [
+      ...ticketReads,
       "/api/schedule",
       "/api/handoffs",
       "/api/findings?limit=0",
@@ -130,10 +129,13 @@ async function readsOf(
   if (second === undefined) {
     const fixed: Record<string, string[]> = {
       runs: [feedReads],
-      tickets: [],
+      tickets: ticketReads,
       schedule: ["/api/schedule", "/api/reminders"],
-      usage: [],
+      usage: ["/api/usage"],
+      machines: ["/api/machine"],
+      // The old link of the Machines screen.
       machine: ["/api/machine"],
+      repositories: [],
       "known-issues": ["/api/findings?state=open,known,fixed&limit=500"],
       settings: [],
     }
@@ -149,6 +151,7 @@ async function readsOf(
       `${agentPath(second)}/source`,
       `${agentPath(second)}/runs?limit=${recentLimit}`,
       "/api/schedule",
+      "/api/usage",
     ]
   }
   if (first === "runs" || first === "threads") {

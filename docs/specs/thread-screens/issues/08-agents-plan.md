@@ -16,12 +16,14 @@ Round 12 keeps the plan of the agent in the thread, with no column of its own. T
 
 - A thread with two `TodoWrite` calls shows the items of the last one.
 - A thread with `TaskCreate` and `TaskUpdate` calls shows their task list.
-- The plan hides after the last item is done and the turn ended.
+- The plan hides after the last item is done and the turn ended. A later turn does not bring it back.
+- A task with the status `deleted` leaves the plan.
 - `bun preflight` passes.
 
 ## Tests
 
-1. "the plan shows the first list after the agent changed it" (a unit test of the view model)
+1. "the plan shows the last list after the agent changed it" (a unit test of the view model)
+2. "a finished plan does not come back in the next turn" (a unit test of the view model)
 
 ## Dependencies
 

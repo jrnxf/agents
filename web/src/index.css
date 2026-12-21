@@ -394,6 +394,18 @@
   font-size: 0.6875rem;
 }
 
+/* The 10.5px of the place chip of a thin row ("Mac", "Host"). */
+@utility chip-size {
+  font-size: 0.65625rem;
+}
+
+/* The dashed ring of a running thin row: 1.25px, in the color of its text.
+   It turns with animate-spin-slow. */
+@utility status-ring {
+  border: 1.25px dashed currentColor;
+  border-radius: 9999px;
+}
+
 /* The slow turn of the dashed ring of a Working row in the sidebar: one
    turn in 4s, so a list of live threads does not buzz. */
 @utility animate-spin-slow {
@@ -803,115 +815,25 @@
   stroke: var(--dg-hi);
 }
 
-/* The motion of a swap of the sidebar views (app shape spec 4.3). One place
-   holds the values: the main area cross-fade and the chord read them too. */
-:root {
-  /* How far a panel that is off rests from its place. */
-  --swap-move: 16px;
-  /* The move, and the fade of the panel that comes. */
-  --swap-duration: 180ms;
-  /* The fade of the panel that goes, so two lists never show through. */
-  --swap-out-duration: 80ms;
-  --swap-ease: cubic-bezier(0.23, 1, 0.32, 1);
-  /* The cross-fade of the swap row label and of the main area (180ms x 0.75). */
-  --swap-fade-duration: 135ms;
-  --swap-fade-ease: ease;
-  /* The blur of the main area page that goes. */
-  --swap-blur: 2px;
-}
-
-/* Both panels stay mounted. The one that is off rests 16px away at opacity 0:
-   the threads to the left, the dashboard to the right. Its visibility drops
-   at the end of its fade, so it paints nothing when it rests. Transitions,
-   not keyframes, so a second click turns the motion back from where it is. */
-[data-sidebar-panel] {
-  transition:
-    transform var(--swap-duration) var(--swap-ease),
-    opacity var(--swap-duration) var(--swap-ease),
-    visibility 0s;
-}
-[data-sidebar-panel][data-off] {
-  opacity: 0;
-  visibility: hidden;
-  transition:
-    transform var(--swap-duration) var(--swap-ease),
-    opacity var(--swap-out-duration) var(--swap-ease),
-    visibility 0s var(--swap-out-duration);
-}
-[data-sidebar-panel="threads"][data-off] {
-  transform: translateX(calc(var(--swap-move) * -1));
-}
-[data-sidebar-panel="dashboard"][data-off] {
-  transform: translateX(var(--swap-move));
-}
-[data-slot="swap-row"] {
-  transition: opacity var(--swap-fade-duration) var(--swap-fade-ease);
-}
-/* A swap by key, a link to a page of the other view and the first paint
-   change the view at once. */
-[data-slot="sidebar"][data-still]
-  :is([data-sidebar-panel], [data-slot="swap-row"]) {
-  transition: none;
-}
-/* Reduced motion: the panels fade in place, with no move. */
-@media (prefers-reduced-motion: reduce) {
-  [data-sidebar-panel][data-off] {
-    transform: none;
-  }
-  [data-sidebar-panel] {
-    transition:
-      opacity var(--swap-duration) var(--swap-ease),
-      visibility 0s;
-  }
-  [data-sidebar-panel][data-off] {
-    transition:
-      opacity var(--swap-out-duration) var(--swap-ease),
-      visibility 0s var(--swap-out-duration);
-  }
-}
-
-/* The main area cross-fades on a swap by pointer: the page that goes fades
-   out and blurs, the page that comes fades in. The view transition is scoped
-   to the main area (shell.tsx), so the sidebar stays live and clickable. */
-[data-slot="main"]::view-transition-group(root) {
-  animation: none;
-}
-[data-slot="main"]::view-transition-old(root) {
-  animation: swap-page-out var(--swap-fade-duration) var(--swap-fade-ease) both;
-}
-[data-slot="main"]::view-transition-new(root) {
-  animation: swap-page-in var(--swap-fade-duration) var(--swap-fade-ease) both;
-}
-@keyframes swap-page-out {
-  to {
-    opacity: 0;
-    filter: blur(var(--swap-blur));
-  }
-}
-@keyframes swap-page-in {
-  from {
-    opacity: 0;
-  }
-}
-/* Reduced motion: the pages fade with no blur. */
-@media (prefers-reduced-motion: reduce) {
-  @keyframes swap-page-out {
-    to {
-      opacity: 0;
-    }
-  }
-}
-
-/* The desktop shell (desktop/) hides the title bar. The top row of the
-   sidebar is the drag area, and its first 44px hold the traffic lights
-   (desktop/main/window.ts puts them on the center line of that strip). The
-   band is a stopgap until the thin sidebar (desktop shell issue 05). The
-   controls in the row still take clicks: each element in it opts out, as a
-   wrapper of `display: contents` has no box of its own. */
+/* The desktop shell (desktop/) hides the title bar (desktop shell spec 5.4).
+   The top row of the sidebar is 44px tall and holds the traffic lights
+   (desktop/main/window.ts puts them 16px from the left, on its center line),
+   so its title starts at 88px, after them. That row and the top bar of each
+   screen are the drag area. A control in them still takes clicks: each
+   element opts out, as a wrapper of `display: contents` has no box. */
 :root[data-shell] [data-slot="sidebar-top"] {
-  padding-top: 44px;
+  padding-left: 88px;
+}
+:root[data-shell] :is([data-slot="sidebar-top"], [data-slot="main"] header) {
   -webkit-app-region: drag;
 }
-:root[data-shell] [data-slot="sidebar-top"] * {
+:root[data-shell]
+  :is([data-slot="sidebar-top"], [data-slot="main"] header)
+  :is(a, button, input, select, textarea, [role], [tabindex]) {
   -webkit-app-region: no-drag;
+}
+/* With the sidebar hidden (⌘B), the top bar of the screen holds the
+   traffic lights: its "Show the sidebar" button starts after them. */
+:root[data-shell] [data-slot="main"] header:has([data-slot="sidebar-show"]) {
+  padding-left: 80px;
 }

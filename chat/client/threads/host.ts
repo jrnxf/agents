@@ -180,6 +180,9 @@ export function hostSummaries(threads: readonly HostThread[]): ThreadRow[] {
 /** How many settled threads the source reads past the 5 of the sidebar. */
 export const HOST_SETTLED_PAGE = 50
 
+/** The settled threads of the sidebar answer of the host API. */
+const HOST_SIDEBAR_SETTLED = 5
+
 function hostRefusal(response: Response): SourceError {
   return new SourceError(
     response.status,
@@ -214,35 +217,35 @@ function parseHost<T>(schema: z.ZodType<T>, body: unknown): T {
 /**
  * The host threads: each one that needs the owner, works or is snoozed,
  * and the newest settled ones (the 5 of the sidebar and one page more).
+ *
+ * The settled page starts at the newest thread, so it needs no cursor from
+ * the sidebar answer. The two reads go out at once, and each URL is fixed,
+ * so the Link header of a page can name both (platform/http/page-reads.ts).
+ * The page holds the 5 of the sidebar again, and `hostSummaries` keeps each
+ * thread once.
  */
 export async function readHostThreads(
   fetch: Fetch,
   base: string,
   signal?: AbortSignal,
 ): Promise<ThreadRow[]> {
-  const sidebar = parseHost(
-    hostSidebarSchema,
-    await hostGet(fetch, sourceUrl(base, "/api/threads/sidebar"), signal),
-  )
-  const threads = [
+  const query = new URLSearchParams({
+    section: "settled",
+    limit: String(HOST_SIDEBAR_SETTLED + HOST_SETTLED_PAGE),
+  })
+  const [sidebarBody, pageBody] = await Promise.all([
+    hostGet(fetch, sourceUrl(base, "/api/threads/sidebar"), signal),
+    hostGet(fetch, sourceUrl(base, `/api/threads?${query}`), signal),
+  ])
+  const sidebar = parseHost(hostSidebarSchema, sidebarBody)
+  const page = parseHost(hostSectionSchema, pageBody)
+  return hostSummaries([
     ...sidebar.needsYou,
     ...sidebar.working,
     ...sidebar.snoozed,
     ...sidebar.settled,
-  ]
-  if (sidebar.settledCursor !== null) {
-    const query = new URLSearchParams({
-      section: "settled",
-      limit: String(HOST_SETTLED_PAGE),
-      before: sidebar.settledCursor,
-    })
-    const page = parseHost(
-      hostSectionSchema,
-      await hostGet(fetch, sourceUrl(base, `/api/threads?${query}`), signal),
-    )
-    threads.push(...page.threads)
-  }
-  return hostSummaries(threads)
+    ...page.threads,
+  ])
 }
 
 /**
