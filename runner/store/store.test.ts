@@ -287,7 +287,9 @@ describe("the store", () => {
     create(store(at))
     open.pop()?.close()
     const side = new Database(join(at, STORE_FILE))
+    // The tables that came after version 1.
     side.exec("DROP TABLE runner")
+    side.exec("DROP TABLE pull_requests")
     side.exec("PRAGMA user_version = 1")
     side.close()
 

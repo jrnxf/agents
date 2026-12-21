@@ -86,3 +86,35 @@ export const runner = sqliteTable("runner", {
   /** When the store made the id, in ms. */
   createdAt: integer("created_at").notNull(),
 })
+
+/**
+ * The pull requests of each thread (tools for threads spec 5.12). The watch
+ * keeps its last read of each one here. A delete of the thread removes its
+ * rows in the same transaction.
+ */
+export const pullRequests = sqliteTable(
+  "pull_requests",
+  {
+    thread: text("thread").notNull(),
+    /** The repository, as `owner/name`. */
+    repository: text("repository").notNull(),
+    number: integer("number").notNull(),
+    /** How the thread got it: `open`, `link` or `branch` (`pr.link`). */
+    linkedBy: text("linked_by").notNull(),
+    /** When the runner linked it, in ms. */
+    linkedAt: integer("linked_at").notNull(),
+    /** The last read of the watch, as JSON text. */
+    read: text("read").notNull(),
+    /** When the watch read it last, in ms, or null before the first read. */
+    readAt: integer("read_at"),
+    /** Auto-fix of a failed check is on (spec 5.9). */
+    autoFix: integer("auto_fix", { mode: "boolean" }).notNull().default(false),
+    /** The tries of the agent to fix a failed check, in a row. */
+    tries: integer("tries").notNull().default(0),
+    /** The runner's own "merge when green" mark (spec 5.9). */
+    mergeMark: integer("merge_mark", { mode: "boolean" })
+      .notNull()
+      .default(false),
+  },
+  (t) => [primaryKey({ columns: [t.thread, t.repository, t.number] })],
+)

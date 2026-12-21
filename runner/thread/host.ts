@@ -20,6 +20,7 @@ import {
   type Draft,
   type Entry,
   type KeptCommand,
+  type PrLinkEvent,
   type QuestionEvent,
   type QuestionUpdateEvent,
   type QuestionView,
@@ -130,6 +131,13 @@ export type ThreadHost = {
   subscribe(reader: HostReader): () => void
   /** What the list of threads shows of this thread (protocol 5.8). */
   facts(): ThreadFacts
+  /**
+   * Links a pull request to the thread in one step: the `pr.link` entry and
+   * the pull request row (tools for threads spec 5.9). `read` is the first
+   * read of the row. A pull request that the thread has gets no second
+   * entry, and the call gives false.
+   */
+  link(event: PrLinkEvent, read: unknown): Promise<boolean>
   /**
    * Stops the host and the turn of its driver, then waits for the jobs of
    * the lane, so no job writes after it. Later calls throw. It resolves
@@ -1373,6 +1381,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       lastAt: facts.lastAt,
       seq: facts.seq,
     }),
+    link: (event, read) =>
+      serial(async () => {
+        const known = store
+          .pullRequests(thread)
+          .some(
+            (row) =>
+              row.repository === event.repository &&
+              row.number === event.number,
+          )
+        if (known || facts.seq === 0) return false
+        const entry = append(undefined, event)
+        const { repository, number, by } = event
+        commit({ pullRequest: { repository, number, by, read } }, [entry])
+        return true
+      }),
     subscribe(reader) {
       readers.add(reader)
       changes.open()

@@ -290,7 +290,9 @@ export function startServer(options: ServerOptions): RunnerServer {
     const method = request.method
     // The app reads the versions here, so this path takes any version.
     if (url.pathname === "/v1/info" && method === "GET") {
-      return Response.json(info)
+      // The GitHub sign-in of the watch (tools for threads spec 5.9).
+      const github = core.github()
+      return Response.json(github === undefined ? info : { ...info, github })
     }
     if (!url.pathname.startsWith("/v1/")) {
       return problem(404, "path_unknown", "No such path.")
