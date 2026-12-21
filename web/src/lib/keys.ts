@@ -149,18 +149,76 @@ export function keyAria(chord: KeyChord): string {
     .join("+")
 }
 
+/** The letters of the physical keys in the keyboard layout, by `code`. */
+type LayoutMap = { get(code: string): string | undefined }
+
+/** The layout of the keyboard, once the browser gives it, or null. */
+let layout: LayoutMap | null = null
+
+/**
+ * Reads the keyboard layout (Chromium has `navigator.keyboard`; Safari and
+ * Firefox do not), and again when it changes.
+ */
+function readLayout() {
+  if (typeof navigator === "undefined") return
+  const keyboard = (
+    navigator as Navigator & {
+      keyboard?: Partial<EventTarget> & {
+        getLayoutMap?: () => Promise<LayoutMap>
+      }
+    }
+  ).keyboard
+  const getLayoutMap = keyboard?.getLayoutMap?.bind(keyboard)
+  if (getLayoutMap === undefined) return
+  const read = () => {
+    getLayoutMap()
+      .then((map) => {
+        layout = map
+      })
+      .catch(() => undefined)
+  }
+  read()
+  // Not every browser with the map tells of a new layout.
+  if (typeof keyboard?.addEventListener === "function") {
+    keyboard.addEventListener("layoutchange", read)
+  }
+}
+readLayout()
+
+type ChordEvent = Pick<KeyboardEvent, "key" | "code"> & {
+  getModifierState?: (key: string) => boolean
+}
+
+/**
+ * The key of a press as a chord names it, or null for a press that is no
+ * chord. ⌥ with a letter types another character on a Mac (⌥A gives "å"),
+ * so a chord with ⌥ takes the letter of the physical key from the layout:
+ * on a French Mac the A key has the code `KeyQ`. AltGr types a character
+ * off the Mac (AltGr+A gives "ą" in Polish), and is no chord.
+ */
+export function chordKeyOf(
+  event: ChordEvent,
+  alt: boolean,
+  map: LayoutMap | null = layout,
+): string | null {
+  const key = event.key.toLowerCase()
+  if (!alt) return key
+  if (event.getModifierState?.("AltGraph") === true) return null
+  if (/^[a-z]$/.test(key)) return key
+  const letter = map?.get(event.code)?.toLowerCase()
+  if (letter !== undefined && /^[a-z]$/.test(letter)) return letter
+  if (map === null && /^Key[A-Z]$/.test(event.code)) {
+    return event.code.slice(3).toLowerCase()
+  }
+  return key
+}
+
 /**
  * True when a key press is the chord. A chord with a modifier works from a
  * text field too. A one-key chord needs the caller to check `shortcutKey`.
  */
 export function matchesChord(event: KeyboardEvent, chord: KeyChord): boolean {
-  // ⌥ with a letter types another character on a Mac (⌥A gives "å"), so a
-  // chord with ⌥ reads the physical key of a letter.
-  const key =
-    chord.alt === true && /^Key[A-Z]$/.test(event.code)
-      ? event.code.slice(3).toLowerCase()
-      : event.key.toLowerCase()
-  if (key !== chord.key) return false
+  if (chordKeyOf(event, chord.alt === true) !== chord.key) return false
   const mod = isMac
     ? event.metaKey && !event.ctrlKey
     : event.ctrlKey && !event.metaKey
