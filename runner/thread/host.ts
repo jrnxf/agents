@@ -20,6 +20,9 @@ import {
   type Draft,
   type Entry,
   type KeptCommand,
+  type QuestionEvent,
+  type QuestionUpdateEvent,
+  type QuestionView,
   type Receipt,
   type Refusal,
   type RunStartEvent,
@@ -48,6 +51,8 @@ import type {
   Driver,
   DriverData,
   DriverSink,
+  QuestionAnswer,
+  QuestionAsk,
   QueueCommand,
   QueueState,
   ResumeFrom,
@@ -189,6 +194,13 @@ type Approval = {
   reply?: { resolve(reply: ApprovalReply): void; reject(error: Error): void }
 }
 
+type Question = {
+  turn: string
+  event: QuestionEvent
+  state: QuestionView["state"]
+  reply?: { resolve(answer: QuestionAnswer): void; reject(error: Error): void }
+}
+
 /** The facts of the log that the host needs, kept up to date at each commit. */
 type Facts = {
   provider: string
@@ -207,6 +219,7 @@ type Facts = {
   /** Turns with a `run.cancel`. */
   cancelled: Set<string>
   approvals: Map<string, Approval>
+  questions: Map<string, Question>
   lastRunStart?: RunStartEvent
   lastMessage?: Draft
 }
@@ -224,6 +237,7 @@ function emptyFacts(): Facts {
     ended: new Set(),
     cancelled: new Set(),
     approvals: new Map(),
+    questions: new Map(),
   }
 }
 
@@ -281,6 +295,16 @@ function observe(facts: Facts, entry: Entry) {
     case "approval.update": {
       const approval = facts.approvals.get(event.id)
       if (approval) approval.state = "answered"
+      return
+    }
+    case "question":
+      if (turn !== undefined) {
+        facts.questions.set(event.id, { turn, event, state: "open" })
+      }
+      return
+    case "question.update": {
+      const question = facts.questions.get(event.id)
+      if (question) question.state = "closed"
       return
     }
   }
@@ -364,6 +388,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
             reject(error instanceof Error ? error : new Error(String(error)))
           },
         )
+      })
+    },
+    question(turn, request) {
+      if (closed) return Promise.reject(new HostStopped(thread))
+      return new Promise<QuestionAnswer>((resolve, reject) => {
+        void serial(async () =>
+          askQuestion(turn, request, { resolve, reject }),
+        ).catch((error: unknown) => {
+          reject(error instanceof Error ? error : new Error(String(error)))
+        })
       })
     },
     process(turn, pid) {
@@ -475,9 +509,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   function state(): ThreadState {
     const turn = queueState.turn
-    const waiting = [...facts.approvals.values()].some(
-      (a) => a.state === "open" && a.turn === turn,
-    )
+    const waiting = [
+      ...facts.approvals.values(),
+      ...facts.questions.values(),
+    ].some((wait) => wait.state === "open" && wait.turn === turn)
     const modes = driver?.modes.modes ?? []
     return {
       state: turn === null ? "idle" : waiting ? "waiting" : "running",
@@ -518,6 +553,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       for (const approval of facts.approvals.values()) {
         approval.reply?.reject(new HostStopped(thread))
         approval.reply = undefined
+      }
+      for (const question of facts.questions.values()) {
+        question.reply?.reject(new HostStopped(thread))
+        question.reply = undefined
       }
       const running = queue.turn()
       if (running !== null && driver !== null) {
@@ -619,12 +658,29 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return events
   }
 
+  /** The question updates that close each open question of a turn. */
+  function closeQuestions(turn: string): QuestionUpdateEvent[] {
+    const events: QuestionUpdateEvent[] = []
+    for (const question of facts.questions.values()) {
+      if (question.turn !== turn || question.state !== "open") continue
+      question.reply?.reject(new Error("The question closed with no answer."))
+      question.reply = undefined
+      events.push({
+        type: "question.update",
+        id: question.event.id,
+        state: "cancelled",
+        answers: null,
+      })
+    }
+    return events
+  }
+
   async function endTurn(turn: string, outcome: TurnOutcome) {
     if (!facts.turns.has(turn) || facts.ended.has(turn)) return
     const staged: Entry[] = []
-    // The result is the last event of its turn: each open approval of the
-    // turn closes before it (runner spec 5.5).
-    for (const event of closeApprovals(turn)) {
+    // The result is the last event of its turn: each open approval and
+    // question of the turn closes before it (runner spec 5.5).
+    for (const event of [...closeApprovals(turn), ...closeQuestions(turn)]) {
       staged.push(append(turn, event))
     }
     staged.push(append(turn, outcome.result))
@@ -672,6 +728,27 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (approval) approval.reply = reply
   }
 
+  async function askQuestion(
+    turn: string,
+    request: QuestionAsk,
+    reply: NonNullable<Question["reply"]>,
+  ) {
+    if (!turnIsLive(turn) || queueState.turn !== turn) {
+      reply.reject(new Error("The turn of the question has ended."))
+      return
+    }
+    const event: QuestionEvent = {
+      ...request,
+      type: "question",
+      id: crypto.randomUUID(),
+      state: "pending",
+    }
+    const entry = append(turn, event)
+    commit({}, [entry])
+    const question = facts.questions.get(event.id)
+    if (question) question.reply = reply
+  }
+
   async function keepProcess(pid: number, turn: string) {
     const startedAt = await processes.startedAt(pid)
     if (startedAt === null) return
@@ -692,7 +769,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     for (const [id, approval] of facts.approvals) {
       approvals.set(id, approval.state)
     }
-    return { turn: queueState.turn, approvals }
+    const questions = new Map<string, QuestionView>()
+    for (const [id, question] of facts.questions) {
+      questions.set(id, {
+        state: question.state,
+        questions: question.event.questions,
+      })
+    }
+    return { turn: queueState.turn, approvals, questions }
   }
 
   /** Keeps a receipt that changed nothing else, as one step of its own. */
@@ -798,10 +882,39 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         })
         return receipt
       }
-      case "question.answer":
-        // The view names no question yet, so decide() refused it as
-        // unknown.
-        throw new Error("No question.")
+      case "question.answer": {
+        const question = facts.questions.get(command.question)
+        // decide() refused an unknown or a closed question, and replies that
+        // do not fit it.
+        if (question === undefined) throw new Error("No question.")
+        const answer = command.answer
+        const event: QuestionUpdateEvent =
+          answer === "skip"
+            ? {
+                type: "question.update",
+                id: question.event.id,
+                state: "skipped",
+                answers: null,
+              }
+            : {
+                type: "question.update",
+                id: question.event.id,
+                state: "answered",
+                answers: answer.answers,
+              }
+        const entry = append(question.turn, event)
+        const receipt: Receipt = {
+          command: command.id,
+          state: "accepted",
+          seq: entry.seq,
+        }
+        kept.set(command.id, { command, receipt })
+        commit({ receipt: { command, receipt } }, [entry])
+        const reply = question.reply
+        question.reply = undefined
+        reply?.resolve(answer === "skip" ? "skip" : { answers: answer.answers })
+        return receipt
+      }
       case "option.set": {
         const modes = driver?.modes.modes ?? []
         const known =
@@ -837,7 +950,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         )
       }
       case "thread.delete": {
-        // The turn, the kept process group and each wait for an approval
+        // The turn, the kept process group and each wait for an answer
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
         deleting = true
         await halt({ group: true })
