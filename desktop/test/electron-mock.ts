@@ -124,6 +124,8 @@ export const electron = {
   dialogAnswer: { canceled: true, filePaths: [] as string[] },
   /** Each URL given to shell.openExternal. */
   opened: [] as string[],
+  /** Each path given to shell.showItemInFolder. */
+  shown: [] as string[],
   permissionRequest: null as PermissionRequest | null,
   permissionCheck: null as PermissionCheck | null,
   /** The listener of `webRequest.onBeforeRequest`. */
@@ -135,6 +137,7 @@ export const electron = {
     electron.handlers.clear()
     electron.dialogAnswer = { canceled: true, filePaths: [] }
     electron.opened.length = 0
+    electron.shown.length = 0
     electron.permissionRequest = null
     electron.permissionCheck = null
     electron.beforeRequest = null
@@ -175,6 +178,9 @@ const fake = {
   shell: {
     openExternal: async (url: string) => {
       electron.opened.push(url)
+    },
+    showItemInFolder: (path: string) => {
+      electron.shown.push(path)
     },
   },
   protocol: {

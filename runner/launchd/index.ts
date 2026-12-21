@@ -1,0 +1,17 @@
+// The door of the launch agent for the desktop shell (desktop shell spec
+// 5.6, issue 15). The main process of Electron imports it as
+// `@jrnxf/agents/runner/launchd`, a path of desktop/tsconfig.json, and the
+// desktop wall of the lint plugin lets only this door of runner/ through.
+// Each file behind it uses only `node:` modules.
+export {
+  makeLaunchAgent,
+  type AgentStatus,
+  type LaunchAgent,
+  type LaunchAgentOptions,
+  type RemovedFlag,
+  type UpdatePhase,
+  type UpdateResult,
+} from "./agent"
+export { LOG_FILE } from "./log"
+export { defaultLogFolder } from "./paths"
+export { LABEL } from "./plist"

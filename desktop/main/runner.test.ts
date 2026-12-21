@@ -1,0 +1,219 @@
+// The runner install of issue 15: the main process drives the launch agent
+// only through the functions of `runner/launchd/`, and the bridge gives the
+// window the reason of each state. runnerControl() uses no Electron and takes
+// the launch agent, so a test gives a fake of it, or the real one with a
+// fake `launchctl`. The fake runner of issue 02 plays the socket.
+
+import {
+  makeLaunchAgent,
+  type LaunchAgent,
+  type RemovedFlag,
+} from "@jrnxf/agents/runner/launchd"
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { installElectron } from "../test/electron-mock"
+import { startFakeRunner, type FakeRunner } from "../test/fake-runner"
+import { runnerBridge } from "./bridge"
+import { runnerWatch } from "./runner-watch"
+
+// runner.ts imports `electron` for its feature: the fake comes first.
+installElectron()
+const { removedFlag, runnerControl } = await import("./runner")
+
+let runner: FakeRunner
+const folders: string[] = []
+
+beforeAll(async () => {
+  runner = await startFakeRunner()
+})
+
+afterEach(async () => {
+  await runner.up().catch(() => undefined)
+  for (const folder of folders.splice(0)) {
+    await rm(folder, { recursive: true, force: true })
+  }
+})
+
+afterAll(async () => {
+  await runner.stop()
+})
+
+async function folder(): Promise<string> {
+  const made = await mkdtemp(join(tmpdir(), "desktop-runner-"))
+  folders.push(made)
+  return made
+}
+
+/** `GET /v1/info` through the bridge, as the window asks it. */
+async function info(bridge: (request: Request) => Promise<Response>) {
+  const request = Object.assign(
+    new Request("app://app/runner/v1/info", {
+      headers: { "Protocol-Version": "1" },
+    }),
+    { initiatorOrigin: "app://app" },
+  )
+  const answer = await bridge(request)
+  const body = (await answer.json()) as { reason?: string }
+  return { status: answer.status, reason: body.reason ?? null }
+}
+
+/**
+ * A fake of the functions of `runner/launchd/`: it logs each call, and
+ * moves the fake runner up and down as launchd would.
+ */
+function fakeAgent(removed: RemovedFlag) {
+  const calls: string[] = []
+  let holdStop = Promise.resolve()
+  const agent: LaunchAgent = {
+    async install() {
+      calls.push("install")
+      await runner.up()
+      return "up"
+    },
+    async ensure() {
+      calls.push("ensure")
+      return "up"
+    },
+    async start() {
+      calls.push("start")
+      removed.set(false)
+      await runner.up()
+      return "up"
+    },
+    async stop() {
+      calls.push("stop")
+      await holdStop
+      await runner.down()
+    },
+    async uninstall() {
+      calls.push("uninstall")
+      removed.set(true)
+      await runner.down()
+    },
+    watch() {
+      calls.push("watch")
+      return () => undefined
+    },
+    async update() {
+      calls.push("update")
+      return "current"
+    },
+  }
+  return {
+    agent,
+    calls,
+    hold(until: Promise<void>) {
+      holdStop = until
+    },
+  }
+}
+
+function control(agent: LaunchAgent, removed: RemovedFlag) {
+  const watch = runnerWatch()
+  const updates: string[] = []
+  const shell = runnerControl({
+    agent,
+    removed,
+    watch,
+    onUpdate: (state) => updates.push(state.state),
+  })
+  return { shell, bridge: runnerBridge(runner.path, { watch }), updates }
+}
+
+// Before issue 15, "Start the runner" only wrote a log line. After a stop,
+// launchd keeps the agent disabled, and a bare `kickstart` exits 113, so the
+// shell must call `start()` of runner issue 07 (`enable`, then `ensure()`).
+test("Start the runner fails after a stop", async () => {
+  const removed = removedFlag(await folder())
+  const fake = fakeAgent(removed)
+  const { shell, bridge } = control(fake.agent, removed)
+  await shell.boot()
+  expect(await info(bridge)).toMatchObject({ status: 200 })
+
+  const stopping = Promise.withResolvers<void>()
+  fake.hold(stopping.promise)
+  const stopped = shell.stop()
+  await runner.down()
+  expect(await info(bridge)).toEqual({ status: 503, reason: "stopping" })
+  stopping.resolve()
+  await stopped
+  expect(await info(bridge)).toEqual({ status: 503, reason: "not-running" })
+
+  await shell.start()
+  expect(await info(bridge)).toMatchObject({ status: 200 })
+  expect(fake.calls).toEqual(["ensure", "watch", "update", "stop", "start"])
+})
+
+// A shell that installs at each start, or that reads a new package as a new
+// runner, restarts the runner at each start of the app and cuts the turns.
+test("an update of the app with the same runner restarts the runner", async () => {
+  const root = await folder()
+  const bin = join(root, "data", "bin")
+  await mkdir(bin, { recursive: true })
+  const bundled = join(root, "agents-runner")
+  await writeFile(bundled, "the same runner")
+  await writeFile(join(bin, "agents-runner"), "the same runner")
+  const removed = removedFlag(root)
+  const options = {
+    bundled,
+    removed,
+    uid: 501,
+    agentsFolder: join(root, "LaunchAgents"),
+    logFolder: join(root, "logs"),
+    dataFolder: join(root, "data"),
+    bundleId: "com.example.app",
+  }
+  const launchctl: string[] = []
+  let loaded = false
+  const agent = makeLaunchAgent({
+    ...options,
+    // `print` gives 113 until a `bootstrap` loads the service.
+    launchctl: async (args) => {
+      launchctl.push(args.join(" "))
+      if (args[0] === "bootstrap") loaded = true
+      if (args[0] === "bootout") loaded = false
+      return args[0] === "print" && !loaded ? 113 : 0
+    },
+    link: {
+      info: async () => true,
+      threads: async () => [],
+      follow: async () => ({ ended: new Promise(() => {}), close() {} }),
+    },
+  })
+  // The first package installed it: the binary and the plist are in place.
+  await agent.install()
+  launchctl.length = 0
+
+  const { shell, updates } = control(agent, removed)
+  await shell.boot()
+  expect(launchctl).toEqual([])
+  expect(updates).toEqual(["none"])
+  expect(shell.update()).toEqual({ state: "none" })
+})
+
+// The owner's remove must hold across a restart of the app: an `ensure()` at
+// the next start would copy the binary back and load the agent again.
+test("a removed runner comes back at the next start of the app", async () => {
+  const data = await folder()
+  const first = fakeAgent(removedFlag(data))
+  const before = control(first.agent, removedFlag(data))
+  await before.shell.boot()
+  await before.shell.remove()
+  expect(await info(before.bridge)).toEqual({ status: 503, reason: "removed" })
+
+  // The next start of the app reads the flag from its data folder.
+  const removed = removedFlag(data)
+  const fake = fakeAgent(removed)
+  const { shell, bridge } = control(fake.agent, removed)
+  await shell.boot()
+  expect(fake.calls).toEqual([])
+  expect(await info(bridge)).toEqual({ status: 503, reason: "removed" })
+
+  // "Install the runner" brings it back.
+  await shell.start()
+  expect(fake.calls).toEqual(["start", "watch"])
+  expect(await info(bridge)).toMatchObject({ status: 200 })
+})
