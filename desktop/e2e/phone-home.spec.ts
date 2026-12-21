@@ -172,4 +172,8 @@ test("the back button and the back of the browser both go to the home list", asy
   await page.getByRole("button", { name: "Back" }).click()
   await expect(home()).toBeVisible()
   await expect(page).toHaveURL("app://app/")
+  // The home list took the place of the screen: back does not return to it.
+  await page.goBack()
+  await expect(page).toHaveURL("app://app/")
+  await expect(home()).toBeVisible()
 })

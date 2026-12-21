@@ -21,6 +21,7 @@ import { HandoffDialog } from "@/components/handoff-dialog"
 import { KeyList } from "@/components/key-list"
 import {
   newThreadPage,
+  newThreadTo,
   settingsScreen,
   workspaceOf,
   workspacePaths,
@@ -49,7 +50,7 @@ import {
   flashGroup,
 } from "@/components/workspace/parts"
 import { SectionSidebar } from "@/components/workspace/section-sidebar"
-import { WIDE_QUERY } from "@/hooks/use-media-query"
+import { isPhoneNow, WIDE_QUERY } from "@/hooks/use-media-query"
 import {
   isKey,
   keyTable,
@@ -314,8 +315,9 @@ function ShellBody() {
     (command: MenuCommand) => {
       switch (command) {
         case "new-thread":
+          // The phone opens it above its home list (issue 09).
           void navigate({
-            to: newThreadPage.to,
+            to: newThreadTo(isPhoneNow()),
             search: open.agent === undefined ? {} : { agent: open.agent },
             state: { startFocus: true },
           })
@@ -471,12 +473,12 @@ function ShellBody() {
     return () => wide.removeEventListener("change", onChange)
   }, [shrinkFullList, closeSheet])
 
-  const openMenu = () => setMenuOpen(true)
+  const openMenu = React.useCallback(() => setMenuOpen(true), [])
   // The phone home list: search opens the palette, and the Workspace button
   // opens the last Workspace screen (thread screens issue 09).
   const phoneHome = React.useMemo(
-    () => ({ openSearch: () => setMenuOpen(true), workspace }),
-    [workspace],
+    () => ({ openSearch: openMenu, workspace }),
+    [openMenu, workspace],
   )
   const setSidebarHidden = sidebar.set
   // "Open" on a repository row (spec 5.13): the full list on a wide window,

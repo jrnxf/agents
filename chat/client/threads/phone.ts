@@ -1,11 +1,10 @@
+import type { OwnerAction, OwnerLabel } from "../owner-label"
 // The groups of the phone home list (thread screens spec 5.12, issue 09):
 // "Needs you", "Working" and "Recent", in this order. Each thread is in one
 // group only: the first group that holds it takes it. "Needs you" is the
 // needs-you set of the shared core, so a snoozed thread leaves it until its
 // snooze ends. The card of "Needs you" names its kind and its actions.
-import { isVisible, type ListThread } from "./join"
-
-import type { OwnerAction, OwnerLabel } from "../owner-label"
+import type { ListThread } from "./join"
 
 export type PhoneGroups = {
   /** The threads that need you, newest last entry first. */
@@ -16,25 +15,18 @@ export type PhoneGroups = {
   recent: ListThread[]
 }
 
-/** The newest last entry first. A thread with no entry goes last. */
-function byNewest(a: ListThread, b: ListThread): number {
-  return (
-    (b.summary.lastAt ?? Number.NEGATIVE_INFINITY) -
-    (a.summary.lastAt ?? Number.NEGATIVE_INFINITY)
-  )
-}
-
 /**
- * The three groups, from the threads of the joined list and the needs-you
- * set (`ThreadListSnapshot.threads` and `.needsYou`). An archived or ended
- * thread is in no group.
+ * The three groups, from the threads of the list and the needs-you set
+ * (`ThreadListSnapshot.threads` and `.needsYou`). The store gives the
+ * threads newest first, with no archived or ended one, and each group keeps
+ * that order.
  */
 export function phoneGroupsOf(
   threads: readonly ListThread[],
   needsYou: ReadonlySet<string>,
 ): PhoneGroups {
   const groups: PhoneGroups = { needsYou: [], working: [], recent: [] }
-  for (const thread of threads.filter(isVisible).toSorted(byNewest)) {
+  for (const thread of threads) {
     const { id, state } = thread.summary
     if (needsYou.has(id)) groups.needsYou.push(thread)
     else if (state === "running" || state === "waiting") {

@@ -1,6 +1,6 @@
-// The groups of the phone home list (thread screens issue 09, its tests 2
-// to 5): each thread in one group, the needs-you set of the shared core,
-// and the snooze.
+// The groups of the phone home list (thread screens issue 09): each thread
+// in one group, the needs-you set of the shared core, and the snooze. The
+// store filters and sorts the list, so the fixtures come newest first.
 import { expect, test } from "bun:test"
 
 import { NO_MARKS, type LocalMarks } from "./marks"
@@ -65,16 +65,6 @@ test("a failed run that the owner saw, with no pull request, has no card in Need
     needsYou: [unseen.id],
     working: [],
     recent: [seen.id],
-  })
-})
-
-test("an archived thread shows in no group, not in Recent", () => {
-  const archived = gapSummary({ archived: true })
-  const done = gapSummary({ lastAt: NOW - 2 * HOUR })
-  expect(groupsOf([archived, done])).toEqual({
-    needsYou: [],
-    working: [],
-    recent: [done.id],
   })
 })
 

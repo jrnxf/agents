@@ -39,7 +39,7 @@ import {
 import * as React from "react"
 
 import { useUsage } from "@/api/queries"
-import { planWindow, resetLabel } from "@/api/usage-view"
+import { planWindow, resetLabel, wholePercent } from "@/api/usage-view"
 import { useReportInView, useThreadListSnapshot } from "@/app/thread-list"
 import { OwnerButtons, useRowCommands } from "@/components/full-list"
 import { SidebarSheetContext } from "@/components/page"
@@ -71,10 +71,7 @@ function UsageLine() {
   const { data } = useUsage(readsHost)
   if (!readsHost || data === undefined) return null
   const week = planWindow(data, "seven_day")
-  if (week?.utilization == null || week.utilization < USAGE_LINE_AT) {
-    return null
-  }
-  const percent = Math.round(week.utilization * 100)
+  if (week === null || week.utilization < USAGE_LINE_AT) return null
   const resets =
     week.resetsAt === null ? "" : ` · resets ${resetLabel(week.resetsAt)}`
   return (
@@ -85,7 +82,8 @@ function UsageLine() {
     >
       <GaugeIcon aria-hidden className="size-4 shrink-0" />
       <span className="min-w-0 truncate">
-        <b className="font-semibold">Weekly limit</b> · {percent}% used
+        <b className="font-semibold">Weekly limit</b> ·{" "}
+        {wholePercent(week.utilization)} used
         {resets}
       </span>
     </Link>
@@ -106,7 +104,7 @@ function GroupLabel({
     <h2
       data-slot="phone-group"
       className={cn(
-        "mt-3 flex h-7 shrink-0 items-center gap-2 text-xs font-semibold text-muted-foreground first:mt-0.5",
+        "flex h-7 shrink-0 items-center gap-2 text-xs font-semibold text-muted-foreground",
         attn && "text-attn",
       )}
     >
@@ -146,9 +144,9 @@ function RepoLabel({ thread }: { thread: ListThread }) {
 
 /**
  * A card of "Needs you": the kind, the repository and the age, the title
- * (or the question), and the actions in place. Approve and Retry send their
- * command from here, as the rows of the desktop do. Each other action opens
- * the thread.
+ * (or the question), and the actions in place. Approve, Retry and the
+ * choice of a one-question card send their command from here, as the rows
+ * of the desktop do. Each other action opens the thread.
  */
 function NeedCard({
   thread,
@@ -247,11 +245,12 @@ const ownerFill: Record<OwnerLabel["who"], string> = {
 function WorkOwnerLine({
   thread,
   snapshot,
+  now,
 }: {
   thread: ListThread
   snapshot: ThreadListSnapshot
+  now: number
 }) {
-  const now = useClock()
   const { owner } = bandIn(snapshot, thread, now)
   const prs = workLinesOf(thread.summary).find(
     (line) => line.kind === "pull-request" || line.kind === "pull-requests",
@@ -290,10 +289,12 @@ function WorkOwnerLine({
 function PhoneRow({
   thread,
   snapshot,
+  now,
   soft,
 }: {
   thread: ListThread
   snapshot: ThreadListSnapshot
+  now: number
   soft: boolean
 }) {
   const { summary } = thread
@@ -310,7 +311,7 @@ function PhoneRow({
     >
       <span className="flex h-4.5 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="inline-flex h-4 shrink-0 items-center gap-0.75 rounded-xs bg-fg7 pr-1.25 pl-1 chip-size font-medium">
-          <PlaceIcon aria-hidden className="size-[11px]" />
+          <PlaceIcon aria-hidden className="size-2.75" />
           {place}
         </span>
         <RepoLabel thread={thread} />
@@ -324,7 +325,7 @@ function PhoneRow({
       >
         {titleOf(summary)}
       </span>
-      <WorkOwnerLine thread={thread} snapshot={snapshot} />
+      <WorkOwnerLine thread={thread} snapshot={snapshot} now={now} />
     </Link>
   )
 }
@@ -333,14 +334,21 @@ function PhoneRow({
 const roundButton =
   "inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4"
 
-/** The header row: "Threads", search and more. */
-function HomeHeader() {
+/**
+ * The header row: "Threads", search and more. A line under it shows once
+ * the list scrolls under it.
+ */
+function HomeHeader({ scrolled = false }: { scrolled?: boolean }) {
   const { openSearch } = React.use(PhoneHomeContext)
   const openMenu = React.use(SidebarSheetContext)
   return (
     <header
       data-slot="phone-home-header"
-      className="flex h-13 shrink-0 items-center gap-2 pr-3 pl-4"
+      data-scrolled={scrolled || undefined}
+      className={cn(
+        "flex h-13 shrink-0 items-center gap-2 border-b pr-3 pl-4",
+        scrolled ? "border-border" : "border-transparent",
+      )}
     >
       <h1 className="mr-auto text-2xl font-semibold tracking-tight">Threads</h1>
       <button
@@ -378,7 +386,7 @@ function BottomBar({ live }: { live: boolean }) {
     <nav
       data-slot="phone-bottom"
       aria-label="Workspace and new thread"
-      className="absolute inset-x-0 bottom-0 z-10 flex items-center gap-2 border-t bg-background/88 px-4 pt-2.5 pb-7.5 backdrop-blur-lg"
+      className="absolute inset-x-0 bottom-0 z-10 flex items-center gap-2 border-t bg-background/95 px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-lg"
     >
       <Link
         to={workspace}
@@ -458,6 +466,7 @@ export function PhoneHome() {
   const now = useClock()
   const groups = phoneGroupsOf(snapshot.threads, snapshot.needsYou)
   const scroller = React.useRef<HTMLDivElement>(null)
+  const [scrolled, setScrolled] = React.useState(false)
   const ids = [...groups.needsYou, ...groups.working, ...groups.recent].map(
     (thread) => thread.summary.id,
   )
@@ -469,9 +478,10 @@ export function PhoneHome() {
       data-slot="phone-home"
       className="relative flex h-full min-h-0 flex-col"
     >
-      <HomeHeader />
+      <HomeHeader scrolled={scrolled} />
       <div
         ref={scroller}
+        onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
         data-slot="phone-home-list"
         className="flex min-h-0 flex-1 [scrollbar-width:none] flex-col overflow-y-auto px-4 pb-24"
       >
@@ -485,7 +495,10 @@ export function PhoneHome() {
         ) : (
           <>
             {groups.needsYou.length > 0 && (
-              <section data-slot="phone-needs-you" className="flex flex-col">
+              <section
+                data-slot="phone-needs-you"
+                className="mt-3 flex flex-col first-of-type:mt-0.5"
+              >
                 <GroupLabel count={groups.needsYou.length} attn>
                   Needs you
                 </GroupLabel>
@@ -500,26 +513,34 @@ export function PhoneHome() {
               </section>
             )}
             {groups.working.length > 0 && (
-              <section data-slot="phone-working" className="flex flex-col">
+              <section
+                data-slot="phone-working"
+                className="mt-3 flex flex-col first-of-type:mt-0.5"
+              >
                 <GroupLabel count={groups.working.length}>Working</GroupLabel>
                 {groups.working.map((thread) => (
                   <PhoneRow
                     key={thread.summary.id}
                     thread={thread}
                     snapshot={snapshot}
+                    now={now}
                     soft={false}
                   />
                 ))}
               </section>
             )}
             {groups.recent.length > 0 && (
-              <section data-slot="phone-recent" className="flex flex-col">
+              <section
+                data-slot="phone-recent"
+                className="mt-3 flex flex-col first-of-type:mt-0.5"
+              >
                 <GroupLabel>Recent</GroupLabel>
                 {groups.recent.map((thread) => (
                   <PhoneRow
                     key={thread.summary.id}
                     thread={thread}
                     snapshot={snapshot}
+                    now={now}
                     soft
                   />
                 ))}

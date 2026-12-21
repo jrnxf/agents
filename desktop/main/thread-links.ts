@@ -47,7 +47,9 @@ export function pathOfLink(raw: string): string | null {
   } catch {
     return null
   }
-  if (id === "new") return "/"
+  // The phone shows its home list at `/`: the new thread has its own path,
+  // which a wide window shows as the same page (thread screens issue 09).
+  if (id === "new") return "/threads/new"
   // The scheme of the app serves "Not found" for a path with an extension,
   // so a link that starts the app on `/threads/a.b` loads no page.
   if (id.includes(".")) return null

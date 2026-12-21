@@ -64,7 +64,7 @@ test("a link runs a command", async () => {
   // Only the three places, through onGo, and nothing leaves the app.
   expect(sent).toEqual([
     ["shell:onGo", `/threads/${ID}`],
-    ["shell:onGo", "/"],
+    ["shell:onGo", "/threads/new"],
     ["shell:onGo", "/settings"],
   ])
   expect(electron.opened).toEqual([])
@@ -80,7 +80,7 @@ test("a link fills the composer", async () => {
   expect(sent.map(([, path]) => path)).toEqual([
     `/threads/${ID}`,
     `/threads/${ID}`,
-    "/",
+    "/threads/new",
     "/settings",
   ])
 

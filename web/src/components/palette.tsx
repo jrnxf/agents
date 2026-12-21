@@ -11,6 +11,7 @@ import * as React from "react"
 
 import { agentsQuery } from "@/api/queries"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
+import { newThreadPage, newThreadTo } from "@/components/nav"
 import {
   moreLabel,
   paletteGroups,
@@ -21,6 +22,7 @@ import {
 } from "@/components/palette-view"
 import { RepoMark } from "@/components/repo-mark"
 import { Command, CommandDialog } from "@/components/ui/command"
+import { isPhoneNow } from "@/hooks/use-media-query"
 import { keyLabel, keyRow } from "@/lib/keys"
 
 /**
@@ -214,11 +216,14 @@ export function Palette({
       void navigate(to)
     } else if ("action" in item.goTo) {
       focusTo.current = actions[item.goTo.action]?.() ?? null
+    } else if (item.goTo.to === newThreadPage.to) {
+      // The phone opens the new thread above its home list (issue 09).
+      const to = newThreadTo(isPhoneNow())
+      picked.current = moves(to)
+      void navigate({ to, state: { startFocus: true } })
     } else {
       picked.current = moves(item.goTo.to)
-      if (item.goTo.to === "/") {
-        void navigate({ to: "/", state: { startFocus: true } })
-      } else void navigate({ to: item.goTo.to })
+      void navigate({ to: item.goTo.to })
     }
   }
 

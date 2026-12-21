@@ -58,7 +58,7 @@ import { Shell } from "@/components/shell"
 // keeps the shell from reading the host API.
 import { hostLoader, hostScreen } from "@/components/workspace/parts"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
-import { useIsPhone } from "@/hooks/use-media-query"
+import { isPhoneNow, useIsPhone } from "@/hooks/use-media-query"
 import { shell, readsHost } from "@/lib/shell"
 import {
   AgentScreen,
@@ -158,17 +158,24 @@ function NewThreadBody({
   return <NewThreadScreen agent={agent} />
 }
 
+/** `?agent=` of the new thread page: the agent that the form picks. */
+function validateAgentSearch(search: Record<string, unknown>): {
+  agent?: string
+} {
+  return typeof search.agent === "string" && search.agent !== ""
+    ? { agent: search.agent }
+    : {}
+}
+
 // The new thread page (app shape spec 6.2). The app opens on it. The phone
-// opens on its home list here (thread screens issue 09). An agent in
-// the URL picks that agent in the form, so the N key on an agent page starts
-// a thread of that agent.
+// opens on its home list here (thread screens issue 09), which reads the
+// shared thread list and needs no loader: the phone skips it, and an error
+// page never hides the home list. An agent in the URL picks that agent in
+// the form, so the N key on an agent page starts a thread of that agent.
 const newThreadRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/",
-  validateSearch: (search: Record<string, unknown>): { agent?: string } =>
-    typeof search.agent === "string" && search.agent !== ""
-      ? { agent: search.agent }
-      : {},
+  validateSearch: validateAgentSearch,
   // A ticket push sent before the Tickets screen links to `/#ticket-…`, the
   // ticket graph of Home then. It goes to the graph.
   beforeLoad: ({ location }) => {
@@ -176,25 +183,38 @@ const newThreadRoute = createRoute({
       throw redirect({ to: "/tickets", hash: location.hash, replace: true })
     }
   },
-  loader: newThreadLoader,
+  loader: () => (isPhoneNow() ? null : newThreadLoader()),
   pendingComponent: function NewThreadPending() {
-    // The phone opens on its home list (thread screens issue 09).
     return useIsPhone() ? <PhoneHomeSkeleton /> : <NewThreadPendingBody />
   },
-  errorComponent: ({ error }) => (
-    <div className="flex h-full min-h-0 flex-col">
-      <PageHeader title="New thread" />
-      <ScreenError
-        error={error}
-        what="the agents"
-        missing="No agents were found."
-      />
-    </div>
-  ),
+  errorComponent: function NewThreadError({ error }) {
+    if (useIsPhone()) return <PhoneHome />
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <PageHeader title="New thread" />
+        <ScreenError
+          error={error}
+          what="the agents"
+          missing="No agents were found."
+        />
+      </div>
+    )
+  },
   component: function NewThreadRoute() {
     const { agent } = newThreadRoute.useSearch()
     const data = newThreadRoute.useLoaderData()
-    if (useIsPhone()) return <PhoneHome />
+    const phone = useIsPhone()
+    const router = useRouter()
+    // A window that grows from the phone width has no data yet: it loads.
+    const missing = !phone && data === null
+    React.useEffect(() => {
+      if (!missing) return
+      void router.invalidate({
+        filter: (match) => match.routeId === newThreadRoute.id,
+      })
+    }, [missing, router])
+    if (phone) return <PhoneHome />
+    if (data === null) return <NewThreadPendingBody />
     return <NewThreadBody agent={agent} data={data} />
   },
 })
@@ -679,12 +699,14 @@ const shellTableRoutes = [
 // --- End of the thin sidebar block ------------------------------------------
 
 // --- The phone home list (thread screens issue 09) --------------------------
-// The compose button of the phone home list opens the new thread here, so
-// the home list stays under it in the push stack. The desktop deep link
-// `threads/new` names the same page.
+// On the phone each new thread entry (compose, the sheet, the palette and
+// the N key) opens the new thread here, so the home list stays under it in
+// the push stack. The deep link `agents://threads/new` opens it too, and a
+// wide window shows the same page as `/`.
 const phoneNewThreadRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/threads/new",
+  validateSearch: validateAgentSearch,
   loader: newThreadLoader,
   pendingComponent: NewThreadPendingBody,
   errorComponent: ({ error }) => (
@@ -698,8 +720,9 @@ const phoneNewThreadRoute = createRoute({
     </div>
   ),
   component: function PhoneNewThreadRoute() {
+    const { agent } = phoneNewThreadRoute.useSearch()
     const data = phoneNewThreadRoute.useLoaderData()
-    return <NewThreadBody agent={undefined} data={data} />
+    return <NewThreadBody agent={agent} data={data} />
   },
 })
 // --- End of the phone home list block ---------------------------------------

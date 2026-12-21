@@ -44,7 +44,8 @@ export function useBack(): () => void {
   const canGoBack = useCanGoBack()
   return () => {
     if (canGoBack) router.history.back()
-    else void router.navigate({ to: "/" })
+    // In place of the screen, so the back of the browser does not return to it.
+    else void router.navigate({ to: "/", replace: true })
   }
 }
 

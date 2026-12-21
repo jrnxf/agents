@@ -18,6 +18,7 @@ import { useLive } from "@/app/live-runs"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
 import {
   newThreadPage,
+  newThreadTo,
   screens,
   settingsScreen,
   workspaceOf,
@@ -27,6 +28,7 @@ import { useRunnerView } from "@/components/runner-state"
 import { navRow } from "@/components/thin-sidebar"
 import { Kbd } from "@/components/ui/kbd"
 import { QuotaMeta } from "@/components/workspace/parts"
+import { useIsPhone } from "@/hooks/use-media-query"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { shell, readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
@@ -186,6 +188,8 @@ export function SectionSidebar({
   onNavigate?: () => void
   className?: string
 }) {
+  // The phone opens the new thread above its home list (issue 09).
+  const phone = useIsPhone()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const open = workspaceOf(pathname)
   const snapshot = useThreadListSnapshot()
@@ -235,7 +239,7 @@ export function SectionSidebar({
           </Kbd>
         </button>
         <Link
-          to={newThreadPage.to}
+          to={newThreadTo(phone)}
           search={agent === undefined ? {} : { agent }}
           state={{ startFocus: true }}
           onClick={onNavigate}
