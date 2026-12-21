@@ -475,6 +475,11 @@ export function taskList(steps: readonly StreamStep[]): OutlineTask[] {
       })
     } else if (step.toolName === "TaskUpdate") {
       const id = String(step.input?.taskId ?? "")
+      // Claude Code removes a task with the status "deleted".
+      if (step.input?.status === "deleted") {
+        tasks.delete(id)
+        continue
+      }
       const task = tasks.get(id)
       const status = taskStatus(step.input?.status)
       if (task !== undefined && status !== null) {

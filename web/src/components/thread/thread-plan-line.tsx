@@ -27,8 +27,17 @@ const stateLabel: Record<PlanItem["status"], string> = {
   pending: "Waiting",
 }
 
-/** The mark of the state of an item: a check, a turning ring, a ring. */
-function ItemMark({ status }: { status: PlanItem["status"] }) {
+/**
+ * The mark of the state of an item: a check, a turning ring, a ring. The
+ * ring of the item in progress turns only while the turn runs.
+ */
+function ItemMark({
+  status,
+  running,
+}: {
+  status: PlanItem["status"]
+  running: boolean
+}) {
   if (status === "completed") {
     return (
       <CircleCheckIcon
@@ -41,7 +50,12 @@ function ItemMark({ status }: { status: PlanItem["status"] }) {
     return (
       <span
         aria-hidden
-        className="size-3 animate-spin-slow justify-self-center rounded-full border border-dashed border-live motion-reduce:animate-none"
+        className={cn(
+          "size-3 justify-self-center rounded-full border border-dashed",
+          running
+            ? "animate-spin-slow border-live motion-reduce:animate-none"
+            : "border-muted-foreground/60",
+        )}
       />
     )
   }
@@ -53,39 +67,46 @@ function ItemMark({ status }: { status: PlanItem["status"] }) {
   )
 }
 
-function PlanRow({ item }: { item: PlanItem }) {
+// The turns rebuild on each tick of the clock, so a row takes plain values
+// and renders again only when its own item changes.
+const PlanRow = React.memo(function PlanRow({
+  subject,
+  status,
+  running,
+}: PlanItem & { running: boolean }) {
   return (
     <li
       data-slot="thread-plan-item"
-      data-status={item.status}
+      data-status={status}
       className="grid min-h-7 grid-cols-[20px_minmax(0,1fr)] items-center gap-2 px-2 py-1 text-ui leading-5"
     >
-      <ItemMark status={item.status} />
+      <ItemMark status={status} running={running} />
       <span
         className={cn(
           "min-w-0 wrap-break-word",
-          item.status === "completed" && "text-muted-foreground line-through",
-          item.status === "in_progress" && "font-medium text-foreground",
-          item.status === "pending" && "text-foreground/80",
+          status === "completed" && "text-muted-foreground line-through",
+          status === "in_progress" && "font-medium text-foreground",
+          status === "pending" && "text-foreground/80",
         )}
       >
-        <span className="sr-only">{stateLabel[item.status]}: </span>
-        {item.subject}
+        <span className="sr-only">{stateLabel[status]}: </span>
+        {subject}
       </span>
     </li>
   )
-}
+})
 
 /** The plan line slot of the thread view. */
 export function ThreadPlanLine() {
   const { turns } = useThreadView()
   const plan = React.useMemo(() => threadPlan(turns), [turns])
+  const running = turns.at(-1)?.running ?? false
   if (plan === null) return null
   const total = plan.items.length
   return (
     <div data-slot="thread-plan" className="shrink-0 px-4 md:px-5">
       <div className="mx-auto w-full max-w-[540px] pb-2">
-        <div className="rounded-md border bg-card">
+        <div className="rounded-lg border bg-card">
           <Collapsible className="flex flex-col">
             <CollapsibleTrigger
               data-slot="thread-plan-line"
@@ -134,7 +155,12 @@ export function ThreadPlanLine() {
               <ol className="flex max-h-[40vh] flex-col overflow-y-auto border-t px-1 py-1.5">
                 {plan.items.map((item, index) => (
                   // An item has no id of its own in a TodoWrite list.
-                  <PlanRow key={index} item={item} />
+                  <PlanRow
+                    key={index}
+                    subject={item.subject}
+                    status={item.status}
+                    running={running}
+                  />
                 ))}
               </ol>
             </CollapsibleContent>

@@ -75,19 +75,37 @@ export function agentPlan(steps: readonly StreamStep[]): AgentPlan | null {
 }
 
 /**
+ * The steps of the agent of the thread in a turn. The plan of a subagent is
+ * not the plan of the thread.
+ */
+function stepsOf(turn: ThreadTurn): StreamStep[] {
+  return turn.steps
+    .map(({ step }) => step)
+    .filter((step) => step.parentToolUseId === null)
+}
+
+/**
  * The plan that the plan line shows, from the turns of a thread. Null when
- * the thread has no plan, and when each item is done and the turn ended.
+ * the thread has no plan, and when each item is done and the turn that
+ * finished it ended.
  */
 export function threadPlan(turns: readonly ThreadTurn[]): AgentPlan | null {
-  // A plan of a subagent is not the plan of the agent of the thread.
-  const steps = turns.flatMap((turn) =>
-    turn.steps
-      .map(({ step }) => step)
-      .filter((step) => step.parentToolUseId === null),
-  )
-  const plan = agentPlan(steps)
+  const plan = agentPlan(turns.flatMap(stepsOf))
   if (plan === null) return null
-  const running = turns.at(-1)?.running ?? false
-  if (!running && plan.done === plan.items.length) return null
-  return plan
+  if (plan.done < plan.items.length) return plan
+  // A plan with each item done shows only in the turn that finished it,
+  // while that turn runs. A later turn with no plan call does not bring it
+  // back.
+  const last = turns.at(-1)
+  if (last === undefined || !last.running) return null
+  return stepsOf(last).some(isPlanCall) ? plan : null
+}
+
+function isPlanCall(step: StreamStep): boolean {
+  return (
+    step.kind === "tool" &&
+    !step.isError &&
+    step.toolName !== null &&
+    (step.toolName === "TodoWrite" || TASK_TOOLS.has(step.toolName))
+  )
 }

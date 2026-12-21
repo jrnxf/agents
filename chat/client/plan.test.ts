@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
 
-import { agentPlan } from "./plan"
+import { agentPlan, threadPlan } from "./plan"
 
 import type { StreamStep } from "./run-stream"
+import type { ThreadTurn } from "./thread-turns"
 
 function call(n: number, toolName: string, input: StreamStep["input"]) {
   return {
@@ -47,7 +48,7 @@ const todo = (content: string, status: string) => ({
 
 describe("agentPlan", () => {
   // The risk: a reader that keeps the first TodoWrite shows a stale plan.
-  test("the plan shows the first list after the agent changed it", () => {
+  test("the plan shows the last list after the agent changed it", () => {
     const plan = agentPlan([
       call(1, "TodoWrite", {
         todos: [
@@ -88,5 +89,48 @@ describe("agentPlan", () => {
     ])
     expect(plan?.done).toBe(1)
     expect(plan?.current?.subject).toBe("Test it")
+  })
+
+  test("a deleted task leaves the plan", () => {
+    const plan = agentPlan([
+      call(1, "TaskCreate", { subject: "Add the column" }),
+      call(2, "TaskCreate", { subject: "Drop the table" }),
+      call(3, "TaskUpdate", { taskId: "2", status: "deleted" }),
+    ])
+    expect(plan?.items.map((item) => item.subject)).toEqual(["Add the column"])
+  })
+})
+
+function turn(
+  id: string,
+  running: boolean,
+  steps: ReturnType<typeof call>[],
+): ThreadTurn {
+  return {
+    id,
+    messages: [],
+    calls: [],
+    steps: steps.map((step) => ({ step, verb: "", argument: "", ms: 0 })),
+    running,
+    workMs: 0,
+    fold: null,
+    liveStep: null,
+    answer: null,
+    lines: [],
+    answers: [],
+  }
+}
+
+describe("threadPlan", () => {
+  const done = call(1, "TodoWrite", { todos: [todo("Fix it", "completed")] })
+
+  // The risk: a finished plan comes back as soon as the owner sends the
+  // next message, and stays pinned for the whole of the new turn.
+  test("a finished plan does not come back in the next turn", () => {
+    expect(threadPlan([turn("t1", true, [done])])?.done).toBe(1)
+    expect(threadPlan([turn("t1", false, [done])])).toBeNull()
+    expect(
+      threadPlan([turn("t1", false, [done]), turn("t2", true, [])]),
+    ).toBeNull()
   })
 })
