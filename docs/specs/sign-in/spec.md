@@ -1,6 +1,6 @@
 # Spec: sign-in and pairing
 
-Status: approved. The owner decided the four choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. No issue files exist yet.
+Status: approved. The owner decided the four choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. 13 issue files are in `issues/`.
 Date: 2026-12-21.
 
 This is one of the eight specs of decision [0014](../../decisions/0014-thread-system-plan.md), item 1. The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -420,7 +420,7 @@ No product data or measure exists for these. Each has a recommendation.
 
 ## 8. Waves
 
-No issue files yet. They come next, from the picks of section 6.1. A sketch follows. No time is given: no measured base exists for one.
+The 13 issue files are in `issues/`, one pull request each. A wave starts when the issues it depends on have merged. No time is given: no measured base exists for one.
 
 | Wave | Parts |
 |---|---|

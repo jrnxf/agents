@@ -3,6 +3,8 @@
 // 5.2). The runner gives it to the summary of a thread that has no title,
 // and the header of a thread shows the same words.
 
+import { threadReferenceParts } from "./thread-reference"
+
 /** The longest derived title: the first line of a message may be this long. */
 export const TITLE_MAX = 120
 
@@ -25,5 +27,8 @@ export function firstLine(text: string): string {
           .trim(),
       )
       .find((l) => l !== "") ?? ""
-  return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line
+  const title = threadReferenceParts(line)
+    .map((part) => (typeof part === "string" ? part : part.title))
+    .join("")
+  return title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1)}…` : title
 }

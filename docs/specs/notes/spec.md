@@ -1,6 +1,6 @@
 # Spec: notes on any output
 
-Status: approved. The owner decided the five choices of section 7 on 2026-12-21. Section 6 holds the reversible choices of this spec. Nothing in it is built. No issue files exist yet.
+Status: approved. The owner decided the five choices of section 7 on 2026-12-21. Section 6 holds the reversible choices of this spec. Nothing in it is built. 8 issue files are in `issues/`.
 Date: 2026-12-21.
 
 This is the eighth of eight specs for threads that a person drives (decision [0014](../../decisions/0014-thread-system-plan.md), decision 1). It builds on [the thread protocol](../thread-protocol/spec.md), [the runner](../runner/spec.md), [the desktop shell](../desktop-shell/spec.md) and [the screens of a thread](../thread-screens/spec.md). Each of those specs names this spec as the owner of the shape of a note. The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -391,13 +391,13 @@ Claude Code desktop, the Codex app, Conductor and Warp take a note on a line of 
 
 ## 8. Waves
 
-The waves below follow the decisions of section 7. The issue files come next, in this order:
+The waves below follow the decisions of section 7. The 8 issue files are in `issues/`, one pull request each, in this order:
 
 | Wave | Issues |
 |---|---|
 | 1 | The note schema and the queue copy. The prompt text and the driver |
 | 2 | Text notes, the popover and the tray. Diff notes with old line numbers |
-| 3 | The page layer in the page frame, with the policy test first. The bubble and the click to the target |
+| 3 | The page frame boundary and its policy test first. Then the page layer, the Pick switch and the page anchor. The bubble and the click to the target |
 
 Wave 3 waits for the runner to serve attachments (runner issue 08), so a page can show at all.
 

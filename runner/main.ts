@@ -18,7 +18,12 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { z } from "zod"
 
-import { startRunner, type Runner, type RunnerOptions } from "./core/core"
+import {
+  startRunner,
+  UnknownProvider,
+  type Runner,
+  type RunnerOptions,
+} from "./core/core"
 import { isClaudeMode } from "./drivers/claude/choices"
 import { isClaudeData, makeClaudeDriver } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
@@ -164,14 +169,14 @@ async function makeDriver(
   tools: ToolServer,
 ): Promise<RunnerOptions["makeDriver"]> {
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
-  if (scriptFile !== undefined && scriptFile !== "") {
-    const script = readFakeScript(scriptFile)
-    return ({ sink }) =>
-      makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
-  }
-  const cli = await embeddedCli()
-  return ({ thread, sink, place, data, settings, records }) =>
-    makeClaudeDriver({
+  const script = scriptFile ? readFakeScript(scriptFile) : null
+  const cli = script === null ? await embeddedCli() : null
+  return ({ provider, thread, sink, place, data, settings, records }) => {
+    if (script !== null && (provider === "fake" || provider === "claude")) {
+      return makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
+    }
+    if (provider !== "claude") throw new UnknownProvider(provider)
+    return makeClaudeDriver({
       sink,
       cwd: place.folder ?? homedir(),
       records,
@@ -190,6 +195,7 @@ async function makeDriver(
       },
       ...(data !== null && isClaudeData(data) ? { data } : {}),
     })
+  }
 }
 
 /**

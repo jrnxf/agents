@@ -287,6 +287,7 @@ export function plusSheetHasRows(parts: {
 export function PlusSheet({
   open,
   onOpenChange,
+  provider = null,
   mode,
   model,
   onPick,
@@ -297,6 +298,7 @@ export function PlusSheet({
   onOpenChange: (open: boolean) => void
   /** The plus button, which takes the focus back. */
   opener: React.RefObject<HTMLElement | null>
+  provider?: PickView | null
   mode: PickView | null
   model: PickView | null
   onPick: (option: string, value: string) => void
@@ -343,6 +345,13 @@ export function PlusSheet({
             Add files
           </button>
         </div>
+      )}
+      {provider !== null && (
+        <PickGroup
+          pick={provider}
+          label="Provider"
+          onPick={pick(provider.option)}
+        />
       )}
       {mode !== null && (
         <PickGroup pick={mode} label="Mode" onPick={pick(mode.option)} />
