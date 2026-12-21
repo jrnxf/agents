@@ -20,7 +20,7 @@ The shell owns these screens. The thread screens own the mode pick inside a thre
 7. The repository page: the default mode, a setting of the shared core, stored by the app. `thread.create` requires a mode, so the app always sends one by name. "The default of the provider" sends the default mode of the provider. The list of modes of a driver is a gap. Until it exists, the pick reads the fixed provider list of the thread screens (its issue 02, in `chat/client`).
 8. Notifications: the two Mac switches of section 5.14, kept locally in the window. Their defaults are the owner's answer: "needs you" on, a turn end only in the background. The phone and mail switches reuse the setting of today.
 9. Approvals: "Ask before a push or a pull request", as today, with the line "For runs on the host."
-10. Shortcut: off, with a key picker. The window calls `setShortcut(key)` of the preload, and the main process registers the key with `globalShortcut`. The key shows the window on a new thread, through `onGo`. When the register call gives `false`, the line "This key is in use by another app." shows under the picker, and the setting stays off.
+10. Shortcut: off, with a key picker. The window calls `setShortcut(key)` of the preload, and the main process registers the key with `globalShortcut`. The key shows the window on a new thread, through `onGo`. The picker turns down a key of macOS or of most apps (⌘Space, ⌘Tab, ⇧⌘3 to 5, ⌘Q, ⌘C) and a key with one modifier, with a line that says why. When the register call gives `false`, the line "This key could not be set. Pick another." shows under the picker, and the old key stays. On macOS the call gives `false` only for a key that this app holds already: it gives `true` for a key of another app (Electron 45.7.0).
 
 ## Why
 
@@ -37,7 +37,7 @@ The runner spec gives the screens of the keep-awake, "resume a cut turn" and the
 - After the switch "Open the app at login" turns on, `app.getLoginItemSettings().openAtLogin` reads `true`. Record in the pull request the result from the unsigned package of issue 14, as issue 15 does for the install. When the app is not signed, the call "may silently fail" (spec section 2). If it fails, the switch waits on the signature (spec section 8).
 - A change of the theme to Dark changes the window and the menus of issue 11 at once.
 - A shortcut set to a key opens the window on a new thread from another app. Clearing it frees the key.
-- A shortcut set to a key that a test helper holds shows "This key is in use by another app." and stays off.
+- A shortcut set to a key that a test helper holds shows "This key could not be set. Pick another." and keeps the old key.
 - A screenshot of Settings at 1512 × 945 in light and in dark.
 - `bun preflight` passes.
 

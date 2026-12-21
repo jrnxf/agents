@@ -175,6 +175,8 @@ const app = Object.assign(new Emitter(), {
   setPath: () => undefined,
   exit: () => undefined,
   setActivationPolicy: () => undefined,
+  getLoginItemSettings: () => ({ openAtLogin: false }),
+  setLoginItemSettings: () => undefined,
   dock,
   commandLine: { hasSwitch: () => false, appendSwitch: () => undefined },
 })
@@ -227,6 +229,10 @@ const fake = {
     getAllDisplays: () => [
       { workArea: { x: 0, y: 0, width: 1512, height: 945 } },
     ],
+  },
+  globalShortcut: {
+    register: () => true,
+    unregister: () => undefined,
   },
   contextBridge: { exposeInMainWorld: () => undefined },
   ipcRenderer: { invoke: async () => undefined, on: () => undefined },

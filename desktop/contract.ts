@@ -81,9 +81,15 @@ export type ShellApi = {
   showRunnerLog(): Promise<void>
 
   // Issue 10.
-  getOpenAtLogin?(): Promise<boolean>
-  setOpenAtLogin?(on: boolean): Promise<void>
-  setShortcut?(key: string): Promise<{ ok: boolean }>
+  /** "Open the app at login", as the system reads it now. */
+  getOpenAtLogin(): Promise<boolean>
+  setOpenAtLogin(on: boolean): Promise<void>
+  /**
+   * The global shortcut: an Electron accelerator ("Alt+Command+Space"), or
+   * "" for off. It frees the key before. `ok` is false when the system
+   * refused the key: another app holds it, and the shortcut stays off.
+   */
+  setShortcut(key: string): Promise<{ ok: boolean }>
 
   // Issue 16.
   setShowIn?(where: "dock" | "menu-bar" | "both"): Promise<void>

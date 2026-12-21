@@ -127,7 +127,7 @@ function RepositoryRowsSkeleton() {
       {[0, 1].map((index) => (
         <div
           key={index}
-          className="flex items-center gap-4 px-3.5 py-3 not-first:border-t"
+          className="flex items-center gap-4 py-3 not-first:border-t"
         >
           <div className="flex min-w-0 grow flex-col gap-1">
             <div className="flex h-5 items-center gap-2">
@@ -151,14 +151,14 @@ export function RepositoryMarksSetting() {
   if (isPending) return <RepositoryRowsSkeleton />
   if (isError) {
     return (
-      <p className="px-3.5 py-3 text-xs text-muted-foreground">
+      <p className="py-3 text-xs text-muted-foreground">
         The repositories did not load. Reload the page to try again.
       </p>
     )
   }
   if (data.length === 0) {
     return (
-      <p className="px-3.5 py-3 text-xs text-muted-foreground">
+      <p className="py-3 text-xs text-muted-foreground">
         No thread names a repository yet.
       </p>
     )

@@ -2,6 +2,7 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
 import "./index.css"
+import { startShortcut } from "./lib/global-shortcut"
 import { shell } from "./lib/shell"
 import { AppRouter, router } from "./router"
 
@@ -23,6 +24,9 @@ if (shell) {
   void import("./lib/shell-alerts").then(({ startShellAlerts }) =>
     startShellAlerts(api, router),
   )
+  // The global shortcut that the owner set in Settings (issue 10). The
+  // Settings screen imports the module too, so it comes with the page.
+  startShortcut(api)
 }
 
 // The first paint waits for the loader of the page, so a load whose data

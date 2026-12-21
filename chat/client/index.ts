@@ -55,3 +55,7 @@ export * from "./delivery"
 // The phone thread screen (thread screens issue 10): the draft of each
 // thread.
 export * from "./drafts"
+
+// The settings screens (desktop shell issue 10): the `RunnerSettings` port,
+// its fake, and the port of today's runner, which has no settings path.
+export * from "./runner-settings"
