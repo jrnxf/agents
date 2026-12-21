@@ -73,6 +73,12 @@ export type SinkCall =
   | { kind: "question"; turn: string; request: QuestionAsk }
   | { kind: "saved"; data: DriverData }
   | { kind: "process"; turn: string; pid: number }
+  | {
+      kind: "exited"
+      turn: string
+      pid: number
+      end: { at: number; gone: boolean }
+    }
 
 /**
  * A sink that keeps each call. It approves each approval, or with `answer`
@@ -111,6 +117,7 @@ export function recordingSink(
     },
     saved: (data) => calls.push({ kind: "saved", data }),
     process: (turn, pid) => calls.push({ kind: "process", turn, pid }),
+    exited: (turn, pid, end) => calls.push({ kind: "exited", turn, pid, end }),
   }
   return {
     sink,

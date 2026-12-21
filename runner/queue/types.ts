@@ -132,6 +132,13 @@ export type DriverSink = {
    * queue records the turn as the one that runs.
    */
   process(turn: string, pid: number): void
+  /**
+   * The agent process with the group id `pid` exited at `at` (ms), and the
+   * driver then ended what it left in its group. `gone` is true when no
+   * process of the group still ran at the end, so the group cannot exist
+   * any more.
+   */
+  exited(turn: string, pid: number, end: { at: number; gone: boolean }): void
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */
