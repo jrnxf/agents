@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { createCommand } from "./new-thread"
+import { createCommand, createOrRetry, type NewThreadDraft } from "./new-thread"
 import { CLAUDE_PROVIDER } from "./providers"
 import { DEFAULT_SETTINGS, repositoryMode } from "./settings"
 
@@ -9,11 +9,11 @@ import { DEFAULT_SETTINGS, repositoryMode } from "./settings"
 // the provider.
 test("a new thread with no repository mode sends no mode", () => {
   const ids = ["command", "thread", "draft"].values()
-  const mode = repositoryMode(DEFAULT_SETTINGS, "jrnxf/app", CLAUDE_PROVIDER)
+  const mode = repositoryMode(DEFAULT_SETTINGS, "example/app", CLAUDE_PROVIDER)
   const command = createCommand(
     {
       runner: "runner-01",
-      place: { folder: "/home/user/code/app", repository: "jrnxf/app" },
+      place: { folder: "/home/user/code/app", repository: "example/app" },
       model: "claude-sonnet-5-5",
       mode,
       text: "  Fix the start list\n",
@@ -26,10 +26,40 @@ test("a new thread with no repository mode sends no mode", () => {
     id: "command",
     thread: "thread",
     runner: "runner-01",
-    place: { folder: "/home/user/code/app", repository: "jrnxf/app" },
+    place: { folder: "/home/user/code/app", repository: "example/app" },
     provider: "claude",
     model: "claude-sonnet-5-5",
     permissionMode: CLAUDE_PROVIDER.defaultMode,
     message: { id: "draft", text: "Fix the start list" },
   })
+})
+
+// The risk: a send that failed may have reached the runner, so a second
+// Send with new ids starts a second thread. The same draft sends the same
+// command again, which the runner answers with its kept receipt.
+test("a Send after a failed send starts no second thread", () => {
+  let n = 0
+  const makeId = () => `id-${++n}`
+  const draft: NewThreadDraft = {
+    runner: "runner-01",
+    place: { folder: "/home/user/code/app", repository: "example/app" },
+    model: "claude-sonnet-5-5",
+    mode: null,
+    text: "Fix the start list",
+  }
+  const failed = createOrRetry(null, draft, makeId)
+  expect(
+    createOrRetry(failed, { ...draft, text: " Fix the start list\n" }, makeId),
+  ).toBe(failed)
+  // A changed draft is a new thread.
+  for (const changed of [
+    { ...draft, text: "Fix the end list" },
+    { ...draft, place: { folder: "/home/user/code/web" } },
+    { ...draft, model: "claude-opus-5-5" },
+    { ...draft, mode: "plan" },
+  ]) {
+    const next = createOrRetry(failed, changed, makeId)
+    expect(next.id).not.toBe(failed.id)
+    expect(next.thread).not.toBe(failed.thread)
+  }
 })

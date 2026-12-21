@@ -81,6 +81,8 @@ function parse(text: string | null): AppSettings {
  */
 export function storedSettings(storage: StoragePort): SettingsPort {
   const listeners = new Set<() => void>()
+  // The settings of a write that the store refused. Null: the store holds
+  // the last write.
   let session: AppSettings | null = null
   // The last read, so the same text gives the same object (a React store
   // must give a stable snapshot).
@@ -93,16 +95,18 @@ export function storedSettings(storage: StoragePort): SettingsPort {
       } catch {
         return session ?? DEFAULT_SETTINGS
       }
-      if (text === null && session !== null) return session
+      // A refused write: the store holds an older text, or none.
+      if (session !== null) return session
       if (last?.text !== text) last = { text, settings: parse(text) }
       return last.settings
     },
     write(settings) {
-      session = settings
       try {
         storage.set(SETTINGS_KEY, JSON.stringify(settings))
+        session = null
       } catch {
         // A private window or a full store: the settings stay in memory.
+        session = settings
       }
       for (const listener of listeners) listener()
     },

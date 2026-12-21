@@ -144,3 +144,33 @@ export function createCommand(
     message: { id: makeId(), text: draft.text.trim() },
   }
 }
+
+/** True when a kept `thread.create` holds the same draft. */
+function sameDraft(kept: ThreadCreate, draft: NewThreadDraft): boolean {
+  const provider = providerOf(draft.model)
+  return (
+    kept.runner === draft.runner &&
+    kept.place.folder === draft.place.folder &&
+    kept.place.repository === draft.place.repository &&
+    kept.model === draft.model &&
+    kept.permissionMode === (draft.mode ?? provider.defaultMode) &&
+    kept.message.text === draft.text.trim()
+  )
+}
+
+/**
+ * The `thread.create` of a Send. A send that failed may have reached the
+ * runner, so while the draft stays the same, the next Send sends the kept
+ * command again, with its ids: the runner answers a command id it knows
+ * with its kept receipt, and starts no second thread. A changed draft makes
+ * a new command.
+ */
+export function createOrRetry(
+  kept: ThreadCreate | null,
+  draft: NewThreadDraft,
+  makeId: MakeId = uuid,
+): ThreadCreate {
+  return kept !== null && sameDraft(kept, draft)
+    ? kept
+    : createCommand(draft, makeId)
+}

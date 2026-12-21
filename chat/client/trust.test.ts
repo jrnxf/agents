@@ -15,4 +15,7 @@ test("a thread starts in a folder the owner never trusted", () => {
   // A sibling with the same start of its name is not inside.
   expect(marks.needsTrust("/home/user/codex")).toBe(true)
   expect(marks.needsTrust("/home/user")).toBe(true)
+  // A `..` that leaves the trusted folder is not inside it.
+  expect(marks.needsTrust("/home/user/code/../secrets")).toBe(true)
+  expect(marks.needsTrust("/home/user/code/app/../web")).toBe(false)
 })

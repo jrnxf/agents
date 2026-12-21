@@ -16,6 +16,7 @@ import {
   ComboboxItem,
   ComboboxList,
   ComboboxPopup,
+  ComboboxPrimitive,
   ComboboxSearch,
   ComboboxTrigger,
 } from "@/components/ui/combobox"
@@ -40,7 +41,12 @@ function Chevron() {
 /** An item of the menu: a folder, or "Choose a folder". */
 type MenuItem = RepositoryItem & { choose?: true }
 
+/** A group of the menu. */
+type MenuGroup = { value: "folders" | "choose"; items: MenuItem[] }
+
 const CHOOSE: MenuItem = { folder: "", label: "Choose a folder", choose: true }
+
+const CHOOSE_GROUP: MenuGroup = { value: "choose", items: [CHOOSE] }
 
 /** The search matches the label and the folder. "Choose a folder" stays. */
 function matches(item: MenuItem, query: string): boolean {
@@ -66,13 +72,18 @@ export function RepositoryChip({
   /** Opens the folder dialog. Null: the window has no dialog. */
   onChoose: (() => void) | null
 }) {
-  const all = React.useMemo<MenuItem[]>(
-    () => (onChoose === null ? [...items] : [...items, CHOOSE]),
+  // The folders, then "Choose a folder" in a group of its own: a listbox
+  // holds options and groups only, so no separator.
+  const groups = React.useMemo<MenuGroup[]>(
+    () => [
+      { value: "folders", items: [...items] },
+      ...(onChoose === null ? [] : [CHOOSE_GROUP]),
+    ],
     [items, onChoose],
   )
   return (
     <Combobox<MenuItem>
-      items={all}
+      items={groups}
       value={value}
       onValueChange={(item) => {
         if (item === null) return
@@ -112,32 +123,46 @@ export function RepositoryChip({
         />
         <ComboboxEmpty>No folder has this name.</ComboboxEmpty>
         <ComboboxList>
-          {(item: MenuItem) =>
-            item.choose === true ? (
-              <React.Fragment key="choose">
-                {items.length > 0 && (
-                  <div role="separator" className="-mx-1 my-1 h-px bg-border" />
-                )}
-                <ComboboxItem value={item} data-slot="new-thread-choose-folder">
-                  <FolderOpenIcon
-                    aria-hidden
-                    className="size-4 text-muted-foreground"
-                  />
-                  Choose a folder
-                </ComboboxItem>
-              </React.Fragment>
-            ) : (
-              <ComboboxItem key={item.folder} value={item} title={item.folder}>
-                <RepoMark name={item.label} />
-                <span className="flex min-w-0 flex-col">
-                  <span className="truncate">{item.label}</span>
-                  <span className="truncate font-mono text-xs text-muted-foreground">
-                    {item.folder}
-                  </span>
-                </span>
-              </ComboboxItem>
-            )
-          }
+          {(group: MenuGroup) => (
+            <ComboboxPrimitive.Group
+              key={group.value}
+              items={group.items}
+              aria-label={group.value === "choose" ? "Other folder" : "Folders"}
+              className="not-first:-mx-1 not-first:mt-1 not-first:border-t not-first:px-1 not-first:pt-1"
+            >
+              <ComboboxPrimitive.Collection>
+                {(item: MenuItem) =>
+                  item.choose === true ? (
+                    <ComboboxItem
+                      key="choose"
+                      value={item}
+                      data-slot="new-thread-choose-folder"
+                    >
+                      <FolderOpenIcon
+                        aria-hidden
+                        className="size-4 text-muted-foreground"
+                      />
+                      Choose a folder
+                    </ComboboxItem>
+                  ) : (
+                    <ComboboxItem
+                      key={item.folder}
+                      value={item}
+                      title={item.folder}
+                    >
+                      <RepoMark name={item.label} />
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate">{item.label}</span>
+                        <span className="truncate font-mono text-xs text-muted-foreground">
+                          {item.folder}
+                        </span>
+                      </span>
+                    </ComboboxItem>
+                  )
+                }
+              </ComboboxPrimitive.Collection>
+            </ComboboxPrimitive.Group>
+          )}
         </ComboboxList>
       </ComboboxPopup>
     </Combobox>

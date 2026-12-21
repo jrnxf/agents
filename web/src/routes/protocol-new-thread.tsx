@@ -5,7 +5,6 @@
 // trusted, and opens the new thread with its first message as pending.
 import {
   DEFAULT_MODEL,
-  createCommand,
   folderItem,
   newThreadModelPick,
   newThreadModePick,
@@ -14,12 +13,14 @@ import {
   providerOf,
   repositoryItems,
   repositoryMode,
+  createOrRetry,
   type RepositoryItem,
   type RunsOn,
   type SettingsPort,
+  type ThreadCreate,
   type TrustMarks,
 } from "@jrnxf/agents/chat/client"
-import { useSuspenseQuery } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { ShieldIcon, SquarePenIcon } from "lucide-react"
 import * as React from "react"
@@ -39,6 +40,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
 
 import type { ChooseFolder } from "@/api/new-thread-ports"
 import type { ProtocolClient } from "@/api/protocol-client"
@@ -52,25 +55,112 @@ const HOST_SPEAKS = false
 // oxlint-disable-next-line shadcn/no-arbitrary-values -- 15px, the prompt of the round 12 mock, between two steps of the scale
 const promptClass = "text-[15px] font-semibold text-foreground"
 
+const composerColumn =
+  "mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5"
+
+/** "What should the agent do?", in the middle of the page. */
+function NewThreadPrompt() {
+  return (
+    <div className="flex flex-1 items-center justify-center px-6">
+      <div className="flex flex-col items-center gap-1.5 text-center text-ui text-muted-foreground">
+        <SquarePenIcon aria-hidden className="size-5.5" />
+        <h2 className={promptClass}>What should the agent do?</h2>
+        <p>Pick a repository and where it runs, under the field.</p>
+      </div>
+    </div>
+  )
+}
+
+/** The chips, the mode and model picks, and Send, as bars. */
+const CHIP_BARS = [
+  "w-24 rounded-md",
+  "w-20 rounded-md",
+  "ml-auto w-16 rounded-md",
+  "w-20 rounded-md",
+  "w-7 rounded-full",
+]
+
+/**
+ * The page while the runner loads: the prompt as it will show, and the box
+ * of the composer at its size, with the chips and the picks as bars.
+ */
+export function ProtocolNewThreadSkeleton() {
+  return (
+    <div
+      data-screen="new-thread"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader title="New thread" />
+      <div className="flex min-h-0 flex-1 flex-col">
+        <NewThreadPrompt />
+        <div className={composerColumn}>
+          <div className="flex h-27.75 flex-col justify-between rounded-lg border bg-card p-2.5">
+            <span className="flex h-5 items-center px-1">
+              <Skeleton className="h-3 w-32" />
+            </span>
+            <div className="flex items-center gap-2">
+              {CHIP_BARS.map((bar) => (
+                <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
+                  <Skeleton className="size-full" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** The text of a refusal or a failed request. */
 function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : "The thread did not start."
 }
+
+/** The error line while the runner does not answer. */
+const RUNNER_DOWN = "The runner did not answer. Send works when it answers."
+
+/** While a read fails, it asks the runner again each 5s. */
+function retryDown(query: { state: { status: string } }): number | false {
+  return query.state.status === "error" ? 5000 : false
+}
+
+/** No thread yet: the list of a runner that did not answer. */
+const NO_SUMMARIES: never[] = []
 
 export function ProtocolNewThreadPage({
   client,
   settings,
   trust,
   chooseFolder,
+  down,
 }: {
   client: ProtocolClient
   settings: SettingsPort
   trust: TrustMarks
   /** The folder dialog. Null: the window has none. */
   chooseFolder: ChooseFolder | null
+  /** True when the runner did not answer the loader. */
+  down: boolean
 }) {
-  const { data: info } = useSuspenseQuery(protocolInfoQuery)
-  const { data: summaries } = useSuspenseQuery(protocolThreadsQuery)
+  // The loader filled both, unless the runner was down. Then the page shows
+  // with no folder and the reason, and fills when a refetch answers.
+  const infoQuery = useQuery({
+    ...protocolInfoQuery,
+    refetchInterval: retryDown,
+  })
+  const threadsQuery = useQuery({
+    ...protocolThreadsQuery,
+    refetchInterval: retryDown,
+  })
+  const info = infoQuery.data ?? null
+  const summaries = threadsQuery.data ?? NO_SUMMARIES
+  const failed = down || infoQuery.error !== null || threadsQuery.error !== null
+  const unreachable =
+    failed && (info === null || threadsQuery.data === undefined)
+      ? RUNNER_DOWN
+      : null
   const navigate = useNavigate()
   const saved = React.useSyncExternalStore(settings.subscribe, settings.read)
 
@@ -80,18 +170,21 @@ export function ProtocolNewThreadPage({
     setTextState(next)
   }
   const listed = React.useMemo(() => repositoryItems(summaries), [summaries])
-  // A folder that the dialog gave shows in the chip before a thread has it.
-  const [picked, setPicked] = React.useState<RepositoryItem | null>(null)
+  // The folder of the chip: the folder used last when the page opens, then
+  // the pick of the owner. A refetch that reorders the list does not move
+  // it. A folder that the dialog gave shows before a thread has it.
+  const [picked, setPicked] = React.useState<RepositoryItem | null>(
+    () => listed[0] ?? null,
+  )
+  if (picked === null && listed[0] !== undefined) setPicked(listed[0])
   const items =
     picked === null || listed.some((i) => i.folder === picked.folder)
       ? listed
       : [picked, ...listed]
   const item =
-    (picked === null
+    picked === null
       ? null
-      : (listed.find((i) => i.folder === picked.folder) ?? picked)) ??
-    listed[0] ??
-    null
+      : (listed.find((i) => i.folder === picked.folder) ?? picked)
   const [model, setModel] = React.useState(DEFAULT_MODEL)
   const provider = providerOf(model)
   const [pickedMode, setPickedMode] = React.useState<string | null>(null)
@@ -106,6 +199,9 @@ export function ProtocolNewThreadPage({
   const [sending, setSending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const field = React.useRef<HTMLTextAreaElement>(null)
+  // The `thread.create` of a send that failed: it may have reached the
+  // runner, so a Send of the same draft sends it again.
+  const kept = React.useRef<ThreadCreate | null>(null)
 
   const runner = info?.id ?? null
   const empty = text.trim() === ""
@@ -113,7 +209,9 @@ export function ProtocolNewThreadPage({
 
   async function start() {
     if (item === null || runner === null || empty) return
-    const command = createCommand({
+    // TODO(desktop shell issue 10): send the place chip with the command.
+    // Each thread runs on this Mac until a host runner speaks the protocol.
+    const command = createOrRetry(kept.current, {
       runner,
       place: placeOf(item),
       model,
@@ -124,11 +222,15 @@ export function ProtocolNewThreadPage({
     setError(null)
     try {
       const receipt = await client.command(command)
+      // A refusal is an answer: the runner made no thread, and keeps the
+      // refusal for this id, so the next Send makes a new command.
+      kept.current = null
       if (receipt.state === "refused") {
         setError(receipt.reason.message)
         return
       }
     } catch (failure) {
+      kept.current = command
       setError(reasonOf(failure))
       return
     } finally {
@@ -172,6 +274,7 @@ export function ProtocolNewThreadPage({
     if (folder !== null) {
       setPicked(folderItem(folder))
       setPickedPlace(null)
+      setPickedMode(null)
     }
     field.current?.focus()
   }
@@ -183,17 +286,8 @@ export function ProtocolNewThreadPage({
     <div data-screen="new-thread" className="flex h-full min-h-0 flex-col">
       <PageHeader title="New thread" />
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex flex-1 items-center justify-center px-6">
-          <div className="flex flex-col items-center gap-1.5 text-center text-ui text-muted-foreground">
-            <SquarePenIcon aria-hidden className="size-5.5" />
-            <h2 className={promptClass}>What should the agent do?</h2>
-            <p>Pick a repository and where it runs, under the field.</p>
-          </div>
-        </div>
-        <div
-          data-slot="new-thread-composer"
-          className="mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5"
-        >
+        <NewThreadPrompt />
+        <div data-slot="new-thread-composer" className={composerColumn}>
           <ComposerShell
             value={text}
             onChange={(event) => setText(event.target.value)}
@@ -216,6 +310,7 @@ export function ProtocolNewThreadPage({
                   onPick={(next) => {
                     setPicked(next)
                     setPickedPlace(null)
+                    setPickedMode(null)
                   }}
                   onChoose={chooseFolder === null ? null : () => void choose()}
                 />
@@ -237,7 +332,7 @@ export function ProtocolNewThreadPage({
                 <Pick pick={modelPick} label="Model" onPick={setModel} />
               </>
             }
-            error={error}
+            error={error ?? unreachable}
           />
         </div>
       </div>

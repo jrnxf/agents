@@ -13,10 +13,26 @@ export const TRUST_KEY = "agents.trusted-folders.v1"
 
 const trustedSchema = z.array(z.string())
 
-/** A folder path with no trailing separator, except the root. */
+/**
+ * A folder path with its `.` and `..` parts resolved, no double and no
+ * trailing separator, except the root. A `..` above the root stays at the
+ * root.
+ */
 function normalized(folder: string): string {
-  const trimmed = folder.trim().replace(/\/+$/, "")
-  return trimmed === "" && folder.trim().startsWith("/") ? "/" : trimmed
+  const trimmed = folder.trim()
+  if (trimmed === "") return ""
+  const absolute = trimmed.startsWith("/")
+  const parts: string[] = []
+  for (const part of trimmed.split("/")) {
+    if (part === "" || part === ".") continue
+    if (part === ".." && parts.length > 0 && parts.at(-1) !== "..") {
+      parts.pop()
+    } else if (part !== ".." || !absolute) {
+      parts.push(part)
+    }
+  }
+  const path = parts.join("/")
+  return absolute ? `/${path}` : path
 }
 
 /** True when `folder` is `parent`, or a folder inside it. */

@@ -15,6 +15,7 @@ import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
 import { chipAgents } from "@/api/new-thread-view"
 import {
+  hasProtocolSource,
   isProtocolThread,
   protocolClient,
   protocolInfoQuery,
@@ -67,7 +68,10 @@ import { KnownIssuesScreen } from "@/routes/known-issues"
 import { MachineScreen } from "@/routes/machine"
 import { NewThreadScreen } from "@/routes/new-thread"
 import { OverviewScreen } from "@/routes/overview"
-import { ProtocolNewThreadPage } from "@/routes/protocol-new-thread"
+import {
+  ProtocolNewThreadPage,
+  ProtocolNewThreadSkeleton,
+} from "@/routes/protocol-new-thread"
 import { ProtocolThreadPage, ThreadPending } from "@/routes/protocol-thread"
 import { RepositoryProfileScreen } from "@/routes/repository-profile"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
@@ -106,16 +110,22 @@ const newThreadRoute = createRoute({
   },
   // A window with a thread source (the shell, or the fake source of a dev
   // build) opens the new thread of that source (thread screens issue 06).
+  // That page starts a thread, not a run of an agent, so it reads no
+  // `?agent=`: the agent form stays for the browser app on the host. A
+  // runner that does not answer still shows the page, with an error line.
   // Else the chips under the composer show the next scheduled run, and the
   // one that ran last comes first. Both load here, so the chips do not move.
   loader: async () => {
     const client = await protocolClient()
     if (client !== null) {
-      await Promise.all([
+      const down = await Promise.all([
         queryClient.ensureQueryData(protocolInfoQuery),
         queryClient.fetchQuery(protocolThreadsQuery),
-      ])
-      return { client }
+      ]).then(
+        () => false,
+        () => true,
+      )
+      return { client, down }
     }
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
@@ -126,9 +136,10 @@ const newThreadRoute = createRoute({
         queryClient.prefetchQuery(recentQuery(agent.id)),
       ),
     )
-    return { client: null }
+    return { client: null, down: false }
   },
-  pendingComponent: NewThreadSkeleton,
+  pendingComponent: () =>
+    hasProtocolSource() ? <ProtocolNewThreadSkeleton /> : <NewThreadSkeleton />,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="New thread" />
@@ -141,7 +152,7 @@ const newThreadRoute = createRoute({
   ),
   component: function NewThreadRoute() {
     const { agent } = newThreadRoute.useSearch()
-    const { client } = newThreadRoute.useLoaderData()
+    const { client, down } = newThreadRoute.useLoaderData()
     if (client !== null) {
       return (
         <ProtocolNewThreadPage
@@ -149,6 +160,7 @@ const newThreadRoute = createRoute({
           settings={appSettings}
           trust={appTrust}
           chooseFolder={appChooseFolder}
+          down={down}
         />
       )
     }
