@@ -249,6 +249,8 @@ export const threadSummarySchema = z.looseObject({
   model: z.string(),
   /** The id of the parent thread, for a child thread. */
   parent: z.uuid().optional(),
+  /** The active turn to name in `turn.cancel`. Absent when idle. */
+  turn: z.string().optional(),
   /** The `at` of the first entry of the log, or null for a log with no entry. */
   firstAt: z.number().nullable(),
   /** The `at` of the last entry of the log, or null for a log with no entry. */

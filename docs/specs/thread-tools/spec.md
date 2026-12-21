@@ -255,7 +255,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 ### 5.7 Children in the sidebar and the panel
 
 - **The sidebar.** A child shows folded under its parent row in the left thread list. Tree lines join them: one vertical line from the parent down the left edge of its children, and an elbow from that line to each child row. The child count with the fork icon on the parent row opens and closes the fold. The fold is open by default, and the app keeps its state for each parent on this Mac (section 6, item 10). A child whose parent is not in the list shows at the top level. A child that needs the owner also shows in "Needs you", as each thread does.
-- **The panel.** The thread panel at the top right of a thread lists its children, as it does today, each with its live state mark, its time, "Open" and "Stop". "Stop" sends `turn.cancel` to the child.
+- **The panel.** The thread panel at the top right of a thread lists its children, as it does today, each with its live state mark, its time, "Open" and "Stop". "Stop" sends `turn.cancel` to the child with the active `turn` from its summary. A late click cannot stop the next turn. Without a turn id the panel cannot send Stop.
 - The order of children is their start time, oldest first, in both places.
 
 ### 5.8 The messages of an agent
