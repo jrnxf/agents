@@ -113,7 +113,15 @@ test("the renderer can reach Node", async () => {
   expect(reach).toEqual({
     require: "undefined",
     process: "undefined",
-    shell: ["chooseFolder", "openExternal", "setTheme", "version"],
+    shell: [
+      "chooseFolder",
+      "notify",
+      "onGo",
+      "openExternal",
+      "setNeedsYou",
+      "setTheme",
+      "version",
+    ],
   })
 })
 
