@@ -481,6 +481,33 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     // the middle of a replay would skip a thread that was gone before it.
     let cursor: string | null = null
     let delay = FIRST_RETRY_MS
+    /** The count of info reads asked for: an older answer is dropped. */
+    let infoAsked = 0
+    /** A read of the info found a version problem: stop following. */
+    let refused = false
+    /** Reads the info again while the stream goes on. */
+    const refreshInfo = () => {
+      const ask = (infoAsked += 1)
+      void readInfo(fetch, base, signal).then(
+        (info) => {
+          if (signal.aborted || ask !== infoAsked) return
+          const problem = versionProblem(info)
+          if (problem !== null) {
+            refused = true
+            setState(key, {
+              info,
+              connection: "refused",
+              problem,
+              update: versionUpdate(info),
+            })
+          } else {
+            setState(key, { info })
+          }
+          changed()
+        },
+        () => undefined,
+      )
+    }
     while (!signal.aborted) {
       try {
         if (cursor === null) {
@@ -542,14 +569,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
               break
             case "info":
               // The stream goes on while the info is read again.
-              void readInfo(fetch, base, signal).then(
-                (info) => {
-                  if (signal.aborted) return
-                  setState(key, { info })
-                  changed()
-                },
-                () => undefined,
-              )
+              refreshInfo()
               break
             case "live":
               if (replay !== null) {
@@ -559,6 +579,10 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
               }
               catchUp = false
               delay = FIRST_RETRY_MS
+              // The runner sends an `info` frame to open streams only. A
+              // change while this stream was down reaches no reader, so each
+              // connect reads the info again.
+              refreshInfo()
               setState(key, {
                 connection: "open",
                 loaded: true,
@@ -568,6 +592,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
               })
               break
           }
+          if (refused) return
           // The replay before `live` paints once, at its end.
           if (replay === null) changed()
         }
@@ -591,6 +616,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         setState(key, { problem: messageOf(error) })
         down(error instanceof SourceError ? error.reason : null)
       }
+      if (refused) return
       setState(key, { connection: "retrying" })
       changed()
       await sleep(delay, signal)
