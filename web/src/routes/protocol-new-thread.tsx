@@ -9,6 +9,7 @@ import {
   folderItem,
   newThreadModelPick,
   newThreadModePick,
+  lastModel,
   placeDefault,
   placeOf,
   newThreadProviderPick,
@@ -20,6 +21,7 @@ import {
   type SettingsPort,
   type ThreadCreate,
   type TrustMarks,
+  withLastModel,
 } from "@jrnxf/agents/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -274,8 +276,16 @@ export function ProtocolNewThreadPage({
   const providerPick = provider
     ? newThreadProviderPick(providers, provider)
     : null
+  // The pick of this page, else the last pick of the owner, while the
+  // provider lists it, else the default model of the provider.
+  const chosenModel = provider ? (model ?? lastModel(saved, provider)) : null
   const modePick = provider ? newThreadModePick(provider, mode) : null
-  const modelPick = provider ? newThreadModelPick(provider, model) : null
+  const modelPick = provider ? newThreadModelPick(provider, chosenModel) : null
+  function pickModel(next: string) {
+    setModel(next)
+    if (provider)
+      settings.write(withLastModel(settings.read(), provider.id, next))
+  }
   const reason =
     provider?.ready === false
       ? (provider.reason ?? "This provider is not ready.")
@@ -309,7 +319,7 @@ export function ProtocolNewThreadPage({
       runner,
       place: placeOf(item),
       provider,
-      model: model ?? provider.defaultModel,
+      model: chosenModel ?? provider.defaultModel,
       mode,
       text,
     })
@@ -481,7 +491,7 @@ export function ProtocolNewThreadPage({
             onPick={(option, value) => {
               if (option === providerPick?.option) pickProvider(value)
               else if (option === modePick?.option) setPickedMode(value)
-              else setModel(value)
+              else pickModel(value)
             }}
             addFiles={null}
             opener={plusButton}
@@ -540,7 +550,7 @@ export function ProtocolNewThreadPage({
                     icon={<ShieldIcon className="size-3.5" />}
                     onPick={setPickedMode}
                   />
-                  <Pick pick={modelPick} label="Model" onPick={setModel} />
+                  <Pick pick={modelPick} label="Model" onPick={pickModel} />
                 </>
               )
             }

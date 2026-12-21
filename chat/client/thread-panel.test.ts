@@ -9,6 +9,7 @@ import {
   contextUse,
   fixBox,
   pullRequestPanel,
+  stepsText,
   threadSpent,
 } from "./thread-panel"
 
@@ -216,4 +217,11 @@ describe("Stop of a child row", () => {
     // An idle child has nothing to stop, even with a turn left in its row.
     expect(childStopTurn({ state: "idle", turn: "turn-1" })).toBeNull()
   })
+})
+
+// A text reply has no step, and "0 steps" reads as a fault.
+test("a count of no step shows no text", () => {
+  expect(stepsText(0)).toBeNull()
+  expect(stepsText(1)).toBe("1 step")
+  expect(stepsText(9)).toBe("9 steps")
 })

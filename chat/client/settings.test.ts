@@ -3,9 +3,11 @@ import { expect, test } from "bun:test"
 import { createCommand } from "./new-thread"
 import { CLAUDE_PROVIDER } from "./providers"
 import {
+  lastModel,
   placeDefault,
   repositoryMode,
   storedSettings,
+  withLastModel,
   withRepositorySettings,
 } from "./settings"
 import { memoryStorage } from "./threads"
@@ -51,4 +53,17 @@ test("a repository set to Host keeps it across a mode write and a reload", () =>
     mode: undefined,
   })
   expect(cleared.repositories).toEqual({})
+})
+
+// A new thread starts on the model that the owner picked last, and a model
+// that the provider no longer lists must not reach `thread.create`.
+test("the last model comes back after a reload, and a model that is gone falls back to Default", () => {
+  const storage = memoryStorage()
+  const page = storedSettings(storage)
+  page.write(withLastModel(page.read(), "claude", "claude-haiku-5-5"))
+
+  const reloaded = storedSettings(storage).read()
+  expect(lastModel(reloaded, CLAUDE_PROVIDER)).toBe("claude-haiku-5-5")
+  expect(lastModel(reloaded, { ...CLAUDE_PROVIDER, models: [] })).toBeNull()
+  expect(lastModel(reloaded, { ...CLAUDE_PROVIDER, id: "other" })).toBeNull()
 })

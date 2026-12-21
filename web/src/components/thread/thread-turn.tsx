@@ -10,6 +10,7 @@ import {
   formatDuration,
   formatLiveDuration,
   formatStepDuration,
+  stepsText,
   type ChildStep,
   type NoticeFrom,
   type ThreadLine,
@@ -155,6 +156,7 @@ function Fold({
   fold: NonNullable<ThreadTurn["fold"]>
   steps: readonly ThreadStep[]
 }) {
+  const count = stepsText(fold.steps)
   return (
     <Collapsible className="flex flex-col">
       <CollapsibleTrigger
@@ -183,10 +185,15 @@ function Fold({
             </span>
           )}
         </span>
-        <span aria-hidden className="size-[3px] rounded-full bg-current/50" />
-        <span>
-          {fold.steps} {fold.steps === 1 ? "step" : "steps"}
-        </span>
+        {count !== null && (
+          <>
+            <span
+              aria-hidden
+              className="size-[3px] rounded-full bg-current/50"
+            />
+            <span>{count}</span>
+          </>
+        )}
         {fold.children > 0 && (
           <>
             <span
