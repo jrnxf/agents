@@ -1,5 +1,7 @@
 # The spend cap of a run
 
+Status: built in PR 306.
+
 Wave 1. Spec: [retry a ticket from its workspace](../spec.md).
 
 ## What

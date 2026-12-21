@@ -1,5 +1,7 @@
 # The finding trigger
 
+Status: built in PR 331.
+
 Wave 3. Spec: [findings](../spec.md), section 5.6.
 
 ## What

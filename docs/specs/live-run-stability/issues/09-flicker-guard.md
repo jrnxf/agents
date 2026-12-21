@@ -1,5 +1,8 @@
 # A guard against short-lived states, and the tuning of the timing values
 
+Status: built in PR 315.
+The test is `e2e/live-states.spec.ts`. PR 324 tuned the timing values.
+
 Wave 3. Spec: [a live run page that does not flicker or jump](../spec.md), 4.1 and "done when" 1.
 
 ## What

@@ -1,5 +1,7 @@
 # The small fixes
 
+Status: built in PR 225.
+
 Wave 1. Spec: [sandbox memory](../spec.md).
 
 ## What

@@ -1,5 +1,8 @@
 # The repository marks
 
+Status: built in PR 398.
+The desktop shell spec (section 5.15) keeps the repository marks.
+
 Wave 2 or 3, beside issues 03 to 05. Migration, job. Spec: [the Needs you sidebar](../spec.md), 4.7 and decision 7.
 
 ## What

@@ -1,6 +1,6 @@
 # Spec: sandbox memory
 
-Status: the plan. Wave 1 is in work. Nothing in it is on `main` yet.
+Status: built in part. Each issue file names its pull request (PRs 225 to 251). Issue 05, the host sizes, changes the host setup outside this repository.
 Date: 2026-12-10.
 
 This is a delta spec on [the M4 spec](../m4-coding-agent.md) (the sandbox) and [the run failure spec](../run-failure.md). It changes only what it names. Where it is silent, those specs hold.

@@ -1,6 +1,6 @@
 # Spec: run outcomes
 
-Status: the plan. Nothing in it is built.
+Status: built in part. Issues 01, 02 and 04 are on `main` (PRs 307, 308 and 325). Issue 03, the agent page strip, is not built.
 Date: 2026-12-12.
 
 This is a delta spec on [the platform spec](../../../SPEC.md): section 5.3 (run lifecycle), section 5.7 (approvals) and section 7 (UI). It also touches [the event watcher spec](../m2-event-watcher.md), section 5.4 (the GitHub App). It changes only what it names. Where it is silent, those specs hold.

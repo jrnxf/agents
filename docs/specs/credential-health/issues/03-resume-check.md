@@ -1,5 +1,7 @@
 # The resume check
 
+Status: built in PR 300.
+
 Wave 2. Spec: [credential health](../spec.md), section 4.5.
 
 ## What

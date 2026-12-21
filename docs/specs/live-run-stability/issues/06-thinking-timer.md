@@ -1,5 +1,7 @@
 # The thinking count freezes at the end and shows only after a threshold
 
+Status: built in PR 316.
+
 Wave 2. Spec: [a live run page that does not flicker or jump](../spec.md), decision 2.
 
 ## What

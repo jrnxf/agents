@@ -1,5 +1,7 @@
 # A script that downloads a file is not an edit
 
+Status: built in PR 311.
+
 Wave 3. Spec: [a live run page that does not flicker or jump](../spec.md), decision 4.
 
 ## What

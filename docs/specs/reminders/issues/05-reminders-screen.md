@@ -1,5 +1,7 @@
 # The reminders screen
 
+Status: built in PR 281.
+
 Wave 3. Spec: [reminders](../spec.md), section 4.9.
 
 ## What

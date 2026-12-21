@@ -1,6 +1,6 @@
 # Spec: reminders
 
-Status: the plan. Nothing in it is on `main` yet.
+Status: built. Each issue file names its pull request (PRs 272 to 285).
 Date: 2026-12-11.
 
 This is a delta spec on [the platform spec](../../../SPEC.md): section 5.9 (triggers) and section 5.12 (notifications). It changes only what it names. Where it is silent, the platform spec holds.

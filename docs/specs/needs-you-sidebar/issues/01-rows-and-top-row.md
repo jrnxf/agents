@@ -1,5 +1,8 @@
 # The rows and the top row
 
+Status: built in PR 398.
+The desktop shell spec (section 5.15) replaced the rows and the top row with the thin sidebar (PR 466).
+
 Wave 1. Spec: [the Needs you sidebar](../spec.md), 4.1, 4.3 and decisions 2 and 4.
 
 ## What

@@ -1,5 +1,8 @@
 # The version bump
 
+Status: built in PR 251.
+It set 0.1.0-pre.16.
+
 Wave 3. Spec: [sandbox memory](../spec.md).
 
 ## What

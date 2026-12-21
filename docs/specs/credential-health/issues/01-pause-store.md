@@ -1,5 +1,7 @@
 # The pause store
 
+Status: built in PR 298.
+
 Wave 1. Spec: [credential health](../spec.md), sections 4.1 and 4.2.
 
 ## What

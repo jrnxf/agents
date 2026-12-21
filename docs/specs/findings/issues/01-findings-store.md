@@ -1,5 +1,7 @@
 # The findings store
 
+Status: built in PR 326.
+
 Wave 1. Spec: [findings](../spec.md), sections 5.1 to 5.4.
 
 ## What

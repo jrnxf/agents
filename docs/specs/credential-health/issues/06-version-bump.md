@@ -1,8 +1,9 @@
 # The version bump
 
-Wave 4. Spec: [credential health](../spec.md).
+Status: built in PR 386.
+It set 0.1.0-pre.30.
 
-Status: done. 0.1.0-pre.30 holds all five code tasks.
+Wave 4. Spec: [credential health](../spec.md).
 
 ## What
 

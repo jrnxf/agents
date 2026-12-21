@@ -1,5 +1,7 @@
 # Show the command as it streams, with no empty bar
 
+Status: built in PR 317.
+
 Wave 2. Spec: [a live run page that does not flicker or jump](../spec.md), rule 1.
 
 ## What

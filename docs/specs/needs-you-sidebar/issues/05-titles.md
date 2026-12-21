@@ -1,5 +1,8 @@
 # The titles
 
+Status: built in PR 398.
+The desktop shell spec (section 5.15) keeps the generated titles.
+
 Wave 4. Migration, job. Spec: [the Needs you sidebar](../spec.md), 4.6, decision 6 and risk 4.
 
 ## What

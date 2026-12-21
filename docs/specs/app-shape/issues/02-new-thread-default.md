@@ -1,5 +1,8 @@
 # The app opens on a new thread
 
+Status: built in PR 373.
+The new thread page is at `/`. Home moved to `/overview`, not `/dashboard`, and the desktop shell spec (section 5.15) moves it to `/agents`.
+
 Wave 2. Spec: [threads and the dashboard](../spec.md), 4.2 and questions 6.1 and 6.2.
 
 ## What
