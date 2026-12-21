@@ -84,7 +84,8 @@ export const questionAnswerSchema = z.looseObject({
   question: z.string(),
   /**
    * `skip`, or one reply for each question of the event, in its order. The
-   * agent gets a skip as a refusal of its call, and goes on.
+   * agent gets a skip as a refusal of its call, and goes on. A reply
+   * `{ skipped: true }` skips one question and answers the others.
    */
   answer: z.union([
     z.literal("skip"),

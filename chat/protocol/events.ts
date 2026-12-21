@@ -462,9 +462,13 @@ export type QuestionItem = {
 
 /**
  * The answer of the owner to one question: the labels of the options that
- * they picked, or a text of their own (the "Other" of Claude Code).
+ * they picked, a text of their own (the "Other" of Claude Code), or a skip
+ * of that one question. Each reply holds exactly one of these fields.
  */
-export type QuestionReply = { labels: string[] } | { text: string }
+export type QuestionReply =
+  | { labels: string[] }
+  | { text: string }
+  | { skipped: true }
 
 /** The states of a question of the agent. */
 export type QuestionState =
@@ -496,18 +500,22 @@ export type QuestionEvent = {
 /**
  * A question got an answer or a skip, or the end of its turn closed it. It
  * holds the answers, so a reader of the log shows the card in its final
- * state.
+ * state. A reader that meets a state it does not know closes the card.
  */
-export type QuestionUpdateEvent = {
-  type: "question.update"
-  id: string
-  state: Exclude<QuestionState, "pending">
-  /**
-   * One reply for each question, in the order of the questions, when the
-   * state is `answered`. Null for a skip or a cancel.
-   */
-  answers: QuestionReply[] | null
-}
+export type QuestionUpdateEvent =
+  | {
+      type: "question.update"
+      id: string
+      state: "answered"
+      /** One reply for each question, in the order of the questions. */
+      answers: QuestionReply[]
+    }
+  | {
+      type: "question.update"
+      id: string
+      state: "skipped" | "cancelled"
+      answers: null
+    }
 
 /**
  * The model proxy of the run refused a request of `claude` in the sandbox

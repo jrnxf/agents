@@ -16,3 +16,5 @@
 {"type":"question","id":"q-1","step":4,"toolUseId":"toolu_05","questions":[{"question":"Which library should format the dates?","header":"Library","options":[{"label":"date-fns","description":"Small, one function per import."},{"label":"Temporal","description":"The new built-in API.","preview":"Temporal.Now.plainDateISO()"}],"multiSelect":false},{"question":"Which checks should run?","header":"Checks","options":[{"label":"Lint","description":"oxlint."},{"label":"Tests","description":"bun test."}],"multiSelect":true}],"state":"pending","seq":12}
 {"type":"question.update","id":"q-1","state":"answered","answers":[{"labels":["Temporal"]},{"text":"Only the tests, and fast."}],"seq":13}
 {"type":"question.update","id":"q-2","state":"skipped","answers":null,"seq":14}
+{"type":"question.update","id":"q-3","state":"answered","answers":[{"skipped":true},{"labels":["Lint"]}],"seq":15}
+{"type":"question.update","id":"q-4","state":"cancelled","answers":null,"seq":16}

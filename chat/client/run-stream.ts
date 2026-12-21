@@ -920,8 +920,8 @@ function applyStored(
           }
     case "question":
     case "question.update":
-      // A question of the agent comes only in a thread of a runner, and the
-      // thread view reads it with replayQuestions. A host run has none.
+      // A host run writes no question: only a thread of a runner has one.
+      // A reader of a thread rebuilds its cards with replayQuestions.
       return view
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
