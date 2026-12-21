@@ -4,7 +4,11 @@
 // runner/thread). Each entry, state and summary passes the schema of
 // `chat/protocol` before it goes in, so a fixture or a module that writes a
 // wrong frame fails at once, not in the page.
-import { CLAUDE_PROVIDER, ownerFactsOf } from "@jrnxf/agents/chat/client"
+import {
+  CLAUDE_PROVIDER,
+  ownerFactsOf,
+  runningTurnOf,
+} from "@jrnxf/agents/chat/client"
 import {
   checkEvent,
   deltaEventSchema,
@@ -163,6 +167,11 @@ export function makeFakeStore(options: { runner: string }) {
     // The gap fields of spec 5.24 that the log gives, as the runner will
     // give them: the last result, its limit and the last card answer.
     const owner = ownerFactsOf(thread.entries)
+    // The active turn, for the Stop of a child row, as the runner names it.
+    const turn =
+      state === "running" || state === "waiting"
+        ? runningTurnOf(thread.entries)
+        : null
     return threadSummarySchema.parse({
       ...thread.gaps,
       lastResult: owner.lastResult ?? null,
@@ -177,6 +186,7 @@ export function makeFakeStore(options: { runner: string }) {
       provider: facts.provider,
       model: facts.model,
       ...(facts.parent === undefined ? {} : { parent: facts.parent }),
+      ...(turn === null ? {} : { turn }),
       firstAt: thread.entries[0]?.at ?? null,
       lastAt: thread.entries.at(-1)?.at ?? null,
       seq: thread.entries.length,
