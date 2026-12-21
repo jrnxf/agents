@@ -148,7 +148,7 @@ export function modelPick(
 ): PickView | null {
   const option = optionOf(state, "model")
   if (option === undefined) return null
-  const fixed = CLAUDE_PROVIDER.models.map((model) => model.id)
+  const fixed = CLAUDE_PROVIDER.models.map((model) => model.value)
   const extra = [
     option.value,
     ...option.choices.map((choice) => choice.value),

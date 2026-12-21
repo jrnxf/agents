@@ -13,6 +13,7 @@ test("a new thread with no repository mode sends no mode", () => {
   const command = createCommand(
     {
       runner: "runner-01",
+      provider: CLAUDE_PROVIDER,
       place: { folder: "/home/user/code/app", repository: "example/app" },
       model: "claude-sonnet-5-5",
       mode,
@@ -41,13 +42,14 @@ test("a Send after a failed send starts no second thread", () => {
   let n = 0
   const makeId = () => `id-${++n}`
   const draft: NewThreadDraft = {
+    provider: CLAUDE_PROVIDER,
     runner: "runner-01",
     place: { folder: "/home/user/code/app", repository: "example/app" },
     model: "claude-sonnet-5-5",
     mode: null,
     text: "Fix the start list",
   }
-  const failed = createOrRetry(null, draft, makeId)
+  const failed = createCommand(draft, makeId)
   expect(
     createOrRetry(failed, { ...draft, text: " Fix the start list\n" }, makeId),
   ).toBe(failed)
@@ -57,9 +59,34 @@ test("a Send after a failed send starts no second thread", () => {
     { ...draft, place: { folder: "/home/user/code/web" } },
     { ...draft, model: "claude-opus-5-5" },
     { ...draft, mode: "plan" },
+    { ...draft, provider: { ...draft.provider, id: "another" } },
   ]) {
     const next = createOrRetry(failed, changed, makeId)
+    if (next === null) throw new Error("The new thread cannot start.")
     expect(next.id).not.toBe(failed.id)
     expect(next.thread).not.toBe(failed.thread)
   }
+})
+
+test("the new thread screen cannot send to a provider that is not installed", () => {
+  const draft = {
+    runner: "runner-01",
+    place: {},
+    provider: CLAUDE_PROVIDER,
+    model: "claude-sonnet-5-5",
+    mode: null,
+    text: "Check the build",
+  }
+  const kept = createOrRetry(null, draft)
+  expect(kept).not.toBeNull()
+  expect(
+    createOrRetry(kept, {
+      ...draft,
+      provider: {
+        ...draft.provider,
+        ready: false,
+        reason: "Install Claude Code.",
+      },
+    }),
+  ).toBeNull()
 })

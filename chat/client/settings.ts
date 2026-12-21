@@ -6,7 +6,7 @@
 // `localStorage`, and tests give one in memory.
 import { z } from "zod"
 
-import type { Provider } from "./providers"
+import type { ProviderInfo } from "../protocol"
 import type { StoragePort } from "./threads"
 
 /** The runner that owns a new thread. */
@@ -143,11 +143,14 @@ export function placeDefault(
 export function repositoryMode(
   settings: AppSettings,
   repository: string | undefined,
-  provider: Provider,
+  provider: ProviderInfo,
 ): string | null {
   if (repository === undefined) return null
   const mode = settings.repositories[repository]?.mode
-  return mode !== undefined && provider.modes.includes(mode) ? mode : null
+  return mode !== undefined &&
+    provider.modes.some((choice) => choice.value === mode)
+    ? mode
+    : null
 }
 
 /**
