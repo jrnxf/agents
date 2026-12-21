@@ -25,6 +25,10 @@ export * from "./work-time"
 // list, the needs-you set, the band model and the local marks.
 export * from "./threads"
 
+// The thread panel (thread screens issue 05): the pull request list, the
+// changes, the child threads, spent and the context use.
+export * from "./thread-panel"
+
 // The composer (thread screens issue 02): the fixed provider list, the
 // controls, the picks and the commands of the composer of a thread.
 export * from "./composer"

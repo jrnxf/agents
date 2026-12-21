@@ -2,6 +2,8 @@
 // with its output, and an answer, with the deltas between them, on short
 // timers. It writes the same entries a runner turn writes, so a page sees a
 // live turn start, run and end.
+import { runningTurnOf } from "@jrnxf/agents/chat/client"
+
 import type { FakeStore, FakeThread } from "./store"
 
 const tokens = {
@@ -24,22 +26,9 @@ function nextStep(thread: FakeThread): number {
   return last + 1
 }
 
-/** The turn that runs now: the last turn with no end, or null. */
+/** The turn that runs now, by the rule that the thread panel uses too. */
 export function runningTurn(thread: FakeThread): string | null {
-  const ended = new Set<string>()
-  let last: string | null = null
-  for (const { event, turn } of thread.entries) {
-    if (turn === undefined) continue
-    if (event.type === "user.message") last = turn
-    const status = (event as { status?: unknown }).status
-    if (
-      event.type === "run.cancel" ||
-      (event.type === "result" && status !== "deferred")
-    ) {
-      ended.add(turn)
-    }
-  }
-  return last !== null && !ended.has(last) ? last : null
+  return runningTurnOf(thread.entries)
 }
 
 export function resultEvent(status: "success" | "error") {
