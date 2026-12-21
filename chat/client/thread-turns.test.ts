@@ -776,13 +776,9 @@ describe("threadTurns", () => {
     // With no words, the line still says that the turn failed.
     expect(turn(result("error"))?.text).toBe("The turn failed.")
 
-    // A stop, a deny and a limit are no failure.
-    const cancel: Line = {
-      turn: "a",
-      at: 2 * s,
-      body: { type: "run.cancel", from: "running", step: null },
-    }
-    expect(turn(result("error"), [cancel])).toBeNull()
+    // The line follows the fold that the runner sets `failed` with
+    // (chat/protocol/failed-turn.test.ts holds each case): a deny is no
+    // failure.
     const ask: Line[] = [
       {
         turn: "a",
@@ -811,48 +807,6 @@ describe("threadTurns", () => {
       },
     ]
     expect(turn(result("error"), ask)).toBeNull()
-    // A deny still counts when a later card closes with the turn unanswered,
-    // as the runner counts it.
-    const askAgain: Line[] = [
-      {
-        turn: "a",
-        at: 3 * s,
-        body: {
-          type: "approval",
-          id: "ap-2",
-          step: 2,
-          toolName: "Bash",
-          toolUseId: "tool-2",
-          question: "Run `rm -rf dist`?",
-          effect: "",
-          fields: [],
-          state: "pending",
-        },
-      },
-      {
-        turn: "a",
-        at: 4 * s,
-        body: {
-          type: "approval.update",
-          id: "ap-2",
-          state: "cancelled",
-          note: null,
-        },
-      },
-    ]
-    expect(turn(result("error"), [...ask, ...askAgain])).toBeNull()
-    const limit: Line = {
-      turn: "a",
-      at: 4 * s,
-      body: {
-        type: "rate_limit.sample",
-        window: "five_hour",
-        utilization: 1,
-        resetsAt: 60,
-        status: "rejected",
-      },
-    }
-    expect(turn(result("error"), [limit])).toBeNull()
     // A cut turn has its own line, with its own retry.
     expect(
       turn({
