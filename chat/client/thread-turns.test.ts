@@ -1023,6 +1023,41 @@ describe("the child steps", () => {
     ])
   })
 
+  test("a pr.link with a javascript: url gives a link to click", () => {
+    const link = (number: number, url: string): Line => ({
+      turn: "a",
+      at: 2 * s,
+      body: {
+        type: "pr.link",
+        repository: "acme/widgets",
+        number,
+        url,
+        title: "Fix",
+        by: "open",
+      },
+    })
+    const log = play([
+      { turn: "a", at: 0, body: message("Open the pull request") },
+      { turn: "a", at: 0, body: runStart() },
+      link(1, "https://github.com/acme/widgets/pull/1"),
+      link(2, "javascript:alert(1)"),
+      link(3, "JavaScript:alert(1)"),
+      link(4, "data:text/html,x"),
+      link(5, "http://github.com/acme/widgets/pull/5"),
+      link(6, "not a url"),
+      { turn: "a", at: 3 * s, body: result("success") },
+    ])
+    const [turn] = threadTurns({ log, now: 5 * s, clock })
+    expect(turn?.pullRequests.map((line) => line.url)).toEqual([
+      "https://github.com/acme/widgets/pull/1",
+      null,
+      null,
+      null,
+      null,
+      null,
+    ])
+  })
+
   test("a notice from a child shows as a message of the owner", () => {
     const child = "3b8e2c61-4f07-4d9a-a5e1-9d2c7b4f0a56"
     const log = play([
