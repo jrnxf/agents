@@ -49,6 +49,7 @@ import {
 } from "@jrnxf/agents/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
 
+import { claudeModels, claudeModes } from "./choices"
 import { makeInput, type Input } from "./input"
 import {
   endProcessGroup,
@@ -61,32 +62,10 @@ import type {
   ApprovalAsk,
   ApprovalReply,
   DriverData,
-  DriverModes,
   DriverSink,
   Driver,
   QuestionAnswer,
 } from "../../queue/types"
-
-// Each mode of the pinned SDK, one time: the type refuses a missing mode
-// and an unknown one.
-const modeSet: Record<PermissionMode, true> = {
-  default: true,
-  acceptEdits: true,
-  bypassPermissions: true,
-  plan: true,
-  dontAsk: true,
-  auto: true,
-}
-
-/**
- * The permission modes of the pinned SDK. With no mode, Claude Code starts
- * in `permissions.defaultMode` of the loaded settings, and else in `auto`
- * where auto mode is available (sdk.d.ts of 0.3.332, `permissionMode`).
- */
-export const claudeModes: DriverModes = {
-  modes: Object.keys(modeSet),
-  default: "auto",
-}
 
 /** The options of a thread that reach each query. */
 export type ClaudeThreadOptions = {
@@ -223,6 +202,25 @@ function endResult(subtype: string, error: string): ResultEvent {
     text: null,
     structuredOutput: null,
     errors: [error],
+  }
+}
+
+/**
+ * The result of a turn that the owner stopped. The interrupt result of
+ * Claude Code stays as it is. A success result came before the stop: the
+ * turn gave its answer, and Claude Code stayed open, for a shell that it
+ * started in the background. That result ends the turn as an interrupt
+ * would, so the turn reads as stopped, with the usage and the cost that it
+ * spent.
+ */
+function stoppedResult(result: ResultEvent): ResultEvent {
+  if (result.status === "error") return result
+  return {
+    ...result,
+    status: "error",
+    subtype: "error_during_execution",
+    stopReason: null,
+    terminalReason: "aborted_streaming",
   }
 }
 
@@ -551,7 +549,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
     await Promise.all(turn.groups.map(exitOf))
     const last: ResultEvent | null = result
-    if (last !== null && (final || turn.stopped)) {
+    if (last !== null && turn.stopped) {
+      finish(turn, stoppedResult(last))
+    } else if (last !== null && final) {
       finish(turn, last)
     } else if (turn.stopped) {
       finish(
@@ -601,6 +601,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
   return {
     modes: claudeModes,
+    models: claudeModels,
     async start(turn, message) {
       // The query goes on in the session of the turn before, which may
       // still end now: run() reads the session after that end.

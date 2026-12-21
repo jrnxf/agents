@@ -233,7 +233,7 @@ describe.skipIf(!enabled)("the launch agent on this Mac", () => {
         place: {},
         provider: "fake",
         model: "m",
-        permissionMode: "ask",
+        permissionMode: "default",
         message: { id: randomUUID(), text: "a" },
       }),
       unix,

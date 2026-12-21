@@ -122,7 +122,7 @@ function create(thread: string, text: string): Command {
     place: {},
     provider: "fake",
     model: "m",
-    permissionMode: "ask",
+    permissionMode: "default",
     message: { id: crypto.randomUUID(), text },
   }
 }
