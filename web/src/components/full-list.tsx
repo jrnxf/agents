@@ -617,8 +617,10 @@ export function useRowCommands(
   thread: ListThread,
   owner: OwnerLabel,
   onOpen: () => void,
+  // The phone card shows each choice of a question (spec 5.12).
+  max = 2,
 ): RowCommands {
-  const actions = owner.actions.slice(0, 2)
+  const actions = owner.actions.slice(0, max)
   const keys = actions.map((action) => `${action.kind}:${action.label}`)
   // The card that the buttons answer, with the buttons: a second approval
   // of the thread has the same buttons, and a second failure the same

@@ -21,3 +21,5 @@ export * from "./runner-state"
 // The tail streams of the threads that wait (desktop shell issue 07).
 export * from "./tails"
 export * from "./answers"
+// The groups of the phone home list (thread screens issue 09).
+export * from "./phone"

@@ -29,6 +29,7 @@ import {
 import { usePushState } from "@/components/notifications-setting"
 import { SidebarHiddenContext, SidebarSheetContext } from "@/components/page"
 import { Palette, type PaletteActions } from "@/components/palette"
+import { PhoneHomeContext } from "@/components/phone-home"
 import { MarkHubContext } from "@/components/repo-mark"
 import { RowMenu, useRowActions } from "@/components/row-menu"
 import { useRunnerSlots } from "@/components/runner-state"
@@ -471,6 +472,12 @@ function ShellBody() {
   }, [shrinkFullList, closeSheet])
 
   const openMenu = () => setMenuOpen(true)
+  // The phone home list: search opens the palette, and the Workspace button
+  // opens the last Workspace screen (thread screens issue 09).
+  const phoneHome = React.useMemo(
+    () => ({ openSearch: () => setMenuOpen(true), workspace }),
+    [workspace],
+  )
   const setSidebarHidden = sidebar.set
   // "Open" on a repository row (spec 5.13): the full list on a wide window,
   // the thread list in the sheet on a narrow one, then a flash on the group.
@@ -597,7 +604,9 @@ function ShellBody() {
               >
                 <CredentialBanner />
                 <main data-slot="main" className="min-h-0 min-w-0 flex-1">
-                  <Outlet />
+                  <PhoneHomeContext.Provider value={phoneHome}>
+                    <Outlet />
+                  </PhoneHomeContext.Provider>
                 </main>
               </div>
             </div>

@@ -124,7 +124,8 @@ const statusTone: Record<string, string> = {
   idle: "text-muted-foreground",
 }
 
-function RowStatus({
+/** The state of a row at its end: live with its ring and age, or failed. */
+export function RowStatus({
   thread,
   snapshot,
 }: {

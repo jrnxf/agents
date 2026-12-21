@@ -5,7 +5,6 @@
 // same parts as on the desktop (rule 7).
 import { Toggle } from "@base-ui/react/toggle"
 import { ToggleGroup } from "@base-ui/react/toggle-group"
-import { useCanGoBack, useRouter } from "@tanstack/react-router"
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -14,7 +13,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { SidebarSheetContext } from "@/components/page"
+import { useBack } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { Button } from "@/components/ui/button"
 import {
@@ -30,16 +29,9 @@ import { cn } from "@/lib/utils"
 
 import type { PickView } from "@jrnxf/agents/chat/client"
 
-/**
- * Back: the screen before, as a push stack does. A screen that the owner
- * opened first (a link, a reload) has none, so back opens the list of the
- * threads: the menu sheet, until the home list of the phone lands (issue
- * 09).
- */
+/** Back: the screen before, or the home list of the phone (issue 09). */
 function BackButton() {
-  const router = useRouter()
-  const canGoBack = useCanGoBack()
-  const openList = React.use(SidebarSheetContext)
+  const back = useBack()
   return (
     <Button
       variant="ghost"
@@ -47,10 +39,7 @@ function BackButton() {
       aria-label="Back"
       data-slot="phone-back"
       className="-ml-1 justify-self-start [&_svg:not([class*='size-'])]:size-6"
-      onClick={() => {
-        if (canGoBack) router.history.back()
-        else openList?.()
-      }}
+      onClick={back}
     >
       <ChevronLeftIcon strokeWidth={2.25} />
     </Button>
