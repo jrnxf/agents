@@ -33,6 +33,7 @@ import { infoModule } from "./info"
 import { listModule } from "./list"
 import { mailboxModule } from "./mailbox"
 import { FAKE_SOURCE_MARK } from "./mark"
+import { providersModule } from "./providers"
 import { makeFakeStore, runnerState, type FakeStore } from "./store"
 import { threadModule } from "./thread"
 
@@ -43,6 +44,7 @@ export { FAKE_SOURCE_MARK }
 /** The path families, in the order the source asks them. */
 const modules: FakeModule[] = [
   infoModule,
+  providersModule,
   listModule,
   // Before the thread module: it takes the commands of a Mac that sleeps.
   mailboxModule,

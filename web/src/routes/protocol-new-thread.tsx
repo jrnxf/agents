@@ -6,13 +6,12 @@ import { RadioGroup } from "@base-ui/react/radio-group"
 // `thread.create`, after the trust step for a folder that the owner has not
 // trusted, and opens the new thread with its first message as pending.
 import {
-  DEFAULT_MODEL,
   folderItem,
   newThreadModelPick,
   newThreadModePick,
   placeDefault,
   placeOf,
-  providerOf,
+  newThreadProviderPick,
   repositoryItems,
   repositoryMode,
   createOrRetry,
@@ -67,7 +66,7 @@ let draft = ""
 const promptClass = "text-[15px] font-semibold text-foreground"
 
 const composerColumn =
-  "mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5"
+  "mx-auto flex w-full max-w-2xl flex-col gap-2 px-5 pb-4.5"
 
 /** "What should the agent do?", in the middle of the page. */
 function NewThreadPrompt() {
@@ -87,6 +86,7 @@ const CHIP_BARS = [
   "w-24 rounded-md",
   "w-20 rounded-md",
   "ml-auto w-16 rounded-md",
+  "w-16 rounded-md",
   "w-20 rounded-md",
   "w-7 rounded-full",
 ]
@@ -215,13 +215,22 @@ export function ProtocolNewThreadPage({
     ...protocolThreadsQuery,
     refetchInterval: retryDown,
   })
+  const providersQuery = useQuery({
+    queryKey: ["protocol", "providers"],
+    queryFn: () => client.providers(),
+    refetchOnMount: "always",
+    refetchInterval: retryDown,
+  })
+  const providers = providersQuery.data ?? []
   const info = infoQuery.data ?? null
   const summaries = threadsQuery.data ?? NO_SUMMARIES
-  const failed = down || infoQuery.error !== null || threadsQuery.error !== null
-  const unreachable =
-    failed && (info === null || threadsQuery.data === undefined)
-      ? RUNNER_DOWN
-      : null
+  const missing =
+    info === null ||
+    threadsQuery.data === undefined ||
+    providersQuery.data === undefined
+  const failed =
+    down || providersQuery.isError || infoQuery.isError || threadsQuery.isError
+  const unreachable = failed && missing ? RUNNER_DOWN : null
   const navigate = useNavigate()
   const saved = React.useSyncExternalStore(settings.subscribe, settings.read)
 
@@ -246,11 +255,29 @@ export function ProtocolNewThreadPage({
     picked === null
       ? null
       : (listed.find((i) => i.folder === picked.folder) ?? picked)
-  const [model, setModel] = React.useState(DEFAULT_MODEL)
-  const provider = providerOf(model)
+  const [providerId, setProviderId] = React.useState<string | null>(null)
+  const provider = providers.find((p) => p.id === providerId) ?? providers[0]
+  const [model, setModel] = React.useState<string | null>(null)
   const [pickedMode, setPickedMode] = React.useState<string | null>(null)
-  const mode =
-    pickedMode ?? repositoryMode(saved, item?.repository, provider) ?? null
+  function pickProvider(id: string) {
+    setProviderId(id)
+    setModel(null)
+    setPickedMode(null)
+  }
+  const mode = provider
+    ? (pickedMode ?? repositoryMode(saved, item?.repository, provider))
+    : null
+  const providerPick = provider
+    ? newThreadProviderPick(providers, provider)
+    : null
+  const modePick = provider ? newThreadModePick(provider, mode) : null
+  const modelPick = provider ? newThreadModelPick(provider, model) : null
+  const reason =
+    provider?.ready === false
+      ? (provider.reason ?? "This provider is not ready.")
+      : null
+  const noProviders =
+    providersQuery.data?.length === 0 ? "This runner has no providers." : null
   const [pickedPlace, setPickedPlace] = React.useState<RunsOn | null>(null)
   const place =
     pickedPlace ?? placeDefault(saved, item?.repository, HOST_SPEAKS)
@@ -266,19 +293,23 @@ export function ProtocolNewThreadPage({
 
   const runner = info?.id ?? null
   const empty = text.trim() === ""
-  const ready = item !== null && runner !== null && !sending
+  const ready =
+    item !== null && runner !== null && provider?.ready === true && !sending
 
   async function start() {
-    if (item === null || runner === null || empty) return
+    if (item === null || runner === null || !provider || empty || sending)
+      return
     // TODO(desktop shell issue 10): send the place chip with the command.
     // Each thread runs on this Mac until a host runner speaks the protocol.
     const command = createOrRetry(kept.current, {
       runner,
       place: placeOf(item),
-      model,
+      provider,
+      model: model ?? provider.defaultModel,
       mode,
       text,
     })
+    if (command === null) return
     setSending(true)
     setError(null)
     try {
@@ -339,9 +370,6 @@ export function ProtocolNewThreadPage({
     }
     field.current?.focus()
   }
-
-  const modePick = newThreadModePick(provider, mode)
-  const modelPick = newThreadModelPick(model)
 
   // The phone (spec 5.12): the repository as chips over the composer, and
   // the mode and the model in the plus sheet. It has no folder dialog and no
@@ -427,15 +455,17 @@ export function ProtocolNewThreadPage({
             plusRef={plusButton}
             className={PHONE_BOX}
             textarea={{ ref: field, className: "min-h-0" }}
-            error={error ?? unreachable}
+            error={reason ?? noProviders ?? error ?? unreachable}
           />
           <PlusSheet
             open={plusOpen}
             onOpenChange={setPlusOpen}
+            provider={providerPick}
             mode={modePick}
             model={modelPick}
             onPick={(option, value) => {
-              if (option === modePick.option) setPickedMode(value)
+              if (option === providerPick?.option) pickProvider(value)
+              else if (option === modePick?.option) setPickedMode(value)
               else setModel(value)
             }}
             addFiles={null}
@@ -460,7 +490,7 @@ export function ProtocolNewThreadPage({
             label="Task"
             empty={empty}
             send={{ pending: sending, ready }}
-            className="*:data-[slot=input-group]:rounded-lg"
+            className="**:data-[size=pick]:shrink *:data-[slot=input-group]:rounded-lg"
             textarea={{
               ref: field,
               className: "min-h-15.25",
@@ -486,17 +516,26 @@ export function ProtocolNewThreadPage({
               </>
             }
             options={
-              <>
-                <Pick
-                  pick={modePick}
-                  label="Mode"
-                  icon={<ShieldIcon className="size-3.5" />}
-                  onPick={setPickedMode}
-                />
-                <Pick pick={modelPick} label="Model" onPick={setModel} />
-              </>
+              providerPick &&
+              modePick &&
+              modelPick && (
+                <>
+                  <Pick
+                    pick={providerPick}
+                    label="Provider"
+                    onPick={pickProvider}
+                  />
+                  <Pick
+                    pick={modePick}
+                    label="Mode"
+                    icon={<ShieldIcon className="size-3.5" />}
+                    onPick={setPickedMode}
+                  />
+                  <Pick pick={modelPick} label="Model" onPick={setModel} />
+                </>
+              )
             }
-            error={error ?? unreachable}
+            error={reason ?? noProviders ?? error ?? unreachable}
           />
         </div>
       </div>

@@ -1,5 +1,7 @@
 # The provider list
 
+Status: built in PR 524.
+
 Wave 1. Spec: [more drivers](../spec.md), sections 5.1, 5.7 and 7.3.
 
 ## What
@@ -10,6 +12,8 @@ Wave 1. Spec: [more drivers](../spec.md), sections 5.1, 5.7 and 7.3.
 4. `makeDriver` in `runner/main.ts` picks the driver by the `provider` of the thread. An unknown provider fails `thread.create` with a refusal that names it.
 5. `chat/client/providers.ts` reads the providers from the source in place of `CLAUDE_PROVIDER`. A source with no such path (an older runner) gives the Claude entry of today, so the app works against it. The fake source (`web/src/api/fake-source/`) serves the path.
 6. The new thread screen (`web/src/routes/protocol-new-thread.tsx`, `chat/client/new-thread.ts`) lists each provider. A provider that is not ready shows its `reason` under the pick, and the start button stays off for it.
+
+The response is `{ providers: ProviderInfo[] }`. Claude defaults to the empty model value, which lets the CLI choose. An older runner that answers 404 keeps the previous Opus pick. The provider has its own pick because providers can share a model value, including the empty default.
 
 ## Why
 
