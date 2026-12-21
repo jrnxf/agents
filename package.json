@@ -98,7 +98,7 @@
     "pack:check": "bun scripts/pack-check.ts",
     "registry:build": "shadcn build -o dist/registry",
     "schema:profile": "bun scripts/profile-schema.ts",
-    "lint": "oxlint --max-warnings 621 --report-unused-disable-directives-severity=error --disable-nested-config",
+    "lint": "oxlint --max-warnings 618 --report-unused-disable-directives-severity=error --disable-nested-config",
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
     "test": "bun test --pass-with-no-tests",

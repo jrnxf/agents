@@ -36,7 +36,7 @@ import {
   useSentCommands,
 } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
-import { threadField } from "./thread-editor"
+import { ThreadEditor } from "./thread-editor"
 import { DeliveryLine, type DeliveryAction } from "./thread-lines"
 import { PlusSheet, plusSheetHasRows } from "./thread-phone"
 import { ThreadMessage } from "./thread-reference"
@@ -45,7 +45,10 @@ import { attachmentKind, sizeLabel } from "@/api/attachments"
 import { ProtocolError, type ProtocolClient } from "@/api/protocol-client"
 import { appDrafts } from "@/api/thread-drafts"
 import { PromptInputAttachment } from "@/components/ai/prompt-input"
-import { ComposerShell } from "@/components/chat/composer"
+import {
+  ComposerShell,
+  type ComposerShellProps,
+} from "@/components/chat/composer"
 import {
   ComposerQueue,
   type QueueEntry,
@@ -469,6 +472,20 @@ export function ThreadComposer({
     controls.attachments === false || controls.off ? null : addFiles
   const plusRows = plusSheetHasRows({ mode, model, addFiles: phoneFiles })
 
+  const renderField: NonNullable<ComposerShellProps["field"]> = (shell) => (
+    <ThreadEditor
+      {...shell}
+      fieldRef={field}
+      value={text}
+      onChange={setText}
+      threadId={threadId}
+      phone={phone}
+      addFiles={addFiles}
+      label="Message"
+      placeholder={phone ? "Message" : PLACEHOLDER}
+    />
+  )
+
   return (
     <div
       data-slot="thread-composer"
@@ -508,16 +525,7 @@ export function ThreadComposer({
         )
       })}
       <ComposerShell
-        field={threadField({
-          fieldRef: field,
-          value: text,
-          onChange: setText,
-          threadId,
-          phone,
-          addFiles,
-          label: "Message",
-          placeholder: phone ? "Message" : PLACEHOLDER,
-        })}
+        field={renderField}
         onSubmit={() => {
           if (primary !== null) submit(primary.how)
         }}

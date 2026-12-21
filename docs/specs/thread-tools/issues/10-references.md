@@ -7,8 +7,8 @@ Wave 3. Spec: [tools for threads](../spec.md), section 5.10, and section 6, item
 ## Changes from the build
 
 - The new thread and reply fields use a TipTap inline atom, like [T3 Code’s composer reference](https://github.com/pingdotgg/t3code/blob/a8f4b1a3d0122d9c8dc191b4146bf19c0d5731d7/apps/web/src/components/ComposerPromptEditorTiptap.tsx#L782-L806). Backspace removes it in one step. The draft and command keep the Markdown link.
-- The picker searches the joined list by title and leaves out the current thread. Pasting a desktop or same-origin web link uses the joined title. An unknown URL stays plain text.
-- The pending and sent owner messages render only thread links as chips. Each chip shows one line of at most 120 characters.
+- The picker opens after `@` and a non-space character, stops at whitespace and shows up to 50 matching titles from the joined list, excluding the current thread. Pasting or dropping a desktop or same-origin web link uses the joined title. An unknown URL stays plain text.
+- The pending and sent owner messages render only thread links as chips. Each chip shows the current title or, if the thread is missing, its saved label. It fits on one line of at most 120 characters. A thread title derived from the first message uses the labels before truncation.
 - The desktop contract re-exports the scheme from a dependency-free protocol file.
 - The app tests cover the link sent to the runner and deletion after paste. The runner block, agent sends, their tests and the Haiku replay wait for items 4-5.
 

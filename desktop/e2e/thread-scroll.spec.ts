@@ -276,7 +276,7 @@ test("a thread opens at the message the owner left at the top", async () => {
 
 // Value 82: cross the real editor, picker and command boundary. Losing the
 // target on send leaves the agent with just a title.
-test("a picked chip loses its Markdown link on send", async () => {
+test("sending a picked chip must preserve its Markdown link", async () => {
   await page.goto(`app://app/threads/${LONG}`)
   const field = page.getByRole("textbox", { name: "Message" })
   await field.fill("Read @short")
@@ -294,7 +294,7 @@ test("a picked chip loses its Markdown link on send", async () => {
 
 // Value 75: browser selection and Backspace can leave a partial link in
 // the draft. A string parser alone cannot prove how the editor deletes it.
-test("Backspace after a pasted chip leaves part of the link behind", async () => {
+test("Backspace must remove the whole pasted chip without leaving a partial link", async () => {
   await page.goto(`app://app/threads/${SHORT}`)
   const field = page.getByRole("textbox", { name: "Message" })
   await field.fill("Read ")

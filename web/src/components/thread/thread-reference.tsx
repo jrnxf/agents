@@ -7,6 +7,7 @@ import {
 import { Link } from "@tanstack/react-router"
 import { MessageSquareIcon } from "lucide-react"
 
+import { useThreadTitles } from "@/app/thread-list"
 import { cn } from "@/lib/utils"
 
 export const chipClass =
@@ -49,15 +50,23 @@ export function ThreadMessage({ text }: { text: string }) {
     typeof part === "string" ? (
       part
     ) : (
-      <Link
-        key={index}
-        to="/threads/$threadId"
-        params={{ threadId: part.id }}
-        className={cn(chipClass, "bg-background")}
-      >
-        <MessageSquareIcon className="size-3 shrink-0 text-muted-foreground" />
-        <span className="truncate">{chipTitle(part.title)}</span>
-      </Link>
+      <MessageChip key={index} reference={part} />
     ),
+  )
+}
+
+function MessageChip({ reference }: { reference: Reference }) {
+  const titles = useThreadTitles()
+  return (
+    <Link
+      to="/threads/$threadId"
+      params={{ threadId: reference.id }}
+      className={cn(chipClass, "bg-background")}
+    >
+      <MessageSquareIcon className="size-3 shrink-0 text-muted-foreground" />
+      <span className="truncate">
+        {chipTitle(titles.get(reference.id) ?? reference.title)}
+      </span>
+    </Link>
   )
 }

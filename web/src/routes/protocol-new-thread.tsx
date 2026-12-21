@@ -29,7 +29,10 @@ import * as React from "react"
 
 import { HOST_SPEAKS, type ChooseFolder } from "@/api/new-thread-ports"
 import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
-import { ComposerShell } from "@/components/chat/composer"
+import {
+  ComposerShell,
+  type ComposerShellProps,
+} from "@/components/chat/composer"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { PlaceChip, RepositoryChip } from "@/components/thread/new-thread-chips"
@@ -39,7 +42,7 @@ import {
   Pick,
   handOffFirstMessage,
 } from "@/components/thread/thread-composer"
-import { threadField } from "@/components/thread/thread-editor"
+import { ThreadEditor } from "@/components/thread/thread-editor"
 import {
   PhoneHeader,
   PhoneHeaderSkeleton,
@@ -350,6 +353,19 @@ export function ProtocolNewThreadPage({
   const phone = useIsPhone()
   const [plusOpen, setPlusOpen] = React.useState(false)
   const plusButton = React.useRef<HTMLButtonElement>(null)
+  const renderField: NonNullable<ComposerShellProps["field"]> = (shell) => (
+    <ThreadEditor
+      {...shell}
+      fieldRef={field}
+      value={text}
+      onChange={setText}
+      phone={phone}
+      autoFocus={!phone}
+      label="Task"
+      placeholder={phone ? "What should the agent do?" : "Describe the task"}
+    />
+  )
+
   if (phone) {
     const untrusted = item !== null && trust.needsTrust(item.folder)
     const noRepository = listed.length === 0 && unreachable === null
@@ -415,14 +431,7 @@ export function ProtocolNewThreadPage({
           className={cn(composerColumn, PHONE_COMPOSER)}
         >
           <ComposerShell
-            field={threadField({
-              fieldRef: field,
-              value: text,
-              onChange: setText,
-              phone: true,
-              label: "Task",
-              placeholder: "What should the agent do?",
-            })}
+            field={renderField}
             onSubmit={() => {
               if (!untrusted) void start()
             }}
@@ -459,15 +468,7 @@ export function ProtocolNewThreadPage({
         <NewThreadPrompt />
         <div data-slot="new-thread-composer" className={composerColumn}>
           <ComposerShell
-            field={threadField({
-              fieldRef: field,
-              value: text,
-              onChange: setText,
-              phone: false,
-              autoFocus: true,
-              label: "Task",
-              placeholder: "Describe the task",
-            })}
+            field={renderField}
             onSubmit={submit}
             placeholder="Describe the task"
             label="Task"

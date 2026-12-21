@@ -1,5 +1,4 @@
 import { Popover } from "@base-ui/react/popover"
-import { titleOf } from "@jrnxf/agents/chat/client"
 import {
   threadReferenceParts as parts,
   type ThreadReference as Reference,
@@ -8,12 +7,12 @@ import { useNavigate } from "@tanstack/react-router"
 import { Editor, Node, type JSONContent } from "@tiptap/core"
 import { history, redo, undo } from "@tiptap/pm/history"
 import { keymap } from "@tiptap/pm/keymap"
-import { EditorState } from "@tiptap/pm/state"
+import { EditorState, Selection } from "@tiptap/pm/state"
 import { MessageSquareIcon } from "lucide-react"
 import * as React from "react"
 
 import { chipClass, chipTitle, linkText, pastedText } from "./thread-reference"
-import { useThreadListSnapshot } from "@/app/thread-list"
+import { useThreadTitles } from "@/app/thread-list"
 import { cn } from "@/lib/utils"
 
 // A single plain text block, including literal newlines. No HTML paste,
@@ -47,6 +46,7 @@ const extensions = [
         {
           class: chipClass,
           href: `/threads/${id}`,
+          "data-reference": id,
           contenteditable: "false",
         },
         [
@@ -86,7 +86,7 @@ function mention(editor: Editor) {
   const { empty, $from } = editor.state.selection
   if (!empty || !editor.isFocused) return null
   const before = $from.parent.textBetween(0, $from.parentOffset, "", "\uFFFC")
-  const query = /(?:^|\s)@([^@\n\uFFFC]*)$/.exec(before)?.[1]
+  const query = /(?:^|\s)@([^@\s\uFFFC]+)$/.exec(before)?.[1]
   return query === undefined
     ? null
     : { query, from: $from.pos - query.length - 1, to: $from.pos }
@@ -106,13 +106,7 @@ type Props = {
   threadId?: string
 }
 
-type Shell = Pick<Props, "submit" | "disabled">
-
-export function threadField(props: Omit<Props, keyof Shell>) {
-  return (shell: Shell) => <ThreadEditor {...props} {...shell} />
-}
-
-function ThreadEditor(props: Props) {
+export function ThreadEditor(props: Props) {
   const {
     fieldRef,
     value,
@@ -126,24 +120,20 @@ function ThreadEditor(props: Props) {
   const anchor = React.useRef<HTMLDivElement>(null)
   const editor = React.useRef<Editor | null>(null)
   const navigate = useNavigate()
-  const { all } = useThreadListSnapshot()
-  const titles = React.useMemo(
-    () =>
-      new Map(
-        all.map(({ summary }) => [summary.id, chipTitle(titleOf(summary))]),
-      ),
-    [all],
-  )
+  const titles = useThreadTitles()
   const menu = React.useId()
   const [match, setMatch] = React.useState<ReturnType<typeof mention>>(null)
   const [index, setIndex] = React.useState(0)
   const choices = React.useMemo(() => {
     if (!match || disabled) return []
     const query = match.query.toLowerCase()
-    return Array.from(titles, ([id, title]) => ({ id, title })).filter(
-      (item) =>
-        item.id !== threadId && item.title.toLowerCase().includes(query),
-    )
+    const results: Reference[] = []
+    for (const [id, title] of titles) {
+      if (id === threadId || !title.toLowerCase().includes(query)) continue
+      results.push({ id, title: chipTitle(title) })
+      if (results.length === 50) break
+    }
+    return results
   }, [titles, match, disabled, threadId])
   const active = choices[index] ? index : 0
   const open = choices.length > 0
@@ -193,6 +183,16 @@ function ThreadEditor(props: Props) {
   })
   React.useLayoutEffect(() => {
     if (!anchor.current) return
+    function insertText(data: DataTransfer, pos?: number) {
+      if (current.current.props.disabled) return
+      const text = data.getData("text/plain").replace(/\r\n?/g, "\n")
+      if (!text) return
+      const content = inline(
+        pastedText(text, current.current.titles, location.origin),
+      )
+      if (pos === undefined) instance.commands.insertContent(content)
+      else instance.commands.insertContentAt(pos, content)
+    }
     const instance = new Editor({
       element: anchor.current,
       extensions,
@@ -212,15 +212,20 @@ function ThreadEditor(props: Props) {
         },
         handleKeyDown: (_, event) =>
           !event.isComposing && current.current.handleKey(event),
-        handleClickOn: (_, __, node) => {
-          if (node.type.name !== "reference") return false
-          void current.current.navigate({
-            to: "/threads/$threadId",
-            params: { threadId: node.attrs.id },
-          })
-          return true
-        },
         handleDOMEvents: {
+          click: (_, event) => {
+            if (!(event.target instanceof Element)) return false
+            const id = event.target
+              .closest("a[data-reference]")
+              ?.getAttribute("data-reference")
+            if (!id) return false
+            event.preventDefault()
+            void current.current.navigate({
+              to: "/threads/$threadId",
+              params: { threadId: id },
+            })
+            return true
+          },
           paste: (_, event) => {
             const data = event.clipboardData
             if (!data) return false
@@ -228,18 +233,22 @@ function ThreadEditor(props: Props) {
             if (current.current.props.disabled) return true
             if (data.files.length > 0 && current.current.props.addFiles)
               current.current.props.addFiles(Array.from(data.files))
-            else {
-              const text = data.getData("text/plain").replace(/\r\n?/g, "\n")
-              if (text)
-                instance.commands.insertContent(
-                  inline(
-                    pastedText(text, current.current.titles, location.origin),
-                  ),
-                )
-            }
+            else insertText(data)
             return true
           },
-          drop: (_, event) => Boolean(event.dataTransfer?.files.length),
+          drop: (view, event) => {
+            const data = event.dataTransfer
+            if (!data) return false
+            // ComposerShell handles file drops as the event bubbles.
+            if (data.files.length > 0) return true
+            event.preventDefault()
+            const at = view.posAtCoords({
+              left: event.clientX,
+              top: event.clientY,
+            })
+            insertText(data, at?.pos)
+            return true
+          },
         },
       },
       onUpdate: ({ editor }) =>
@@ -266,25 +275,31 @@ function ThreadEditor(props: Props) {
     if (instance.isEditable === disabled) instance.setEditable(!disabled, false)
     const dom = instance.view.dom
     dom.setAttribute("aria-disabled", String(disabled))
+    dom.setAttribute("aria-placeholder", placeholder)
     if (open) {
+      dom.setAttribute("aria-expanded", "true")
+      dom.setAttribute("aria-haspopup", "listbox")
       dom.setAttribute("aria-controls", menu)
       dom.setAttribute("aria-activedescendant", `${menu}-${active}`)
       document
         .getElementById(`${menu}-${active}`)
         ?.scrollIntoView({ block: "nearest" })
     } else {
+      dom.removeAttribute("aria-expanded")
+      dom.removeAttribute("aria-haspopup")
       dom.removeAttribute("aria-controls")
       dom.removeAttribute("aria-activedescendant")
     }
     // Send and Take back replace the draft, including its undo history.
     if (instance.getText() !== value) {
       const { schema, plugins } = instance.state
+      const doc = schema.nodeFromJSON(draft(value))
       instance.view.updateState(
-        EditorState.create({ doc: schema.nodeFromJSON(draft(value)), plugins }),
+        EditorState.create({ doc, selection: Selection.atEnd(doc), plugins }),
       )
       setMatch(null)
     }
-  }, [value, disabled, open, menu, active])
+  }, [value, disabled, open, menu, active, placeholder])
 
   return (
     <div
