@@ -12,8 +12,8 @@
 import { app } from "electron"
 
 import { LINK_SCHEME } from "../identity"
-import { go, threadId, threadPath } from "./alerts"
-import { type Feature, type ShellContext } from "./feature"
+import { threadId, threadPath } from "./alerts"
+import { go, showWindow } from "./go"
 
 const THREAD = /^\/([^/]+)\/?$/
 
@@ -32,63 +32,39 @@ export function pathOfLink(raw: string): string | null {
   if (url.username !== "" || url.password !== "" || url.port !== "") {
     return null
   }
-  if (url.host === "settings") {
+  // The host of a scheme that is not `http:` or the like keeps its case.
+  const host = url.host.toLowerCase()
+  if (host === "settings") {
     return url.pathname === "" || url.pathname === "/" ? "/settings" : null
   }
-  if (url.host !== "threads") return null
-  const id = THREAD.exec(url.pathname)?.[1]
-  if (id === undefined) return null
+  if (host !== "threads") return null
+  const encoded = THREAD.exec(url.pathname)?.[1]
+  if (encoded === undefined) return null
+  let id: string
+  try {
+    // `threads/host%3Arun` names the host thread `host:run`.
+    id = decodeURIComponent(encoded)
+  } catch {
+    return null
+  }
   if (id === "new") return "/"
+  // The scheme of the app serves "Not found" for a path with an extension,
+  // so a link that starts the app on `/threads/a.b` loads no page.
+  if (id.includes(".")) return null
   const thread = threadId(id)
   return thread === null ? null : threadPath(thread)
 }
-
-/** The shell, once the page of the window has loaded. */
-let shell: ShellContext | null = null
-/** The feature context, from the start of the window. */
-let context: ShellContext | null = null
-/** The place of the last link that came before the page loaded. */
-let pending: string | null = null
 
 /** Opens the place of a link, or shows the window. */
 export function openLink(raw: string): void {
   const path = pathOfLink(raw)
   // The scheme and the path of the place only: a query can hold anything.
   console.log(`[thread-links] a link opens ${path ?? "no place"}`)
-  if (shell === null) {
-    // The window loads this path first (firstPath), or gets it at load.
-    // A window that does not exist yet shows itself when it has painted.
-    if (path !== null) pending = path
-    return
-  }
-  if (path !== null) {
-    go(shell, path)
-    return
-  }
-  const window = shell.window()
-  if (window !== null && !shell.hidden) {
-    window.show()
-    window.focus()
-  }
-}
-
-/**
- * The path that the window loads first: the place of a link that started
- * the app, or `/`. The shell reads it once, as it loads the page.
- */
-export function firstPath(): string {
-  const path = pending ?? "/"
-  pending = null
-  return path
-}
-
-/** The page has loaded: a link from now on goes through `onGo`. */
-export function linksReady(): void {
-  if (context === null) return
-  shell = context
-  const path = pending
-  pending = null
-  if (path !== null) go(shell, path)
+  // Before the page listens, the path waits: a link that starts the app
+  // sets the first page (firstPath of go.ts). A window that does not exist
+  // yet shows itself when it has painted.
+  if (path === null) showWindow()
+  else go(path)
 }
 
 /**
@@ -106,13 +82,4 @@ export function listenForLinks(options: { hidden: boolean }): void {
   if (app.isPackaged && !options.hidden) {
     app.setAsDefaultProtocolClient(LINK_SCHEME)
   }
-}
-
-export const threadLinksFeature: Feature = {
-  name: "thread-links",
-  start(started) {
-    // A new window has not loaded its page yet.
-    context = started
-    shell = null
-  },
 }

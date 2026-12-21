@@ -13,8 +13,9 @@ import { app } from "electron"
 import { join } from "node:path"
 
 import { APP_NAME } from "../identity"
+import { firstPath } from "./go"
 import { registerScheme, start } from "./shell"
-import { firstPath, linksReady, listenForLinks } from "./thread-links"
+import { listenForLinks } from "./thread-links"
 
 // The name of the menu, the Dock and the data folder. Without it, Electron
 // takes the name of desktop/package.json ("@jrnxf/agents-desktop"). It
@@ -55,9 +56,7 @@ start({
   dataDir: app.getPath("userData"),
   hidden,
   firstPath,
+}).catch((error: unknown) => {
+  console.error(`[shell] could not start: ${String(error)}`)
+  app.exit(1)
 })
-  .then(linksReady)
-  .catch((error: unknown) => {
-    console.error(`[shell] could not start: ${String(error)}`)
-    app.exit(1)
-  })

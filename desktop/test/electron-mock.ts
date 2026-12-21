@@ -26,6 +26,8 @@ class Emitter {
 }
 
 export class FakeWebContents extends Emitter {
+  /** The IPC of this web contents only (`webContents.ipc`). */
+  ipc = new Emitter()
   windowOpenHandler: Listener | null = null
   send(_channel: string, ..._args: unknown[]) {}
   setWindowOpenHandler(handler: Listener) {

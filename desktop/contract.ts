@@ -97,6 +97,12 @@ export const APP_ORIGIN = "app://app"
  */
 export const AGENT_FRAME_SANDBOX = ""
 
+/**
+ * The message that the preload sends as the page subscribes to `onGo`. The
+ * main process holds each path until it comes (desktop/main/go.ts).
+ */
+export const GO_READY = "shell:goReady"
+
 /** The IPC channel of a call. */
 export function channelOf(call: keyof ShellApi): string {
   return `shell:${call}`

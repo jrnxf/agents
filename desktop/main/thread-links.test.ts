@@ -8,10 +8,12 @@ import { installElectron } from "../test/electron-mock"
 
 const electron = installElectron()
 const { start } = await import("./shell")
-const { firstPath, linksReady, listenForLinks } = await import("./thread-links")
+const { firstPath } = await import("./go")
+const { listenForLinks } = await import("./thread-links")
 const { app } = await import("electron")
 
 const ID = "0b6f8a52-4b1e-4c47-9a39-5d6c1f0e2a7d"
+const fromApp = { senderFrame: { origin: "app://app", parent: null } }
 
 listenForLinks({ hidden: true })
 
@@ -31,8 +33,10 @@ async function startShell(loaded = true) {
   window.webContents.send = (...args: unknown[]) => {
     sent.push(args)
   }
-  if (loaded) linksReady()
-  return { window, sent }
+  /** The page subscribes to onGo: the preload sends GO_READY. */
+  const listen = () => window.webContents.ipc.emit("shell:goReady", fromApp)
+  if (loaded) listen()
+  return { window, sent, listen }
 }
 
 function link(raw: string) {
@@ -44,7 +48,7 @@ test("a link runs a command", async () => {
   for (const raw of [
     `agents://threads/${ID}`,
     "agents://threads/new",
-    "agents://settings",
+    "agents://SETTINGS",
     // No form of these exists: each shows the window and does nothing.
     `agents://threads/${ID}/send`,
     `agents://runs/${ID}`,
@@ -97,6 +101,9 @@ test("a link with a bad id crashes the router", async () => {
     "agents://threads/a/b",
     "agents://threads/%3Cscript%3E",
     `agents://threads/${"a".repeat(129)}`,
+    // The scheme of the app serves "Not found" for an extension.
+    "agents://threads/a.b",
+    "agents://threads/%E0%A4%A",
   ]) {
     link(raw)
   }
@@ -106,6 +113,16 @@ test("a link with a bad id crashes the router", async () => {
   const loading = await startShell(false)
   link("agents://threads/..")
   link(`agents://threads/${ID}`)
-  linksReady()
+  loading.listen()
   expect(loading.sent).toEqual([["shell:onGo", `/threads/${ID}`]])
+
+  // A reload loads a new page, which has not subscribed yet.
+  loading.window.webContents.emit("did-start-navigation", {
+    isMainFrame: true,
+    isSameDocument: false,
+  })
+  link("agents://threads/host%3Arun")
+  expect(loading.sent).toHaveLength(1)
+  loading.listen()
+  expect(loading.sent.at(-1)).toEqual(["shell:onGo", "/threads/host%3Arun"])
 })

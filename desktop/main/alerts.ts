@@ -5,8 +5,9 @@
 
 import { app, Notification } from "electron"
 
-import { channelOf, NEEDS_YOU_THREADS, type NeedsYou } from "../contract"
+import { NEEDS_YOU_THREADS, type NeedsYou } from "../contract"
 import { type Feature, type ShellContext } from "./feature"
+import { go } from "./go"
 
 /** The longest title or line that an alert shows. */
 const MAX_TEXT = 200
@@ -45,18 +46,7 @@ export function threadPath(thread: string): string {
   return `/threads/${encodeURIComponent(thread)}`
 }
 
-/** Shows the window, unless in the test mode, and opens a path in it. */
-export function go(context: ShellContext, path: string): void {
-  const window = context.window()
-  if (window === null) return
-  if (!context.hidden) {
-    window.show()
-    window.focus()
-  }
-  window.webContents.send(channelOf("onGo"), path)
-}
-
-function notify(context: ShellContext, alert: unknown): void {
+function notify(_context: ShellContext, alert: unknown): void {
   const fields =
     typeof alert === "object" && alert !== null
       ? (alert as Record<string, unknown>)
@@ -71,7 +61,7 @@ function notify(context: ShellContext, alert: unknown): void {
   showing.add(notification)
   notification.on("click", () => {
     showing.delete(notification)
-    go(context, threadPath(thread))
+    go(threadPath(thread))
   })
   notification.on("close", () => showing.delete(notification))
   // An unsigned app gets `failed` and shows no alert (spec section 2).

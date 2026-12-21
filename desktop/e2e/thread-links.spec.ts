@@ -1,5 +1,5 @@
 // The hidden Electron check of the links into a thread (desktop shell spec
-// 5.19, issue 13). Value score: 70. The unit test reads the links with a
+// 5.19, issue 13). Value score: 72. The unit test reads the links with a
 // fake `electron`. This proves the real `open-url` event reaches the page:
 // the window opens the thread, sends nothing to the runner, and keeps the
 // composer empty, and a thread that no source knows shows its line.
@@ -62,11 +62,17 @@ test("a link opens the thread with an empty composer and sends nothing", async (
   await expect(composer).toBeVisible()
   await expect(composer).toHaveValue("")
 
-  // A link out of the three forms leaves the page where it is.
+  // A link out of the three forms leaves the page where it is. A good link
+  // after them shows that the shell took them all: only its place follows.
+  const went: string[] = []
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) went.push(frame.url())
+  })
   await link(`agents://threads/${FAKE_THREAD}/send`)
   await link("agents://threads/..%2Fsettings")
-  await expect(page.getByRole("textbox")).toHaveValue("")
-  expect(page.url()).toBe(`app://app/threads/${FAKE_THREAD}`)
+  await link("agents://settings")
+  await page.waitForURL("app://app/settings")
+  expect(went).toEqual(["app://app/settings"])
   expect(runner.requests.filter(({ method }) => method !== "GET")).toEqual([])
 })
 
@@ -78,7 +84,22 @@ test("a link to a thread that no source knows shows the line", async () => {
   await expect(
     page.getByText("No such thread on this Mac or the hub."),
   ).toBeVisible()
+})
 
-  await link("agents://settings")
+// The page listens to `onGo` only after its script runs, which is after
+// `did-finish-load`. A link that comes in that gap waits for the page.
+test("a link that comes as a page loads opens its place", async () => {
+  await hidden.app.evaluate(({ app, BrowserWindow }) => {
+    const contents = BrowserWindow.getAllWindows()[0]?.webContents
+    if (contents === undefined) throw new Error("No window.")
+    contents.once("did-finish-load", () => {
+      app.emit(
+        "open-url",
+        { preventDefault: () => undefined },
+        "agents://settings",
+      )
+    })
+    contents.reload()
+  })
   await page.waitForURL("app://app/settings")
 })
