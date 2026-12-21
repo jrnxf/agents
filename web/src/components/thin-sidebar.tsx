@@ -10,7 +10,6 @@
 // - `workspaceMeta`: the meta at the right of the Workspace row (the
 //   quota, 5.12).
 import {
-  bandIn,
   childCounts,
   modelLabel,
   repositoryLabel,
@@ -124,12 +123,7 @@ function engineOf(thread: ListThread): string {
   return model === "" ? provider : `${provider} · ${modelLabel(model)}`
 }
 
-/** The last part of a label, for the two letters of its mark. */
-function markName(label: string): string {
-  return label.split("/").at(-1) ?? label
-}
-
-/** A row with a band that waits for the owner reads in the attention color. */
+/** The color of the status of a row, by `status.state`: waiting reads in the attention color. */
 const statusTone: Record<string, string> = {
   running: "text-live",
   waiting: "text-attn",
@@ -187,7 +181,6 @@ function ThinRow({
   onNavigate?: () => void
 }) {
   const { summary } = thread
-  const band = bandIn(snapshot, thread)
   const PlaceIcon = thread.place === "mac" ? LaptopIcon : ServerIcon
   const place =
     thread.place === "mac" ? "Mac" : thread.place === "host" ? "Host" : "Remote"
@@ -199,7 +192,6 @@ function ThinRow({
         onClick={onNavigate}
         data-slot="thin-row"
         data-thread={summary.id}
-        data-band={band}
         data-selected={selected || undefined}
         aria-current={selected ? "page" : undefined}
         className="flex flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-selected:bg-sidebar-accent"
@@ -278,7 +270,7 @@ function GroupHeader({
       className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
     >
       {/* With no hub, the mark sends no request (MarkHubContext). */}
-      <RepoMark name={markName(label)} repository={group.place.repository} />
+      <RepoMark label={label} repository={group.place.repository} />
       <span className="truncate">{label}</span>
       <span className="ml-auto meta-size font-normal num">{count}</span>
       <ChevronDownIcon

@@ -48,11 +48,12 @@ function useMarkVersion(repository: string | undefined): string | null {
  * and an img tag runs no script of it.
  */
 export function RepoMark({
-  name,
+  label,
   repository,
   className,
 }: {
-  name: string
+  /** The label of the place: `owner/name` or a folder name. */
+  label: string
   /** `owner/name`, for the image. With none, the letters always show. */
   repository?: string
   className?: string
@@ -82,7 +83,7 @@ export function RepoMark({
       style={
         shown
           ? undefined
-          : ({ "--mark-hue": markHue(name) } as React.CSSProperties)
+          : ({ "--mark-hue": markHue(label) } as React.CSSProperties)
       }
       className={cn(
         "relative inline-flex size-4 shrink-0 items-center justify-center overflow-hidden repo-mark-box font-mono leading-none font-semibold tracking-tight",
@@ -90,7 +91,7 @@ export function RepoMark({
         className,
       )}
     >
-      {!shown && markLetters(name)}
+      {!shown && markLetters(label)}
       {src !== null && (
         <img
           key={src}
