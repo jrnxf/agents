@@ -837,3 +837,138 @@
 :root[data-shell] [data-slot="main"] header:has([data-slot="sidebar-show"]) {
   padding-left: 80px;
 }
+
+/* The full list (desktop shell spec 5.8 and 5.9, issue 06). The sidebar of
+   a wide window lies over its aside (data-grows), so it can grow over the
+   page from the left edge of the shell. data-banded: the bands of the rows
+   are in the page. data-full: the list is wide, or grows. Each part moves
+   from its closed place, and a press in the middle of a move turns each
+   transition back from where it is. */
+[data-slot="sidebar"][data-grows] {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  z-index: 20;
+  /* The aside keeps its 1px border at the right. */
+  width: calc(var(--spacing) * 58 - 1px);
+  transition:
+    width 280ms cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 220ms ease-out;
+}
+[data-slot="sidebar"][data-full] {
+  width: 100%;
+  background-color: var(--page);
+}
+[data-slot="sidebar"]
+  :is(
+    [data-slot="count-line"],
+    [data-slot="full-list-keys"],
+    [data-slot="band-fade"]
+  ) {
+  opacity: 0;
+  transition: opacity 100ms ease-out;
+}
+[data-slot="sidebar"][data-full]
+  :is(
+    [data-slot="count-line"],
+    [data-slot="full-list-keys"],
+    [data-slot="band-fade"]
+  ) {
+  opacity: 1;
+  transition: opacity 220ms ease-out 140ms;
+}
+/* The status of line 1: part 1 holds the same state. */
+[data-slot="sidebar"] [data-slot="row-status"] {
+  transition: opacity 120ms ease-out;
+}
+[data-slot="sidebar"][data-full] [data-slot="row-status"] {
+  opacity: 0;
+}
+/* A row grows into a card: 1px border, 6px corners, the card background,
+   no shadow, 4px between cards. Its main column leaves 57% to the parts at
+   its right. */
+[data-slot="sidebar"][data-banded] [data-slot="thread-row"] {
+  transition: margin 300ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+[data-slot="sidebar"][data-full] [data-slot="thread-row"] {
+  margin-top: 2px;
+}
+[data-slot="sidebar"][data-banded] [data-slot="thin-row"] {
+  box-shadow: inset 0 0 0 1px transparent;
+  transition:
+    padding 300ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-radius 300ms cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 200ms ease-out,
+    box-shadow 200ms ease-out;
+}
+/* Part 1 keeps the width of its column in the wide list while the list
+   grows, so its text does not wrap again as the width moves. The list is
+   the width of the window, less the 8px sides of the nav; the card leaves
+   57% of that to the right parts and 14px at its left. */
+[data-slot="sidebar"][data-grows] {
+  --band-lead-min: calc((100vw - 16px) * 0.43 - 14px);
+}
+[data-slot="sidebar"][data-full] [data-slot="thin-row"] {
+  padding: 12px 57% 12px 14px;
+  border-radius: 6px;
+  background-color: var(--card);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+[data-slot="sidebar"][data-full] [data-slot="thin-row"]:hover {
+  background-color: color-mix(in oklch, var(--muted) 45%, var(--card));
+}
+[data-slot="sidebar"][data-full] [data-slot="thin-row"][data-marked] {
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in oklch, var(--foreground) 28%, transparent);
+}
+[data-slot="sidebar"][data-full] [data-slot="thin-row"][data-selected] {
+  background-color: var(--card);
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in oklch, var(--foreground) 60%, transparent);
+}
+[data-slot="sidebar"][data-full] [data-slot="thin-row"]:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+}
+/* The bands open below the lines of a row: 0fr to 1fr. */
+[data-slot="sidebar"] :is([data-slot="band-lead"], [data-slot="band-side"]) {
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 300ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+[data-slot="sidebar"][data-full]
+  :is([data-slot="band-lead"], [data-slot="band-side"]) {
+  grid-template-rows: 1fr;
+}
+/* A closed part 1 cancels the 2px gap of the row lines above it, so the
+   rows do not move when the bands mount or unmount. */
+[data-slot="sidebar"] [data-slot="band-lead"] {
+  margin-top: calc(var(--spacing) * -0.5);
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.32, 0.72, 0, 1),
+    margin-top 300ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+[data-slot="sidebar"][data-full] [data-slot="band-lead"] {
+  margin-top: 0;
+}
+/* Parts 2 and 3: 55% of the card, inside its padding. */
+[data-slot="sidebar"] [data-slot="band-side"] {
+  width: calc(55% - 12px);
+  margin: 12px 12px 12px 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="sidebar"][data-grows],
+  [data-slot="sidebar"][data-grows]
+    :is(
+      [data-slot="count-line"],
+      [data-slot="full-list-keys"],
+      [data-slot="band-fade"],
+      [data-slot="row-status"],
+      [data-slot="thread-row"],
+      [data-slot="thin-row"],
+      [data-slot="band-lead"],
+      [data-slot="band-side"]
+    ) {
+    transition: none !important;
+  }
+}

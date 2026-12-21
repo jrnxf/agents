@@ -65,6 +65,15 @@ export const keyTable = [
     action: "Hide or show the sidebar",
     scope: "anywhere",
   },
+  // The full list (desktop shell issue 06). Its keys inside the list (↑ ↓,
+  // j k, Enter, Esc) live in `components/full-list.tsx` until the keys task
+  // (issue 11) takes them into this table.
+  {
+    id: "full-list",
+    chord: { key: "l", mod: true, shift: true },
+    action: "Show or hide the full list",
+    scope: "anywhere",
+  },
   // The palette (issue 08). Base UI moves the mark and opens the item: these
   // rows name the keys for the key list and the menus.
   {

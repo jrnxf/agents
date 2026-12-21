@@ -12,9 +12,13 @@ export function isTextTarget(target: EventTarget | null): boolean {
   )
 }
 
-/** A dialog, a sheet, a menu or a list that takes the keys while it is open. */
+/**
+ * A dialog, a sheet, a menu or a list that takes the keys while it is open.
+ * A toast has the role dialog or alertdialog too, but it does not take the
+ * keys.
+ */
 export const openLayer =
-  "[role=dialog],[role=alertdialog],[role=menu],[role=listbox]"
+  "[role=dialog]:not([data-slot=toast]),[role=alertdialog]:not([data-slot=toast]),[role=menu],[role=listbox]"
 
 /**
  * The key of a plain key press that is a shortcut, in lower case: no

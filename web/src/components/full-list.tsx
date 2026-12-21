@@ -1,0 +1,708 @@
+// The full list (desktop shell spec 5.8 and 5.9, issue 06): the sidebar
+// grows over the window, and each row grows into a card with its band in
+// three parts. The thin sidebar draws the rows; this file holds the grow
+// state, the keys of the list, the count line and the parts of the band.
+// The motion lives in `index.css` ("The full list"), on the data attributes
+// that the sidebar sets from `FullList`.
+import {
+  bandIn,
+  type Band,
+  type ListThread,
+  type OwnerAction,
+  type OwnerCommand,
+  type OwnerLabel,
+  type PullRequestChip,
+  type ThreadListSnapshot,
+  type WorkLine,
+} from "@jrnxf/agents/chat/client"
+import {
+  ArrowUpIcon,
+  CircleCheckIcon,
+  ClockIcon,
+  CircleHelpIcon,
+  CircleXIcon,
+  FileIcon,
+  GitMergeIcon,
+  GitPullRequestIcon,
+  ShieldIcon,
+} from "lucide-react"
+import * as React from "react"
+
+import { protocolClient } from "@/api/protocol-source"
+import { Button } from "@/components/ui/button"
+import { Kbd } from "@/components/ui/kbd"
+import { toast } from "@/components/ui/toast"
+import { useClock } from "@/lib/clock"
+import { shortcutKey } from "@/lib/shortcut"
+import { cn } from "@/lib/utils"
+
+// --- The grow ----------------------------------------------------------------
+
+/** The time of the width change (spec 5.8), plus a margin for its end. */
+const SHRINK_MS = 280 + 100
+const BANDS_MS = 300
+
+/** The time the bands take to open: the cards have their height after it. */
+export function bandsOpenMs(): number {
+  return reducedMotion() ? 0 : BANDS_MS
+}
+
+export function reducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches
+}
+
+/**
+ * The state of the full list. `mounted`: the bands are in the page, while
+ * the list is wide, grows or shrinks. `full`: the list is wide or grows. A
+ * press in the middle of a grow or a shrink turns it back from where it is:
+ * the CSS transitions reverse (spec 5.8, issue 06 item 13).
+ */
+export type FullList = {
+  mounted: boolean
+  full: boolean
+  grow: () => void
+  /** `then` runs when the shrink ends. A grow before that cancels it. */
+  shrink: (then?: () => void) => void
+  toggle: () => void
+  /** The width of the sidebar stopped: a shrink that ended takes the bands out. */
+  settle: () => void
+}
+
+export function useFullList(): FullList {
+  const [mounted, setMounted] = React.useState(false)
+  const [full, setFull] = React.useState(false)
+  const [growing, setGrowing] = React.useState(false)
+  const afterShrink = React.useRef<(() => void) | null>(null)
+  // The element that had the focus at the grow: it gets it back at the
+  // shrink, as a dialog gives it back when it closes.
+  const returnFocus = React.useRef<HTMLElement | null>(null)
+  const wasFull = React.useRef(false)
+
+  // The bands mount closed. Once their closed style is computed, `full`
+  // opens them, so each part moves from its closed place.
+  React.useLayoutEffect(() => {
+    if (!growing) return
+    void document.body.offsetWidth
+    // oxlint-disable-next-line react/set-state-in-effect -- the bands must be laid out closed before they open, so this state waits for that layout
+    setGrowing(false)
+    setFull(true)
+  }, [growing])
+
+  // A shrink ends at the end of the width transition (`settle`), or after
+  // its time when no transition runs.
+  React.useEffect(() => {
+    if (!mounted || full || growing) return
+    const timer = setTimeout(
+      () => setMounted(false),
+      reducedMotion() ? 0 : SHRINK_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [mounted, full, growing])
+
+  React.useEffect(() => {
+    if (mounted) return
+    const then = afterShrink.current
+    afterShrink.current = null
+    then?.()
+  }, [mounted])
+
+  // The focus goes back after the page lost its `inert`. It stays where it
+  // is when the owner put it on another control of the sidebar.
+  React.useEffect(() => {
+    if (full) {
+      wasFull.current = true
+      return
+    }
+    if (!wasFull.current) return
+    wasFull.current = false
+    const back = returnFocus.current
+    returnFocus.current = null
+    const active = document.activeElement
+    const inList =
+      active === null ||
+      active === document.body ||
+      (active instanceof HTMLElement &&
+        active.closest('[data-slot="sidebar"] nav') !== null)
+    if (back !== null && back.isConnected && inList) {
+      back.focus({ preventScroll: true })
+    }
+  }, [full])
+
+  const grow = React.useCallback(() => {
+    afterShrink.current = null
+    const active = document.activeElement
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active.closest('[data-slot="sidebar"] nav') === null
+    ) {
+      returnFocus.current = active
+    }
+    if (mounted) {
+      setFull(true)
+      return
+    }
+    setMounted(true)
+    setGrowing(true)
+  }, [mounted])
+  const shrink = React.useCallback((then?: () => void) => {
+    afterShrink.current = then ?? null
+    setGrowing(false)
+    setFull(false)
+  }, [])
+  const toggle = React.useCallback(() => {
+    if (full || growing) shrink()
+    else grow()
+  }, [full, growing, grow, shrink])
+  const settle = React.useCallback(() => {
+    if (!full && !growing) setMounted(false)
+  }, [full, growing])
+
+  return React.useMemo(
+    () => ({ mounted, full, grow, shrink, toggle, settle }),
+    [mounted, full, grow, shrink, toggle, settle],
+  )
+}
+
+// --- The keys of the list ---------------------------------------------------
+
+/**
+ * ↑ and ↓ (or k and j) move the keyboard mark, Enter opens the marked row,
+ * and Esc shrinks the list (spec 5.8). The keys work only while the list is
+ * wide, outside a field and with no open layer. The list covers the page,
+ * so it takes each one-key shortcut first (capture) and the page under it
+ * does not get it: a question card does not take Esc or a number.
+ */
+export function useFullListKeys({
+  active,
+  rows,
+  mark,
+  setMark,
+  open,
+  shrink,
+}: {
+  active: boolean
+  /** The ids of the rows, in the order they show. */
+  rows: readonly string[]
+  mark: string | null
+  setMark: (id: string) => void
+  open: (id: string) => void
+  shrink: () => void
+}) {
+  React.useEffect(() => {
+    if (!active) return
+    const onKey = (event: KeyboardEvent) => {
+      const key = shortcutKey(event)
+      if (key === null) return
+      event.stopImmediatePropagation()
+      if (key === "escape") {
+        event.preventDefault()
+        shrink()
+        return
+      }
+      const step =
+        key === "arrowdown" || key === "j"
+          ? 1
+          : key === "arrowup" || key === "k"
+            ? -1
+            : 0
+      if (step !== 0) {
+        event.preventDefault()
+        if (rows.length === 0) return
+        const at = mark === null ? -1 : rows.indexOf(mark)
+        const next =
+          at === -1
+            ? step === 1
+              ? 0
+              : rows.length - 1
+            : Math.min(rows.length - 1, Math.max(0, at + step))
+        const id = rows[next]
+        if (id !== undefined) setMark(id)
+        return
+      }
+      // Enter on a focused link or button clicks it by itself.
+      const target = event.target
+      const onControl =
+        target instanceof HTMLElement && target.closest("a,button") !== null
+      if (key === "enter" && mark !== null && !onControl) {
+        event.preventDefault()
+        open(mark)
+      }
+    }
+    window.addEventListener("keydown", onKey, { capture: true })
+    return () => window.removeEventListener("keydown", onKey, { capture: true })
+  }, [active, rows, mark, setMark, open, shrink])
+}
+
+// --- The top row --------------------------------------------------------------
+
+/**
+ * The count line after "Threads" (spec 5.8): "4 open · 1 need you · 3
+ * working". A count of 0 does not show. "New" waits on the seen mark in the
+ * summary (spec 5.24), so it does not show yet.
+ */
+export function CountLine({ snapshot }: { snapshot: ThreadListSnapshot }) {
+  const { open, needYou, working } = snapshot.counts
+  const parts: { key: string; text: string; tone?: string }[] = []
+  if (open > 0) parts.push({ key: "open", text: `${open} open` })
+  if (needYou > 0) {
+    parts.push({ key: "need", text: `${needYou} need you`, tone: "text-attn" })
+  }
+  if (working > 0) {
+    parts.push({
+      key: "working",
+      text: `${working} working`,
+      tone: "text-live",
+    })
+  }
+  return (
+    <span
+      data-slot="count-line"
+      className="ml-3 truncate text-ui font-normal text-muted-foreground num"
+    >
+      {parts.map((part, at) => (
+        <React.Fragment key={part.key}>
+          {at > 0 && <span className="mx-1.5 opacity-60">·</span>}
+          <span className={part.tone}>{part.text}</span>
+        </React.Fragment>
+      ))}
+    </span>
+  )
+}
+
+/** The keys of the full list, at the right of the search row. */
+export function KeyHint() {
+  return (
+    <span
+      data-slot="full-list-keys"
+      aria-hidden
+      className="ml-auto flex shrink-0 items-center gap-1 pr-2 text-xs whitespace-nowrap text-muted-foreground"
+    >
+      <Kbd size="sm">↑</Kbd>
+      <Kbd size="sm">↓</Kbd>
+      move
+      <Kbd size="sm" className="ml-2">
+        ↵
+      </Kbd>
+      open
+      <Kbd size="sm" className="ml-2">
+        esc
+      </Kbd>
+      close
+    </span>
+  )
+}
+
+// --- Part 1 -----------------------------------------------------------------
+
+function Ring({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "inline-block shrink-0 animate-spin-slow status-ring motion-reduce:animate-none",
+        className,
+      )}
+    />
+  )
+}
+
+/** The icon and the tone of part 1, by the state of the thread. */
+function leadLook(
+  band: Band,
+  thread: ListThread,
+  snapshot: ThreadListSnapshot,
+) {
+  switch (band.label.state) {
+    case "running":
+      return {
+        icon: <Ring className="size-3.5 text-live" />,
+        tone: "text-live",
+      }
+    case "waiting": {
+      const card = snapshot.openCards.get(thread.summary.id)
+      const Icon = card?.kind === "question" ? CircleHelpIcon : ShieldIcon
+      return { icon: <Icon className="text-attn" />, tone: "text-attn" }
+    }
+    case "failed":
+      return { icon: <CircleXIcon className="text-attn" />, tone: "text-attn" }
+    case "idle":
+      return {
+        icon: <CircleCheckIcon className="text-pass" />,
+        tone: "text-foreground",
+      }
+    case "ended":
+      return {
+        icon: <CircleCheckIcon className="text-muted-foreground" />,
+        tone: "text-foreground",
+      }
+  }
+}
+
+/**
+ * The band of a row at the time of the clock, while the bands are in the
+ * page (`on`). Else null, and the row does not follow the clock.
+ */
+export function useRowBand(
+  thread: ListThread,
+  snapshot: ThreadListSnapshot,
+  on: boolean,
+): Band | null {
+  const now = useClock(on)
+  return on ? bandIn(snapshot, thread, now) : null
+}
+
+/**
+ * Part 1, under the two lines of a row: the icon, the label with its age,
+ * and the latest event on at most 2 lines. It opens from 0fr to 1fr.
+ */
+export function BandLead({
+  thread,
+  snapshot,
+  band,
+}: {
+  thread: ListThread
+  snapshot: ThreadListSnapshot
+  band: Band
+}) {
+  const look = leadLook(band, thread, snapshot)
+  return (
+    <span data-slot="band-lead" className="grid">
+      <span className="min-h-0 overflow-hidden">
+        <span
+          data-slot="band-fade"
+          className="flex min-w-(--band-lead-min) items-start gap-1.75 pt-1.5 text-ui leading-4.5 [&>span:first-child]:mt-0.5 [&>svg]:mt-0.5 [&>svg]:size-3.5 [&>svg]:shrink-0"
+        >
+          {look.icon}
+          <span className="line-clamp-2 min-w-0 text-soft-foreground">
+            <b
+              data-slot="band-label"
+              className={cn("mr-2 font-semibold num", look.tone)}
+            >
+              {band.label.text}
+            </b>
+            {band.latest.text}
+          </span>
+        </span>
+      </span>
+    </span>
+  )
+}
+
+// --- Part 2 -----------------------------------------------------------------
+
+const chipTone: Record<PullRequestChip["state"], string> = {
+  merged: "text-muted-foreground",
+  failed: "text-fail",
+  running: "text-live",
+  ready: "text-pass",
+}
+
+const chipFill: Record<PullRequestChip["state"], string> = {
+  merged: "bg-muted text-muted-foreground",
+  failed: "bg-fail/11 text-fail",
+  running: "bg-live/10 text-live",
+  ready: "bg-pass/11 text-pass",
+}
+
+function ChipIcon({ state }: { state: PullRequestChip["state"] }) {
+  if (state === "running") return <Ring className="size-[11px]" />
+  if (state === "merged") return <GitMergeIcon />
+  if (state === "failed") return <CircleXIcon />
+  return <GitPullRequestIcon />
+}
+
+const workLine =
+  "flex h-5 min-w-0 items-center gap-1.75 text-ui whitespace-nowrap text-soft-foreground [&>svg]:size-[13px] [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
+
+/** The summary of 2 or more pull requests, with the failing and ready counts in color. */
+function PullRequestsSummary({ text }: { text: string }) {
+  const parts = text.split(" · ")
+  return (
+    <span className="min-w-0 truncate">
+      {parts.map((part, at) => (
+        <React.Fragment key={part}>
+          {at > 0 && <span className="mx-1.5 opacity-60">·</span>}
+          {at === 0 ? (
+            <b className="font-semibold text-foreground num">{part}</b>
+          ) : (
+            <span
+              className={cn(
+                part.endsWith("failing") && "text-fail",
+                part.endsWith("ready") && "text-pass",
+              )}
+            >
+              {part}
+            </span>
+          )}
+        </React.Fragment>
+      ))}
+    </span>
+  )
+}
+
+function WorkRow({ line }: { line: WorkLine }) {
+  switch (line.kind) {
+    case "uncommitted":
+      return (
+        <span className={workLine}>
+          <FileIcon aria-hidden />
+          <span className="min-w-0 truncate">{line.text}</span>
+          <span className="shrink-0 text-xs num">
+            <span className="text-pass">+{line.added}</span>{" "}
+            <span className="text-fail">−{line.removed}</span>
+          </span>
+        </span>
+      )
+    case "push":
+      return (
+        <span className={workLine}>
+          <ArrowUpIcon aria-hidden />
+          <span className="min-w-0 truncate">{line.text}</span>
+          <span className="shrink-0 font-mono text-xs text-muted-foreground">
+            {line.branch}
+          </span>
+        </span>
+      )
+    case "pull-request": {
+      const { chip } = line
+      const tone = chip.fixing ? "text-live" : chipTone[chip.state]
+      return (
+        <span className={cn(workLine, "[&>svg]:text-current")}>
+          <span className={cn("flex", chipTone[chip.state])}>
+            {chip.state === "running" ? (
+              <Ring className="size-[13px]" />
+            ) : (
+              <span className="flex [&>svg]:size-[13px]">
+                <ChipIcon state={chip.state} />
+              </span>
+            )}
+          </span>
+          <span className={cn("min-w-0 truncate", tone)}>
+            <b className="mr-1.5 font-semibold text-foreground num">
+              #{chip.number}
+            </b>
+            {chip.text}
+          </span>
+        </span>
+      )
+    }
+    case "pull-requests":
+      return (
+        <>
+          <span className={workLine}>
+            <GitPullRequestIcon aria-hidden />
+            <PullRequestsSummary text={line.text} />
+          </span>
+          <span
+            data-slot="band-chips"
+            className="flex gap-1 overflow-hidden pl-5"
+          >
+            {line.chips.map((chip) => (
+              <span
+                key={chip.number}
+                title={`#${chip.number} · ${chip.text}`}
+                className={cn(
+                  "inline-flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs whitespace-nowrap num [&_svg]:size-[11px]",
+                  chipFill[chip.state],
+                )}
+              >
+                <ChipIcon state={chip.state} />#{chip.number}
+                {chip.fixing && (
+                  <Ring className="ml-0.5 size-[11px] text-live" />
+                )}
+              </span>
+            ))}
+          </span>
+        </>
+      )
+    case "none":
+      return (
+        <span className={cn(workLine, "text-muted-foreground")}>
+          <FileIcon aria-hidden />
+          <span>{line.text}</span>
+        </span>
+      )
+  }
+}
+
+// --- Part 3 -----------------------------------------------------------------
+
+const ownerFill: Record<OwnerLabel["who"], string> = {
+  you: "bg-attn-soft text-attn",
+  agent: "bg-live/11 text-live",
+  ci: "bg-muted text-soft-foreground",
+  ready: "bg-pass/11 text-pass",
+  none: "bg-muted text-muted-foreground",
+}
+
+function OwnerMark({ who }: { who: OwnerLabel["who"] }) {
+  if (who === "you") {
+    return (
+      <i aria-hidden className="size-1.5 shrink-0 rounded-full bg-attn-dot" />
+    )
+  }
+  if (who === "agent" || who === "ci") return <Ring className="size-[11px]" />
+  if (who === "ready")
+    return <CircleCheckIcon aria-hidden className="size-[11px]" />
+  return null
+}
+
+/**
+ * The command that an action sends from the list: only a retry and the
+ * answer of an approval, which need nothing more. Every other action opens
+ * the thread: one with no command, a message (it needs a draft), a stop (it
+ * needs the id of the turn), and each action of a host thread, which has no
+ * command path in the app yet.
+ */
+type ListCommand = Extract<
+  OwnerCommand,
+  { type: "turn.retry" | "approval.answer" }
+>
+
+function listCommand(
+  thread: ListThread,
+  action: OwnerAction,
+): ListCommand | null {
+  const { command } = action
+  if (command === null || thread.sourceKind !== "runner") return null
+  if (command.type === "turn.retry" || command.type === "approval.answer") {
+    return command
+  }
+  return null
+}
+
+/** The reason of a failed command, for the owner. */
+function failure(cause: unknown): string {
+  return cause instanceof Error && cause.message !== ""
+    ? cause.message
+    : "The command did not go."
+}
+
+// --- The side column ----------------------------------------------------------
+
+/**
+ * Parts 2 and 3 of a row, at its right: 55% of the card, in two columns of
+ * 1.75fr and 1fr. The column opens with part 1, and its buttons take clicks
+ * over the row link.
+ */
+export function BandSide({
+  thread,
+  band,
+  onOpen,
+}: {
+  thread: ListThread
+  band: Band
+  /** Opens the thread, as a click on the card does. */
+  onOpen: () => void
+}) {
+  const { owner } = band
+  const actions = owner.actions.slice(0, 2)
+  // A sent command keeps the buttons of the row off until its receipt. An
+  // accepted one keeps them off until the actions change: the thread moved
+  // on. A waiting one waits in the mailbox of the hub: the Mac sleeps. The
+  // thread view does the same (`thread-lines.tsx`, `thread-cards.tsx`).
+  const shown = actions.map((action) => `${action.kind}:${action.label}`)
+  const shownKey = shown.join("|")
+  const [sent, setSent] = React.useState<{
+    key: string
+    state: "pending" | "waiting"
+  } | null>(null)
+  const current = sent !== null && sent.key === shownKey ? sent : null
+
+  const run = async (action: OwnerAction) => {
+    const command = listCommand(thread, action)
+    if (command === null) {
+      onOpen()
+      return
+    }
+    setSent({ key: shownKey, state: "pending" })
+    try {
+      const client = await protocolClient()
+      if (client === null) {
+        setSent(null)
+        onOpen()
+        return
+      }
+      const receipt = await client.command({
+        ...command,
+        id: crypto.randomUUID(),
+        thread: thread.summary.id,
+      })
+      if (receipt.state === "refused") {
+        setSent(null)
+        toast.add({ title: receipt.reason.message, timeout: 8_000 })
+      } else if (receipt.state === "waiting") {
+        setSent({ key: shownKey, state: "waiting" })
+      }
+    } catch (cause) {
+      setSent(null)
+      toast.add({ title: failure(cause), timeout: 8_000 })
+    }
+  }
+
+  return (
+    <div
+      data-slot="band-side"
+      className="pointer-events-none relative z-10 col-start-1 row-start-1 grid self-start justify-self-end"
+    >
+      <div className="min-h-0 overflow-hidden">
+        <div
+          data-slot="band-fade"
+          className="grid grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)] gap-6"
+        >
+          <div data-slot="band-work" className="flex min-w-0 flex-col gap-1.25">
+            {band.work.map((line) => (
+              <WorkRow key={line.kind} line={line} />
+            ))}
+          </div>
+          <div
+            data-slot="band-owner"
+            className="flex min-w-0 flex-col items-start gap-2"
+          >
+            <div className="flex max-w-full min-w-0 flex-col items-start gap-1">
+              <span
+                data-slot="owner-label"
+                data-who={owner.who}
+                className={cn(
+                  "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm pr-1.75 pl-1.5 text-xs font-semibold whitespace-nowrap",
+                  ownerFill[owner.who],
+                )}
+              >
+                <OwnerMark who={owner.who} />
+                {owner.label}
+              </span>
+              <span className="max-w-full truncate text-ui leading-4.25 text-soft-foreground">
+                {owner.text}
+              </span>
+            </div>
+            {actions.length > 0 && (
+              <div className="pointer-events-auto flex gap-1.5">
+                {actions.map((action, at) => (
+                  <Button
+                    key={shown[at]}
+                    size="xs"
+                    variant={action.primary ? "default" : "outline"}
+                    disabled={current?.state === "pending"}
+                    onClick={() => void run(action)}
+                  >
+                    {action.label}
+                  </Button>
+                ))}
+              </div>
+            )}
+            {current?.state === "waiting" && (
+              <span
+                data-slot="band-waiting"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+              >
+                <ClockIcon aria-hidden className="size-3 shrink-0" />
+                Waiting for the Mac
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

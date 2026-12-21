@@ -23,13 +23,14 @@ import {
   type ThreadGroup,
   type ThreadListSnapshot,
 } from "@jrnxf/agents/chat/client"
-import { Link } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import {
   ChevronDownIcon,
   GitForkIcon,
   InboxIcon,
   LaptopIcon,
   Maximize2Icon,
+  Minimize2Icon,
   PanelLeftIcon,
   SearchIcon,
   ServerIcon,
@@ -39,10 +40,22 @@ import {
 import * as React from "react"
 
 import { useThreadListSnapshot } from "@/app/thread-list"
+import {
+  BandLead,
+  bandsOpenMs,
+  BandSide,
+  CountLine,
+  KeyHint,
+  reducedMotion,
+  useFullListKeys,
+  useRowBand,
+  type FullList,
+} from "@/components/full-list"
 import { newThreadPage, type WorkspacePath } from "@/components/nav"
 import { RepoMark } from "@/components/repo-mark"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useClock } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
 
@@ -87,37 +100,6 @@ function useFolds() {
     })
   }, [])
   return { folds, toggle }
-}
-
-/**
- * One clock for each age of the list: one timer, and only the status cells
- * draw again.
- */
-const clock = (() => {
-  const listeners = new Set<() => void>()
-  let now = Date.now()
-  let timer: ReturnType<typeof setInterval> | null = null
-  return {
-    subscribe(listener: () => void) {
-      listeners.add(listener)
-      timer ??= setInterval(() => {
-        now = Date.now()
-        for (const each of listeners) each()
-      }, 1000)
-      return () => {
-        listeners.delete(listener)
-        if (listeners.size === 0 && timer !== null) {
-          clearInterval(timer)
-          timer = null
-        }
-      }
-    },
-    now: () => now,
-  }
-})()
-
-function useClock(): number {
-  return React.useSyncExternalStore(clock.subscribe, clock.now, clock.now)
 }
 
 /**
@@ -175,36 +157,65 @@ function ThinRow({
   thread,
   snapshot,
   selected,
+  marked,
+  banded,
+  full,
   kids,
   actions,
   muted,
   onNavigate,
+  onOpen,
 }: {
   thread: ListThread
   snapshot: ThreadListSnapshot
   selected: boolean
+  /** The keyboard mark of the full list is on this row. */
+  marked: boolean
+  /** The band of the full list is in the page (`FullList.mounted`). */
+  banded: boolean
+  /** The list is wide, or grows (`FullList.full`). */
+  full: boolean
   kids: number
   actions: React.ReactNode
   muted: boolean
   onNavigate?: () => void
+  /** Opens a thread from the full list: the list shrinks first. */
+  onOpen: (id: string) => void
 }) {
   const { summary } = thread
+  const band = useRowBand(thread, snapshot, banded)
   const PlaceIcon = thread.place === "mac" ? LaptopIcon : ServerIcon
   const place =
     thread.place === "mac" ? "Mac" : thread.place === "host" ? "Host" : "Remote"
   return (
-    <div className="group/row relative">
+    <div data-slot="thread-row" className="group/row relative grid">
       <Link
         to="/threads/$threadId"
         params={{ threadId: summary.id }}
-        onClick={onNavigate}
+        onClick={(event) => {
+          // A plain click on a card opens the thread after the shrink. A
+          // click with a modifier keeps its own meaning (a new window).
+          const plain =
+            event.button === 0 &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.shiftKey &&
+            !event.altKey
+          if (full && plain) {
+            event.preventDefault()
+            onOpen(summary.id)
+            return
+          }
+          onNavigate?.()
+        }}
         data-slot="thin-row"
         data-thread={summary.id}
         data-selected={selected || undefined}
+        data-marked={marked || undefined}
         data-muted={muted || undefined}
         aria-current={selected ? "page" : undefined}
         title={muted ? "The last state the runner gave" : undefined}
-        className="flex flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55 data-selected:bg-sidebar-accent"
+        className="col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55 data-selected:bg-sidebar-accent"
       >
         <span className="flex h-4 min-w-0 items-center gap-2 text-xs leading-4">
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
@@ -246,7 +257,17 @@ function ThinRow({
             </span>
           )}
         </span>
+        {band !== null && (
+          <BandLead thread={thread} snapshot={snapshot} band={band} />
+        )}
       </Link>
+      {band !== null && (
+        <BandSide
+          thread={thread}
+          band={band}
+          onOpen={() => onOpen(summary.id)}
+        />
+      )}
       {actions !== null && actions !== undefined && (
         <div
           data-slot="row-actions"
@@ -341,6 +362,7 @@ export function ThinSidebar({
   onSearch,
   onHide,
   onNavigate,
+  fullList,
   className,
 }: {
   /** The id of the open thread, for the selected row. */
@@ -360,6 +382,11 @@ export function ThinSidebar({
   onHide?: () => void
   /** Runs after a click on a link: the sheet closes. */
   onNavigate?: () => void
+  /**
+   * The full list (spec 5.8): the sidebar of a wide window grows into it.
+   * The narrow sheet has none.
+   */
+  fullList?: FullList
   className?: string
 }) {
   const snapshot = useThreadListSnapshot()
@@ -382,10 +409,120 @@ export function ThinSidebar({
   const needsCount = snapshot.needsYou.size
   const palette = keyRow("palette").chord
   const hide = keyRow("sidebar").chord
+  const fullKey = keyRow("full-list").chord
+  const navigate = useNavigate()
+  const banded = fullList?.mounted ?? false
+  const full = fullList?.full ?? false
+  const shrink = fullList?.shrink
+
+  // The keyboard mark of the full list starts on the open thread.
+  const [mark, setMark] = React.useState<string | null>(null)
+  const [markedFull, setMarkedFull] = React.useState(full)
+  if (markedFull !== full) {
+    setMarkedFull(full)
+    if (full) setMark(selectedThread ?? null)
+  }
+  // The marked card stays in view. At the grow, the scroll waits for the
+  // bands to open, because the cards below the first one move down.
+  const navRef = React.useRef<HTMLElement>(null)
+  const scrolledFull = React.useRef(false)
+  React.useEffect(() => {
+    if (!full) {
+      scrolledFull.current = false
+      return
+    }
+    if (mark === null) return
+    const scroll = () =>
+      navRef.current
+        ?.querySelector(`[data-slot="thin-row"][data-thread="${mark}"]`)
+        ?.scrollIntoView({ block: "nearest" })
+    if (scrolledFull.current) {
+      scroll()
+      return
+    }
+    scrolledFull.current = true
+    const nav = navRef.current
+    if (nav === null || bandsOpenMs() === 0) {
+      scroll()
+      return
+    }
+    // The bands open on the next frame, so a timer of their time ends a
+    // frame early. The end of their transition is the true end; the timer
+    // is for a transition that does not run.
+    const onEnd = (event: TransitionEvent) => {
+      if (event.propertyName !== "grid-template-rows") return
+      done()
+    }
+    const timer = setTimeout(() => done(), bandsOpenMs() + 100)
+    const done = () => {
+      clearTimeout(timer)
+      nav.removeEventListener("transitionend", onEnd)
+      scroll()
+    }
+    nav.addEventListener("transitionend", onEnd)
+    return () => {
+      clearTimeout(timer)
+      nav.removeEventListener("transitionend", onEnd)
+    }
+  }, [full, mark])
+  const rowIds = React.useMemo(
+    () =>
+      groups
+        .filter((group) => !folds.has(group.key))
+        .flatMap((group) => group.threads.map((thread) => thread.summary.id)),
+    [groups, folds],
+  )
+  // A link of the sidebar shrinks the list, and its page opens under it.
+  const onRowNavigate = React.useCallback(() => {
+    shrink?.()
+    onNavigate?.()
+  }, [shrink, onNavigate])
+  // A card first shrinks the list, then opens its thread (spec 5.8). With
+  // reduced motion the shrink takes one frame, so the thread opens at once.
+  const openRow = React.useCallback(
+    (id: string) => {
+      onNavigate?.()
+      const go = () =>
+        void navigate({ to: "/threads/$threadId", params: { threadId: id } })
+      if (full && shrink !== undefined && !reducedMotion()) {
+        shrink(go)
+        return
+      }
+      shrink?.()
+      go()
+    },
+    [full, navigate, onNavigate, shrink],
+  )
+  const close = React.useCallback(() => shrink?.(), [shrink])
+  useFullListKeys({
+    active: full,
+    rows: rowIds,
+    mark,
+    setMark,
+    open: openRow,
+    shrink: close,
+  })
+  // The keys of the list go to the list: at the grow the focus moves to it
+  // from the page, which turns inert. At the shrink `useFullList` gives it
+  // back.
+  React.useEffect(() => {
+    if (full) navRef.current?.focus({ preventScroll: true })
+  }, [full])
 
   return (
     <div
       data-slot="sidebar"
+      data-grows={fullList === undefined ? undefined : ""}
+      data-banded={banded || undefined}
+      data-full={full || undefined}
+      onTransitionEnd={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          event.propertyName === "width"
+        ) {
+          fullList?.settle()
+        }
+      }}
       className={cn(
         "flex min-h-0 flex-col bg-sidebar text-ui leading-5",
         className,
@@ -395,16 +532,30 @@ export function ThinSidebar({
         data-slot="sidebar-top"
         className="flex h-11 shrink-0 items-center pr-3 pl-4"
       >
-        <span className="truncate text-ui font-semibold">Threads</span>
-        <button
-          type="button"
-          disabled
-          aria-label="Show the full list"
-          title="Show the full list"
-          className={cn(topButton, "ml-auto")}
-        >
-          <Maximize2Icon aria-hidden />
-        </button>
+        <span className="shrink-0 text-ui font-semibold">Threads</span>
+        {banded && <CountLine snapshot={snapshot} />}
+        {fullList !== undefined && (
+          <button
+            type="button"
+            data-slot="full-list-toggle"
+            onClick={fullList.toggle}
+            aria-label={full ? "Back to the sidebar" : "Show the full list"}
+            aria-expanded={full}
+            aria-keyshortcuts={keyAria(fullKey)}
+            title={
+              full
+                ? "Back to the sidebar (Esc)"
+                : `Show the full list (${keyLabel(fullKey)})`
+            }
+            className={cn(topButton, "ml-auto")}
+          >
+            {full ? (
+              <Minimize2Icon aria-hidden />
+            ) : (
+              <Maximize2Icon aria-hidden />
+            )}
+          </button>
+        )}
         {onHide !== undefined && (
           <button
             type="button"
@@ -412,7 +563,7 @@ export function ThinSidebar({
             aria-label="Hide the sidebar"
             aria-keyshortcuts={keyAria(hide)}
             title={`Hide the sidebar (${keyLabel(hide)})`}
-            className={topButton}
+            className={cn(topButton, fullList === undefined && "ml-auto")}
           >
             <PanelLeftIcon aria-hidden />
           </button>
@@ -445,11 +596,14 @@ export function ThinSidebar({
         >
           <SquarePenIcon aria-hidden />
         </Link>
+        {banded && <KeyHint />}
       </div>
       {slots.banner}
       <nav
+        ref={navRef}
+        tabIndex={-1}
         aria-label="Threads"
-        className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3"
+        className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3 outline-none"
       >
         <button
           type="button"
@@ -503,10 +657,14 @@ export function ThinSidebar({
                       thread={thread}
                       snapshot={snapshot}
                       selected={thread.summary.id === selectedThread}
+                      marked={full && thread.summary.id === mark}
+                      banded={banded}
+                      full={full}
+                      onOpen={openRow}
                       kids={kids.get(thread.summary.id) ?? 0}
                       actions={slots.rowActions?.(thread)}
                       muted={slots.muted?.(thread) ?? false}
-                      onNavigate={onNavigate}
+                      onNavigate={onRowNavigate}
                     />
                   ))}
               </div>

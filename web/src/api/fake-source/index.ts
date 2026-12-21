@@ -15,6 +15,7 @@ import { asleep } from "./fixtures/asleep"
 import { cards } from "./fixtures/cards"
 import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
 import { cutRetry, cutWaits } from "./fixtures/cut-turns"
+import { failed } from "./fixtures/failed"
 import { folderOnly } from "./fixtures/folder-only"
 import { plans } from "./fixtures/plan"
 import { panelChild, pullRequests } from "./fixtures/pull-requests"
@@ -61,6 +62,7 @@ export const fixtures: FakeFixture[] = [
   cutWaits,
   cutRetry,
   asleep,
+  failed,
 ]
 
 /** The id of the fake runner. */

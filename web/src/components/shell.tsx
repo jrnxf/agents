@@ -13,6 +13,7 @@ import {
   useThreadListSnapshot,
 } from "@/app/thread-list"
 import { CredentialBanner } from "@/components/credential-banner"
+import { useFullList } from "@/components/full-list"
 import { HandoffDialog } from "@/components/handoff-dialog"
 import {
   newThreadPage,
@@ -153,6 +154,16 @@ function ShellBody() {
   const [needsOnly, setNeedsOnly] = React.useState(false)
   const openSheet = React.useCallback(() => setSheetOpen(true), [])
   useMarkSeen(open.thread)
+  const fullList = useFullList()
+  const { shrink: shrinkFullList } = fullList
+
+  // Another page shrinks the full list: the page opens under it.
+  const shownPath = React.useRef(pathname)
+  React.useEffect(() => {
+    if (shownPath.current === pathname) return
+    shownPath.current = pathname
+    shrinkFullList()
+  }, [pathname, shrinkFullList])
 
   const hiddenValue = React.useMemo(
     () => ({ hidden: sidebar.hidden, show: () => sidebar.set(false) }),
@@ -188,7 +199,20 @@ function ShellBody() {
       }
       if (matchesChord(event, keyRow("sidebar").chord)) {
         event.preventDefault()
+        if (fullList.full) {
+          fullList.shrink()
+          return
+        }
         sidebar.set(!sidebar.hidden)
+        return
+      }
+      // The full list (issue 06): a wide window only. It shows the sidebar
+      // that ⌘B hid.
+      if (matchesChord(event, keyRow("full-list").chord)) {
+        event.preventDefault()
+        if (!window.matchMedia("(min-width: 48rem)").matches) return
+        if (sidebar.hidden) sidebar.set(false)
+        fullList.toggle()
         return
       }
       // The one-key N is for the browser, where ⌘N opens a window. The
@@ -200,17 +224,18 @@ function ShellBody() {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [navigate, open.agent, sidebar, startDialog.open])
+  }, [navigate, open.agent, sidebar, startDialog.open, fullList])
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {
     const wide = window.matchMedia(WIDE_QUERY)
     const onChange = () => {
       if (wide.matches) setSheetOpen(false)
+      else shrinkFullList()
     }
     wide.addEventListener("change", onChange)
     return () => wide.removeEventListener("change", onChange)
-  }, [])
+  }, [shrinkFullList])
 
   const openMenu = () => setMenuOpen(true)
   const setSidebarHidden = sidebar.set
@@ -247,7 +272,8 @@ function ShellBody() {
     <MarkHubContext.Provider value={hub}>
       <SidebarSheetContext.Provider value={openSheet}>
         <SidebarHiddenContext.Provider value={hiddenValue}>
-          <div className="flex h-full min-w-0">
+          {/* The full list grows over the page from the left edge of this box. */}
+          <div className="relative flex h-full min-w-0">
             <aside
               data-slot="sidebar-aside"
               className={cn(
@@ -257,11 +283,20 @@ function ShellBody() {
             >
               <ThinSidebar
                 {...sidebarProps}
-                onHide={() => sidebar.set(true)}
+                onHide={() => {
+                  fullList.shrink()
+                  sidebar.set(true)
+                }}
+                fullList={fullList}
                 className="w-full"
               />
             </aside>
-            <div className="flex min-w-0 flex-1 flex-col">
+            {/* The full list covers the page: no focus, no click, no key. */}
+            <div
+              data-slot="main-column"
+              inert={fullList.full}
+              className="flex min-w-0 flex-1 flex-col"
+            >
               <CredentialBanner />
               <main data-slot="main" className="min-h-0 min-w-0 flex-1">
                 <Outlet />
