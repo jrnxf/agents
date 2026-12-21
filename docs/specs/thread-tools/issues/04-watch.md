@@ -34,6 +34,13 @@ The panel and the state pill wait for this data (thread screens 5.14). The owner
 3. "a delete of a thread leaves its pull request rows"
 4. "a gh call that hangs stops the watch for every thread"
 
+The review of PR 525 added four:
+
+5. "two threads in one folder do not both get the pull request of its branch"
+6. "a gh call whose child holds its output ends at the time limit"
+7. "a pull request that opens again after a close reads open"
+8. "a link by branch leaves the last time of an idle thread"
+
 ## Files
 
 New: `runner/github/`, `runner/watch/`. Changed: `runner/store/schema.ts`, a new migration in `runner/store/`, `runner/main.ts`, `runner/server/server.ts` (`/v1/info`), the summary code in `runner/core/list.ts`. One line in `web/src/components/thread/thread-panel.tsx` for the sign-in line.
@@ -56,3 +63,12 @@ Issue 01 (`pr.link`, `pullRequests`, `github`).
 - The child test and the hang test run on the watch, not on the core, as `thread.start` does not carry `parent` yet (the child thread tools issue adds it).
 - The panel also says "Install the GitHub CLI (gh) on this Mac." when `github` is `missing` (spec 5.9).
 - Measured: each query costs 1 point (`rateLimit { cost }` on a private scratch repository, 2026-12-21), and a read takes 0.6s to 0.9s. The pace stays.
+
+The review of PR 525 changed:
+
+- A link by branch never takes a pull request that a thread holds. The store checks it in the transaction of the link, so two threads in one folder never show one pull request (spec 6.9).
+- The look of a branch runs only while a turn runs (at 30s) and once after a turn, not for an idle thread or a thread that a window shows (item 5 above). One find of a repository and a branch serves each look of a tick. Spec 5.9 has the cost of the finds.
+- A find of a pull request that the thread has as merged or closed reads it once more, so a pull request that opened again reads open.
+- A `pr.link` entry by branch leaves `lastAt` of the thread, and carries the id of the turn that runs, if one runs. The row and the entry keep the repository in lower case.
+- Each `gh` and `git` call runs in a process group of its own, and the time limit kills the group. A child that holds the output pipe no longer holds a slot.
+- The first `GET /v1/info` waits up to 3s for the first sign-in check. A later change of the sign-in sends an `info` frame on the list stream (protocol spec 5.8), and the app reads the info again.

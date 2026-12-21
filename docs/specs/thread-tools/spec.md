@@ -270,13 +270,13 @@ A message that an agent or the runner sends must never read as the owner's words
 
 ### 5.9 Pull requests
 
-**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status --hostname github.com --active` and reads only the exit code. Its output never goes to a log. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence. With no `gh` in the `PATH`, `GET /v1/info` carries `github: "missing"`, and the panel says to install the GitHub CLI.
+**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status --hostname github.com --active` and reads only the exit code. Its output never goes to a log. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence. With no `gh` in the `PATH`, `GET /v1/info` carries `github: "missing"`, and the panel says to install the GitHub CLI. The first `GET /v1/info` waits up to 3s for the first check, so an app that starts with the runner reads the sign-in. A later change of the sign-in sends an `info` frame on `GET /v1/threads/events` (protocol 5.8), and the app reads `GET /v1/info` again.
 
 **Link.** A thread has a pull request in three cases:
 
 1. `pr.open` opened it.
 2. `pr.link` linked it.
-3. The watch found an open pull request whose head is the branch of the place of the thread. This covers an agent that ran `gh pr create` in its shell. A child thread gets no pull request this way, because it shares the branch of its parent.
+3. The watch found an open pull request whose head is the branch of the place of the thread. This covers an agent that ran `gh pr create` in its shell. A child thread gets no pull request this way, because it shares the branch of its parent. Two threads can share one folder, as the runner makes no worktree (section 6, item 3). So a link by branch never takes a pull request that a thread holds: the store checks it in the transaction of the link.
 
 Each link writes an entry `pr.link` to the log of the thread: `{ repository, number, url, title, by }`, with `by` of `open`, `link` or `branch` (owner pick 4 of the build plan). So the thread shows "Opened #421" or "Linked #421" at its place in the turn, and a reader of the log knows the pull requests of a thread.
 
@@ -289,9 +289,9 @@ Each link writes an entry `pr.link` to the log of the thread: `{ repository, num
 | After a merge or a close | One last read, then none |
 | A `pr.*` tool call or a panel button | A read at once |
 
-The watch finds a new branch link (case 3 of the link) at the same pace: 30s while the thread has a live turn or a window shows it, else 5m.
+The watch finds a new branch link (case 3 of the link) only for a thread that works on its branch: every 30s while the thread has a live turn, and once after a turn ends. An idle thread gets no find, because its branch gets no new pull request of its own. One find of a repository and a branch serves each thread that asks for it in the same tick. A find of a pull request that the thread has as merged or closed reads it once more, so a pull request that opened again shows open.
 
-Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL limit of the owner's `gh` sign-in is 5,000 points an hour (`gh api rate_limit` on 2026-12-21). The read query costs 1 point, and the find of a branch link costs 1 point (`rateLimit { cost }` on a private scratch repository, 2026-12-21). A read took 0.6s to 0.9s. So ten pull requests at 30s cost 1,200 points an hour, under a quarter of the limit (1,250), and the pace stays.
+Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL limit of the owner's `gh` sign-in is 5,000 points an hour (`gh api rate_limit` on 2026-12-21). The read query costs 1 point, and the find of a branch link costs 1 point (`rateLimit { cost }` on a private scratch repository, 2026-12-21). A read took 0.6s to 0.9s. So ten pull requests at 30s cost 1,200 points an hour, under a quarter of the limit (1,250), and the pace stays. A find costs 120 points an hour for each branch with a live turn, and 1 point for each turn end. Ten pull requests at 30s and four branches with a live turn for the whole hour cost 1,200 + 480 = 1,680 points an hour, a third of the limit.
 
 The watch keeps the result in the `pull_requests` table and puts it on the summary of the thread as `pullRequests`, in the shape of `PullRequestView` (section 5.11). The summary goes out on `GET /v1/threads/events`, as each change does.
 
