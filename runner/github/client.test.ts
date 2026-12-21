@@ -47,7 +47,9 @@ test("a gh call whose child holds its output ends at the time limit and leaves n
     `#!/bin/sh\ntrap '' TERM\necho $$ > "$(dirname "$0")/pids"\n(trap '' TERM; sleep 30) &\necho $! >> "$(dirname "$0")/pids"\nwait\n`,
   )
   chmodSync(gh, 0o755)
-  const client = makeGithubClient({ gh, limitMs: 300 })
+  // The limit leaves time for `sh` to start and write the pids, even on a
+  // busy machine. At 300ms the kill came first in about one run of two.
+  const client = makeGithubClient({ gh, limitMs: 1_000 })
 
   const started = Date.now()
   const outcome = await Promise.race([
@@ -55,7 +57,7 @@ test("a gh call whose child holds its output ends at the time limit and leaves n
       () => "answered",
       (error: unknown) => (error instanceof GithubError ? error.kind : "other"),
     ),
-    Bun.sleep(3_000).then(() => "still waiting"),
+    Bun.sleep(5_000).then(() => "still waiting"),
   ])
   const pids = readFileSync(join(folder, "pids"), "utf8")
     .trim()
@@ -63,7 +65,7 @@ test("a gh call whose child holds its output ends at the time limit and leaves n
     .map(Number)
   leftovers.push(...pids)
   expect(outcome).toBe("timeout")
-  expect(Date.now() - started).toBeLessThan(2_000)
+  expect(Date.now() - started).toBeLessThan(3_000)
   await Bun.sleep(300)
   // No zombie and no live process of the group is left.
   expect(pids.map(stateOf)).toEqual(pids.map(() => ""))
