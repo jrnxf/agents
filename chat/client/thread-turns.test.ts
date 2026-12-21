@@ -389,6 +389,154 @@ describe("threadTurns", () => {
     ])
   })
 
+  // Issue 07: the table of spec 5.9. The name is the one of the issue. A
+  // turn that waits shows no button (question 7.2): its action is the
+  // focus of the composer. Only "Retry" is a button.
+  test("a turn that waits after a restart shows a button", () => {
+    const cut = (subtype: string): Body => ({
+      ...result("error"),
+      subtype,
+      terminalReason: "runner_restart",
+    })
+    const cases: [string, string | null, "focus" | "retry" | null][] = [
+      [
+        "runner_restart_resume",
+        "The runner restarted. The agent continues from where it stopped.",
+        null,
+      ],
+      ["runner_restart_cancel", null, null],
+      [
+        "runner_restart_approval",
+        "The runner restarted while this turn waited for you.",
+        "focus",
+      ],
+      [
+        "runner_restart_limit",
+        "The runner restarted 3 times in this turn, so it waits for you.",
+        "focus",
+      ],
+      [
+        "runner_restart_setting",
+        "The runner restarted. 'Resume a cut turn' is off.",
+        "focus",
+      ],
+      [
+        "runner_restart_no_session",
+        "The runner restarted and could not continue this turn.",
+        "retry",
+      ],
+    ]
+    for (const [subtype, text, action] of cases) {
+      const log = play([
+        { turn: "a", at: 0, body: message("Fix it") },
+        { turn: "a", at: 0, body: runStart() },
+        ...say("a", 1, "Half an answer.", 1 * s),
+        { turn: "a", at: 5 * s, body: cut(subtype) },
+      ])
+      const [turn] = threadTurns({ log, now: 9 * s, clock })
+      expect([
+        subtype,
+        turn?.cut?.text ?? null,
+        turn?.cut?.action ?? null,
+      ]).toEqual([subtype, text, action])
+      // The line takes the place of the answer: the text stays a step.
+      if (text !== null) expect(turn?.answer).toBeNull()
+    }
+
+    // `runner_restart_cancel` after a stop: the stop line, no cut line.
+    const stopped = threadTurns({
+      log: play([
+        { turn: "a", at: 0, body: message("Fix it") },
+        { turn: "a", at: 0, body: runStart() },
+        {
+          turn: "a",
+          at: 2 * s,
+          body: { type: "run.cancel", from: "running", step: null },
+        },
+        { turn: "a", at: 5 * s, body: cut("runner_restart_cancel") },
+      ]),
+      now: 9 * s,
+      clock,
+    })
+    expect(stopped[0]?.cut).toBeNull()
+    expect(stopped[0]?.lines.map((l) => l.kind)).toEqual(["stopped"])
+
+    // After a "Send now": the next turn shows, and turn a has no line.
+    const sendNow = threadTurns({
+      log: play([
+        { turn: "a", at: 0, body: message("Fix it") },
+        { turn: "a", at: 0, body: runStart() },
+        {
+          turn: "a",
+          at: 2 * s,
+          body: { type: "run.cancel", from: "running", step: null },
+        },
+        { turn: "b", at: 2 * s, body: message("Fix the other one") },
+        { turn: "a", at: 5 * s, body: cut("runner_restart_cancel") },
+      ]),
+      now: 9 * s,
+      clock,
+    })
+    expect(sendNow.map((t) => [t.cut, t.lines])).toEqual([
+      [null, []],
+      [null, []],
+    ])
+
+    // A wait with a queue: the next message of the owner runs after it.
+    const queued = play([
+      { turn: "a", at: 0, body: message("Fix it") },
+      { turn: "a", at: 0, body: runStart() },
+      { turn: "a", at: 5 * s, body: cut("runner_restart_approval") },
+    ])
+    const two = { text: "", id: "q", draftId: "d" }
+    const waits = threadTurns({
+      log: {
+        ...queued,
+        state: {
+          state: "idle",
+          can: {
+            send: { whileBusy: "queue", interrupt: true },
+            cancel: false,
+            approvals: true,
+            attachments: false,
+          },
+          options: [],
+          queued: [two, { ...two, id: "q2" }],
+        },
+      },
+      now: 9 * s,
+      clock,
+    })
+    expect(waits[0]?.cut?.queue).toBe(
+      "Your next message runs after the 2 queued messages.",
+    )
+
+    // A resumed turn shows below the line, with no message of the owner,
+    // and an older cut turn takes no action.
+    const resumed = threadTurns({
+      log: play([
+        { turn: "a", at: 0, body: message("Fix it") },
+        { turn: "a", at: 0, body: runStart() },
+        { turn: "a", at: 5 * s, body: cut("runner_restart_approval") },
+        { turn: "b", at: 6 * s, body: runStart(true) },
+        { turn: "b", at: 6 * s, body: runStart() },
+        ...say("b", 2, "Done.", 7 * s),
+        { turn: "b", at: 9 * s, body: result("success") },
+      ]),
+      now: 10 * s,
+      clock,
+    })
+    expect(
+      resumed.map((t) => [t.messages.length, t.cut?.action ?? null]),
+    ).toEqual([
+      [1, null],
+      [0, null],
+    ])
+    expect(resumed[1]?.answer?.lead).toBe("Done.")
+  })
+})
+
+describe("the stop time", () => {
   test("a stopped turn counts its work to the stop, not to the result", () => {
     // The stop comes at 30s. The driver writes the result at 90s, after
     // its process ended.
