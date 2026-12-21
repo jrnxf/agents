@@ -114,12 +114,12 @@ function useFolds() {
 
 /**
  * The provider and the model, whole: "claude · Opus 5.5". It is the hover
- * title of a row. A host summary can name no model, and then it is the
- * provider alone.
+ * title of a row. A host summary can name no model, and then the row text
+ * is already the provider alone, so the row has no title.
  */
-function engineOf(thread: ListThread): string {
+function engineOf(thread: ListThread): string | undefined {
   const { provider, model } = thread.summary
-  return model === "" ? provider : `${provider} · ${modelLabel(model)}`
+  return model === "" ? undefined : `${provider} · ${engineText(thread)}`
 }
 
 /**
