@@ -302,7 +302,7 @@ A click opens the thread in the main area. The selected row has the `--sidebar-a
 | State name | Thin row status | Band label |
 |---|---|---|
 | `running` | A ring and the age: "4m" | "Working 4m" |
-| `waiting` | "Approval 22m" | "Waiting 22m" |
+| `waiting` | "Approval 22m" with an approval card, "Question 4m" with a question card, "Waiting 22m" with no card known | "Waiting 22m" |
 | `failed` | "Failed" | "Failed 1d" |
 | `idle` | The age of the last entry: "3h" | "Done 3h" |
 | `ended` | The row leaves the list | "Ended 2d", where the thread shows: in the palette, and from a link |

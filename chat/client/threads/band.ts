@@ -76,12 +76,17 @@ export function thinStatusOf(
     case "running":
       return { state, text: since ?? "", ring: true }
     case "waiting":
-      // "Question 4m" needs a question card, which only a source that has
-      // one gives (spec 5.24).
+      // The word names the open card: "Approval 22m" or "Question 4m". With
+      // no card known, "Waiting 22m", as the owner line ("Waits for you")
+      // claims no card either (spec 5.9).
       return {
         state,
         text: joined(
-          openCard?.kind === "question" ? "Question" : "Approval",
+          openCard === null
+            ? WORDS.waiting
+            : openCard.kind === "question"
+              ? "Question"
+              : "Approval",
           since,
         ),
         ring: false,
