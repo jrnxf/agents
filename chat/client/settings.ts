@@ -149,3 +149,44 @@ export function repositoryMode(
   const mode = settings.repositories[repository]?.mode
   return mode !== undefined && provider.modes.includes(mode) ? mode : null
 }
+
+/**
+ * The settings with one change to a repository. An `undefined` field goes
+ * back to the default, and a repository with no field left goes from the
+ * list. The other fields of the repository stay.
+ */
+export function withRepositorySettings(
+  settings: AppSettings,
+  repository: string,
+  change: RepositorySettings,
+): AppSettings {
+  const next: RepositorySettings = {
+    ...settings.repositories[repository],
+    ...change,
+  }
+  const kept: RepositorySettings = {
+    ...(next.runsOn === undefined ? {} : { runsOn: next.runsOn }),
+    ...(next.mode === undefined ? {} : { mode: next.mode }),
+  }
+  const others = Object.fromEntries(
+    Object.entries(settings.repositories).filter(
+      ([name]) => name !== repository,
+    ),
+  )
+  return {
+    ...settings,
+    repositories:
+      Object.keys(kept).length === 0
+        ? others
+        : { ...others, [repository]: kept },
+  }
+}
+
+/**
+ * The runners that "Where a new thread runs" and "New threads run on" offer.
+ * "Host" only while a host runner speaks the protocol (decision 0014, item
+ * 4), as on the new thread page.
+ */
+export function runsOnChoices(hostSpeaks: boolean): readonly RunsOn[] {
+  return hostSpeaks ? ["mac", "host"] : ["mac"]
+}

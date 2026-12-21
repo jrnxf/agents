@@ -78,6 +78,7 @@ import {
 import { ProtocolThreadPage, ThreadPending } from "@/routes/protocol-thread"
 import { RepositoriesScreen } from "@/routes/repositories"
 import { RepositoryProfileScreen } from "@/routes/repository-profile"
+import { RepositorySettingsScreen } from "@/routes/repository-settings"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
@@ -727,6 +728,21 @@ const phoneNewThreadRoute = createRoute({
 })
 // --- End of the phone home list block ---------------------------------------
 
+// --- The settings screens: desktop shell issue 10 ---------------------------
+// The settings of one repository live in the app and on the runner, so the
+// page has nothing to load from the host.
+const repositorySettingsRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/repositories/$owner/$name/settings",
+  component: function RepositorySettingsRoute() {
+    const { owner, name } = repositorySettingsRoute.useParams()
+    return <RepositorySettingsScreen repository={`${owner}/${name}`} />
+  },
+})
+
+const settingsScreenRoutes = [repositorySettingsRoute] as const
+// --- End of the settings screens block --------------------------------------
+
 const routeTree = rootRoute.addChildren([
   shellRoute.addChildren([
     newThreadRoute,
@@ -746,6 +762,8 @@ const routeTree = rootRoute.addChildren([
     ...shellTableRoutes,
     // The phone home list: the new thread above it (issue 09).
     phoneNewThreadRoute,
+    // The settings screens of desktop shell issue 10.
+    ...settingsScreenRoutes,
   ]),
   approveRoute,
 ])

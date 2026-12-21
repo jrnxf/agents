@@ -1,8 +1,19 @@
+import { Radio } from "@base-ui/react/radio"
+import { RadioGroup } from "@base-ui/react/radio-group"
 import * as React from "react"
 
+import { SectionLabel } from "@/components/page"
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control"
+import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
+
 /**
- * One row of the settings page: the name and a line under it on the left,
- * the control on the right. Rows sit in one bordered card for each section.
+ * One row of the settings screens: the name and a line under it on the
+ * left, the control on the right. Rows sit flat in a group, with a line
+ * between them, as in the owner's mocks (round 12).
  */
 export function SettingRow({
   title,
@@ -19,19 +30,103 @@ export function SettingRow({
     <div
       role="group"
       aria-labelledby={id}
-      className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-3 not-first:border-t"
+      className="flex min-h-13 flex-wrap items-center gap-x-4 gap-y-2 py-2 not-first:border-t"
       {...props}
     >
       {/* The text keeps 12rem, so on a narrow screen the control wraps under it. */}
-      <div className="min-w-0 grow basis-48">
-        <p id={id} className="text-[0.8125rem] font-medium">
+      <div className="flex min-w-0 grow basis-48 flex-col gap-0.5">
+        <p id={id} className="text-ui leading-5 font-medium">
           {title}
         </p>
         {description && (
-          <p className="text-xs text-muted-foreground">{description}</p>
+          <p className="text-xs leading-4.5 text-muted-foreground">
+            {description}
+          </p>
         )}
       </div>
       {children}
     </div>
   )
+}
+
+/** A group of rows under its label. */
+export function SettingsGroup({
+  label,
+  children,
+  ...props
+}: {
+  label: string
+  children: React.ReactNode
+} & React.ComponentProps<"section">) {
+  return (
+    <section {...props}>
+      <SectionLabel className="mb-0.5">{label}</SectionLabel>
+      <div className="flex flex-col">{children}</div>
+    </section>
+  )
+}
+
+/** A value with no choice yet, in place of a control. */
+export function PlainValue({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="flex h-7 items-center text-ui text-muted-foreground">
+      {children}
+    </span>
+  )
+}
+
+export type Choice<T extends string> = { value: T; label: string }
+
+/** A pick of one value, as a segmented control. */
+export function ChoiceControl<T extends string>({
+  label,
+  value,
+  choices,
+  onChange,
+  disabled,
+}: {
+  label: string
+  value: T
+  choices: readonly Choice<T>[]
+  onChange: (value: T) => void
+  disabled?: boolean
+}) {
+  return (
+    <RadioGroup
+      aria-label={label}
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => {
+        const picked = choices.find((choice) => choice.value === next)
+        if (picked) onChange(picked.value)
+      }}
+      render={<SegmentedControl size="sm" />}
+    >
+      {choices.map((choice) => (
+        <Radio.Root
+          key={choice.value}
+          value={choice.value}
+          data-choice={choice.value}
+          // 24px items in a 2px frame: 28px, as the buttons and selects of
+          // the rows.
+          render={<SegmentedControlItem className="h-6 sm:h-6" />}
+        >
+          {choice.label}
+        </Radio.Root>
+      ))}
+    </RadioGroup>
+  )
+}
+
+/**
+ * The place of a segmented control while its value loads. `className` gives
+ * the width of the control.
+ */
+export function ChoiceSkeleton({ className }: { className: string }) {
+  return <Skeleton aria-hidden className={cn("h-7", className)} />
+}
+
+/** The place of a switch while its value loads. */
+export function SwitchSkeleton() {
+  return <Skeleton aria-hidden className="h-[18.4px] w-8" />
 }

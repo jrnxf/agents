@@ -120,6 +120,7 @@ test("the renderer can reach Node", async () => {
     process: "undefined",
     shell: [
       "chooseFolder",
+      "getOpenAtLogin",
       "getRunnerUpdate",
       "getUpdate",
       "notify",
@@ -132,6 +133,8 @@ test("the renderer can reach Node", async () => {
       "restartToUpdate",
       "setMenuKeys",
       "setNeedsYou",
+      "setOpenAtLogin",
+      "setShortcut",
       "setTheme",
       "showRunnerLog",
       "startRunner",
