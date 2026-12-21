@@ -28,7 +28,10 @@ import * as React from "react"
 
 import { HOST_SPEAKS, type ChooseFolder } from "@/api/new-thread-ports"
 import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
-import { ComposerShell } from "@/components/chat/composer"
+import {
+  ComposerShell,
+  type ComposerShellProps,
+} from "@/components/chat/composer"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { PlaceChip, RepositoryChip } from "@/components/thread/new-thread-chips"
@@ -38,6 +41,7 @@ import {
   Pick,
   handOffFirstMessage,
 } from "@/components/thread/thread-composer"
+import { ThreadEditor } from "@/components/thread/thread-editor"
 import {
   PhoneHeader,
   PhoneHeaderSkeleton,
@@ -286,7 +290,7 @@ export function ProtocolNewThreadPage({
   const [asking, setAsking] = React.useState(false)
   const [sending, setSending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const field = React.useRef<HTMLTextAreaElement>(null)
+  const field = React.useRef<HTMLDivElement>(null)
   // The `thread.create` of a send that failed: it may have reached the
   // runner, so a Send of the same draft sends it again.
   const kept = React.useRef<ThreadCreate | null>(null)
@@ -377,6 +381,19 @@ export function ProtocolNewThreadPage({
   const phone = useIsPhone()
   const [plusOpen, setPlusOpen] = React.useState(false)
   const plusButton = React.useRef<HTMLButtonElement>(null)
+  const renderField: NonNullable<ComposerShellProps["field"]> = (shell) => (
+    <ThreadEditor
+      {...shell}
+      fieldRef={field}
+      value={text}
+      onChange={setText}
+      phone={phone}
+      autoFocus={!phone}
+      label="Task"
+      placeholder={phone ? "What should the agent do?" : "Describe the task"}
+    />
+  )
+
   if (phone) {
     const untrusted = item !== null && trust.needsTrust(item.folder)
     const noRepository = listed.length === 0 && unreachable === null
@@ -442,8 +459,7 @@ export function ProtocolNewThreadPage({
           className={cn(composerColumn, PHONE_COMPOSER)}
         >
           <ComposerShell
-            value={text}
-            onChange={(event) => setText(event.target.value)}
+            field={renderField}
             onSubmit={() => {
               if (!untrusted) void start()
             }}
@@ -454,7 +470,6 @@ export function ProtocolNewThreadPage({
             plus={() => setPlusOpen(true)}
             plusRef={plusButton}
             className={PHONE_BOX}
-            textarea={{ ref: field, className: "min-h-0" }}
             error={reason ?? noProviders ?? error ?? unreachable}
           />
           <PlusSheet
@@ -483,19 +498,13 @@ export function ProtocolNewThreadPage({
         <NewThreadPrompt />
         <div data-slot="new-thread-composer" className={composerColumn}>
           <ComposerShell
-            value={text}
-            onChange={(event) => setText(event.target.value)}
+            field={renderField}
             onSubmit={submit}
             placeholder="Describe the task"
             label="Task"
             empty={empty}
             send={{ pending: sending, ready }}
             className="**:data-[size=pick]:shrink *:data-[slot=input-group]:rounded-lg"
-            textarea={{
-              ref: field,
-              className: "min-h-15.25",
-              autoFocus: true,
-            }}
             tools={
               <>
                 <RepositoryChip

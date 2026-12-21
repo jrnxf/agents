@@ -652,6 +652,25 @@ export type CheckEvent = {
   steps: CheckStepRecord[]
 }
 
+/**
+ * The plan of the agent (more drivers spec 5.9): the whole plan, which
+ * replaces the plan of the last `plan` event of the thread. A Codex or ACP
+ * driver writes it. The Claude driver writes none: its log holds the real
+ * tool calls.
+ */
+export type PlanItemState =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "cancelled"
+
+export type PlanEvent = {
+  type: "plan"
+  items: { text: string; state: PlanItemState }[]
+  /** The explanation of the agent, as Codex gives it. */
+  note?: string
+}
+
 /** A line that the service writes into the stream of a live run. */
 export type ServiceLineEvent =
   | ChatShowEvent
@@ -692,6 +711,7 @@ export type StoredEventBody =
   | SandboxProfileEvent
   | ChatShowEvent
   | CheckEvent
+  | PlanEvent
 
 /** An event for the event log, with its sequence number in the run. */
 export type StoredEvent = StoredEventBody & { seq: number }

@@ -421,6 +421,7 @@ const runEventTypes = new Set<string>([
   "result",
   "background.agents",
   "mirror_error",
+  "plan",
   "steer",
   "steer.read",
   "steer.remove",
@@ -973,7 +974,9 @@ function applyStored(
     }
     case "rate_limit.sample":
     case "mirror_error":
-      // Not part of the transcript. Only the seq moves.
+    case "plan":
+      // Not part of the transcript. The plan line reads `plan` from the
+      // entries of the thread (chat/client/plan.ts). Only the seq moves.
       return view
   }
 }
