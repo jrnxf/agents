@@ -75,10 +75,11 @@ export type ShellApi = {
   // Issue 16.
   setShowIn?(where: "dock" | "menu-bar" | "both"): Promise<void>
 
-  // Issue 14.
-  getUpdate?(): Promise<UpdateState>
-  onUpdate?(callback: (state: UpdateState) => void): Unsubscribe
-  restartToUpdate?(): Promise<void>
+  // Issue 14. The app menu items "Restart to update" and "Check for
+  // updates" come with issue 11.
+  getUpdate(): Promise<UpdateState>
+  onUpdate(callback: (state: UpdateState) => void): Unsubscribe
+  restartToUpdate(): Promise<void>
 }
 
 /** The name of the preload object on `window`. */
