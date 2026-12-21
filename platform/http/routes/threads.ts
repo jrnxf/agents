@@ -3,6 +3,7 @@
 // 5.1). The feed pages by thread, and each count counts threads by the state
 // of the newest run.
 
+import { RENAME_MAX } from "@jrnxf/agents/chat/protocol"
 import { z } from "zod"
 
 import { listRunsById } from "../../db/runs"
@@ -44,7 +45,7 @@ import {
   type StatusFilter,
 } from "../../runs/thread-feed"
 import { publishThreadChange } from "../../threads/changes"
-import { TITLE_LIMIT, TitleCallError, type Titler } from "../../threads/titles"
+import { TitleCallError, type Titler } from "../../threads/titles"
 import { HttpError, json, type Route } from "../router"
 import {
   parseBody,
@@ -122,7 +123,7 @@ const titleBody = z.strictObject({
   title: z
     .string()
     .transform((value) => value.replace(/\s+/g, " ").trim())
-    .pipe(z.string().min(1).max(TITLE_LIMIT)),
+    .pipe(z.string().min(1).max(RENAME_MAX)),
 })
 
 function notFound(chain: string): HttpError {

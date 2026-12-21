@@ -714,6 +714,127 @@ describe("threadTurns", () => {
     ])
     expect(resumed[1]?.answer?.lead).toBe("Done.")
   })
+
+  test("a failed turn shows what failed, and only the last one offers a retry", () => {
+    const failed = (extra: Record<string, unknown>): Body => ({
+      ...result("error"),
+      subtype: "driver_failed",
+      ...extra,
+    })
+    const state = (log: ThreadLog, name: "idle" | "failed"): ThreadLog => ({
+      ...log,
+      state: {
+        state: name,
+        can: {
+          send: { whileBusy: "queue", interrupt: true },
+          cancel: false,
+          approvals: true,
+          attachments: false,
+        },
+        options: [],
+        queued: [],
+      },
+    })
+    const turn = (end: Body, before: Line[] = []) =>
+      threadTurns({
+        log: state(
+          play([
+            { turn: "a", at: 0, body: message("Fix it") },
+            { turn: "a", at: 0, body: runStart() },
+            ...before,
+            { turn: "a", at: 5 * s, body: end },
+          ]),
+          "failed",
+        ),
+        now: 9 * s,
+        clock,
+      })[0]?.failed ?? null
+
+    // The words of the runner, the first line only: no stack.
+    expect(
+      turn(
+        failed({
+          errors: [
+            "Steer d2 got no answer from Claude Code.\n    at read (driver.ts:7)",
+          ],
+        }),
+      ),
+    ).toEqual({
+      text: "Steer d2 got no answer from Claude Code.",
+      retry: true,
+    })
+    // An API error of Claude Code comes as the text of the result.
+    expect(
+      turn(
+        failed({
+          subtype: "success",
+          text: "API Error: 529 Overloaded",
+          errors: [],
+        }),
+      )?.text,
+    ).toBe("API Error: 529 Overloaded")
+    // With no words, the line still says that the turn failed.
+    expect(turn(result("error"))?.text).toBe("The turn failed.")
+
+    // The line follows the fold that the runner sets `failed` with
+    // (chat/protocol/failed-turn.test.ts holds each case): a deny is no
+    // failure.
+    const ask: Line[] = [
+      {
+        turn: "a",
+        at: 1 * s,
+        body: {
+          type: "approval",
+          id: "ap-1",
+          step: 1,
+          toolName: "Bash",
+          toolUseId: "tool-1",
+          question: "Run `rm -rf build`?",
+          effect: "",
+          fields: [],
+          state: "pending",
+        },
+      },
+      {
+        turn: "a",
+        at: 2 * s,
+        body: {
+          type: "approval.update",
+          id: "ap-1",
+          state: "denied",
+          note: null,
+        },
+      },
+    ]
+    expect(turn(result("error"), ask)).toBeNull()
+    // A cut turn has its own line, with its own retry.
+    expect(
+      turn({
+        ...result("error"),
+        subtype: "runner_restart_no_session",
+        terminalReason: "runner_restart",
+      }),
+    ).toBeNull()
+
+    // An older failed turn keeps its line, with no retry: the next turn ran.
+    const two = threadTurns({
+      log: state(
+        play([
+          { turn: "a", at: 0, body: message("Fix it") },
+          { turn: "a", at: 1 * s, body: failed({ errors: ["No result."] }) },
+          { turn: "b", at: 2 * s, body: message("Try again") },
+          { turn: "b", at: 3 * s, body: result("success") },
+        ]),
+        "idle",
+      ),
+      now: 9 * s,
+      clock,
+    })
+    expect(two.map((t) => t.failed)).toEqual([
+      { text: "No result.", retry: false },
+      null,
+    ])
+  })
 })
 
 describe("the stop time", () => {

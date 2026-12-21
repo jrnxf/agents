@@ -273,3 +273,43 @@ test("a thread opens at the message the owner left at the top", async () => {
   expect(await topMessage()).toBe(left)
   await expect(page.getByRole("textbox", { name: "Message" })).not.toBeFocused()
 })
+
+// Value 82: cross the real editor, picker and command boundary. Losing the
+// target on send leaves the agent with just a title.
+test("sending a picked chip must preserve its Markdown link", async () => {
+  await page.goto(`app://app/threads/${LONG}`)
+  const field = page.getByRole("textbox", { name: "Message" })
+  await field.fill("Read @short")
+  await page.getByRole("option", { name: "A short thread" }).click()
+  await field.press("Enter")
+  await expect
+    .poll(() => {
+      const request = runner.requests.find(
+        (r) => r.path === `/v1/threads/${LONG}/commands`,
+      )
+      return request && JSON.parse(request.body).draft.text
+    })
+    .toBe(`Read [A short thread](agents://threads/${SHORT})`)
+})
+
+// Value 75: browser selection and Backspace can leave a partial link in
+// the draft. A string parser alone cannot prove how the editor deletes it.
+test("Backspace must remove the whole pasted chip without leaving a partial link", async () => {
+  await page.goto(`app://app/threads/${SHORT}`)
+  const field = page.getByRole("textbox", { name: "Message" })
+  await field.fill("Read ")
+  await field.evaluate((element, link) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData("text/plain", link)
+    element.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+  }, `agents://threads/${LONG}`)
+  await expect(field).toContainText("A long thread")
+  await field.press("Backspace")
+  await expect(field).toHaveText("Read")
+})

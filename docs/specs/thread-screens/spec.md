@@ -59,7 +59,7 @@ The spec is a success when all of these are true:
 | The hub serves the state of a thread with `mailbox`. A command in the mailbox is `waiting`, `sent`, `accepted`, `refused` or `taken_back`. The list of the hub holds only `waiting`, `sent` and `refused`: an `accepted` or a `taken_back` command leaves it. The hub refuses to take back a command that it sent | `chat/protocol/thread.ts` (`threadStateSchema`), `chat/protocol/mailbox.ts` |
 | A command with an id that the runner knows gets its first receipt again and has no second effect | Protocol rule 6, `chat/protocol/commands.ts` |
 | A summary of a thread holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq` and the archived mark. The protocol does not say when the "needs you" mark is set | Protocol spec section 5.8. No schema exists for it yet |
-| An SDK session of Claude shows no trust dialog, so the hooks and the MCP servers of a repository run on its first turn. The runner does not close this gap: this spec adds the trust step | Runner spec sections 2 and 5.3 |
+| An SDK session of Claude shows no trust dialog, so the hooks and the MCP servers of a repository run on its first turn. The runner closes this gap at `thread.create` with its trust mark. This spec adds the dialog | Runner spec sections 2, 5.3 and 5.11 |
 | The web app installs to the Home Screen. Until the Expo app exists, the phone shows the web UI | Decision 0009 |
 | "Until the hub copy is built, a thread on the Mac shows only in the app on that Mac." The host runner moves to the protocol last, in a spec of its own | Decision 0014, its consequences and item 4 |
 
@@ -194,6 +194,7 @@ Classic: one column, the newest turn at the bottom. A thread opens scrolled to i
 - The line of a cut turn (section 5.9). A cut turn that waits for the owner has no button: the composer takes focus.
 - "You stopped this turn." after a `turn.cancel` of the owner. On a runner thread, "Send now" also cuts the turn with a `run.cancel`, and the queue writes the `user.message` of the interrupt right after it, in the same write (section 2.1). A stop writes no such message: the entry after its `run.cancel` is another entry, or the `user.message` of the first queued message, which has a `queuedId`. So the line shows only when the entry right after the `run.cancel` is not a `user.message` with no `queuedId`. This rule has a race: a `message.send` that comes in while a stop waits for the driver to end the turn can write such a `user.message` right after the `run.cancel`. Then the stop reads as "Send now", and the line does not show. The owner label is the same in both cases: a turn with a `run.cancel` did not fail, and the next turn runs ("Agent working"). The gap of the cause of a `run.cancel` closes the race (section 5.14). Round 12 says "You stopped the fix of #214." when the turn was the fix of a pull request. That line needs the pull request of the fix, which waits on the pull request gap (section 5.14). Until it closes, the line is "You stopped this turn."
 - "You hit the 5h limit. It resets at 18:00." when a limit stopped the turn. The line reads the last `rate_limit.sample` with the status `rejected` before the `result` of the turn. It names the window of the sample ("5h" for `five_hour`, "weekly" for a window whose name starts with `seven_day`, else the raw name) and gives the reset time from `resetsAt`. The `window` of a sample can be null (`chat/protocol/events.ts`, `RateLimitSampleEvent`). Then the line names no window: "You hit a usage limit. It resets at 18:00." The owner settled this place on 2026-12-20 (question 7.1).
+- The line of a failed turn, at the end of the turn: what failed, in the words of the runner. A turn failed by the rule of section 5.8 (`turnFailed`): its `result` has the status `error`, and it is no stop, no deny, no limit and no cut turn. The text is the first line of the first entry of `errors` of the `result` (the runner writes "Steer d2 got no answer from Claude Code." or "The Claude Code process ended with no result."), else the first line of its `text` (Claude Code gives an API error such as "API Error: 529 Overloaded" there), else "The turn failed.". Only the first line shows, at most 280 characters, so no stack shows. The line has the destructive color. On the last turn, while no turn runs, it has "Retry", the action of the owner label (section 5.8). An older failed turn keeps its line with no button. A cut turn has its own line (section 5.9), and a refusal of the model proxy has its line below, so neither gets this line too. Claude Code prints the error of a failed request in its transcript, and ChatGPT shows an error with "Retry" at the end of the turn.
 - "The model proxy refused a request: <message>." for a `model.refusal`, because the turn then ends with no answer. Host only: only the model proxy of the host writes this event (`platform/model-proxy/proxy.ts`), and a runner thread has no model proxy. The line is built for the day the host runner moves to the protocol (decision 0014, item 4).
 
 Section 5.14 says how each other event of a turn shows, or why it does not.
@@ -473,7 +474,7 @@ Round 12 shows the new thread as a page in the main area: "New thread" in the to
 - "Cancel" keeps the draft and closes the dialog.
 - A thread from the phone can start only in a folder that is trusted. The phone lists the other folders with the line "Trust it on the Mac first". The owner settled this on 2026-12-20 (question 7.4).
 
-The runner keeps no trust mark on the wire. Section 5.14 lists the gap.
+The runner keeps the trust mark and enforces it (runner spec section 5.11). Its paths are on the socket of the Mac only. Section 5.14 lists the gap through the hub.
 
 ### 5.14 The map to the wire
 
@@ -523,6 +524,7 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | The list of models of a thread | The option `model` of the runner, with a label for each model | The fixed Claude list of section 5.13 stays for the new thread page, which has no thread yet. A runner test keeps the two lists in step |
 | The cut turn line | `result` (`terminalReason`, `subtype`) | On the wire |
 | The focus on the composer after a cut turn that waits, and retry | The `result` of the cut turn, `turn.retry`. The message of the owner is a plain `message.send` | On the wire |
+| The failed turn line, and retry | `result` (`status`, `subtype`, `errors`, `text`), the `run.cancel`, the card answers and the limit sample of its turn, `turn.retry` | On the wire |
 | The delivery line on the sender | `mailbox` of the state, `user.message` (`draftId`, `command`), the mailbox `DELETE` path | On the wire. The hub copy builds it |
 | "From your phone" on the other device | — | Gap: `user.message` names no device |
 | A held command that is no message: `turn.cancel`, `queue.remove`, `option.set`, `approval.answer` | `mailbox` of the state, the `waiting` answer of the hub | Gap in the app: the hub keeps the command and answers `waiting`, but no screen shows it. The control acts as if the command went, and the effect comes when the Mac wakes. Until a later issue gives these commands a line, only a `message.send` and a `turn.retry` show that they wait |
@@ -554,7 +556,7 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | "No mode": a new thread in the default mode of the driver, with no mode named | — | Gap: `thread.create` requires a mode. It can become optional under protocol rule 7. Until then, the app names the default mode |
 | The default mode of a repository | A setting of the desktop shell | The desktop shell spec owns the setting (its section 5.14 and issue 10). The app stores it for each repository, in the settings of the shared core |
 | `thread.create` | The command | On the wire |
-| The trust step | — | Gap: the runner keeps no trust mark, and no command or path sets one |
+| The trust step | `GET`, `POST` and `PATCH /v1/repositories` on the socket, and the refusal `folder_untrusted` (runner spec section 5.11) | Gap through the hub: the hub copy spec carries the list |
 
 The gaps, by the spec that can close them:
 

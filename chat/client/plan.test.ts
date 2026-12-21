@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test"
 import { agentPlan, threadPlan } from "./plan"
 
 import type { StreamStep } from "./run-stream"
+import type { ThreadEntry } from "./thread-log"
 import type { ThreadTurn } from "./thread-turns"
 
 function call(n: number, toolName: string, input: StreamStep["input"]) {
@@ -120,11 +121,62 @@ function turn(
     lines: [],
     answers: [],
     cut: null,
+    failed: null,
   }
+}
+
+function planEntry(
+  seq: number,
+  turnId: string,
+  items: [string, string][],
+  note?: string,
+): ThreadEntry {
+  const event = {
+    type: "plan",
+    items: items.map(([text, state]) => ({ text, state })),
+    ...(note === undefined ? {} : { note }),
+  }
+  return { seq, at: seq, turn: turnId, event }
 }
 
 describe("threadPlan", () => {
   const done = call(1, "TodoWrite", { todos: [todo("Fix it", "completed")] })
+
+  // The risk: a reader that keeps the first plan event, or that prefers the
+  // old TodoWrite call, shows a plan that the agent replaced.
+  test("the agent's plan shows an old plan after a newer plan event", () => {
+    const plan = threadPlan(
+      [turn("t1", true, [done])],
+      [
+        planEntry(1, "t1", [["Old step", "pending"]], "Old note"),
+        planEntry(2, "t1", [
+          ["Skip the migration", "cancelled"],
+          ["Run the tests", "in_progress"],
+        ]),
+      ],
+    )
+    expect(plan?.items).toEqual([
+      { subject: "Skip the migration", status: "cancelled" },
+      { subject: "Run the tests", status: "in_progress" },
+    ])
+    expect(plan?.note).toBeUndefined()
+    expect(plan?.current?.subject).toBe("Run the tests")
+  })
+
+  test("a finished plan event hides when its turn ended", () => {
+    const entries = [
+      planEntry(1, "t1", [
+        ["A", "completed"],
+        ["B", "cancelled"],
+      ]),
+    ]
+    expect(threadPlan([turn("t1", false, [])], entries)).toBeNull()
+    expect(threadPlan([turn("t1", true, [])], entries)).not.toBeNull()
+    // A later turn that wrote no plan does not bring it back.
+    expect(
+      threadPlan([turn("t1", false, []), turn("t2", true, [])], entries),
+    ).toBeNull()
+  })
 
   // The risk: a finished plan comes back as soon as the owner sends the
   // next message, and stays pinned for the whole of the new turn.

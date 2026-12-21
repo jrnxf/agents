@@ -6,14 +6,22 @@
 // receipt, the queue and the driver data in one transaction. After a crash,
 // the store holds all of them or none.
 import { Database } from "bun:sqlite"
-import { and, asc, eq, gt, sql } from "drizzle-orm"
+import { and, asc, eq, gt, isNull, notInArray, or, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 
 import { migrate } from "./migrate"
 import { run } from "./run"
-import { driver, entries, queued, receipts, runner, threads } from "./schema"
+import {
+  driver,
+  entries,
+  pullRequests,
+  queued,
+  receipts,
+  runner,
+  threads,
+} from "./schema"
 
 import type {
   Command,
@@ -54,6 +62,33 @@ export type SavedDriver = {
   process: AgentProcess | null
 }
 
+/** A pull request that a step links to its thread (tools for threads spec 5.12). */
+export type NewPullRequest = {
+  /** The repository, as `owner/name`. */
+  repository: string
+  number: number
+  /** How the thread got it: `open`, `link` or `branch`. */
+  by: string
+  /** The first read: what the link knows, before the watch reads it. */
+  read: unknown
+  /**
+   * A link by branch: the step is refused, with `LinkHeld`, when any thread
+   * holds the pull request (tools for threads spec, section 6, item 9).
+   */
+  exclusive?: boolean
+}
+
+/** A pull request row of a thread. */
+export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
+  thread: string
+  linkedAt: number
+  /** The last read of the watch, in ms, or null before the first one. */
+  readAt: number | null
+  autoFix: boolean
+  tries: number
+  mergeMark: boolean
+}
+
 /** The fields of a new thread row. */
 export type NewThread = { logId: string; provider: string; place: ThreadPlace }
 
@@ -84,6 +119,11 @@ export type StepWrite = {
   archived?: boolean
   /** The count of restart recoveries in a row: 0 after a turn's own end. */
   recoveries?: number
+  /**
+   * Links a pull request to the thread, with the `pr.link` entry of the
+   * same step. A pull request that the thread has keeps its row.
+   */
+  pullRequest?: NewPullRequest
 }
 
 /** The serial lane of one thread (rule 3). */
@@ -137,6 +177,22 @@ export type Store = {
   queue(thread: string): SavedQueue | null
   driver(thread: string): SavedDriver | null
   threads(): StoredThread[]
+  /** The pull request rows of a thread, or of each thread, oldest link first. */
+  pullRequests(thread?: string): StoredPullRequest[]
+  /**
+   * The rows that the watch may read: no read yet, or a last read that is
+   * not merged or closed. Oldest link first.
+   */
+  openPullRequests(): StoredPullRequest[]
+  /**
+   * Keeps a read of the watch. False when the row is gone: its thread was
+   * deleted while the read ran.
+   */
+  saveRead(
+    key: { thread: string; repository: string; number: number },
+    read: unknown,
+    at: number,
+  ): boolean
   /**
    * The one write outside a step (rule 2): the count of restart recoveries,
    * before the driver call of a resume.
@@ -160,6 +216,17 @@ export type StoreOptions = {
 
 function parseEntries(rows: { body: string }[]): Entry[] {
   return rows.map((row) => JSON.parse(row.body) as Entry)
+}
+
+/**
+ * A step with an exclusive link found the pull request held by a thread. The
+ * store wrote nothing, dropped the staged entries, and the lane goes on.
+ */
+export class LinkHeld extends Error {
+  constructor(repository: string, number: number) {
+    super(`A thread holds the pull request ${repository}#${number}.`)
+    this.name = "LinkHeld"
+  }
 }
 
 class LaneStopped extends Error {
@@ -268,6 +335,23 @@ function runnerRow(orm: BunSQLiteDatabase, now: () => number): string {
   )
 }
 
+function pullRequestOf(
+  row: typeof pullRequests.$inferSelect,
+): StoredPullRequest {
+  return {
+    thread: row.thread,
+    repository: row.repository,
+    number: row.number,
+    by: row.linkedBy,
+    read: JSON.parse(row.read) as unknown,
+    linkedAt: row.linkedAt,
+    readAt: row.readAt,
+    autoFix: row.autoFix,
+    tries: row.tries,
+    mergeMark: row.mergeMark,
+  }
+}
+
 export function openStore(options: StoreOptions): Store {
   const now = options.now ?? Date.now
   mkdirSync(options.folder, { recursive: true })
@@ -319,6 +403,23 @@ export function openStore(options: StoreOptions): Store {
     function write(step: StepWrite, last: number) {
       orm.transaction(
         (tx) => {
+          // First, so a refused link writes nothing of the step.
+          const link = step.pullRequest
+          if (link?.exclusive) {
+            const held = run(() =>
+              tx
+                .select({ thread: pullRequests.thread })
+                .from(pullRequests)
+                .where(
+                  and(
+                    eq(pullRequests.repository, link.repository),
+                    eq(pullRequests.number, link.number),
+                  ),
+                )
+                .get(),
+            )
+            if (held) throw new LinkHeld(link.repository, link.number)
+          }
           if (step.create) {
             const { logId, provider, place } = step.create
             run(() =>
@@ -393,6 +494,23 @@ export function openStore(options: StoreOptions): Store {
               run(() => tx.insert(queued).values(rows).run())
             }
           }
+          if (step.pullRequest) {
+            const { repository, number, by, read } = step.pullRequest
+            run(() =>
+              tx
+                .insert(pullRequests)
+                .values({
+                  thread,
+                  repository,
+                  number,
+                  linkedBy: by,
+                  linkedAt: now(),
+                  read: JSON.stringify(read),
+                })
+                .onConflictDoNothing()
+                .run(),
+            )
+          }
           const saved = step.driver
           if (
             saved &&
@@ -447,7 +565,9 @@ export function openStore(options: StoreOptions): Store {
         try {
           write(step, last)
         } catch (error) {
-          stop()
+          // A refused link drops its staged entries, and the lane goes on.
+          if (error instanceof LinkHeld) staged = []
+          else stop()
           throw error
         }
         committed = last
@@ -571,6 +691,56 @@ export function openStore(options: StoreOptions): Store {
       }))
     },
 
+    pullRequests(thread) {
+      const query = orm
+        .select()
+        .from(pullRequests)
+        .orderBy(asc(pullRequests.linkedAt), asc(pullRequests.number))
+      const rows = run(() =>
+        thread === undefined
+          ? query.all()
+          : query.where(eq(pullRequests.thread, thread)).all(),
+      )
+      return rows.map(pullRequestOf)
+    },
+
+    openPullRequests() {
+      const state = sql`json_extract(${pullRequests.read}, '$.state')`
+      const rows = run(() =>
+        orm
+          .select()
+          .from(pullRequests)
+          .where(
+            or(
+              isNull(pullRequests.readAt),
+              isNull(state),
+              notInArray(state, ["merged", "closed"]),
+            ),
+          )
+          .orderBy(asc(pullRequests.linkedAt), asc(pullRequests.number))
+          .all(),
+      )
+      return rows.map(pullRequestOf)
+    },
+
+    saveRead(key, read, at) {
+      const updated = run(() =>
+        orm
+          .update(pullRequests)
+          .set({ read: JSON.stringify(read), readAt: at })
+          .where(
+            and(
+              eq(pullRequests.thread, key.thread),
+              eq(pullRequests.repository, key.repository),
+              eq(pullRequests.number, key.number),
+            ),
+          )
+          .returning({ number: pullRequests.number })
+          .all(),
+      )
+      return updated.length === 1
+    },
+
     setRecoveries(thread, count) {
       const updated = run(() =>
         orm
@@ -607,6 +777,12 @@ export function openStore(options: StoreOptions): Store {
           }
           run(() => tx.delete(queued).where(eq(queued.thread, thread)).run())
           run(() => tx.delete(driver).where(eq(driver.thread, thread)).run())
+          run(() =>
+            tx
+              .delete(pullRequests)
+              .where(eq(pullRequests.thread, thread))
+              .run(),
+          )
           run(() => tx.delete(threads).where(eq(threads.id, thread)).run())
         },
         { behavior: "immediate" },

@@ -454,6 +454,50 @@ test("a runner update that marks old threads failed gives no alert, and a new fa
   ])
 })
 
+// Bug: a thread that waited for the owner (an approval or a question) and
+// then failed gave no alert. It was in the set already, so it was no new
+// "needs you", and it did not run, so it was no turn end. The owner heard
+// "needs you" and then nothing. A host thread fails with the same `seq`
+// (no new run), so the same rule must hold with the same `seq`.
+test("a thread that waits and then fails alerts Failed once", async () => {
+  const waiting = gapSummary({ state: "waiting", seq: 12, lastResult: null })
+  const { list, runner } = await liveList([waiting])
+  const watch = makeAlertWatch()
+  const alerts: ThreadAlert[] = []
+  const take = () => alerts.push(...watch(list.snapshot()))
+  take()
+  stops.push(list.subscribe(take))
+  expect(list.snapshot().needsYou.has(waiting.id)).toBe(true)
+
+  runner.put({ ...waiting, state: "failed", needsYou: true, seq: 13 })
+  await until(list, (s) => s.threads[0]?.summary.state === "failed")
+  // The same state again (a replay of the summary) gives no second alert.
+  runner.put({ ...waiting, state: "failed", needsYou: true, seq: 13 })
+  await until(list, (s) => s.threads[0]?.summary.seq === 13)
+  expect(alerts.map((alert) => [alert.kind, alert.thread, alert.line])).toEqual(
+    [["turn-end", waiting.id, "Failed"]],
+  )
+
+  // The same failure with no new entry (a host thread: no new run).
+  const hostWaiting = gapSummary({
+    state: "waiting",
+    seq: 20,
+    lastResult: null,
+  })
+  const second = await liveList([hostWaiting])
+  const secondWatch = makeAlertWatch()
+  const secondAlerts: ThreadAlert[] = []
+  const secondTake = () =>
+    secondAlerts.push(...secondWatch(second.list.snapshot()))
+  secondTake()
+  stops.push(second.list.subscribe(secondTake))
+  second.runner.put({ ...hostWaiting, state: "failed", needsYou: true })
+  await until(second.list, (s) => s.threads[0]?.summary.state === "failed")
+  expect(secondAlerts.map((alert) => [alert.kind, alert.line])).toEqual([
+    ["turn-end", "Failed"],
+  ])
+})
+
 // Bug: a snoozed thread stayed in the count, or never came back.
 test("a snoozed Mac thread leaves the set and comes back at its time or a new turn", async () => {
   const waiting = gapSummary({ state: "waiting", seq: 12, lastResult: null })
@@ -606,4 +650,76 @@ test("a host Dismiss resolves and clears the row when the read after it fails", 
   await list.dismiss("chain-failed")
   expect(settles).toEqual(["/api/threads/chain-failed/settle"])
   expect(list.snapshot().needsYou.size).toBe(0)
+})
+
+test("a sign-in change while the list stream is down reaches the panel", async () => {
+  const encoder = new TextEncoder()
+  let github: string | undefined
+  const row = summary()
+  const open = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  const fetch: Fetch = async (input, init) => {
+    const path = new URL(input).pathname.replace("/runner", "")
+    if (path === "/v1/info") {
+      return Response.json({
+        kind: "runner",
+        id: RUNNER_ID,
+        name: "Mac",
+        versions: { min: 1, max: 1 },
+        ...(github === undefined ? {} : { github }),
+      })
+    }
+    if (path === "/v1/threads") {
+      return Response.json({ threads: [row], next: null })
+    }
+    if (path === "/v1/threads/events") {
+      const cursor = new Headers(init?.headers).get("last-event-id")
+      const text =
+        cursor === null
+          ? `event: thread\nid: start:1\ndata: ${JSON.stringify({ summary: row })}\n\nevent: live\ndata: {}\n\n`
+          : `event: live\ndata: {}\n\n`
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(text))
+          open.add(controller)
+        },
+      })
+      return new Response(body, {
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    return Response.json({ code: "not_found" }, { status: 404 })
+  }
+  const list = createThreadList({
+    sources: [
+      { key: "runner", kind: "runner", baseUrl: "http://app.test/runner" },
+    ],
+    storage: memoryStorage(),
+    fetch,
+    now: () => NOW,
+  })
+  const abort = new AbortController()
+  void list.start(abort.signal)
+  try {
+    const live = () => list.snapshot().sources[0]?.connection === "open"
+    const deadline = (ms: number) => Date.now() + ms
+    let until = deadline(3_000)
+    while (!live() && Date.now() < until) await Bun.sleep(10)
+    expect(live()).toBe(true)
+
+    // The network drops. The runner's first sign-in check ends while no
+    // stream is open, so its `info` frame reaches no reader.
+    for (const stream of open) stream.close()
+    open.clear()
+    github = "signed_out"
+
+    until = deadline(4_000)
+    const githubOf = () =>
+      (list.snapshot().sources[0]?.info as { github?: string } | null)?.github
+    while (githubOf() !== "signed_out" && Date.now() < until) {
+      await Bun.sleep(20)
+    }
+    expect(githubOf()).toBe("signed_out")
+  } finally {
+    abort.abort()
+  }
 })

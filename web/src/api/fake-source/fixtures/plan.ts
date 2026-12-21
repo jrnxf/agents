@@ -2,7 +2,9 @@
 // whose plan came from two `TodoWrite` calls, the second of which changed
 // the list; a thread whose plan came from `TaskCreate` and `TaskUpdate`
 // calls, stopped before the last task; and a thread whose plan is all done
-// and whose turn ended, so the plan line hides.
+// and whose turn ended, so the plan line hides; and a thread whose plan came
+// as `plan` events (Codex and ACP), the second of which replaced the first,
+// with a cancelled item and a note.
 import {
   ago,
   block,
@@ -21,6 +23,7 @@ import {
 export const PLAN_TODO_ID = "7d2b9e41-6c3a-4f85-b0d7-2e8a1c5f9b62"
 export const PLAN_TASKS_ID = "a4e6c1f8-3b9d-4e72-8a15-6f0d2c7b3e94"
 export const PLAN_DONE_ID = "e9f1a3c5-7d2b-4c86-9e40-1b5a8d6f2c37"
+export const PLAN_EVENT_ID = "3c8e5a17-9b4d-4f62-a1e0-7d6b2f9c4e85"
 
 type Status = "pending" | "in_progress" | "completed"
 
@@ -226,4 +229,60 @@ export const planDone: FakeFixture = {
   ],
 }
 
-export const plans: FakeFixture[] = [planTodo, planTasks, planDone]
+export const planEvent: FakeFixture = {
+  id: PLAN_EVENT_ID,
+  start: {
+    title: "Add the split times to the results page",
+    place,
+    provider: "codex",
+    model: "gpt-5.5",
+    permissionMode: "default",
+  },
+  state: "running",
+  lines: [
+    message("s1", ago(8), "Add the split times to the results page."),
+    runStart("s1", ago(8)),
+    {
+      turn: "s1",
+      ago: ago(7, 50),
+      event: {
+        type: "plan",
+        items: [
+          { text: "Read the results page", state: "in_progress" },
+          { text: "Add a split column", state: "pending" },
+        ],
+      },
+    },
+    ...read(
+      "s1",
+      1,
+      "/home/user/race-timer/src/results.tsx",
+      ago(7, 40),
+      ago(7, 36),
+    ),
+    // The agent saw the data layer has the splits, and wrote the plan again.
+    {
+      turn: "s1",
+      ago: ago(3, 20),
+      event: {
+        type: "plan",
+        note: "The split times are in the lap store, so the page needs no new query.",
+        items: [
+          { text: "Read the results page", state: "completed" },
+          { text: "Add a query for the split times", state: "cancelled" },
+          { text: "Add a split column", state: "in_progress" },
+          { text: "Run the tests", state: "pending" },
+        ],
+      },
+    },
+    ...edit(
+      "s1",
+      2,
+      "/home/user/race-timer/src/results.tsx",
+      ago(1, 30),
+      ago(1, 20),
+    ),
+  ],
+}
+
+export const plans: FakeFixture[] = [planTodo, planTasks, planDone, planEvent]

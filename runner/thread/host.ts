@@ -20,6 +20,8 @@ import {
   type Draft,
   type Entry,
   type KeptCommand,
+  type MessageFrom,
+  type PrLinkEvent,
   type QuestionEvent,
   type QuestionUpdateEvent,
   type QuestionView,
@@ -33,8 +35,11 @@ import {
   type ThreadState,
   type ThreadUpdateEvent,
   type UserMessageEvent,
+  emptyTurnEnds,
   firstLine,
-  turnFailed,
+  lastTurnFailed,
+  noteTurnEntry,
+  type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
 
 import { makeQueue } from "../queue/queue"
@@ -47,6 +52,7 @@ import {
   restartRule,
   type TurnEnd,
 } from "../restart/rule"
+import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { endIfSame, type ProcessTable } from "./process"
 
@@ -126,10 +132,24 @@ export type ThreadHost = {
   state(): ThreadState
   /** The turn that runs, or null. */
   turn(): string | null
+  /**
+   * Asks the owner about an act of a tool handler of the runner, in this
+   * thread, as the driver asks about a tool call (tools for threads spec,
+   * rule 5). It rejects when the turn ended, and when the card closed with
+   * no answer.
+   */
+  ask(turn: string, request: ApprovalAsk): Promise<ApprovalReply>
   /** Adds a reader. It gives back the call that removes it. */
   subscribe(reader: HostReader): () => void
   /** What the list of threads shows of this thread (protocol 5.8). */
   facts(): ThreadFacts
+  /**
+   * Links a pull request to the thread in one step: the `pr.link` entry and
+   * the pull request row (tools for threads spec 5.9). `read` is the first
+   * read of the row. A pull request that the thread has gets no second
+   * entry, and the call gives false.
+   */
+  link(event: PrLinkEvent, read: unknown): Promise<boolean>
   /**
    * Stops the host and the turn of its driver, then waits for the jobs of
    * the lane, so no job writes after it. Later calls throw. It resolves
@@ -164,6 +184,15 @@ export type HostOptions = {
   }) => void
   /** The state or the log changed. */
   onChange?: () => void
+  /**
+   * A turn ended with its result, after the commit of that result. It runs
+   * before the readers that `onChange` woke get to run, so a wait of a parent
+   * that reads the end still covers the child here (tools for threads spec
+   * 5.6). A cut turn that the restart rule ends does not call it.
+   */
+  onTurnEnded?: (turn: string, result: ResultEvent) => void
+  /** The title of a thread, for the heading of a message that it sent. */
+  titleOf?: (thread: string) => string | undefined
   /** The times of the reads of the changes of the place. A test makes them short. */
   changesTiming?: Partial<ChangesTiming>
 }
@@ -239,24 +268,21 @@ type Facts = {
   lastAt: number | null
   seq: number
   settings: ThreadSettings
-  /** Turns with an entry in the log. */
-  turns: Set<string>
-  /** The newest turn with an entry in the log. */
-  newestTurn?: string
-  /** Turns with a `result`. */
-  ended: Set<string>
-  /** Turns with a `run.cancel`. */
-  cancelled: Set<string>
-  /** Turns whose last answer of the owner to a card is a deny. */
-  denied: Set<string>
-  /** Turns with a `rate_limit.sample` of the status `rejected` before their `result`. */
-  limited: Set<string>
-  /** The newest `result`, with its turn: the end of the last turn. */
-  lastResult?: { turn?: string; event: ResultEvent }
+  /**
+   * The fold of each turn with an entry in the log: its `result`, its stop,
+   * its deny and its limit, by the shared fold of the thread view and the
+   * owner label.
+   */
+  ends: ThreadTurnEnds
   approvals: Map<string, Approval>
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
   lastMessage?: Draft
+  /**
+   * Who sent the last message, when it was not the owner. A retry sends it
+   * again with the same mark, so a notice never reads as the owner's words.
+   */
+  lastFrom?: MessageFrom
 }
 
 function emptyFacts(): Facts {
@@ -268,11 +294,7 @@ function emptyFacts(): Facts {
     lastAt: null,
     seq: 0,
     settings: { model: "", permissionMode: "" },
-    turns: new Set(),
-    ended: new Set(),
-    cancelled: new Set(),
-    denied: new Set(),
-    limited: new Set(),
+    ends: emptyTurnEnds(),
     approvals: new Map(),
     questions: new Map(),
   }
@@ -281,16 +303,18 @@ function emptyFacts(): Facts {
 function observe(facts: Facts, entry: Entry) {
   const event = entry.event as
     | StoredEventBody
+    | PrLinkEvent
     | ThreadStartEvent
     | ThreadUpdateEvent
     | UserMessageEvent
   const { turn } = entry
-  if (turn !== undefined && !facts.turns.has(turn)) {
-    facts.turns.add(turn)
-    facts.newestTurn = turn
-  }
+  noteTurnEntry(facts.ends, entry)
   facts.firstAt ??= entry.at
-  facts.lastAt = entry.at
+  // A link by branch is the runner's own find, not work of the thread, so
+  // an idle thread keeps its place in the sidebar and its age.
+  if (event.type !== "pr.link" || event.by !== "branch") {
+    facts.lastAt = entry.at
+  }
   facts.seq = entry.seq
   switch (event.type) {
     case "thread.start":
@@ -321,22 +345,7 @@ function observe(facts: Facts, entry: Entry) {
         text: event.text,
         ...(event.attachments ? { attachments: event.attachments } : {}),
       }
-      return
-    case "run.cancel":
-      if (turn !== undefined) facts.cancelled.add(turn)
-      return
-    case "result":
-      if (turn !== undefined) facts.ended.add(turn)
-      facts.lastResult = { ...(turn === undefined ? {} : { turn }), event }
-      return
-    case "rate_limit.sample":
-      if (
-        turn !== undefined &&
-        event.status === "rejected" &&
-        !facts.ended.has(turn)
-      ) {
-        facts.limited.add(turn)
-      }
+      facts.lastFrom = event.from
       return
     case "approval":
       if (turn !== undefined) {
@@ -346,10 +355,6 @@ function observe(facts: Facts, entry: Entry) {
     case "approval.update": {
       const approval = facts.approvals.get(event.id)
       if (approval) approval.state = "answered"
-      if (turn !== undefined && event.state === "denied") facts.denied.add(turn)
-      if (turn !== undefined && event.state === "approved") {
-        facts.denied.delete(turn)
-      }
       return
     }
     case "question":
@@ -378,27 +383,19 @@ function titleOf(facts: Facts): { title?: string } {
   return facts.firstLine ? { title: facts.firstLine } : {}
 }
 
-/**
- * The last turn failed (thread screens spec 5.8): the rule of the owner
- * label, so a row and the thread view agree. A stop, a deny, a limit and a
- * cut turn that waits do not fail. A newest turn with no `result` yet (a
- * stop commits its `run.cancel` before the `result`) has not failed: the
- * `result` of an older turn does not speak for it.
- */
-function lastTurnFailed(facts: Facts): boolean {
-  const last = facts.lastResult
-  if (last === undefined) return false
-  const newest = facts.newestTurn
-  if (newest !== undefined && !facts.ended.has(newest)) return false
-  const { turn, event } = last
-  const of = (turns: Set<string>) => turn !== undefined && turns.has(turn)
-  return turnFailed({
-    status: event.status,
-    subtype: event.subtype,
-    cancelled: of(facts.cancelled),
-    denied: of(facts.denied),
-    limited: of(facts.limited),
-  })
+/** The turn has an entry in the log. */
+function hasTurn(facts: Facts, turn: string): boolean {
+  return facts.ends.turns.has(turn)
+}
+
+/** The turn has a `result`. */
+function hasEnded(facts: Facts, turn: string): boolean {
+  return facts.ends.turns.get(turn)?.result != null
+}
+
+/** The turn has a `run.cancel`. */
+function wasCancelled(facts: Facts, turn: string): boolean {
+  return facts.ends.turns.get(turn)?.cancelled === true
 }
 
 function hasAttachments(draft: Draft): boolean {
@@ -565,6 +562,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       queued: store.queue(thread)?.queued ?? [],
       kept: [...kept.values()],
     },
+    ...(options.titleOf === undefined ? {} : { titleOf: options.titleOf }),
   })
   let queueState: QueueState = {
     turn: null,
@@ -623,7 +621,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           ? waiting
             ? "waiting"
             : "running"
-          : lastTurnFailed(facts)
+          : lastTurnFailed(facts.ends)
             ? "failed"
             : "idle",
       can: {
@@ -730,6 +728,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     try {
       store.lane(thread).commit(step)
     } catch (error) {
+      // A refused link wrote nothing, and the lane goes on: no failure.
+      if (error instanceof LinkHeld) throw error
       fail(error)
     }
     for (const entry of staged) observe(facts, entry)
@@ -749,7 +749,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   /** A driver event of a turn that ended or that the owner cancelled is dropped. */
   function turnIsLive(turn: string) {
-    return !facts.ended.has(turn) && !facts.cancelled.has(turn)
+    return !hasEnded(facts, turn) && !wasCancelled(facts, turn)
   }
 
   async function flush(items: SinkItem[]) {
@@ -817,7 +817,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   async function endTurn(turn: string, outcome: TurnOutcome) {
-    if (!facts.turns.has(turn) || facts.ended.has(turn)) return
+    if (!hasTurn(facts, turn) || hasEnded(facts, turn)) return
     const staged: Entry[] = []
     // The result is the last event of its turn: each open approval and
     // question of the turn closes before it (runner spec 5.5).
@@ -827,7 +827,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // A cancel that the queue wrote while the driver gave its result: the
     // log says that the owner stopped the turn, so the result says it too,
     // with the spend that it shows (runner spec 5.3).
-    const result = facts.cancelled.has(turn)
+    const result = wasCancelled(facts, turn)
       ? stoppedResult(outcome.result)
       : outcome.result
     staged.push(append(turn, result))
@@ -842,6 +842,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     staged.push(...step.entries)
     commit({ queue: step.state, recoveries: 0 }, staged)
     changes.turnEnded()
+    options.onTurnEnded?.(turn, result)
   }
 
   async function ask(
@@ -892,7 +893,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const process = { group: pid, startedAt }
     // Its turn ended before it came, so no turn keeps it, and it ends now.
     // Its leader ran at the read above, so `now` bounds its group.
-    if (facts.ended.has(turn)) {
+    if (hasEnded(facts, turn)) {
       await endIfSame(processes, process, { until: Date.now() }).catch(
         () => false,
       )
@@ -1038,6 +1039,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           type: "message.send",
           draft: { ...message, id: crypto.randomUUID() },
           how: "auto",
+          ...(facts.lastFrom === undefined ? {} : { from: facts.lastFrom }),
         })
       }
       case "approval.answer": {
@@ -1191,11 +1193,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
     const start: ThreadStartEvent = {
       type: "thread.start",
+      ...(command.title === undefined ? {} : { title: command.title }),
       runner: command.runner,
       place: command.place,
       provider: command.provider,
       model: command.model,
       permissionMode: command.permissionMode,
+      ...(command.parent === undefined ? {} : { parent: command.parent }),
     }
     facts.provider = command.provider
     facts.place = command.place
@@ -1220,6 +1224,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       type: "message.send",
       draft: command.message,
       how: "auto",
+      ...(command.from === undefined ? {} : { from: command.from }),
     })
     const first = prelude.entries?.[0]
     prelude = null
@@ -1362,6 +1367,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     create: (command) => serial(() => create(command)),
     state,
     turn: () => queueState.turn,
+    ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({
       ...titleOf(facts),
       archived: facts.archived,
@@ -1373,6 +1379,32 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       lastAt: facts.lastAt,
       seq: facts.seq,
     }),
+    link: (event, read) =>
+      serial(async () => {
+        // GitHub names a repository in any case: the row keeps one form.
+        const linked = { ...event, repository: event.repository.toLowerCase() }
+        const { repository, number, by } = linked
+        const known = store
+          .pullRequests(thread)
+          .some((row) => row.repository === repository && row.number === number)
+        if (known || facts.seq === 0) return false
+        // A link by branch during a turn shows in that turn.
+        const turn =
+          by === "branch" ? (queueState.turn ?? undefined) : undefined
+        const entry = append(turn, linked)
+        // A link by branch never takes a pull request that a thread holds
+        // (spec section 6, item 9). The store checks it in the write.
+        const exclusive = by === "branch"
+        try {
+          commit({ pullRequest: { repository, number, by, read, exclusive } }, [
+            entry,
+          ])
+        } catch (error) {
+          if (error instanceof LinkHeld) return false
+          throw error
+        }
+        return true
+      }),
     subscribe(reader) {
       readers.add(reader)
       changes.open()

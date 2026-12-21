@@ -15,6 +15,8 @@ Each `.jsonl` file is a message stream of the Claude Agent SDK, one message per 
 | `mirror-error`      | No tool. A session store that drops each append.                    |
 | `structured-output` | The result of a run as structured output                            |
 | `thread-list`       | `thread.list` of the runner tool server, over HTTP with a token     |
+| `child-threads`     | `thread.start` 2 times, then `thread.wait` for both children        |
+| `thread-reference`  | `thread.read` of the thread that a reference block names            |
 | `echo-read`         | `demo.read_note` one time. The script has no scenario.              |
 | `notes-plan`        | `demo.read_note` 7 times. The script has no scenario.               |
 | `live-run`          | Bash 2 times, the first fails at once. Spend lines of the proxy.    |
@@ -36,7 +38,7 @@ Each name is one scenario of `scripts/record-sdk.ts`. The script runs real queri
 bun run scripts/record-sdk.ts tool-call defer-allow
 ```
 
-The script scrubs each stream and refuses to write a file with a leak. `thread-list` starts the tool server of `runner/mcp/` on a free port with a stand-in runner. The scrubber writes its port as 9 and its thread token as `fixture-thread-token`. Read the new files before you commit them. A new recording also holds a new 7-day reset time, which some tests compare with their own clock.
+The script scrubs each stream and refuses to write a file with a leak. `thread-list` starts the tool server of `runner/mcp/` on a free port with a stand-in runner. `child-threads` starts it with a real runner core in a temp folder: the query stands in for the turn of a parent thread, and each child runs on the fake driver. `thread-reference` starts the same core with two threads on the fake driver: its prompt is the text that the queue gave the driver of the parent, with the reference block. The scrubber writes its port as 9 and its thread token as `fixture-thread-token`. Read the new files before you commit them. A new recording also holds a new 7-day reset time, which some tests compare with their own clock.
 
 ## The sandbox recording
 

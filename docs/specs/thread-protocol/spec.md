@@ -299,6 +299,7 @@ These rules are pure functions in `chat/protocol`, and one contract test proves 
   - `thread.gone`: `{ type, thread }`, with a cursor as `id:`. The owner deleted the thread. A delete sends no other summary of the thread before it.
   - `live`: `{ type }`, no `id:`. The list after the cursor is complete, and each frame after it is live.
   - `reset`: `{ type }`, no `id:`. The cursor is not one of this source (for a runner, one of an earlier start). The app drops its list, and the whole list follows.
+  - `info`: `{ type }`, no `id:`. What `GET /v1/info` says changed (a runner sends it when its GitHub sign-in changes, tools for threads spec 5.9). The app reads `GET /v1/info` again. It is not a change of the list, so a reader that connects later gets no `info` frame: it reads the info first. An app of today skips it (rule 7).
 - With no cursor, the stream gives each thread, then `live`. With a cursor (`after=` or `Last-Event-ID`), it gives the changes after it, then `live`.
 - A summary holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq`, the archived mark and, from the watch of a runner, the pull requests of the thread.
 - The hub adds whether the line of the owner is open, and how many commands wait in the mailbox.

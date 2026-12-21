@@ -47,4 +47,4 @@ New: `web/public/notes-layer.js`, `web/src/components/notes/page-anchor.ts`, `we
 
 ## Dependencies
 
-Issues 01, 03 (the tray), 04 (the popover) and 06 (the frame). Runner issue 08: the part that serves `POST /v1/attachments` and `GET /v1/attachments/:id`, so a page can show at all. Issue 08 merged in PR 454, but its section "What it does not do" lists those two paths. No issue file builds them yet.
+Issues 01, 03 (the tray), 04 (the popover) and 06 (the frame). [Runner issue 09](../../runner/issues/09-attachment-store.md): `POST /v1/attachments` and `GET /v1/attachments/:id`, so a page can show at all. An agent page on a Mac also needs runner issue 11 (`chat.show`).
