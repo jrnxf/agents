@@ -57,14 +57,13 @@ export function ProtocolThreadPage({
     () => ({
       cards: <ThreadCards client={client} threadId={threadId} />,
       planLine: <ThreadPlanLine />,
-      composer: (
-        <ThreadComposer key={threadId} client={client} threadId={threadId} />
-      ),
+      // No key here: the route keys this whole page by the thread, so a
+      // child-thread link drops the pick and the failure of the thread before.
+      // A key on the composer would also repeat the key of the turns that
+      // sit beside it in the thread view.
+      composer: <ThreadComposer client={client} threadId={threadId} />,
       panel: (
         <ThreadPanel
-          // A child-thread link keeps the page: the key drops the pick
-          // and the failure of the thread before.
-          key={threadId}
           client={client}
           threadId={threadId}
           summaries={summaries}
