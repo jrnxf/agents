@@ -1,5 +1,9 @@
 # The question card
 
+Status: built in PR 475.
+
+PRs 469 and 470 added the protocol and Claude support. Other drivers still need to send questions.
+
 Later wave. Spec: [the screens of a thread](../spec.md), sections 5.4 and 5.14.
 
 ## What

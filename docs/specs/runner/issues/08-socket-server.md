@@ -1,5 +1,9 @@
 # The server on the Unix socket
 
+Status: built in PR 454.
+
+The server still lacks `tail=`, history pages, seen marks and a `snapshot` for readers that join mid-step.
+
 Wave 4. Spec: [the runner](../spec.md), sections 5.2 and 5.7. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.4, 5.5, 5.8, 5.10 and 5.11.
 
 ## Facts

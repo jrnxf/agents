@@ -1,5 +1,9 @@
 # The Workspace
 
+Status: built in PR 487.
+
+Agents, Machines and Usage still need data from a paired hub. Usage has no quota for the Mac account.
+
 Wave 6. Spec: [the desktop shell](../spec.md), sections 5.4, 5.12, 5.13 and 5.15. The owner picked the section sidebar on 2026-12-20 (spec section 7).
 
 ## What

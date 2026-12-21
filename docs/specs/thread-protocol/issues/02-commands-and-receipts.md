@@ -1,5 +1,9 @@
 # The commands and the receipt
 
+Status: built in PR 424.
+
+The runner still requires a mode for `thread.create` and refuses attachments.
+
 Wave 1. Spec: [thread protocol](../spec.md), section 5.5.
 
 ## What

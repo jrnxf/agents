@@ -1,5 +1,9 @@
 # The thread panel
 
+Status: built in PRs 463 and 505.
+
+Changes now shows files from Git. The panel still lacks live pull request data and merge buttons.
+
 Wave 3. Spec: [the screens of a thread](../spec.md), sections 5.7, 5.11 and 5.14.
 
 ## What

@@ -1,5 +1,9 @@
 # The agent's plan
 
+Status: built in PR 468.
+
+The plan comes from Claude tool calls. Other drivers still need a shared plan event.
+
 Wave 3. Spec: [the screens of a thread](../spec.md), section 5.5. Its place follows question 7.5, settled in the owner's answers of 2026-12-20: pinned above the composer, one line.
 
 ## What

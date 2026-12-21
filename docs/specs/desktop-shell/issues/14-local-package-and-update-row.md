@@ -1,5 +1,9 @@
 # The local package and the update row
 
+Status: built in PR 476.
+
+The package uses ad hoc signing. Developer ID signing, notarization and a live update feed wait for a release.
+
 Wave 5. Spec: [the desktop shell](../spec.md), sections 5.6, 5.19 and 5.21.
 
 ## What

@@ -1,5 +1,9 @@
 # The bridge to the runner
 
+Status: built in PR 461.
+
+The bridge serves the local runner. Access through a hub still needs sign-in and pairing.
+
 Wave 2. Spec: [the desktop shell](../spec.md), section 5.3. Runner: [section 5.7](../../runner/spec.md).
 
 ## What

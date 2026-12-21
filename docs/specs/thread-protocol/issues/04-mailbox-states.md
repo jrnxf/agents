@@ -1,5 +1,9 @@
 # The mailbox states
 
+Status: built in PR 428.
+
+The states are defined. A live mailbox still needs the hub to store and deliver commands.
+
 Wave 2. Spec: [thread protocol](../spec.md), sections 5.3 and 5.6.
 
 ## What

@@ -1,5 +1,9 @@
 # The shared thread list
 
+Status: built in PR 460.
+
+Seen marks stay on this device. The runner has no path to share them.
+
 Wave 2. Spec: [the desktop shell](../spec.md), sections 5.4, 5.9, 5.10, 5.22 and 5.23. Decision: [0008](../../../decisions/0008-two-uis-on-one-core.md).
 
 ## What

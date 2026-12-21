@@ -1,5 +1,9 @@
 # The approval card and the question card
 
+Status: built in PR 462.
+
+Issue 11 added live questions. Claude receives a note on a denial only.
+
 Wave 2. Spec: [the screens of a thread](../spec.md), sections 5.4 and 5.14.
 
 ## What

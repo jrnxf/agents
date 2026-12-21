@@ -1,5 +1,9 @@
 # The full list
 
+Status: built in PR 481.
+
+The list still lacks pull request checks and a count of commits to push.
+
 Wave 5. Spec: [the desktop shell](../spec.md), sections 5.8 and 5.9.
 
 ## What

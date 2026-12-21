@@ -1,5 +1,9 @@
 # The thin sidebar
 
+Status: built in PR 466.
+
+PR 498 added titles to runner summaries. Repository icons still need the hub copy.
+
 Wave 4. Spec: [the desktop shell](../spec.md), sections 5.4, 5.7, 5.15 and 5.20.
 
 ## What

@@ -1,5 +1,9 @@
 # The runner install
 
+Status: built in PR 483.
+
+PR 497 fixed how the app reports a failed removal. Stopping, removing and updating the live launch agent remain untested.
+
 Wave 6. Spec: [the desktop shell](../spec.md), sections 5.5, 5.6 and 5.14. Runner: [section 6, item 2](../../runner/spec.md), and [issue 07](../../runner/issues/07-launch-agent.md).
 
 ## What

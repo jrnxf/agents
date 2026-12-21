@@ -1,5 +1,9 @@
 # The new thread
 
+Status: built in PR 471.
+
+The app still sends a mode. The runner has no repository list, trust marks or effort option.
+
 Wave 4. Spec: [the screens of a thread](../spec.md), section 5.13.
 
 ## What
