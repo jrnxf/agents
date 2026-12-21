@@ -23,7 +23,11 @@ Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.16, and the owne
    - The comments that name protocol question 7.5 name section 5.16 in its place.
 8. Fixtures in `tests/fixtures/protocol/`: a summary with `seenSeq`, and a `seen` frame each way, valid and invalid.
 
-The form of the summary facts waits for question 7.7. This issue adds `seenSeq` as a field of the summary, as the table of section 5.17 shows it. If the owner's pick of question 7.7 puts the facts in one nested object, the mark moves with them in issue 10.
+`seenSeq` is a flat field of the summary, as the table of section 5.17 shows it. It is state of the reader, not a fact of the log, so `summaryFacts` of issue 10 does not make it. The rule of section 5.17:
+
+- The runner puts its own `seen_seq`. The hub puts its `thread_seen` row. With the line open, the two are equal at most one frame later.
+- While the line is down, the two can differ: the runner holds the marks of the Mac, the hub those of the phone. An app takes the larger of `seenSeq` and its local mark.
+- 0 means nothing seen. The mark is never past `seq`. A source with no seen path leaves the field out.
 
 ## Why
 
@@ -52,7 +56,7 @@ Changed: `chat/protocol/thread.ts`, `chat/protocol/line.ts`, `chat/protocol/copy
 
 ## Dependencies
 
-Inside this spec: none. Issue 11 reads `seenSeq` from this issue.
+Inside this spec: none. Issue 10 puts the other facts on the summary beside `seenSeq`. Issue 11 reads `seenSeq` from this issue.
 
 Across specs:
 

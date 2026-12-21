@@ -2,7 +2,7 @@
 
 Status: not built.
 
-Wave 6. Spec: [thread protocol](../spec.md), section 5.18, and the owner's picks of 2026-12-21, second round (question 7.8).
+Wave 7. Spec: [thread protocol](../spec.md), section 5.18, and the owner's picks of 2026-12-21, second round (question 7.8).
 
 ## What
 
@@ -18,17 +18,15 @@ Wave 6. Spec: [thread protocol](../spec.md), section 5.18, and the owner's picks
 
 ## The fields it reads
 
-From issue 10, the summary facts of section 5.17:
+From [issue 10](10-summary-facts.md), the summary facts of section 5.17:
 
 - `lastResult`: its `status`, its `subtype` and `cancelled`.
 - `limit`: whether it is null.
 - `lastCardAnswer`: its `answer`, which `turnFailed` reads for a denied card.
 
-From issue 09: `seenSeq`.
+From [issue 09](09-seen-mark.md): `seenSeq`. The hub reads its own mark, so its push can differ from the Mac while the line is down (section 5.17).
 
 From the summary of today: `state`, `seq` and `pullRequests` (the state of each, its checks and its fixer).
-
-If the owner's pick of question 7.7 gives the facts another form, `needsYouOf` reads the same facts from that form. The rule does not change.
 
 ## Why
 
@@ -44,7 +42,7 @@ The owner picked the rule of the screens, on the summary alone (spec section 6, 
 
 ## Tests
 
-1. "the hub pushes for a failure that the owner saw on the Mac"
+1. "the hub pushes for a failure that the owner saw on the Mac while the line was open"
 2. "the needs-you mark of the wire and the row label differ"
 
 ## Files
@@ -55,7 +53,7 @@ New: `chat/protocol/needs-you.ts`. Changed: `chat/protocol/index.ts`, `chat/clie
 
 Inside this spec:
 
-- Issue 10, the summary facts. It waits for question 7.7 and has no file yet. This issue starts when it lands.
+- [Issue 10](10-summary-facts.md), the summary facts. This issue starts when it lands.
 - Issue 09, the seen mark: `seenSeq`, and the summary that a seen write sends again.
 
 Across specs:
