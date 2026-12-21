@@ -28,7 +28,8 @@ Each later issue of this spec reads or writes one of these fields. The protocol 
 
 ## Tests
 
-1. "a summary from an older runner with no pullRequests fails to parse"
+1. "a summary from an older runner still parses without pullRequests"
+2. "a summary keeps the thread when a newer runner sends unfamiliar pull request values"
 
 ## Files
 
@@ -41,7 +42,7 @@ None.
 ## Changes in the build
 
 - The commands `pr.merge`, `pr.ready` and `pr.fix` have their own schema, `prCommandSchema`. They are not in `commandSchema`: no runner runs them yet, and a runner of today gives each one a refused receipt (`command_unknown`). The task that adds their handler moves them in.
-- `url`, `draft`, `repository` and `autoFix` of `PullRequestView` are optional, as each new field is (protocol rule 7). The fields that the client type had keep their form.
+- `url`, `draft`, `repository` and `autoFix` of `PullRequestView` are optional, as each new field is (protocol rule 7). A reader treats an unfamiliar value in a required list field as `unknown` and in an optional one as absent. The same rule gives `unknown` for an unfamiliar `by` on `pr.link`.
 - `github` of `GET /v1/info` takes any text, so a later value breaks no reader. `githubSignInOf` reads it, and gives `unknown` for a value that it does not know.
 - `from` passes with a kind that a reader does not know. A known kind must fit its shape.
 - `pr.link` is a thread event in `chat/protocol/schema.ts`, beside `thread.start`. `chat/protocol/events.ts` holds the run events, so it did not change.
@@ -50,5 +51,5 @@ None.
 - Owner pick 2 of the build plan: `thread.create` gets an optional `title`, which the runner copies to `thread.start`. The tool `thread.start` sends it, so a crash cannot leave a child with no title.
 - Owner pick 4 of the build plan: `by` of `pr.link` is `open`, `link` or `branch`, not `tool` or `branch`. So the log tells a pull request that the thread opened from one that it only linked.
 - Owner pick 5 of the build plan: `PullRequestView` gets an optional `mergeWhenGreenBy`, `github` or `runner`, beside the boolean `mergeWhenGreen`. So the card says "Merges when green on this Mac" only when the runner holds the mark.
-- Owner pick 6 of the build plan: `PullRequestView` gets optional `merge` (`clean`, `blocked`, `conflicts` or `unknown`), `review` (`approved`, `changes_requested`, `required`, or null) and `head` (the commit). `pr.merge` gets an optional `head`. A commit is 40 or 64 hex digits (`commitShaSchema`).
+- Owner pick 6 of the build plan: `PullRequestView` gets optional `merge` (`clean`, `blocked`, `conflicts` or `unknown`), `review` (`approved`, `changes_requested`, `required`, or null) and `head` (the commit). `pr.merge` gets an optional `head`. The command checks for 40 or 64 hex digits (`commitShaSchema`). The view accepts any string.
 - Owner pick 7 of the build plan: `github` of `GET /v1/info` gets a third value, `missing`: the runner finds no `gh`. So the panel does not ask the owner to sign in with a tool that is not there.

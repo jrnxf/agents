@@ -4,10 +4,9 @@
 // differ, in either direction. A new message gets its schema first and its
 // type from `z.infer`.
 //
-// The schemas check a message. They do not change it: each object schema is
-// loose, so a parse keeps the fields that no schema names, and `checkEvent`
-// gives back the event as it came (spec rule 7). This file imports nothing
-// but zod and the protocol (the chat-wall lint rule).
+// Loose object schemas keep fields that a reader does not know (rule 7).
+// A reader maps unfamiliar values of `pr.link.by` to `unknown`.
+// This file imports only zod and the protocol (the chat-wall lint rule).
 import { z } from "zod"
 
 import type {
@@ -930,7 +929,9 @@ export const prLinkEventSchema = z.looseObject({
    * `link` when a tool linked it, `branch` for an open pull request whose
    * head is the branch of the thread.
    */
-  by: z.enum(["open", "link", "branch"]),
+  by: z
+    .string()
+    .pipe(z.enum(["open", "link", "branch", "unknown"]).catch("unknown")),
 })
 export type PrLinkEvent = z.infer<typeof prLinkEventSchema>
 
@@ -1043,8 +1044,7 @@ const typedSchema = z.looseObject({ type: z.string() })
 
 /**
  * Checks an incoming event: a stored event, or an `event` of a frame. The
- * event comes back as it came, with each field that no schema names, such
- * as `seq` or `loggedAt`.
+ * parsed event keeps fields that no schema names, such as `seq` or `loggedAt`.
  */
 export function checkEvent(value: unknown): EventCheck {
   const typed = typedSchema.safeParse(value)
@@ -1055,7 +1055,7 @@ export function checkEvent(value: unknown): EventCheck {
   }
   const parsed = schema.safeParse(value)
   return parsed.success
-    ? { status: "known", event: value as KnownEvent }
+    ? { status: "known", event: parsed.data as KnownEvent }
     : { status: "invalid", error: parsed.error }
 }
 

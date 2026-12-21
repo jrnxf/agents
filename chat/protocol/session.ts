@@ -131,6 +131,14 @@ export type OtherFrom = { kind: string }
 /** Who sent a message that is not the owner's words. */
 export type MessageFrom = ThreadFrom | WatchFrom | OtherFrom
 
+export function isThreadFrom(from: MessageFrom): from is ThreadFrom {
+  return from.kind === "thread" && "thread" in from && "toolUseId" in from
+}
+
+export function isWatchFrom(from: MessageFrom): from is WatchFrom {
+  return from.kind === "watch" && "repository" in from && "number" in from
+}
+
 /** The state of the session, as the `session` frame gives it. */
 export type SessionInfo = {
   state: SessionState

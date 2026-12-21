@@ -40,7 +40,7 @@ const summary = {
 
 // Bug: a summary from an older runner with no pullRequests fails to parse,
 // so the thread drops out of the list of a newer app (rule 7).
-test("a summary from an older runner with no pullRequests fails to parse", () => {
+test("a summary from an older runner still parses without pullRequests", () => {
   expect(threadSummarySchema.safeParse(summary).success).toBe(true)
   const pr = {
     number: 421,
@@ -58,4 +58,41 @@ test("a summary from an older runner with no pullRequests fails to parse", () =>
     pullRequests: [pr],
   }).pullRequests
   expect(parsed).toEqual([pr])
+})
+
+// Bug: a new pull request value from a newer runner hides the whole thread.
+test("a summary keeps the thread when a newer runner sends unfamiliar pull request values", () => {
+  const parsed = threadSummarySchema.parse({
+    ...summary,
+    pullRequests: [
+      {
+        number: 421,
+        title: "Fix the start list",
+        state: "draft",
+        checks: [
+          { name: "test", state: "queued", startedAt: null, endedAt: null },
+        ],
+        fixer: "runner",
+        tries: 0,
+        triesLimit: 3,
+        mergeWhenGreenBy: "mac",
+        merge: "behind",
+        review: "commented",
+        head: "abc",
+      },
+    ],
+  })
+  expect(parsed.id).toBe(summary.id)
+  expect(parsed.pullRequests).toMatchObject([
+    {
+      number: 421,
+      state: "unknown",
+      checks: [{ name: "test", state: "unknown" }],
+      fixer: "unknown",
+      mergeWhenGreenBy: undefined,
+      merge: undefined,
+      review: undefined,
+      head: "abc",
+    },
+  ])
 })

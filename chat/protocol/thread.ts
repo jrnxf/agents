@@ -7,7 +7,6 @@ import { z } from "zod"
 
 import { mailboxCommandSchema } from "./mailbox"
 import {
-  commitShaSchema,
   sessionInfoSchema,
   sessionStateSchema,
   threadPlaceSchema,
@@ -154,16 +153,16 @@ export type ThreadState = z.infer<typeof threadStateSchema>
 
 // --- The pull requests of a thread (tools for threads spec 5.9) ------------
 
-/**
- * The state of one check of a pull request. A check that waits to start
- * counts as `running`. The runner maps each state of GitHub to one of the
- * three.
- */
-export const pullRequestCheckStateSchema = z.enum([
-  "passed",
-  "failed",
-  "running",
-])
+// Rule 7: tolerate new strings from a newer runner. Keep rejecting missing
+// required fields and values of the wrong type.
+function optionalViewValue<const T extends string[]>(values: T) {
+  return z.string().optional().pipe(z.enum(values).optional().catch(undefined))
+}
+
+/** A check that waits to start counts as `running`. */
+export const pullRequestCheckStateSchema = z
+  .string()
+  .pipe(z.enum(["passed", "failed", "running", "unknown"]).catch("unknown"))
 export type PullRequestCheckState = z.infer<typeof pullRequestCheckStateSchema>
 
 export const pullRequestCheckSchema = z.looseObject({
@@ -183,10 +182,15 @@ export type PullRequestCheck = z.infer<typeof pullRequestCheckSchema>
 export const pullRequestViewSchema = z.looseObject({
   number: z.number().int().positive(),
   title: z.string(),
-  state: z.enum(["open", "merged", "closed"]),
+  state: z
+    .string()
+    .pipe(z.enum(["open", "merged", "closed", "unknown"]).catch("unknown")),
   checks: z.array(pullRequestCheckSchema),
   /** `agent` while an agent fixes a failed check, or null when none does. */
-  fixer: z.literal("agent").nullable(),
+  fixer: z
+    .string()
+    .pipe(z.enum(["agent", "unknown"]).catch("unknown"))
+    .nullable(),
   /** The tries of an agent to fix a failed check. 0 when none tried. */
   tries: z.number().int().nonnegative(),
   /** The most tries an agent gets, or null when the source names none. */
@@ -197,7 +201,7 @@ export const pullRequestViewSchema = z.looseObject({
    * Who merges when the checks pass, while `mergeWhenGreen` is set:
    * `github` (its auto-merge) or `runner` (the watch of this Mac).
    */
-  mergeWhenGreenBy: z.enum(["github", "runner"]).optional(),
+  mergeWhenGreenBy: optionalViewValue(["github", "runner"]),
   /** The page of the pull request on GitHub. */
   url: z.string().optional(),
   /** The pull request is a draft. */
@@ -210,14 +214,15 @@ export const pullRequestViewSchema = z.looseObject({
    * Whether GitHub lets it merge now. The runner maps each merge state of
    * GitHub to one of the four, and any other to `unknown`.
    */
-  merge: z.enum(["clean", "blocked", "conflicts", "unknown"]).optional(),
+  merge: optionalViewValue(["clean", "blocked", "conflicts", "unknown"]),
   /** The review decision, or null when the repository asks for none. */
-  review: z
-    .enum(["approved", "changes_requested", "required"])
-    .nullable()
-    .optional(),
+  review: optionalViewValue([
+    "approved",
+    "changes_requested",
+    "required",
+  ]).nullable(),
   /** The head commit that the watch read. */
-  head: commitShaSchema.optional(),
+  head: z.string().optional(),
 })
 export type PullRequestView = z.infer<typeof pullRequestViewSchema>
 

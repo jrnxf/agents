@@ -73,7 +73,7 @@ describe("a message that the schema must refuse passes", () => {
 
   // Bug: a reader drops or changes a field of a message that it passes, so
   // a hub that stores the parsed message loses a newer field (rule 7).
-  test("a valid message comes back changed from its parse", () => {
+  test("parsing a valid fixture preserves every field, including newer ones", () => {
     for (const file of files.filter((name) => name.endsWith(".valid.jsonl"))) {
       const schema = schemas[file.split(".")[0] ?? ""]
       if (schema === undefined) continue
