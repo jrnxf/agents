@@ -1,6 +1,10 @@
 // Starts the built shell for a hidden Electron check: the window never
 // shows, the app has no Dock icon, and the data folder is new. Each spec
 // file starts one app and keeps it for its tests.
+//
+// AGENTS_DESKTOP_APP runs the checks on a package in place of the dev build:
+// the path of the executable in the `.app` (desktop/scripts/package.ts), as
+// `build/desktop/Agents-darwin-arm64/Agents.app/Contents/MacOS/Agents`.
 
 import {
   _electron,
@@ -37,9 +41,11 @@ export async function startHiddenApp(
   } = {},
 ): Promise<HiddenApp> {
   const dataDir = await mkdtemp(join(tmpdir(), "agents-desktop-"))
+  const packaged = process.env.AGENTS_DESKTOP_APP
   const app = await _electron.launch({
-    executablePath: await electronBinary(),
-    args: [desktop],
+    ...(packaged === undefined || packaged === ""
+      ? { executablePath: await electronBinary(), args: [desktop] }
+      : { executablePath: packaged, args: [] }),
     env: {
       ...process.env,
       AGENTS_DESKTOP_HIDDEN: "1",
