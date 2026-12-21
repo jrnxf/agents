@@ -436,16 +436,30 @@ export const questionItemSchema = z
     }
   })
 
-// A union of strict objects, so a reply is exactly one kind: the picked
-// labels, a text, or a skip of that one question. A reply with two kinds,
-// as `{ labels, text }`, is refused, so no reader has to pick one. The rules
-// that need the question (a known label, one label for a single choice) are
-// in `./question`.
-export const questionReplySchema = z.union([
-  z.strictObject({ labels: z.array(z.string()).min(1) }),
-  z.strictObject({ text: z.string().regex(/\S/) }),
-  z.strictObject({ skipped: z.literal(true) }),
-])
+// A reply is exactly one kind: the picked labels, a text, or a skip of that
+// one question. A reply with two kinds, as `{ labels, text }`, is refused,
+// so no reader has to pick one. Other fields pass (rule 7), so a newer
+// client may add one, as a note, and an older reader still reads the
+// reply. The rules that need the question (a known label, one label for a
+// single choice) are in `./question`.
+const REPLY_KINDS = ["labels", "text", "skipped"] as const
+
+export const questionReplySchema = z
+  .union([
+    z.looseObject({ labels: z.array(z.string()).min(1) }),
+    z.looseObject({ text: z.string().regex(/\S/) }),
+    z.looseObject({ skipped: z.literal(true) }),
+  ])
+  .superRefine((reply, ctx) => {
+    const kinds = REPLY_KINDS.filter((kind) => kind in reply)
+    if (kinds.length !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "A reply holds labels, a text or a skip, and only one of them.",
+      })
+    }
+  })
 
 // The questions of one event, 1 to 4. The question texts are unique: the
 // Claude driver keys each answer by its text, as the Agent SDK does.
