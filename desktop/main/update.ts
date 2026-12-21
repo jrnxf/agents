@@ -63,6 +63,8 @@ export function fakeFeed(end: UpdateState["state"]): UpdateFeed {
       }, FAKE_DOWNLOAD_MS)
     },
     install(context) {
+      // The new process must not inherit the fake feed, or the row comes back.
+      delete process.env.AGENTS_DESKTOP_UPDATE_FEED
       if (!context.hidden) app.relaunch()
       app.quit()
     },

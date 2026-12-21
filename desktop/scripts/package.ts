@@ -58,7 +58,7 @@ async function run(cmd: string[]): Promise<void> {
 }
 
 const { version: electronVersion } = (await Bun.file(
-  join(root, "node_modules", "electron", "package.json"),
+  Bun.resolveSync("electron/package.json", import.meta.dir),
 ).json()) as { version: string }
 const { version } = (await Bun.file(join(root, "package.json")).json()) as {
   version: string

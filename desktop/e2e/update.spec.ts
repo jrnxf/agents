@@ -5,25 +5,9 @@
 // owner sees an update.
 
 import { expect, test } from "@playwright/test"
-import { request } from "node:http"
 
 import { fromThreadList, startFakeRunner } from "../test/fake-runner"
 import { startHiddenApp } from "./app"
-
-/** The status of `GET /v1/info` on the socket of a runner. */
-function info(socketPath: string): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const sent = request(
-      { socketPath, path: "/v1/info", method: "GET" },
-      (answer) => {
-        answer.resume()
-        resolve(answer.statusCode ?? 0)
-      },
-    )
-    sent.on("error", reject)
-    sent.end()
-  })
-}
 
 test("the foot shows no update row while no update is ready", async () => {
   const hidden = await startHiddenApp({
@@ -85,8 +69,9 @@ test("a restart to update quits the app and leaves the runner running", async ()
         (closed) => closed.headers["protocol-version"] === undefined,
       ),
     ).toEqual([])
-    // The runner still answers.
-    expect(await info(runner.path)).toBe(200)
+    // The app only read the runner: each command (a stop too) is a POST,
+    // and the runner got none.
+    expect(runner.requests.filter((r) => r.method !== "GET")).toEqual([])
   } finally {
     await hidden.close().catch(() => {})
     await runner.stop()
