@@ -11,6 +11,7 @@
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
 import { attachmentsModule } from "./attachments"
+import { cards } from "./fixtures/cards"
 import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
 import { folderOnly } from "./fixtures/folder-only"
 import { splitTimer } from "./fixtures/split-timer"
@@ -41,6 +42,7 @@ export const fixtures: FakeFixture[] = [
   folderOnly,
   untitled,
   stops,
+  ...cards,
   sendOff,
   noCancel,
   takesFiles,
