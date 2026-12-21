@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/sheet"
 import { Toaster } from "@/components/ui/toast"
 import { keyRow, matchesChord } from "@/lib/keys"
+import { shell } from "@/lib/shell"
 import { shortcutKey } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
@@ -176,7 +177,9 @@ function ShellBody() {
         sidebar.set(!sidebar.hidden)
         return
       }
-      if (shortcutKey(event) === keyRow("new-thread-key").chord.key) {
+      // The one-key N is for the browser, where ⌘N opens a window. The
+      // shell has ⌘N (the key table).
+      if (!shell && shortcutKey(event) === keyRow("new-thread-key").chord.key) {
         event.preventDefault()
         newThread()
       }

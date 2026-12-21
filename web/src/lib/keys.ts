@@ -46,7 +46,7 @@ export const keyTable = [
     scope: "anywhere",
   },
   // A browser keeps ⌘N for a new window, so the browser app keeps the N of
-  // the app shape spec too.
+  // the app shape spec too. The shell binds ⌘N only.
   {
     id: "new-thread-key",
     chord: { key: "n" },
