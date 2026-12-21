@@ -40,3 +40,7 @@ export * from "./providers"
 export * from "./new-thread"
 export * from "./settings"
 export * from "./trust"
+
+// The agent's plan (thread screens issue 08): the plan line above the
+// composer.
+export * from "./plan"
