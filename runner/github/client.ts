@@ -85,8 +85,12 @@ const SENTENCES: Record<GithubFailure, string> = {
 
 export class GithubError extends Error {
   readonly kind: GithubFailure
-  constructor(kind: GithubFailure) {
-    super(SENTENCES[kind])
+  /**
+   * `sentence`: a sentence of the runner for a known case. Never the output
+   * of `gh`: it can hold a URL with a token, or a path.
+   */
+  constructor(kind: GithubFailure, sentence?: string) {
+    super(sentence ?? SENTENCES[kind])
     this.name = "GithubError"
     this.kind = kind
   }
@@ -110,6 +114,20 @@ export type PullRequestRead = {
 /** An open pull request whose head is a branch. */
 export type FoundPullRequest = { number: number; title: string; url: string }
 
+/** A new pull request, as `gh pr create` takes it. */
+export type NewPullRequest = {
+  /** The branch with the commits. It is checked with `isBranchName`. */
+  head: string
+  /** The branch to merge into. It is checked with `isBranchName`. */
+  base: string
+  title: string
+  body: string
+  draft: boolean
+}
+
+/** The number and the link of a pull request. */
+export type PullRequestRef = { number: number; url: string }
+
 export type GithubClient = {
   /**
    * The sign-in of `gh` for github.com. `missing`: no `gh` in the `PATH`.
@@ -124,6 +142,32 @@ export type GithubClient = {
    * null. It throws a `GithubError`.
    */
   find(repository: Repository, branch: string): Promise<FoundPullRequest | null>
+  /** The default branch of a repository. It throws a `GithubError`. */
+  defaultBranch(repository: Repository): Promise<string>
+  /**
+   * Opens a pull request with `gh pr create`, for a head that is pushed
+   * already. It throws a `GithubError`, with a sentence of its own when a
+   * pull request of the head is open already or the head has no commit.
+   */
+  create(repository: Repository, pr: NewPullRequest): Promise<PullRequestRef>
+  /** Edits the title or the body. It throws a `GithubError`. */
+  edit(
+    repository: Repository,
+    number: number,
+    change: { title?: string; body?: string },
+  ): Promise<void>
+  /** Marks a draft ready for review. It throws a `GithubError`. */
+  ready(repository: Repository, number: number): Promise<void>
+  /**
+   * The log of the failed steps of one failed check of a pull request, from
+   * `gh run view --log-failed`. It throws a `GithubError`, with a sentence
+   * of its own for a check that is not there, did not fail, or has no log.
+   */
+  failedLog(
+    repository: Repository,
+    number: number,
+    check: string,
+  ): Promise<string>
 }
 
 export type GithubClientOptions = {
@@ -131,6 +175,8 @@ export type GithubClientOptions = {
   gh?: string
   /** The time limit of each call, in ms. */
   limitMs?: number
+  /** The time limit of a call that writes or reads a log, in ms. */
+  longLimitMs?: number
   /** More environment for `gh`, for a test. */
   env?: Record<string, string>
 }
@@ -166,6 +212,50 @@ export const FIND_QUERY = `query($owner: String!, $name: String!, $branch: Strin
     }
   }
 }`
+
+// The default branch of a repository, the base of a new pull request.
+export const DEFAULT_BRANCH_QUERY = `query($owner: String!, $name: String!) {
+  rateLimit { cost remaining }
+  repository(owner: $owner, name: $name) { defaultBranchRef { name } }
+}`
+
+// The check runs of the head of a pull request, with the job of each one:
+// a check run of GitHub Actions is a job, with the same id.
+export const CHECKS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  rateLimit { cost remaining }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+        __typename
+        ... on CheckRun { name status conclusion databaseId checkSuite { workflowRun { databaseId } } }
+        ... on StatusContext { context state }
+      } } } } } }
+    }
+  }
+}`
+
+/** The time limit of a push, a `gh pr create` or a log read, in ms. */
+export const GH_LONG_LIMIT_MS = 120_000
+
+/** The pull request of a link `https://github.com/owner/name/pull/n`. */
+export function pullRequestOfUrl(
+  url: string,
+): { repository: Repository; number: number } | null {
+  const match =
+    /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/([1-9][0-9]{0,9})(?:[/?#][^\s]*)?$/.exec(
+      url.trim(),
+    )
+  if (match === null) return null
+  const repository = parseRepository(match[1] ?? "")
+  const number = Number(match[2])
+  if (repository === null || !Number.isSafeInteger(number)) return null
+  return { repository, number }
+}
+
+/** Two repositories are one: GitHub names them in any case. */
+export function sameRepository(a: Repository, b: Repository): boolean {
+  return formatRepository(a).toLowerCase() === formatRepository(b).toLowerCase()
+}
 
 function failureOf(run: GhRun): GithubFailure {
   const text = `${run.err}\n${run.out}`
@@ -323,25 +413,38 @@ export function foundOf(
   return null
 }
 
+/** `--repo` with the host, so `GH_HOST` of the shell does not move it. */
+const repoFlag = (repository: Repository) =>
+  `--repo=${HOST}/${formatRepository(repository)}`
+
+function checkNumber(number: number) {
+  if (!Number.isSafeInteger(number) || number < 1) {
+    throw new GithubError("not_found")
+  }
+}
+
 export function makeGithubClient(
   options: GithubClientOptions = {},
 ): GithubClient {
   const gh = options.gh ?? "gh"
   const limitMs = options.limitMs ?? GH_LIMIT_MS
+  const longLimitMs = options.longLimitMs ?? GH_LONG_LIMIT_MS
 
   /**
    * Runs `gh` with a list of arguments and a time limit. It throws a
    * `GithubError`: `missing` when `gh` cannot start, `timeout` past the
-   * limit. Each other end is for the caller.
+   * limit. Each other end is for the caller. `input` goes to stdin.
    */
   async function run(
     args: readonly string[],
     output: "pipe" | "ignore" = "pipe",
+    more: { input?: string; long?: boolean } = {},
   ): Promise<GhRun> {
     try {
       return await runLimited([gh, ...args], {
-        limitMs,
+        limitMs: more.long === true ? longLimitMs : limitMs,
         output,
+        ...(more.input === undefined ? {} : { input: more.input }),
         env: {
           ...process.env,
           ...options.env,
@@ -382,6 +485,16 @@ export function makeGithubClient(
     } catch {
       throw new GithubError("failed")
     }
+  }
+
+  /** Runs a `gh` command that writes, and throws on a failure. */
+  async function write(
+    args: readonly string[],
+    more: { input?: string; long?: boolean } = {},
+  ): Promise<GhRun> {
+    const done = await run(args, "pipe", more)
+    if (done.code !== 0) throw new GithubError(failureOf(done))
+    return done
   }
 
   return {
@@ -425,6 +538,167 @@ export function makeGithubClient(
         branch,
       })
       return foundOf(answer, branch)
+    },
+
+    async defaultBranch(repository) {
+      const answer = await graphql(DEFAULT_BRANCH_QUERY, {
+        owner: repository.owner,
+        name: repository.name,
+      })
+      const name = asNode(
+        asNode(asNode(asNode(answer)?.data)?.repository)?.defaultBranchRef,
+      )?.name
+      if (typeof name !== "string" || name === "") {
+        throw new GithubError(
+          "not_found",
+          "GitHub has no such repository, or the sign-in of this Mac cannot see it.",
+        )
+      }
+      return name
+    },
+
+    async create(repository, pr) {
+      if (!isBranchName(pr.head) || !isBranchName(pr.base)) {
+        throw new GithubError("failed", "The branch name is not one git takes.")
+      }
+      // Each value of the agent sits after `=` of its flag, and the body
+      // goes through stdin, so no text of the agent can read as a flag.
+      const done = await run(
+        [
+          "pr",
+          "create",
+          repoFlag(repository),
+          `--head=${pr.head}`,
+          `--base=${pr.base}`,
+          `--title=${pr.title}`,
+          "--body-file=-",
+          ...(pr.draft ? ["--draft"] : []),
+        ],
+        "pipe",
+        { input: pr.body, long: true },
+      )
+      if (done.code !== 0) {
+        const said = `${done.err}\n${done.out}`
+        const open = /already exists:?\s*(https:\/\/github\.com\/\S+)/i.exec(
+          said,
+        )
+        const found = open === null ? null : pullRequestOfUrl(open[1] ?? "")
+        if (found !== null) {
+          throw new GithubError(
+            "failed",
+            `A pull request of this branch is open already: #${found.number}. Link it with link, or change it with update.`,
+          )
+        }
+        if (/no commits between/i.test(said)) {
+          throw new GithubError(
+            "failed",
+            "GitHub sees no commit of this branch ahead of the base. Commit your work, then call open again.",
+          )
+        }
+        throw new GithubError(failureOf(done))
+      }
+      // `gh pr create` prints the link of the new pull request.
+      for (const line of done.out.split("\n").toReversed()) {
+        const made = pullRequestOfUrl(line)
+        if (made !== null && sameRepository(made.repository, repository)) {
+          return { number: made.number, url: line.trim() }
+        }
+      }
+      throw new GithubError(
+        "failed",
+        "GitHub opened no pull request that the runner can see.",
+      )
+    },
+
+    async edit(repository, number, change) {
+      checkNumber(number)
+      const args = ["pr", "edit", String(number), repoFlag(repository)]
+      if (change.title !== undefined) args.push(`--title=${change.title}`)
+      if (change.body !== undefined) args.push("--body-file=-")
+      await write(args, {
+        ...(change.body === undefined ? {} : { input: change.body }),
+        long: true,
+      })
+    },
+
+    async ready(repository, number) {
+      checkNumber(number)
+      await write(["pr", "ready", String(number), repoFlag(repository)])
+    },
+
+    async failedLog(repository, number, check) {
+      checkNumber(number)
+      const answer = await graphql(
+        CHECKS_QUERY,
+        { owner: repository.owner, name: repository.name },
+        { number },
+      )
+      const pr = asNode(
+        asNode(asNode(asNode(answer)?.data)?.repository)?.pullRequest,
+      )
+      if (pr === null) throw new GithubError("not_found")
+      const commit = asNode(nodesOf(pr.commits)[0]?.commit)
+      const nodes = nodesOf(asNode(commit?.statusCheckRollup)?.contexts)
+      const named = nodes.filter(
+        (node) => node.name === check || node.context === check,
+      )
+      if (named.length === 0) {
+        const names = [
+          ...new Set(
+            nodes.flatMap((node) => {
+              const name = node.name ?? node.context
+              return typeof name === "string" ? [name] : []
+            }),
+          ),
+        ]
+        throw new GithubError(
+          "not_found",
+          names.length === 0
+            ? "The pull request has no checks."
+            : `The pull request has no check of that name. Its checks: ${names.slice(0, 20).join(", ")}.`,
+        )
+      }
+      const failed = named.find(
+        (node) =>
+          node.__typename === "CheckRun" &&
+          node.status === "COMPLETED" &&
+          checkState(node.conclusion) === "failed",
+      )
+      if (failed === undefined) {
+        throw new GithubError(
+          "failed",
+          named.some((node) => node.__typename === "CheckRun")
+            ? "That check did not fail. Read the checks with read."
+            : "That check is a commit status, not a GitHub Actions check, so it has no log here.",
+        )
+      }
+      const job = failed.databaseId
+      const workflowRun = asNode(asNode(failed.checkSuite)?.workflowRun)
+      if (
+        typeof job !== "number" ||
+        !Number.isSafeInteger(job) ||
+        workflowRun === null
+      ) {
+        throw new GithubError(
+          "failed",
+          "That check is not a job of GitHub Actions, so it has no log here.",
+        )
+      }
+      const done = await run(
+        ["run", "view", repoFlag(repository), `--job=${job}`, "--log-failed"],
+        "pipe",
+        { long: true },
+      )
+      if (done.code !== 0) {
+        if (/in progress/i.test(`${done.err}\n${done.out}`)) {
+          throw new GithubError(
+            "failed",
+            "The run of that check still runs. GitHub gives the log of a failed step only after the whole run ends. Call check_log again later.",
+          )
+        }
+        throw new GithubError(failureOf(done))
+      }
+      return done.out
     },
   }
 }

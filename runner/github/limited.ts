@@ -23,6 +23,11 @@ export type LimitedOptions = {
   output: "pipe" | "ignore"
   /** The stderr of the program, when `output` is "pipe". */
   stderr?: "pipe" | "ignore"
+  /**
+   * Text for the stdin of the program, as a body that is too long for the
+   * command line. With none, stdin is closed.
+   */
+  input?: string
 }
 
 /** Reads a stream to its end, or until the reader is cancelled. */
@@ -55,7 +60,10 @@ export async function runLimited(
   const child = Bun.spawn([...args], {
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     detached: true,
-    stdin: "ignore",
+    stdin:
+      options.input === undefined
+        ? "ignore"
+        : new TextEncoder().encode(options.input),
     stdout: pipe ? "pipe" : "ignore",
     stderr: errPipe ? "pipe" : "ignore",
     env: options.env,

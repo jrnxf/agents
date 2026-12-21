@@ -613,6 +613,7 @@ async function recordThreadList(): Promise<void> {
     modeOf: () => null,
     ask: refused,
     watch: () => () => {},
+    pulls: null,
     children: makeChildren({
       threads: () => threads,
       log: () => null,

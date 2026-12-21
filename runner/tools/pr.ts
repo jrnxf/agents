@@ -1,0 +1,417 @@
+// The pull request tools: `pr.open`, `pr.link`, `pr.read`, `pr.check_log`
+// and `pr.update` (tools for threads spec, sections 5.5 and 5.9). Each one
+// runs `gh` through the GitHub client of the runner, with the owner's
+// sign-in, and `pr.open` pushes with git and the owner's git credentials.
+//
+// Each tool acts only on the repository of the place of the calling thread.
+// The text of the agent (a title, a body, a branch) goes to `gh` and git as
+// the value of a flag, as a refspec after `HEAD:`, or through stdin, never
+// through a shell. A failure comes back as one sentence of the runner,
+// never the output of `gh` or git: it can hold a URL with a token.
+
+import { z } from "zod"
+
+import {
+  formatRepository,
+  GithubError,
+  isBranchName,
+  parseRepository,
+  pullRequestOfUrl,
+  sameRepository,
+  type PullRequestRead,
+  type Repository,
+} from "../github/client"
+import {
+  commitsAhead,
+  currentBranch,
+  GitError,
+  originRepository,
+  pushBranch,
+} from "../github/git"
+import {
+  defineTool,
+  fail,
+  ok,
+  type PullRequestAccess,
+  type ToolContext,
+  type ToolResult,
+} from "./tool"
+
+import type { PrLinkEvent, ThreadPlace } from "@jrnxf/agents/chat/protocol"
+
+/** The most lines of a log that `check_log` gives. */
+export const LOG_LINES = 300
+
+/** The longest body that GitHub takes, in characters. */
+const MAX_BODY = 65_536
+
+const SIGN_IN = "Sign in to GitHub with `gh auth login` on this Mac."
+const INSTALL = "Install the GitHub CLI (`gh`) on this Mac."
+
+/** A sentence for the agent, as a tool result. */
+class Refusal extends Error {}
+
+/** The GitHub access of the runner, or a refusal with the sentence. */
+function pullsOf(context: ToolContext): PullRequestAccess {
+  const pulls = context.runner.pulls
+  if (pulls === null) throw new Refusal(INSTALL)
+  const signIn = pulls.signIn()
+  if (signIn === "missing") throw new Refusal(INSTALL)
+  if (signIn === "signed_out") throw new Refusal(SIGN_IN)
+  return pulls
+}
+
+function placeOf(context: ToolContext): ThreadPlace {
+  const own = context.runner
+    .threads()
+    .find((summary) => summary.id === context.caller.thread)
+  if (own === undefined) throw new Refusal("This runner holds no such thread.")
+  return own.place
+}
+
+/**
+ * The repository of the place: the one that the place names, else the
+ * GitHub repository of the `origin` remote of its folder.
+ */
+async function repositoryOf(place: ThreadPlace): Promise<Repository> {
+  if (place.repository !== undefined) {
+    const named = parseRepository(place.repository)
+    if (named !== null) return named
+  }
+  const folder = place.folder
+  const origin =
+    folder === undefined || folder === ""
+      ? null
+      : await originRepository(folder)
+  if (origin === null) {
+    throw new Refusal(
+      "The place of this thread has no GitHub repository: its folder has no `origin` remote on github.com.",
+    )
+  }
+  return origin
+}
+
+/** The pull request of a number, or the last one that the thread linked. */
+function numberOf(
+  pulls: PullRequestAccess,
+  thread: string,
+  repository: Repository,
+  number: number | undefined,
+): number {
+  if (number !== undefined) return number
+  const last = pulls
+    .rows(thread)
+    .filter((row) => {
+      const of = parseRepository(row.repository)
+      return of !== null && sameRepository(of, repository)
+    })
+    .toSorted((a, b) => b.linkedAt - a.linkedAt)[0]
+  if (last === undefined) {
+    throw new Refusal(
+      "This thread has no pull request. Give its number, or open one with open.",
+    )
+  }
+  return last.number
+}
+
+/** What `read` gives the agent. */
+function viewOf(repository: Repository, number: number, read: PullRequestRead) {
+  return {
+    repository: formatRepository(repository),
+    number,
+    url: read.url,
+    title: read.title,
+    state: read.state,
+    draft: read.draft,
+    merge: read.merge,
+    review: read.review,
+    checks: read.checks.map((check) => ({
+      name: check.name,
+      state: check.state,
+    })),
+  }
+}
+
+/** Runs the work of a tool, and turns each known failure into a sentence. */
+async function guarded(work: () => Promise<ToolResult>): Promise<ToolResult> {
+  try {
+    return await work()
+  } catch (error) {
+    if (
+      error instanceof Refusal ||
+      error instanceof GithubError ||
+      error instanceof GitError
+    ) {
+      return fail(error.message)
+    }
+    throw error
+  }
+}
+
+/** Links a pull request to the calling thread, and asks the watch to read. */
+async function link(
+  context: ToolContext,
+  pulls: PullRequestAccess,
+  repository: Repository,
+  number: number,
+  read: PullRequestRead,
+  by: PrLinkEvent["by"],
+) {
+  const event: PrLinkEvent = {
+    type: "pr.link",
+    repository: formatRepository(repository),
+    number,
+    url: read.url,
+    title: read.title,
+    by,
+  }
+  // False when the thread has it already: the link stays as it was.
+  await pulls.link(context.caller.thread, event, read)
+  pulls.poke(context.caller.thread)
+}
+
+const numberInput = z
+  .number()
+  .int()
+  .positive()
+  .optional()
+  .describe(
+    "The number of the pull request. The last one of this thread by default.",
+  )
+
+export const prOpen = defineTool({
+  name: "open",
+  description:
+    "Pushes the branch of your folder to origin, with the git credentials of this Mac, and opens a pull request of it on GitHub. It links the pull request to this thread. Commit your work on a branch first: it refuses the default branch, and a branch with no commit ahead of the base. It never forces a push.",
+  input: z.object({
+    title: z.string().trim().min(1).max(256),
+    body: z.string().max(MAX_BODY).default(""),
+    draft: z.boolean().default(false),
+    base: z
+      .string()
+      .optional()
+      .describe("The branch to merge into. The default branch by default."),
+  }),
+  changes: true,
+  handler(input, context) {
+    return guarded(async () => {
+      const pulls = pullsOf(context)
+      const place = placeOf(context)
+      const folder = place.folder
+      if (folder === undefined || folder === "") {
+        throw new Refusal("The place of this thread has no folder to push.")
+      }
+      const repository = await repositoryOf(place)
+      // The push goes to `origin`, so it must be the repository of the place.
+      const origin = await originRepository(folder)
+      if (origin === null || !sameRepository(origin, repository)) {
+        throw new Refusal(
+          `The origin remote of the folder is not ${formatRepository(repository)}, the repository of this thread. Open the pull request yourself with gh.`,
+        )
+      }
+      const branch = await currentBranch(folder)
+      if (branch === null) {
+        throw new Refusal(
+          "The folder has no branch checked out. Make a branch with `git switch -c <name>`, commit your work there, then call open again.",
+        )
+      }
+      const main = await pulls.github.defaultBranch(repository)
+      if (branch === main) {
+        throw new Refusal(
+          `The folder is on ${main}, the default branch. Make a branch with \`git switch -c <name>\`, commit your work there, then call open again.`,
+        )
+      }
+      const base = input.base ?? main
+      if (!isBranchName(base)) {
+        throw new Refusal("The base is not a branch name.")
+      }
+      if (base === branch) {
+        throw new Refusal(
+          `The branch ${branch} is the base too. Make a branch for your work first.`,
+        )
+      }
+      if (context.signal.aborted) return fail("The calling turn ended.")
+      if ((await commitsAhead(folder, base)) === 0) {
+        throw new Refusal(
+          `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then call open again.`,
+        )
+      }
+      if (context.signal.aborted) return fail("The calling turn ended.")
+      await pushBranch(folder, branch)
+      const made = await pulls.github.create(repository, {
+        head: branch,
+        base,
+        title: input.title,
+        body: input.body,
+        draft: input.draft,
+      })
+      // The first read of the row. With no answer, what the runner knows.
+      const read = await pulls.github
+        .read(repository, made.number)
+        .catch((): PullRequestRead => ({
+          title: input.title,
+          url: made.url,
+          state: "open",
+          draft: input.draft,
+          merge: "unknown",
+          review: null,
+          checks: [],
+          autoMerge: false,
+        }))
+      await link(context, pulls, repository, made.number, read, "open")
+      return ok({
+        number: made.number,
+        url: made.url,
+        state: read.state,
+        draft: read.draft,
+      })
+    })
+  },
+})
+
+export const prLink = defineTool({
+  name: "link",
+  description:
+    "Links a pull request that exists to this thread, by its number or its link. It must be in the repository of this thread. Gives the same as read.",
+  input: z.object({
+    number: z.number().int().positive().optional(),
+    url: z.string().optional().describe("https://github.com/owner/name/pull/n"),
+  }),
+  changes: true,
+  handler(input, context) {
+    return guarded(async () => {
+      const pulls = pullsOf(context)
+      const repository = await repositoryOf(placeOf(context))
+      let number = input.number
+      if (input.url !== undefined) {
+        const named = pullRequestOfUrl(input.url)
+        if (named === null) {
+          throw new Refusal(
+            "That is not a link of a pull request: https://github.com/owner/name/pull/n.",
+          )
+        }
+        if (!sameRepository(named.repository, repository)) {
+          throw new Refusal(
+            `That pull request is in ${formatRepository(named.repository)}, not in ${formatRepository(repository)}, the repository of this thread. A thread links only pull requests of its own repository.`,
+          )
+        }
+        if (number !== undefined && number !== named.number) {
+          throw new Refusal("The number and the link name two pull requests.")
+        }
+        number = named.number
+      }
+      if (number === undefined) throw new Refusal("Give a number or a link.")
+      const read = await pulls.github.read(repository, number)
+      await link(context, pulls, repository, number, read, "link")
+      return ok(viewOf(repository, number, read))
+    })
+  },
+})
+
+export const prRead = defineTool({
+  name: "read",
+  description:
+    "Reads a pull request of the repository of this thread live from GitHub: its state, the draft mark, the merge state, the review state, and each check with its state.",
+  input: z.object({ number: numberInput }),
+  changes: false,
+  handler(input, context) {
+    return guarded(async () => {
+      const pulls = pullsOf(context)
+      const repository = await repositoryOf(placeOf(context))
+      const number = numberOf(
+        pulls,
+        context.caller.thread,
+        repository,
+        input.number,
+      )
+      const read = await pulls.github.read(repository, number)
+      pulls.poke(context.caller.thread)
+      return ok(viewOf(repository, number, read))
+    })
+  },
+})
+
+export const prCheckLog = defineTool({
+  name: "check_log",
+  description: `Gives the log of the failed steps of a failed check of a pull request: the last ${LOG_LINES} lines.`,
+  input: z.object({
+    number: numberInput,
+    check: z
+      .string()
+      .min(1)
+      .max(500)
+      .describe("The name of the check, as read gives it."),
+  }),
+  changes: false,
+  handler(input, context) {
+    return guarded(async () => {
+      const pulls = pullsOf(context)
+      const repository = await repositoryOf(placeOf(context))
+      const number = numberOf(
+        pulls,
+        context.caller.thread,
+        repository,
+        input.number,
+      )
+      const log = await pulls.github.failedLog(repository, number, input.check)
+      const lines = log.replace(/\n$/, "").split("\n")
+      const cut = lines.length > LOG_LINES
+      return ok({
+        check: input.check,
+        lines: Math.min(lines.length, LOG_LINES),
+        ...(cut
+          ? { cut: `The first ${lines.length - LOG_LINES} lines are left out.` }
+          : {}),
+        log: lines.slice(-LOG_LINES).join("\n"),
+      })
+    })
+  },
+})
+
+export const prUpdate = defineTool({
+  name: "update",
+  description:
+    "Edits the title or the body of a pull request of the repository of this thread, or marks a draft ready for review with ready true. Gives the same as read.",
+  input: z.object({
+    number: numberInput,
+    title: z.string().trim().min(1).max(256).optional(),
+    body: z.string().max(MAX_BODY).optional(),
+    ready: z
+      .boolean()
+      .optional()
+      .describe("True marks a draft ready for review."),
+  }),
+  changes: true,
+  handler(input, context) {
+    return guarded(async () => {
+      const pulls = pullsOf(context)
+      const repository = await repositoryOf(placeOf(context))
+      const number = numberOf(
+        pulls,
+        context.caller.thread,
+        repository,
+        input.number,
+      )
+      if (
+        input.title === undefined &&
+        input.body === undefined &&
+        input.ready !== true
+      ) {
+        throw new Refusal("Give a title, a body, or ready true.")
+      }
+      if (input.title !== undefined || input.body !== undefined) {
+        await pulls.github.edit(repository, number, {
+          ...(input.title === undefined ? {} : { title: input.title }),
+          ...(input.body === undefined ? {} : { body: input.body }),
+        })
+      }
+      if (input.ready === true) await pulls.github.ready(repository, number)
+      const read = await pulls.github.read(repository, number)
+      pulls.poke(context.caller.thread)
+      return ok(viewOf(repository, number, read))
+    })
+  },
+})
+
+/** The pull request tools, in the order of `tools/list`. */
+export const prTools = [prOpen, prLink, prRead, prCheckLog, prUpdate]
