@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
+import { toast } from "@/components/ui/toast"
 import { shell } from "@/lib/shell"
 
 import type { RunnerUpdateState, ShellApi } from "../../../desktop/contract"
@@ -43,6 +44,14 @@ const keepAwakeChoices: readonly Choice<KeepAwake>[] = [
   { value: "power", label: "On power only" },
   { value: "battery", label: "Also on battery" },
 ]
+
+/** Runs a call of the main process, and shows a toast when it fails. */
+function callMain(call: () => Promise<unknown>, failed: string): void {
+  call().catch((error: unknown) => {
+    console.warn(`[runner] ${failed} ${String(error)}`)
+    toast.add({ title: failed, description: "Try again.", timeout: 8_000 })
+  })
+}
 
 /** The state of the runner, as the row names it (spec 5.5). */
 function stateWords(view: RunnerView): string {
@@ -146,7 +155,10 @@ function RemoveRow({ api }: { api: ShellApi }) {
               variant="destructive"
               onClick={() => {
                 setConfirming(false)
-                void api.removeRunner()
+                callMain(
+                  () => api.removeRunner(),
+                  "The runner was not removed.",
+                )
               }}
             >
               Remove the runner
@@ -193,7 +205,12 @@ function UpdateRow({ api }: { api: ShellApi }) {
       <Button
         variant="outline"
         size="sm"
-        onClick={() => void api.updateRunnerNow()}
+        onClick={() =>
+          callMain(
+            () => api.updateRunnerNow(),
+            "The runner did not start its update.",
+          )
+        }
       >
         Update now
       </Button>
@@ -207,7 +224,9 @@ function LogRow({ api }: { api: ShellApi }) {
       <Button
         variant="outline"
         size="sm"
-        onClick={() => void api.showRunnerLog()}
+        onClick={() =>
+          callMain(() => api.showRunnerLog(), "The runner log did not open.")
+        }
       >
         Show in Finder
       </Button>
