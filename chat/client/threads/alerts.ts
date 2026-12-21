@@ -1,0 +1,112 @@
+// The alert events of the thread list (desktop shell spec 5.18, issue 12):
+// a thread starts to need you, or a turn ends (`running` to `idle`). The
+// core gives the events from one snapshot to the next. The window decides
+// whether each one alerts (it knows the focus and the open thread), and the
+// Dock badge reads `needsYouOf`. Pure: no DOM, no Electron, no clock.
+import { ownerOf } from "../owner-label"
+import { ownerInputOf, seenSeqOf } from "./needs-you"
+import { titleOf } from "./search"
+
+import type { ListThread } from "./join"
+import type { ThreadListSnapshot } from "./store"
+
+export type ThreadAlert = {
+  /** `needs-you`: the thread starts to need you. `turn-end`: a turn ended. */
+  kind: "needs-you" | "turn-end"
+  thread: string
+  title: string
+  /** The one line under the title: "Wants to push to main", "Failed", "Done". */
+  line: string
+}
+
+/** The needs-you count and the first threads of the set, for the Dock. */
+export type NeedsYouSummary = {
+  count: number
+  /** At most `NEEDS_YOU_THREADS`, newest first. */
+  threads: { id: string; title: string }[]
+}
+
+/** How many threads the Dock menu and the menu bar item list (spec 5.1). */
+export const NEEDS_YOU_THREADS = 5
+
+/** The count and the newest threads that need you, from a snapshot. */
+export function needsYouOf(snapshot: ThreadListSnapshot): NeedsYouSummary {
+  const threads = snapshot.threads
+    .filter((thread) => snapshot.needsYou.has(thread.summary.id))
+    .slice(0, NEEDS_YOU_THREADS)
+    .map(({ summary }) => ({ id: summary.id, title: titleOf(summary) }))
+  return { count: snapshot.needsYou.size, threads }
+}
+
+/**
+ * The line of a thread that starts to need you: the text of the owner label
+ * (the question of an approval, as "Wants to push to main"), or "Failed"
+ * for a failed turn.
+ */
+function needsYouLine(snapshot: ThreadListSnapshot, thread: ListThread) {
+  const { summary } = thread
+  const owner = ownerOf(
+    ownerInputOf(summary, {
+      seenSeq: seenSeqOf(summary, snapshot.marks),
+      openCard: snapshot.openCards.get(summary.id) ?? null,
+      now: snapshot.now,
+    }),
+  )
+  return owner.case === "failed-unseen" || owner.case === "failed-check-unseen"
+    ? "Failed"
+    : owner.text
+}
+
+type Seen = { state: string; needsYou: boolean }
+
+/**
+ * Gives the alert events of each new snapshot. Each change alerts once: a
+ * thread that stays in the set, or a reconnect that replays the same
+ * summaries, gives no event. The threads of a source give no event until
+ * that source has read its list once, so the threads that already wait at
+ * the start of the app do not alert.
+ */
+export function makeAlertWatch(): (
+  snapshot: ThreadListSnapshot,
+) => ThreadAlert[] {
+  let seen = new Map<string, Seen>()
+  let loaded = new Set<string>()
+
+  return (snapshot) => {
+    const events: ThreadAlert[] = []
+    const next = new Map<string, Seen>()
+    for (const thread of snapshot.threads) {
+      const { summary } = thread
+      const now: Seen = {
+        state: summary.state,
+        needsYou: snapshot.needsYou.has(summary.id),
+      }
+      next.set(summary.id, now)
+      if (!loaded.has(thread.source)) continue
+      const before = seen.get(summary.id)
+      const title = titleOf(summary)
+      if (now.needsYou && before?.needsYou !== true) {
+        events.push({
+          kind: "needs-you",
+          thread: summary.id,
+          title,
+          line: needsYouLine(snapshot, thread),
+        })
+      } else if (before?.state === "running" && now.state === "idle") {
+        events.push({
+          kind: "turn-end",
+          thread: summary.id,
+          title,
+          line: "Done",
+        })
+      }
+    }
+    seen = next
+    loaded = new Set(
+      snapshot.sources
+        .filter((source) => source.loaded)
+        .map((source) => source.config.key),
+    )
+    return events
+  }
+}
