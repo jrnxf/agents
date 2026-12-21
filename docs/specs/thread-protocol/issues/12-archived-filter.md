@@ -2,7 +2,7 @@
 
 Status: not built.
 
-Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.21, and the owner's picks of 2026-12-21, second round (question 7.9).
+Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.21, and the owner's picks of 2026-12-21, second round (protocol question 7.9).
 
 ## What
 
@@ -20,7 +20,7 @@ Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.21, and the owne
 
 ## Why
 
-The owner picked "not by default" (spec section 6, question 7.9). Today the list sends each archived thread, and each app filters them out. Over time the archived threads are most of the list, and the phone pays for each one. Codex and the Claude Code desktop app leave archived threads out of the list and give them in a view of their own.
+The owner picked "not by default" (spec section 6, protocol question 7.9). Today the list sends each archived thread, and each app filters them out. Over time the archived threads are most of the list, and the phone pays for each one. Codex and the Claude Code desktop app leave archived threads out of the list and give them in a view of their own.
 
 Each change goes out after a cursor, not only the archive change. The list keeps only the last change of each thread. When an archived thread changes again, its archive change is gone. A stream that sent only the archive change would leave the thread in the list of a reader that was away.
 

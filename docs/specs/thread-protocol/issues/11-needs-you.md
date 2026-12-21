@@ -2,17 +2,17 @@
 
 Status: not built.
 
-Wave 7. Spec: [thread protocol](../spec.md), section 5.18, and the owner's picks of 2026-12-21, second round (question 7.8).
+Wave 7. Spec: [thread protocol](../spec.md), section 5.18, and the owner's picks of 2026-12-21, second round (protocol question 7.8).
 
 ## What
 
-1. `needsYouOf(summary)`, a pure function in a new file `chat/protocol/needs-you.ts`. It is true when one of these holds:
+1. `needsYouOf(summary, seen)`, a pure function in a new file `chat/protocol/needs-you.ts`. `seen` is the seen mark of the reader: the source passes its own `seenSeq`, and the app passes the larger of `seenSeq` and its local mark, as `ownerOf` does. It is true when one of these holds:
    - the state is `waiting`,
    - a cut turn waits: the `subtype` of `lastResult` is `runner_restart_approval`, `runner_restart_limit` or `runner_restart_setting`, and no turn runs,
    - a limit stopped the last turn: `limit` is not null, and no turn runs,
-   - the last turn failed (`turnFailed` of `chat/protocol/failed-turn.ts`), and `seq` is past `seenSeq`,
-   - an open pull request has a failed check that no agent fixes.
-2. The part of the "who" rule of `ownerOf` (`chat/client/owner-label.ts`) that reads only the summary moves into `needsYouOf`. `ownerOf` calls it, so the row label and the mark on the wire never differ. The set of cut subtypes (`CUT_WAITS`) moves with it.
+   - the last turn failed (`turnFailed` of `chat/protocol/failed-turn.ts`), and `seq` is past `seen`,
+   - an open pull request has a failed check that no agent fixes, and the state is `idle` or `failed`. A running turn gives the agent (thread screens spec section 5.8).
+2. The part of the "who" rule of `ownerOf` (`chat/client/owner-label.ts`) that reads only the summary moves into `needsYouOf`. `ownerOf` calls it with the same mark, so for one mark the row label and the function agree. The mark on the wire can differ from a row whose app holds a larger local mark (spec section 5.18). The set of cut subtypes (`CUT_WAITS`) moves with it.
 3. `summaryOf` in `runner/core/core.ts` sets `needsYou` with `needsYouOf`, in place of `state === "waiting" || state === "failed"`. A seen write that raises the mark (issue 09) sends the summary again, so `needsYou` turns false once the owner sees a failure.
 4. Fixtures, in `chat/client/owner-label.fixtures.ts` and `chat/client/threads/summaries.fixtures.ts`: a cut turn that waits, a limit, a failure that the owner saw and a failure that the owner did not see. The summary fixtures in `tests/fixtures/protocol/` get the same four.
 
@@ -30,7 +30,7 @@ From the summary of today: `state`, `seq` and `pullRequests` (the state of each,
 
 ## Why
 
-The owner picked the rule of the screens, on the summary alone (spec section 6, question 7.8). Today the runner marks each failed thread as needing the owner, even after the owner saw it. It marks no cut turn and no limit. The push of the hub and a list on the hub run no `ownerOf`, so they need the mark on the wire to agree with the row. T3 Code derives its status from the same facts in one function (`resolveThreadStatusPill`).
+The owner picked the rule of the screens, on the summary alone (spec section 6, protocol question 7.8). Today the runner marks each failed thread as needing the owner, even after the owner saw it. It marks no cut turn and no limit. The push of the hub and a list on the hub run no `ownerOf`, so they need the mark on the wire to agree with the row. T3 Code derives its status from the same facts in one function (`resolveThreadStatusPill`).
 
 ## Acceptance check
 
@@ -42,7 +42,7 @@ The owner picked the rule of the screens, on the summary alone (spec section 6, 
 
 ## Tests
 
-1. "the hub pushes for a failure that the owner saw on the Mac while the line was open"
+1. "the runner marks a failure that the owner saw as needing the owner"
 2. "the needs-you mark of the wire and the row label differ"
 
 ## Files

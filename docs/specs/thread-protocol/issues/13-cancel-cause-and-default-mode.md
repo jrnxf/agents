@@ -46,7 +46,7 @@ Inside this spec: none. Issue 10 copies `cause` into `lastResult` of the summary
 Across specs:
 
 - The end of the "tools for threads" build. Its open issues edit `chat/protocol/` and `runner/core/core.ts`, and a stop by a tool goes through `runner/tools/thread.ts`. This issue starts when that build ends.
-- The thread screens spec, section 5.9: the stop line.
+- The thread screens spec, section 5.3: the stop line. Its gap row of the cause of a `run.cancel` closes when this issue lands.
 
 ## What it does not do
 

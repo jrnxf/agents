@@ -2,7 +2,7 @@
 
 Status: not built.
 
-Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.16, and the owner's picks of 2026-12-21, second round (question 7.5).
+Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.16, and the owner's picks of 2026-12-21, second round (protocol question 7.5).
 
 ## What
 
@@ -10,7 +10,7 @@ Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.16, and the owne
    - The body and the answer of the seen path: `{ seq }`, a whole number from 0.
    - `seenSeq`, an optional field of `threadSummarySchema` in `chat/protocol/thread.ts`. A reader of today keeps the field and ignores it (rule 7).
    - The `seen` frame of the line, `{ type, thread, seq }`, in `chat/protocol/line.ts`. It joins both `runnerFrameSchema` and `hubFrameSchema`.
-   - `raiseSeen(held, wanted, lastSeq)`: a pure function. It gives the larger of the two marks, cut to the last entry. The runner, the hub and the contract test all call it.
+   - `raiseSeen(held, wanted, lastSeq)`: a pure function. It gives the larger of the two marks, no higher than the last entry. The runner, the hub and the contract test all call it.
 2. The runner store: a `seen_seq` column on the `threads` table (`runner/store/schema.ts`), 0 by default, with the next schema version in `runner/store/migrate.ts`. The store writes it with Drizzle.
 3. `PUT /v1/threads/:thread/seen` in `runner/server/server.ts`. A body that does not parse answers 400 `body_invalid`. An unknown thread answers 404 `thread_unknown`. The answer is 200 with `{ seq }`, the mark after the write.
 4. The summary. `summaryOf` in `runner/core/core.ts` sets `seenSeq`. A write that raises the mark sets the summary again in the thread list (`runner/core/list.ts`), so the list stream sends it to each app of the source. A write that does not raise it sends nothing.
@@ -31,12 +31,12 @@ Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.16, and the owne
 
 ## Why
 
-The owner picked one mark that the runner and the hub keep in step (spec section 6, question 7.5). Today the mark lives only in each app. A thread that the owner read on the Mac shows as new on the phone. The push of the hub (hub copy spec section 5.11) and the "needs you" mark of a failure (issue 11) need the mark on the source. Codex keeps its mark on the server, in `ThreadReadState`.
+The owner picked one mark that the runner and the hub keep in step (spec section 6, protocol question 7.5). Today the mark lives only in each app. A thread that the owner read on the Mac shows as new on the phone. The push of the hub (hub copy spec section 5.11) and the "needs you" mark of a failure (issue 11) need the mark on the source. Codex keeps its mark on the server, in `ThreadReadState`.
 
 ## Acceptance check
 
 - A `PUT` of the seen path raises the mark, and the list stream sends the summary again with the new `seenSeq`.
-- A `PUT` with a smaller `seq` keeps the larger mark and answers it. A `seq` past the last entry is cut to the last entry.
+- A `PUT` with a smaller `seq` keeps the larger mark and answers it. A `seq` past the last entry is lowered to the last entry.
 - A restart of the runner keeps the mark.
 - The owner sends a message on the Mac. The mark of the thread is the `seq` of that message, and the row does not show the thread as new.
 - The contract test sends `seen` frames both ways, with a drop and a repeat, in any order. Both sides end with the larger mark (spec section 5.24, item 4).
@@ -52,7 +52,7 @@ The owner picked one mark that the runner and the hub keep in step (spec section
 
 ## Files
 
-Changed: `chat/protocol/thread.ts`, `chat/protocol/line.ts`, `chat/protocol/copy.contract.test.ts`, `runner/store/schema.ts`, `runner/store/migrate.ts`, `runner/store/store.ts`, `runner/server/server.ts`, `runner/core/core.ts`, `runner/thread/host.ts`, `chat/client/threads/sources.ts`, `chat/client/threads/store.ts`, `web/src/components/shell.tsx`, and the fixtures in `tests/fixtures/protocol/`.
+Changed: `chat/protocol/thread.ts`, `chat/protocol/line.ts`, `chat/protocol/copy.contract.test.ts`, `runner/store/schema.ts`, `runner/store/migrate.ts`, `runner/store/store.ts`, `runner/server/server.ts`, `runner/core/core.ts`, `runner/core/list.ts`, `runner/thread/host.ts`, `chat/client/threads/sources.ts`, `chat/client/threads/store.ts`, `chat/client/threads/needs-you.ts`, `web/src/components/shell.tsx`, and the fixtures in `tests/fixtures/protocol/`.
 
 ## Dependencies
 
