@@ -335,6 +335,8 @@ export function ThinSidebar({
   agent,
   workspace,
   workspaceActive,
+  needsOnly,
+  onNeedsOnly,
   slots = {},
   onSearch,
   onHide,
@@ -349,6 +351,9 @@ export function ThinSidebar({
   workspace: WorkspacePath
   /** A Workspace screen is open. */
   workspaceActive: boolean
+  /** The "Needs you" filter is on. The shell holds it, so the palette sets it. */
+  needsOnly: boolean
+  onNeedsOnly: (on: boolean) => void
   slots?: SidebarSlots
   onSearch: () => void
   /** Hides the sidebar. The narrow sheet has none. */
@@ -359,7 +364,6 @@ export function ThinSidebar({
 }) {
   const snapshot = useThreadListSnapshot()
   const { folds, toggle } = useFolds()
-  const [needsOnly, setNeedsOnly] = React.useState(false)
   const kids = React.useMemo(
     () => childCounts(snapshot.threads),
     [snapshot.threads],
@@ -451,7 +455,7 @@ export function ThinSidebar({
           type="button"
           data-slot="needs-you-row"
           aria-pressed={needsOnly}
-          onClick={() => setNeedsOnly((on) => !on)}
+          onClick={() => onNeedsOnly(!needsOnly)}
           className={cn(navRow, "shrink-0")}
         >
           <InboxIcon aria-hidden />

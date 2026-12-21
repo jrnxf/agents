@@ -87,6 +87,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { WIDE_QUERY } from "@/hooks/use-media-query"
 import { useMinute } from "@/hooks/use-minute"
 import { cn } from "@/lib/utils"
 
@@ -105,17 +106,15 @@ const wholeUsd = (usd: number) =>
 
 type Width = "phone" | "desktop"
 
-const wideQuery = "(min-width: 48rem)"
-
 /** Phone below 768 px, as the sidebar sheet. */
 export function useWidth(): Width {
   const wide = React.useSyncExternalStore(
     (onChange) => {
-      const media = window.matchMedia(wideQuery)
+      const media = window.matchMedia(WIDE_QUERY)
       media.addEventListener("change", onChange)
       return () => media.removeEventListener("change", onChange)
     },
-    () => window.matchMedia(wideQuery).matches,
+    () => window.matchMedia(WIDE_QUERY).matches,
     () => true,
   )
   return wide ? "desktop" : "phone"

@@ -13,52 +13,54 @@ import {
 } from "lucide-react"
 
 /**
- * The screens that the "Go to" group of the command menu lists, in its
- * order. The Workspace screens come first (desktop shell spec 5.12). Runs,
- * Tickets, Known issues and Schedule stay reachable from the menu and an
- * agent page (spec 5.15).
+ * The screens that the "Go to" group of the palette lists (spec 5.11), by
+ * id. The palette reads them from here, so the app keeps one list of
+ * screens (app shape spec, row 24). Runs, Tickets, Known issues and Schedule
+ * left the sidebar: the palette and an agent page reach them (spec 5.15).
  */
-export const screens: {
-  id:
-    | "agents"
-    | "machines"
-    | "usage"
-    | "repositories"
-    | "runs"
-    | "tickets"
-    | "known-issues"
-    | "schedule"
-  to:
-    | "/agents"
-    | "/machines"
-    | "/usage"
-    | "/repositories"
-    | "/runs"
-    | "/tickets"
-    | "/known-issues"
-    | "/schedule"
-  label: string
-  icon: LucideIcon
-}[] = [
-  { id: "agents", to: "/agents", label: "Agents", icon: BotIcon },
-  { id: "machines", to: "/machines", label: "Machines", icon: ServerIcon },
-  { id: "usage", to: "/usage", label: "Usage", icon: ChartNoAxesColumnIcon },
-  {
+export const screens = {
+  agents: { id: "agents", to: "/agents", label: "Agents", icon: BotIcon },
+  machines: {
+    id: "machines",
+    to: "/machines",
+    label: "Machines",
+    icon: ServerIcon,
+  },
+  usage: {
+    id: "usage",
+    to: "/usage",
+    label: "Usage",
+    icon: ChartNoAxesColumnIcon,
+  },
+  repositories: {
     id: "repositories",
     to: "/repositories",
     label: "Repositories",
     icon: BlocksIcon,
   },
-  { id: "runs", to: "/runs", label: "Runs", icon: ListIcon },
-  { id: "tickets", to: "/tickets", label: "Tickets", icon: TicketIcon },
-  {
+  runs: { id: "runs", to: "/runs", label: "Runs", icon: ListIcon },
+  tickets: {
+    id: "tickets",
+    to: "/tickets",
+    label: "Tickets",
+    icon: TicketIcon,
+  },
+  "known-issues": {
     id: "known-issues",
     to: "/known-issues",
     label: "Known issues",
     icon: CircleAlertIcon,
   },
-  { id: "schedule", to: "/schedule", label: "Schedule", icon: CalendarIcon },
-]
+  schedule: {
+    id: "schedule",
+    to: "/schedule",
+    label: "Schedule",
+    icon: CalendarIcon,
+  },
+} as const satisfies Record<
+  string,
+  { id: string; to: string; label: string; icon: LucideIcon }
+>
 
 /** The new thread page (app shape spec 6.2). The app opens on it. */
 export const newThreadPage = {
@@ -68,7 +70,7 @@ export const newThreadPage = {
   icon: SquarePenIcon,
 } as const
 
-/** The settings page: ⌘, and the command menu open it. */
+/** The settings page: ⌘, and the palette open it. */
 export const settingsScreen = {
   id: "settings",
   to: "/settings",

@@ -15,7 +15,6 @@ import {
   toViewRun,
   weekday,
   type TriggerKind,
-  type Run,
   type StripState,
 } from "./view"
 
@@ -275,24 +274,6 @@ export function homeAgentRow(
     stripNote: stripNote(strip),
     avgCost: averageCost(input.runs),
   }
-}
-
-/** The newest of the given runs, newest first. */
-export function newestRuns(
-  runs: ApiRun[],
-  count: number,
-  only: "finished" | "all",
-  nowMs: number,
-): Run[] {
-  return runs
-    .filter((r) => only === "all" || FINISHED.includes(r.state))
-    .toSorted(
-      (a, b) =>
-        Date.parse(b.startedAt ?? b.createdAt) -
-        Date.parse(a.startedAt ?? a.createdAt),
-    )
-    .slice(0, count)
-    .map((r) => toViewRun(r, nowMs))
 }
 
 /** A coming slot in few words, for a tile: "Today 18:00", "Fri 07:00". */
