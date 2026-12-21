@@ -729,6 +729,41 @@ describe("the thread host", () => {
     expect(started).toEqual(["a", "c"])
   })
 
+  // Bug: a late Stop from a child row cancels the next turn.
+  test("Stop from an old summary leaves the next turn running", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const turn = runner.threads()[0]?.turn
+    expect(turn).toBe(startedTurn(h))
+    if (turn === undefined) throw new Error("No turn in the summary.")
+
+    driver(h).release()
+    await stateIs(h, "idle")
+    expect(runner.threads()[0]).not.toHaveProperty("turn")
+
+    await runner.command(send(h, "b"))
+    await driver(h).held()
+    const second = driver(h).requests.at(-1)?.turn
+    expect(second).toBeDefined()
+    expect(second).not.toBe(turn)
+    const receipt = await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "turn.cancel",
+      turn,
+    })
+    expect(receipt).toMatchObject({
+      state: "refused",
+      reason: { code: "turn_ended" },
+    })
+    expect(runner.threads()[0]).toMatchObject({
+      state: "running",
+      turn: second,
+    })
+  })
+
   test("a driver event of a cancelled turn lands after its run.cancel", async () => {
     const h = harness()
     // The turn writes an event at each task. The stop takes a few tasks to

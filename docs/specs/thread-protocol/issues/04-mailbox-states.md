@@ -17,6 +17,7 @@ The decision of the owner says: "A message from the phone goes to a mailbox on t
 
 ## Acceptance check
 
+- Both `mailboxCommandSchema` and the line command frame use `commandSchema`. A held `pr.*` command that the runner does not support must get a refused receipt with `command_unknown` on this path too.
 - A command that waits through a drop is sent again, once, in its place.
 - `bun preflight` passes.
 

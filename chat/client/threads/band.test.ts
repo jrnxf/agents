@@ -64,7 +64,7 @@ function summaryOf(input: OwnerInput) {
       : { lastCardAnswer: input.lastCardAnswer }),
     ...(input.pullRequests === undefined
       ? {}
-      : { pullRequests: input.pullRequests }),
+      : { pullRequests: [...input.pullRequests] }),
   })
 }
 

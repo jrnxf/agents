@@ -255,7 +255,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 ### 5.7 Children in the sidebar and the panel
 
 - **The sidebar.** A child shows folded under its parent row in the left thread list. Tree lines join them: one vertical line from the parent down the left edge of its children, and an elbow from that line to each child row. The child count with the fork icon on the parent row opens and closes the fold. The fold is open by default, and the app keeps its state for each parent on this Mac (section 6, item 10). A child whose parent is not in the list shows at the top level. A child that needs the owner also shows in "Needs you", as each thread does.
-- **The panel.** The thread panel at the top right of a thread lists its children, as it does today, each with its live state mark, its time, "Open" and "Stop". "Stop" sends `turn.cancel` to the child.
+- **The panel.** The thread panel at the top right of a thread lists its children, as it does today, each with its live state mark, its time, "Open" and "Stop". "Stop" sends `turn.cancel` to the child with the active `turn` from its summary. A late click cannot stop the next turn. Without a turn id the panel cannot send Stop.
 - The order of children is their start time, oldest first, in both places.
 
 ### 5.8 The messages of an agent
@@ -263,14 +263,14 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 A message that an agent or the runner sends must never read as the owner's words.
 
 - `message.send` and `thread.create` get an optional `from` (protocol rule 7): `{ kind: "thread", thread, toolUseId }`, or `{ kind: "watch", repository, number }`.
-- The `user.message` that such a command writes keeps `from`.
+- The queued draft in the `session` frame and the eventual `user.message` both keep `from`.
 - The screens show a message with `from` as a notice row: "From <thread title>" with a link, or "From the watch of #421". It never shows as a message of the owner.
 - The socket of the app refuses a command with `from`. Only the tool server and the watch set it. They call the core in the same process.
 - `thread.create` gets an optional `parent`. The app may set it, so the owner can start a child from the panel later. The runner checks that the parent is a thread of this runner.
 
 ### 5.9 Pull requests
 
-**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status`. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence.
+**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status`. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence. With no `gh` in the `PATH`, `GET /v1/info` carries `github: "missing"`, and the panel says to install the GitHub CLI.
 
 **Link.** A thread has a pull request in three cases:
 
@@ -278,7 +278,7 @@ A message that an agent or the runner sends must never read as the owner's words
 2. `pr.link` linked it.
 3. The watch found an open pull request whose head is the branch of the place of the thread. This covers an agent that ran `gh pr create` in its shell. A child thread gets no pull request this way, because it shares the branch of its parent.
 
-Each link writes an entry `pr.link` to the log of the thread: `{ repository, number, url, title, by }`, with `by` of `tool` or `branch`. So the thread shows "Opened #421" at its place in the turn, and a reader of the log knows the pull requests of a thread.
+Each link writes an entry `pr.link` to the log of the thread: `{ repository, number, url, title, by }`, with `by` of `open`, `link` or `branch` (owner pick 4 of the build plan). So the thread shows "Opened #421" or "Linked #421" at its place in the turn, and a reader of the log knows the pull requests of a thread.
 
 **The watch.** One loop in the runner reads each linked pull request that is open, with `gh api graphql`. One query gives the state, the draft mark, the merge state, the review decision, the auto-merge request and the rollup of checks. The pace (section 6, item 4):
 
@@ -362,7 +362,7 @@ All changes are additive under protocol rule 7.
 | A new event `pr.link` | `chat/protocol/schema.ts`, `chat/protocol/events.ts` |
 | New commands `pr.merge`, `pr.ready`, `pr.fix` | `chat/protocol/commands.ts` |
 | The summary gets optional `pullRequests`, in the shape of `PullRequestView`, plus `url`, `draft`, `repository` and `autoFix` | `chat/protocol/thread.ts`. `PullRequestView` moves from `chat/client/owner-label.ts` to the protocol |
-| `GET /v1/info` gets optional `github`: `signed_in` or `signed_out` | `chat/protocol/`, `runner/server/server.ts` |
+| `GET /v1/info` gets optional `github`: `signed_in`, `signed_out` or `missing` (no `gh` on the Mac, owner pick 7 of the build plan). A reader treats a value that it does not know as not known | `chat/protocol/`, `runner/server/server.ts` |
 | A new settings path of the runner: `GET /v1/settings` and `PATCH /v1/settings`, with one field now, `autoFix` (a boolean, default false) | `chat/protocol/`, `runner/server/server.ts`. It closes the settings path gap of desktop shell 5.24 for this field. The other fields of `chat/client/runner-settings.ts` keep their gap |
 
 The gaps of thread screens 5.14 that this spec closes:
