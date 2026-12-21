@@ -1,6 +1,6 @@
 # Spec: the hub copy and the mailbox
 
-Status: approved. The owner decided the five choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. No issue files exist yet.
+Status: approved. The owner decided the five choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. 13 issue files are in `issues/`.
 Date: 2026-12-21.
 
 This is one of the eight specs of decision [0014](../../decisions/0014-thread-system-plan.md), item 1. The layout is in [the issue tracker note](../../agents/issue-tracker.md). It builds on the [sign-in spec](../sign-in/spec.md) and uses its credentials as they are.
@@ -404,7 +404,7 @@ Each one has a recommendation. None changes what gets built first.
 
 ## 8. Waves
 
-No time is given: no measured base exists for one. The waves below follow the decisions of section 6.1.
+The 13 issue files are in `issues/`, one pull request each. No time is given: no measured base exists for one. The waves below follow the decisions of section 6.1.
 
 | Wave | What it builds |
 |---|---|
