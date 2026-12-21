@@ -13,7 +13,7 @@ import {
   useThreadListSnapshot,
 } from "@/app/thread-list"
 import { CredentialBanner } from "@/components/credential-banner"
-import { useFullList } from "@/components/full-list"
+import { bandsOpenMs, useFullList } from "@/components/full-list"
 import { HandoffDialog } from "@/components/handoff-dialog"
 import {
   newThreadPage,
@@ -37,6 +37,12 @@ import {
 } from "@/components/ui/sheet"
 import { Toaster } from "@/components/ui/toast"
 import { UpdateRow } from "@/components/update-row"
+import {
+  OpenGroupContext,
+  QuotaMeta,
+  flashGroup,
+} from "@/components/workspace/parts"
+import { SectionSidebar } from "@/components/workspace/section-sidebar"
 import { WIDE_QUERY } from "@/hooks/use-media-query"
 import { keyRow, matchesChord } from "@/lib/keys"
 import { shell } from "@/lib/shell"
@@ -108,6 +114,16 @@ function useLastWorkspace(pathname: string): WorkspacePath {
 }
 
 /**
+ * The page of the thread list that "‹ Threads" of the section sidebar opens
+ * again: the last page outside the Workspace, or the new thread page.
+ */
+function useLastThreadsPath(pathname: string): string {
+  const [last, setLast] = React.useState("/")
+  if (workspaceOf(pathname) === null && pathname !== last) setLast(pathname)
+  return last
+}
+
+/**
  * The owner saw the open thread of this Mac up to its last entry. A host
  * thread keeps the seen mark of its run page.
  */
@@ -156,6 +172,12 @@ function ShellBody() {
   useMarkSeen(open.thread)
   const fullList = useFullList()
   const { shrink: shrinkFullList } = fullList
+  const threadsTo = useLastThreadsPath(pathname)
+  // A Workspace screen swaps the thread list for the section sidebar (spec
+  // 5.12). The full list is the thread list, so it shows over any screen.
+  const [sheetThreads, setSheetThreads] = React.useState(false)
+  const section = workspaceOf(pathname) !== null && !fullList.mounted
+  const sheetSection = workspaceOf(pathname) !== null && !sheetThreads
 
   // Another page shrinks the full list: the page opens under it.
   const shownPath = React.useRef(pathname)
@@ -239,6 +261,33 @@ function ShellBody() {
 
   const openMenu = () => setMenuOpen(true)
   const setSidebarHidden = sidebar.set
+  // "Open" on a repository row (spec 5.13): the full list on a wide window,
+  // the thread list in the sheet on a narrow one, then a flash on the group.
+  const [flash, setFlash] = React.useState<{ key: string } | null>(null)
+  const { grow: growFullList } = fullList
+  const openGroup = React.useCallback(
+    (key: string) => {
+      if (window.matchMedia(WIDE_QUERY).matches) {
+        setSidebarHidden(false)
+        growFullList()
+      } else {
+        setSheetThreads(true)
+        setSheetOpen(true)
+      }
+      setFlash({ key })
+    },
+    [growFullList, setSidebarHidden],
+  )
+  React.useEffect(() => {
+    if (flash === null) return
+    // The bands of the list open, or the sheet slides in, before the group
+    // can scroll. A frame more lets the last band settle.
+    const timer = setTimeout(() => {
+      flashGroup(flash.key)
+      setFlash(null)
+    }, bandsOpenMs() + 16)
+    return () => clearTimeout(timer)
+  }, [flash])
   const paletteActions = React.useMemo<PaletteActions>(
     () => ({
       "needs-you": () => {
@@ -266,74 +315,115 @@ function ShellBody() {
     onSearch: openMenu,
     // The runner states (spec 5.5) and the update row of the app (spec
     // 5.21).
-    slots: { ...runnerSlots, foot: <UpdateRow /> },
+    slots: {
+      ...runnerSlots,
+      foot: <UpdateRow />,
+      // The quota of the plan week (spec 5.12). Nothing with no hub.
+      workspaceMeta: <QuotaMeta />,
+    },
+  }
+  const sectionProps = {
+    threadsTo,
+    agent: open.agent,
+    onSearch: openMenu,
   }
   return (
     <MarkHubContext.Provider value={hub}>
-      <SidebarSheetContext.Provider value={openSheet}>
-        <SidebarHiddenContext.Provider value={hiddenValue}>
-          {/* The full list grows over the page from the left edge of this box. */}
-          <div className="relative flex h-full min-w-0">
-            <aside
-              data-slot="sidebar-aside"
-              className={cn(
-                "hidden w-58 shrink-0 border-r",
-                !sidebar.hidden && "md:flex",
-              )}
-            >
-              <ThinSidebar
-                {...sidebarProps}
-                onHide={() => {
-                  fullList.shrink()
-                  sidebar.set(true)
-                }}
-                fullList={fullList}
-                className="w-full"
-              />
-            </aside>
-            {/* The full list covers the page: no focus, no click, no key. */}
-            <div
-              data-slot="main-column"
-              inert={fullList.full}
-              className="flex min-w-0 flex-1 flex-col"
-            >
-              <CredentialBanner />
-              <main data-slot="main" className="min-h-0 min-w-0 flex-1">
-                <Outlet />
-              </main>
+      <OpenGroupContext.Provider value={openGroup}>
+        <SidebarSheetContext.Provider value={openSheet}>
+          <SidebarHiddenContext.Provider value={hiddenValue}>
+            {/* The full list grows over the page from the left edge of this box. */}
+            <div className="relative flex h-full min-w-0">
+              <aside
+                data-slot="sidebar-aside"
+                className={cn(
+                  "hidden w-58 shrink-0 border-r",
+                  !sidebar.hidden && "md:flex",
+                )}
+              >
+                {section ? (
+                  <SectionSidebar
+                    {...sectionProps}
+                    onHide={() => sidebar.set(true)}
+                    className="w-full"
+                  />
+                ) : (
+                  <ThinSidebar
+                    {...sidebarProps}
+                    onHide={() => {
+                      fullList.shrink()
+                      sidebar.set(true)
+                    }}
+                    fullList={fullList}
+                    className="w-full"
+                  />
+                )}
+              </aside>
+              {/* The full list covers the page: no focus, no click, no key. */}
+              <div
+                data-slot="main-column"
+                inert={fullList.full}
+                className="flex min-w-0 flex-1 flex-col"
+              >
+                <CredentialBanner />
+                <main data-slot="main" className="min-h-0 min-w-0 flex-1">
+                  <Outlet />
+                </main>
+              </div>
             </div>
-          </div>
-          <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-            <SheetContent
-              side="left"
-              showCloseButton={false}
-              data-slot="sidebar-sheet"
-              className="gap-0 bg-sidebar data-[side=left]:w-64"
+            <Sheet
+              open={sheetOpen}
+              onOpenChange={(next) => {
+                setSheetOpen(next)
+                if (!next) setSheetThreads(false)
+              }}
             >
-              <SheetTitle className="sr-only">Menu</SheetTitle>
-              <SheetDescription className="sr-only">
-                The threads by repository, and the Workspace.
-              </SheetDescription>
-              <ThinSidebar
-                {...sidebarProps}
-                onSearch={() => {
-                  setSheetOpen(false)
-                  openMenu()
-                }}
-                onNavigate={() => setSheetOpen(false)}
-                className="h-full"
-              />
-            </SheetContent>
-          </Sheet>
-          <Palette
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            actions={paletteActions}
-          />
-          <StartDialog />
-          <HandoffDialog />
-        </SidebarHiddenContext.Provider>
-      </SidebarSheetContext.Provider>
+              <SheetContent
+                side="left"
+                showCloseButton={false}
+                data-slot="sidebar-sheet"
+                className="gap-0 bg-sidebar data-[side=left]:w-64"
+              >
+                <SheetTitle className="sr-only">Menu</SheetTitle>
+                <SheetDescription className="sr-only">
+                  The threads by repository, and the Workspace.
+                </SheetDescription>
+                {sheetSection ? (
+                  <SectionSidebar
+                    {...sectionProps}
+                    onSearch={() => {
+                      setSheetOpen(false)
+                      openMenu()
+                    }}
+                    onNavigate={() => setSheetOpen(false)}
+                    className="h-full"
+                  />
+                ) : (
+                  <ThinSidebar
+                    {...sidebarProps}
+                    onSearch={() => {
+                      setSheetOpen(false)
+                      openMenu()
+                    }}
+                    onNavigate={() => {
+                      setSheetOpen(false)
+                      setSheetThreads(false)
+                    }}
+                    className="h-full"
+                  />
+                )}
+              </SheetContent>
+            </Sheet>
+            <Palette
+              open={menuOpen}
+              onOpenChange={setMenuOpen}
+              actions={paletteActions}
+            />
+            <StartDialog />
+            <HandoffDialog />
+          </SidebarHiddenContext.Provider>
+        </SidebarSheetContext.Provider>
+      </OpenGroupContext.Provider>
     </MarkHubContext.Provider>
   )
 }

@@ -1,0 +1,86 @@
+import { describe, expect, test } from "bun:test"
+
+import { quotaOf, repositoryRows } from "./workspace-view"
+
+import type { ThreadGroup } from "@jrnxf/agents/chat/client"
+import type { ApiPlanWindow, UsageResponse } from "@platform/http/api-types"
+
+function usage(window: Partial<ApiPlanWindow> | null): UsageResponse {
+  return {
+    plan: {
+      windows:
+        window === null
+          ? []
+          : [
+              {
+                name: "seven_day",
+                utilization: 0.41,
+                status: "allowed",
+                resetsAt: "2030-01-03T09:00:00.000Z",
+                sampledAt: "2029-12-30T00:00:00.000Z",
+                expired: false,
+                ...window,
+              },
+            ],
+      ceiling: 0.9,
+      agentShare: {
+        spentUsd: 0,
+        capUsd: null,
+        costIsEstimate: true,
+        periodStart: "2029-12-27T00:00:00.000Z",
+        periodEnd: "2030-01-03T00:00:00.000Z",
+        periodFollowsPlan: true,
+      },
+      source: "rate_limit_event",
+    },
+    api: {
+      monthlyCreditUsd: 100,
+      spentUsd: 0,
+      costIsEstimate: true,
+      periodStart: "2029-12-01T00:00:00.000Z",
+      periodEnd: "2030-01-01T00:00:00.000Z",
+    },
+    budgets: [],
+  }
+}
+
+// Bug: the quota bar shows 0% with no hub (desktop shell issue 09, test 2).
+describe("quotaOf", () => {
+  test("no usage, no sample, an empty sample or an old sample give no quota", () => {
+    expect(quotaOf(undefined)).toBeNull()
+    expect(quotaOf(usage(null))).toBeNull()
+    expect(quotaOf(usage({ utilization: null }))).toBeNull()
+    expect(quotaOf(usage({ expired: true }))).toBeNull()
+  })
+
+  test("a current sample gives the percent of the week", () => {
+    expect(quotaOf(usage({}))?.label).toBe("41% of week")
+  })
+})
+
+function group(
+  place: ThreadGroup["place"],
+  count: number,
+  key = place.repository ?? place.folder ?? "",
+): ThreadGroup {
+  return { key, place, threads: [], count }
+}
+
+// Bug: a folder of the threads has no row, or a repository of the host shows
+// two times.
+describe("repositoryRows", () => {
+  test("one row for each group, then the host repositories that no group has", () => {
+    const rows = repositoryRows(
+      [
+        group({ repository: "acme/web", folder: "/home/user/web" }, 2),
+        group({ folder: "/home/user/sketches" }, 1),
+      ],
+      ["acme/web", "acme/api"],
+    )
+    expect(rows.map((row) => [row.label, row.repository, row.open])).toEqual([
+      ["acme/web", "acme/web", 2],
+      ["sketches", null, 1],
+      ["acme/api", "acme/api", 0],
+    ])
+  })
+})

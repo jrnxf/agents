@@ -1,32 +1,226 @@
-// The Repositories screen of the Workspace (desktop shell spec 5.13). The
-// route exists from the thin sidebar on (spec 5.15). The Workspace task
-// builds the table of the screen.
-import { BlocksIcon } from "lucide-react"
+// The Repositories screen of the Workspace (desktop shell spec 5.13): one
+// row for each repository or folder of the threads, and each repository of
+// the host. A row gives where new threads run, the state of the run profile
+// of the host, and the open threads. "Open" shows the group of the row in
+// the full list. The screen reads nothing new: the thread list, the marks
+// and the sidebar read of the host, which every page reads already.
+import { useQuery } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
+import * as React from "react"
 
+import { appSettings } from "@/api/new-thread-ports"
+import { repositoryMarksQuery, sidebarQuery } from "@/api/queries"
+import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
+import { useThreadListSnapshot } from "@/app/thread-list"
 import { PageHeader } from "@/components/page"
+import { RepoMark } from "@/components/repo-mark"
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty"
+  OpenGroupContext,
+  WorkspaceColumn,
+  readsHost,
+} from "@/components/workspace/parts"
+import { cn } from "@/lib/utils"
+
+/** The columns: the mark, the name, where threads run, the image, the open threads. */
+const columns = readsHost
+  ? "grid grid-cols-[1rem_minmax(0,1fr)_7rem_4rem] items-center gap-x-3 sm:grid-cols-[1rem_minmax(0,1fr)_9rem_9rem_4rem]"
+  : "grid grid-cols-[1rem_minmax(0,1fr)_7rem_4rem] items-center gap-x-3 sm:grid-cols-[1rem_minmax(0,1fr)_9rem_4rem]"
+
+const head = "truncate text-xs font-medium text-muted-foreground"
+
+const runsOnLabel = { mac: "This Mac", host: "Host" } as const
+
+/** The settings of the app, as a React store. */
+function useAppSettings() {
+  return React.useSyncExternalStore(appSettings.subscribe, appSettings.read)
+}
+
+/** The repositories whose run profile waits for the owner. */
+function useProfileWaits(): ReadonlySet<string> {
+  const { data } = useQuery({
+    ...sidebarQuery,
+    enabled: readsHost,
+    select: (sidebar) => sidebar.profiles.map((need) => need.repository),
+  })
+  return React.useMemo(() => new Set(data), [data])
+}
+
+function ImageCell({
+  row,
+  waits,
+}: {
+  row: RepositoryRow
+  waits: ReadonlySet<string>
+}) {
+  if (row.repository === null) {
+    return (
+      <span className="hidden truncate text-xs text-muted-foreground sm:block">
+        —
+      </span>
+    )
+  }
+  const [owner = "", name = ""] = row.repository.split("/")
+  const waiting = waits.has(row.repository)
+  return (
+    <Link
+      to="/repositories/$owner/$name"
+      params={{ owner, name }}
+      data-slot="repository-image"
+      data-state={waiting ? "waits" : "idle"}
+      className={cn(
+        "relative z-10 hidden w-fit truncate rounded-sm text-xs outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 sm:block",
+        waiting ? "text-attn" : "text-muted-foreground",
+      )}
+    >
+      {waiting ? "Waits for you" : "Run profile"}
+    </Link>
+  )
+}
+
+function Row({
+  row,
+  runsOn,
+  waits,
+}: {
+  row: RepositoryRow
+  runsOn: keyof typeof runsOnLabel
+  waits: ReadonlySet<string>
+}) {
+  const open = React.useContext(OpenGroupContext)
+  return (
+    <li
+      data-slot="repository-row"
+      data-repository={row.key}
+      className={cn(
+        columns,
+        "group/row relative h-9.5 rounded-md px-2 hover:bg-muted/60",
+      )}
+    >
+      <RepoMark label={row.label} repository={row.repository ?? undefined} />
+      <span className="truncate text-ui font-medium" title={row.key}>
+        {row.label}
+      </span>
+      <span className="truncate text-xs text-muted-foreground">
+        {runsOnLabel[runsOn]}
+      </span>
+      {readsHost && <ImageCell row={row} waits={waits} />}
+      <span className="relative flex h-full items-center justify-end">
+        <span
+          data-slot="repository-open"
+          className={cn(
+            "text-ui num",
+            row.open === 0 && "text-muted-foreground",
+            row.open > 0 &&
+              "group-focus-within/row:invisible group-hover/row:invisible",
+          )}
+        >
+          {row.open}
+        </span>
+        {row.open > 0 && (
+          <span className="absolute right-0 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100">
+            <Button
+              variant="outline"
+              size="xs"
+              data-slot="repository-open-action"
+              aria-label={`Open the threads of ${row.label}`}
+              onClick={() => open(row.key)}
+            >
+              Open
+            </Button>
+          </span>
+        )}
+      </span>
+    </li>
+  )
+}
+
+function Head() {
+  return (
+    <div className={cn(columns, "h-7 px-2")}>
+      <span />
+      <span className={head}>Repository</span>
+      <span className={head}>New threads run on</span>
+      {readsHost && <span className={cn(head, "hidden sm:block")}>Image</span>}
+      <span className={cn(head, "text-right")}>Open</span>
+    </div>
+  )
+}
 
 export function RepositoriesScreen() {
+  const snapshot = useThreadListSnapshot()
+  const { data: marks } = useQuery({
+    ...repositoryMarksQuery,
+    enabled: readsHost,
+  })
+  const settings = useAppSettings()
+  const waits = useProfileWaits()
+  const rows = React.useMemo(
+    () =>
+      repositoryRows(
+        snapshot.groups,
+        (marks ?? []).map((mark) => mark.repository),
+      ),
+    [snapshot.groups, marks],
+  )
+  if (!snapshot.loaded) return <RepositoriesSkeleton />
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div data-screen="repositories" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Repositories" />
-      <Empty data-slot="repositories-empty">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <BlocksIcon />
-          </EmptyMedia>
-          <EmptyTitle>No repository table yet</EmptyTitle>
-          <EmptyDescription>
-            The repositories of your threads will show here.
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <WorkspaceColumn>
+        {rows.length === 0 ? (
+          <p
+            data-slot="repositories-empty"
+            className="rounded-xl border px-3.5 py-5 text-ui leading-5 text-muted-foreground"
+          >
+            No repositories yet. The repository or folder of each new thread
+            shows here.
+          </p>
+        ) : (
+          <>
+            <Head />
+            <ul className="flex flex-col">
+              {rows.map((row) => (
+                <Row
+                  key={row.key}
+                  row={row}
+                  runsOn={
+                    settings.repositories[row.key]?.runsOn ??
+                    settings.newThreadRunsOn
+                  }
+                  waits={waits}
+                />
+              ))}
+            </ul>
+          </>
+        )}
+      </WorkspaceColumn>
+    </div>
+  )
+}
+
+/** The Repositories screen while the threads load: the table at its size. */
+export function RepositoriesSkeleton() {
+  return (
+    <div
+      data-screen="repositories"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PageHeader title="Repositories" />
+      <WorkspaceColumn>
+        <Head />
+        {[0, 1, 2, 3].map((row) => (
+          <div key={row} className={cn(columns, "h-9.5 px-2")}>
+            <Skeleton className="size-4" />
+            <Skeleton className="h-3.5 w-36" />
+            <Skeleton className="h-3 w-16" />
+            {readsHost && <Skeleton className="hidden h-3 w-20 sm:block" />}
+            <Skeleton className="h-3.5 w-4 justify-self-end" />
+          </div>
+        ))}
+      </WorkspaceColumn>
     </div>
   )
 }

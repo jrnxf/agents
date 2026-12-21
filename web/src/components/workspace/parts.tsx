@@ -1,0 +1,170 @@
+// The parts that the Workspace screens and the section sidebar share
+// (desktop shell spec 5.12 and 5.13): the gate of the host API, the quota
+// and the column of a screen.
+import { useQuery } from "@tanstack/react-query"
+import * as React from "react"
+
+import { usageQuery } from "@/api/queries"
+import { quotaOf, type Quota } from "@/api/workspace-view"
+import { PageHeader } from "@/components/page"
+import { shell } from "@/lib/shell"
+import { cn } from "@/lib/utils"
+
+/**
+ * The app may read the host API. The shell sends nothing to the hub until
+ * the sign-in spec lands (spec 5.4), so it reads none. The browser build
+ * reads it as today.
+ */
+export const readsHost: boolean = shell === undefined
+
+/**
+ * A route loader that reads the host API. In the shell it reads nothing, and
+ * the screen shows `PairHub`.
+ */
+export function hostLoader<Args extends unknown[], Result>(
+  load: (...args: Args) => Result,
+): (...args: Args) => Result | undefined {
+  return (...args) => (readsHost ? load(...args) : undefined)
+}
+
+/** The line of a host screen in the shell: no hub, so no data. */
+export function PairHubLine({ className }: { className?: string }) {
+  return (
+    <p
+      data-slot="pair-hub"
+      className={cn("text-ui leading-5 text-muted-foreground", className)}
+    >
+      Pair a hub to see this.
+    </p>
+  )
+}
+
+/** A whole screen that reads the host API, in the shell. */
+export function PairHub({ title }: { title: string }) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title={title} />
+      <PairHubLine className="px-6 py-5" />
+    </div>
+  )
+}
+
+/**
+ * The host screen in the browser build, or `PairHub` in the shell. The
+ * screen and its loader read nothing in the shell.
+ */
+export function hostScreen<Props extends object>(
+  title: string,
+  Screen: (props: Props) => React.ReactNode,
+): (props: Props) => React.ReactNode {
+  function HostScreen(props: Props) {
+    if (!readsHost) return <PairHub title={title} />
+    return <Screen {...props} />
+  }
+  HostScreen.displayName = `HostScreen(${title})`
+  return HostScreen
+}
+
+/**
+ * The quota of the plan week (spec 5.12): the 7-day window of `GET
+ * /api/usage`, read each 30s. Null with no hub or no current sample.
+ */
+export function useQuota(): Quota | null {
+  const { data } = useQuery({
+    ...usageQuery,
+    refetchInterval: 30_000,
+    enabled: readsHost,
+  })
+  return readsHost ? quotaOf(data) : null
+}
+
+/**
+ * The bar and "41% of week" at the right of the Workspace row. The meta of
+ * the Usage row has the words alone.
+ */
+export function QuotaMeta({ bar = true }: { bar?: boolean }) {
+  const quota = useQuota()
+  if (quota === null) return null
+  return (
+    <span
+      data-slot="workspace-quota"
+      title={quota.title}
+      className="flex items-center gap-1.5 meta-size text-muted-foreground num"
+    >
+      {bar && (
+        <span
+          aria-hidden
+          className="relative h-1 w-8 overflow-hidden rounded-full bg-fg7"
+        >
+          <span
+            className={cn(
+              "absolute inset-y-0 left-0 w-(--quota) rounded-full",
+              quota.percent >= 90 ? "bg-attn" : "bg-muted-foreground",
+            )}
+            style={
+              {
+                "--quota": `${Math.min(100, quota.percent)}%`,
+              } as React.CSSProperties
+            }
+          />
+        </span>
+      )}
+      {quota.label}
+    </span>
+  )
+}
+
+/**
+ * The column of a Workspace screen: centred, as wide as the owner's mocks
+ * (780px), under a header that spans the main area.
+ */
+export function WorkspaceColumn({
+  children,
+  className,
+}: {
+  children: React.ReactNode
+  className?: string
+}) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        className={cn(
+          "mx-auto w-full max-w-[51.5rem] px-6 pt-5 pb-10",
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Opens the full list on the group of a repository, with a short flash
+ * (spec 5.13, "Open" on a repository row). The shell gives it.
+ */
+export const OpenGroupContext = React.createContext<(key: string) => void>(
+  () => undefined,
+)
+
+/** How long the flash of an opened group lasts. index.css has its keyframes. */
+export const GROUP_FLASH_MS = 1200
+
+/**
+ * Scrolls a group of the visible thread list into view and flashes it. The
+ * list in the sidebar and the list in the sheet both hold the group, so the
+ * one that shows wins.
+ */
+export function flashGroup(key: string): boolean {
+  const groups = document.querySelectorAll<HTMLElement>(
+    `[data-slot="thread-group"][data-group="${CSS.escape(key)}"]`,
+  )
+  const group = [...groups].find((node) => node.checkVisibility())
+  if (group === undefined) return false
+  group.scrollIntoView({ block: "nearest" })
+  group.removeAttribute("data-flash")
+  void group.offsetWidth
+  group.setAttribute("data-flash", "")
+  setTimeout(() => group.removeAttribute("data-flash"), GROUP_FLASH_MS)
+  return true
+}

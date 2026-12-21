@@ -1,4 +1,5 @@
-// The Machine screen (spec 7): the health of the host. Three hero cards hold
+// The 24h cards of the host (spec 7), under the Host card of the Machines
+// screen (desktop shell spec 5.13). Three hero cards hold
 // the values that limit how many agents can run (CPU, memory, live runs).
 // Four small cards hold the rest. Each of these cards has a 24 h sparkline.
 // The Relay card under them shows the puller of the relay (M2 spec 5.2): the
@@ -6,7 +7,6 @@
 import * as React from "react"
 
 import {
-  agoWords,
   diskState,
   formatBytes,
   sandboxCard,
@@ -15,9 +15,7 @@ import {
   uptimeLine,
   uptimeWords,
 } from "@/api/machine-view"
-import { useSuspenseMachine } from "@/api/queries"
 import { Meter } from "@/components/chat/meter"
-import { PageHeader } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
@@ -405,11 +403,6 @@ function Flag({
 
 const seconds = (n: number) => (n < 60 ? `${n}s` : `${Math.round(n / 60)}m`)
 
-/** The age of the data. It keeps its own tick, so the cards do not redraw. */
-function Updated({ at }: { at: number }) {
-  return <>updated {agoWords(useNow() - at)}</>
-}
-
 /**
  * The outcomes of a message of the relay, in the order of the bar. Started,
  * repeat and ignored are normal: a repeat is a delivery that came two times,
@@ -588,25 +581,21 @@ function RelayCard({
   )
 }
 
-export function MachineScreen() {
-  const { data, dataUpdatedAt } = useSuspenseMachine()
+/**
+ * The 24h cards of the host: the details under the Host card of the
+ * Machines screen (desktop shell spec 5.13).
+ */
+export function HostMetrics({
+  data,
+  since,
+}: {
+  data: MachineResponse
+  /** The time of the browser when the data came, in ms. */
+  since: number
+}) {
   return (
-    <div data-screen="machine" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Machine" sub={<Updated at={dataUpdatedAt} />} />
-      {/* The cards have no control, so the pane takes the focus itself. Then
-          the arrow keys scroll it. */}
-      <div
-        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scroll region, see above
-        tabIndex={0}
-        role="region"
-        aria-label="Host metrics"
-        className={cn(
-          machinePane,
-          "overflow-y-auto outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
-        )}
-      >
-        <Cards data={data} since={dataUpdatedAt} />
-      </div>
+    <div data-slot="host-metrics" className="@container/machine grid gap-y-0">
+      <Cards data={data} since={since} />
     </div>
   )
 }

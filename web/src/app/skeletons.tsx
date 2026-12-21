@@ -3,28 +3,14 @@
 // data goes, so nothing moves when the data comes in.
 
 import { nowLabel } from "@/api/home-view"
-import { keys } from "@/api/keys"
-import { queryClient, useAgents } from "@/api/queries"
+import { useAgents } from "@/api/queries"
 import {
   FINDING_GROUPS,
   findingButtons,
   findingGrid,
   findingList,
 } from "@/components/known-issues"
-import {
-  FLEET_TILES,
-  overviewLabel,
-  setupTileRows,
-  statList,
-  tileBox,
-  tileGrid,
-} from "@/components/overview/fleet"
 import { sectionLabel } from "@/components/overview/parts"
-import {
-  QUESTIONS_SHOWN,
-  lineInset,
-  questionLine,
-} from "@/components/overview/questions"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
@@ -32,18 +18,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { recall } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 import { FindingViews, issuesBody } from "@/routes/known-issues"
-import {
-  heroGrid,
-  heroNote,
-  machineCard,
-  sandboxesCard,
-  machinePane,
-  relayCard,
-  relayText,
-  smallGrid,
-} from "@/routes/machine"
 import { NewThreadHero, newThreadColumn } from "@/routes/new-thread"
-import { overviewBody, overviewColumn, overviewGutter } from "@/routes/overview"
 import {
   profileCard,
   profileColumn,
@@ -51,28 +26,6 @@ import {
 } from "@/routes/repository-profile"
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 import { ticketsBody, ticketsWidth } from "@/routes/tickets"
-
-import type { AgentListResponse } from "@platform/http/api-types"
-
-/** Two lines of text: a value and a smaller note under it. */
-function TwoLines({ top, bottom }: { top: string; bottom: string }) {
-  return (
-    <span className="grid gap-1.5 py-0.5">
-      <Skeleton className={cn("h-3.5", top)} />
-      <Skeleton className={cn("h-3", bottom)} />
-    </span>
-  )
-}
-
-/**
- * The tiles of the rail, true for an agent that is set up: from the last
- * read of the agents, then from the last visit, then six.
- */
-function tileShapes(): boolean[] {
-  const data = queryClient.getQueryData<AgentListResponse>(keys.agents)
-  if (data) return data.agents.map((entry) => entry.kind === "agent")
-  return recall<boolean[]>(FLEET_TILES) ?? Array.from({ length: 6 }, () => true)
-}
 
 /** Gives the skeleton the height that the section had at this width on the last visit. */
 function keepTicketsHeight(el: HTMLElement | null) {
@@ -145,137 +98,6 @@ export function TicketsScreenSkeleton() {
         <TicketsSkeleton labeled={false} className={ticketsWidth} />
       </div>
     </div>
-  )
-}
-
-/**
- * The ticket questions with the lines of the last visit, or nothing when it
- * had none, so the sections under it do not move when the page comes.
- */
-function QuestionsSkeleton() {
-  const shown = recall<number>(QUESTIONS_SHOWN) ?? 0
-  if (shown <= 0) return null
-  return (
-    <section aria-busy className="min-w-0">
-      <SectionLabel className={lineInset}>Ticket questions</SectionLabel>
-      <div className="mt-1 grid">
-        {Array.from({ length: Math.min(shown, 5) }, (_, line) => (
-          <div key={line} className={cn(questionLine, lineInset)}>
-            <Skeleton className="size-1.5" />
-            <Skeleton className="h-3.5 w-44" />
-            <Skeleton className="h-3 w-40" />
-          </div>
-        ))}
-      </div>
-    </section>
-  )
-}
-
-export function OverviewSkeleton() {
-  return (
-    <div
-      data-screen="overview"
-      aria-busy
-      className="flex h-full min-h-0 flex-col"
-    >
-      <PageHeader
-        title="Overview"
-        // oxlint-disable-next-line react/purity -- the skeleton shows the day of this render
-        sub={nowLabel(new Date())}
-      />
-      <div className={cn(overviewBody, "overflow-hidden")}>
-        <div className={cn(overviewColumn, overviewGutter)}>
-          <QuestionsSkeleton />
-          <section className="min-w-0">
-            <SectionLabel className={overviewLabel}>Fleet</SectionLabel>
-            <div className={cn(tileGrid, "mt-1")}>
-              {tileShapes().map((setup, tile) =>
-                setup ? (
-                  <div
-                    key={tile}
-                    className={cn("rounded-lg border bg-card", tileBox)}
-                  >
-                    <div className="flex h-4 items-center">
-                      <Skeleton className="h-3 w-24" />
-                    </div>
-                    <div className="flex h-4 items-center">
-                      <Skeleton className="h-3 w-8" />
-                    </div>
-                    <div className="col-span-full flex h-4 items-center gap-1.5">
-                      <Skeleton className="size-1.5" />
-                      <Skeleton className="h-3 w-20" />
-                    </div>
-                    <Skeleton className="col-span-full h-5 w-29.5" />
-                  </div>
-                ) : (
-                  <div
-                    key={tile}
-                    className={cn("rounded-lg border", tileBox, setupTileRows)}
-                  >
-                    <div className="col-span-full flex items-center">
-                      <Skeleton className="h-3 w-24" />
-                    </div>
-                    <div className="col-span-full grid content-center gap-1.5">
-                      <Skeleton className="h-3 w-full" />
-                      <Skeleton className="h-3 w-2/3" />
-                    </div>
-                    <div className="col-span-full flex items-end">
-                      <Skeleton className="h-6 w-16" />
-                    </div>
-                  </div>
-                ),
-              )}
-            </div>
-          </section>
-          <section className="min-w-0">
-            <SectionLabel className={overviewLabel}>Today</SectionLabel>
-            <div className={cn(statList, overviewLabel)}>
-              {["w-6", "w-12", "w-4", "w-16"].map((width) => (
-                <div key={width}>
-                  <div className="flex h-4 items-center">
-                    <Skeleton className="h-3 w-14" />
-                  </div>
-                  <div className={cn("mt-0.5 flex h-6 items-center", width)}>
-                    <Skeleton className="h-4 w-full" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/**
- * A skeleton with the box of a text: its width, its line and its baseline.
- * The text holds the place and does not show. The bar lies over it.
- */
-function Ghost({
-  children,
-  className,
-  bar = "h-3",
-}: {
-  children: string
-  className?: string
-  /** The height of the bar. */
-  bar?: string
-}) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "relative whitespace-nowrap select-none",
-        className,
-        "text-transparent",
-      )}
-    >
-      {children}
-      <Skeleton
-        className={cn("absolute inset-x-0 top-1/2 -translate-y-1/2", bar)}
-      />
-    </span>
   )
 }
 
@@ -458,187 +280,6 @@ export function ScheduleSkeleton() {
   )
 }
 
-const HERO = [
-  {
-    title: "CPU",
-    meta: "12 CPUs",
-    value: "0.00",
-    unit: "load, 1m",
-    note: heroNote.cpu("0.00", "0.00", "0.00"),
-  },
-  {
-    title: "Memory",
-    meta: "16 GiB in all",
-    value: "0.0 GiB",
-    unit: "free",
-    note: heroNote.memory("0.0 GiB", "000 MiB"),
-  },
-  {
-    title: "Live runs",
-    meta: "limit 4",
-    value: "0 of 4",
-    unit: "run now",
-    note: heroNote.runs("0"),
-  },
-]
-
-const SMALL = [
-  { title: "Disk", meta: "", value: "00 GiB", unit: "free, 00%" },
-  { title: "Postgres", meta: "v00", value: "000 MiB", unit: "" },
-  { title: "Job queue", meta: "", value: "0", unit: "jobs wait" },
-  { title: "Uptime", meta: "", value: "00d 00h", unit: "v0.0.0" },
-]
-
-// The normal outcomes of a message, each with a count.
-const RELAY_LEGEND = ["0 started", "0 repeat", "00 ignored"]
-
-/**
- * The Machine screen while the host answers: eight cards with their titles,
- * and the Sandboxes card as a ninth when it shows. Each value is a bar with
- * the box of a usual value, and each note wraps as its sentence will, so the
- * cards have their final size. The Relay card has the box of a relay that is
- * on and has no problem.
- */
-export function MachineSkeleton() {
-  // The Sandboxes card shows when an agent has a workspace. The agents are
-  // in before this screen in most cases, so the card holds its place.
-  const { data: agents } = useAgents()
-  const sandboxes = agents?.some(
-    (agent) => agent.kind === "agent" && agent.workspace !== null,
-  )
-  return (
-    <div
-      data-screen="machine"
-      aria-busy
-      className="flex h-full min-h-0 flex-col"
-    >
-      <PageHeader title="Machine" sub={<Ghost>updated 0s ago</Ghost>} />
-      <div className={cn(machinePane, "overflow-hidden")}>
-        <div className={heroGrid}>
-          {HERO.map((card) => (
-            <section
-              key={card.title}
-              data-slot="machine-card"
-              className={machineCard.hero}
-            >
-              <div className={machineCard.head}>
-                <h4 className={machineCard.title}>{card.title}</h4>
-                <Ghost className={machineCard.meta}>{card.meta}</Ghost>
-              </div>
-              <div className={machineCard.heroValue}>
-                <Ghost
-                  bar="h-8 rounded-md"
-                  className="text-4xl leading-10 font-medium tracking-tight num"
-                >
-                  {card.value}
-                </Ghost>
-                <span className="text-[0.8125rem] whitespace-nowrap text-muted-foreground">
-                  {card.unit}
-                </span>
-              </div>
-              <Skeleton className={cn(machineCard.heroChart, "rounded-md")} />
-              <div aria-hidden className={machineCard.heroNote}>
-                <Skeleton className="inline box-decoration-clone text-transparent select-none">
-                  {card.note}
-                </Skeleton>
-              </div>
-            </section>
-          ))}
-        </div>
-        <div className={smallGrid}>
-          {SMALL.map((card) => (
-            <section
-              key={card.title}
-              data-slot="machine-card"
-              className={machineCard.small}
-            >
-              <div className={machineCard.head}>
-                <h4 className={machineCard.title}>{card.title}</h4>
-                {card.meta && (
-                  <Ghost className={machineCard.meta}>{card.meta}</Ghost>
-                )}
-              </div>
-              <div className={machineCard.smallValue}>
-                <Ghost bar="h-4" className="text-lg leading-6 font-medium num">
-                  {card.value}
-                </Ghost>
-                {card.unit && (
-                  <Ghost className="text-xs num">{card.unit}</Ghost>
-                )}
-                <Skeleton className={machineCard.smallChart} />
-              </div>
-            </section>
-          ))}
-          {sandboxes && (
-            <section data-slot="machine-card" className={sandboxesCard.card}>
-              <div className={machineCard.head}>
-                <h4 className={machineCard.title}>Sandboxes</h4>
-                <Ghost className={machineCard.meta}>0 GiB of memory each</Ghost>
-              </div>
-              <div className={sandboxesCard.halves}>
-                {[
-                  { value: "0", unit: "of 0 running" },
-                  { value: "0.0 GiB", unit: "of 00 GiB disk" },
-                ].map((half, index) => (
-                  <div
-                    key={half.unit}
-                    className={index === 1 ? sandboxesCard.second : undefined}
-                  >
-                    <div className={machineCard.smallValue}>
-                      <Ghost
-                        bar="h-4"
-                        className="text-lg leading-6 font-medium num"
-                      >
-                        {half.value}
-                      </Ghost>
-                      <Ghost className="text-xs num">{half.unit}</Ghost>
-                      <Skeleton
-                        className={cn(
-                          sandboxesCard.meter,
-                          "h-1.5 rounded-full",
-                        )}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-          <section data-slot="machine-card" className={relayCard.card}>
-            <div className={machineCard.head}>
-              <h4 className={machineCard.title}>Relay</h4>
-              <div className={relayCard.flags}>
-                <Skeleton className="h-5 w-24 rounded-4xl" />
-              </div>
-            </div>
-            <div className={relayCard.value}>
-              <Ghost bar="h-4" className="text-lg leading-6 font-medium num">
-                00s ago
-              </Ghost>
-              <span className="text-xs whitespace-nowrap text-muted-foreground">
-                {relayText.unit}
-              </span>
-            </div>
-            <Skeleton className={relayCard.bar} />
-            <div className={relayCard.legend}>
-              {RELAY_LEGEND.map((item) => (
-                <span key={item} className="whitespace-nowrap">
-                  <i className={relayCard.mark} />
-                  <Ghost>{item}</Ghost>
-                </span>
-              ))}
-              <span className="whitespace-nowrap">{relayText.window}</span>
-            </div>
-            <div className={relayCard.note}>
-              <Ghost>No error since the service started.</Ghost>
-            </div>
-          </section>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 /**
  * One run in the transcript while it loads: the message, then the reply.
  * The run page shows it for its own run, and the transcript for an earlier
@@ -687,51 +328,6 @@ export function RunSkeleton() {
       </div>
       <div className="shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5">
         <Skeleton className="mx-auto h-[6.125rem] w-full max-w-3xl rounded-2xl" />
-      </div>
-    </div>
-  )
-}
-
-function UsageCardSkeleton() {
-  return (
-    <div className="rounded-xl border bg-card p-4">
-      <div className="flex items-baseline justify-between">
-        <Skeleton className="h-3.5 w-32" />
-        <Skeleton className="h-3 w-24" />
-      </div>
-      <div className="mt-3 flex items-baseline gap-2">
-        <Skeleton className="h-8 w-20" />
-        <Skeleton className="h-3.5 w-32" />
-      </div>
-      <Skeleton className="mt-3 h-2 w-full rounded-full" />
-      <div className="mt-3 border-t pt-3">
-        <Skeleton className="h-3 w-3/4" />
-      </div>
-    </div>
-  )
-}
-
-export function UsageSkeleton() {
-  return (
-    <div data-screen="usage" aria-busy className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Usage" sub={<Skeleton className="h-3.5 w-56" />} />
-      <div className="@container/usage min-h-0 flex-1 overflow-hidden px-6 pt-5 pb-8">
-        <div className="grid items-start gap-3 @2xl/usage:grid-cols-2">
-          <UsageCardSkeleton />
-          <UsageCardSkeleton />
-        </div>
-        <Skeleton className="mt-3 h-3 w-96 max-w-full" />
-        <SectionLabel className="mt-7">Budget for each agent</SectionLabel>
-        <div className="mt-2 overflow-hidden rounded-xl border">
-          <div className="border-b bg-subtle px-3.5 py-1.5 text-xs">&nbsp;</div>
-          <div className="divide-y">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="px-3.5 py-2.5">
-                <TwoLines top="w-48" bottom="w-full" />
-              </div>
-            ))}
-          </div>
-        </div>
       </div>
     </div>
   )

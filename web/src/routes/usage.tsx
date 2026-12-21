@@ -1,236 +1,291 @@
-import { useNavigate } from "@tanstack/react-router"
+// The Usage screen of the Workspace (desktop shell spec 5.13): a meter for
+// the 5-hour window and the week of the plan, one for the API credits, and
+// the spend of each agent against its budget. It reads the host API
+// (`/api/usage`), so the shell shows "Pair a hub to see this." in its place.
+// Runs per day has no source yet (a gap), so the screen leaves it out.
+import { Link } from "@tanstack/react-router"
 
 import { useSuspenseUsage } from "@/api/queries"
-import { resetLabel, ringOf, wholePercent } from "@/api/usage-view"
+import { resetLabel, wholePercent } from "@/api/usage-view"
 import { AT_BUDGET, formatCost } from "@/api/view"
 import { Meter } from "@/components/chat/meter"
-import { Mono, PageHeader, SectionLabel, rowFocus } from "@/components/page"
+import { PageHeader, SectionLabel } from "@/components/page"
+import { Skeleton } from "@/components/ui/skeleton"
+import { WorkspaceColumn } from "@/components/workspace/parts"
 import { cn } from "@/lib/utils"
 
-import type { ApiAgentBudget, UsageResponse } from "@platform/http/api-types"
+import type {
+  ApiAgentBudget,
+  ApiPlanWindow,
+  UsageResponse,
+} from "@platform/http/api-types"
+import type * as React from "react"
 
-const windowNames: Record<string, string> = {
-  seven_day: "7-day",
-  five_hour: "5-hour",
+/** The parts of a meter card. The skeleton uses them too. */
+export const meterBox = {
+  grid: "grid gap-3 sm:grid-cols-3",
+  card: "flex flex-col rounded-xl border bg-card px-3.5 pt-3 pb-3.5",
+  title: "text-xs leading-4 text-muted-foreground",
+  value: "mt-1.5 text-2xl leading-8 font-medium tracking-tight num",
+  meter: "mt-2 h-1.5",
+  note: "mt-2.5 truncate text-xs leading-4 text-muted-foreground num",
 }
 
-const budgetGrid =
-  "grid grid-cols-[minmax(0,0.9fr)_5.5rem_minmax(0,1.4fr)_minmax(0,1.3fr)] gap-x-4"
+/** The columns of a row of spend: the agent, the bar, the cost, the budget. */
+export const spendGrid =
+  "grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_4.5rem] items-center gap-x-4 sm:grid-cols-[minmax(0,9rem)_minmax(0,1fr)_4.5rem_8.5rem]"
 
-function monthDays(usage: UsageResponse, now: Date) {
-  const start = new Date(usage.api.periodStart)
-  const end = new Date(usage.api.periodEnd)
-  const total = Math.round((end.getTime() - start.getTime()) / 86_400_000)
-  const day = Math.min(
-    total,
-    Math.max(1, Math.floor((now.getTime() - start.getTime()) / 86_400_000) + 1),
-  )
-  return {
-    day,
-    total,
-    month: new Intl.DateTimeFormat("en-GB", {
-      month: "long",
-      timeZone: "UTC",
-    }).format(start),
+const hourFormat = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+})
+
+/** "Resets 14:10" today, else "Resets Mon 09:00". */
+function resetWords(iso: string, now: Date): string {
+  const at = new Date(iso)
+  return at.toDateString() === now.toDateString()
+    ? `Resets ${hourFormat.format(at)}`
+    : `Resets ${resetLabel(iso)}`
+}
+
+function windowOf(
+  usage: UsageResponse,
+  name: ApiPlanWindow["name"],
+): ApiPlanWindow | null {
+  const window = usage.plan.windows.find((w) => w.name === name)
+  if (window === undefined || window.expired || window.utilization === null) {
+    return null
   }
+  return window
 }
 
-function PlanCard({ usage }: { usage: UsageResponse }) {
-  const { agentShare } = usage.plan
-  const capped = agentShare.capUsd !== null && agentShare.capUsd > 0
-  const ring = ringOf(usage)
-  const agentPercent = ring.source === "agents" ? (ring.percent ?? 0) : 0
+function PlanMeter({
+  usage,
+  name,
+  title,
+}: {
+  usage: UsageResponse
+  name: ApiPlanWindow["name"]
+  title: string
+}) {
+  const window = windowOf(usage, name)
+  const percent = window === null ? null : (window.utilization ?? 0) * 100
   return (
-    <section data-panel="plan-window" className="rounded-xl border bg-card p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-        <h4 className="text-[0.8125rem] font-medium">Plan window, 7 days</h4>
-        <span className="text-xs text-muted-foreground num">
-          {agentShare.periodFollowsPlan
-            ? `resets ${resetLabel(agentShare.periodEnd)}`
-            : "the last 7 days"}
-        </span>
-      </div>
-      <div className="mt-3 flex items-baseline gap-2">
-        {capped ? (
-          <>
-            <span
-              data-value="agent-percent"
-              className="text-3xl font-medium tracking-tight num"
-            >
-              {agentPercent}%
-            </span>
-            <span className="text-[0.8125rem] text-muted-foreground">
-              of the agent cap, estimate
-            </span>
-          </>
-        ) : (
-          <>
-            <span className="text-3xl font-medium tracking-tight num">
-              {formatCost(agentShare.spentUsd)}
-            </span>
-            <span className="text-[0.8125rem] text-muted-foreground">
-              spent by agents
-            </span>
-          </>
+    <section data-panel={`plan-${name}`} className={meterBox.card}>
+      <h4 className={meterBox.title}>{title}</h4>
+      <span
+        className={cn(
+          meterBox.value,
+          percent === null && "text-muted-foreground",
         )}
-      </div>
-      {capped && (
-        <Meter
-          value={agentPercent}
-          label="Agents on the plan"
-          className="mt-3 h-2"
-        />
-      )}
-      <p className="mt-3 border-t pt-3 text-xs leading-5 text-muted-foreground num">
-        {capped
-          ? `${formatCost(agentShare.spentUsd)} of the ${formatCost(agentShare.capUsd ?? 0)} cap, at API prices. The cost is an estimate.`
-          : "No agent share cap is set. Set AGENT_PLAN_USD_PER_WEEK."}
+      >
+        {percent === null ? "—" : `${Math.round(percent)}%`}
+      </span>
+      <Meter value={percent ?? 0} label={title} className={meterBox.meter} />
+      <p className={meterBox.note}>
+        {window === null
+          ? "No sample of the account yet."
+          : window.resetsAt === null
+            ? "No reset time yet."
+            : // oxlint-disable-next-line react/purity -- the note names the day of this render
+              resetWords(window.resetsAt, new Date())}
       </p>
     </section>
   )
 }
 
-function ApiCard({ usage }: { usage: UsageResponse }) {
+function ApiMeter({ usage }: { usage: UsageResponse }) {
   const { api } = usage
-  // oxlint-disable-next-line react/purity -- the card shows the day of this render
-  const { day, total, month } = monthDays(usage, new Date())
   const percent =
     api.monthlyCreditUsd > 0 ? (api.spentUsd / api.monthlyCreditUsd) * 100 : 0
+  const month = new Intl.DateTimeFormat("en-GB", {
+    month: "long",
+    timeZone: "UTC",
+  }).format(new Date(api.periodStart))
   return (
-    <section data-panel="api-credits" className="rounded-xl border bg-card p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-        <h4 className="text-[0.8125rem] font-medium">API credits, {month}</h4>
-        <span className="text-xs text-muted-foreground num">
-          {day} of {total} days
-        </span>
-      </div>
-      <div className="mt-3 flex items-baseline gap-2">
-        <span className="text-3xl font-medium tracking-tight num">
-          {formatCost(api.spentUsd)}
-        </span>
-        <span className="text-[0.8125rem] text-muted-foreground num">
-          of {formatCost(api.monthlyCreditUsd)}
-        </span>
-      </div>
-      <Meter
-        value={percent}
-        label="API credits this month"
-        className="mt-3 h-2"
-      />
-      <p className="mt-3 border-t pt-3 text-xs leading-5 text-muted-foreground num">
-        New API runs hold at {formatCost(api.monthlyCreditUsd)} for the month.
+    <section data-panel="api-credits" className={meterBox.card}>
+      <h4 className={meterBox.title}>API · {month}</h4>
+      <span className={meterBox.value}>{Math.round(percent)}%</span>
+      <Meter value={percent} label="API credits" className={meterBox.meter} />
+      <p className={meterBox.note}>
+        {formatCost(api.spentUsd)} of {formatCost(api.monthlyCreditUsd)} in API
+        credits
       </p>
     </section>
   )
 }
 
-/** One line of the safety stop, with only the windows that have a current sample. */
+/** One line of the safety stop of the plan. */
 function SafetyLine({ usage }: { usage: UsageResponse }) {
-  const windows = usage.plan.windows.filter(
-    (w) => !w.expired && w.utilization !== null,
-  )
   return (
     <p
       data-panel="safety-stop"
-      className="mt-3 text-xs leading-5 text-muted-foreground num"
+      className="mt-2.5 text-xs leading-5 text-muted-foreground num"
     >
-      Safety stop: no agent run starts when the whole account is at{" "}
-      {wholePercent(usage.plan.ceiling)} of a window.{" "}
-      {windows.length === 0
-        ? "No sample of the account yet."
-        : `The account is at ${windows
-            .map(
-              (w) =>
-                `${wholePercent(w.utilization ?? 0)} of the ${windowNames[w.name] ?? w.name.replaceAll("_", "-")} window`,
-            )
-            .join(" and ")}.`}
+      No agent run starts when the whole account is at{" "}
+      {wholePercent(usage.plan.ceiling)} of a window. The costs are estimates.
     </p>
   )
 }
 
-function budgetLine(b: ApiAgentBudget) {
-  return `${formatCost(b.limitUsd)} each ${b.period}`
+function SpendRow({ budget, top }: { budget: ApiAgentBudget; top: number }) {
+  const share = top > 0 ? (budget.spentUsd / top) * 100 : 0
+  const over = budget.limitUsd > 0 && budget.spentUsd >= budget.limitUsd
+  return (
+    <Link
+      to="/agents/$agentId"
+      params={{ agentId: budget.agentId }}
+      data-budget={budget.agentId}
+      title={`${formatCost(budget.spentUsd)} of ${formatCost(budget.limitUsd)} each ${budget.period}. ${AT_BUDGET[budget.atBudget]}`}
+      className={cn(
+        spendGrid,
+        "h-8 rounded-md px-2 outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50",
+      )}
+    >
+      <span className="truncate text-ui">{budget.agentId}</span>
+      <span
+        aria-hidden
+        className="relative h-1.5 overflow-hidden rounded-full bg-fg7"
+      >
+        <span
+          className={cn(
+            "absolute inset-y-0 left-0 w-(--share) rounded-full",
+            over ? "bg-attn" : "bg-muted-foreground",
+          )}
+          style={
+            { "--share": `${Math.min(100, share)}%` } as React.CSSProperties
+          }
+        />
+      </span>
+      <span className={cn("text-right text-ui num", over && "text-attn")}>
+        {formatCost(budget.spentUsd)}
+      </span>
+      <span className="hidden truncate text-right text-xs text-muted-foreground num sm:block">
+        of {formatCost(budget.limitUsd)} a {budget.period}
+      </span>
+    </Link>
+  )
 }
 
+/** The spend of each agent of one pool, the largest first. */
+function SpendGroup({
+  title,
+  note,
+  budgets,
+}: {
+  title: string
+  note: string
+  budgets: ApiAgentBudget[]
+}) {
+  if (budgets.length === 0) return null
+  const sorted = budgets.toSorted((a, b) => b.spentUsd - a.spentUsd)
+  // The bars share one scale: the largest spend, or the largest budget.
+  const top = Math.max(
+    ...sorted.map((budget) => Math.max(budget.spentUsd, budget.limitUsd)),
+  )
+  return (
+    <section data-panel="spend" className="min-w-0">
+      <div className="flex h-7 items-center justify-between px-2">
+        <SectionLabel>{title}</SectionLabel>
+        <span className="text-xs text-muted-foreground">{note}</span>
+      </div>
+      <div className="flex flex-col">
+        {sorted.map((budget) => (
+          <SpendRow key={budget.agentId} budget={budget} top={top} />
+        ))}
+      </div>
+    </section>
+  )
+}
+
+// "Week of Dec 14", as the owner's mock writes it.
+const weekFormat = new Intl.DateTimeFormat("en-US", {
+  day: "numeric",
+  month: "short",
+})
+
 export function UsageScreen() {
-  const navigate = useNavigate()
   const { data: usage } = useSuspenseUsage()
-  const { agentShare } = usage.plan
-  const capped = agentShare.capUsd !== null
+  const plan = usage.budgets.filter((budget) => budget.pool === "plan")
+  const api = usage.budgets.filter((budget) => budget.pool === "api")
   return (
     <div data-screen="usage" className="flex h-full min-h-0 flex-col">
-      <PageHeader
-        title="Usage"
-        sub={`Agents ${formatCost(agentShare.spentUsd)}${capped ? ` of ${formatCost(agentShare.capUsd ?? 0)}` : ""} · API ${formatCost(usage.api.spentUsd)} of ${formatCost(usage.api.monthlyCreditUsd)}`}
-      />
-      <div className="@container/usage min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
-        <div className="grid items-start gap-3 @2xl/usage:grid-cols-2">
-          <PlanCard usage={usage} />
-          <ApiCard usage={usage} />
+      <PageHeader title="Usage">
+        <span className="text-ui text-muted-foreground num">
+          Week of{" "}
+          {weekFormat.format(new Date(usage.plan.agentShare.periodStart))}
+        </span>
+      </PageHeader>
+      <WorkspaceColumn>
+        <div className={meterBox.grid}>
+          <PlanMeter
+            usage={usage}
+            name="five_hour"
+            title="Plan · 5-hour window"
+          />
+          <PlanMeter usage={usage} name="seven_day" title="Plan · this week" />
+          <ApiMeter usage={usage} />
         </div>
         <SafetyLine usage={usage} />
-
-        <SectionLabel className="mt-7">Budget for each agent</SectionLabel>
-        <div className="mt-2 overflow-hidden rounded-xl border">
-          <div
-            className={cn(
-              budgetGrid,
-              "border-b bg-subtle px-3.5 py-1.5 text-xs font-medium text-muted-foreground",
-            )}
-          >
-            <span>Agent</span>
-            <span>Pays with</span>
-            <span>Used of budget</span>
-            <span className="hidden @2xl/usage:block">At the budget</span>
-          </div>
-          <div className="divide-y">
-            {usage.budgets.map((b) => (
-              <button
-                key={b.agentId}
-                type="button"
-                data-budget={b.agentId}
-                onClick={() =>
-                  void navigate({
-                    to: "/agents/$agentId",
-                    params: { agentId: b.agentId },
-                  })
-                }
-                className={cn(
-                  budgetGrid,
-                  "w-full items-center px-3.5 py-2.5 text-left text-[0.8125rem] leading-5",
-                  rowFocus,
-                )}
-              >
-                <Mono>{b.agentId}</Mono>
-                <span className="text-muted-foreground">
-                  {b.pool === "plan" ? "Plan limits" : "API credits"}
-                </span>
-                <span className="min-w-0">
-                  <span className="flex flex-wrap justify-between gap-x-2 text-xs num">
-                    <span className="text-foreground">
-                      {formatCost(b.spentUsd)}
-                    </span>
-                    <span className="text-muted-foreground">
-                      of {budgetLine(b)}
-                    </span>
-                  </span>
-                  <Meter
-                    label={`Budget of ${b.agentId}`}
-                    value={b.limitUsd > 0 ? (b.spentUsd / b.limitUsd) * 100 : 0}
-                    className="mt-1"
-                  />
-                </span>
-                <span className="hidden text-xs leading-[1.125rem] text-muted-foreground @2xl/usage:block">
-                  {AT_BUDGET[b.atBudget]}
-                </span>
-              </button>
-            ))}
-          </div>
+        <div className="mt-6 flex flex-col gap-5">
+          <SpendGroup
+            title="Plan spend by agent"
+            note="this week"
+            budgets={plan}
+          />
+          <SpendGroup
+            title="API spend by agent"
+            note="this month"
+            budgets={api}
+          />
         </div>
-        <p className="mt-3 text-xs leading-5 text-muted-foreground">
-          Budgets are set in each agent file. The costs are estimates.
-        </p>
-      </div>
+      </WorkspaceColumn>
+    </div>
+  )
+}
+
+/** The Usage screen while the host answers: the meters and the rows at size. */
+export function UsageSkeleton() {
+  return (
+    <div data-screen="usage" aria-busy className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Usage">
+        <Skeleton className="h-3.5 w-24" />
+      </PageHeader>
+      <WorkspaceColumn>
+        <div className={meterBox.grid}>
+          {[0, 1, 2].map((card) => (
+            <div key={card} className={meterBox.card}>
+              <span className="flex h-4 items-center">
+                <Skeleton className="h-3 w-28" />
+              </span>
+              <span className="mt-1.5 flex h-8 items-center">
+                <Skeleton className="h-6 w-14" />
+              </span>
+              <Skeleton className={meterBox.meter} />
+              <span className="mt-2.5 flex h-4 items-center">
+                <Skeleton className="h-3 w-24" />
+              </span>
+            </div>
+          ))}
+        </div>
+        <div className="mt-2.5 flex h-5 items-center">
+          <Skeleton className="h-3 w-96 max-w-full" />
+        </div>
+        <div className="mt-6">
+          <div className="flex h-7 items-center px-2">
+            <Skeleton className="h-3 w-32" />
+          </div>
+          {[0, 1, 2, 3].map((row) => (
+            <div key={row} className={cn(spendGrid, "h-8 px-2")}>
+              <Skeleton className="h-3.5 w-20" />
+              <Skeleton className="h-1.5" />
+              <Skeleton className="h-3.5 w-12 justify-self-end" />
+              <Skeleton className="hidden h-3 w-20 justify-self-end sm:block" />
+            </div>
+          ))}
+        </div>
+      </WorkspaceColumn>
     </div>
   )
 }
