@@ -1,14 +1,17 @@
 // The key table of the app (desktop shell spec 5.16): one row per key. The
 // shell binds the keys from it, and the menus, the key list (⌘/) and the
 // palette read it. A later task adds its own rows here; it does not bind a
-// key anywhere else.
+// key anywhere else. The main process cannot import this file, so the shell
+// sends it the menu keys (`menuKeys`, through `setMenuKeys`).
+
+import type { MenuCommand, MenuKeys } from "../../../desktop/contract"
 
 const isMac =
   typeof navigator !== "undefined" &&
   /mac|iphone|ipad/i.test(navigator.platform)
 
-/** Where a key works. */
-export type KeyScope = "anywhere" | "thread" | "full-list" | "palette"
+/** Where a key works. The key list groups the rows by it. */
+export type KeyPlace = "anywhere" | "thread" | "full-list" | "palette"
 
 /**
  * A key: `mod` is ⌘ on a Mac and Ctrl elsewhere. A key with no modifier is
@@ -26,9 +29,15 @@ export type KeyChord = {
 export type KeyRow = {
   id: string
   chord: KeyChord
+  /** More keys that do the same, such as j for ↓ in the full list. */
+  also?: readonly KeyChord[]
   /** What the key does, as the key list and a menu name it. */
   action: string
-  scope: KeyScope
+  places: readonly KeyPlace[]
+  /** The command of the menu item of the main process with this key. */
+  menu?: MenuCommand
+  /** Only the browser app binds it: the shell has a menu key in its place. */
+  browserOnly?: boolean
 }
 
 /** The rows, in the order of the key list. */
@@ -37,13 +46,14 @@ export const keyTable = [
     id: "palette",
     chord: { key: "k", mod: true },
     action: "Open the palette",
-    scope: "anywhere",
+    places: ["anywhere"],
   },
   {
     id: "new-thread",
     chord: { key: "n", mod: true },
     action: "New thread",
-    scope: "anywhere",
+    places: ["anywhere"],
+    menu: "new-thread",
   },
   // A browser keeps ⌘N for a new window, so the browser app keeps the N of
   // the app shape spec too. The shell binds ⌘N only.
@@ -51,54 +61,116 @@ export const keyTable = [
     id: "new-thread-key",
     chord: { key: "n" },
     action: "New thread",
-    scope: "anywhere",
+    places: ["anywhere"],
+    browserOnly: true,
   },
   {
     id: "settings",
     chord: { key: ",", mod: true },
     action: "Open Settings",
-    scope: "anywhere",
+    places: ["anywhere"],
+    menu: "settings",
   },
   {
     id: "sidebar",
     chord: { key: "b", mod: true },
     action: "Hide or show the sidebar",
-    scope: "anywhere",
+    places: ["anywhere"],
+    menu: "sidebar",
   },
-  // The full list (desktop shell issue 06). Its keys inside the list (↑ ↓,
-  // j k, Enter, Esc) live in `components/full-list.tsx` until the keys task
-  // (issue 11) takes them into this table.
   {
     id: "full-list",
     chord: { key: "l", mod: true, shift: true },
     action: "Show or hide the full list",
-    scope: "anywhere",
+    places: ["anywhere"],
+    menu: "full-list",
+  },
+  {
+    id: "next-thread",
+    chord: { key: "]", mod: true, shift: true },
+    action: "Next thread in the list",
+    places: ["anywhere"],
+    menu: "next-thread",
+  },
+  {
+    id: "previous-thread",
+    chord: { key: "[", mod: true, shift: true },
+    action: "Previous thread in the list",
+    places: ["anywhere"],
+    menu: "previous-thread",
+  },
+  {
+    id: "needs-you",
+    chord: { key: "a", mod: true, alt: true },
+    action: "Show the “Needs you” filter",
+    places: ["anywhere"],
+    menu: "needs-you",
+  },
+  {
+    id: "key-list",
+    chord: { key: "/", mod: true },
+    action: "Show the list of keys",
+    places: ["anywhere"],
+    menu: "key-list",
+  },
+  {
+    id: "escape",
+    chord: { key: "escape" },
+    action: "Close the top layer",
+    places: ["anywhere"],
+  },
+  // The full list (desktop shell issue 06): `useFullListKeys` binds them.
+  {
+    id: "snooze",
+    chord: { key: "s" },
+    action: "Snooze until tomorrow",
+    places: ["thread", "full-list"],
+  },
+  {
+    id: "list-up",
+    chord: { key: "arrowup" },
+    also: [{ key: "k" }],
+    action: "Move the mark up",
+    places: ["full-list"],
+  },
+  {
+    id: "list-down",
+    chord: { key: "arrowdown" },
+    also: [{ key: "j" }],
+    action: "Move the mark down",
+    places: ["full-list"],
+  },
+  {
+    id: "list-open",
+    chord: { key: "enter" },
+    action: "Open the marked row",
+    places: ["full-list"],
   },
   // The palette (issue 08). Base UI moves the mark and opens the item: these
-  // rows name the keys for the key list and the menus.
+  // rows name the keys for the key list.
   {
     id: "palette-up",
     chord: { key: "arrowup" },
     action: "Move the mark up",
-    scope: "palette",
+    places: ["palette"],
   },
   {
     id: "palette-down",
     chord: { key: "arrowdown" },
     action: "Move the mark down",
-    scope: "palette",
+    places: ["palette"],
   },
   {
     id: "palette-open",
     chord: { key: "enter" },
     action: "Open the marked row",
-    scope: "palette",
+    places: ["palette"],
   },
   {
     id: "palette-close",
     chord: { key: "escape" },
     action: "Close the palette",
-    scope: "palette",
+    places: ["palette"],
   },
 ] as const satisfies readonly KeyRow[]
 
@@ -115,6 +187,7 @@ const NAMES: Record<string, string> = {
   ",": ",",
   "[": "[",
   "]": "]",
+  "/": "/",
   arrowup: "↑",
   arrowdown: "↓",
   enter: "↵",
@@ -150,11 +223,34 @@ export function keyAria(chord: KeyChord): string {
 }
 
 /**
+ * The physical key of a chord key. With ⌥ or ⇧ held, `event.key` is
+ * another letter (⌥A gives "å" on a Mac, ⇧] gives "}"), so a chord with
+ * them matches the physical key too.
+ */
+const CODES: Record<string, string> = {
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+}
+
+function codeOf(key: string): string | null {
+  if (/^[a-z]$/.test(key)) return `Key${key.toUpperCase()}`
+  if (/^[0-9]$/.test(key)) return `Digit${key}`
+  return CODES[key] ?? null
+}
+
+/**
  * True when a key press is the chord. A chord with a modifier works from a
  * text field too. A one-key chord needs the caller to check `shortcutKey`.
  */
 export function matchesChord(event: KeyboardEvent, chord: KeyChord): boolean {
-  if (event.key.toLowerCase() !== chord.key) return false
+  const changed = chord.alt === true || chord.shift === true
+  const same =
+    event.key.toLowerCase() === chord.key ||
+    (changed && event.code === codeOf(chord.key))
+  if (!same) return false
   const mod = isMac
     ? event.metaKey && !event.ctrlKey
     : event.ctrlKey && !event.metaKey
@@ -164,4 +260,53 @@ export function matchesChord(event: KeyboardEvent, chord: KeyChord): boolean {
     event.shiftKey === (chord.shift === true) &&
     event.altKey === (chord.alt === true)
   )
+}
+
+/** True when a key press is the key of a row, or one of its other keys. */
+export function matchesKey(event: KeyboardEvent, id: KeyId): boolean {
+  const row = keyRow(id)
+  return [row.chord, ...(row.also ?? [])].some((chord) =>
+    matchesChord(event, chord),
+  )
+}
+
+/** True when a one-key key (from `shortcutKey`) is a key of the row. */
+export function isKey(key: string | null, id: KeyId): boolean {
+  if (key === null) return false
+  const row = keyRow(id)
+  return [row.chord, ...(row.also ?? [])].some(
+    (chord) =>
+      chord.key === key &&
+      chord.mod !== true &&
+      chord.alt !== true &&
+      chord.shift !== true,
+  )
+}
+
+const ACCELERATOR_NAMES: Record<string, string> = {
+  arrowup: "Up",
+  arrowdown: "Down",
+  enter: "Enter",
+  escape: "Escape",
+}
+
+/** The chord as an Electron accelerator: "CmdOrCtrl+Shift+L". */
+export function accelerator(chord: KeyChord): string {
+  return [
+    chord.mod === true ? "CmdOrCtrl" : null,
+    chord.alt === true ? "Alt" : null,
+    chord.shift === true ? "Shift" : null,
+    ACCELERATOR_NAMES[chord.key] ?? chord.key.toUpperCase(),
+  ]
+    .filter((part) => part !== null)
+    .join("+")
+}
+
+/** The key of each menu command, for the menus of the main process. */
+export function menuKeys(): MenuKeys {
+  const keys: MenuKeys = {}
+  for (const row of keyTable as readonly KeyRow[]) {
+    if (row.menu !== undefined) keys[row.menu] = accelerator(row.chord)
+  }
+  return keys
 }
