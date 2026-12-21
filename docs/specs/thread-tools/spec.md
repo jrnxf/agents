@@ -270,7 +270,7 @@ A message that an agent or the runner sends must never read as the owner's words
 
 ### 5.9 Pull requests
 
-**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status`. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence. With no `gh` in the `PATH`, `GET /v1/info` carries `github: "missing"`, and the panel says to install the GitHub CLI.
+**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status --hostname github.com --active` and reads only the exit code. Its output never goes to a log. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence. With no `gh` in the `PATH`, `GET /v1/info` carries `github: "missing"`, and the panel says to install the GitHub CLI.
 
 **Link.** A thread has a pull request in three cases:
 
@@ -291,7 +291,7 @@ Each link writes an entry `pr.link` to the log of the thread: `{ repository, num
 
 The watch finds a new branch link (case 3 of the link) at the same pace: 30s while the thread has a live turn or a window shows it, else 5m.
 
-Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL limit of the owner's `gh` sign-in is 5,000 points an hour (`gh api rate_limit` on 2026-12-21). The point cost of this query is not measured yet. The issue of the watch measures it and sets the pace from it.
+Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL limit of the owner's `gh` sign-in is 5,000 points an hour (`gh api rate_limit` on 2026-12-21). The read query costs 1 point, and the find of a branch link costs 1 point (`rateLimit { cost }` on a private scratch repository, 2026-12-21). A read took 0.6s to 0.9s. So ten pull requests at 30s cost 1,200 points an hour, under a quarter of the limit (1,250), and the pace stays.
 
 The watch keeps the result in the `pull_requests` table and puts it on the summary of the thread as `pullRequests`, in the shape of `PullRequestView` (section 5.11). The summary goes out on `GET /v1/threads/events`, as each change does.
 
@@ -399,7 +399,7 @@ These do not change a wire, a stored format or a tool name. Each one can change 
 1. **The limits: depth 1, 6 running children, 20 open children.** Codex defaults to depth 1 and 6 threads. T3 Code tells a child to start no subagents. Claude Code allows 3 layers and 20 at once, but its subagents share one session and one context. A child thread is a full session with its own cost, so this spec takes the narrower limits of Codex. A constant can grow later.
 2. **The children run on when the parent's turn stops.** A child is a thread of its own (rule 4). Claude Code background sessions and T3 Code delegate threads go on after their parent stops. A delete of the parent cancels the turns of its children, so no child works for a thread that is gone.
 3. **A child works in the place of its parent.** Claude Code and Codex subagents share the folder of the session. T3 Code can give a child its own worktree, and Conductor gives each workspace one. The runner makes no worktree today: the isolation of a place is a gap of the runner (thread screens 5.14). So a child shares the folder, and the tool instructions say so. A worktree for a child comes with that gap.
-4. **The pace of the watch: 30s while a check runs or a window shows the thread, else 5m.** Ten pull requests at 30s stay under a quarter of the GraphQL limit. No product publishes its pace. The issue of the watch measures the point cost and changes the pace if the cost is higher.
+4. **The pace of the watch: 30s while a check runs or a window shows the thread, else 5m.** Ten pull requests at 30s stay under a quarter of the GraphQL limit. No product publishes its pace. The issue of the watch measured 1 point a query, so the pace stays.
 5. **The merge method: the first that the repository allows, in the order squash, merge, rebase.** The repository's own list decides, so a merge never fails on a method that the repository turned off. Squash first, because the commits of this repository end in `(#n)`, the mark of a squash merge.
 6. **`pr.open` needs no approval of its own.** An agent can run `gh pr create` in its shell in the same mode. An approval on the tool only would push the agent to the shell, and the link would come only from the branch. The merge keeps its approval (rule 6).
 7. **A notice when a child ends, not only a wait.** Claude Code sends a notice when a background subagent ends. A notice lets a parent end its turn and still get the result.

@@ -43,3 +43,16 @@ The other build of the Mac app works on `thread-panel.tsx` now. Keep the panel c
 ## Dependencies
 
 Issue 01 (`pr.link`, `pullRequests`, `github`).
+
+## What the build changed
+
+- The branch of a thread is the branch that its folder has now, read with `git symbolic-ref` at each look, not `place.branch`. The app does not set `place.branch`, and an agent often makes a new branch before `gh pr create`. The repository is `place.repository` when it matches the strict pattern, else the GitHub repository of the `origin` remote of the folder.
+- The link by branch skips the default branch of the repository, a pull request from a fork, and an archived thread.
+- The `pr.link` entry and the `pull_requests` row are one step of the thread lane, written by the new `link` of `runner/thread/host.ts`. So the log and the row never disagree after a crash.
+- The summary code is in `runner/core/core.ts` (`summaryOf`), not `runner/core/list.ts`. The migration is version 3 in `runner/store/migrate.ts`. The fake `gh` is `runner/github/fake-gh.ts`: a real program that the real client runs, so the tests prove the arguments and the time limit too.
+- The row keeps the read in the shape of the client, not the raw GitHub answer, and a `linked_at` column for the order of the panel. The `settings` table of spec 5.12, the fixer, and the limit of tries wait for the auto-fix issue.
+- The sign-in check is `gh auth status --hostname github.com --active`, and only its exit code counts (gap 19 of the plan).
+- At most 4 `gh` calls run at once. A rate limit stops the reads for 5m.
+- The child test and the hang test run on the watch, not on the core, as `thread.start` does not carry `parent` yet (the child thread tools issue adds it).
+- The panel also says "Install the GitHub CLI (gh) on this Mac." when `github` is `missing` (spec 5.9).
+- Measured: each query costs 1 point (`rateLimit { cost }` on a private scratch repository, 2026-12-21), and a read takes 0.6s to 0.9s. The pace stays.
