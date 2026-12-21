@@ -7,6 +7,7 @@ function answer(status: number, body: unknown) {
   return makeProtocolClient(async () => Response.json(body, { status }))
     .thread("t1")
     .subscribe(null, new AbortController().signal)
+    [Symbol.asyncIterator]()
     .next()
 }
 
