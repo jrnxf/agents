@@ -179,6 +179,8 @@ export type HostOptions = {
    * 5.6). A cut turn that the restart rule ends does not call it.
    */
   onTurnEnded?: (turn: string, result: ResultEvent) => void
+  /** The title of a thread, for the heading of a message that it sent. */
+  titleOf?: (thread: string) => string | undefined
   /** The times of the reads of the changes of the place. A test makes them short. */
   changesTiming?: Partial<ChangesTiming>
 }
@@ -586,6 +588,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       queued: store.queue(thread)?.queued ?? [],
       kept: [...kept.values()],
     },
+    ...(options.titleOf === undefined ? {} : { titleOf: options.titleOf }),
   })
   let queueState: QueueState = {
     turn: null,

@@ -11,6 +11,7 @@
 import { causeId } from "../tools/ids"
 import { NOTICE_ANSWER_CHARS, oneLine } from "../tools/limits"
 import { turnAnswer } from "../tools/read"
+import { waitGave } from "../tools/wait-result"
 
 import type {
   Command,
@@ -31,12 +32,23 @@ export type ChildDeps = {
   note?: (line: string) => void
 }
 
+/**
+ * How a wait ended: its result gave the state of each thread it covered,
+ * or the agent got no result (the calling turn ended).
+ */
+export type WaitOutcome = "given" | "lost"
+
 export type Children = {
   /**
    * A `thread.wait` of `parent` covers these threads until the call that
-   * this gives back: a child that ends a turn then sends no notice.
+   * this gives back: a child that ends a turn then sends no notice. When the
+   * wait ends as `lost`, each covered child that ended a turn during the
+   * wait sends its notice then.
    */
-  cover(parent: string, threads: readonly string[]): () => void
+  cover(
+    parent: string,
+    threads: readonly string[],
+  ): (outcome: WaitOutcome) => void
   /**
    * The agent messages in a row that led to this turn: 0 for a turn that a
    * message of the owner (or a resume) started.
@@ -76,35 +88,26 @@ export function noticeText(
     : `Child thread ${name} ended with no success (${result.subtype}): ${body}`
 }
 
-/**
- * True when the parent got the end of the child from a `thread.wait`: a
- * stored tool result after `at` that gives the state of the child. A wait
- * covers its children, so no notice went for them.
- */
-function waited(parent: readonly Entry[], child: string, at: number): boolean {
-  const named = `"thread":${JSON.stringify(child)}`
-  return parent.some((entry) => {
-    if (entry.at <= at || entry.event.type !== "tool.result") return false
-    const output = (entry.event as { output?: unknown }).output
-    return (
-      typeof output === "string" &&
-      output.includes('"timedOut"') &&
-      output.includes(named)
-    )
-  })
-}
-
 export function makeChildren(deps: ChildDeps): Children {
   const note = deps.note ?? ((line: string) => console.log(line))
-  /** For each parent, the count of waits that cover each child. */
-  const covers = new Map<string, Map<string, number>>()
+  /**
+   * The waits that run, with the child turns that ended while each one
+   * covered them.
+   */
+  const covers = new Set<{
+    parent: string
+    threads: ReadonlySet<string>
+    ended: Map<string, { turn: string; result: ResultEvent; place: number }>
+  }>()
   /** The place in a chain of each agent message, by its command id. */
   const chains = new Map<string, number>()
   /** The `thread.send` calls of each turn that runs. */
   const sends = new Map<string, number>()
 
-  function covered(parent: string, child: string): boolean {
-    return (covers.get(parent)?.get(child) ?? 0) > 0
+  function coversOf(parent: string, child: string) {
+    return [...covers].filter(
+      (one) => one.parent === parent && one.threads.has(child),
+    )
   }
 
   /** The command of the `user.message` that started a turn, or null. */
@@ -144,6 +147,8 @@ export function makeChildren(deps: ChildDeps): Children {
     return deps.command(command).then(
       (receipt) => {
         if (receipt.state === "refused") {
+          // No turn starts from a refused notice, so no chain goes on.
+          chains.delete(id)
           note(
             `The notice of the child thread ${child.id} was refused: ${receipt.reason.code}.`,
           )
@@ -159,19 +164,17 @@ export function makeChildren(deps: ChildDeps): Children {
 
   return {
     cover(parent, threads) {
-      const own = covers.get(parent) ?? new Map<string, number>()
-      covers.set(parent, own)
-      for (const thread of threads) own.set(thread, (own.get(thread) ?? 0) + 1)
-      let released = false
-      return () => {
-        if (released) return
-        released = true
-        for (const thread of threads) {
-          const count = (own.get(thread) ?? 0) - 1
-          if (count > 0) own.set(thread, count)
-          else own.delete(thread)
+      const own = { parent, threads: new Set(threads), ended: new Map() }
+      covers.add(own)
+      return (outcome) => {
+        if (!covers.delete(own) || outcome === "given") return
+        for (const [thread, end] of own.ended) {
+          // Another wait still covers the child, and it keeps the end too.
+          if (coversOf(parent, thread).length > 0) continue
+          const child = deps.threads().find((one) => one.id === thread)
+          if (child === undefined || child.parent !== parent) continue
+          void send(child, parent, end.turn, end.result, end.place)
         }
-        if (own.size === 0 && covers.get(parent) === own) covers.delete(parent)
       }
     },
     chain,
@@ -193,7 +196,12 @@ export function makeChildren(deps: ChildDeps): Children {
       const parent = child?.parent
       if (child === undefined || parent === undefined) return
       if (!summaries.some((one) => one.id === parent)) return
-      if (covered(parent, thread)) return
+      const waits = coversOf(parent, thread)
+      if (waits.length > 0) {
+        for (const wait of waits)
+          wait.ended.set(thread, { turn, result, place })
+        return
+      }
       void send(child, parent, turn, result, place)
     },
     deleted(parent) {
@@ -232,7 +240,7 @@ export function makeChildren(deps: ChildDeps): Children {
         if (deps.hasReceipt(parent, causeId(`notice:${child.id}:${turn}`))) {
           continue
         }
-        if (waited(deps.log(parent) ?? [], child.id, last.at)) continue
+        if (waitGave(deps.log(parent) ?? [], child.id, last.at)) continue
         lost.push(send(child, parent, turn, last.event as ResultEvent, 0))
       }
       await Promise.all(lost)

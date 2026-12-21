@@ -11,7 +11,7 @@ import {
   type ThreadHost,
 } from "../thread/host"
 import { makeSystemProcesses, type ProcessTable } from "../thread/process"
-import { modeRank } from "../tools/modes"
+import { callerRank } from "../tools/modes"
 import { makeChildren, type Children } from "./children"
 import { makeThreadList, type ListFollow } from "./list"
 
@@ -281,6 +281,8 @@ export function startRunner(options: RunnerOptions): Runner {
         if (stopped || hosts.get(thread) !== host) return
         children.turnEnded(thread, turn, result)
       },
+      titleOf: (sender) =>
+        list.summaries().find((one) => one.id === sender)?.title,
       onFail({ stopped: agentStopped, recovering, resume }) {
         countTurns()
         if (hosts.get(thread) === host) show(thread)
@@ -445,8 +447,9 @@ export function startRunner(options: RunnerOptions): Runner {
         thread,
         turn: turn.id,
         signal: turn.abort.signal,
+        // As a caller, an unranked mode counts as the narrowest.
         mode:
-          modeRank(ranks, current) < modeRank(ranks, turn.mode)
+          callerRank(ranks, current) < callerRank(ranks, turn.mode)
             ? current
             : turn.mode,
         modes: ranks,

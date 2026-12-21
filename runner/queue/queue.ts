@@ -2,6 +2,8 @@
 import {
   decide,
   type Draft,
+  isThreadFrom,
+  isWatchFrom,
   type KeptCommand,
   type MessageFrom,
   type Receipt,
@@ -10,6 +12,7 @@ import {
   sendHow,
 } from "@jrnxf/agents/chat/protocol"
 
+import { oneLine } from "../tools/limits"
 import { QUEUE_REFUSAL } from "./types"
 
 import type {
@@ -62,6 +65,27 @@ async function request(doing: Doing, call: () => Promise<void>) {
   }
 }
 
+/**
+ * The line that the driver gets before the text of a message that is not
+ * the owner's words (tools for threads spec 5.8), so the agent can tell it
+ * from the owner. Only the driver gets it: the log keeps the text as sent,
+ * and the `from` of the log marks it for a screen. A title is text of an
+ * agent, so it is one quoted line.
+ */
+export function fromHeading(
+  from: MessageFrom,
+  titleOf: (thread: string) => string | undefined = () => undefined,
+): string {
+  if (isThreadFrom(from)) {
+    const title = oneLine(titleOf(from.thread) ?? "") || "Untitled"
+    return `[From thread ${JSON.stringify(title)} (${from.thread}), not the owner]`
+  }
+  if (isWatchFrom(from)) {
+    return `[From the watch of pull request ${from.repository}#${from.number}, not the owner]`
+  }
+  return "[Not from the owner]"
+}
+
 function receiptOf(
   command: QueueCommand,
   doing: Doing,
@@ -81,6 +105,8 @@ export function makeQueue(options: {
   append: Append
   /** The state from the store. A new thread leaves it out. */
   from?: QueueStart
+  /** The title of a thread, for the heading of a message that it sent. */
+  titleOf?: (thread: string) => string | undefined
 }): ThreadQueue {
   const { append } = options
   const from = options.from ?? {}
@@ -133,7 +159,17 @@ export function makeQueue(options: {
 
   async function start(doing: Doing, next: Waiting, queued: boolean) {
     const id = crypto.randomUUID()
-    await request(doing, () => options.driver.start(id, next.draft))
+    // A message of an agent or of the runner reaches the driver with its
+    // heading. A resume goes on in the same session, which holds it, and
+    // such a message never steers (see `message.send` below).
+    const sent =
+      next.from === undefined
+        ? next.draft
+        : {
+            ...next.draft,
+            text: `${fromHeading(next.from, options.titleOf)}\n\n${next.draft.text}`,
+          }
+    await request(doing, () => options.driver.start(id, sent))
     turn = id
     waiting = waiting.filter((w) => w !== next)
     const { draft, command, from } = next

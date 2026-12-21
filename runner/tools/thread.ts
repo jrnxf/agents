@@ -21,9 +21,10 @@ import {
   oneLine,
   WAIT_ANSWER_CHARS,
 } from "./limits"
-import { modeRank } from "./modes"
+import { callerRank, modeRank } from "./modes"
 import { lastEndedTurn, turnAnswer } from "./read"
 import { defineTool, fail, ok, type ThreadMode, type ToolContext } from "./tool"
+import { waitResult } from "./wait-result"
 
 import type {
   Command,
@@ -32,7 +33,10 @@ import type {
   ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 
+import type { WaitOutcome } from "../core/children"
+
 const notHere = "This runner holds no such thread."
+const chainRefusal = `${MAX_CHAIN} turns in a row started from a message of an agent. Ask the owner before you send more.`
 
 /** A cause id when the agent gave the id of its call, else a new id. */
 function idOf(cause: string, toolUseId: string | null): string {
@@ -73,12 +77,43 @@ async function act(
   }
 }
 
-/** The widest of the setting and the mode of the turn that runs. */
-function widest(mode: ThreadMode): number {
-  const setting = modeRank(mode.modes, mode.setting)
-  return mode.running === null
-    ? setting
-    : Math.max(setting, modeRank(mode.modes, mode.running))
+/**
+ * The wider of the setting and the mode of the turn that runs, as a target
+ * of work: a message runs in the turn that runs, or in the next one.
+ */
+function widest(mode: ThreadMode): { rank: number; name: string } {
+  const setting = {
+    rank: modeRank(mode.modes, mode.setting),
+    name: mode.setting,
+  }
+  if (mode.running === null) return setting
+  const running = {
+    rank: modeRank(mode.modes, mode.running),
+    name: mode.running,
+  }
+  return running.rank > setting.rank ? running : setting
+}
+
+/** The name of a mode on a card: the empty mode has a name too. */
+function shown(mode: string): string {
+  return mode === "" ? "(none)" : mode
+}
+
+/**
+ * True when `thread` is a child or a grandchild of `caller` (rule 8: an act
+ * that stops a turn stays in the family of the caller).
+ */
+function inFamily(
+  summaries: readonly ThreadSummary[],
+  caller: string,
+  thread: string,
+): boolean {
+  let parent = find(summaries, thread)?.parent
+  for (let hop = 0; hop < 2 && parent !== undefined; hop += 1) {
+    if (parent === caller) return true
+    parent = find(summaries, parent)?.parent
+  }
+  return false
 }
 
 /**
@@ -136,6 +171,8 @@ async function start(
   if (own === undefined || driver === null) return fail(notHere)
   const limit = childLimit(summaries, caller.thread)
   if (limit !== null) return fail(limit.message)
+  const place = runner.children.chain(caller.thread, caller.turn) + 1
+  if (place > MAX_CHAIN) return fail(chainRefusal)
 
   const modes = caller.modes ?? driver.modes
   let mode = caller.mode
@@ -145,7 +182,7 @@ async function start(
         `No such mode. The modes: ${Object.keys(modes.ranks).join(", ")}.`,
       )
     }
-    if (modeRank(modes, input.mode) > modeRank(modes, caller.mode)) {
+    if (modeRank(modes, input.mode) > callerRank(modes, caller.mode)) {
       return fail(
         `The mode "${input.mode}" is wider than your mode "${caller.mode}". A child gets your mode or a narrower one.`,
       )
@@ -181,10 +218,7 @@ async function start(
     parent: caller.thread,
     from: fromOf(context),
   }
-  runner.children.chained(
-    command.id,
-    runner.children.chain(caller.thread, caller.turn) + 1,
-  )
+  runner.children.chained(command.id, place)
   const receipt = await act(context, command)
   if (typeof receipt === "string") return fail(receipt)
   if (receipt.state === "refused") return receiptOf(receipt)
@@ -195,7 +229,7 @@ async function start(
 export const threadSend = defineTool({
   name: "send",
   description:
-    "Sends a message to another thread of this runner, marked as from you. how auto starts a turn when the thread is idle, and waits in its queue while a turn runs. how interrupt stops the turn that runs first. A thread in a wider permission mode than yours gets it only after the owner says yes.",
+    "Sends a message to another thread of this runner, marked as from you. how auto starts a turn when the thread is idle, and waits in its queue while a turn runs. how interrupt stops the turn that runs first, and only in a child or a grandchild of your thread. A thread in a wider permission mode than yours gets it only after the owner says yes.",
   input: z.object({
     thread: z.string().describe("The id of the thread."),
     text: z.string().min(1),
@@ -207,25 +241,34 @@ export const threadSend = defineTool({
     if (thread === caller.thread) {
       return fail("This is your own thread. Send to another thread.")
     }
-    const target = find(runner.threads(), thread)
+    const summaries = runner.threads()
+    const target = find(summaries, thread)
     const mode = runner.modeOf(thread)
     if (target === undefined || mode === null) return fail(notHere)
+    // Rule 8: an interrupt stops a turn, as `stop` does, so it stays in the
+    // family of the caller.
+    if (how === "interrupt" && !inFamily(summaries, caller.thread, thread)) {
+      return fail(
+        "You can interrupt only a child or a grandchild of your thread. Send with how auto.",
+      )
+    }
     if (runner.children.sent(caller.turn) > MAX_SENDS_PER_TURN) {
       return fail(
         `This turn sent ${MAX_SENDS_PER_TURN} messages, the limit of a turn.`,
       )
     }
     const place = runner.children.chain(caller.thread, caller.turn) + 1
-    if (place > MAX_CHAIN) {
-      return fail(
-        `${MAX_CHAIN} turns in a row started from a message of an agent. Ask the owner before you send more.`,
-      )
-    }
+    if (place > MAX_CHAIN) return fail(chainRefusal)
 
     // Rule 5: a thread in a wider mode gets the work only after a yes.
     const asked = widest(mode)
-    if (asked > modeRank(caller.modes, caller.mode)) {
-      const label = mode.running ?? mode.setting
+    if (asked.rank > callerRank(caller.modes, caller.mode)) {
+      // The card names the mode that the message may run in. When the turn
+      // that runs and the setting differ, it names both.
+      const both = mode.running !== null && mode.running !== mode.setting
+      const where = both
+        ? `That thread runs a turn in the mode "${shown(mode.running ?? "")}", and its next turn runs in the mode "${shown(mode.setting)}". The message runs in one of them.`
+        : `That thread runs in the mode "${shown(asked.name)}".`
       try {
         const reply = await runner.ask(caller.thread, caller.turn, {
           step: null,
@@ -234,11 +277,17 @@ export const threadSend = defineTool({
           input: { thread, text, how },
           reason: null,
           question: `Send this message to "${oneLine(target.title ?? "") || "Untitled"}"?`,
-          effect: `That thread runs in the mode "${label}", which is wider than the mode "${caller.mode}" of this thread.`,
+          effect: `${where} The mode "${shown(asked.name)}" is wider than the mode "${shown(caller.mode)}" of this thread.`,
           fields: [
             { label: "Thread", value: thread },
-            { label: "Its mode", value: label || "(none)" },
-            { label: "This mode", value: caller.mode || "(none)" },
+            { label: "Its mode", value: shown(asked.name) },
+            ...(both
+              ? [
+                  { label: "Its turn", value: shown(mode.running ?? "") },
+                  { label: "Its setting", value: shown(mode.setting) },
+                ]
+              : []),
+            { label: "This mode", value: shown(caller.mode) },
           ],
           body: text,
           calls: 1,
@@ -253,7 +302,7 @@ export const threadSend = defineTool({
       const now = runner.modeOf(thread)
       if (signal.aborted) return fail("The calling turn ended.")
       if (now === null) return fail(notHere)
-      if (widest(now) > asked) {
+      if (widest(now).rank > asked.rank) {
         return fail("The mode of that thread changed. Nothing was sent.")
       }
     }
@@ -301,6 +350,8 @@ export const threadWait = defineTool({
     if (unknown.length > 0) return fail(`${notHere} ${unknown.join(", ")}`)
 
     const release = runner.children.cover(caller.thread, ids)
+    // Only a result that reaches the agent gives it the end of a child.
+    let outcome: WaitOutcome = "lost"
     try {
       const done = () =>
         ids.every((id) => find(runner.threads(), id)?.state !== "running")
@@ -324,9 +375,9 @@ export const threadWait = defineTool({
       )
       if (ended === "aborted") return fail("The calling turn ended.")
       const summaries = runner.threads()
-      return ok({
-        timedOut: ended === "time",
-        threads: ids.map((id) => {
+      const result = waitResult(
+        ended === "time",
+        ids.map((id) => {
           const one = find(summaries, id)
           const entries = runner.log(id) ?? []
           const turn = lastEndedTurn(entries)
@@ -341,12 +392,16 @@ export const threadWait = defineTool({
                 : answer,
           }
         }),
-      })
+      )
+      outcome = "given"
+      return ok(result)
     } finally {
       // The end of a child turn wakes this wait in the same commit that
       // tells the core the turn ended, so the wait still covers it there.
+      // A wait with no result sends the notice of each child that ended
+      // during it, so the end reaches the parent all the same.
       await Promise.resolve()
-      release()
+      release(outcome)
     }
   },
 })
@@ -366,12 +421,7 @@ export const threadStop = defineTool({
     const target = find(summaries, thread)
     if (target === undefined) return fail(notHere)
     // Rule 8: a stop reaches only the family of the caller.
-    let parent = target.parent
-    for (let hop = 0; parent !== undefined && hop < 2; hop += 1) {
-      if (parent === caller.thread) break
-      parent = find(summaries, parent)?.parent
-    }
-    if (parent !== caller.thread) {
+    if (!inFamily(summaries, caller.thread, thread)) {
       return fail("You can stop only a child or a grandchild of your thread.")
     }
     if (target.turn === undefined) {
