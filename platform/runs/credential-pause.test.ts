@@ -24,6 +24,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "../testing/postgres"
+import { resetDb } from "../testing/reset-db"
 import {
   createCredentialHealth,
   type CredentialHealth,
@@ -46,6 +47,7 @@ const opened: {
 
 beforeAll(async () => {
   postgres = await startPostgres()
+  await migrate(postgres.url)
   fixtureDir = await mkdtemp(join(tmpdir(), "credential-"))
   const text = await readFile(join(defaultFixtureDir, "text.jsonl"), "utf8")
   const revoked = text
@@ -179,10 +181,9 @@ async function setup(
     now?: () => Date
   } = {},
 ) {
-  const url = await postgres.createDatabase()
-  await migrate(url)
-  const db = createDb(url)
+  const db = createDb(postgres.url)
   opened.dbs.push(db)
+  await resetDb(db)
   const api = modelApi(options.checks ?? [])
   const health = createCredentialHealth({
     db,
