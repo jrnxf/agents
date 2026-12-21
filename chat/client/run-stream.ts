@@ -918,6 +918,11 @@ function applyStored(
             totalCostUsd: Math.max(view.totalCostUsd, event.spentUsd),
             heldUsd: event.heldUsd ?? 0,
           }
+    case "question":
+    case "question.update":
+      // A question of the agent comes only in a thread of a runner, and the
+      // thread view reads it with replayQuestions. A host run has none.
+      return view
     case "run.cancel":
       return { ...view, state: "cancelled", cancelledAtStep: event.step }
     case "sandbox":

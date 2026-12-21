@@ -798,6 +798,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         })
         return receipt
       }
+      case "question.answer":
+        // The view names no question yet, so decide() refused it as
+        // unknown.
+        throw new Error("No question.")
       case "option.set": {
         const modes = driver?.modes.modes ?? []
         const known =

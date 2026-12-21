@@ -6,7 +6,8 @@
 // receipts of a thread and calls them for each command that it takes.
 import { z } from "zod"
 
-import { draftSchema, threadPlaceSchema } from "./schema"
+import { checkReplies, type QuestionView } from "./question"
+import { draftSchema, questionReplySchema, threadPlaceSchema } from "./schema"
 
 // A reader keeps the fields it does not know (rule 7), so an older hub that
 // stores a parsed command keeps a newer optional field. Each schema of a
@@ -76,6 +77,21 @@ export const approvalAnswerSchema = z.looseObject({
   note: z.string().optional(),
 })
 
+export const questionAnswerSchema = z.looseObject({
+  ...base,
+  type: z.literal("question.answer"),
+  /** The question event to answer. One that has closed refuses it. */
+  question: z.string(),
+  /**
+   * `skip`, or one reply for each question of the event, in its order. The
+   * agent gets a skip as a refusal of its call, and goes on.
+   */
+  answer: z.union([
+    z.literal("skip"),
+    z.looseObject({ answers: z.array(questionReplySchema).min(1).max(4) }),
+  ]),
+})
+
 export const optionSetSchema = z.looseObject({
   ...base,
   type: z.literal("option.set"),
@@ -106,6 +122,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   turnCancelSchema,
   turnRetrySchema,
   approvalAnswerSchema,
+  questionAnswerSchema,
   optionSetSchema,
   threadUpdateSchema,
   threadDeleteSchema,
@@ -137,6 +154,15 @@ export const REFUSAL = {
   commandUnknown: "command_unknown",
   /** The queued message has started a turn, or was removed. */
   queuedUnknown: "queued_unknown",
+  /** The question does not exist in the thread. */
+  questionUnknown: "question_unknown",
+  /** The question has an answer, a skip or a cancel already. */
+  questionClosed: "question_closed",
+  /**
+   * The replies do not fit the question: a wrong count, an unknown label,
+   * or more than one label for a question with a single choice.
+   */
+  answerInvalid: "answer_invalid",
 } as const
 
 /**
@@ -200,6 +226,11 @@ export type ThreadView = {
   turn: string | null
   /** Each approval of the thread, and whether it has an answer. */
   approvals: ReadonlyMap<string, "open" | "answered">
+  /**
+   * Each question of the thread. A runner with no question support leaves
+   * it out, and refuses each `question.answer` as unknown.
+   */
+  questions?: ReadonlyMap<string, QuestionView>
 }
 
 /**
@@ -224,6 +255,27 @@ export function refuseForState(
         code: REFUSAL.approvalAnswered,
         message: "The approval has an answer already.",
       })
+    }
+  }
+  if (command.type === "question.answer") {
+    const question = view.questions?.get(command.question)
+    if (question === undefined) {
+      return refuse(command, {
+        code: REFUSAL.questionUnknown,
+        message: "The thread has no such question.",
+      })
+    }
+    if (question.state !== "open") {
+      return refuse(command, {
+        code: REFUSAL.questionClosed,
+        message: "The question has an answer already, or its turn ended.",
+      })
+    }
+    if (command.answer !== "skip") {
+      const wrong = checkReplies(question.questions, command.answer.answers)
+      if (wrong !== null) {
+        return refuse(command, { code: REFUSAL.answerInvalid, message: wrong })
+      }
     }
   }
   if (command.type === "turn.cancel" && command.turn !== view.turn) {

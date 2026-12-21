@@ -38,6 +38,12 @@ import type {
   NetworkLevel,
   NoteEvent,
   PlatformEvent,
+  QuestionEvent,
+  QuestionItem,
+  QuestionOption,
+  QuestionReply,
+  QuestionState,
+  QuestionUpdateEvent,
   RateLimitSampleEvent,
   ResultEvent,
   RunCancelEvent,
@@ -393,6 +399,53 @@ export const approvalUpdateEventSchema = z.looseObject({
   note: z.string().nullable(),
 })
 
+export const questionStateSchema = z.enum([
+  "pending",
+  "answered",
+  "skipped",
+  "cancelled",
+])
+
+// The bounds are the ones that Claude Code checks on the input of
+// AskUserQuestion: 1 to 4 questions, 2 to 4 options. It does not check the
+// length of `header`, so neither does this schema.
+export const questionOptionSchema = z.looseObject({
+  label: z.string(),
+  description: z.string(),
+  preview: z.string().optional(),
+})
+
+export const questionItemSchema = z.looseObject({
+  question: z.string(),
+  header: z.string(),
+  options: z.array(questionOptionSchema).min(2).max(4),
+  multiSelect: z.boolean(),
+})
+
+// A union, not one object with two optional fields, so a reply holds the
+// picked labels or a text, never neither. The rules that need the question
+// (a known label, one label for a single choice) are in `./question`.
+export const questionReplySchema = z.union([
+  z.looseObject({ labels: z.array(z.string()).min(1) }),
+  z.looseObject({ text: z.string().regex(/\S/) }),
+])
+
+export const questionEventSchema = z.looseObject({
+  type: z.literal("question"),
+  id: z.string(),
+  step: z.number().nullable(),
+  toolUseId: z.string(),
+  questions: z.array(questionItemSchema).min(1).max(4),
+  state: z.literal("pending"),
+})
+
+export const questionUpdateEventSchema = z.looseObject({
+  type: z.literal("question.update"),
+  id: z.string(),
+  state: questionStateSchema.exclude(["pending"]),
+  answers: z.array(questionReplySchema).min(1).max(4).nullable(),
+})
+
 export const modelRefusalEventSchema = z.looseObject({
   type: z.literal("model.refusal"),
   reason: z.enum(["endpoint", "model", "feature", "cap", "busy"]),
@@ -457,6 +510,8 @@ export const storedEventSchemas = {
   "approval.request": approvalRequestEventSchema,
   approval: approvalEventSchema,
   "approval.update": approvalUpdateEventSchema,
+  question: questionEventSchema,
+  "question.update": questionUpdateEventSchema,
   "step.usage": stepUsageEventSchema,
   cost: costEventSchema,
   "rate_limit.sample": rateLimitSampleEventSchema,
@@ -492,6 +547,8 @@ export const storedEventBodySchema = z.union([
   approvalRequestEventSchema,
   approvalEventSchema,
   approvalUpdateEventSchema,
+  questionEventSchema,
+  questionUpdateEventSchema,
   stepUsageEventSchema,
   costEventSchema,
   rateLimitSampleEventSchema,
@@ -948,6 +1005,12 @@ export type SchemaProofs = [
   Expect<Proof<RunCancelEvent, typeof runCancelEventSchema>>,
   Expect<Proof<ApprovalEvent, typeof approvalEventSchema>>,
   Expect<Proof<ApprovalUpdateEvent, typeof approvalUpdateEventSchema>>,
+  Expect<Proof<QuestionState, typeof questionStateSchema>>,
+  Expect<Proof<QuestionOption, typeof questionOptionSchema>>,
+  Expect<Proof<QuestionItem, typeof questionItemSchema>>,
+  Expect<Proof<QuestionReply, typeof questionReplySchema>>,
+  Expect<Proof<QuestionEvent, typeof questionEventSchema>>,
+  Expect<Proof<QuestionUpdateEvent, typeof questionUpdateEventSchema>>,
   Expect<Proof<ModelRefusalEvent, typeof modelRefusalEventSchema>>,
   Expect<Proof<ModelSpendEvent, typeof modelSpendEventSchema>>,
   Expect<Proof<SandboxEvent, typeof sandboxEventSchema>>,

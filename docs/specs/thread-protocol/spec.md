@@ -86,7 +86,7 @@ The spec is a success when all of these are true:
 | Group | Events | Who writes them | State today |
 |---|---|---|---|
 | Thread | `thread.start`, `thread.update`, `user.message` | The runner | `user.message` exists. The other two are new |
-| Turn | `run.start`, `step.start`, `step.end`, `tool.input`, `tool.result`, `approval.request`, `approval`, `approval.update`, `step.usage`, `cost`, `result`, `background.agents`, `steer`, `steer.read`, `steer.remove`, `steer.drop`, `steer.now`, `note`, `run.cancel` | The runner, from the output of its driver | All exist |
+| Turn | `run.start`, `step.start`, `step.end`, `tool.input`, `tool.result`, `approval.request`, `approval`, `approval.update`, `question`, `question.update`, `step.usage`, `cost`, `result`, `background.agents`, `steer`, `steer.read`, `steer.remove`, `steer.drop`, `steer.now`, `note`, `run.cancel` | The runner, from the output of its driver | `question` and `question.update` are new (question 7.6). The others exist |
 | Host | `sandbox`, `sandbox.network`, `sandbox.profile`, `model.refusal`, `model.spend`, `check`, `chat.show`, `rate_limit.sample`, `mirror_error` | The host service | All exist |
 | Live | The deltas of text, thinking, tool output and a command | The runner | All exist. They have no entry |
 
@@ -96,6 +96,8 @@ The new events:
 
 - `thread.start`: the first entry. It holds the title, the runner, the place (the repository, the branch and the folder), the provider, the model, the permission mode and, for a child thread, its parent.
 - `thread.update`: a change of the title, the model, the permission mode or the archived mark. It holds only the fields that changed.
+- `question`: the agent asks the owner one to four questions, and its turn waits (question 7.6). It holds an `id`, the `step` and `toolUseId` of the call, `questions` and the state `pending`. Each question has the shape of the Agent SDK's AskUserQuestion input: `question`, `header`, `options` (2 to 4, each with `label`, `description` and an optional `preview`) and `multiSelect`.
+- `question.update`: the question closed. Its state is `answered`, `skipped` or `cancelled` (the turn ended first). An answered one holds `answers`, one reply for each question in order: `{ labels }` for the picked options, or `{ text }` for the owner's own text. A skip and a cancel hold `null`. So a reader of the log shows the card in its last state, and `replayQuestions` gives that state.
 
 The additions to events that exist:
 
@@ -147,6 +149,7 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 | `turn.cancel` | The id of the turn | `cancel` |
 | `turn.retry` | Nothing | `retry` |
 | `approval.answer` | The id of the approval, the answer or an option id, and a note | `answerApproval` |
+| `question.answer` | The id of the question, and `skip` or `{ answers }` with one reply for each question | New |
 | `option.set` | The id of an option and its value | `setOption` |
 | `thread.update` | A title, or the archived mark | New |
 | `thread.delete` | Nothing | New |
@@ -155,7 +158,8 @@ A receipt is `{ command, state, reason?, seq? }`. The state is `accepted` or `re
 
 - The runner answers the request with the receipt. The hub answers with the mailbox state `waiting` (section 5.6), which is not a receipt. The receipt comes later through the mailbox.
 - The runner keeps each receipt with its thread, for the life of the thread. The same id again gets the same receipt. The same id with another body is refused.
-- A command that depends on a state names it. `approval.answer` names its approval, and `turn.cancel` names its turn. The runner refuses a command whose approval has an answer already or whose turn has ended. So an old command from the mailbox cannot hit a new state.
+- A command that depends on a state names it. `approval.answer` names its approval, `question.answer` names its question, and `turn.cancel` names its turn. The runner refuses a command whose approval has an answer already, whose question has closed, or whose turn has ended. So an old command from the mailbox cannot hit a new state.
+- The runner refuses a `question.answer` whose replies do not fit the question (`answer_invalid`): a count that differs from the questions, a label that is not an option of its question, a label twice, or two labels for a question with one choice.
 - `message.send` with `steer` or `interrupt` falls back to `auto` when no turn runs.
 
 The client keeps the seven functions of the session seam. Six of them send a command. `upload` sends a file with `POST /v1/attachments`.
@@ -305,7 +309,7 @@ Each one has a recommendation.
 3. **When is the tail read built?** Recommendation: the protocol has it from version 1, and the client part is in this build. The source part is in the build of each source.
 4. **The size limit of an entry.** A limit keeps a batch and a frame small. Recommendation: the build measures the largest event of the recordings that exist, then sets the limit. An output over the limit is cut, with a mark. No data for a number today.
 5. **The seen mark outside the log.** Recommendation: yes, as section 5.8 says. A mark in the log would need a command for each view, and it would wait in the mailbox while the Mac sleeps.
-6. **A question from the agent to the owner.** Claude, Codex and ACP each have one. Recommendation: the spec of the drivers adds it as an event and a command. It fits rule 7.
+6. **A question from the agent to the owner.** Claude, Codex and ACP each have one. Decided on 2026-12-21, in the build of the first Mac app: an event `question`, closed by an event `question.update`, and a command `question.answer` (sections 5.2 and 5.5). They follow `approval`, `approval.update` and `approval.answer`, and fit rule 7. The question has the shape of the AskUserQuestion input of the Agent SDK, so the Claude driver passes it on with no map. A skip is the answer `skip`, not a command of its own, so one command id covers each way to close the card. The Claude driver gives a skip to the agent as a denied call with a message that says that the owner skipped the question. The schema does not hold `header` to 12 characters: the agent is told the limit, but Claude Code does not check it, so a reader cuts a longer header.
 
 ## 8. Waves
 
@@ -329,7 +333,6 @@ These parts wait for the owner's answers:
 | The `gap` frame, the tail read and the history pages | Question 7.3 |
 | The size limit of an entry | Question 7.4. Issue 06 gives the data |
 | The seen mark and its path | Question 7.5 |
-| A question from the agent | Question 7.6 |
 | The `notes` field of `user.message` | The notes spec |
 | The client: the seven functions send commands, the mailbox states of a sent message | The owner's approval of this spec. It changes how the run page sends |
 
