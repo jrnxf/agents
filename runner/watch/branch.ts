@@ -9,6 +9,7 @@ import {
   repositoryOfRemote,
   type Repository,
 } from "../github/client"
+import { runLimited } from "../github/limited"
 
 import type { ThreadPlace } from "@jrnxf/agents/chat/protocol"
 
@@ -19,14 +20,11 @@ export type PlaceBranch = { repository: Repository; branch: string }
 
 /** Runs git in a folder. Null when it fails, times out or cannot start. */
 async function git(folder: string, args: readonly string[]) {
-  const signal = AbortSignal.timeout(GIT_LIMIT_MS)
   try {
-    const child = Bun.spawn(["git", ...args], {
+    const done = await runLimited(["git", ...args], {
+      limitMs: GIT_LIMIT_MS,
       cwd: folder,
-      signal,
-      killSignal: "SIGKILL",
-      stdin: "ignore",
-      stdout: "pipe",
+      output: "pipe",
       stderr: "ignore",
       env: {
         ...process.env,
@@ -37,13 +35,9 @@ async function git(folder: string, args: readonly string[]) {
         LC_ALL: "C",
       },
     })
-    const [out, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      child.exited,
-    ])
-    return code === 0 && !signal.aborted ? out.trim() : null
+    return done.code === 0 ? done.out.trim() : null
   } catch {
-    // No such folder, or no git.
+    // No such folder, no git, or the time limit: the group is dead.
     return null
   }
 }

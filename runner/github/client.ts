@@ -7,9 +7,11 @@
 // - checks each value from an agent, a link or a folder against a strict
 //   pattern first, and passes it as the value of a flag (`-f name=value`),
 //   so it can never become a flag;
-// - has a time limit, after which the process is killed;
+// - has a time limit, after which the process group of `gh` is killed;
 // - keeps the output of `gh auth status` out of each log: it holds a masked
 //   token line, so the check reads only the exit code.
+import { runLimited, TimeLimitReached, type LimitedRun } from "./limited"
+
 import type {
   GithubSignIn,
   PullRequestCheck,
@@ -133,7 +135,7 @@ export type GithubClientOptions = {
   env?: Record<string, string>
 }
 
-type GhRun = { code: number; out: string; err: string }
+type GhRun = LimitedRun
 
 // The read of one pull request (spec 5.9): the state, the draft mark, the
 // merge state, the review decision, the auto-merge request and the rollup
@@ -168,6 +170,9 @@ export const FIND_QUERY = `query($owner: String!, $name: String!, $branch: Strin
 function failureOf(run: GhRun): GithubFailure {
   const text = `${run.err}\n${run.out}`
   if (/rate limit/i.test(text)) return "rate_limit"
+  // Before the sign-in: a "not found" answer can name the authentication
+  // of the sign-in that cannot see the repository.
+  if (/could not resolve to|NOT_FOUND|HTTP 404/i.test(text)) return "not_found"
   if (
     /gh auth login|not logged in|authentication|bad credentials|HTTP 401/i.test(
       text,
@@ -175,7 +180,6 @@ function failureOf(run: GhRun): GithubFailure {
   ) {
     return "signed_out"
   }
-  if (/could not resolve to|NOT_FOUND|HTTP 404/i.test(text)) return "not_found"
   return "failed"
 }
 
@@ -334,16 +338,10 @@ export function makeGithubClient(
     args: readonly string[],
     output: "pipe" | "ignore" = "pipe",
   ): Promise<GhRun> {
-    const signal = AbortSignal.timeout(limitMs)
-    let child
     try {
-      child = Bun.spawn([gh, ...args], {
-        signal,
-        // `gh` may wait for a child of its own, so the kill is hard.
-        killSignal: "SIGKILL",
-        stdin: "ignore",
-        stdout: output,
-        stderr: output,
+      return await runLimited([gh, ...args], {
+        limitMs,
+        output,
         env: {
           ...process.env,
           ...options.env,
@@ -354,16 +352,11 @@ export function makeGithubClient(
           CLICOLOR: "0",
         },
       })
-    } catch {
+    } catch (error) {
+      // At the limit, the group of `gh` is dead, with each child of it.
+      if (error instanceof TimeLimitReached) throw new GithubError("timeout")
       throw new GithubError("missing")
     }
-    const [out, err, code] = await Promise.all([
-      output === "pipe" ? new Response(child.stdout).text() : "",
-      output === "pipe" ? new Response(child.stderr).text() : "",
-      child.exited,
-    ])
-    if (signal.aborted) throw new GithubError("timeout")
-    return { code, out, err }
   }
 
   /** One `gh api graphql` call with its variables, after `--` the endpoint. */
