@@ -52,10 +52,17 @@ export function turnFailed(end: TurnEndFacts): boolean {
 
 // --- The fold of a turn ------------------------------------------------------
 
+/**
+ * What the fold keeps of the newest `result` of a turn: only what the rule
+ * reads. The runner keeps one fold per turn for the life of a thread, so the
+ * text and the errors of the `result` stay out of it.
+ */
+export type TurnResult = Pick<ResultEvent, "status" | "subtype">
+
 /** What the events of one turn say about its end, folded one event at a time. */
 export type TurnFold = {
   /** The newest `result` of the turn. Null while the turn has none. */
-  result: ResultEvent | null
+  result: TurnResult | null
   /** The turn has a `run.cancel`. */
   cancelled: boolean
   /**
@@ -87,8 +94,10 @@ export function foldTurnEvent(
   event: { type: string },
 ): TurnFold {
   switch (event.type) {
-    case "result":
-      return { ...fold, result: event as ResultEvent }
+    case "result": {
+      const { status, subtype } = event as ResultEvent
+      return { ...fold, result: { status, subtype } }
+    }
     case "run.cancel":
       return fold.cancelled ? fold : { ...fold, cancelled: true }
     case "rate_limit.sample": {

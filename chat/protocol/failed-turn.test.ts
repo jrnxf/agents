@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test"
 
-import { lastTurnFailed, turnEndsOf } from "./failed-turn"
+import {
+  foldTurn,
+  lastTurnFailed,
+  turnEndFacts,
+  turnEndsOf,
+  turnFailed,
+} from "./failed-turn"
 
 // Bug: the runner, the owner label and the thread view each folded the
 // events of a turn by hand, and the copies drifted (the deny rule): a row
@@ -204,5 +210,13 @@ test("the fold of a turn decides each way a turn can end, as the runner does", (
   for (const [name, lines, failed] of CASES) {
     const ends = turnEndsOf(lines.map(([turn, event]) => ({ turn, event })))
     expect({ name, failed: lastTurnFailed(ends) }).toEqual({ name, failed })
+    // The thread view and the owner label read one turn with `foldTurn`.
+    const turns = new Set(lines.map(([turn]) => turn))
+    if (turns.size !== 1 || turns.has(null)) continue
+    const facts = turnEndFacts(foldTurn(lines.map(([, event]) => event)))
+    expect({ name, view: facts !== null && turnFailed(facts) }).toEqual({
+      name,
+      view: failed,
+    })
   }
 })

@@ -26,6 +26,7 @@ import {
   type QuestionView,
   type Receipt,
   type Refusal,
+  type ResultEvent,
   type RunStartEvent,
   type StoredEventBody,
   type ThreadPlace,
@@ -375,7 +376,7 @@ function hasTurn(facts: Facts, turn: string): boolean {
 
 /** The turn has a `result`. */
 function hasEnded(facts: Facts, turn: string): boolean {
-  return (facts.ends.turns.get(turn)?.result ?? null) !== null
+  return facts.ends.turns.get(turn)?.result != null
 }
 
 /** The turn has a `run.cancel`. */

@@ -614,18 +614,26 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
         return running && (call === undefined || call.status === "running")
       },
     )
-    const final = turnEnd.result
+    // The text of the failed line comes from the newest `result` that the
+    // runner did not defer, the newest-result rule of the fold.
+    const final = entries.findLast(
+      (e) =>
+        e.event.type === "result" && field(e.event, "status") !== "deferred",
+    )?.event
     const facts = turnEndFacts(turnEnd)
     // A cut turn and a refusal of the proxy say what happened already.
     const failed =
-      final === null || facts === null || cut !== null || refusals.length > 0
+      final === undefined ||
+      facts === null ||
+      cut !== null ||
+      refusals.length > 0
         ? null
         : failedLineOf(
             {
               ...facts,
-              errors: final.errors,
-              text: final.text,
-              apiErrorStatus: final.apiErrorStatus,
+              errors: field(final, "errors"),
+              text: field(final, "text"),
+              apiErrorStatus: field(final, "apiErrorStatus"),
             },
             {
               retry:
