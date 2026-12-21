@@ -1,9 +1,10 @@
 // The alert events of the thread list (desktop shell spec 5.18, issue 12):
 // a thread starts to need you, or a turn ends (`running` to `idle`, or to
-// `failed` for a thread that does not need you, as a snoozed one). The
-// core gives the events from one snapshot to the next. The window decides
-// whether each one alerts (it knows the focus and the open thread), and the
-// Dock badge reads `needsYouOf`. Pure: no DOM, no Electron, no clock.
+// `failed` for a thread that does not need you, as a snoozed one, or for a
+// thread that waited for you and then failed). The core gives the events
+// from one snapshot to the next. The window decides whether each one alerts
+// (it knows the focus and the open thread), and the Dock badge reads
+// `needsYouOf`. Pure: no DOM, no Electron, no clock.
 import { ownerOf } from "../owner-label"
 import { ownerInputOf, seenSeqOf } from "./needs-you"
 import { titleOf } from "./search"
@@ -66,7 +67,9 @@ type Seen = { state: string; needsYou: boolean; seq: number }
  * summaries, gives no event. The threads of a source give no event until
  * that source has read its list once, so the threads that already wait at
  * the start of the app do not alert. A thread that turns `failed` from
- * `idle` with no new entry (a runner update) does not alert either.
+ * `idle` with no new entry (a runner update) does not alert either. A thread
+ * that turns `failed` from `waiting` alerts "Failed" once, with or without a
+ * new `seq`.
  */
 export function makeAlertWatch(): (
   snapshot: ThreadListSnapshot,
@@ -103,8 +106,12 @@ export function makeAlertWatch(): (
           line: needsYouLine(snapshot, thread),
         })
       } else if (
-        before?.state === "running" &&
-        (now.state === "idle" || now.state === "failed")
+        (before?.state === "running" &&
+          (now.state === "idle" || now.state === "failed")) ||
+        // The thread waited for you, so it was in the set already: no new
+        // "needs you". The failure is the news. It needs no new `seq`: a
+        // host thread fails with no new run.
+        (before?.state === "waiting" && now.state === "failed")
       ) {
         events.push({
           kind: "turn-end",

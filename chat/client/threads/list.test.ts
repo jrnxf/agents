@@ -454,6 +454,50 @@ test("a runner update that marks old threads failed gives no alert, and a new fa
   ])
 })
 
+// Bug: a thread that waited for the owner (an approval or a question) and
+// then failed gave no alert. It was in the set already, so it was no new
+// "needs you", and it did not run, so it was no turn end. The owner heard
+// "needs you" and then nothing. A host thread fails with the same `seq`
+// (no new run), so the same rule must hold with the same `seq`.
+test("a thread that waits and then fails alerts Failed once", async () => {
+  const waiting = gapSummary({ state: "waiting", seq: 12, lastResult: null })
+  const { list, runner } = await liveList([waiting])
+  const watch = makeAlertWatch()
+  const alerts: ThreadAlert[] = []
+  const take = () => alerts.push(...watch(list.snapshot()))
+  take()
+  stops.push(list.subscribe(take))
+  expect(list.snapshot().needsYou.has(waiting.id)).toBe(true)
+
+  runner.put({ ...waiting, state: "failed", needsYou: true, seq: 13 })
+  await until(list, (s) => s.threads[0]?.summary.state === "failed")
+  // The same state again (a replay of the summary) gives no second alert.
+  runner.put({ ...waiting, state: "failed", needsYou: true, seq: 13 })
+  await until(list, (s) => s.threads[0]?.summary.seq === 13)
+  expect(alerts.map((alert) => [alert.kind, alert.thread, alert.line])).toEqual(
+    [["turn-end", waiting.id, "Failed"]],
+  )
+
+  // The same failure with no new entry (a host thread: no new run).
+  const hostWaiting = gapSummary({
+    state: "waiting",
+    seq: 20,
+    lastResult: null,
+  })
+  const second = await liveList([hostWaiting])
+  const secondWatch = makeAlertWatch()
+  const secondAlerts: ThreadAlert[] = []
+  const secondTake = () =>
+    secondAlerts.push(...secondWatch(second.list.snapshot()))
+  secondTake()
+  stops.push(second.list.subscribe(secondTake))
+  second.runner.put({ ...hostWaiting, state: "failed", needsYou: true })
+  await until(second.list, (s) => s.threads[0]?.summary.state === "failed")
+  expect(secondAlerts.map((alert) => [alert.kind, alert.line])).toEqual([
+    ["turn-end", "Failed"],
+  ])
+})
+
 // Bug: a snoozed thread stayed in the count, or never came back.
 test("a snoozed Mac thread leaves the set and comes back at its time or a new turn", async () => {
   const waiting = gapSummary({ state: "waiting", seq: 12, lastResult: null })
