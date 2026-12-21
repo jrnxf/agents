@@ -9,6 +9,8 @@ import {
   cancelCommand,
   cancelTurnOf,
   composerControls,
+  deliveryOf,
+  mailboxOf,
   modelPick,
   modePick,
   optionCommand,
@@ -17,14 +19,26 @@ import {
   retryOutgoing,
   sendCommand,
   sendHowOf,
+  type Delivery,
   type Outgoing,
   type PickView,
 } from "@jrnxf/agents/chat/client"
+import { MAILBOX_REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { ChevronDownIcon, ShieldIcon } from "lucide-react"
 import * as React from "react"
 
+import {
+  forgetSent,
+  keepSent,
+  markListed,
+  markQueued,
+  useSentCommands,
+} from "./sent-commands"
+import { useThreadActions } from "./thread-actions"
+import { DeliveryLine, type DeliveryAction } from "./thread-lines"
 import { useThreadView } from "./thread-view"
 import { attachmentKind, sizeLabel } from "@/api/attachments"
+import { ProtocolError, type ProtocolClient } from "@/api/protocol-client"
 import { PromptInputAttachment } from "@/components/ai/prompt-input"
 import { ComposerShell } from "@/components/chat/composer"
 import {
@@ -50,8 +64,6 @@ import type {
   Command,
   SendHow,
 } from "@jrnxf/agents/chat/protocol"
-
-import type { ProtocolClient } from "@/api/protocol-client"
 
 /**
  * The drafts of the threads, by thread id. The draft stays when the owner
@@ -118,7 +130,9 @@ export function ThreadComposer({
     },
     [threadId],
   )
-  const field = React.useRef<HTMLTextAreaElement>(null)
+  // The field of the thread page, so a cut turn that waits can focus it.
+  const ownField = React.useRef<HTMLTextAreaElement>(null)
+  const field = useThreadActions()?.field ?? ownField
 
   // The messages on their way, until the stream returns them.
   const [outgoing, setOutgoing] = React.useState<readonly Outgoing[]>(() => {
@@ -135,7 +149,45 @@ export function ThreadComposer({
   if (landed.length > 0) {
     setOutgoing((all) => all.filter((o) => !landed.includes(o)))
   }
-  const shown = outgoing.filter((o) => !landed.includes(o))
+  // The commands that this device sent to the mailbox of a hub, and the
+  // mailbox of the latest frame (spec 5.10).
+  const sentCommands = useSentCommands(threadId)
+  const mailbox = React.useMemo(() => mailboxOf(state), [state])
+  // The ids as one string, so a new frame with the same ids does not write.
+  const listed = mailbox
+    .map((m) => m.command.id)
+    .filter((id) => sentCommands.some((s) => s.command === id && !s.listed))
+    .join(" ")
+  React.useEffect(() => {
+    if (listed !== "") markListed(threadId, listed.split(" "))
+  }, [threadId, listed])
+  // When a frame first listed each draft of this device in the queue, for
+  // the time of "Taken by the Mac".
+  const queuedDrafts = (state?.queued ?? [])
+    .flatMap((q) => (q.draftId === undefined ? [] : [q.draftId]))
+    .join(" ")
+  React.useEffect(() => {
+    if (queuedDrafts === "") return
+    markQueued(
+      threadId,
+      queuedDrafts.split(" "),
+      Date.now() + log.clockOffsetMs,
+    )
+  }, [threadId, queuedDrafts, log.clockOffsetMs])
+  // After a reload, a message of this device that waits in the mailbox
+  // shows again as on its way.
+  const restored: Outgoing[] = mailbox.flatMap((m) =>
+    m.command.type === "message.send" &&
+    sentCommands.some((s) => s.command === m.command.id) &&
+    !outgoing.some((o) => o.command.id === m.command.id)
+      ? [{ command: m.command, state: "held" as const, reason: null }]
+      : [],
+  )
+  const shown = [
+    ...restored,
+    ...outgoing.filter((o) => !landed.includes(o)),
+  ].filter((o) => !outgoingLanded(o, log.entries, state))
+  const [takingBack, setTakingBack] = React.useState<string | null>(null)
   // The picked values that the stream has not returned yet.
   const [sent, setSent] = React.useState<Readonly<Record<string, string>>>({})
   const mode = modePick(state, sent.permissionMode ?? null)
@@ -172,14 +224,24 @@ export function ThreadComposer({
     [],
   )
 
-  /** Sends a command, and gives the reason of a refusal or a failure. */
-  async function run(command: Command): Promise<string | null> {
+  /**
+   * Sends a command, and gives the reason of a refusal or a failure. A
+   * command that the hub keeps in its mailbox gives `held`.
+   */
+  async function run(command: Command): Promise<string | null | "held"> {
     try {
-      const receipt = await client.command(command)
-      return receipt.state === "refused" ? receipt.reason.message : null
+      const answer = await client.command(command)
+      if (answer.state === "waiting") return "held"
+      return answer.state === "refused" ? answer.reason.message : null
     } catch (failure) {
       return reasonOf(failure)
     }
+  }
+
+  /** Sends a command that is no message: the mailbox makes no difference. */
+  async function act(command: Command): Promise<string | null> {
+    const reason = await run(command)
+    return reason === "held" ? null : reason
   }
 
   async function dispatch(message: Outgoing) {
@@ -189,6 +251,14 @@ export function ThreadComposer({
       message,
     ])
     const reason = await run(message.command)
+    // Only this device knows the id, so it keeps it for the delivery line.
+    if (reason === "held") {
+      keepSent(threadId, {
+        command: message.command.id,
+        draft,
+        listed: false,
+      })
+    }
     // The stream can return the message before its receipt. Then it left
     // the list already, and an accepted receipt must not bring it back.
     setOutgoing((all) =>
@@ -197,7 +267,9 @@ export function ThreadComposer({
           ? [o]
           : reason === null
             ? [{ ...o, state: "accepted" as const }]
-            : [{ ...o, state: "refused" as const, reason }],
+            : reason === "held"
+              ? [{ ...o, state: "held" as const }]
+              : [{ ...o, state: "refused" as const, reason }],
       ),
     )
   }
@@ -225,22 +297,60 @@ export function ThreadComposer({
     field.current?.focus()
   }
 
+  /** The message leaves, and its text comes back to the field. */
+  function putBack(message: Outgoing) {
+    const { draft } = message.command
+    setOutgoing((all) => all.filter((o) => o.command.draft.id !== draft.id))
+    // The text comes back to the field, unless the owner wrote there since.
+    if (text.trim() === "") setText(draft.text)
+    field.current?.focus()
+  }
+
+  /**
+   * Takes back a command that waits in the mailbox, or removes a refused
+   * one: the `DELETE` of the mailbox does both (spec 5.10).
+   */
+  async function takeBack(message: Outgoing) {
+    const command = message.command.id
+    setTakingBack(command)
+    setError(null)
+    try {
+      await client.takeBack(threadId, command)
+      forgetSent(threadId, command)
+      putBack(message)
+    } catch (failure) {
+      if (
+        failure instanceof ProtocolError &&
+        (failure.code === MAILBOX_REFUSAL.sent ||
+          failure.code === MAILBOX_REFUSAL.unknown)
+      ) {
+        // The hub sent it in the meantime, or the runner took it and it
+        // left the mailbox: the line says "Sent to the Mac" (spec 5.10).
+        markListed(threadId, [command])
+      } else {
+        setError(reasonOf(failure))
+      }
+    } finally {
+      setTakingBack(null)
+    }
+  }
+
   async function cancel() {
     if (turn === null) return
     setCancelling(true)
-    setError(await run(cancelCommand(threadId, turn)))
+    setError(await act(cancelCommand(threadId, turn)))
     setCancelling(false)
   }
 
   async function remove(queued: string) {
     setRemoving(queued)
-    setError(await run(removeCommand(threadId, queued)))
+    setError(await act(removeCommand(threadId, queued)))
     setRemoving(null)
   }
 
   async function pick(option: string, value: string) {
     setSent((all) => ({ ...all, [option]: value }))
-    const reason = await run(optionCommand(threadId, option, value))
+    const reason = await act(optionCommand(threadId, option, value))
     if (reason === null) return
     // A later pick may be on its way: only this pick stops waiting.
     setSent((all) => {
@@ -306,34 +416,68 @@ export function ThreadComposer({
         : null
   const sendNow = controls.sendNow && controls.send !== null && !empty
 
-  const queued: QueueEntry[] = (state?.queued ?? []).map((q) => ({
-    id: q.id,
-    text: q.text,
-    ...(q.attachments === undefined ? {} : { attachments: q.attachments }),
-  }))
+  const queued: QueueEntry[] = (state?.queued ?? []).map((q) => {
+    // A message of this device that the hub held: "Taken by the Mac" and
+    // the time the queue took it (spec 5.10).
+    const own =
+      q.draftId === undefined
+        ? undefined
+        : sentCommands.find((s) => s.draft === q.draftId)
+    return {
+      id: q.id,
+      text: q.text,
+      ...(q.attachments === undefined ? {} : { attachments: q.attachments }),
+      ...(own === undefined
+        ? {}
+        : {
+            status: (
+              <DeliveryLine
+                className="shrink-0 self-center"
+                delivery={deliveryOf(own, {
+                  mailbox,
+                  queued: state?.queued ?? [],
+                  entries: log.entries,
+                })}
+              />
+            ),
+          }),
+    }
+  })
 
   return (
     <div
       data-slot="thread-composer"
       className="mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5"
     >
-      {shown.map((message) => (
-        <PendingMessage
-          key={message.command.draft.id}
-          message={message}
-          onRetry={() => void dispatch(retryOutgoing(message))}
-          onRemove={() => {
-            const { draft } = message.command
-            setOutgoing((all) =>
-              all.filter((o) => o.command.draft.id !== draft.id),
-            )
-            // The text comes back to the field, unless the owner wrote
-            // there since.
-            if (text.trim() === "") setText(draft.text)
-            field.current?.focus()
-          }}
-        />
-      ))}
+      {shown.map((message) => {
+        const own = sentCommands.find((s) => s.command === message.command.id)
+        const delivery =
+          message.state === "held" && own !== undefined
+            ? deliveryOf(own, {
+                mailbox,
+                queued: state?.queued ?? [],
+                entries: log.entries,
+              })
+            : null
+        return (
+          <PendingMessage
+            key={message.command.draft.id}
+            message={message}
+            delivery={delivery}
+            takeBack={
+              delivery?.kind === "waiting" || delivery?.kind === "refused"
+                ? {
+                    label: delivery.kind === "waiting" ? "Take back" : "Remove",
+                    pending: takingBack === message.command.id,
+                    run: () => void takeBack(message),
+                  }
+                : undefined
+            }
+            onRetry={() => void dispatch(retryOutgoing(message))}
+            onRemove={() => putBack(message)}
+          />
+        )
+      })}
       <ComposerShell
         value={text}
         onChange={(event) => setText(event.target.value)}
@@ -493,15 +637,21 @@ export function Pick({
  */
 function PendingMessage({
   message,
+  delivery,
+  takeBack,
   onRetry,
   onRemove,
 }: {
   message: Outgoing
+  /** The delivery line of a message that the hub holds, or null. */
+  delivery: Delivery | null
+  /** "Take back" or "Remove" of the mailbox. */
+  takeBack: DeliveryAction | undefined
   onRetry: () => void
   onRemove: () => void
 }) {
   const { draft } = message.command
-  const refused = message.state === "refused"
+  const refused = message.state === "refused" || delivery?.kind === "refused"
   return (
     <div
       data-slot="thread-pending-message"
@@ -522,7 +672,10 @@ function PendingMessage({
           </span>
         )}
       </p>
-      {refused && (
+      {delivery !== null && (
+        <DeliveryLine delivery={delivery} action={takeBack} />
+      )}
+      {message.state === "refused" && (
         <p
           role="alert"
           className="flex items-center gap-2 text-xs text-destructive"

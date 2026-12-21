@@ -47,6 +47,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
+import { keepSent } from "./sent-commands"
 import { useThreadView } from "./thread-context"
 import { Counts } from "@/components/review/parts"
 import { Button } from "@/components/ui/button"
@@ -812,8 +813,17 @@ export function ThreadPanel({
       client
         .command(command)
         .then(
-          (receipt) => {
-            if (receipt.state === "refused") setFailure(receipt.reason.message)
+          (answer) => {
+            if (answer.state === "refused") setFailure(answer.reason.message)
+            // The hub holds the message for a Mac that sleeps. Keep its id,
+            // so the composer shows it with its delivery line (spec 5.10).
+            // Stop gets no line (spec 5.14).
+            if (answer.state === "waiting" && command.type === "message.send")
+              keepSent(threadId, {
+                command: command.id,
+                draft: command.draft.id,
+                listed: false,
+              })
           },
           (error: unknown) =>
             setFailure(error instanceof Error ? error.message : String(error)),
