@@ -2,8 +2,11 @@
 // 5.6, issue 15). The main process of Electron imports it as
 // `@jrnxf/agents/runner/launchd`, a path of desktop/tsconfig.json, and the
 // desktop wall of the lint plugin lets only this door of runner/ through.
-// Each file behind it uses only `node:` modules.
+// Each file behind it uses only `node:` modules and the constants of
+// `@jrnxf/agents/chat/protocol`, so it runs in that process with no other
+// part of the runner.
 export {
+  FilesLeftError,
   makeLaunchAgent,
   type AgentStatus,
   type LaunchAgent,
@@ -14,4 +17,3 @@ export {
 } from "./agent"
 export { LOG_FILE } from "./log"
 export { defaultLogFolder } from "./paths"
-export { LABEL } from "./plist"

@@ -8,11 +8,11 @@
 
 import { nativeTheme } from "electron"
 import { readFileSync } from "node:fs"
-import { rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { type Theme } from "../contract"
 import { type Feature, type ShellContext } from "./feature"
+import { save } from "./save"
 
 const FILE = "theme.json"
 
@@ -50,18 +50,12 @@ export function applyTheme(theme: Theme): string {
 }
 
 // The writes go one after another through one chain, so two quick changes
-// cannot land out of order. Each write goes to a temp file first and then
-// takes the place of the copy, so a crash mid-write leaves the old copy
-// whole.
+// cannot land out of order. A crash mid-write leaves the old copy whole.
 let writes: Promise<void> = Promise.resolve()
 
 function writeTheme(dataDir: string, theme: Theme): Promise<void> {
   const file = join(dataDir, FILE)
-  const temp = `${file}.tmp`
-  const write = writes.then(async () => {
-    await writeFile(temp, JSON.stringify({ theme }))
-    await rename(temp, file)
-  })
+  const write = writes.then(() => save(file, JSON.stringify({ theme })))
   // A failed write must not stop the next one.
   writes = write.catch(() => undefined)
   return write
