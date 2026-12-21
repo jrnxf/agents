@@ -1,8 +1,10 @@
 // The global shortcut of the shell (desktop shell spec 5.14, issue 10). The
 // window keeps the key (window-settings.ts) and sends it to the main process
-// at each load, which registers it with `globalShortcut`. When the system
-// refuses the key, another app holds it: the setting goes off, and Settings
-// shows "This key is in use by another app." under the picker.
+// at each load, which registers it with `globalShortcut`. On macOS the
+// register call says yes to a key that another app or the system holds
+// (Electron 45.7.0), so it refuses only a key that this app holds already.
+// The picker therefore turns down the keys of the system itself, and asks
+// for two modifiers or more, which few apps use.
 import * as React from "react"
 
 import { setWindowSettings, windowSettings } from "./window-settings"
@@ -53,28 +55,89 @@ function mainKey(code: string): string | null {
 }
 
 /**
- * The Electron accelerator of a key press, or null when it is not a key the
- * picker takes: a global key needs ⌘, ⌃ or ⌥, and a main key. The physical
- * key counts, as ⌥K gives "˚" in `event.key` on a Mac.
+ * The keys of macOS and the edit keys of every app: macOS or the focused
+ * app takes them first, so a global key there never fires.
  */
-export function acceleratorOf(
+const SYSTEM_KEYS: ReadonlySet<string> = new Set([
+  // With ⌘ alone: Spotlight, the app switchers, and the keys of every app.
+  ...[
+    "Space",
+    "Tab",
+    "`",
+    ",",
+    "A",
+    "C",
+    "F",
+    "H",
+    "M",
+    "N",
+    "P",
+    "Q",
+    "S",
+    "T",
+    "V",
+    "W",
+    "X",
+    "Z",
+  ].map((key) => `Command+${key}`),
+  // Spotlight, the Finder search, the emoji picker and the input source.
+  "Alt+Command+Space",
+  "Control+Command+Space",
+  "Control+Alt+Space",
+  // The app switcher, backwards.
+  "Shift+Command+Tab",
+  // The screenshots.
+  "Shift+Command+3",
+  "Shift+Command+4",
+  "Shift+Command+5",
+  "Shift+Command+6",
+  "Control+Shift+Command+3",
+  "Control+Shift+Command+4",
+  // Lock the screen, log out, and log out at once.
+  "Control+Command+Q",
+  "Shift+Command+Q",
+  "Alt+Shift+Command+Q",
+  // Show or hide the Dock, force quit, the full screen.
+  "Alt+Command+D",
+  "Alt+Command+Escape",
+  "Control+Command+F",
+  // Redo, and paste as plain text.
+  "Shift+Command+Z",
+  "Alt+Shift+Command+V",
+])
+
+/** What the picker makes of a key press. */
+export type KeyPick =
+  | { key: string }
+  /** A key of the system, or one modifier only. */
+  | { blocked: "system" | "modifiers" }
+
+/**
+ * The Electron accelerator of a key press, or why the picker turns it down.
+ * Null for a press with no main key, such as a modifier alone: the picker
+ * waits on. A global key needs ⌘, ⌃ or ⌥, two modifiers or more, and a
+ * main key. The physical key counts, as ⌥K gives "˚" in `event.key` on a
+ * Mac.
+ */
+export function pickKey(
   event: Pick<
     KeyboardEvent,
     "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"
   >,
-): string | null {
+): KeyPick | null {
   const key = mainKey(event.code)
   if (key === null) return null
-  if (!event.metaKey && !event.ctrlKey && !event.altKey) return null
-  return [
+  const mods = [
     event.ctrlKey ? "Control" : null,
     event.altKey ? "Alt" : null,
     event.shiftKey ? "Shift" : null,
     event.metaKey ? "Command" : null,
-    key,
-  ]
-    .filter((part) => part !== null)
-    .join("+")
+  ].filter((part) => part !== null)
+  const accelerator = [...mods, key].join("+")
+  if (SYSTEM_KEYS.has(accelerator)) return { blocked: "system" }
+  const strong = event.metaKey || event.ctrlKey || event.altKey
+  if (!strong || mods.length < 2) return { blocked: "modifiers" }
+  return { key: accelerator }
 }
 
 const MAC_GLYPHS: Readonly<Record<string, string>> = {
@@ -112,7 +175,7 @@ function setRefused(key: string | null) {
   for (const listener of listeners) listener()
 }
 
-/** The key that another app holds, after the owner picked it. */
+/** The key that the system refused, after the owner picked it. */
 export function useRefusedShortcut(): string | null {
   return React.useSyncExternalStore(
     (listener) => {
@@ -125,24 +188,30 @@ export function useRefusedShortcut(): string | null {
 }
 
 /**
- * Sets the key, or "" for off. A refused key leaves the setting off. Gives
- * whether the key is set.
+ * Sets the key, or "" for off. A refused key changes nothing: the main
+ * process keeps the old key. Gives whether the key is set.
  */
 export async function setShortcut(
   shell: ShortcutShell,
   key: string,
 ): Promise<boolean> {
   const { ok } = await shell.setShortcut(key)
-  setWindowSettings({ shortcut: ok && key !== "" ? key : null })
+  if (ok) setWindowSettings({ shortcut: key === "" ? null : key })
   setRefused(ok ? null : key)
   return ok
 }
 
-/** Registers the kept key, at the load of the window. */
+/**
+ * Registers the kept key, at the load of the window. A refusal shows under
+ * the picker and keeps the key saved, so the next load tries it again.
+ */
 export function startShortcut(shell: ShortcutShell): void {
   const key = windowSettings().shortcut
   if (key === null) return
-  setShortcut(shell, key).catch((error: unknown) => {
-    console.warn(`[shortcut] could not set the key: ${String(error)}`)
-  })
+  shell
+    .setShortcut(key)
+    .then(({ ok }) => setRefused(ok ? null : key))
+    .catch((error: unknown) => {
+      console.warn(`[shortcut] could not set the key: ${String(error)}`)
+    })
 }

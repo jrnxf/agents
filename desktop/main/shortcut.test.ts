@@ -37,13 +37,15 @@ test("a cleared or changed shortcut frees its key", () => {
 })
 
 // Issue 10, test 4: "a key in use looks set but does nothing". A refused
-// key must read as off, and must not free the key of the other app later.
-test("a key that another app holds is refused and stays off", () => {
-  const { registry, ours } = system(["Alt+Space"])
+// key must not take the place of the key that works, and must not free the
+// key of the other holder later. The same key again changes nothing.
+test("a refused key keeps the old key, and the same key is a no-op", () => {
+  const { registry, ours } = system(["Alt+Shift+Command+K"])
   const holder = shortcutHolder(registry, () => undefined)
-  expect(holder.set("Alt+Command+Space")).toEqual({ ok: true })
-  expect(holder.set("Alt+Space")).toEqual({ ok: false })
-  // The old key went before the try, so nothing is held.
-  expect(holder.held()).toBeNull()
-  expect([...ours]).toEqual([])
+  expect(holder.set("Alt+Command+J")).toEqual({ ok: true })
+  expect(holder.set("Alt+Shift+Command+K")).toEqual({ ok: false })
+  expect(holder.held()).toBe("Alt+Command+J")
+  expect([...ours]).toEqual(["Alt+Command+J"])
+  expect(holder.set("Alt+Command+J")).toEqual({ ok: true })
+  expect([...ours]).toEqual(["Alt+Command+J"])
 })

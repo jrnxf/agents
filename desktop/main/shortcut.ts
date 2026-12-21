@@ -3,9 +3,10 @@
 // shows the window on a new thread, from any app, through `onGo`. The window
 // keeps the key and sends it at each load, so the main process keeps none.
 //
-// When another app holds the key, `globalShortcut.register` gives false and
-// the shortcut stays off. The window then shows "This key is in use by
-// another app."
+// `globalShortcut.register` gives false only for a key that this app holds
+// already. On macOS it gives true for a key that another app or the system
+// holds (Electron 45.7.0), so the picker of the window turns down the keys
+// of the system before they reach this file.
 
 import { app, globalShortcut } from "electron"
 
@@ -22,7 +23,10 @@ export type ShortcutRegistry = {
 }
 
 export type ShortcutHolder = {
-  /** Frees the key that it holds, then takes `key`. "" frees only. */
+  /**
+   * Takes `key`, then frees the key that it held. A refused key keeps the
+   * old one. "" frees only.
+   */
   set(key: string): { ok: boolean }
   /** The key that it holds, or null. */
   held(): string | null
@@ -36,11 +40,13 @@ export function shortcutHolder(
   let held: string | null = null
   return {
     set(key) {
-      if (held !== null) {
-        registry.unregister(held)
+      if (key === held) return { ok: true }
+      if (key === "") {
+        if (held !== null) registry.unregister(held)
         held = null
+        return { ok: true }
       }
-      if (key === "") return { ok: true }
+      // The new key goes first, so a refused key keeps the old one.
       let ok = false
       try {
         ok = registry.register(key, onPress)
@@ -48,7 +54,9 @@ export function shortcutHolder(
         // A key that Electron cannot read. The picker makes none.
         console.error(`[shortcut] could not register ${key}.`, error)
       }
-      if (ok) held = key
+      if (!ok) return { ok }
+      if (held !== null) registry.unregister(held)
+      held = key
       return { ok }
     },
     held: () => held,

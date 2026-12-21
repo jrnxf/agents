@@ -2,8 +2,8 @@
 // on the fake runner. Value score: 75. "Remove the runner" stops the runner
 // of the Mac for good, so a click must call nothing before the confirm. The
 // global shortcut holds a key of the whole system: a cleared key that stays
-// taken, or a refused key that looks set, breaks a key of another app with
-// no sign in the window (issue 10, tests 3 and 4). Only this check crosses
+// taken breaks a key of another app, and a refused key that looks set does
+// nothing, with no sign in the window (issue 10, tests 3 and 4). Only this check crosses
 // the bridge from the screen to `globalShortcut` and back.
 //
 // The runner rows call stubs of the main process, which count the calls, so
@@ -145,8 +145,9 @@ test("a cleared shortcut frees its key, and a held key stays off", async () => {
   await expect(row).toHaveAttribute("data-key", "")
   expect(await registered(KEY)).toBe(false)
 
-  // A test helper holds the key, as another app would. The system refuses
-  // a second register of a held key.
+  // A test helper in the main process holds the key. Electron refuses a
+  // second register of a key that the app holds. On macOS it does not
+  // refuse a key of another app, so only this case can show the line.
   expect(
     await app.evaluate(
       ({ globalShortcut }, held) => globalShortcut.register(held, () => {}),
@@ -157,7 +158,7 @@ test("a cleared shortcut frees its key, and a held key stays off", async () => {
     await pick.click()
     await page.keyboard.press(PRESS)
     await expect(row.locator('[data-slot="shortcut-refused"]')).toHaveText(
-      "This key is in use by another app.",
+      "This key could not be set. Pick another.",
     )
     await expect(row).toHaveAttribute("data-key", "")
     await expect(row.locator('[data-slot="shortcut-key"]')).toHaveCount(0)

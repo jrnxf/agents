@@ -406,7 +406,7 @@ The owner answered on 2026-12-20 that the runner settings live on the runner, be
 | Notifications | Alert on this Mac when a turn ends | Only when the app is in the background (the default), Always, Never | Local, in the window |
 | Notifications | Push to the phone, push when a thread ends, mail a daily digest | As today | The host API of today |
 | Approvals | Ask before a push or a pull request | As today | The host API. It holds for host runs only. A Mac thread runs in the mode of its provider (runner rule 5) |
-| Shortcut | Global shortcut | Off (the default), a key the owner picks | The main process. When the register call gives `false`, the line "This key is in use by another app." shows under the key picker, and the setting stays off |
+| Shortcut | Global shortcut | Off (the default), a key the owner picks | The main process. The picker turns down the keys of macOS and a key with one modifier. When the register call gives `false`, the line "This key could not be set. Pick another." shows under the key picker, and the old key stays |
 
 The settings of the runner itself (keep-awake, resume a cut turn) show only when the runner answers. The rows of the runner state, its removal, its update and its log show whenever the shell runs, so the owner can start a runner that is down. The browser build hides the whole This Mac group. The per-repository rows sit on the repository page of the Repositories screen.
 
@@ -676,7 +676,7 @@ The owner answered all five questions on 2026-12-20. The source is the owner's a
 
 1. **Where the runner settings live: a settings path on the runner.** The protocol spec adds the path. Until it does, the path is a gap (section 5.24), and the screens read "Needs a newer runner". The phone can read a path through the hub. A file in the data folder would work only on the Mac and only from the shell. T3 Code keeps the same two settings in its settings contract (runner spec section 2). The default mode of a repository is not part of this answer: the app stores it and sends it with `thread.create` (section 5.14).
 2. **Which events alert on the Mac by default: "needs you", plus a turn end while the app is in the background.** Codex offers the background choice for a turn end. It keeps approvals on their own switch. ChatGPT alerts when a reply ends in the background (section 2).
-3. **The global shortcut: off, with a key picker in Settings.** Claude and ChatGPT both use Option+Space, so a default would clash. Electron fails with no sign when another app holds a key. The picker shows "This key is in use by another app." (section 5.14).
+3. **The global shortcut: off, with a key picker in Settings.** Claude and ChatGPT both use Option+Space, so a default would clash. On macOS `globalShortcut.register` gives `true` for a key that another app holds (Electron 45.7.0), so Electron fails with no sign there. The picker turns down the keys of macOS and asks for two modifiers or more (section 5.14).
 4. **The Workspace layout: a section sidebar of the five screens.** It is the default of the owner's mocks, and the open count stays in view (section 5.12).
 5. **The menu bar icon: a setting "Show the app in", with Dock, Menu bar and Both.** The default is Dock. The menu bar item shows the needs-you count and the threads that need you, as the Dock menu does. ChatGPT offers this setting (section 2). Sections 5.14 and 5.17 hold it, and issue 16 builds it.
 
