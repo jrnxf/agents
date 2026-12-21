@@ -1,6 +1,6 @@
 # Spec: the Needs you sidebar
 
-Status: every decision is made (section 5). Nothing in it is built.
+Status: replaced by [the desktop shell spec](../desktop-shell/spec.md), section 5.15. The thin sidebar (its issue 05) took the place of this sidebar and removed its files, so the file names below are history.
 Date: 2026-12-16.
 
 Each task has its own file in [issues/](issues/). The layout is in [the issue tracker note](../../agents/issue-tracker.md).

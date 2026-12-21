@@ -10,8 +10,8 @@ import type { Pool } from "../define"
 
 export type CredentialPush = { title: string; body: string; url: string }
 
-// The banner of the Overview lists each run that waits.
-const overviewUrl = "/overview"
+// The banner of the Agents screen lists each run that waits.
+const overviewUrl = "/agents"
 
 const names = {
   plan: { credential: "Plan token", runs: "plan" },

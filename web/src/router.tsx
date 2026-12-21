@@ -7,6 +7,7 @@ import {
   createRouter,
   redirect,
   useRouter,
+  type ParsedLocation,
 } from "@tanstack/react-router"
 import * as React from "react"
 
@@ -73,6 +74,7 @@ import {
   ProtocolNewThreadSkeleton,
 } from "@/routes/protocol-new-thread"
 import { ProtocolThreadPage, ThreadPending } from "@/routes/protocol-thread"
+import { RepositoriesScreen } from "@/routes/repositories"
 import { RepositoryProfileScreen } from "@/routes/repository-profile"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
@@ -168,10 +170,11 @@ const newThreadRoute = createRoute({
   },
 })
 
-// The Overview, which was Home at `/` (app shape spec 5.2).
+// The Agents screen (desktop shell spec 5.15). It shows the Overview of
+// today, which was Home at `/`, until the Workspace task builds the screen.
 const overviewRoute = createRoute({
   getParentRoute: () => shellRoute,
-  path: "/overview",
+  path: "/agents",
   loader: async () => {
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
@@ -528,9 +531,11 @@ const scheduleRoute = createRoute({
   component: ScheduleScreen,
 })
 
+// The Machines screen (spec 5.15). It shows the machine of the host until
+// the Workspace task builds the screen.
 const machineRoute = createRoute({
   getParentRoute: () => shellRoute,
-  path: "/machine",
+  path: "/machines",
   loader: () => queryClient.ensureQueryData(machineQuery),
   pendingComponent: MachineSkeleton,
   errorComponent: ({ error }) => (
@@ -592,6 +597,48 @@ const approveRoute = createRoute({
   },
 })
 
+// --- The thin sidebar: the route table of desktop shell spec 5.15 ---------
+// The old paths of the moved screens send the owner to the new ones, so a
+// link in a push or a bookmark still opens its screen, with its query and
+// its hash.
+function movedTo(
+  path: "/agents" | "/machines",
+  location: ParsedLocation,
+): never {
+  throw redirect({
+    to: path,
+    search: location.search,
+    hash: location.hash,
+    replace: true,
+  })
+}
+
+const overviewMovedRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/overview",
+  beforeLoad: ({ location }) => movedTo("/agents", location),
+})
+
+const machineMovedRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/machine",
+  beforeLoad: ({ location }) => movedTo("/machines", location),
+})
+
+// The Repositories screen: empty until the Workspace task builds it.
+const repositoriesRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/repositories",
+  component: RepositoriesScreen,
+})
+
+const shellTableRoutes = [
+  overviewMovedRoute,
+  machineMovedRoute,
+  repositoriesRoute,
+] as const
+// --- End of the thin sidebar block ------------------------------------------
+
 const routeTree = rootRoute.addChildren([
   shellRoute.addChildren([
     newThreadRoute,
@@ -607,6 +654,8 @@ const routeTree = rootRoute.addChildren([
     usageRoute,
     settingsRoute,
     repositoryProfileRoute,
+    // The thin sidebar: the moved and the new routes of spec 5.15.
+    ...shellTableRoutes,
   ]),
   approveRoute,
 ])

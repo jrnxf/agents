@@ -1,15 +1,17 @@
-import { MenuIcon } from "lucide-react"
+import { MenuIcon, PanelLeftIcon } from "lucide-react"
 // The pieces that every screen shares: the header, the label of a section,
 // the look of a row, and the message of a failed load.
 import * as React from "react"
 
 import { ApiRequestError } from "@/api/client"
 import { Button } from "@/components/ui/button"
+import { Kbd } from "@/components/ui/kbd"
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
 
 /**
@@ -20,30 +22,73 @@ export const SidebarSheetContext = React.createContext<(() => void) | null>(
   null,
 )
 
-/** The button that opens the sidebar sheet. It shows only below 768 px. */
+/**
+ * The sidebar that the owner hid on a wide window (⌘B, desktop shell spec
+ * 5.16), and the function that shows it again. Null in a shell with no
+ * sidebar.
+ */
+export const SidebarHiddenContext = React.createContext<{
+  hidden: boolean
+  show: () => void
+} | null>(null)
+
+/**
+ * The button that opens the sidebar sheet. It shows only below 768 px. On a
+ * wide window with the sidebar hidden, the button that shows it takes its
+ * place, after the traffic lights in the desktop shell.
+ */
 export function SidebarButton({ className }: { className?: string }) {
   const open = React.useContext(SidebarSheetContext)
-  if (open === null) return null
+  const sidebar = React.useContext(SidebarHiddenContext)
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Open the menu"
-            data-slot="sidebar-button"
-            onClick={open}
-            className={cn("-ml-1.5 shrink-0 md:hidden", className)}
-          />
-        }
-      >
-        <MenuIcon />
-      </TooltipTrigger>
-      <TooltipContent side="bottom" align="start">
-        Open the menu
-      </TooltipContent>
-    </Tooltip>
+    <>
+      {open !== null && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Open the menu"
+                data-slot="sidebar-button"
+                onClick={open}
+                className={cn("-ml-1.5 shrink-0 md:hidden", className)}
+              />
+            }
+          >
+            <MenuIcon />
+          </TooltipTrigger>
+          <TooltipContent side="bottom" align="start">
+            Open the menu
+          </TooltipContent>
+        </Tooltip>
+      )}
+      {sidebar?.hidden === true && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Show the sidebar"
+                aria-keyshortcuts={keyAria(keyRow("sidebar").chord)}
+                data-slot="sidebar-show"
+                onClick={sidebar.show}
+                className={cn(
+                  "-ml-1.5 hidden shrink-0 md:inline-flex",
+                  className,
+                )}
+              />
+            }
+          >
+            <PanelLeftIcon />
+          </TooltipTrigger>
+          <TooltipContent side="bottom" align="start">
+            Show the sidebar <Kbd>{keyLabel(keyRow("sidebar").chord)}</Kbd>
+          </TooltipContent>
+        </Tooltip>
+      )}
+    </>
   )
 }
 
@@ -97,16 +142,27 @@ export function PageHeader({
   title,
   sub,
   toolbar,
+  thread = false,
   children,
 }: {
   title: React.ReactNode
   sub?: React.ReactNode
   /** Controls right after the title, as wide as the rest of the header. */
   toolbar?: React.ReactNode
+  /**
+   * The 52px header of the thread screens (round 12 of the mocks), so the
+   * New thread page and the thread view line up. Else 56px.
+   */
+  thread?: boolean
   children?: React.ReactNode
 }) {
   return (
-    <header className="flex min-h-14 shrink-0 items-center gap-3 border-b px-6">
+    <header
+      className={cn(
+        "flex shrink-0 items-center gap-3 border-b px-6",
+        thread ? "min-h-13" : "min-h-14",
+      )}
+    >
       <SidebarButton />
       <div className="flex min-w-0 items-baseline gap-3">
         <h3 className="shrink-0 text-[0.9375rem] font-medium tracking-[-0.005em]">

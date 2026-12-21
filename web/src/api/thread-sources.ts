@@ -1,9 +1,11 @@
 // The thread sources of the page (desktop shell spec 5.4 and 5.22, bridge
 // issue item 9), and the one thread list of the window:
 // - in the desktop shell, the runner of this Mac through the bridge
-//   (`app://app/runner`);
-// - in a dev or test build in the browser, the fake source in the page;
-// - else the host threads of the service.
+//   (`app://app/runner`), in a dev build too, because the thread view of the
+//   shell reads the bridge and a fake row would open nothing;
+// - in a dev build in the browser, the host threads of the service that the
+//   Vite proxy reaches, plus the fake source in the page as the runner;
+// - else the host threads of the service (issue 05 item 2).
 // Each list of the app (the thin sidebar, the alerts, the Dock badge) reads
 // `appThreadList()`, so the window follows each source once.
 import {
@@ -22,15 +24,8 @@ import { shell } from "../lib/shell"
 
 import type { FakeSource } from "./fake-source"
 
-/** The sources of the window, and the `fetch` that reaches them. */
-export type ThreadSourceChoice = {
-  sources: SourceConfig[]
-  /** Absent: the `fetch` of the page. */
-  fetch?: Fetch
-}
-
 /** The base URL of the fake source. Its `fetch` answers in the page. */
-const FAKE_BASE = "http://source.invalid"
+export const FAKE_BASE = "http://source.invalid"
 
 let fake: Promise<FakeSource> | null = null
 
@@ -66,16 +61,23 @@ export async function toBridge(request: Request): Promise<Response> {
 }
 
 /** Which sources the window reads, by where it runs. */
-export async function threadSourceChoice(): Promise<ThreadSourceChoice> {
-  if (shell) return { sources: shellSources(APP_ORIGIN) }
-  if (import.meta.env.DEV) {
+export function threadSources(
+  origin: string,
+  build: { dev: boolean; inShell: boolean },
+): SourceConfig[] {
+  if (build.inShell) return shellSources(APP_ORIGIN)
+  const host = browserSources(origin)
+  if (!build.dev) return host
+  return [...host, { key: "runner", kind: "runner", baseUrl: FAKE_BASE }]
+}
+
+/** The network, and in a dev build the fake source under its base URL. */
+const windowFetch: Fetch = async (input, init) => {
+  if (import.meta.env.DEV && input.startsWith(`${FAKE_BASE}/`)) {
     const source = await fakeSource()
-    return {
-      sources: [{ key: "runner", kind: "runner", baseUrl: FAKE_BASE }],
-      fetch: (input, init) => source.fetch(new Request(input, init)),
-    }
+    return source.fetch(new Request(input, init))
   }
-  return { sources: browserSources(window.location.origin) }
+  return fetch(input, init)
 }
 
 /** The local marks live in `localStorage`. A refusal loses this session's. */
@@ -96,18 +98,23 @@ export const windowStorage: StoragePort = {
   },
 }
 
-let list: Promise<ThreadList> | null = null
+let list: ThreadList | null = null
 
-/** The thread list of the window. It starts once and follows for good. */
-export function appThreadList(): Promise<ThreadList> {
-  list ??= threadSourceChoice().then((choice) => {
-    const threads = createThreadList({
-      sources: choice.sources,
-      storage: windowStorage,
-      ...(choice.fetch === undefined ? {} : { fetch: choice.fetch }),
-    })
-    void threads.start(new AbortController().signal)
-    return threads
+/**
+ * The thread list of the window. It starts at the first call and follows
+ * for good: a hidden window keeps its alerts and its Dock badge.
+ */
+export function appThreadList(): ThreadList {
+  if (list !== null) return list
+  const threads = createThreadList({
+    sources: threadSources(window.location.origin, {
+      dev: import.meta.env.DEV,
+      inShell: shell !== undefined,
+    }),
+    storage: windowStorage,
+    fetch: windowFetch,
   })
-  return list
+  list = threads
+  void threads.start(new AbortController().signal)
+  return threads
 }

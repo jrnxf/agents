@@ -113,7 +113,7 @@ export const defaultMaxAttempts = 3
 // A bound on one call of the API, so a hung connection cannot stop the loop.
 const requestTimeoutMs = 30_000
 // The page of the Relay card.
-const noticeUrl = "/machine"
+const noticeUrl = "/machines"
 
 const outcomes: readonly RelayOutcome[] = [
   "started",

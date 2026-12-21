@@ -162,7 +162,7 @@ function PlaceMark({
           />
         }
       >
-        <RepoMark name={label} repository={repository} />
+        <RepoMark label={label} repository={repository} />
       </TooltipTrigger>
       <TooltipContent side="bottom" align="start">
         {label}

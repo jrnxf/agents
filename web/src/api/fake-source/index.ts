@@ -89,7 +89,7 @@ export function loadFixture(
       at: now - line.ago,
     })
   }
-  if (fixture.gaps !== undefined) store.setGaps(fixture.id, fixture.gaps)
+  if (fixture.gaps !== undefined) store.setGaps(fixture.id, fixture.gaps(now))
 }
 
 export function createFakeSource(

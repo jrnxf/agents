@@ -111,7 +111,7 @@ export function RepositoryChip({
         {value === null ? (
           <FolderOpenIcon aria-hidden />
         ) : (
-          <RepoMark name={value.label} />
+          <RepoMark label={value.label} repository={value.repository} />
         )}
         <span className="truncate">{value?.label ?? "Pick a folder"}</span>
         <Chevron />
@@ -150,7 +150,10 @@ export function RepositoryChip({
                       value={item}
                       title={item.folder}
                     >
-                      <RepoMark name={item.label} />
+                      <RepoMark
+                        label={item.label}
+                        repository={item.repository}
+                      />
                       <span className="flex min-w-0 flex-col">
                         <span className="truncate">{item.label}</span>
                         <span className="truncate font-mono text-xs text-muted-foreground">

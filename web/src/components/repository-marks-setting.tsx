@@ -57,7 +57,7 @@ function RepositoryRow({ mark }: { mark: ApiRepositoryMark }) {
       data-repository={mark.repository}
       title={
         <span className="flex min-w-0 items-center gap-2">
-          <RepoMark name={name} repository={mark.repository} />
+          <RepoMark label={mark.repository} repository={mark.repository} />
           <span className="min-w-0 truncate">{mark.repository}</span>
         </span>
       }

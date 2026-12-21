@@ -4,7 +4,7 @@
 // runner/thread). Each entry, state and summary passes the schema of
 // `chat/protocol` before it goes in, so a fixture or a module that writes a
 // wrong frame fails at once, not in the page.
-import { CLAUDE_PROVIDER } from "@jrnxf/agents/chat/client"
+import { CLAUDE_PROVIDER, ownerFactsOf } from "@jrnxf/agents/chat/client"
 import {
   checkEvent,
   deltaEventSchema,
@@ -42,6 +42,8 @@ export type FakeThread = {
   kept: Map<string, KeptCommand>
   /** The timers of a turn that the fake plays now. */
   timers: Set<ReturnType<typeof setTimeout>>
+  /** The gap fields that the log does not give (`setGaps`). */
+  gaps: SummaryGaps
 }
 
 /** The state of a runner thread, as `ThreadHost.state()` gives it. */
@@ -133,15 +135,20 @@ export function makeFakeStore(options: { runner: string }) {
   // The list cursor: the id of this start, and the number of the change.
   const start = crypto.randomUUID()
   const changes = new Map<string, { n: number; text: string }>()
-  // The gap fields of each summary (desktop shell spec 5.24).
-  const gaps = new Map<string, SummaryGaps>()
   let last = 0
 
   function summaryOf(thread: FakeThread): ThreadSummary | null {
     const facts = factsOf(thread.entries)
     if (facts === null) return null
     const state = thread.state.state
+    // The gap fields of spec 5.24 that the log gives, as the runner will
+    // give them: the last result, its limit and the last card answer.
+    const owner = ownerFactsOf(thread.entries)
     return threadSummarySchema.parse({
+      ...thread.gaps,
+      lastResult: owner.lastResult ?? null,
+      limit: owner.limit ?? null,
+      lastCardAnswer: owner.lastCardAnswer ?? null,
       id: thread.id,
       runner: options.runner,
       ...(facts.title === undefined ? {} : { title: facts.title }),
@@ -155,7 +162,6 @@ export function makeFakeStore(options: { runner: string }) {
       lastAt: thread.entries.at(-1)?.at ?? null,
       seq: thread.entries.length,
       archived: facts.archived,
-      ...gaps.get(thread.id),
     })
   }
 
@@ -197,16 +203,10 @@ export function makeFakeStore(options: { runner: string }) {
         state: threadStateSchema.parse(state),
         kept: new Map(),
         timers: new Set(),
+        gaps: {},
       }
       threads.set(id, thread)
       return thread
-    },
-
-    /** Sets the gap fields of the summary of a thread. */
-    setGaps(id: string, fields: SummaryGaps) {
-      const thread = get(id)
-      gaps.set(id, { ...gaps.get(id), ...fields })
-      show(thread)
     },
 
     thread(id: string): FakeThread | undefined {
@@ -247,6 +247,16 @@ export function makeFakeStore(options: { runner: string }) {
       emit(id, { type: "entry", entry })
       show(thread)
       return entry
+    },
+
+    /**
+     * Sets the gap fields of a thread that the log does not give (spec
+     * 5.24), and sends its summary on the list path.
+     */
+    setGaps(id: string, gaps: SummaryGaps) {
+      const thread = get(id)
+      thread.gaps = { ...thread.gaps, ...gaps }
+      show(thread)
     },
 
     /** Sends a delta to the readers of a thread. A delta is not stored. */
