@@ -1,6 +1,6 @@
 # References to other threads
 
-Status: items 1-3 built in PR 515; items 4-5 built in PR n.
+Status: items 1-3 built in PR 515; items 4-5 built in PR 531.
 
 Wave 3. Spec: [tools for threads](../spec.md), section 5.10, and section 6, item 15. The owner's pick: section 7.5.
 
