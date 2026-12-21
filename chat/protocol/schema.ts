@@ -415,36 +415,83 @@ export const questionOptionSchema = z.looseObject({
   preview: z.string().optional(),
 })
 
-export const questionItemSchema = z.looseObject({
-  question: z.string(),
-  header: z.string(),
-  options: z.array(questionOptionSchema).min(2).max(4),
-  multiSelect: z.boolean(),
-})
+export const questionItemSchema = z
+  .looseObject({
+    question: z.string(),
+    header: z.string(),
+    options: z.array(questionOptionSchema).min(2).max(4),
+    multiSelect: z.boolean(),
+  })
+  .superRefine((item, ctx) => {
+    const seen = new Set<string>()
+    for (const [index, option] of item.options.entries()) {
+      if (seen.has(option.label)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["options", index, "label"],
+          message: `The label "${option.label}" is not unique.`,
+        })
+      }
+      seen.add(option.label)
+    }
+  })
 
-// A union, not one object with two optional fields, so a reply holds the
-// picked labels or a text, never neither. The rules that need the question
-// (a known label, one label for a single choice) are in `./question`.
+// A union of strict objects, so a reply is exactly one kind: the picked
+// labels, a text, or a skip of that one question. A reply with two kinds,
+// as `{ labels, text }`, is refused, so no reader has to pick one. The rules
+// that need the question (a known label, one label for a single choice) are
+// in `./question`.
 export const questionReplySchema = z.union([
-  z.looseObject({ labels: z.array(z.string()).min(1) }),
-  z.looseObject({ text: z.string().regex(/\S/) }),
+  z.strictObject({ labels: z.array(z.string()).min(1) }),
+  z.strictObject({ text: z.string().regex(/\S/) }),
+  z.strictObject({ skipped: z.literal(true) }),
 ])
+
+// The questions of one event, 1 to 4. The question texts are unique: the
+// Claude driver keys each answer by its text, as the Agent SDK does.
+export const questionItemsSchema = z
+  .array(questionItemSchema)
+  .min(1)
+  .max(4)
+  .superRefine((items, ctx) => {
+    const seen = new Set<string>()
+    for (const [index, item] of items.entries()) {
+      if (seen.has(item.question)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "question"],
+          message: "The question text is not unique in the event.",
+        })
+      }
+      seen.add(item.question)
+    }
+  })
 
 export const questionEventSchema = z.looseObject({
   type: z.literal("question"),
   id: z.string(),
   step: z.number().nullable(),
   toolUseId: z.string(),
-  questions: z.array(questionItemSchema).min(1).max(4),
+  questions: questionItemsSchema,
   state: z.literal("pending"),
 })
 
-export const questionUpdateEventSchema = z.looseObject({
-  type: z.literal("question.update"),
-  id: z.string(),
-  state: questionStateSchema.exclude(["pending"]),
-  answers: z.array(questionReplySchema).min(1).max(4).nullable(),
-})
+// One schema for each close state, so an answer holds its replies, and a
+// skip or a cancel holds none.
+export const questionUpdateEventSchema = z.discriminatedUnion("state", [
+  z.looseObject({
+    type: z.literal("question.update"),
+    id: z.string(),
+    state: z.literal("answered"),
+    answers: z.array(questionReplySchema).min(1).max(4),
+  }),
+  z.looseObject({
+    type: z.literal("question.update"),
+    id: z.string(),
+    state: z.enum(["skipped", "cancelled"]),
+    answers: z.null(),
+  }),
+])
 
 export const modelRefusalEventSchema = z.looseObject({
   type: z.literal("model.refusal"),

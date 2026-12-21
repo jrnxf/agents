@@ -12,3 +12,7 @@
 {"id":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"question.answer","question":"q-1","answer":"later"}
 {"id":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"question.answer","question":"q-1","answer":{"answers":[]}}
 {"id":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"question.answer","answer":"skip"}
+{"id":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"question.answer","question":"q-1","answer":{"answers":[{"labels":"A","text":"hi"}]}}
+{"id":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"question.answer","question":"q-1","answer":{"answers":[{"labels":[],"text":"hi"}]}}
+{"id":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"question.answer","question":"q-1","answer":{"answers":[{"skipped":false}]}}
+{"id":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"question.answer","question":"q-1","answer":{"answers":[{"skipped":true,"text":"hi"}]}}

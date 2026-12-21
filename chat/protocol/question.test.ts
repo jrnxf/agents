@@ -69,6 +69,31 @@ test("a reload shows each question in the state it ended, with its answers", () 
   ])
 })
 
+// Bug: a newer runner closes a question in a state that this reader does not
+// know, and the card stays open forever, so the owner answers a question
+// that no turn waits on.
+test("a reload closes a question that a newer runner closed in a new state", () => {
+  const log = [
+    asked("q1"),
+    asked("q2"),
+    { type: "question.update", id: "q1", state: "dismissed", answers: null },
+    // A later answer does not open the closed card again.
+    { type: "question.update", id: "q1", state: "skipped", answers: null },
+    { type: "question.update", id: "q2", state: "dismissed" },
+  ]
+
+  expect(
+    replayQuestions(log).map((card) => [
+      card.event.id,
+      card.state,
+      card.answers,
+    ]),
+  ).toEqual([
+    ["q1", "closed", null],
+    ["q2", "closed", null],
+  ])
+})
+
 function answer(body: unknown) {
   return commandSchema.parse({
     id,
@@ -131,10 +156,14 @@ describe("a question answer that the runner must refuse", () => {
     })
   })
 
-  test("labels, several for a multiple choice, or a text of the owner pass", () => {
-    const answers = [{ text: "Luxon" }, { labels: ["Lint", "Types"] }]
-    expect(
-      refuseForState(view("open"), answer({ answer: { answers } })),
-    ).toBeNull()
+  test("labels, several for a multiple choice, a text of the owner or a skip pass", () => {
+    for (const answers of [
+      [{ text: "Luxon" }, { labels: ["Lint", "Types"] }],
+      [{ skipped: true }, { labels: ["Tests"] }],
+    ]) {
+      expect(
+        refuseForState(view("open"), answer({ answer: { answers } })),
+      ).toBeNull()
+    }
   })
 })
