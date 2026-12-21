@@ -12,6 +12,7 @@ import {
 import {
   checkEvent,
   deltaEventSchema,
+  firstLine,
   threadStateSchema,
   threadSummarySchema,
   type DeltaEvent,
@@ -21,6 +22,7 @@ import {
   type ThreadStartEvent,
   type ThreadState,
   type ThreadSummary,
+  type UserMessageEvent,
 } from "@jrnxf/agents/chat/protocol"
 
 import type { SummaryGaps } from "@jrnxf/agents/chat/client"
@@ -100,6 +102,8 @@ export function runnerState(
 /** The fields of the log that the summary reads, as the runner keeps them. */
 type Facts = {
   title?: string
+  /** The first line of the first `user.message` (thread screens spec 5.2). */
+  firstLine?: string
   archived: boolean
   place: ThreadPlace
   provider: string
@@ -129,9 +133,23 @@ function factsOf(entries: readonly Entry[]): Facts | null {
       if (update.title !== undefined) facts.title = update.title
       if (update.archived !== undefined) facts.archived = update.archived
       if (update.model !== undefined) facts.model = update.model
+    } else if (event.type === "user.message" && facts !== null) {
+      facts.firstLine ??= firstLine((event as UserMessageEvent).text)
     }
   }
   return facts
+}
+
+/**
+ * The title of a summary, as `runner/thread/host.ts` gives it: the newest
+ * title of `thread.start` and `thread.update`, else the first line of the
+ * first message. None when the thread has neither.
+ */
+function titleOf(facts: Facts): { title?: string } {
+  if (facts.title !== undefined && facts.title.trim() !== "") {
+    return { title: facts.title }
+  }
+  return facts.firstLine ? { title: facts.firstLine } : {}
 }
 
 export type FakeStore = ReturnType<typeof makeFakeStore>
@@ -159,7 +177,7 @@ export function makeFakeStore(options: { runner: string }) {
       lastCardAnswer: owner.lastCardAnswer ?? null,
       id: thread.id,
       runner: options.runner,
-      ...(facts.title === undefined ? {} : { title: facts.title }),
+      ...titleOf(facts),
       state,
       needsYou: state === "waiting" || state === "failed",
       place: facts.place,

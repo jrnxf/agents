@@ -226,11 +226,11 @@ function PlaceMark({
     <Tooltip>
       <TooltipTrigger
         render={
-          <span
-            role="img"
+          <button
+            type="button"
             aria-label={label}
             data-slot="thread-place-mark"
-            className="inline-flex shrink-0"
+            className="inline-flex shrink-0 cursor-default rounded-[4px] outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           />
         }
       >

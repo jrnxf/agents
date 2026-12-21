@@ -1,10 +1,13 @@
 // Three threads that wait on a question of the agent (thread screens spec
 // 5.4, issue 11): one question with a single choice, after an earlier turn
 // whose question has an answer; one question with many choices; and one
-// call with three questions.
+// call with three questions. Each question comes as the real Claude driver
+// writes it: the step of its AskUserQuestion call, then the question.
 import {
   ago,
   block,
+  call,
+  callEnd,
   message,
   read,
   result,
@@ -27,23 +30,38 @@ type Item = {
   options: [string, string][]
 }
 
-function question(id: string, items: Item[]): Body {
-  return {
+/**
+ * The AskUserQuestion call of step `step`, then its `question` event, as
+ * the runner writes them: the call stays open while the card waits.
+ */
+function ask(
+  turn: string,
+  step: number,
+  id: string,
+  items: Item[],
+  from: number,
+): Line[] {
+  const questions = items.map((item) => ({
+    question: item.question,
+    header: item.header,
+    multiSelect: item.multiSelect ?? false,
+    options: item.options.map(([label, description]) => ({
+      label,
+      description,
+    })),
+  }))
+  const event: Body = {
     type: "question",
     id,
-    step: null,
-    toolUseId: `toolu_${id}`,
-    questions: items.map((item) => ({
-      question: item.question,
-      header: item.header,
-      multiSelect: item.multiSelect ?? false,
-      options: item.options.map(([label, description]) => ({
-        label,
-        description,
-      })),
-    })),
+    step,
+    toolUseId: `toolu_${turn}_${step}`,
+    questions,
     state: "pending",
   }
+  return [
+    ...call(turn, step, "AskUserQuestion", { questions }, from),
+    { turn, ago: from, event },
+  ]
 }
 
 const migration: Item = {
@@ -93,10 +111,11 @@ const single: FakeFixture = {
   lines: [
     message("s1", ago(40), "Is the claim index already on staging?"),
     runStart("s1", ago(40)),
-    at(
+    ...ask(
       "s1",
-      ago(39, 50),
-      question("question-s1", [
+      1,
+      "question-s1",
+      [
         {
           question: "Which database should I look at?",
           header: "Database",
@@ -105,7 +124,8 @@ const single: FakeFixture = {
             ["Production", "Read only. I make no change."],
           ],
         },
-      ]),
+      ],
+      ago(39, 50),
     ),
     at("s1", ago(39, 30), {
       type: "question.update",
@@ -113,9 +133,10 @@ const single: FakeFixture = {
       state: "answered",
       answers: [{ labels: ["Staging"] }],
     }),
+    ...callEnd("s1", 1, ago(39, 50), ago(39, 30)),
     ...block(
       "s1",
-      1,
+      2,
       "text",
       "No. Staging has no index on `jobs.claim_id` yet.",
       ago(39),
@@ -138,7 +159,7 @@ const single: FakeFixture = {
       ago(4, 50),
       ago(4, 40),
     ),
-    at("s2", ago(4, 40), question("question-s2", [migration])),
+    ...ask("s2", 5, "question-s2", [migration], ago(4, 40)),
   ],
 }
 
@@ -163,7 +184,7 @@ const multi: FakeFixture = {
       ago(2, 50),
       ago(2, 45),
     ),
-    at("m1", ago(2, 45), question("question-m1", [tests])),
+    ...ask("m1", 2, "question-m1", [tests], ago(2, 45)),
   ],
 }
 
@@ -188,7 +209,7 @@ const three: FakeFixture = {
       ago(1, 50),
       ago(1, 45),
     ),
-    at("t1", ago(1, 45), question("question-t1", [migration, tests, branch])),
+    ...ask("t1", 2, "question-t1", [migration, tests, branch], ago(1, 45)),
   ],
 }
 

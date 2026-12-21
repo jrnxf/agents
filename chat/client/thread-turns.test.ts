@@ -211,6 +211,127 @@ describe("threadTurns", () => {
     })
   })
 
+  test("a waiting question shows once: no live row repeats the card", () => {
+    // The shape of a real Claude turn (runner, Haiku): a text step, the
+    // AskUserQuestion call, then the question event that opens the card.
+    const ask = "Which color do you like for the README heading?"
+    const questions = [
+      {
+        question: ask,
+        header: "Heading color",
+        options: [
+          { label: "Red", description: "Use red for the README heading." },
+          { label: "Blue", description: "Use blue for the README heading." },
+        ],
+        multiSelect: false,
+      },
+    ]
+    const call = { step: 2, toolName: "AskUserQuestion", toolUseId: "tool-2" }
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("Ask me the heading color") },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "I'll ask you which color you prefer.", 1 * s),
+      {
+        turn: "a",
+        at: 3 * s,
+        body: { type: "step.start", kind: "tool", ...call },
+      },
+      {
+        turn: "a",
+        at: 3 * s,
+        body: { type: "tool.input", ...call, input: { questions } },
+      },
+      {
+        turn: "a",
+        at: 3 * s,
+        body: {
+          type: "question",
+          id: "question-1",
+          step: 2,
+          toolUseId: "tool-2",
+          questions,
+          state: "pending",
+        },
+      },
+    ]
+    const [waiting] = threadTurns({ log: play(lines), now: 20 * s, clock })
+    expect(waiting?.running).toBe(true)
+    expect(waiting?.waiting).toBe(true)
+    expect(waiting?.liveStep).toBeNull()
+    // The text before the call reads as the answer, as the card mock draws it.
+    expect(waiting?.answer?.lead).toBe("I'll ask you which color you prefer.")
+    expect(waiting?.steps.map((step) => step.argument)).not.toContain(ask)
+
+    // An agent that writes the question as text before the call: the card
+    // shows it, so the text stays in the fold.
+    const said = play(
+      lines.map((line) =>
+        line.body.type === "step.end" && line.body.kind === "text"
+          ? {
+              ...line,
+              body: { ...line.body, text: `One question: **${ask}**` },
+            }
+          : line,
+      ),
+    )
+    const [repeated] = threadTurns({ log: said, now: 20 * s, clock })
+    expect(repeated?.answer).toBeNull()
+    expect(repeated?.fold).toMatchObject({ steps: 1 })
+
+    // A long text that ends with the question is more than the question:
+    // it shows. A question under 12 characters hides no text.
+    const withText = (text: string, ask: string) =>
+      play(
+        lines.map((line) => {
+          if (line.body.type === "step.end" && line.body.kind === "text") {
+            return { ...line, body: { ...line.body, text } }
+          }
+          if (
+            line.body.type === "question" ||
+            line.body.type === "tool.input"
+          ) {
+            const asked = questions.map((q) => ({ ...q, question: ask }))
+            return line.body.type === "question"
+              ? { ...line, body: { ...line.body, questions: asked } }
+              : { ...line, body: { ...line.body, input: { questions: asked } } }
+          }
+          return line
+        }),
+      )
+    const preamble = `I read the README and the theme file. Both use a gray heading today, and the brand guide names two colors. ${ask}`
+    const [long] = threadTurns({
+      log: withText(preamble, ask),
+      now: 20 * s,
+      clock,
+    })
+    expect(long?.answer?.lead).toBe(preamble)
+    const [short] = threadTurns({
+      log: withText("I'll ask you which color you prefer.", "A"),
+      now: 20 * s,
+      clock,
+    })
+    expect(short?.answer?.lead).toBe("I'll ask you which color you prefer.")
+
+    // Answered, the call runs on: the live row does not name the question.
+    const answered = play([
+      ...lines,
+      {
+        turn: null,
+        at: 9 * s,
+        body: {
+          type: "question.update",
+          id: "question-1",
+          state: "answered",
+          answers: [{ labels: ["Red"] }],
+        },
+      },
+    ])
+    const [running] = threadTurns({ log: answered, now: 10 * s, clock })
+    expect(running?.waiting).toBe(false)
+    expect(running?.liveStep?.argument ?? "").not.toBe(ask)
+    expect(running?.steps.map((step) => step.argument)).not.toContain(ask)
+  })
+
   test("the answer lead is the first paragraph of a step, not of the answer", () => {
     const log = play([
       { turn: "a", at: 0, body: message("Fix the timer") },
@@ -361,6 +482,65 @@ describe("threadTurns", () => {
     ])
     expect(line("cancelled")).toEqual([
       { kind: "unanswered", text: "The turn ended before you answered." },
+    ])
+  })
+
+  test("an approved call that ended no longer says it runs now", () => {
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("Write the notes") },
+      { turn: "a", at: 0, body: runStart() },
+      ...bash("a", 1, "bun run notes", 1 * s),
+      {
+        turn: "a",
+        at: 1 * s,
+        body: {
+          type: "approval",
+          id: "approval-1",
+          step: 1,
+          toolName: "Bash",
+          toolUseId: "tool-1",
+          question: "Run bun run notes?",
+          effect: "",
+          fields: [],
+          state: "pending",
+        },
+      },
+      {
+        turn: null,
+        at: 2 * s,
+        body: { type: "approval.update", id: "approval-1", state: "approved" },
+      },
+    ]
+    // While the approval waits, the card shows the call: no live row, a
+    // fold that keeps the call, and the text before the call shows.
+    const pending = lines.slice(0, -1)
+    const [waits] = threadTurns({ log: play(pending), now: 2 * s, clock })
+    expect(waits?.waiting).toBe(true)
+    expect(waits?.liveStep).toBeNull()
+    expect(waits?.fold).toMatchObject({ steps: 1 })
+    expect(waits?.steps.map((step) => step.argument)).toContain("bun run notes")
+    const said = play([
+      ...pending.slice(0, 2),
+      ...say("a", 0, "I'll write the notes.", 0),
+      ...pending.slice(2),
+    ])
+    const [told] = threadTurns({ log: said, now: 2 * s, clock })
+    expect(told?.answer?.lead).toBe("I'll write the notes.")
+    expect(told?.fold).toMatchObject({ steps: 1 })
+    const runs = threadTurns({ log: play(lines), now: 3 * s, clock })[0]
+    expect(runs?.waiting).toBe(false)
+    expect(runs?.fold).toBeNull()
+    expect(runs?.liveStep?.argument).toContain("bun run notes")
+    expect(runs?.answers).toEqual([
+      { kind: "approved", text: "You approved `Bash`. It runs now." },
+    ])
+    const ended = play([
+      ...lines,
+      ...bash("a", 1, "bun run notes", 1 * s, 4 * s).slice(2),
+      ...say("a", 2, "Done.", 5 * s),
+    ])
+    expect(threadTurns({ log: ended, now: 7 * s, clock })[0]?.answers).toEqual([
+      { kind: "approved", text: "You approved `Bash`." },
     ])
   })
 

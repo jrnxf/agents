@@ -264,9 +264,8 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           <TakenLine draft={message.draftId} />
         </React.Fragment>
       ))}
-      {!turn.running && turn.fold !== null && (
-        <Fold fold={turn.fold} steps={turn.steps} />
-      )}
+      {/* A turn that waits on a card has a fold too: the card shows the call. */}
+      {turn.fold !== null && <Fold fold={turn.fold} steps={turn.steps} />}
       {/* The answer to a card: above the live step while the turn runs, below the fold once it ends. */}
       {turn.answers.map((line, index) =>
         line.kind === "question" ? (
@@ -275,14 +274,18 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           <SystemLine key={index} line={line} />
         ),
       )}
-      {turn.running && <LiveStep turn={turn} />}
+      {turn.running && !turn.waiting && <LiveStep turn={turn} />}
       {turn.answer !== null && (
         <div
           data-slot="thread-answer"
           // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
           className="flex flex-col gap-2 text-[13.5px]/[22px] text-foreground [&_p]:my-0"
         >
-          <MarkdownText text={turn.answer.lead} className="font-semibold" />
+          {/* The text before a card is no final answer: the card mock draws it in the regular weight. */}
+          <MarkdownText
+            text={turn.answer.lead}
+            className={turn.waiting ? undefined : "font-semibold"}
+          />
           {turn.answer.body !== "" && <MarkdownText text={turn.answer.body} />}
         </div>
       )}
