@@ -476,6 +476,22 @@ function isEnded(entries: readonly ThreadEntry[]): boolean {
 }
 
 /**
+ * The owner denied a step of the turn, by the rule of the runner
+ * (runner/thread/host.ts): a deny marks the turn, and only a later approval
+ * clears it. A question, or a card that the end of the turn closed, changes
+ * nothing.
+ */
+function isDenied(entries: readonly ThreadEntry[]): boolean {
+  for (const { event } of entries.toReversed()) {
+    if (event.type !== "approval.update") continue
+    const answer = field(event, "state")
+    if (answer === "denied") return true
+    if (answer === "approved") return false
+  }
+  return false
+}
+
+/**
  * The turn that runs now: the turn of the last `user.message`, while no
  * stop and no result that was not deferred ended it. Null when none runs.
  * A cut turn can write entries (a cost, an approval update) after the
@@ -631,10 +647,11 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
               status: field(final, "status") === "error" ? "error" : "success",
               subtype: String(field(final, "subtype") ?? ""),
               cancelled: entries.some((e) => e.event.type === "run.cancel"),
-              denied: answers.at(-1)?.kind === "denied",
+              denied: isDenied(entries),
               limited: limit !== null,
               errors: field(final, "errors"),
               text: field(final, "text"),
+              apiErrorStatus: field(final, "apiErrorStatus"),
             },
             {
               retry:

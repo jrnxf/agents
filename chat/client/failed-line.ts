@@ -29,13 +29,18 @@ function lineOf(text: unknown): string {
       .split("\n")
       .map((l) => l.trim())
       .find((l) => l !== "") ?? ""
-  return line.length > TEXT_MAX ? `${line.slice(0, TEXT_MAX - 1)}…` : line
+  // Cut by code points, so an emoji or other pair never splits.
+  const points = Array.from(line)
+  return points.length > TEXT_MAX
+    ? `${points.slice(0, TEXT_MAX - 1).join("")}…`
+    : line
 }
 
 /** The parts of a `result` that the line reads. */
 export type FailedResult = {
   errors?: unknown
   text?: unknown
+  apiErrorStatus?: unknown
 }
 
 /**
@@ -52,7 +57,10 @@ export function failureText(result: FailedResult): string {
     if (line !== "") return line
   }
   const text = lineOf(result.text)
-  return text === "" ? NO_WORDS : text
+  if (text !== "") return text
+  return typeof result.apiErrorStatus === "number"
+    ? `The turn failed with API error ${result.apiErrorStatus}.`
+    : NO_WORDS
 }
 
 /**

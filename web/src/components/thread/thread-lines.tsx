@@ -162,7 +162,7 @@ export function FailedTurnLine({ line }: { line: FailedLine }) {
   const retry = useRetry()
   return (
     <div data-slot="thread-failed-line">
-      <p className="flex items-center gap-1.5 text-xs">
+      <p role="status" className="flex items-center gap-1.5 text-xs">
         <XCircleIcon
           aria-hidden
           className="size-3.5 shrink-0 text-destructive"

@@ -811,6 +811,36 @@ describe("threadTurns", () => {
       },
     ]
     expect(turn(result("error"), ask)).toBeNull()
+    // A deny still counts when a later card closes with the turn unanswered,
+    // as the runner counts it.
+    const askAgain: Line[] = [
+      {
+        turn: "a",
+        at: 3 * s,
+        body: {
+          type: "approval",
+          id: "ap-2",
+          step: 2,
+          toolName: "Bash",
+          toolUseId: "tool-2",
+          question: "Run `rm -rf dist`?",
+          effect: "",
+          fields: [],
+          state: "pending",
+        },
+      },
+      {
+        turn: "a",
+        at: 4 * s,
+        body: {
+          type: "approval.update",
+          id: "ap-2",
+          state: "cancelled",
+          note: null,
+        },
+      },
+    ]
+    expect(turn(result("error"), [...ask, ...askAgain])).toBeNull()
     const limit: Line = {
       turn: "a",
       at: 4 * s,
