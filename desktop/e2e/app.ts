@@ -77,7 +77,25 @@ export async function startHiddenApp(
     page,
     logs,
     async close() {
-      await app.close()
+      // Playwright waits for the Electron process to exit. Under load it
+      // can linger past the hook timeout after the window is already gone.
+      // Give it a grace period only once the renderer has closed.
+      const child = app.process()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const onClose = () => {
+        timer = setTimeout(() => {
+          if (child.exitCode !== null || child.signalCode !== null) return
+          console.warn("Stopping hidden Electron after its window closed.")
+          child.kill("SIGKILL")
+        }, 5000)
+      }
+      page.once("close", onClose)
+      try {
+        await app.close()
+      } finally {
+        page.off("close", onClose)
+        clearTimeout(timer)
+      }
       await rm(dataDir, { recursive: true, force: true })
     },
   }
