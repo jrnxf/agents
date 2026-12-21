@@ -1,5 +1,7 @@
 # The pull request outcomes
 
+Status: built in PR 307.
+
 Wave 1. Spec: [run outcomes](../spec.md), section 5.1.
 
 ## What

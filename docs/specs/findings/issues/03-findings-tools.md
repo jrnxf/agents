@@ -1,5 +1,7 @@
 # The findings tools
 
+Status: built in PR 329.
+
 Wave 2. Spec: [findings](../spec.md), section 5.7.
 
 ## What

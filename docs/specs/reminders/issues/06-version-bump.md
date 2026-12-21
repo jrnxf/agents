@@ -1,5 +1,8 @@
 # The version bump
 
+Status: built in PR 285.
+It set 0.1.0-pre.21.
+
 Wave 4. Spec: [reminders](../spec.md).
 
 ## What

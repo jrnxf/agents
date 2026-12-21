@@ -1,8 +1,8 @@
 # The console banner
 
-Wave 3. Spec: [credential health](../spec.md), section 4.7.
+Status: built in PR 385.
 
-Status: done.
+Wave 3. Spec: [credential health](../spec.md), section 4.7.
 
 ## What
 

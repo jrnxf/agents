@@ -1,5 +1,8 @@
 # The memory record
 
+Status: built in PR 242.
+The memory record shares its pull request with the kill order.
+
 Wave 1. Spec: [sandbox memory](../spec.md).
 
 ## What

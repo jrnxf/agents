@@ -1,5 +1,7 @@
 # The header cost only goes up
 
+Status: built in PR 312.
+
 Wave 1. Spec: [a live run page that does not flicker or jump](../spec.md), 4.5 and decision 1.
 
 ## What

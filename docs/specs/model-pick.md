@@ -1,6 +1,6 @@
 # Spec: the model pick
 
-Status: draft for the owner's review. Nothing in it is built.
+Status: built. The router, the definition, the start route, the ticket pick, the step-up, the tickets trigger for any repository and the report are in PR 184. The web part (the start form, the approval card and the retry) is in PR 191. PR 227 gave the router room to answer after a text reply. The builder agent task lives in a private project and is not checked here.
 Date: 2026-12-07.
 
 This is a delta spec on [the M4 spec](m4-coding-agent.md), [the interactive session spec](interactive-session.md) and [the ticket loop spec](ticket-loop.md). It changes only what it names. Where it is silent, those specs hold.

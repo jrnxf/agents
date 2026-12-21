@@ -1,5 +1,7 @@
 # The outcome numbers and the API
 
+Status: built in PR 308.
+
 Wave 1. Spec: [run outcomes](../spec.md), sections 5.2 to 5.5.
 
 ## What

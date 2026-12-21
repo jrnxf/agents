@@ -1,6 +1,6 @@
 # Spec: the run profile
 
-Status: decided. Nothing is built. The owner decided the 7 choices of section 6 on 2026-12-10. The design text in sections 3 to 5 follows the decisions. Section 6 keeps the other options as the record of what was weighed.
+Status: built. The owner decided the 7 choices of section 6 on 2026-12-10. The five tasks of section 10 are on `main`: the loader (PR 402), the image build (405), the approval (406), the limits from the profile (407) and the check with the `pr.open` gate (408). PR 418 raised the default memory to 4096 MB and the command time to 600s. The design text in sections 3 to 5 follows the decisions. Section 6 keeps the other options as the record of what was weighed.
 Date: 2026-12-10.
 
 This is a delta spec on [SPEC.md](../../../SPEC.md) and [the coding agent spec](../m4-coding-agent.md). It changes only what it names. "M4 6.9" means section 6.9 of the coding agent spec.

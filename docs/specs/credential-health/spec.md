@@ -1,6 +1,6 @@
 # Spec: credential health
 
-Status: the plan. Nothing in it is on `main` yet.
+Status: built. Each issue file names its pull request (PRs 298 to 300, 363, 385 and 386).
 Date: 2026-12-12.
 
 This is a delta spec on [the platform spec](../../../SPEC.md): section 5.3 (run lifecycle), 5.10 (usage budget) and 5.12 (notifications), and on [the run failure spec](../run-failure.md). It changes only what it names. Where it is silent, those specs hold.

@@ -1,6 +1,6 @@
 # Spec: findings
 
-Status: the plan. Nothing in it is on `main` yet.
+Status: built. Each issue file names its pull request (PRs 326 to 333). Two parts left Home in the Overview redesign (PR 376): see issues 02 and 06.
 Date: 2026-12-12.
 
 This is a delta spec on [the platform spec](../../../SPEC.md): section 5.9 (triggers), section 5.12 (notifications), section 6 (built-in tools), section 7 (UI) and the wrong signature risk of section 19. It also changes the handoff of the [coding agent spec](../m4-coding-agent.md) 6.14 and 6.16. It changes only what it names. Where it is silent, those specs hold.

@@ -1,6 +1,6 @@
 # Spec: a live run page that does not flicker or jump
 
-Status: approved. The owner accepted the recommendations of section 6 on 2026-12-13. Nothing in it is built.
+Status: built. The owner accepted the recommendations of section 6 on 2026-12-13. The nine issues are on `main`: PRs 311 to 318 and 320, and PR 324 for the tuning of the timing values. The run page of a host run keeps this build.
 Date: 2026-12-13.
 
 Each task has its own file in [issues/](issues/). The layout is in [the issue tracker note](../../agents/issue-tracker.md).

@@ -1,5 +1,7 @@
 # The repeat push rule
 
+Status: built in PR 328.
+
 Wave 2. Spec: [findings](../spec.md), section 5.5.
 
 ## What

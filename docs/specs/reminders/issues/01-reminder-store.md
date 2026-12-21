@@ -1,5 +1,7 @@
 # The reminder store
 
+Status: built in PR 272.
+
 Wave 1. Spec: [reminders](../spec.md), sections 4.1, 4.2 and 4.4.
 
 ## What

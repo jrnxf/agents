@@ -1,5 +1,8 @@
 # A transient row waits before it shows and stays once shown
 
+Status: built in PR 318.
+PR 324 retuned the timing values.
+
 Wave 2. Spec: [a live run page that does not flicker or jump](../spec.md), 4.1, 4.3 and rules 2 and 3.
 
 ## What

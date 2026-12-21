@@ -1,5 +1,8 @@
 # The main area cross-fades on a swap
 
+Status: built in PR 368.
+PR 466 removed the cross-fade together with the swap row (desktop shell spec, section 5.15).
+
 Wave 3. Spec: [threads and the dashboard](../spec.md), 4.3.
 
 ## What

@@ -1,6 +1,6 @@
 # Spec: retry a ticket from its workspace
 
-Status: approved. The owner accepted the recommendations of section 6 on 2026-12-13. Nothing in it is built.
+Status: built in part. The owner accepted the recommendations of section 6 on 2026-12-13. Each issue file names its pull request (PRs 305, 306, 339 and 425). Issue 02 lists what is left.
 Date: 2026-12-12. Updated 2026-12-13.
 
 This is a delta spec on [the ticket loop spec](../ticket-loop.md) (5.3, the retry), [the interactive session spec](../interactive-session.md) (5.2, the copy of a workspace) and [the model pick spec](../model-pick.md) (7, the step-up). It changes only what it names. Where it is silent, those specs hold.

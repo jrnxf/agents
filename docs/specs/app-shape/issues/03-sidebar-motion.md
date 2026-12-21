@@ -1,5 +1,8 @@
 # The panels slide and the swap label cross-fades
 
+Status: built in PR 367.
+The desktop shell spec (section 5.15) replaced the two panels, so PR 466 removed this motion.
+
 Wave 2. Spec: [threads and the dashboard](../spec.md), 4.3.
 
 ## What

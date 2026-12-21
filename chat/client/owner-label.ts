@@ -2,6 +2,13 @@
 // of a thread, in a few words, with its actions. One pure function gives it,
 // so the thread panel, the phone rows and the rows of the shell never
 // disagree (spec rule 5). Later screens import it and copy no table.
+import {
+  turnFailed,
+  type Entry,
+  type RateLimitSampleEvent,
+  type ResultEvent,
+  type SessionState,
+} from "../protocol"
 import { formatDuration } from "./duration"
 import {
   isApprovalEvent,
@@ -9,13 +16,6 @@ import {
   openCardOf,
   type OpenCard,
 } from "./open-card"
-
-import type {
-  Entry,
-  RateLimitSampleEvent,
-  ResultEvent,
-  SessionState,
-} from "../protocol"
 
 // --- The pull request view model --------------------------------------------
 
@@ -204,9 +204,6 @@ const CUT_WAITS = new Map([
     "The runner restarted. 'Resume a cut turn' is off.",
   ],
 ])
-
-/** The cut turns that are not a failure: the next turn runs, or none shows. */
-const CUT_OTHERS = new Set(["runner_restart_resume", "runner_restart_cancel"])
 
 /**
  * The line of a turn that a restart of the runner cut (spec 5.9), by the
@@ -404,8 +401,9 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
   // `ended` takes no more messages, so it gets only the Done row.
   const noTurnRuns = state === "idle" || state === "failed"
 
-  // The rules of a failed turn (spec 5.8): the runner sets no `failed`, so
-  // the last result says it, less the turns that did not fail.
+  // The rules of a failed turn (spec 5.8): a source that sets no `failed`
+  // (an older runner, a hub copy) leaves it to the last result, by the rule
+  // that the runner uses to set it.
   const cutLine =
     noTurnRuns && result !== null ? CUT_WAITS.get(result.subtype) : undefined
   const cutWaits = cutLine !== undefined
@@ -413,14 +411,19 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
   const denied = answer?.answer === "deny" && result?.status === "error"
   const resultFailed =
     result !== null &&
-    result.status === "error" &&
-    !CUT_OTHERS.has(result.subtype)
+    turnFailed({
+      status: result.status,
+      subtype: result.subtype,
+      cancelled: result.cancelled === true,
+      denied,
+      // `failed` below checks the limit itself.
+      limited: false,
+    })
   // A cancel or a deny of an older turn never hides a real `failed` state.
   const failed =
     !cutWaits &&
     limit === null &&
-    (state === "failed" ||
-      (noTurnRuns && resultFailed && result?.cancelled !== true && !denied))
+    (state === "failed" || (noTurnRuns && resultFailed))
 
   const failedPrs = prs.filter((pr) => pullRequestStatus(pr) === "failed")
   const fixing = failedPrs.find((pr) => pr.fixer === "agent")
