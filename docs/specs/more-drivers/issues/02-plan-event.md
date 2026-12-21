@@ -1,6 +1,6 @@
 # The plan event
 
-Status: building.
+Status: built in PR 526.
 
 Wave 1. Spec: [more drivers](../spec.md), sections 5.9 and 7.5.
 
