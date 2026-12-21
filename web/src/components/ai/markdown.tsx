@@ -1,8 +1,22 @@
-import { type Components, Streamdown, type StreamdownProps } from "streamdown"
+import remarkBreaks from "remark-breaks"
+import {
+  type Components,
+  defaultRemarkPlugins,
+  Streamdown,
+  type StreamdownProps,
+} from "streamdown"
 
 import { cn } from "@/lib/utils"
 
 type Plugins = NonNullable<StreamdownProps["rehypePlugins"]>
+
+// An agent writes one item per line with no blank line between, as a chat
+// reply does, so a single line break shows as a break, not a space. A list
+// prop replaces streamdown's own list, so its defaults (GFM) stay first.
+// The plugin works on the tree, so the block split and the repair of open
+// Markdown while a reply streams work on the text as before, and code keeps
+// its own lines.
+const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkBreaks]
 
 // The text comes from an agent, so the page loads nothing from it: an image
 // shows its text, and a link opens in a new tab with no referrer. Raw HTML
@@ -245,6 +259,7 @@ export function MarkdownText({
         mode={whole ? "static" : "streaming"}
         parseIncompleteMarkdown={streaming}
         remend={remendOptions}
+        remarkPlugins={remarkPlugins}
         rehypePlugins={
           streaming ? withCaret(rehypePlugins ?? none) : (rehypePlugins ?? none)
         }

@@ -8,7 +8,12 @@
       "type": "registry:block",
       "title": "Chat elements",
       "description": "The AI Elements that the chat parts build on: conversation, message, prompt input, queue, tool, reasoning and thinking, with the theme tokens of the chat.",
-      "dependencies": ["@jrnxf/agents", "lucide-react", "streamdown"],
+      "dependencies": [
+        "@jrnxf/agents",
+        "lucide-react",
+        "streamdown",
+        "remark-breaks"
+      ],
       "registryDependencies": [
         "button",
         "collapsible",
