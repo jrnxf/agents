@@ -16,6 +16,7 @@ import {
   type UserMessageEvent,
 } from "../protocol"
 import { cutLineOf, type CutLine } from "./cut-turn"
+import { failedLineOf, type FailedLine } from "./failed-line"
 import { isApprovalEvent, isApprovalUpdateEvent, openCardOf } from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
 import { limitWindowName, resetClockTime } from "./owner-label"
@@ -113,6 +114,12 @@ export type ThreadTurn = {
    * place of the answer. Null for any other turn.
    */
   cut: CutLine | null
+  /**
+   * The line of a turn that failed (spec 5.8), at its end: what failed, in
+   * the words of the runner. Null for a turn that did not fail, and for a
+   * cut turn, whose cut line says it.
+   */
+  failed: FailedLine | null
 }
 
 export type ThreadTurnsInput = {
@@ -592,11 +599,49 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     const open =
       shown.findLast((s) => s.kind === "tool" && s.status === "running") ??
       shown.findLast((s) => s.status === "running")
+    const refusals = refusalLines(entries)
+    const limit = limitLine(entries, clock)
     const lines = [
-      ...refusalLines(entries),
-      limitLine(entries, clock),
+      ...refusals,
+      limit,
       stoppedLine(entries, log.entries),
     ].filter((line): line is ThreadLine => line !== null)
+    const answers = answerLines(
+      entries,
+      updates,
+      questions,
+      shownQuestions,
+      // A call with no step (a hub tool) runs while its turn runs. The
+      // call of a subagent is no step of `main`, so look in all steps.
+      (toolUseId) => {
+        const call = view?.steps.find((s) => s.toolUseId === toolUseId)
+        return running && (call === undefined || call.status === "running")
+      },
+    )
+    const final = entries.findLast(
+      (e) =>
+        e.event.type === "result" && field(e.event, "status") !== "deferred",
+    )?.event
+    // A cut turn and a refusal of the proxy say what happened already.
+    const failed =
+      final === undefined || cut !== null || refusals.length > 0
+        ? null
+        : failedLineOf(
+            {
+              status: field(final, "status") === "error" ? "error" : "success",
+              subtype: String(field(final, "subtype") ?? ""),
+              cancelled: entries.some((e) => e.event.type === "run.cancel"),
+              denied: answers.at(-1)?.kind === "denied",
+              limited: limit !== null,
+              errors: field(final, "errors"),
+              text: field(final, "text"),
+            },
+            {
+              retry:
+                index === grouped.length - 1 &&
+                (state === "idle" || state === "failed"),
+            },
+          )
     return {
       id,
       messages: entries.map((e) => e.event).filter(isUserMessage),
@@ -615,19 +660,9 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           : null,
       answer: answerStep === null ? null : splitAnswer(answerStep.text),
       lines,
-      answers: answerLines(
-        entries,
-        updates,
-        questions,
-        shownQuestions,
-        // A call with no step (a hub tool) runs while its turn runs. The
-        // call of a subagent is no step of `main`, so look in all steps.
-        (toolUseId) => {
-          const call = view?.steps.find((s) => s.toolUseId === toolUseId)
-          return running && (call === undefined || call.status === "running")
-        },
-      ),
+      answers,
       cut,
+      failed,
     }
   })
 }
