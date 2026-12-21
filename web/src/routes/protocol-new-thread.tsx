@@ -39,6 +39,7 @@ import {
   Pick,
   handOffFirstMessage,
 } from "@/components/thread/thread-composer"
+import { threadField } from "@/components/thread/thread-editor"
 import {
   PhoneHeader,
   PhoneHeaderSkeleton,
@@ -259,7 +260,7 @@ export function ProtocolNewThreadPage({
   const [asking, setAsking] = React.useState(false)
   const [sending, setSending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const field = React.useRef<HTMLTextAreaElement>(null)
+  const field = React.useRef<HTMLDivElement>(null)
   // The `thread.create` of a send that failed: it may have reached the
   // runner, so a Send of the same draft sends it again.
   const kept = React.useRef<ThreadCreate | null>(null)
@@ -414,8 +415,14 @@ export function ProtocolNewThreadPage({
           className={cn(composerColumn, PHONE_COMPOSER)}
         >
           <ComposerShell
-            value={text}
-            onChange={(event) => setText(event.target.value)}
+            field={threadField({
+              fieldRef: field,
+              value: text,
+              onChange: setText,
+              phone: true,
+              label: "Task",
+              placeholder: "What should the agent do?",
+            })}
             onSubmit={() => {
               if (!untrusted) void start()
             }}
@@ -426,7 +433,6 @@ export function ProtocolNewThreadPage({
             plus={() => setPlusOpen(true)}
             plusRef={plusButton}
             className={PHONE_BOX}
-            textarea={{ ref: field, className: "min-h-0" }}
             error={error ?? unreachable}
           />
           <PlusSheet
@@ -453,19 +459,21 @@ export function ProtocolNewThreadPage({
         <NewThreadPrompt />
         <div data-slot="new-thread-composer" className={composerColumn}>
           <ComposerShell
-            value={text}
-            onChange={(event) => setText(event.target.value)}
+            field={threadField({
+              fieldRef: field,
+              value: text,
+              onChange: setText,
+              phone: false,
+              autoFocus: true,
+              label: "Task",
+              placeholder: "Describe the task",
+            })}
             onSubmit={submit}
             placeholder="Describe the task"
             label="Task"
             empty={empty}
             send={{ pending: sending, ready }}
             className="*:data-[slot=input-group]:rounded-lg"
-            textarea={{
-              ref: field,
-              className: "min-h-15.25",
-              autoFocus: true,
-            }}
             tools={
               <>
                 <RepositoryChip

@@ -41,6 +41,7 @@ import { useSentCommands } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
 import { CutTurnLine, DeliveryLine } from "./thread-lines"
 import { useThreadViewLog } from "./thread-log-context"
+import { ThreadMessage } from "./thread-reference"
 import { MarkdownText } from "@/components/ai/markdown"
 import { CodeSpans } from "@/components/chat/code-spans"
 import {
@@ -259,7 +260,7 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
             // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
             className="max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
           >
-            {message.text}
+            <ThreadMessage text={message.text} />
           </div>
           <TakenLine draft={message.draftId} />
         </React.Fragment>
