@@ -442,7 +442,6 @@ describe("the Claude driver", () => {
     ) {
       await tick()
     }
-    expect(call?.interrupts).toBe(1)
     expect(call?.options.abortController?.signal.aborted).toBe(true)
     // Nothing after the notice played: no model call.
     expect(call?.played).toBe(text.length + 1)

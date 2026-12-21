@@ -12,9 +12,9 @@
 // input closes, unless a shell that it started in the background still
 // runs. It then stays open, and starts a turn of its own when the shell
 // ends (measured on claude 2.1.332). No turn of the thread owns that turn,
-// so the driver interrupts and aborts it before its model call. The next
-// turn waits up to the exit grace for that process, then aborts it, so two
-// Claude Code processes never write one session. A background subagent
+// so the driver aborts it, which kills the process, before its model call.
+// The next turn waits up to the exit grace for that process, then aborts
+// it, so two Claude Code processes never write one session. A background subagent
 // keeps the turn open: its steps belong to the turn, and the turn ends at
 // the first final result after the last one ended. A steer that Claude
 // Code may not have read at a final result keeps the turn open too.
@@ -63,6 +63,7 @@ import {
   endProcessGroup,
   killGroup,
   spawnInGroup,
+import { stoppedResult } from "../../queue/types"
   type SpawnedGroup,
 } from "./process"
 
@@ -215,26 +216,6 @@ function endResult(subtype: string, error: string): ResultEvent {
     text: null,
     structuredOutput: null,
     errors: [error],
-  }
-}
-
-/**
- * The result of a turn that the owner stopped before its final result. The
- * interrupt result of Claude Code stays as it is. A success result came
- * after the stop: Claude Code gave its answer before it read the interrupt.
- * That result ends the turn as an interrupt would, so the turn reads as
- * stopped, with the usage and the cost that it spent. The host wrote
- * `run.cancel` by then, so the result matches the log. A stop after the
- * final result finds no turn: the turn ended at that result.
- */
-function stoppedResult(result: ResultEvent): ResultEvent {
-  if (result.status !== "success") return result
-  return {
-    ...result,
-    status: "error",
-    subtype: "error_during_execution",
-    stopReason: null,
-    terminalReason: "aborted_tools",
   }
 }
 
@@ -588,11 +569,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           // own when a shell in the background ends, and in the mode
           // acceptEdits or bypassPermissions that turn can run tools with
           // no approval, which no turn of the thread shows. It stops before
-          // its model call: an interrupt, and the abort kills the process.
-          if (startsOwnTurn(message) && !turn.abort.signal.aborted) {
-            void running.interrupt().catch(() => undefined)
-            turn.abort.abort()
-          }
+          // its model call: the abort kills the process.
+          if (startsOwnTurn(message)) turn.abort.abort()
           continue
         }
         // A steer that went in before this message: Claude Code had the
@@ -676,6 +654,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         endResult(
           "driver_stopped",
           "The turn was stopped before Claude Code gave a result.",
+    // The interrupt result of Claude Code stays as it is. The host wrote
+    // `run.cancel` by then, so the result matches the log. A stop after the
+    // final result finds no turn: the turn ended at that result.
         ),
       )
     } else {

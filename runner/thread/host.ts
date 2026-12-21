@@ -38,6 +38,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 
 import { makeQueue } from "../queue/queue"
+import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
@@ -399,22 +400,6 @@ function lastTurnFailed(facts: Facts): boolean {
 
 function hasAttachments(draft: Draft): boolean {
   return (draft.attachments?.length ?? 0) > 0
-}
-
-/**
- * The result of a turn that the owner cancelled. A success result came after
- * the cancel, and ends the turn as an interrupt would, as the Claude driver
- * does for a stop before its result.
- */
-function cancelledResult(result: ResultEvent): ResultEvent {
-  if (result.status !== "success") return result
-  return {
-    ...result,
-    status: "error",
-    subtype: "error_during_execution",
-    stopReason: null,
-    terminalReason: "aborted_tools",
-  }
 }
 
 function refused(command: Command, reason: Refusal): Receipt {
@@ -810,7 +795,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // log says that the owner stopped the turn, so the result says it too,
     // with the spend that it shows (runner spec 5.3).
     const result = facts.cancelled.has(turn)
-      ? cancelledResult(outcome.result)
+      ? stoppedResult(outcome.result)
       : outcome.result
     staged.push(append(turn, result))
     // The agent process stays kept after its turn: a shell that it started
