@@ -81,6 +81,7 @@ export function MarkdownView({
     >
       <MarkdownText
         static
+        breaks={false}
         text={text}
         rehypePlugins={rehypePlugins}
         className={changeMarks}

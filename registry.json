@@ -11,8 +11,8 @@
       "dependencies": [
         "@jrnxf/agents",
         "lucide-react",
-        "streamdown",
-        "remark-breaks"
+        "remark-breaks",
+        "streamdown"
       ],
       "registryDependencies": [
         "button",
