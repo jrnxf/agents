@@ -38,6 +38,12 @@ import type {
   NetworkLevel,
   NoteEvent,
   PlatformEvent,
+  QuestionEvent,
+  QuestionItem,
+  QuestionOption,
+  QuestionReply,
+  QuestionState,
+  QuestionUpdateEvent,
   RateLimitSampleEvent,
   ResultEvent,
   RunCancelEvent,
@@ -393,6 +399,114 @@ export const approvalUpdateEventSchema = z.looseObject({
   note: z.string().nullable(),
 })
 
+export const questionStateSchema = z.enum([
+  "pending",
+  "answered",
+  "skipped",
+  "cancelled",
+])
+
+// The bounds are the ones that Claude Code checks on the input of
+// AskUserQuestion: 1 to 4 questions, 2 to 4 options. It does not check the
+// length of `header`, so neither does this schema.
+export const questionOptionSchema = z.looseObject({
+  label: z.string(),
+  description: z.string(),
+  preview: z.string().optional(),
+})
+
+export const questionItemSchema = z
+  .looseObject({
+    question: z.string(),
+    header: z.string(),
+    options: z.array(questionOptionSchema).min(2).max(4),
+    multiSelect: z.boolean(),
+  })
+  .superRefine((item, ctx) => {
+    const seen = new Set<string>()
+    for (const [index, option] of item.options.entries()) {
+      if (seen.has(option.label)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["options", index, "label"],
+          message: `The label "${option.label}" is not unique.`,
+        })
+      }
+      seen.add(option.label)
+    }
+  })
+
+// A reply is exactly one kind: the picked labels, a text, or a skip of that
+// one question. A reply with two kinds, as `{ labels, text }`, is refused,
+// so no reader has to pick one. Other fields pass (rule 7), so a newer
+// client may add one, as a note, and an older reader still reads the
+// reply. The rules that need the question (a known label, one label for a
+// single choice) are in `./question`.
+const REPLY_KINDS = ["labels", "text", "skipped"] as const
+
+export const questionReplySchema = z
+  .union([
+    z.looseObject({ labels: z.array(z.string()).min(1) }),
+    z.looseObject({ text: z.string().regex(/\S/) }),
+    z.looseObject({ skipped: z.literal(true) }),
+  ])
+  .superRefine((reply, ctx) => {
+    const kinds = REPLY_KINDS.filter((kind) => kind in reply)
+    if (kinds.length !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "A reply holds labels, a text or a skip, and only one of them.",
+      })
+    }
+  })
+
+// The questions of one event, 1 to 4. The question texts are unique: the
+// Claude driver keys each answer by its text, as the Agent SDK does.
+export const questionItemsSchema = z
+  .array(questionItemSchema)
+  .min(1)
+  .max(4)
+  .superRefine((items, ctx) => {
+    const seen = new Set<string>()
+    for (const [index, item] of items.entries()) {
+      if (seen.has(item.question)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "question"],
+          message: "The question text is not unique in the event.",
+        })
+      }
+      seen.add(item.question)
+    }
+  })
+
+export const questionEventSchema = z.looseObject({
+  type: z.literal("question"),
+  id: z.string(),
+  step: z.number().nullable(),
+  toolUseId: z.string(),
+  questions: questionItemsSchema,
+  state: z.literal("pending"),
+})
+
+// One schema for each close state, so an answer holds its replies, and a
+// skip or a cancel holds none.
+export const questionUpdateEventSchema = z.discriminatedUnion("state", [
+  z.looseObject({
+    type: z.literal("question.update"),
+    id: z.string(),
+    state: z.literal("answered"),
+    answers: z.array(questionReplySchema).min(1).max(4),
+  }),
+  z.looseObject({
+    type: z.literal("question.update"),
+    id: z.string(),
+    state: z.enum(["skipped", "cancelled"]),
+    answers: z.null(),
+  }),
+])
+
 export const modelRefusalEventSchema = z.looseObject({
   type: z.literal("model.refusal"),
   reason: z.enum(["endpoint", "model", "feature", "cap", "busy"]),
@@ -457,6 +571,8 @@ export const storedEventSchemas = {
   "approval.request": approvalRequestEventSchema,
   approval: approvalEventSchema,
   "approval.update": approvalUpdateEventSchema,
+  question: questionEventSchema,
+  "question.update": questionUpdateEventSchema,
   "step.usage": stepUsageEventSchema,
   cost: costEventSchema,
   "rate_limit.sample": rateLimitSampleEventSchema,
@@ -492,6 +608,8 @@ export const storedEventBodySchema = z.union([
   approvalRequestEventSchema,
   approvalEventSchema,
   approvalUpdateEventSchema,
+  questionEventSchema,
+  questionUpdateEventSchema,
   stepUsageEventSchema,
   costEventSchema,
   rateLimitSampleEventSchema,
@@ -948,6 +1066,12 @@ export type SchemaProofs = [
   Expect<Proof<RunCancelEvent, typeof runCancelEventSchema>>,
   Expect<Proof<ApprovalEvent, typeof approvalEventSchema>>,
   Expect<Proof<ApprovalUpdateEvent, typeof approvalUpdateEventSchema>>,
+  Expect<Proof<QuestionState, typeof questionStateSchema>>,
+  Expect<Proof<QuestionOption, typeof questionOptionSchema>>,
+  Expect<Proof<QuestionItem, typeof questionItemSchema>>,
+  Expect<Proof<QuestionReply, typeof questionReplySchema>>,
+  Expect<Proof<QuestionEvent, typeof questionEventSchema>>,
+  Expect<Proof<QuestionUpdateEvent, typeof questionUpdateEventSchema>>,
   Expect<Proof<ModelRefusalEvent, typeof modelRefusalEventSchema>>,
   Expect<Proof<ModelSpendEvent, typeof modelSpendEventSchema>>,
   Expect<Proof<SandboxEvent, typeof sandboxEventSchema>>,
