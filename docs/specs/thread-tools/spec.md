@@ -263,7 +263,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 A message that an agent or the runner sends must never read as the owner's words.
 
 - `message.send` and `thread.create` get an optional `from` (protocol rule 7): `{ kind: "thread", thread, toolUseId }`, or `{ kind: "watch", repository, number }`.
-- The `user.message` that such a command writes keeps `from`.
+- The queued draft in the `session` frame and the eventual `user.message` both keep `from`.
 - The screens show a message with `from` as a notice row: "From <thread title>" with a link, or "From the watch of #421". It never shows as a message of the owner.
 - The socket of the app refuses a command with `from`. Only the tool server and the watch set it. They call the core in the same process.
 - `thread.create` gets an optional `parent`. The app may set it, so the owner can start a child from the panel later. The runner checks that the parent is a thread of this runner.

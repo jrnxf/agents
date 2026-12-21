@@ -111,6 +111,8 @@ The additions to events that exist:
 
 The state is the `session` frame of today: the state name, what the thread can do now, its options and its queue. The runner keeps it and sends it whole at each change. It is not in the log, because a queued message that the owner removed is not history.
 
+Each draft in `queued` may carry the same `from` as `user.message` (section 5.2). This lets the app show the sender while a notice waits in the queue. An unfamiliar kind gets a plain notice. Older frames without `from` still parse.
+
 The hub adds three fields when it serves a thread from its copy:
 
 | Field | Meaning |

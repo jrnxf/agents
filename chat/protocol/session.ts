@@ -73,6 +73,8 @@ export type Draft = {
 export type QueuedDraft = {
   id: string
   text: string
+  /** The sender of a notice while it waits for its turn. */
+  from?: MessageFrom
   /** The id of the draft that the page sent, when the host keeps it. */
   draftId?: string
   attachments?: AttachmentRef[]

@@ -49,6 +49,7 @@ None.
 - More files: `chat/protocol/session.ts` (the type of `user.message`), `chat/protocol/version.ts` (`github`), `chat/client/threads/gaps.ts` (its `pullRequests` takes the wire type), the fixtures and their test. A test now checks that each valid fixture comes back from its parse equal to itself.
 - PR 500 of the other build merged first, as the plan asked.
 - Owner pick 2 of the build plan: `thread.create` gets an optional `title`, which the runner copies to `thread.start`. The tool `thread.start` sends it, so a crash cannot leave a child with no title.
+- Owner pick 3 is built. A draft in `session.queued` accepts the same optional `from` as `user.message`, including a kind from a newer runner.
 - Owner pick 4 of the build plan: `by` of `pr.link` is `open`, `link` or `branch`, not `tool` or `branch`. So the log tells a pull request that the thread opened from one that it only linked.
 - Owner pick 5 of the build plan: `PullRequestView` gets an optional `mergeWhenGreenBy`, `github` or `runner`, beside the boolean `mergeWhenGreen`. So the card says "Merges when green on this Mac" only when the runner holds the mark.
 - Owner pick 6 of the build plan: `PullRequestView` gets optional `merge` (`clean`, `blocked`, `conflicts` or `unknown`), `review` (`approved`, `changes_requested`, `required`, or null) and `head` (the commit). `pr.merge` gets an optional `head`. The command checks for 40 or 64 hex digits (`commitShaSchema`). The view accepts any string.

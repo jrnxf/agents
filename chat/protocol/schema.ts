@@ -735,13 +735,6 @@ export const draftSchema = z.looseObject({
   attachments: z.array(attachmentRefSchema).optional(),
 })
 
-export const queuedDraftSchema = z.looseObject({
-  id: z.string(),
-  text: z.string(),
-  draftId: z.string().optional(),
-  attachments: z.array(attachmentRefSchema).optional(),
-})
-
 export const threadFromSchema = z.looseObject({
   kind: z.literal("thread"),
   thread: z.uuid(),
@@ -768,13 +761,21 @@ export const otherFromSchema = z.looseObject({
 
 /**
  * Who sent a message that is not the owner's words. One shape for
- * `thread.create`, `message.send` and `user.message`.
+ * `thread.create`, `message.send`, queued drafts and `user.message`.
  */
 export const messageFromSchema = z.union([
   threadFromSchema,
   watchFromSchema,
   otherFromSchema,
 ])
+
+export const queuedDraftSchema = z.looseObject({
+  id: z.string(),
+  text: z.string(),
+  from: messageFromSchema.optional(),
+  draftId: z.string().optional(),
+  attachments: z.array(attachmentRefSchema).optional(),
+})
 
 export const userMessageEventSchema = z.looseObject({
   type: z.literal("user.message"),
