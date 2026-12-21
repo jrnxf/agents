@@ -771,8 +771,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
     const questions = new Map<string, QuestionView>()
     for (const [id, question] of facts.questions) {
+      // A question of a turn that ended or that the owner cancelled takes no
+      // answer: the driver already told the agent that it got none.
       questions.set(id, {
-        state: question.state,
+        state: turnIsLive(question.turn) ? question.state : "closed",
         questions: question.event.questions,
       })
     }

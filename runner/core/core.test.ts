@@ -1073,11 +1073,20 @@ describe("the runner core", () => {
       h,
       (e) => e.event.type === "question" && e.event.id !== asked.event.id,
     )
-    await runner.command({
-      id: crypto.randomUUID(),
-      thread: h.thread,
-      type: "turn.cancel",
-      turn,
+    // An answer that comes during the stop is refused: the driver already
+    // gave the agent "no answer", so the log must not say "answered".
+    const [, late] = await Promise.all([
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "turn.cancel",
+        turn,
+      }),
+      answer(String(open.event.id), { answer: { answers } }),
+    ])
+    expect(late).toMatchObject({
+      state: "refused",
+      reason: { code: "question_closed" },
     })
     await expect(second).rejects.toThrow("no answer")
     const own = (await storedLog(h)).filter((e) => e.turn === turn)
