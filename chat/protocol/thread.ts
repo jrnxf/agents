@@ -192,6 +192,11 @@ export const pullRequestViewSchema = z.looseObject({
   triesLimit: z.number().int().nonnegative().nullable(),
   /** "Merge when green" is set on the pull request. */
   mergeWhenGreen: z.boolean().optional(),
+  /**
+   * Who merges when the checks pass, while `mergeWhenGreen` is set:
+   * `github` (its auto-merge) or `runner` (the watch of this Mac).
+   */
+  mergeWhenGreenBy: z.enum(["github", "runner"]).optional(),
   /** The page of the pull request on GitHub. */
   url: z.string().optional(),
   /** The pull request is a draft. */
