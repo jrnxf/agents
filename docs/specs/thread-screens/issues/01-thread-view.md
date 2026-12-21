@@ -1,5 +1,9 @@
 # The thread view
 
+Status: built in PR 459.
+
+The runner still sends the whole log. It has no history pages or snapshot for a reader that joins mid-step.
+
 Wave 1. Spec: [the screens of a thread](../spec.md), sections 5.1, 5.2, 5.3 and 5.14.
 
 ## What

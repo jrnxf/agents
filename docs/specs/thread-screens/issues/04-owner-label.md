@@ -1,5 +1,9 @@
 # The owner label
 
+Status: built in PR 456.
+
+PR 500 added the failed state to runner summaries. Without a stream, the label still lacks the last card answer and the reason a turn stopped.
+
 Wave 1. Spec: [the screens of a thread](../spec.md), sections 5.4 and 5.8.
 
 ## What

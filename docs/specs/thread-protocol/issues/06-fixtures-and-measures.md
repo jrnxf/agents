@@ -1,5 +1,9 @@
 # The fixtures and the measures
 
+Status: built in PR 433.
+
+The measurements set no time budget or size limit for an entry.
+
 Wave 4. Spec: [thread protocol](../spec.md), sections 5.10, 7.4 and 9.
 
 ## What

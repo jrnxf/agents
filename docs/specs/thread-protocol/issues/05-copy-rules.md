@@ -1,5 +1,9 @@
 # The copy rules and the contract test
 
+Status: built in PR 431.
+
+The contract tests cover the copy rules. The hub still needs to store and serve the copy.
+
 Wave 3. Spec: [thread protocol](../spec.md), section 5.7.
 
 ## What

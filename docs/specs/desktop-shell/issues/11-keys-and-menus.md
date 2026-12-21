@@ -1,5 +1,9 @@
 # The keys and the menus
 
+Status: built in PR 486.
+
+The Dock menu and the global shortcut still need a check with another app in front.
+
 Wave 6. Spec: [the desktop shell](../spec.md), sections 5.16 and 5.17.
 
 ## What

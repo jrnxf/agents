@@ -1,5 +1,9 @@
 # The phone home list
 
+Status: built in PR 491.
+
+The phone needs sign-in and the hub copy to list real Mac threads.
+
 Wave 4. Spec: [the screens of a thread](../spec.md), section 5.12. This issue is input to the later spec of the phone app (decision 0014, item 1).
 
 Until the hub copy exists, the phone gets no thread of the protocol (decision 0014). So the build tests this issue on the fake source.

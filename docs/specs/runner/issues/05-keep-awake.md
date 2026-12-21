@@ -1,5 +1,9 @@
 # The keep-awake
 
+Status: built in PR 437.
+
+The Mac stays awake on power by default. Changing that from the app needs a runner settings path.
+
 Wave 2. Spec: [the runner](../spec.md), sections 5.6 and 6 (item 3).
 
 ## What

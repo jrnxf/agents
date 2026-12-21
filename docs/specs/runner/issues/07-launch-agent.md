@@ -1,5 +1,9 @@
 # The runner as a launch agent
 
+Status: built in PR 455.
+
+The bundle ID is temporary. The macOS prompt to allow the launch agent still needs a check on screen.
+
 Wave 5. Spec: [the runner](../spec.md), sections 5.5 and 6 (item 2), and question 7.1. Decision [0010](../../../decisions/0010-a-thin-electron-shell.md): the shell starts the runner and watches it.
 
 ## Facts

@@ -1,5 +1,9 @@
 # The notifications and the Dock badge
 
+Status: built in PR 465.
+
+A real alert, its click and the Dock badge still need a check on screen.
+
 Wave 3. Spec: [the desktop shell](../spec.md), sections 5.1 and 5.18. The owner's answer of 2026-12-20 sets the defaults (spec section 7).
 
 ## What
