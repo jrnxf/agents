@@ -35,7 +35,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk"
 import {
   isStored,
-  questionEventSchema,
+  questionItemsSchema,
   type Draft,
   type JsonObject,
   type QuestionItem,
@@ -283,12 +283,16 @@ export const ASK_TOOL = "AskUserQuestion"
 export const SKIPPED_MESSAGE =
   "The owner skipped the question. Go on with your best judgment, or ask again later if you must."
 
+/** The answer that the agent reads for a question that the owner skipped. */
+export const SKIPPED_ONE_ANSWER = "The owner skipped this question."
+
 /**
  * The answer of the owner, as the Agent SDK takes it back for
  * AskUserQuestion: the questions as asked, and `answers` keyed by the text
  * of each question. The labels of a multiple choice join with ", ", and a
  * text of the owner goes in as it is (Agent SDK docs, "Handle approvals and
- * user input"). A skip is a deny, so the agent does not read a made-up
+ * user input"). A skip of the card is a deny, and a skip of one question
+ * reads as a sentence that says so, so the agent does not read a made-up
  * choice.
  */
 function questionResult(
@@ -305,7 +309,11 @@ function questionResult(
     const reply = answer.answers[index]
     if (reply === undefined) continue
     answers[question.question] =
-      "labels" in reply ? reply.labels.join(", ") : reply.text
+      "labels" in reply
+        ? reply.labels.join(", ")
+        : "text" in reply
+          ? reply.text
+          : SKIPPED_ONE_ANSWER
   }
   return {
     behavior: "allow",
@@ -374,9 +382,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     options: Parameters<CanUseTool>[2],
   ): Promise<PermissionResult> {
     const toolUseID = options.toolUseID
-    const parsed = questionEventSchema.shape.questions.safeParse(
-      input.questions,
-    )
+    const parsed = questionItemsSchema.safeParse(input.questions)
     if (!parsed.success) {
       return {
         behavior: "deny",

@@ -17,6 +17,7 @@ import {
   claudeModes,
   makeClaudeDriver,
   SKIPPED_MESSAGE,
+  SKIPPED_ONE_ANSWER,
   type ClaudeThreadOptions,
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
@@ -244,6 +245,43 @@ describe("the Claude driver", () => {
     // An input that the owner cannot answer gets a deny, with no card.
     expect(await ask({ questions: [] })).toMatchObject({ behavior: "deny" })
     expect(replies).toHaveLength(2)
+    fake.release()
+    await record.ended("turn-1")
+  })
+
+  // Bug: the owner skips one question of a card and answers the other, and
+  // the agent reads no answer, or a choice the owner never made, for the
+  // skipped one.
+  test("a skip of one question reaches the agent beside the other answer", async () => {
+    const record = recordingSink(undefined, () =>
+      Promise.resolve({
+        answers: [{ skipped: true as const }, { labels: ["Tests"] }],
+      }),
+    )
+    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Read the note." })
+    await fake.held()
+    const canUseTool = fake.calls[0]?.options.canUseTool
+    if (canUseTool === undefined)
+      throw new Error("The query has no canUseTool.")
+
+    expect(
+      await canUseTool(ASK_TOOL, askInput, {
+        signal: new AbortController().signal,
+        toolUseID,
+        requestId: "request-1",
+      }),
+    ).toEqual({
+      behavior: "allow",
+      updatedInput: {
+        ...askInput,
+        answers: {
+          "Which library should format the dates?": SKIPPED_ONE_ANSWER,
+          "Which checks should run?": "Tests",
+        },
+      },
+      toolUseID,
+    })
     fake.release()
     await record.ended("turn-1")
   })
