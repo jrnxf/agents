@@ -2,6 +2,7 @@ import {
   formatRepository,
   GithubError,
   parseRepository,
+  type FoundPullRequest,
   type GithubClient,
   type PullRequestRead,
 } from "../github/client"
@@ -14,7 +15,9 @@ import {
 //   else every 5m. The read that finds a merge or a close is the last one.
 // - It finds the open pull request of the branch of each thread that is not
 //   a child (a child shares the branch of its parent, spec 6.9): every 30s
-//   while a turn runs or a window shows the thread, else every 5m.
+//   while a turn runs, and once after a turn ends. One find for each
+//   repository and branch in a tick serves each thread that asks for it.
+//   A link by branch never takes a pull request that a thread holds.
 //
 // Each call runs on its own, with the time limit of the client, so a call
 // that hangs holds one slot and no other thread. At most `calls` run at
@@ -39,6 +42,8 @@ export type WatchedThread = {
   archived: boolean
   /** A turn of the thread runs. */
   live: boolean
+  /** The count of turns of the thread that started in this runner. */
+  turns: number
   /** A window shows the thread: a reader has its stream open. */
   shown: boolean
 }
@@ -67,7 +72,7 @@ export const WATCH_PACE: WatchPace = {
 
 export type WatchOptions = {
   github: GithubClient
-  store: Pick<Store, "pullRequests" | "saveRead">
+  store: Pick<Store, "pullRequests" | "openPullRequests" | "saveRead">
   /** Each thread of the runner now. */
   threads(): WatchedThread[]
   /**
@@ -90,6 +95,8 @@ export type WatchOptions = {
 export type Watch = {
   /** The sign-in of `gh`, or undefined before the first check ends. */
   github(): GithubSignIn | undefined
+  /** Resolves when the first sign-in check ends. */
+  checked: Promise<void>
   /**
    * The pull requests of a thread, in the shape of the summary, or
    * undefined while `gh` is not signed in (spec 5.9).
@@ -179,8 +186,24 @@ export function startWatch(options: WatchOptions): Watch {
   const busy = new Set<string>()
   /** When a read or a look of a key last started, to space a failed one. */
   const tried = new Map<string, number>()
-  /** The threads to read at the next tick. */
-  const poked = new Set<string>()
+  /** The threads whose pull requests to read at the next tick. */
+  const readSoon = new Set<string>()
+  /** The threads whose branch to look at at the next tick. */
+  const lookSoon = new Set<string>()
+  /** The keys of ended rows to read once more: the pull request opened again. */
+  const readAgain = new Set<string>()
+  /** What each thread was at its last look: its turn count, and a live turn. */
+  const looked = new Map<string, { turns: number; live: boolean }>()
+  /** The count of ticks: a find serves the looks of its own tick. */
+  let round = 0
+  /** The finds of a repository and a branch, by the tick that started them. */
+  const finds = new Map<
+    string,
+    { round: number; found: Promise<FoundPullRequest | null> }
+  >()
+
+  const { promise: checked, resolve: firstChecked } =
+    Promise.withResolvers<void>()
 
   function checkSignIn() {
     if (checking || stopped) return
@@ -202,6 +225,7 @@ export function startWatch(options: WatchOptions): Watch {
       })
       .finally(() => {
         checking = false
+        firstChecked()
       })
   }
 
@@ -254,15 +278,49 @@ export function startWatch(options: WatchOptions): Watch {
     })
   }
 
+  /** The find of a branch, shared by each look of the same tick. */
+  function find(
+    repository: PlaceBranch["repository"],
+    branch: string,
+    at: number,
+  ): Promise<FoundPullRequest | null> {
+    const key = `${formatRepository(repository).toLowerCase()}\n${branch}`
+    const shared = finds.get(key)
+    if (shared !== undefined && shared.round === at) return shared.found
+    const found = github.find(repository, branch)
+    finds.set(key, { round: at, found })
+    // Each look that waits on it handles a failure. This catch keeps a
+    // failure with no look left from being unhandled.
+    found.catch(() => undefined)
+    return found
+  }
+
   /** Looks for the pull request of the branch of a thread. */
   function look(thread: WatchedThread): boolean {
     const what = `the branch of thread ${thread.id}`
+    const at = round
     return launch(`branch\n${thread.id}`, what, async () => {
       const place = await branchOf(thread.place)
       if (place === null || stopped) return
-      const found = await github.find(place.repository, place.branch)
+      const found = await find(place.repository, place.branch, at)
       if (found === null || stopped) return
       const repository = formatRepository(place.repository)
+      const known = store
+        .pullRequests(thread.id)
+        .find(
+          (row) =>
+            row.repository === repository.toLowerCase() &&
+            row.number === found.number,
+        )
+      if (known !== undefined) {
+        // An open pull request that the thread has as merged or closed
+        // opened again: read it once more.
+        if (ended(known)) {
+          readAgain.add(keyOf(known))
+          readSoon.add(thread.id)
+        }
+        return
+      }
       const event: PrLinkEvent = {
         type: "pr.link",
         repository,
@@ -273,7 +331,7 @@ export function startWatch(options: WatchOptions): Watch {
       }
       if (await options.link(thread.id, event, firstRead(found))) {
         // The first read of the new link comes at the next tick.
-        poked.add(thread.id)
+        readSoon.add(thread.id)
         options.changed(thread.id)
       }
     })
@@ -288,29 +346,61 @@ export function startWatch(options: WatchOptions): Watch {
     return at - since >= (fast ? pace.fast : pace.slow)
   }
 
+  /**
+   * A look of the branch is due while a turn runs, at the fast pace, and
+   * once when a turn started or ended since the last look. An idle thread
+   * gets none: its branch has no new pull request of its own.
+   */
+  function lookDue(thread: WatchedThread, key: string, at: number) {
+    if (busy.has(key)) return false
+    const last = looked.get(thread.id)
+    if (thread.live) {
+      return last?.turns !== thread.turns || due(key, null, true, at)
+    }
+    return last === undefined
+      ? thread.turns > 0
+      : last.live || last.turns !== thread.turns
+  }
+
   function tick() {
     if (stopped) return
     const at = now()
+    round += 1
+    for (const [key, shared] of finds) {
+      if (shared.round < round) finds.delete(key)
+    }
     if (at - signInAt >= pace.signIn) checkSignIn()
     if (signIn !== "signed_in" || at < pausedUntil) return
     const threads = new Map(options.threads().map((t) => [t.id, t]))
-    const asked = new Set(poked)
-    poked.clear()
-    for (const row of store.pullRequests()) {
+    const toRead = new Set(readSoon)
+    readSoon.clear()
+    const toLook = new Set(lookSoon)
+    lookSoon.clear()
+    /** The keys that this tick sees: the other `tried` keys go. */
+    const seen = new Set<string>()
+    const again = [...readAgain].flatMap((key) => {
+      const thread = key.slice(0, key.indexOf("\n"))
+      return store.pullRequests(thread).filter((row) => keyOf(row) === key)
+    })
+    for (const row of [...store.openPullRequests(), ...again]) {
       const thread = threads.get(row.thread)
-      if (thread === undefined || ended(row)) continue
       const key = keyOf(row)
+      if (thread === undefined || seen.has(key)) continue
+      seen.add(key)
+      const once = readAgain.has(key) && !busy.has(key)
+      if (!once && ended(row)) continue
       const checkRuns =
         isRead(row.read) &&
         row.read.checks.some((check) => check.state === "running")
-      const ask = asked.has(row.thread) && !busy.has(key)
+      const ask = toRead.has(row.thread) && !busy.has(key)
       if (!ask && !due(key, row.readAt, checkRuns || thread.shown, at)) {
         continue
       }
       if (!read(row)) {
-        if (ask) poked.add(row.thread)
+        if (ask) readSoon.add(row.thread)
         return
       }
+      readAgain.delete(key)
     }
     for (const thread of threads.values()) {
       // A child shares the branch of its parent, so it gets no link by
@@ -318,12 +408,23 @@ export function startWatch(options: WatchOptions): Watch {
       if (thread.parent !== undefined || thread.archived) continue
       if (thread.place.folder === undefined) continue
       const key = `branch\n${thread.id}`
-      const ask = asked.has(thread.id) && !busy.has(key)
-      if (!ask && !due(key, null, thread.live || thread.shown, at)) continue
+      seen.add(key)
+      const ask = toLook.has(thread.id) && !busy.has(key)
+      if (!ask && !lookDue(thread, key, at)) continue
       if (!look(thread)) {
-        if (ask) poked.add(thread.id)
+        if (ask) lookSoon.add(thread.id)
         return
       }
+      looked.set(thread.id, { turns: thread.turns, live: thread.live })
+    }
+    for (const key of tried.keys()) {
+      if (!seen.has(key) && !busy.has(key)) tried.delete(key)
+    }
+    for (const key of readAgain) {
+      if (!seen.has(key)) readAgain.delete(key)
+    }
+    for (const id of looked.keys()) {
+      if (!threads.has(id)) looked.delete(id)
     }
   }
 
@@ -332,12 +433,14 @@ export function startWatch(options: WatchOptions): Watch {
 
   return {
     github: () => signIn,
+    checked,
     pullRequests(thread) {
       if (signIn !== "signed_in") return undefined
       return store.pullRequests(thread).flatMap((row) => viewOf(row) ?? [])
     },
     poke(thread) {
-      poked.add(thread)
+      readSoon.add(thread)
+      lookSoon.add(thread)
       queueMicrotask(tick)
     },
     stop() {

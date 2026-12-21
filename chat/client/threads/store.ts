@@ -540,6 +540,17 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
               replayCursor = null
               catchUp = true
               break
+            case "info":
+              // The stream goes on while the info is read again.
+              void readInfo(fetch, base, signal).then(
+                (info) => {
+                  if (signal.aborted) return
+                  setState(key, { info })
+                  changed()
+                },
+                () => undefined,
+              )
+              break
             case "live":
               if (replay !== null) {
                 lists.set(key, replay)

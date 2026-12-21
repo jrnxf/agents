@@ -160,6 +160,8 @@ export type ListFrame =
   | { type: "thread.gone"; thread: string; cursor: string | null }
   | { type: "live" }
   | { type: "reset" }
+  /** The info of the source changed (a runner's GitHub sign-in). */
+  | { type: "info" }
 
 function listFrameOf(
   event: string,
@@ -183,6 +185,8 @@ function listFrameOf(
       return { type: "live" }
     case "reset":
       return { type: "reset" }
+    case "info":
+      return { type: "info" }
     default:
       // A frame of a newer protocol: the app keeps reading (rule 7).
       return null

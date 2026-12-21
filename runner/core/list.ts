@@ -14,6 +14,8 @@ export type ListFrame =
   | { type: "gone"; cursor: string; thread: string }
   /** The list is complete: each frame after it is live. */
   | { type: "live" }
+  /** The info of `GET /v1/info` changed: the reader reads it again. */
+  | { type: "info" }
 
 export type ListFollow = {
   frames: AsyncIterable<ListFrame>
@@ -28,6 +30,11 @@ export type ThreadList = {
   summaries(): ThreadSummary[]
   /** The list after a cursor, then each change. */
   follow(cursor: string | null): ListFollow
+  /**
+   * Tells each live reader that the info changed. It is not a change of
+   * the list: a reader that comes later reads the info first.
+   */
+  info(): void
 }
 
 type Change = { n: number; summary: ThreadSummary | null; text: string }
@@ -68,6 +75,9 @@ export function makeThreadList(): ThreadList {
       changes.set(thread, change)
       const frame = frameOf(thread, change)
       for (const reader of readers) reader(frame)
+    },
+    info() {
+      for (const reader of readers) reader({ type: "info" })
     },
     summaries() {
       const list: ThreadSummary[] = []

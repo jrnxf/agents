@@ -87,6 +87,8 @@ export type Runner = {
    * no watch or before its first check.
    */
   github(): GithubSignIn | undefined
+  /** Resolves when the first sign-in check ends: at once with no watch. */
+  githubChecked(): Promise<void>
   /**
    * What the tool server knows of a thread whose turn runs (tools for
    * threads spec, section 5.3). Null when the thread has no turn that runs,
@@ -155,6 +157,8 @@ export function startRunner(options: RunnerOptions): Runner {
     string,
     { id: string; mode: string; abort: AbortController }
   >()
+  /** The count of turns of each thread that started in this runner. */
+  const started = new Map<string, number>()
 
   // A queued turn can replace its predecessor in the same commit, with
   // no idle state between them. Keep the mode that the driver started in.
@@ -166,6 +170,7 @@ export function startRunner(options: RunnerOptions): Runner {
     turns.delete(thread)
     previous?.abort.abort()
     if (id !== null) {
+      started.set(thread, (started.get(thread) ?? 0) + 1)
       turns.set(thread, {
         id,
         mode: modeOf(host),
@@ -180,6 +185,7 @@ export function startRunner(options: RunnerOptions): Runner {
     hosts.delete(thread)
     turns.get(thread)?.abort.abort()
     turns.delete(thread)
+    started.delete(thread)
     modes.delete(thread)
     options.onDeleted?.(thread)
   }
@@ -329,6 +335,7 @@ export function startRunner(options: RunnerOptions): Runner {
               ...(facts.parent === undefined ? {} : { parent: facts.parent }),
               archived: facts.archived,
               live: host.turn() !== null,
+              turns: started.get(host.thread) ?? 0,
               shown: (shown.get(host.thread) ?? 0) > 0,
             },
           ]
@@ -339,8 +346,13 @@ export function startRunner(options: RunnerOptions): Runner {
         return host.link(event, read).catch(() => false)
       },
       changed(thread) {
-        if (thread !== null) show(thread)
-        else for (const one of hosts.keys()) show(one)
+        if (thread !== null) {
+          show(thread)
+          return
+        }
+        // The sign-in changed: each summary, and the info of the runner.
+        for (const one of hosts.keys()) show(one)
+        list.info()
       },
     })
   }
@@ -431,6 +443,7 @@ export function startRunner(options: RunnerOptions): Runner {
       return store.log(thread)?.entries ?? null
     },
     github: () => watch?.github(),
+    githubChecked: () => watch?.checked ?? Promise.resolve(),
     caller(thread) {
       if (stopped) return null
       const host = hosts.get(thread)

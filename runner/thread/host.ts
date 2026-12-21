@@ -48,6 +48,7 @@ import {
   restartRule,
   type TurnEnd,
 } from "../restart/rule"
+import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { endIfSame, type ProcessTable } from "./process"
 
@@ -289,6 +290,7 @@ function emptyFacts(): Facts {
 function observe(facts: Facts, entry: Entry) {
   const event = entry.event as
     | StoredEventBody
+    | PrLinkEvent
     | ThreadStartEvent
     | ThreadUpdateEvent
     | UserMessageEvent
@@ -298,7 +300,11 @@ function observe(facts: Facts, entry: Entry) {
     facts.newestTurn = turn
   }
   facts.firstAt ??= entry.at
-  facts.lastAt = entry.at
+  // A link by branch is the runner's own find, not work of the thread, so
+  // an idle thread keeps its place in the sidebar and its age.
+  if (event.type !== "pr.link" || event.by !== "branch") {
+    facts.lastAt = entry.at
+  }
   facts.seq = entry.seq
   switch (event.type) {
     case "thread.start":
@@ -738,6 +744,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     try {
       store.lane(thread).commit(step)
     } catch (error) {
+      // A refused link wrote nothing, and the lane goes on: no failure.
+      if (error instanceof LinkHeld) throw error
       fail(error)
     }
     for (const entry of staged) observe(facts, entry)
@@ -1383,17 +1391,28 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }),
     link: (event, read) =>
       serial(async () => {
+        // GitHub names a repository in any case: the row keeps one form.
+        const linked = { ...event, repository: event.repository.toLowerCase() }
+        const { repository, number, by } = linked
         const known = store
           .pullRequests(thread)
-          .some(
-            (row) =>
-              row.repository === event.repository &&
-              row.number === event.number,
-          )
+          .some((row) => row.repository === repository && row.number === number)
         if (known || facts.seq === 0) return false
-        const entry = append(undefined, event)
-        const { repository, number, by } = event
-        commit({ pullRequest: { repository, number, by, read } }, [entry])
+        // A link by branch during a turn shows in that turn.
+        const turn =
+          by === "branch" ? (queueState.turn ?? undefined) : undefined
+        const entry = append(turn, linked)
+        // A link by branch never takes a pull request that a thread holds
+        // (spec section 6, item 9). The store checks it in the write.
+        const exclusive = by === "branch"
+        try {
+          commit({ pullRequest: { repository, number, by, read, exclusive } }, [
+            entry,
+          ])
+        } catch (error) {
+          if (error instanceof LinkHeld) return false
+          throw error
+        }
         return true
       }),
     subscribe(reader) {

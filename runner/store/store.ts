@@ -6,7 +6,7 @@
 // receipt, the queue and the driver data in one transaction. After a crash,
 // the store holds all of them or none.
 import { Database } from "bun:sqlite"
-import { and, asc, eq, gt, sql } from "drizzle-orm"
+import { and, asc, eq, gt, isNull, notInArray, or, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
@@ -71,10 +71,15 @@ export type NewPullRequest = {
   by: string
   /** The first read: what the link knows, before the watch reads it. */
   read: unknown
+  /**
+   * A link by branch: the step is refused, with `LinkHeld`, when any thread
+   * holds the pull request (tools for threads spec, section 6, item 9).
+   */
+  exclusive?: boolean
 }
 
 /** A pull request row of a thread. */
-export type StoredPullRequest = NewPullRequest & {
+export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
   thread: string
   linkedAt: number
   /** The last read of the watch, in ms, or null before the first one. */
@@ -175,6 +180,11 @@ export type Store = {
   /** The pull request rows of a thread, or of each thread, oldest link first. */
   pullRequests(thread?: string): StoredPullRequest[]
   /**
+   * The rows that the watch may read: no read yet, or a last read that is
+   * not merged or closed. Oldest link first.
+   */
+  openPullRequests(): StoredPullRequest[]
+  /**
    * Keeps a read of the watch. False when the row is gone: its thread was
    * deleted while the read ran.
    */
@@ -206,6 +216,17 @@ export type StoreOptions = {
 
 function parseEntries(rows: { body: string }[]): Entry[] {
   return rows.map((row) => JSON.parse(row.body) as Entry)
+}
+
+/**
+ * A step with an exclusive link found the pull request held by a thread. The
+ * store wrote nothing, dropped the staged entries, and the lane goes on.
+ */
+export class LinkHeld extends Error {
+  constructor(repository: string, number: number) {
+    super(`A thread holds the pull request ${repository}#${number}.`)
+    this.name = "LinkHeld"
+  }
 }
 
 class LaneStopped extends Error {
@@ -314,6 +335,23 @@ function runnerRow(orm: BunSQLiteDatabase, now: () => number): string {
   )
 }
 
+function pullRequestOf(
+  row: typeof pullRequests.$inferSelect,
+): StoredPullRequest {
+  return {
+    thread: row.thread,
+    repository: row.repository,
+    number: row.number,
+    by: row.linkedBy,
+    read: JSON.parse(row.read) as unknown,
+    linkedAt: row.linkedAt,
+    readAt: row.readAt,
+    autoFix: row.autoFix,
+    tries: row.tries,
+    mergeMark: row.mergeMark,
+  }
+}
+
 export function openStore(options: StoreOptions): Store {
   const now = options.now ?? Date.now
   mkdirSync(options.folder, { recursive: true })
@@ -365,6 +403,23 @@ export function openStore(options: StoreOptions): Store {
     function write(step: StepWrite, last: number) {
       orm.transaction(
         (tx) => {
+          // First, so a refused link writes nothing of the step.
+          const link = step.pullRequest
+          if (link?.exclusive) {
+            const held = run(() =>
+              tx
+                .select({ thread: pullRequests.thread })
+                .from(pullRequests)
+                .where(
+                  and(
+                    eq(pullRequests.repository, link.repository),
+                    eq(pullRequests.number, link.number),
+                  ),
+                )
+                .get(),
+            )
+            if (held) throw new LinkHeld(link.repository, link.number)
+          }
           if (step.create) {
             const { logId, provider, place } = step.create
             run(() =>
@@ -510,7 +565,9 @@ export function openStore(options: StoreOptions): Store {
         try {
           write(step, last)
         } catch (error) {
-          stop()
+          // A refused link drops its staged entries, and the lane goes on.
+          if (error instanceof LinkHeld) staged = []
+          else stop()
           throw error
         }
         committed = last
@@ -644,18 +701,26 @@ export function openStore(options: StoreOptions): Store {
           ? query.all()
           : query.where(eq(pullRequests.thread, thread)).all(),
       )
-      return rows.map((row) => ({
-        thread: row.thread,
-        repository: row.repository,
-        number: row.number,
-        by: row.linkedBy,
-        read: JSON.parse(row.read) as unknown,
-        linkedAt: row.linkedAt,
-        readAt: row.readAt,
-        autoFix: row.autoFix,
-        tries: row.tries,
-        mergeMark: row.mergeMark,
-      }))
+      return rows.map(pullRequestOf)
+    },
+
+    openPullRequests() {
+      const state = sql`json_extract(${pullRequests.read}, '$.state')`
+      const rows = run(() =>
+        orm
+          .select()
+          .from(pullRequests)
+          .where(
+            or(
+              isNull(pullRequests.readAt),
+              isNull(state),
+              notInArray(state, ["merged", "closed"]),
+            ),
+          )
+          .orderBy(asc(pullRequests.linkedAt), asc(pullRequests.number))
+          .all(),
+      )
+      return rows.map(pullRequestOf)
     },
 
     saveRead(key, read, at) {

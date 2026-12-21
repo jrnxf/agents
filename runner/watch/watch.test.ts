@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
-import { makeFakeDriver, stoppedResult } from "../drivers/fake"
+import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
 import { makeGithubClient } from "../github/client"
 import { makeFakeGh, type FakeGh, type FakeGhState } from "../github/fake-gh"
 import { openStore, type Store } from "../store/store"
@@ -110,17 +110,31 @@ const done: ResultEvent = {
   subtype: "success",
 }
 
-function startCore(gh: FakeGh, folder = join(tempFolder(), "store")): Runner {
+type CoreOptions = {
+  folder?: string
+  /** Each turn stands still until its driver's `release()`. */
+  hold?: boolean
+  pace?: typeof PACE
+}
+
+function startCore(
+  gh: FakeGh,
+  options: CoreOptions = {},
+): Runner & { drivers: FakeDriver[] } {
+  const drivers: FakeDriver[] = []
   const runner = startRunner({
-    folder,
-    makeDriver: ({ sink }) =>
-      makeFakeDriver({
+    folder: options.folder ?? join(tempFolder(), "store"),
+    makeDriver: ({ sink }) => {
+      const driver = makeFakeDriver({
         sink,
         script: () => ({
-          steps: [],
+          steps: options.hold ? [{ kind: "hold" }] : [],
           result: done,
         }),
-      }),
+      })
+      drivers.push(driver)
+      return driver
+    },
     processes: {
       startedAt: async () => null,
       bootedAt: async () => 0,
@@ -128,10 +142,10 @@ function startCore(gh: FakeGh, folder = join(tempFolder(), "store")): Runner {
     },
     keepAwake: { setTurns() {}, stop() {} },
     github: makeGithubClient({ gh: gh.path, env: gh.env }),
-    watchPace: PACE,
+    watchPace: options.pace ?? PACE,
   })
   runners.push(runner)
-  return runner
+  return Object.assign(runner, { drivers })
 }
 
 function create(thread: string, place: ThreadPlace): Command {
@@ -148,8 +162,25 @@ function create(thread: string, place: ThreadPlace): Command {
   }
 }
 
+function send(thread: string, text: string): Command {
+  return {
+    id: crypto.randomUUID(),
+    thread,
+    type: "message.send",
+    draft: { id: crypto.randomUUID(), text },
+    how: "auto",
+  }
+}
+
 function summaryOf(runner: Runner, thread: string) {
   return runner.threads().find((summary) => summary.id === thread)
+}
+
+/** The count of finds of a branch that the fake `gh` answered. */
+function finds(gh: FakeGh) {
+  return gh
+    .calls()
+    .filter((call) => call.args.some((arg) => arg.startsWith("branch="))).length
 }
 
 test("a thread whose branch has a pull request shows none in the summary", async () => {
@@ -232,8 +263,16 @@ test("a child thread gets the pull request of its parent's branch", async () => 
   const store = storeWith([{ id: parent }, { id: child }])
   const place = { folder, repository: REPOSITORY }
   const threads: WatchedThread[] = [
-    { id: parent, place, archived: false, live: true, shown: true },
-    { id: child, place, parent, archived: false, live: true, shown: true },
+    { id: parent, place, archived: false, live: true, turns: 1, shown: true },
+    {
+      id: child,
+      place,
+      parent,
+      archived: false,
+      live: true,
+      turns: 1,
+      shown: true,
+    },
   ]
   const linked: string[] = []
   const watch = startWatch({
@@ -251,14 +290,9 @@ test("a child thread gets the pull request of its parent's branch", async () => 
 
   // Three looks of the branch after the parent's link: each look takes
   // each thread that may get a link by branch.
-  const finds = () =>
-    gh
-      .calls()
-      .filter((call) => call.args.some((arg) => arg.startsWith("branch=")))
-      .length
   await waitFor(() => linked.includes(parent), "the parent gets the link")
-  const after = finds()
-  await waitFor(() => finds() >= after + 3, "three more looks of the branch")
+  const after = finds(gh)
+  await waitFor(() => finds(gh) >= after + 3, "three more looks of the branch")
   expect(linked.filter((thread) => thread === child)).toEqual([])
 })
 
@@ -270,7 +304,7 @@ test("a delete of a thread leaves its pull request rows", async () => {
     pulls: { [`${REPOSITORY}#7`]: openPull(7, "a1b2c3") },
   })
   const storeFolder = join(tempFolder(), "store")
-  const runner = startCore(gh, storeFolder)
+  const runner = startCore(gh, { folder: storeFolder })
   const thread = crypto.randomUUID()
   await runner.command(create(thread, { folder, repository: REPOSITORY }))
   await waitFor(
@@ -315,6 +349,7 @@ test("a gh call that hangs stops the watch for every thread", async () => {
     place: {},
     archived: false,
     live: false,
+    turns: 0,
     shown: true,
   }))
   const watch = startWatch({
@@ -346,4 +381,87 @@ test("a gh call that hangs stops the watch for every thread", async () => {
   }
   await waitFor(() => !hung.some(alive), "the hung gh ends at the time limit")
   expect(watch.pullRequests(a)?.[0]?.head).toBeUndefined()
+})
+
+test("two threads in one folder do not both get the pull request of its branch", async () => {
+  // The owner started two threads in one folder: the runner makes no
+  // worktree (spec section 6, item 3). Spec section 6, item 9: a link by
+  // branch never shows one pull request in two threads.
+  const folder = gitFolder("feat/x")
+  const gh = makeFakeGh(tempFolder(), {
+    auth: "signed_in",
+    heads: { [`${REPOSITORY}:feat/x`]: [headOf(7)] },
+    pulls: { [`${REPOSITORY}#7`]: openPull(7, "a1b2c3") },
+  })
+  // Both turns run, so both threads look at their branch at each pace.
+  const runner = startCore(gh, { hold: true })
+  const a = crypto.randomUUID()
+  const b = crypto.randomUUID()
+  await runner.command(create(a, { folder, repository: REPOSITORY }))
+  await runner.command(create(b, { folder, repository: REPOSITORY }))
+  const holders = () =>
+    [a, b].filter(
+      (thread) => (summaryOf(runner, thread)?.pullRequests ?? []).length > 0,
+    )
+  await waitFor(() => holders().length > 0, "one thread gets the link")
+  const after = finds(gh)
+  await waitFor(() => finds(gh) >= after + 4, "four more looks of the branch")
+  expect(holders()).toHaveLength(1)
+})
+
+test("a link by branch leaves the last time of an idle thread", async () => {
+  // The agent opens the pull request at the end of its turn, after the last
+  // look of the turn. The watch links it once the thread is idle, and the
+  // thread keeps its place in the sidebar.
+  const folder = gitFolder("feat/y")
+  const gh = makeFakeGh(tempFolder(), { auth: "signed_in" })
+  const runner = startCore(gh, {
+    hold: true,
+    pace: { ...PACE, fast: 60_000 },
+  })
+  const thread = crypto.randomUUID()
+  await runner.command(create(thread, { folder, repository: REPOSITORY }))
+  await waitFor(() => finds(gh) > 0, "a look while the turn runs")
+  gh.set({
+    auth: "signed_in",
+    heads: { [`${REPOSITORY}:feat/y`]: [headOf(8)] },
+    pulls: { [`${REPOSITORY}#8`]: openPull(8, "c4d5e6") },
+  })
+  const [driver] = runner.drivers
+  if (driver === undefined) throw new Error("The core made no driver.")
+  driver.release()
+
+  await waitFor(
+    () => (summaryOf(runner, thread)?.pullRequests ?? []).length === 1,
+    "the link after the turn",
+  )
+  const log = runner.log(thread) ?? []
+  expect(log.at(-1)?.event.type).toBe("pr.link")
+  const work = log.findLast((entry) => entry.event.type !== "pr.link")
+  expect(summaryOf(runner, thread)?.lastAt).toBe(work?.at ?? null)
+})
+
+test("a pull request that opens again after a close reads open", async () => {
+  // The agent closed #9, and opened it again in a later turn.
+  const folder = gitFolder("feat/z")
+  const closed = { ...openPull(9, "f00"), state: "CLOSED" }
+  const gh = makeFakeGh(tempFolder(), {
+    auth: "signed_in",
+    heads: { [`${REPOSITORY}:feat/z`]: [headOf(9)] },
+    pulls: { [`${REPOSITORY}#9`]: closed },
+  })
+  const runner = startCore(gh)
+  const thread = crypto.randomUUID()
+  await runner.command(create(thread, { folder, repository: REPOSITORY }))
+  const stateOf = () => summaryOf(runner, thread)?.pullRequests?.[0]?.state
+  await waitFor(() => stateOf() === "closed", "the read of the close")
+
+  gh.set({
+    auth: "signed_in",
+    heads: { [`${REPOSITORY}:feat/z`]: [headOf(9)] },
+    pulls: { [`${REPOSITORY}#9`]: openPull(9, "f00") },
+  })
+  const sent = await runner.command(send(thread, "Open it again."))
+  expect(sent.state).toBe("accepted")
+  await waitFor(() => stateOf() === "open", "the read after the reopen")
 })
