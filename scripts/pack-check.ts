@@ -19,6 +19,18 @@ import { join, relative, resolve } from "node:path"
 import { FAKE_SOURCE_MARK } from "../web/src/api/fake-source/mark"
 
 const root = resolve(import.meta.dir, "..")
+
+/** The wait for new releases in the bunfig.toml of the repo, in seconds. */
+const releaseAge = await (async () => {
+  const config = Bun.TOML.parse(
+    await readFile(join(root, "bunfig.toml"), "utf8"),
+  ) as { install?: { minimumReleaseAge?: unknown } }
+  const age = config.install?.minimumReleaseAge
+  if (typeof age !== "number") {
+    throw new Error("bunfig.toml sets no install.minimumReleaseAge")
+  }
+  return age
+})()
 const packageName = "@jrnxf/agents"
 
 // Each example project, and the ids that `agents check` prints for it.
@@ -128,6 +140,13 @@ try {
       }
       manifest.dependencies[packageName] = `file:${tarball}`
       await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+      // The copy lives outside the repo, so the bunfig.toml of the repo does
+      // not reach it. Keep its wait for new releases: a version published
+      // minutes ago can still answer 404 for its tarball.
+      await writeFile(
+        join(project, "bunfig.toml"),
+        `[install]\nminimumReleaseAge = ${releaseAge}\n`,
+      )
     })
 
     await step(`${example.name}: install`, async () => {
