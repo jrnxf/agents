@@ -798,7 +798,7 @@ async function recordThreadReference(): Promise<void> {
     log: () => {},
   })
   const prompts: string[] = []
-  let releaseParent = () => {}
+  let releaseParent: (() => void) | undefined
   const core = startRunner({
     folder,
     keepAwake: { setTurns() {}, stop() {} },
@@ -911,7 +911,7 @@ async function recordThreadReference(): Promise<void> {
       [access.token],
     )
   } finally {
-    releaseParent()
+    releaseParent?.()
     await server.stop()
     await core.stop()
     rmSync(folder, { recursive: true, force: true })
