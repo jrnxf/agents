@@ -886,6 +886,40 @@ describe("the runner core", () => {
     expect(title()).toBe("Fix the login bug")
   })
 
+  // Bug: the Changes section of a thread said "No changes yet." after an
+  // edit: no frame carried the changes of its place.
+  test("the stream of a thread in a git folder carries its changes, and the log does not", async () => {
+    const h = harness()
+    const place = mkdtempSync(join(tmpdir(), "runner-core-place-"))
+    folders.push(place)
+    const git = (...args: string[]) =>
+      Bun.spawnSync(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+        { cwd: place },
+      )
+    git("init", "-q", "-b", "main")
+    writeFileSync(join(place, "a.txt"), "a\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "start")
+    const runner = await h.start()
+    await runner.command({ ...create(h, "edit"), place: { folder: place } })
+    await driver(h).held()
+
+    const follow = runner.follow(h.thread, null)
+    if (follow === null) throw new Error("The core holds no such thread.")
+    writeFileSync(join(place, "a.txt"), "b\n")
+    for await (const frame of follow.frames) {
+      if (frame.type !== "state") continue
+      const files = frame.state.changes?.uncommitted.files ?? []
+      if (files.some((file) => file.path === "a.txt")) break
+    }
+    follow.close()
+    driver(h).release()
+
+    const log = await storedLog(h)
+    expect(JSON.stringify(log)).not.toContain('"changes"')
+  })
+
   test("a queued message is lost when the runner restarts", async () => {
     const h = harness()
     h.resumeCutTurn = false

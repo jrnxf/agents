@@ -89,6 +89,31 @@ export const pullRequests: FakeFixture = {
     permissionMode: "acceptEdits",
   },
   state: "running",
+  // Two files on the branch, one of them not committed yet.
+  changes: {
+    uncommitted: {
+      files: [{ path: "src/routes/start-list.tsx", added: 6, removed: 2 }],
+      more: 0,
+    },
+    branch: {
+      base: "main",
+      files: [
+        {
+          path: "src/routes/start-list.test.ts",
+          added: 6,
+          removed: 2,
+          new: true,
+        },
+        {
+          path: "src/routes/start-list.tsx",
+          added: 18,
+          removed: 4,
+          uncommitted: true,
+        },
+      ],
+      more: 0,
+    },
+  },
   gaps: () => ({
     pullRequests: [
       {

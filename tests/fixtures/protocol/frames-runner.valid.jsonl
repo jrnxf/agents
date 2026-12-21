@@ -9,3 +9,4 @@
 {"type":"gone","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10"}
 {"type":"ping"}
 {"type":"pong"}
+{"type":"state","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","seq":6,"state":{"state":"idle","can":{"send":{"whileBusy":"queue","interrupt":true},"cancel":true,"approvals":true,"attachments":false},"options":[],"queued":[],"changes":{"uncommitted":{"files":[{"path":"src/login.ts","added":4,"removed":1}],"more":0},"branch":{"base":"main","files":[{"path":"src/login.test.ts","added":12,"removed":0,"new":true},{"path":"src/login.ts","added":4,"removed":1,"uncommitted":true},{"path":"src/old.ts","added":0,"removed":30,"deleted":true}],"more":0}}}}

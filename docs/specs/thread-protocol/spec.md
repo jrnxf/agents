@@ -122,6 +122,62 @@ So a message from the phone has states that the owner can see, with the fields t
 2. In `queued`, or in the transcript as a `user.message` with its `draftId`: taken by the Mac.
 3. In `mailbox`, as refused, with the reason.
 
+#### The changes of the place
+
+The `session` frame of a thread whose place is a git work tree has an optional `changes` field. The runner reads it from git. It is not in the log, because git holds it.
+
+- `uncommitted`: each change of the work tree against `HEAD`, with the untracked files that git does not ignore.
+- `branch`: each change since the branch left its base: the work tree against the merge-base of `HEAD` and the base branch. The base is the branch that `origin/HEAD` names, else `main`, else `master`, and never the current branch. With no base, the field is left out.
+
+Each list holds `files` and `more`. A list keeps at most 200 files, in path order. `more` counts the rest. A file has:
+
+| Field | Meaning |
+|---|---|
+| `path` | The path from the top of the work tree |
+| `added`, `removed` | The lines added and removed. 0 and 0 for a binary file |
+| `new` | `true` for a file that the base of the view does not have |
+| `deleted` | `true` for a file that the work tree does not have |
+| `binary` | `true` when git counts no lines. A new file over 8MB counts as binary |
+| `uncommitted` | `branch` only: `true` when the file also has a change against `HEAD` |
+
+A mark that is not `true` is left out. A rename shows as a delete and a new file.
+
+```json
+{
+  "type": "session",
+  "state": "idle",
+  "changes": {
+    "uncommitted": {
+      "files": [{ "path": "src/login.ts", "added": 4, "removed": 1 }],
+      "more": 0
+    },
+    "branch": {
+      "base": "main",
+      "files": [
+        { "path": "src/login.test.ts", "added": 12, "removed": 0, "new": true },
+        { "path": "src/login.ts", "added": 4, "removed": 1, "uncommitted": true },
+        { "path": "src/old.ts", "added": 0, "removed": 30, "deleted": true }
+      ],
+      "more": 0
+    }
+  }
+}
+```
+
+The other fields of the frame are left out of the example.
+
+When the runner reads:
+
+- When a reader opens the stream of the thread.
+- After a tool result, at most once each 500ms.
+- At each turn end.
+- When a file of the work tree, `.git/HEAD` or `.git/index` changes, about 200ms after the last change. A change to a path that git ignores does not count.
+- Each 5s, as a safety net.
+
+The runner watches and reads only while at least one reader is open. A read has a limit of 2s and never overlaps another read. A failed read keeps the last list. A new `session` frame goes out only when the lists changed. A place with no folder, or a folder with no git, has no field.
+
+A later view, such as the changes of the last turn, is one more optional field beside `branch`. An app that does not know a field ignores it (rule 7).
+
 ### 5.4 How an app reads a thread
 
 An app reads a thread from a source with one call, as today: `GET /v1/threads/:thread/events`, an SSE stream. The frames are the session frames of today: `clock`, `session`, each entry as an `event` frame with its cursor, `snapshot`, `live`, the deltas, and `reset`.

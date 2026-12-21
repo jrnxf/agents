@@ -4,7 +4,13 @@
 // The panel in the web app draws what these functions give.
 import { pullRequestStatus, type PullRequestView } from "./owner-label"
 
-import type { CostEvent, StepStartEvent, StepUsageEvent } from "../protocol"
+import type {
+  CostEvent,
+  PlaceChanges,
+  PlaceFile,
+  StepStartEvent,
+  StepUsageEvent,
+} from "../protocol"
 import type { ThreadRow } from "./threads/gaps"
 
 // --- Pull requests ------------------------------------------------------------
@@ -225,14 +231,85 @@ export type ChangedFile = {
   removed: number
   /** The file is new. */
   isNew: boolean
+  /** The file is gone. */
+  isDeleted: boolean
+  /** No line counts: a binary file, or a new file too large to count. */
+  binary: boolean
+  /** The branch view only: the file has changes that are not committed. */
+  uncommitted: boolean
 }
 
 /**
- * The changes of the place of a thread. No source fills them yet: no event
- * gives the changes of a worktree (spec 5.14). Until one does, each caller
- * passes an empty list, and the panel shows "No changes yet."
+ * The views of the changes (thread screens spec 5.7): the branch against
+ * its base branch, or the work that is not committed.
  */
-export type ThreadChanges = { files: readonly ChangedFile[] }
+export type ChangesView = "branch" | "uncommitted"
+
+/** The changes of one view, as the panel lists them. */
+export type ThreadChanges = {
+  files: readonly ChangedFile[]
+  /** The files past the cap of the runner. */
+  more: number
+}
+
+/** The changes of the place of a thread, with the views that it has. */
+export type ChangesPanel = {
+  /** The view that the list shows. */
+  view: ChangesView
+  /** The views that the switch offers: none when the place has one view. */
+  views: readonly ChangesView[]
+  /** The base branch of the branch view, or null with no branch view. */
+  base: string | null
+  list: ThreadChanges
+}
+
+const NO_FILES: ThreadChanges = { files: [], more: 0 }
+
+function fileOf(file: PlaceFile): ChangedFile {
+  return {
+    path: file.path,
+    added: file.added,
+    removed: file.removed,
+    isNew: file.new === true,
+    isDeleted: file.deleted === true,
+    binary: file.binary === true,
+    uncommitted: file.uncommitted === true,
+  }
+}
+
+/**
+ * The changes of a thread from the `changes` field of its state. The
+ * branch view shows first (as Vibe Kanban, Claude Code desktop and Cursor
+ * do, so a commit does not empty it). `picked` is the view that the owner
+ * picked; a place with no base branch has the uncommitted view only. A
+ * source that gives no field (no git, or a runner from before the field)
+ * gives an empty list.
+ */
+export function changesPanel(
+  changes: PlaceChanges | undefined,
+  picked: ChangesView | null = null,
+): ChangesPanel {
+  if (changes === undefined) {
+    return { view: "uncommitted", views: [], base: null, list: NO_FILES }
+  }
+  const { branch, uncommitted } = changes
+  if (branch === undefined) {
+    return {
+      view: "uncommitted",
+      views: [],
+      base: null,
+      list: { files: uncommitted.files.map(fileOf), more: uncommitted.more },
+    }
+  }
+  const view = picked ?? "branch"
+  const shown = view === "branch" ? branch : uncommitted
+  return {
+    view,
+    views: ["branch", "uncommitted"],
+    base: branch.base,
+    list: { files: shown.files.map(fileOf), more: shown.more },
+  }
+}
 
 export function changesSum(changes: ThreadChanges): {
   added: number

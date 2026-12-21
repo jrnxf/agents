@@ -45,6 +45,7 @@ import {
   restartRule,
   type TurnEnd,
 } from "../restart/rule"
+import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { endIfSame, type ProcessTable } from "./process"
 
 import type {
@@ -161,6 +162,8 @@ export type HostOptions = {
   }) => void
   /** The state or the log changed. */
   onChange?: () => void
+  /** The times of the reads of the changes of the place. A test makes them short. */
+  changesTiming?: Partial<ChangesTiming>
 }
 
 /**
@@ -386,6 +389,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const facts = emptyFacts()
   const kept = new Map<string, KeptCommand>()
   const readers = new Set<HostReader>()
+  const changes = watchChanges()
   let closed = false
   let deleting = false
   let last: Promise<unknown> = Promise.resolve()
@@ -601,7 +605,28 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         },
       ],
       queued: queueState.queued,
+      ...changesField(),
     }
+  }
+
+  /**
+   * The changes of the place (thread protocol spec 5.3). They read beside
+   * the lane, and only while a reader has the stream open, so they never
+   * hold a turn. A new list sends the state again. Not in the log.
+   */
+  function watchChanges() {
+    return makeChangesWatch({
+      folder: () => facts.place.folder,
+      changed: () => {
+        if (!closed) emit({ type: "state", state: state() })
+      },
+      ...(options.changesTiming ? { timing: options.changesTiming } : {}),
+    })
+  }
+
+  function changesField(): Pick<ThreadState, "changes"> {
+    const now = changes.current()
+    return now === null ? {} : { changes: now }
   }
 
   /**
@@ -612,6 +637,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    */
   function halt({ group }: { group: boolean }): Promise<void> {
     closed = true
+    changes.stop()
     halting ??= (async () => {
       for (const approval of facts.approvals.values()) {
         approval.reply?.reject(new HostStopped(thread))
@@ -660,6 +686,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       fail(error)
     }
     for (const entry of staged) observe(facts, entry)
+    if (staged.some((entry) => entry.event.type === "tool.result")) {
+      changes.toolResult()
+    }
     if (step.queue) queueState = step.queue
     for (const entry of staged) emit({ type: "entry", entry })
     for (const frame of after) emit(frame)
@@ -765,6 +794,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const step = await queue.ended(turn)
     staged.push(...step.entries)
     commit({ queue: step.state, recoveries: 0 }, staged)
+    changes.turnEnded()
   }
 
   async function ask(
@@ -1287,7 +1317,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }),
     subscribe(reader) {
       readers.add(reader)
-      return () => readers.delete(reader)
+      changes.open()
+      return () => {
+        if (readers.delete(reader)) changes.leave()
+      }
     },
     // The stop of the runner. A turn that runs stops, and its driver ends
     // its group. The kept group of an ended turn ends in `halt`: Claude

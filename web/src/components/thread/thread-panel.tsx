@@ -1,3 +1,5 @@
+import { Radio } from "@base-ui/react/radio"
+import { RadioGroup } from "@base-ui/react/radio-group"
 // The thread panel (thread screens spec 5.7 and 5.11, issue 05): the right
 // column of the thread view. It answers "can I leave the rest running"
 // without a scroll through the conversation: the pull requests with the one
@@ -6,6 +8,7 @@
 // reads the log of the view, so it opens no stream of its own.
 import {
   askToFixCommand,
+  changesPanel,
   changesSum,
   checkLine,
   childThreadsOf,
@@ -24,11 +27,11 @@ import {
   threadStartOf,
   threadStatus,
   type ChangedFile,
+  type ChangesView,
   type PullRequestCheck,
   type PullRequestItem,
   type PullRequestPanel,
   type PullRequestPanelState,
-  type ThreadChanges,
   type ThreadLog,
   type ThreadRow,
   type ThreadTurn,
@@ -56,14 +59,15 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control"
 import { cn } from "@/lib/utils"
 
-import type { Command } from "@jrnxf/agents/chat/protocol"
+import type { Command, PlaceChanges } from "@jrnxf/agents/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
-
-/** No source gives the changes of a place yet (spec 5.14). */
-const NO_CHANGES: ThreadChanges = { files: [] }
 
 /** The dashed ring of a thing that runs, as the state pill draws it. */
 function Ring({ className }: { className?: string }) {
@@ -507,26 +511,98 @@ function PullRequests({
 /** The counts of the panel: in the meta size and the UI font (round 12). */
 const COUNTS = "shrink-0 gap-1.25 font-sans meta-size"
 
-function FileRow({ file }: { file: ChangedFile }) {
+/** A small mark after the name of a file: "new" or "deleted". */
+function FileMark({
+  tone,
+  children,
+}: {
+  tone: "pass" | "fail"
+  children: string
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
+        tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail",
+      )}
+    >
+      {children}
+    </span>
+  )
+}
+
+function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
   const { name, folder } = splitPath(file.path)
+  const open = view === "branch" && file.uncommitted
   return (
     <li
-      title={file.path}
+      title={open ? `${file.path} · not committed` : file.path}
       className="-mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
       <span className="max-w-[62%] shrink-0 truncate font-mono text-xs">
         {name}
       </span>
-      {file.isNew && (
-        <span className="inline-flex h-4 items-center rounded bg-pass/12 px-1 meta-size text-pass">
-          new
-        </span>
+      {open && (
+        <span
+          aria-label="not committed"
+          data-slot="thread-panel-uncommitted"
+          className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+        />
       )}
+      {file.isNew && <FileMark tone="pass">new</FileMark>}
+      {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
       <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
         {folder}
       </span>
-      <Counts added={file.added} removed={file.removed} className={COUNTS} />
+      {file.binary ? (
+        <span className="shrink-0 meta-size text-muted-foreground">binary</span>
+      ) : (
+        <Counts added={file.added} removed={file.removed} className={COUNTS} />
+      )}
     </li>
+  )
+}
+
+const VIEW_LABEL: Record<ChangesView, string> = {
+  branch: "Branch",
+  uncommitted: "Uncommitted",
+}
+
+/** The switch of the two views, under the label, as in the Codex app. */
+function ViewSwitch({
+  view,
+  base,
+  onPick,
+}: {
+  view: ChangesView
+  base: string | null
+  onPick: (view: ChangesView) => void
+}) {
+  return (
+    <RadioGroup
+      aria-label="Changes to show"
+      value={view}
+      onValueChange={(next) => {
+        if (next === "branch" || next === "uncommitted") onPick(next)
+      }}
+      render={<SegmentedControl size="sm" className="mb-1.5" />}
+    >
+      {(["branch", "uncommitted"] as const).map((one) => (
+        <Radio.Root
+          key={one}
+          value={one}
+          data-view={one}
+          title={
+            one === "branch" && base !== null
+              ? `Each change since the branch left ${base}`
+              : "The changes that are not committed"
+          }
+          render={<SegmentedControlItem />}
+        >
+          {VIEW_LABEL[one]}
+        </Radio.Root>
+      ))}
+    </RadioGroup>
   )
 }
 
@@ -534,17 +610,20 @@ function Changes({
   changes,
   reviewUrl,
 }: {
-  changes: ThreadChanges
+  changes: PlaceChanges | undefined
   reviewUrl: string | null
 }) {
-  const sum = changesSum(changes)
+  const [picked, setPicked] = React.useState<ChangesView | null>(null)
+  const panel = changesPanel(changes, picked)
+  const { list } = panel
+  const sum = changesSum(list)
   return (
     <section aria-label="Changes" className="flex flex-col">
       <SectionLabel
         end={
-          changes.files.length === 0 && reviewUrl === null ? undefined : (
+          list.files.length === 0 && reviewUrl === null ? undefined : (
             <>
-              {changes.files.length > 0 && (
+              {list.files.length > 0 && (
                 <Counts
                   added={sum.added}
                   removed={sum.removed}
@@ -569,14 +648,26 @@ function Changes({
       >
         Changes
       </SectionLabel>
-      {changes.files.length === 0 ? (
-        <p className="py-0.5 text-muted-foreground">No changes yet.</p>
+      {panel.views.length > 1 && (
+        <ViewSwitch view={panel.view} base={panel.base} onPick={setPicked} />
+      )}
+      {list.files.length === 0 ? (
+        <p className="py-0.5 text-muted-foreground">
+          {panel.view === "uncommitted" && panel.views.length > 1
+            ? "Each change is committed."
+            : "No changes yet."}
+        </p>
       ) : (
         <ul className="flex flex-col">
-          {changes.files.map((file) => (
-            <FileRow key={file.path} file={file} />
+          {list.files.map((file) => (
+            <FileRow key={file.path} file={file} view={panel.view} />
           ))}
         </ul>
+      )}
+      {list.more > 0 && (
+        <p className="py-0.5 meta-size text-muted-foreground">
+          {list.more === 1 ? "1 more file" : `${list.more} more files`}
+        </p>
       )}
     </section>
   )
@@ -880,7 +971,7 @@ export function ThreadPanel({
           {failure}
         </p>
       )}
-      <Changes changes={NO_CHANGES} reviewUrl={reviewUrl} />
+      <Changes changes={log.state?.changes} reviewUrl={reviewUrl} />
       <ChildThreads threads={children} model={model} now={now} />
       <Details
         log={log}

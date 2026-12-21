@@ -92,6 +92,7 @@ export function loadFixture(
     ...state,
     can: { ...state.can, ...fixture.can },
     ...(fixture.reason === undefined ? {} : { reason: fixture.reason }),
+    ...(fixture.changes === undefined ? {} : { changes: fixture.changes }),
   })
   const first = fixture.lines[0]?.ago ?? 0
   store.append(
