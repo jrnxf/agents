@@ -20,7 +20,7 @@ import {
   type UpdateResult,
 } from "@jrnxf/agents/runner/launchd"
 import { app, shell } from "electron"
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { channelOf, type RunnerUpdateState } from "../contract"
@@ -28,6 +28,7 @@ import { APP_ID } from "../identity"
 import { RUNNER_SOCKET, runnerSocket } from "./bridge"
 import { type Feature } from "./feature"
 import { runnerWatch, type RunnerWatch } from "./runner-watch"
+import { saveSync } from "./save"
 
 /** The one state of the runner socket: the bridge and this feature share it. */
 export const shellRunnerWatch: RunnerWatch = runnerWatch()
@@ -254,11 +255,7 @@ export function removedFlag(dataDir: string): RemovedFlag {
       return true
     },
     set(value) {
-      // A temp file and a rename, so a quit in the write never leaves an
-      // empty or a half file.
-      const temp = `${file}.${process.pid}.tmp`
-      writeFileSync(temp, `${JSON.stringify({ removed: value })}\n`)
-      renameSync(temp, file)
+      saveSync(file, `${JSON.stringify({ removed: value })}\n`)
     },
   }
 }

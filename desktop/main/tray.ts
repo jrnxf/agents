@@ -25,7 +25,7 @@ import {
   type MenuItemConstructorOptions as Item,
   type NativeImage,
 } from "electron"
-import { readFileSync, renameSync, writeFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { SHOW_IN, type NeedsYou, type ShowIn } from "../contract"
@@ -33,6 +33,7 @@ import { badgeOf, needsYouNow, watchNeedsYou } from "./alerts"
 import { type Feature, type ShellContext } from "./feature"
 import { go, showWindow } from "./go"
 import { buildDockMenu, dockMenuTemplate, menuActions } from "./menus"
+import { saveSync } from "./save"
 
 const FILE = "show-in.json"
 
@@ -56,12 +57,9 @@ export function readShowIn(dataDir: string): ShowIn {
   }
 }
 
-/** Writes the setting. A temp file and a rename, so a quit mid-write keeps the old one whole. */
+/** Writes the setting. A quit mid-write keeps the old one whole. */
 export function writeShowIn(dataDir: string, where: ShowIn): void {
-  const file = join(dataDir, FILE)
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify({ showIn: where })}\n`)
-  renameSync(temp, file)
+  saveSync(join(dataDir, FILE), `${JSON.stringify({ showIn: where })}\n`)
 }
 
 export function policyOf(where: ShowIn): Policy {
