@@ -44,6 +44,7 @@ import {
   ExternalLinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  MinusIcon,
 } from "lucide-react"
 import * as React from "react"
 
@@ -590,6 +591,10 @@ function ChildMark({ state }: { state: ThreadRow["state"] }) {
   if (state === "waiting") return <Ring className="text-attn" />
   if (state === "failed") {
     return <CircleXIcon aria-hidden className="size-3.5 text-fail" />
+  }
+  // An ended thread is not a success: a neutral mark, not the green check.
+  if (state === "ended") {
+    return <MinusIcon aria-hidden className="size-3.5 text-muted-foreground" />
   }
   return <CheckIcon aria-hidden className="size-3.5 text-pass" />
 }
