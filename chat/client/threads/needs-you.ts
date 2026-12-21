@@ -107,3 +107,22 @@ export function countsOf(
       .length,
   }
 }
+
+/**
+ * The groups of the "Needs you" filter (spec 5.10): each group with only
+ * its threads that need you, and no empty group. The filter shows the
+ * threads of the one count, so its rows and the count line agree.
+ */
+export function needsYouGroups<G extends { threads: readonly ListThread[] }>(
+  groups: readonly G[],
+  needsYou: ReadonlySet<string>,
+): (G & { count: number })[] {
+  return groups
+    .map((group) => {
+      const threads = group.threads.filter((thread) =>
+        needsYou.has(thread.summary.id),
+      )
+      return { ...group, threads, count: threads.length }
+    })
+    .filter((group) => group.count > 0)
+}

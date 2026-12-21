@@ -19,6 +19,8 @@ const ThreadListContext = React.createContext<{
   refreshHost: () => void
   /** Sets the open card of a thread that the page follows, or null. */
   reportOpenCard: (thread: string, card: OpenCard | null) => void
+  /** Sets the rows in view of one list of the page (the sidebar, the sheet). */
+  reportInView: (view: object, ids: readonly string[] | null) => void
 } | null>(null)
 
 /** Runs `run` once at a time. A call while it runs runs it once more after. */
@@ -64,7 +66,20 @@ export function ThreadListProvider({
       else cards.set(thread, card)
       list.setOpenCards(new Map(cards))
     }
-    return { list, refreshHost: coalesce(() => list.refresh()), reportOpenCard }
+    // The rows in view of each list of the page: the sidebar and the sheet
+    // each have one. The list gets them all (spec 5.10).
+    const views = new Map<object, readonly string[]>()
+    const reportInView = (view: object, ids: readonly string[] | null) => {
+      if (ids === null) views.delete(view)
+      else views.set(view, ids)
+      list.setInView([...views.values()].flat())
+    }
+    return {
+      list,
+      refreshHost: coalesce(() => list.refresh()),
+      reportOpenCard,
+      reportInView,
+    }
   })
   return (
     <ThreadListContext.Provider value={value}>
@@ -94,6 +109,65 @@ export function useReportOpenCard(thread: string, card: OpenCard | null) {
     report?.(thread, card)
   }, [report, thread, card])
   React.useEffect(() => () => report?.(thread, null), [report, thread])
+}
+
+/** How long the rows in view stay the same before the list hears of them. */
+const IN_VIEW_SETTLE_MS = 200
+
+/**
+ * Gives the list the ids of the rows in view of the list in `root`: each
+ * `[data-thread]` row that shows in it. A row in view gets its tail stream
+ * first (spec 5.10). `rows` changes when the rows change.
+ */
+export function useReportInView(
+  root: React.RefObject<HTMLElement | null>,
+  rows: readonly string[],
+) {
+  const report = React.useContext(ThreadListContext)?.reportInView
+  // One view for the life of the list: a new set of rows observes again,
+  // and the rows in view stay until the new observer reports.
+  const [view] = React.useState(() => ({}))
+  // The ids, not the array: a new snapshot with the same rows observes
+  // nothing again.
+  const rowsKey = rows.join(" ")
+  React.useEffect(() => {
+    const element = root.current
+    if (report === undefined || element === null) return
+    // No rows: none is in view, and no observer reports it.
+    if (rowsKey === "") {
+      report(view, [])
+      return
+    }
+    const shown = new Set<string>()
+    // A scroll passes many rows: the list hears of the rows where it stops,
+    // not of each row on the way, so the streams do not open and close.
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement).dataset.thread
+          if (id === undefined) continue
+          if (entry.isIntersecting) shown.add(id)
+          else shown.delete(id)
+        }
+        if (timer !== null) clearTimeout(timer)
+        timer = setTimeout(() => {
+          timer = null
+          report(view, [...shown])
+        }, IN_VIEW_SETTLE_MS)
+      },
+      { root: element },
+    )
+    const ids = new Set(rowsKey.split(" "))
+    for (const row of element.querySelectorAll<HTMLElement>("[data-thread]")) {
+      if (ids.has(row.dataset.thread ?? "")) observer.observe(row)
+    }
+    return () => {
+      if (timer !== null) clearTimeout(timer)
+      observer.disconnect()
+    }
+  }, [report, root, rowsKey, view])
+  React.useEffect(() => () => report?.(view, null), [report, view])
 }
 
 /** Reads the host threads again. A host thread list has no stream. */

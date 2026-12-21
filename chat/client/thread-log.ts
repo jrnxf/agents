@@ -19,6 +19,7 @@ import {
   type SessionInfo,
   type SessionSource,
 } from "../protocol"
+import { seqOf, turnOf } from "./entry-frame"
 import {
   initialRunView,
   isRunEvent,
@@ -80,21 +81,8 @@ export type ThreadLogAction = {
   at?: number
 }
 
-function text(value: unknown): string | null {
-  return typeof value === "string" && value !== "" ? value : null
-}
-
 function num(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null
-}
-
-/** The seq of an entry frame: its own field, else the seq of its cursor. */
-function seqOf(event: Record<string, unknown>, cursor: Cursor): number | null {
-  const own = num(event.seq)
-  if (own !== null) return own
-  const cut = cursor.lastIndexOf(":")
-  const seq = Number(cursor.slice(cut + 1))
-  return Number.isInteger(seq) && seq > 0 ? seq : null
 }
 
 function onTurn(
@@ -162,7 +150,7 @@ function onEvent(
   if (seq === null || (last !== undefined && seq <= last.seq)) {
     return { ...log, cursor: frame.cursor }
   }
-  const turn = text(raw.turnId) ?? text(raw.turn)
+  const turn = turnOf(raw)
   const at = num(raw.loggedAt) ?? num(raw.at)
   const entry: ThreadEntry = { seq, at, turn, event: raw }
   let next: ThreadLog = {
