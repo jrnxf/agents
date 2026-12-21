@@ -985,6 +985,9 @@ export function createModelProxy(options: ModelProxyOptions): ModelProxy {
       costUsd: 0,
       durationMs: 0,
       error: null,
+      // The end of the request. The write may come later, and the failure
+      // read orders the records by this time, not by the time of the insert.
+      at: new Date(),
       ...fields,
     }
     ledger.unwritten += 1
