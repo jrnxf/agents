@@ -51,9 +51,9 @@ export type Children = {
   /** The owner deleted a thread: the turn of each child that runs stops. */
   deleted(parent: string): void
   /**
-   * Sends each notice that a crash lost: a child turn that ended before this
-   * start of the runner, after the last entry of its parent, with no receipt
-   * of its notice in the parent.
+   * Sends each notice that a crash lost: the last child turn that ended
+   * before this start of the runner, with no receipt of its notice in the
+   * parent, and no stored result of a wait of the parent that gave its end.
    */
   recover(startedAt: number): Promise<void>
 }
@@ -74,6 +74,24 @@ export function noticeText(
   return result.status === "success"
     ? `Child thread ${name} finished: ${body}`
     : `Child thread ${name} ended with no success (${result.subtype}): ${body}`
+}
+
+/**
+ * True when the parent got the end of the child from a `thread.wait`: a
+ * stored tool result after `at` that gives the state of the child. A wait
+ * covers its children, so no notice went for them.
+ */
+function waited(parent: readonly Entry[], child: string, at: number): boolean {
+  const named = `"thread":${JSON.stringify(child)}`
+  return parent.some((entry) => {
+    if (entry.at <= at || entry.event.type !== "tool.result") return false
+    const output = (entry.event as { output?: unknown }).output
+    return (
+      typeof output === "string" &&
+      output.includes('"timedOut"') &&
+      output.includes(named)
+    )
+  })
 }
 
 export function makeChildren(deps: ChildDeps): Children {
@@ -201,19 +219,21 @@ export function makeChildren(deps: ChildDeps): Children {
       for (const child of summaries) {
         const parent = child.parent
         if (parent === undefined || !known.has(parent)) continue
-        let parentLast = Number.NEGATIVE_INFINITY
-        for (const entry of deps.log(parent) ?? []) {
-          if (entry.at < startedAt) parentLast = Math.max(parentLast, entry.at)
-        }
+        // Only the last turn before this start: a crash loses at most the
+        // notice of the turn that ended last.
+        let last: Entry | undefined
         for (const entry of deps.log(child.id) ?? []) {
-          const turn = entry.turn
-          if (entry.event.type !== "result" || turn === undefined) continue
-          if (entry.at >= startedAt || entry.at <= parentLast) continue
-          if (deps.hasReceipt(parent, causeId(`notice:${child.id}:${turn}`))) {
-            continue
+          if (entry.event.type === "result" && entry.at < startedAt) {
+            last = entry
           }
-          lost.push(send(child, parent, turn, entry.event as ResultEvent, 0))
         }
+        const turn = last?.turn
+        if (last === undefined || turn === undefined) continue
+        if (deps.hasReceipt(parent, causeId(`notice:${child.id}:${turn}`))) {
+          continue
+        }
+        if (waited(deps.log(parent) ?? [], child.id, last.at)) continue
+        lost.push(send(child, parent, turn, last.event as ResultEvent, 0))
       }
       await Promise.all(lost)
     },
