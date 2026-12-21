@@ -28,7 +28,7 @@ import { Palette, type PaletteActions } from "@/components/palette"
 import { MarkHubContext } from "@/components/repo-mark"
 import { useRunnerSlots } from "@/components/runner-state"
 import { StartDialog } from "@/components/start-dialog"
-import { ThinSidebar } from "@/components/thin-sidebar"
+import { needsYouChord, ThinSidebar } from "@/components/thin-sidebar"
 import {
   Sheet,
   SheetContent,
@@ -40,7 +40,7 @@ import { UpdateRow } from "@/components/update-row"
 import { WIDE_QUERY } from "@/hooks/use-media-query"
 import { keyRow, matchesChord } from "@/lib/keys"
 import { shell } from "@/lib/shell"
-import { shortcutKey } from "@/lib/shortcut"
+import { isTextTarget, openLayer, shortcutKey } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
 /**
@@ -128,6 +128,18 @@ function useMarkSeen(thread: string | undefined) {
   }, [list, local, seq, thread])
 }
 
+/**
+ * The list hears of the open thread: its page stream counts in the cap of
+ * the tail streams, and it gets no tail stream (spec 5.10).
+ */
+function useOpenThread(thread: string | undefined) {
+  const list = useThreadList()
+  React.useEffect(() => {
+    list.setOpenThread(thread ?? null)
+  }, [list, thread])
+  React.useEffect(() => () => list.setOpenThread(null), [list])
+}
+
 /** The "Needs you" row that shows: the one of the sidebar or of the sheet. */
 function visibleNeedsYouRow(): HTMLElement | null {
   const rows = document.querySelectorAll<HTMLElement>(
@@ -154,6 +166,7 @@ function ShellBody() {
   const [needsOnly, setNeedsOnly] = React.useState(false)
   const openSheet = React.useCallback(() => setSheetOpen(true), [])
   useMarkSeen(open.thread)
+  useOpenThread(open.thread)
   const fullList = useFullList()
   const { shrink: shrinkFullList } = fullList
 
@@ -215,6 +228,24 @@ function ShellBody() {
         fullList.toggle()
         return
       }
+      // The "Needs you" filter (issue 07): ⌘⌥A turns it on and off, and Esc
+      // clears it when no layer, field or full list takes the Esc.
+      if (matchesChord(event, needsYouChord)) {
+        event.preventDefault()
+        setNeedsOnly((on) => !on)
+        return
+      }
+      if (
+        event.key === "Escape" &&
+        needsOnly &&
+        !fullList.full &&
+        !isTextTarget(event.target) &&
+        document.querySelector(openLayer) === null
+      ) {
+        event.preventDefault()
+        setNeedsOnly(false)
+        return
+      }
       // The one-key N is for the browser, where ⌘N opens a window. The
       // shell has ⌘N (the key table).
       if (!shell && shortcutKey(event) === keyRow("new-thread-key").chord.key) {
@@ -224,7 +255,7 @@ function ShellBody() {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [navigate, open.agent, sidebar, startDialog.open, fullList])
+  }, [navigate, open.agent, sidebar, startDialog.open, fullList, needsOnly])
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {

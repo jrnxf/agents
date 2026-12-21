@@ -6,6 +6,8 @@
 // that the sidebar sets from `FullList`.
 import {
   bandIn,
+  createCommandGate,
+  rowCommandKey,
   type Band,
   type ListThread,
   type OwnerAction,
@@ -17,6 +19,7 @@ import {
 } from "@jrnxf/agents/chat/client"
 import {
   ArrowUpIcon,
+  CheckIcon,
   CircleCheckIcon,
   ClockIcon,
   CircleHelpIcon,
@@ -31,7 +34,6 @@ import * as React from "react"
 import { protocolClient } from "@/api/protocol-source"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
-import { toast } from "@/components/ui/toast"
 import { useClock } from "@/lib/clock"
 import { shortcutKey } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
@@ -579,6 +581,144 @@ function failure(cause: unknown): string {
     : "The command did not go."
 }
 
+/** One command of a row at a time, for each approval or thread (spec 5.10). */
+const rowCommands = createCommandGate()
+
+/** What a sent command gave: the row shows it under its buttons. */
+type Sent =
+  | { key: string; state: "pending" | "accepted" | "waiting" }
+  | { key: string; state: "refused"; reason: string }
+
+export type RowCommands = {
+  /** At most 2 actions of the owner label, as the row shows them. */
+  actions: OwnerAction[]
+  /** The key of each action, for React. */
+  keys: string[]
+  /** The last command of these actions, or null. */
+  sent: Sent | null
+  run: (action: OwnerAction) => void
+}
+
+/**
+ * The actions of part 3 of a row and what they sent (spec 5.10). A retry
+ * and the answer of an approval go from the row. Each other action opens
+ * the thread. A sent command keeps the buttons off until its receipt. An
+ * accepted one keeps them off until the actions change: the thread moved
+ * on. A waiting one waits in the mailbox of the hub: the Mac sleeps. A
+ * refused one says why in the row. The thread view does the same
+ * (`thread-lines.tsx`, `thread-cards.tsx`).
+ */
+export function useRowCommands(
+  thread: ListThread,
+  owner: OwnerLabel,
+  onOpen: () => void,
+): RowCommands {
+  const actions = owner.actions.slice(0, 2)
+  const keys = actions.map((action) => `${action.kind}:${action.label}`)
+  const shownKey = keys.join("|")
+  const [sent, setSent] = React.useState<Sent | null>(null)
+  const current = sent !== null && sent.key === shownKey ? sent : null
+
+  const run = (action: OwnerAction) => {
+    const command = listCommand(thread, action)
+    if (command === null) {
+      onOpen()
+      return
+    }
+    const id = thread.summary.id
+    // A second click before the receipt sends nothing: Deny after Approve
+    // too, because both answer the one approval.
+    void rowCommands.once(rowCommandKey(id, command), async () => {
+      setSent({ key: shownKey, state: "pending" })
+      try {
+        const client = await protocolClient()
+        if (client === null) {
+          setSent(null)
+          onOpen()
+          return
+        }
+        const receipt = await client.command({
+          ...command,
+          id: crypto.randomUUID(),
+          thread: id,
+        })
+        setSent(
+          receipt.state === "refused"
+            ? {
+                key: shownKey,
+                state: "refused",
+                reason: receipt.reason.message,
+              }
+            : { key: shownKey, state: receipt.state },
+        )
+      } catch (cause) {
+        setSent({ key: shownKey, state: "refused", reason: failure(cause) })
+      }
+    })
+  }
+  return { actions, keys, sent: current, run }
+}
+
+/** The buttons of part 3 and the receipt of the last command. */
+export function OwnerButtons({ commands }: { commands: RowCommands }) {
+  const { actions, keys, sent, run } = commands
+  // Off from the click to the receipt, and after it until the thread moves
+  // on. A refusal turns them on again.
+  const off = sent !== null && sent.state !== "refused"
+  return (
+    <>
+      {actions.length > 0 && (
+        <div
+          data-slot="owner-actions"
+          className="pointer-events-auto flex gap-1.5"
+        >
+          {actions.map((action, at) => (
+            <Button
+              key={keys[at]}
+              size="xs"
+              variant={action.primary ? "default" : "outline"}
+              disabled={off}
+              onClick={() => run(action)}
+            >
+              {action.label}
+            </Button>
+          ))}
+        </div>
+      )}
+      {sent?.state === "accepted" && (
+        <span
+          data-slot="owner-receipt"
+          data-state="accepted"
+          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+        >
+          <CheckIcon aria-hidden className="size-3 shrink-0" />
+          Sent
+        </span>
+      )}
+      {sent?.state === "waiting" && (
+        <span
+          data-slot="owner-receipt"
+          data-state="waiting"
+          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+        >
+          <ClockIcon aria-hidden className="size-3 shrink-0" />
+          Waiting for the Mac
+        </span>
+      )}
+      {sent?.state === "refused" && (
+        <span
+          data-slot="owner-receipt"
+          data-state="refused"
+          role="alert"
+          className="max-w-full text-xs text-fail"
+        >
+          {sent.reason}
+        </span>
+      )}
+    </>
+  )
+}
+
 // --- The side column ----------------------------------------------------------
 
 /**
@@ -597,50 +737,7 @@ export function BandSide({
   onOpen: () => void
 }) {
   const { owner } = band
-  const actions = owner.actions.slice(0, 2)
-  // A sent command keeps the buttons of the row off until its receipt. An
-  // accepted one keeps them off until the actions change: the thread moved
-  // on. A waiting one waits in the mailbox of the hub: the Mac sleeps. The
-  // thread view does the same (`thread-lines.tsx`, `thread-cards.tsx`).
-  const shown = actions.map((action) => `${action.kind}:${action.label}`)
-  const shownKey = shown.join("|")
-  const [sent, setSent] = React.useState<{
-    key: string
-    state: "pending" | "waiting"
-  } | null>(null)
-  const current = sent !== null && sent.key === shownKey ? sent : null
-
-  const run = async (action: OwnerAction) => {
-    const command = listCommand(thread, action)
-    if (command === null) {
-      onOpen()
-      return
-    }
-    setSent({ key: shownKey, state: "pending" })
-    try {
-      const client = await protocolClient()
-      if (client === null) {
-        setSent(null)
-        onOpen()
-        return
-      }
-      const receipt = await client.command({
-        ...command,
-        id: crypto.randomUUID(),
-        thread: thread.summary.id,
-      })
-      if (receipt.state === "refused") {
-        setSent(null)
-        toast.add({ title: receipt.reason.message, timeout: 8_000 })
-      } else if (receipt.state === "waiting") {
-        setSent({ key: shownKey, state: "waiting" })
-      }
-    } catch (cause) {
-      setSent(null)
-      toast.add({ title: failure(cause), timeout: 8_000 })
-    }
-  }
-
+  const commands = useRowCommands(thread, owner, onOpen)
   return (
     <div
       data-slot="band-side"
@@ -664,6 +761,7 @@ export function BandSide({
               <span
                 data-slot="owner-label"
                 data-who={owner.who}
+                data-case={owner.case}
                 className={cn(
                   "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm pr-1.75 pl-1.5 text-xs font-semibold whitespace-nowrap",
                   ownerFill[owner.who],
@@ -676,30 +774,7 @@ export function BandSide({
                 {owner.text}
               </span>
             </div>
-            {actions.length > 0 && (
-              <div className="pointer-events-auto flex gap-1.5">
-                {actions.map((action, at) => (
-                  <Button
-                    key={shown[at]}
-                    size="xs"
-                    variant={action.primary ? "default" : "outline"}
-                    disabled={current?.state === "pending"}
-                    onClick={() => void run(action)}
-                  >
-                    {action.label}
-                  </Button>
-                ))}
-              </div>
-            )}
-            {current?.state === "waiting" && (
-              <span
-                data-slot="band-waiting"
-                className="flex items-center gap-1.5 text-xs text-muted-foreground"
-              >
-                <ClockIcon aria-hidden className="size-3 shrink-0" />
-                Waiting for the Mac
-              </span>
-            )}
+            <OwnerButtons commands={commands} />
           </div>
         </div>
       </div>

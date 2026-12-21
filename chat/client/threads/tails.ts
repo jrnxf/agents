@@ -1,0 +1,240 @@
+// The tail streams of the threads that wait (desktop shell spec 5.10, issue
+// 07): for each thread in the state `waiting`, the shared core reads
+// `GET /v1/threads/:thread/events?tail=0`, the last turn, and takes its open
+// card from it. The filter and the full list both draw part 3 from it, so a
+// row answers an approval in place.
+//
+// At most 5 thread streams are open at once for each source, the stream of
+// the open thread included: a browser opens 6 connections to one origin over
+// HTTP/1.1, and the list stream takes one. A row in view comes first, then
+// the newest last entry. No DOM: the web layer passes the ids of the rows in
+// view.
+import { PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "../../protocol"
+import { openCardOf, type OpenCard, type OpenCardEntry } from "../open-card"
+import { sseMessages } from "./sse"
+import { sourceUrl, type Fetch } from "./wire"
+
+/** The most thread streams of one source, the open thread included. */
+export const TAIL_CAP = 5
+
+/** A thread that can get a tail stream, as the list knows it. */
+export type TailCandidate = {
+  id: string
+  /** The key of its source. */
+  source: string
+  state: string
+  /** The time of its last entry, in ms, or null. */
+  lastAt: number | null
+  seq: number
+}
+
+/**
+ * The threads that get a tail stream: for each source, the threads in the
+ * state `waiting`, the rows in view first, then the newest last entry, up
+ * to the cap. The open thread has a stream of its own (the thread view), so
+ * it takes one place of its source and gets no tail stream.
+ */
+export function planTails(input: {
+  threads: readonly TailCandidate[]
+  /** The thread that the page follows, or null. */
+  open: string | null
+  /** The ids of the rows in view. */
+  inView: ReadonlySet<string>
+  cap?: number
+}): Set<string> {
+  const cap = input.cap ?? TAIL_CAP
+  const bySource = new Map<string, TailCandidate[]>()
+  for (const thread of input.threads) {
+    const list = bySource.get(thread.source) ?? []
+    list.push(thread)
+    bySource.set(thread.source, list)
+  }
+  const plan = new Set<string>()
+  for (const threads of bySource.values()) {
+    const opensOne = threads.some((thread) => thread.id === input.open)
+    const room = cap - (opensOne ? 1 : 0)
+    const waiting = threads
+      .filter((thread) => thread.state === "waiting")
+      .filter((thread) => thread.id !== input.open)
+      .toSorted((a, b) => {
+        const view =
+          Number(input.inView.has(b.id)) - Number(input.inView.has(a.id))
+        if (view !== 0) return view
+        const at = (b.lastAt ?? 0) - (a.lastAt ?? 0)
+        if (at !== 0) return at
+        return b.seq - a.seq || a.id.localeCompare(b.id)
+      })
+    for (const thread of waiting.slice(0, Math.max(0, room))) {
+      plan.add(thread.id)
+    }
+  }
+  return plan
+}
+
+/** The entry types that open or close a card: the stream keeps only these. */
+const CARD_TYPES = new Set([
+  "approval",
+  "approval.update",
+  "question",
+  "question.update",
+])
+
+/** One entry of a thread stream, from its SSE message, or null. */
+function entryOf(data: unknown): OpenCardEntry | null {
+  if (typeof data !== "object" || data === null) return null
+  const record = data as Record<string, unknown>
+  if (typeof record.type !== "string" || typeof record.seq !== "number") {
+    return null
+  }
+  if (!CARD_TYPES.has(record.type)) return null
+  const turn = typeof record.turnId === "string" ? record.turnId : null
+  return {
+    seq: record.seq,
+    turn,
+    event: record as unknown as OpenCardEntry["event"],
+  }
+}
+
+const FIRST_RETRY_MS = 1000
+const MAX_RETRY_MS = 5000
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener("abort", done, { once: true })
+  })
+}
+
+/**
+ * The open card of a thread from its tail stream, until `signal` aborts. A
+ * source with no tail read answers `tail=0` with the whole log (protocol
+ * question 7.3), so the read sends no cursor and works on both. Each read
+ * gives the card at `live`, and again at each entry after it. A stream that
+ * ends is read again from the start.
+ */
+export async function followTail(options: {
+  fetch: Fetch
+  base: string
+  thread: string
+  signal: AbortSignal
+  onCard: (card: OpenCard | null) => void
+}): Promise<void> {
+  const { fetch, base, thread, signal, onCard } = options
+  const url = sourceUrl(
+    base,
+    `/v1/threads/${encodeURIComponent(thread)}/events?tail=0`,
+  )
+  let delay = FIRST_RETRY_MS
+  while (!signal.aborted) {
+    try {
+      const response = await fetch(url, {
+        headers: {
+          [PROTOCOL_VERSION_HEADER]: String(PROTOCOL_VERSION),
+          accept: "text/event-stream",
+        },
+        cache: "no-store",
+        signal,
+      })
+      if (!response.ok || response.body === null) {
+        await response.body?.cancel().catch(() => undefined)
+        // A 4xx does not change with a new try: the row keeps the summary.
+        if (response.status >= 400 && response.status < 500) return
+      } else {
+        let entries: OpenCardEntry[] = []
+        let live = false
+        for await (const message of sseMessages(response.body)) {
+          if (signal.aborted) return
+          if (message.event === "reset") {
+            entries = []
+            live = false
+            continue
+          }
+          if (message.event === "live") {
+            live = true
+            delay = FIRST_RETRY_MS
+            onCard(openCardOf(entries))
+            continue
+          }
+          let data: unknown
+          try {
+            data = JSON.parse(message.data)
+          } catch {
+            continue
+          }
+          const entry = entryOf(data)
+          if (entry === null) continue
+          entries.push(entry)
+          if (live) onCard(openCardOf(entries))
+        }
+      }
+    } catch {
+      if (signal.aborted) return
+    }
+    await sleep(delay, signal)
+    delay = Math.min(delay * 2, MAX_RETRY_MS)
+  }
+}
+
+/** Where a tail stream reads: the base URL of the source of its thread. */
+export type TailTarget = { id: string; base: string }
+
+export type TailStreams = {
+  /** Opens the stream of each target, and closes each other one. */
+  sync(targets: readonly TailTarget[]): void
+  /** The open card of each thread with a tail stream that reached `live`. */
+  cards(): ReadonlyMap<string, OpenCard>
+  /** Closes each stream. */
+  stop(): void
+}
+
+/** The tail streams of one list. `onChange` runs when a card changes. */
+export function createTailStreams(options: {
+  fetch: Fetch
+  onChange: () => void
+}): TailStreams {
+  const open = new Map<string, AbortController>()
+  const cards = new Map<string, OpenCard>()
+
+  function close(id: string) {
+    open.get(id)?.abort()
+    open.delete(id)
+    if (cards.delete(id)) options.onChange()
+  }
+
+  return {
+    sync(targets) {
+      const wanted = new Map(targets.map((target) => [target.id, target]))
+      for (const id of open.keys()) {
+        if (!wanted.has(id)) close(id)
+      }
+      for (const target of wanted.values()) {
+        if (open.has(target.id)) continue
+        const controller = new AbortController()
+        open.set(target.id, controller)
+        void followTail({
+          fetch: options.fetch,
+          base: target.base,
+          thread: target.id,
+          signal: controller.signal,
+          onCard(card) {
+            if (controller.signal.aborted) return
+            const had = cards.get(target.id) ?? null
+            if (had?.id === card?.id && had?.kind === card?.kind) return
+            if (card === null) cards.delete(target.id)
+            else cards.set(target.id, card)
+            options.onChange()
+          },
+        })
+      }
+    },
+    cards: () => cards,
+    stop() {
+      for (const id of open.keys()) close(id)
+    },
+  }
+}

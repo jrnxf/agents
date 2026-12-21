@@ -49,6 +49,27 @@ export type FakeClose = {
   at: number
 }
 
+/**
+ * One open or close of a thread stream (`GET /v1/threads/:thread/events`).
+ * A tail stream sends `tail=0` (desktop shell spec 5.10). The stream of a
+ * thread page sends none.
+ */
+export type FakeThreadStream = {
+  thread: string
+  tail: boolean
+  event: "open" | "close"
+  at: number
+}
+
+/**
+ * One entry of the log of a thread, as the stream gives it with its `seq`.
+ * `turnId` names its turn: "t1" when absent.
+ */
+export type FakeEntry = Record<string, unknown> & {
+  type: string
+  turnId?: string
+}
+
 /** What a route gets. */
 export type FakeCall = {
   request: FakeRequest
@@ -74,6 +95,25 @@ export type FakeRunner = {
   readonly closed: FakeClose[]
   /** The threads of `GET /v1/threads`. A check may change them. */
   threads: ThreadSummary[]
+  /**
+   * The log of each thread, by id. A thread with no log here has the start
+   * and one message of the owner (`threadEntries`).
+   */
+  readonly logs: Map<string, FakeEntry[]>
+  /**
+   * False: the runner has no tail read, and answers `tail=0` with the whole
+   * log, as the real runner of today. A check may change it.
+   */
+  tailRead: boolean
+  /** Each open and close of a thread stream, in order (issue 07, item 10). */
+  readonly threadStreams: FakeThreadStream[]
+  /** The threads with an open stream now: tail streams, or page streams. */
+  openStreams(kind: "tail" | "page"): string[]
+  /**
+   * Adds an entry to the log of a thread, and writes it on each open stream
+   * of that thread.
+   */
+  append(thread: string, entry: FakeEntry): void
   /** The versions that `GET /v1/info` gives. A check may change them. */
   versions: { min: number; max: number }
   /**
@@ -244,7 +284,7 @@ const THREAD_LOG = "log-fake"
  * The entries of a thread of the fake runner: its start, with its title,
  * and one message of the owner.
  */
-function threadEntries(summary: ThreadSummary): Record<string, unknown>[] {
+function threadEntries(summary: ThreadSummary): FakeEntry[] {
   return [
     {
       type: "thread.start",
@@ -257,6 +297,111 @@ function threadEntries(summary: ThreadSummary): Record<string, unknown>[] {
     },
     { type: "user.message", text: "Fix the login form." },
   ]
+}
+
+/**
+ * The log of a thread that waits on an approval (issue 07, item 10): the
+ * first turn of `threadEntries`, then a second turn that asks to run
+ * `pr.open`. A tail read gives the second turn only.
+ */
+export function approvalLog(
+  summary: ThreadSummary,
+  approval: string,
+): FakeEntry[] {
+  return [
+    ...threadEntries(summary),
+    { type: "user.message", text: "Open the pull request.", turnId: "t2" },
+    {
+      type: "approval",
+      id: approval,
+      step: 1,
+      toolName: "pr.open",
+      toolUseId: `use-${approval}`,
+      input: {},
+      reason: null,
+      question: "Wants to run pr.open",
+      effect: "Opens a pull request on acme/web.",
+      fields: [],
+      body: null,
+      calls: 1,
+      state: "pending",
+      turnId: "t2",
+    },
+  ]
+}
+
+/** The log of a thread: its own, or the start and one message. */
+function logOf(runner: FakeRunner, summary: ThreadSummary): FakeEntry[] {
+  return runner.logs.get(summary.id) ?? threadEntries(summary)
+}
+
+/** One entry of a log as its SSE message, with its `seq` from 1. */
+function entryFrame(summary: ThreadSummary, entry: FakeEntry, seq: number) {
+  const { turnId = "t1", ...event } = entry
+  return sse(
+    entry.type,
+    { ...event, seq, loggedAt: (summary.firstAt ?? 0) + seq, turnId },
+    formatCursor({ log: THREAD_LOG, seq }),
+  )
+}
+
+/** The open streams of each runner, by thread, for `append`. */
+const liveStreams = new WeakMap<FakeRunner, Map<string, Set<ServerResponse>>>()
+
+/** Logs the open of a thread stream, and its close. */
+function openThreadStream(
+  runner: FakeRunner,
+  thread: string,
+  tail: boolean,
+  response: ServerResponse,
+): void {
+  runner.threadStreams.push({ thread, tail, event: "open", at: Date.now() })
+  const byThread = liveStreams.get(runner)
+  const set = byThread?.get(thread) ?? new Set<ServerResponse>()
+  set.add(response)
+  byThread?.set(thread, set)
+  response.on("close", () => {
+    set.delete(response)
+    runner.threadStreams.push({ thread, tail, event: "close", at: Date.now() })
+  })
+}
+
+/**
+ * The answer of an approval: an `approval.update` in the log, and the
+ * thread runs again (issue 07, item 10). Nothing for an approval that the
+ * log does not hold open.
+ */
+function answerApproval(
+  runner: FakeRunner,
+  thread: string,
+  command: { approval?: unknown; answer?: unknown },
+): void {
+  const summary = runner.threads.find(({ id }) => id === thread)
+  const log = runner.logs.get(thread)
+  if (summary === undefined || log === undefined) return
+  const open = log.some(
+    (entry) => entry.type === "approval" && entry.id === command.approval,
+  )
+  const answered = log.some(
+    (entry) =>
+      entry.type === "approval.update" && entry.id === command.approval,
+  )
+  if (!open || answered) return
+  const turnId = log.findLast((entry) => entry.id === command.approval)?.turnId
+  runner.append(thread, {
+    type: "approval.update",
+    id: command.approval as string,
+    state: command.answer === "deny" ? "denied" : "approved",
+    note: null,
+    ...(turnId === undefined ? {} : { turnId }),
+  })
+  runner.write({
+    ...summary,
+    state: "running",
+    needsYou: false,
+    seq: summary.seq + 1,
+    lastAt: Date.now(),
+  })
 }
 
 /** The paths of the fake runner. Add a path here. */
@@ -278,7 +423,9 @@ export const ROUTES: FakeRoute[] = [
   },
   {
     // The log of a thread of `threads`, from its cursor, then `live`. The
-    // stream stays open.
+    // stream stays open, and gets each entry that `append` adds. With
+    // `tail=0`, the last turn only (protocol question 7.3), unless the
+    // runner has no tail read: then the whole log, as the real runner.
     method: "GET",
     path: /^\/v1\/threads\/([^/]+)\/events$/,
     handle: ({ request, response, match, runner }) => {
@@ -287,10 +434,14 @@ export const ROUTES: FakeRoute[] = [
         problem(response, 404, "thread_unknown", "No such thread.")
         return
       }
+      const url = new URL(request.path, "http://runner")
+      const tail = url.searchParams.get("tail") === "0"
       const text = cursorOf(request)
       const cursor = text === null ? null : parseCursor(text)
       const from = cursor?.log === THREAD_LOG ? cursor.seq : 0
-      const at = summary.firstAt ?? 0
+      const log = logOf(runner, summary)
+      const lastTurn = log.at(-1)?.turnId ?? "t1"
+      const lastOnly = tail && runner.tailRead
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-store",
@@ -310,18 +461,14 @@ export const ROUTES: FakeRoute[] = [
           queued: [],
         }),
       )
-      for (const [index, event] of threadEntries(summary).entries()) {
+      for (const [index, entry] of log.entries()) {
         const seq = index + 1
         if (seq <= from) continue
-        response.write(
-          sse(
-            String(event.type),
-            { ...event, seq, loggedAt: at + seq, turnId: "t1" },
-            formatCursor({ log: THREAD_LOG, seq }),
-          ),
-        )
+        if (lastOnly && (entry.turnId ?? "t1") !== lastTurn) continue
+        response.write(entryFrame(summary, entry, seq))
       }
       response.write(sse("live", { type: "live" }))
+      openThreadStream(runner, summary.id, tail, response)
     },
   },
   {
@@ -350,10 +497,10 @@ export const ROUTES: FakeRoute[] = [
     // Takes any command and accepts it. The check reads the body in the log.
     method: "POST",
     path: /^\/v1\/threads\/([^/]+)\/commands$/,
-    handle: ({ request, response }) => {
-      let id: unknown
+    handle: ({ request, response, match, runner }) => {
+      let body: Record<string, unknown>
       try {
-        id = (JSON.parse(request.body) as { id?: unknown }).id
+        body = JSON.parse(request.body) as Record<string, unknown>
       } catch {
         problem(response, 400, "body_invalid", "The body is not JSON.")
         return
@@ -361,8 +508,11 @@ export const ROUTES: FakeRoute[] = [
       json(
         response,
         200,
-        receiptSchema.parse({ command: id, state: "accepted" }),
+        receiptSchema.parse({ command: body.id, state: "accepted" }),
       )
+      if (body.type === "approval.answer") {
+        answerApproval(runner, match[1] ?? "", body)
+      }
     },
   },
   {
@@ -463,6 +613,13 @@ export async function startFakeRunner(
     threads?: ThreadSummary[]
     /** `GET /v1/threads/events` plays the summary script, not a frame each 100ms. */
     script?: boolean
+    /** The log of a thread, by id (`approvalLog`). */
+    logs?: Record<string, FakeEntry[]>
+    /**
+     * False: the runner has no tail read, and answers `tail=0` with the
+     * whole log, as the real runner of today (issue 07, item 10).
+     */
+    tailRead?: boolean
   } = {},
 ): Promise<FakeRunner> {
   const streams = new Set<ServerResponse>()
@@ -483,6 +640,29 @@ export async function startFakeRunner(
     requests: [],
     closed: [],
     threads: options.threads ?? [fakeSummary()],
+    logs: new Map(Object.entries(options.logs ?? {})),
+    tailRead: options.tailRead !== false,
+    threadStreams: [],
+    openStreams(kind) {
+      const open = new Map<string, number>()
+      for (const stream of runner.threadStreams) {
+        if (stream.tail !== (kind === "tail")) continue
+        const n =
+          (open.get(stream.thread) ?? 0) + (stream.event === "open" ? 1 : -1)
+        open.set(stream.thread, n)
+      }
+      return [...open].filter(([, n]) => n > 0).map(([thread]) => thread)
+    },
+    append(thread, entry) {
+      const summary = runner.threads.find(({ id }) => id === thread)
+      if (summary === undefined) return
+      const log = [...logOf(runner, summary), entry]
+      runner.logs.set(thread, log)
+      const frame = entryFrame(summary, entry, log.length)
+      for (const stream of liveStreams.get(runner)?.get(thread) ?? []) {
+        stream.write(frame)
+      }
+    },
     versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
     written: [],
     write(summary) {
@@ -516,6 +696,8 @@ export async function startFakeRunner(
       await rm(folder, { recursive: true, force: true })
     },
   }
+
+  liveStreams.set(runner, new Map())
 
   async function close(): Promise<void> {
     for (const socket of sockets) socket.destroy()

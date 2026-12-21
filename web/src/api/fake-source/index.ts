@@ -17,6 +17,7 @@ import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
 import { cutRetry, cutWaits } from "./fixtures/cut-turns"
 import { failed } from "./fixtures/failed"
 import { folderOnly } from "./fixtures/folder-only"
+import { ownerCases } from "./fixtures/owner-cases"
 import { plans } from "./fixtures/plan"
 import { panelChild, pullRequests } from "./fixtures/pull-requests"
 import { questions } from "./fixtures/questions"
@@ -63,6 +64,9 @@ export const fixtures: FakeFixture[] = [
   cutRetry,
   asleep,
   failed,
+  // The owner label cases that no fixture above gives (desktop shell
+  // issue 07).
+  ...ownerCases,
 ]
 
 /** The id of the fake runner. */

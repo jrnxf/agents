@@ -154,7 +154,13 @@ export function keyAria(chord: KeyChord): string {
  * text field too. A one-key chord needs the caller to check `shortcutKey`.
  */
 export function matchesChord(event: KeyboardEvent, chord: KeyChord): boolean {
-  if (event.key.toLowerCase() !== chord.key) return false
+  // ⌥ with a letter types another character on a Mac (⌥A gives "å"), so a
+  // chord with ⌥ reads the physical key of a letter.
+  const key =
+    chord.alt === true && /^Key[A-Z]$/.test(event.code)
+      ? event.code.slice(3).toLowerCase()
+      : event.key.toLowerCase()
+  if (key !== chord.key) return false
   const mod = isMac
     ? event.metaKey && !event.ctrlKey
     : event.ctrlKey && !event.metaKey

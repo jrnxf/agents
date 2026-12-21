@@ -18,3 +18,6 @@ export * from "./wire"
 export * from "./alerts"
 // The state of the runner of this Mac (desktop shell issue 03).
 export * from "./runner-state"
+// The tail streams of the threads that wait (desktop shell issue 07).
+export * from "./tails"
+export * from "./answers"
