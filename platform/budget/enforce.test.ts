@@ -61,15 +61,32 @@ import type {
 
 let postgres: TestPostgres
 
+// Each table of the schema, except the one that records the migrations.
+let tables: string[] = []
+
 beforeAll(async () => {
   postgres = await startPostgres()
+  // One migration for the whole file. A new database for each test made a
+  // database and ran every migration again. That took 0.3s to 0.5s on a busy
+  // machine, and one CREATE DATABASE took 4.4s. Each test has a limit of 5s.
+  await migrate(postgres.url)
+  const db = createDb(postgres.url)
+  try {
+    const rows = await db.query<{ tablename: string }>(
+      `SELECT tablename FROM pg_tables
+        WHERE schemaname = 'public' AND tablename <> 'pgmigrations'`,
+    )
+    tables = rows.map((row) => `"${row.tablename}"`)
+  } finally {
+    await db.close()
+  }
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await postgres?.stop()
 })
 
-// The samples of the plan are global, so each test gets its own database:
+// The samples of the plan are global, so each test starts with empty tables:
 // a ceiling that one test stores must not hold the runs of another.
 const opened: { dbs: Db[]; executors: Executor[]; dirs: string[] } = {
   dbs: [],
@@ -85,11 +102,12 @@ afterEach(async () => {
   }
 })
 
+// The executors of the last test are closed in afterEach, so nothing writes
+// while the tables are emptied.
 async function freshDb(): Promise<Db> {
-  const url = await postgres.createDatabase()
-  await migrate(url)
-  const db = createDb(url)
+  const db = createDb(postgres.url)
   opened.dbs.push(db)
+  await db.query(`TRUNCATE ${tables.join(", ")} RESTART IDENTITY CASCADE`)
   return db
 }
 
