@@ -32,7 +32,8 @@ function text(value: unknown): string | null {
   return line === "" ? null : line.slice(0, MAX_TEXT)
 }
 
-function threadId(value: unknown): string | null {
+/** The id, when it has the shape of a thread id, or null. */
+export function threadId(value: unknown): string | null {
   if (typeof value !== "string" || !THREAD_ID.test(value)) return null
   // `.`, `..` and `new` would open another route, not a thread.
   if (/^\.+$/.test(value) || value === "new") return null
@@ -45,7 +46,7 @@ export function threadPath(thread: string): string {
 }
 
 /** Shows the window, unless in the test mode, and opens a path in it. */
-function go(context: ShellContext, path: string): void {
+export function go(context: ShellContext, path: string): void {
   const window = context.window()
   if (window === null) return
   if (!context.hidden) {
