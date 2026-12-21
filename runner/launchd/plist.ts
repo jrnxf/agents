@@ -2,7 +2,7 @@
 // pure function. The shell writes it to `~/Library/LaunchAgents` and loads
 // it with `launchctl bootstrap` (the owner's answer of 2026-12-20). This
 // file and the rest of `runner/launchd/` run in the main process of
-// Electron, so they use only `node:` modules.
+// Electron (see the door, index.ts).
 import { join } from "node:path"
 
 /**
