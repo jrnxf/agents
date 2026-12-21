@@ -745,7 +745,7 @@ function ChildThreads({
             key={child.id}
             data-slot="child-row"
             data-state={child.state}
-            className="group/child -mx-1.5 flex h-[30px] items-center rounded-md hover:bg-muted"
+            className="-mx-1.5 flex h-[30px] items-center rounded-md hover:bg-muted"
           >
             <Link
               to="/threads/$threadId"

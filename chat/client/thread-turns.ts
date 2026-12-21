@@ -54,6 +54,8 @@ export type ChildStep =
       title: string
       /** The child id, from the JSON of the result. Null until it comes. */
       thread: string | null
+      /** The call failed, so no child will start. */
+      failed: boolean
     }
   | {
       kind: "wait"
@@ -96,7 +98,8 @@ export type PullRequestLine = {
   repository: string
   number: number
   title: string
-  url: string
+  /** The page of the pull request, or null when it is not an https link. */
+  url: string | null
 }
 
 /**
@@ -257,6 +260,7 @@ function childStepOf(step: StreamStep): ChildStep | null {
       kind: "start",
       title: typeof title === "string" ? title : "",
       thread: step.isError ? null : startedThread(step.output),
+      failed: step.isError,
     }
   }
   if (name === "thread.wait") {
@@ -599,7 +603,20 @@ function pullRequestLineOf(event: SessionEvent): PullRequestLine | null {
     repository: link.repository,
     number: link.number,
     title: link.title,
-    url: link.url,
+    url: httpsUrl(link.url),
+  }
+}
+
+/**
+ * The url as is when it is an https link, or null. A runner writes the url
+ * from GitHub, but the log is data, and a `javascript:` link must not be
+ * clickable.
+ */
+function httpsUrl(url: string): string | null {
+  try {
+    return new URL(url).protocol === "https:" ? url : null
+  } catch {
+    return null
   }
 }
 
@@ -825,8 +842,12 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           : {
               workMs,
               steps: steps.length,
-              children: steps.filter((step) => step.child?.kind === "start")
-                .length,
+              // A failed start made no child, so only a start with a child
+              // id counts.
+              children: steps.filter(
+                (step) =>
+                  step.child?.kind === "start" && step.child.thread !== null,
+              ).length,
             },
       liveStep:
         running && !waiting && open !== undefined

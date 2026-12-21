@@ -42,7 +42,7 @@ Issue 01 (`from`). Issue 03 (the child tools and the recorded run).
 1. Child card: `ChildCard` in `thread-cards.tsx`. The mark and the state words come from the summary of the child in the thread list. A child that the list does not hold yet gets the live ring.
 2. Wait line: `WaitLine` in `thread-turn.tsx`, in the row rhythm of the tool steps. It says "Waits for" while the step runs and "Waited for" after.
 3. Child count: `fold.children` in `thread-turns.ts`. The child id comes from the JSON of the `tool.result`, and a failed start keeps no id.
-4. Notice row: a turn now has `notices` apart from `messages`. A row from a child links to the child thread. A row from the watch names the PR. A `from` of another kind still shows as a notice ("From a tool, not you"), never as the owner's words. The row shows the stored text as is.
+4. Notice row: a turn now has `notices` apart from `messages`. A row from a child links to the child thread. A row from the watch names the PR. A `from` of another kind still shows as a notice ("From another sender, not you"), never as the owner's words. The row shows the stored text as is.
 5. "You stopped the fix of #N." comes from the watch notice of the stopped turn.
 
 From the plan (wave 3), also built:

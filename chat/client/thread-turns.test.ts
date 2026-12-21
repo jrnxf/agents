@@ -906,7 +906,9 @@ describe("the child steps", () => {
    * of a parent that starts two children and waits for both. The event
    * mapper of the runner's Claude driver turns it into log entries.
    */
-  function recordedParent(): ThreadLog {
+  function recordedParent(
+    edit: (sdk: SdkMessage) => SdkMessage = (sdk) => sdk,
+  ): ThreadLog {
     const recording = readFileSync(
       join(
         import.meta.dir,
@@ -921,7 +923,7 @@ describe("the child steps", () => {
     )
       .split("\n")
       .filter((line) => line.trim() !== "")
-      .map((line) => JSON.parse(line) as SdkMessage)
+      .map((line) => edit(JSON.parse(line) as SdkMessage))
     let at = 0
     const mapper = createEventMapper({ now: () => (at += 100) })
     const lines: Line[] = [
@@ -950,11 +952,13 @@ describe("the child steps", () => {
         kind: "start",
         title: "Find the bug",
         thread: "00000000-0000-4000-8000-000000000016",
+        failed: false,
       },
       {
         kind: "start",
         title: "Run the tests",
         thread: "00000000-0000-4000-8000-000000000026",
+        failed: false,
       },
       {
         kind: "wait",
@@ -966,6 +970,57 @@ describe("the child steps", () => {
     ])
     // "· 2 child threads" in the fold.
     expect(turn?.fold?.children).toBe(2)
+  })
+
+  test("a failed thread.start shows a child that starts and counts it", () => {
+    // The second start fails: the tool result is an error, with no child id.
+    const log = recordedParent((sdk) => {
+      if (!JSON.stringify(sdk).includes('"tool_use_id":"toolu_fixture_02"')) {
+        return sdk
+      }
+      const user = structuredClone(sdk) as unknown as {
+        message: { content: Record<string, unknown>[] }
+      }
+      for (const block of user.message.content) {
+        block["is_error"] = true
+        block["content"] = [
+          { type: "text", text: "The runner refused the start." },
+        ]
+      }
+      return user as unknown as SdkMessage
+    })
+    const [turn] = threadTurns({ log, now: 60 * s, clock })
+    const starts = turn?.steps.flatMap((step) =>
+      step.child?.kind === "start" ? [step.child] : [],
+    )
+    expect(starts?.[1]).toEqual({
+      kind: "start",
+      title: "Run the tests",
+      thread: null,
+      failed: true,
+    })
+    expect(turn?.fold?.children).toBe(1)
+  })
+
+  test("a stopped fix of the watch says you stopped this turn", () => {
+    const log = play([
+      {
+        turn: "a",
+        at: 0,
+        body: message("The check test failed on #421.", {
+          from: { kind: "watch", repository: "acme/widgets", number: 421 },
+        }),
+      },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 5 * s,
+        body: { type: "run.cancel", from: "running", step: null },
+      },
+    ])
+    expect(threadTurns({ log, now: 7 * s, clock })[0]?.lines).toEqual([
+      { kind: "stopped", text: "You stopped the fix of #421." },
+    ])
   })
 
   test("a notice from a child shows as a message of the owner", () => {

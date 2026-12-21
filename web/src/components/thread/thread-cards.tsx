@@ -1,7 +1,8 @@
 // The cards of a thread (thread screens spec 5.4, issues 03 and 11): the
 // approval card at the end of the conversation, and the question card in
 // place of the composer, each answered in place. The child card of a
-// `thread.start` step lives here too (tools for threads spec 5.6). The approval card reads the open card of `chat/client`, the same
+// `thread.start` step lives here too (tools for threads spec 5.6). The
+// approval card reads the open card of `chat/client`, the same
 // view model as the owner label and the state pill. A click sends
 // `approval.answer`. The buttons stay pending until `approval.update`
 // comes: then the open card closes, and the turn shows the answer line.
@@ -96,21 +97,24 @@ const childCardWords: Record<ThreadRow["state"], string> = {
  * state mark from the summary of the child, and "Open". The title of the
  * summary wins over the title of the input: the child can rename itself.
  * Until the result gives the child id, the card shows "Starting" and no
- * "Open".
+ * "Open". A call that fails shows "Failed to start", as no child comes.
  */
 export function ChildCard({
   title,
   thread,
+  failed,
   summary,
 }: {
   /** The title of the input of the call. */
   title: string
   /** The child id from the result, or null before it. */
   thread: string | null
+  /** The call failed, so no child started. */
+  failed: boolean
   /** The summary of the child from the thread list, or null. */
   summary: ThreadRow | null
 }) {
-  const state = summary?.state ?? null
+  const state = failed ? "failed" : (summary?.state ?? null)
   const shown = summary?.title ?? (title.trim() === "" ? "New thread" : title)
   return (
     <section
@@ -133,7 +137,12 @@ export function ChildCard({
             state === "waiting" && "text-attn",
           )}
         >
-          Child thread · {state === null ? "Starting" : childCardWords[state]}
+          Child thread ·{" "}
+          {failed
+            ? "Failed to start"
+            : state === null
+              ? "Starting"
+              : childCardWords[state]}
         </span>
       </span>
       {thread !== null && (

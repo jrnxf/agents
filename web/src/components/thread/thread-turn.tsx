@@ -350,7 +350,7 @@ function NoticeHead({
   return (
     <>
       <WrenchIcon aria-hidden className="size-3.5 shrink-0" />
-      <span className="truncate">From a tool, not you</span>
+      <span className="truncate">From another sender, not you</span>
     </>
   )
 }
@@ -423,6 +423,7 @@ function ChildSteps({
             key={step.step.step}
             title={child.title}
             thread={child.thread}
+            failed={child.failed}
             summary={
               child.thread === null
                 ? null
@@ -453,14 +454,20 @@ function PullRequestRow({ line }: { line: PullRequestLine }) {
       <span className="shrink-0">
         {line.how === "opened" ? "Opened" : "Linked"}
       </span>
-      <a
-        href={line.url}
-        target="_blank"
-        rel="noreferrer"
-        className="min-w-0 truncate text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
-      >
-        <span className="font-medium num">#{line.number}</span> {line.title}
-      </a>
+      {line.url === null ? (
+        <span className="min-w-0 truncate text-foreground">
+          <span className="font-medium num">#{line.number}</span> {line.title}
+        </span>
+      ) : (
+        <a
+          href={line.url}
+          target="_blank"
+          rel="noreferrer"
+          className="min-w-0 truncate text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+        >
+          <span className="font-medium num">#{line.number}</span> {line.title}
+        </a>
+      )}
     </p>
   )
 }
