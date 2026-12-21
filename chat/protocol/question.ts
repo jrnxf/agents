@@ -42,8 +42,9 @@ export function checkReplies(
     if (!shape.success) {
       return `The answer to question ${index + 1} must hold labels, a text or a skip, and only one of them.`
     }
-    if (!("labels" in shape.data)) continue
-    const labels = shape.data.labels
+    // The shape holds, so the reply is one kind of `QuestionReply`.
+    if (!("labels" in reply)) continue
+    const labels = reply.labels
     const known = new Set(question.options.map((option) => option.label))
     const unknown = labels.find((label) => !known.has(label))
     if (unknown !== undefined) {
@@ -82,7 +83,9 @@ export type QuestionCard = {
  * that names a known question but fails its schema, as a close state from a
  * newer runner, closes the card as `closed`, so it does not wait forever. An
  * update of a question that the log does not hold, and a question event
- * that fails its schema, are skipped.
+ * that fails its schema, are skipped. So pass every event of the log, not
+ * only the ones that `checkEvent` finds valid: a reader that drops the
+ * invalid ones first keeps a card of a newer close state pending.
  */
 export function replayQuestions(
   events: Iterable<{ type: string }>,
