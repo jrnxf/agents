@@ -845,6 +845,44 @@ describe("the thread host", () => {
 })
 
 describe("the runner core", () => {
+  // Bug: a thread made in the app shows "New thread" in the sidebar, while
+  // its header shows the first line of its first message.
+  test("a thread made in the app has no title in the list", async () => {
+    const h = harness()
+    let runner = await h.start()
+    await runner.ready
+    await runner.command(
+      create(h, "\n## Fix the **login** bug\nThe form hangs."),
+    )
+    const title = () => h.runner.threads().find((t) => t.id === h.thread)?.title
+    expect(title()).toBe("Fix the login bug")
+
+    // A start from the store reads the same title from the log.
+    runner = await h.start()
+    await runner.ready
+    expect(title()).toBe("Fix the login bug")
+
+    // A title that the owner sets wins, after a restart too. An empty one
+    // gives the first line back, as the header does.
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "thread.update",
+      title: "Login",
+    })
+    expect(title()).toBe("Login")
+    runner = await h.start()
+    await runner.ready
+    expect(title()).toBe("Login")
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "thread.update",
+      title: " ",
+    })
+    expect(title()).toBe("Fix the login bug")
+  })
+
   test("a queued message is lost when the runner restarts", async () => {
     const h = harness()
     h.resumeCutTurn = false

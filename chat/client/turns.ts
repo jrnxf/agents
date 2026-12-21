@@ -3,10 +3,15 @@
 // the next call. The times are wall times, so the turns add up to the run:
 // tool calls that ran at the same time count once, and a wait for the owner
 // counts in none. No React and no DOM, so `bun test` covers it.
+import { firstLine } from "../protocol/title"
 import { agentCall, builtinArgument } from "./builtin-steps"
 import { commandLine, commandOf, toolArgument } from "./steps"
 
 import type { RunView, StreamStep } from "./run-stream"
+
+// The runner gives a summary its title by this rule too, so it lives in the
+// protocol (thread screens spec 5.2).
+export { firstLine }
 
 type Wait = RunView["waits"][number]
 
@@ -372,23 +377,6 @@ export function callArgument(step: StreamStep): string {
 /* ------------------------------------------------------------------
    Turns
 ------------------------------------------------------------------ */
-
-const TITLE_MAX = 120
-
-/** The first line of a text with words, without markdown marks. */
-export function firstLine(text: string): string {
-  const line =
-    text
-      .split("\n")
-      .map((l) =>
-        l
-          .replace(/^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+\.\s+)/, "")
-          .replace(/\*\*|__/g, "")
-          .trim(),
-      )
-      .find((l) => l !== "") ?? ""
-  return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line
-}
 
 /** "kv.get, rss.fetch ×13", for a turn with no text. */
 function toolsTitle(calls: CallGroup[]): string {
