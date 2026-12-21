@@ -392,6 +392,18 @@ function waitsForOwner(
   })
 }
 
+/** The tool use ids of the calls of the turn whose approval waits. */
+function pendingApprovalCalls(
+  turn: readonly ThreadEntry[],
+  updates: ReadonlyMap<string, string>,
+): Set<string> {
+  return new Set(
+    turn.flatMap(({ event }) =>
+      isApprovalEvent(event) && !updates.has(event.id) ? [event.toolUseId] : [],
+    ),
+  )
+}
+
 /** The question texts of each question of the turn that waits. */
 function openQuestionTexts(
   turn: readonly ThreadEntry[],
@@ -403,6 +415,23 @@ function openQuestionTexts(
     const card = typeof id === "string" ? questions.get(id) : undefined
     if (card?.state !== "pending") return []
     return card.event.questions.map((item) => item.question)
+  })
+}
+
+/**
+ * The text only says a question of the card again: it holds the question
+ * and at most 40 more characters. A question under 12 characters is too
+ * short to tell, so it hides no text.
+ */
+function repeatsQuestion(text: string, questions: readonly string[]): boolean {
+  const said = plain(text)
+  return questions.some((question) => {
+    const asked = plain(question)
+    return (
+      asked.length >= 12 &&
+      said.includes(asked) &&
+      said.length - asked.length <= 40
+    )
   })
 }
 
@@ -525,15 +554,23 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           questionCalls.has(s.toolUseId)
         ),
     )
-    const last = own.findLast((s) => s.kind !== "thinking")
+    // While its approval waits, the gated call is no step after the text:
+    // the card shows the call, so the text before it shows as for a
+    // question. The call stays a step of the fold.
+    const gated = waiting
+      ? pendingApprovalCalls(entries, updates)
+      : new Set<string>()
+    const last = own.findLast(
+      (s) =>
+        s.kind !== "thinking" &&
+        !(s.kind === "tool" && s.toolUseId !== null && gated.has(s.toolUseId)),
+    )
     // While a question waits, a text that only says the question again
     // stays in the fold: the card shows the question.
     const repeats =
       waiting &&
       last?.kind === "text" &&
-      openQuestionTexts(entries, questions).some((q) =>
-        plain(last.text).includes(plain(q)),
-      )
+      repeatsQuestion(last.text, openQuestionTexts(entries, questions))
     const answerStep =
       (!running || waiting) &&
       !repeats &&
@@ -583,9 +620,10 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
         updates,
         questions,
         shownQuestions,
-        // A call with no step (a hub tool) runs while its turn runs.
+        // A call with no step (a hub tool) runs while its turn runs. The
+        // call of a subagent is no step of `main`, so look in all steps.
         (toolUseId) => {
-          const call = main.find((s) => s.toolUseId === toolUseId)
+          const call = view?.steps.find((s) => s.toolUseId === toolUseId)
           return running && (call === undefined || call.status === "running")
         },
       ),
