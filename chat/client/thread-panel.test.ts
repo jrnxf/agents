@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test"
 
 import {
   changesPanel,
+  childStopTurn,
   contextUse,
   fixBox,
   pullRequestPanel,
@@ -203,5 +204,16 @@ describe("changesPanel", () => {
     expect(text(one, "uncommitted")).toBe("Each change is committed.")
     expect(text(empty, "uncommitted")).toBe("No changes yet.")
     expect(text(empty, "branch")).toBe("No changes yet.")
+  })
+})
+
+describe("Stop of a child row", () => {
+  test("names the turn of the summary, so a late click cannot stop the next turn", () => {
+    expect(childStopTurn({ state: "running", turn: "turn-2" })).toBe("turn-2")
+    expect(childStopTurn({ state: "waiting", turn: "turn-2" })).toBe("turn-2")
+    // With no turn id the panel cannot send Stop (spec 5.7).
+    expect(childStopTurn({ state: "running" })).toBeNull()
+    // An idle child has nothing to stop, even with a turn left in its row.
+    expect(childStopTurn({ state: "idle", turn: "turn-1" })).toBeNull()
   })
 })
