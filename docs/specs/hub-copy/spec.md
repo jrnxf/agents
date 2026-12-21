@@ -77,7 +77,7 @@ Read through Context7 on 2026-12-21 (`/oven-sh/bun`, `docs/runtime/http/websocke
 
 ### 2.5 Comparable products
 
-The build 3 plan research opened the first sources on 2026-12-21. A second review the same day read the source code of nine products for the five choices of section 6.1. It corrected four claims of the first draft: Happy no longer sends its log on the socket, Happy keeps the sender of each message, Happy keeps attachment bytes on its server, and three products queue a message for a machine that is off.
+The build 3 plan research opened the first sources on 2026-12-21. A second review the same day read the sources of the ten products in the table below, for the five choices of section 6.1. It corrected four claims of the first draft: Happy no longer sends its log on the socket, Happy keeps the sender of each message, Happy keeps attachment bytes on its server, and three products queue a message for a machine that is off.
 
 | Product | The line to its server | Storage of the log | A message for a machine that is off | Source |
 |---|---|---|---|---|
@@ -92,7 +92,7 @@ The build 3 plan research opened the first sources on 2026-12-21. A second revie
 | Claude Code Remote Control | "Polls for work", then a streaming connection whose protocol is not named | Not found | Server mode "gives up after roughly 10 minutes" of no network | [Remote Control docs](https://code.claude.com/docs/en/remote-control) |
 | OpenCode | An HTTP API with an event stream, to a local server | Not found | Not found | [server docs](https://opencode.ai/docs/server/) (plan research, not reopened) |
 
-The line: 6 of the 9 products read use a WebSocket. Not found: Conductor, Emdash, Superset.
+The line: 6 of the 10 products in the table use a WebSocket. Superset names no line. Conductor and Emdash have no row, because no public source was found for them.
 The mailbox: three products queue a message for a machine that is off. Happy queues on the server with no expiry. T3 Code queues on the phone. Superset queues tool commands on the server with a timeout. Claude Code Remote Control and Orca do not queue. The evidence is thin and split.
 The sender: Happy writes `sentFrom` in the meta of each message ([messageMeta.ts](https://github.com/slopus/happy/blob/main/packages/happy-wire/src/messageMeta.ts)). Its client writes the kind of client (`"android"` or `"ios"`), not the device.
 Files: Happy uploads each attachment to its server ([files.ts](https://github.com/slopus/happy/blob/main/packages/happy-server/sources/storage/files.ts)). T3 Code ([attachmentStore.ts](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/attachmentStore.ts)) and Orca keep the bytes on the machine, and neither has a server copy of the thread. A product with a server copy of the thread keeps the files there too.
