@@ -13,7 +13,7 @@ import {
   type ThreadStartEvent,
   type UserMessageEvent,
 } from "../protocol"
-import { openCardOf } from "./open-card"
+import { isApprovalEvent, isApprovalUpdateEvent, openCardOf } from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
 import { limitWindowName, resetClockTime } from "./owner-label"
 import {
@@ -43,9 +43,21 @@ export type ThreadStep = {
   ms: number
 }
 
-/** A line of the conversation that is not a message (spec 5.3). */
+/**
+ * A line of the conversation that is not a message (spec 5.3). The text
+ * sets a tool name in backticks.
+ */
 export type ThreadLine = {
-  kind: "stopped" | "limit" | "refusal"
+  kind:
+    | "stopped"
+    | "limit"
+    | "refusal"
+    /** The owner approved a card. */
+    | "approved"
+    /** The owner denied a card. */
+    | "denied"
+    /** The turn ended before the owner answered a card. */
+    | "unanswered"
   text: string
 }
 
@@ -76,6 +88,11 @@ export type ThreadTurn = {
   answer: { lead: string; body: string } | null
   /** The stop line, the limit line and the refusal line, in that order. */
   lines: ThreadLine[]
+  /**
+   * The line of each answered card of the turn, in the order of the cards
+   * (spec 5.4). An open card has none: it shows as a card.
+   */
+  answers: ThreadLine[]
 }
 
 export type ThreadTurnsInput = {
@@ -269,6 +286,50 @@ function refusalLines(entries: readonly ThreadEntry[]): ThreadLine[] {
   })
 }
 
+/**
+ * The last state of each approval id. The update of an answer can come with
+ * no turn, so the updates come from the whole log, read once per call.
+ */
+function approvalStates(all: readonly ThreadEntry[]): Map<string, string> {
+  const updates = new Map<string, string>()
+  for (const { event } of all) {
+    if (isApprovalUpdateEvent(event)) updates.set(event.id, event.state)
+  }
+  return updates
+}
+
+/** The line of each answered approval of a turn. */
+function answerLines(
+  turn: readonly ThreadEntry[],
+  updates: ReadonlyMap<string, string>,
+): ThreadLine[] {
+  return turn.flatMap(({ event }): ThreadLine[] => {
+    if (!isApprovalEvent(event)) return []
+    const tool = `\`${event.toolName}\``
+    switch (updates.get(event.id)) {
+      case "approved":
+        return [
+          { kind: "approved", text: `You approved ${tool}. It runs now.` },
+        ]
+      case "not_used":
+        return [
+          {
+            kind: "approved",
+            text: `You approved ${tool}. The agent did not use it.`,
+          },
+        ]
+      case "denied":
+        return [{ kind: "denied", text: "You denied this step." }]
+      case "cancelled":
+        return [
+          { kind: "unanswered", text: "The turn ended before you answered." },
+        ]
+      default:
+        return []
+    }
+  })
+}
+
 /** The entries of each turn, in the order of the first entry of each. */
 function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
   const turns = new Map<string, ThreadEntry[]>()
@@ -321,6 +382,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
   const working = state === null || state === "running" || state === "waiting"
   // The folder of the place, so a step shows a path from the repository.
   const placeFolder = threadStartOf(log.entries)?.place.folder ?? null
+  const updates = approvalStates(log.entries)
   return [...byTurn(log.entries)].map(([id, entries]): ThreadTurn => {
     const view = log.turns.get(id)
     const running = working && !isEnded(entries)
@@ -381,6 +443,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           : null,
       answer: answerStep === null ? null : splitAnswer(answerStep.text),
       lines,
+      answers: answerLines(entries, updates),
     }
   })
 }

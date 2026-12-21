@@ -10,6 +10,7 @@
 // `modules` with one line, and its fixtures as files of `./fixtures`.
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
+import { cards } from "./fixtures/cards"
 import { folderOnly } from "./fixtures/folder-only"
 import { panelChild, pullRequests } from "./fixtures/pull-requests"
 import { splitTimer } from "./fixtures/split-timer"
@@ -37,6 +38,7 @@ export const fixtures: FakeFixture[] = [
   stops,
   pullRequests,
   panelChild,
+  ...cards,
 ]
 
 /** The id of the fake runner. */

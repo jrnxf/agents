@@ -319,6 +319,51 @@ describe("threadTurns", () => {
     ])
   })
 
+  test("a closed card leaves the line that its answer names", () => {
+    const answered = (state: string) =>
+      play([
+        { turn: "a", at: 0, body: message("Open the pull request") },
+        { turn: "a", at: 0, body: runStart() },
+        {
+          turn: "a",
+          at: 1 * s,
+          body: {
+            type: "approval",
+            id: "approval-1",
+            step: 1,
+            toolName: "pr.open",
+            question: "Open a pull request?",
+            effect: "",
+            fields: [],
+            state: "pending",
+          },
+        },
+        // The update of an answer can come with no turn.
+        {
+          turn: null,
+          at: 2 * s,
+          body: { type: "approval.update", id: "approval-1", state },
+        },
+      ])
+    const line = (state: string) =>
+      threadTurns({ log: answered(state), now: 3 * s, clock })[0]?.answers
+    expect(line("approved")).toEqual([
+      { kind: "approved", text: "You approved `pr.open`. It runs now." },
+    ])
+    expect(line("not_used")).toEqual([
+      {
+        kind: "approved",
+        text: "You approved `pr.open`. The agent did not use it.",
+      },
+    ])
+    expect(line("denied")).toEqual([
+      { kind: "denied", text: "You denied this step." },
+    ])
+    expect(line("cancelled")).toEqual([
+      { kind: "unanswered", text: "The turn ended before you answered." },
+    ])
+  })
+
   test("the limit line names the window and the reset time in seconds", () => {
     // 2026-12-20 18:00 UTC, in Unix seconds as the event holds it.
     const resetsAt = Date.UTC(2026, 11, 20, 18, 0) / 1000

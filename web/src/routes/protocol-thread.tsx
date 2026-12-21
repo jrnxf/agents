@@ -7,6 +7,7 @@ import * as React from "react"
 
 import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
 import { RunSkeleton } from "@/app/skeletons"
+import { ThreadCards } from "@/components/thread/thread-cards"
 import { ThreadPanel } from "@/components/thread/thread-panel"
 import { ThreadView, ThreadViewSkeleton } from "@/components/thread/thread-view"
 
@@ -36,6 +37,7 @@ export function ProtocolThreadPage({
       info={info}
       threadId={threadId}
       slots={{
+        cards: <ThreadCards client={client} threadId={threadId} />,
         panel: (
           <ThreadPanel
             // A child-thread link keeps the page: the key drops the pick
